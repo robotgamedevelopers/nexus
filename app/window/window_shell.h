@@ -104,6 +104,17 @@ public:
     [[nodiscard]] Status select_session(std::uint64_t tab_id, std::uint64_t session_id, double now_sec);
     [[nodiscard]] Status step_session(std::uint64_t tab_id, int direction, double now_sec = 0.0, bool wrap = true);
     std::uint64_t pending_session(std::uint64_t tab_id) const noexcept;
+    void cancel_session_selection();
+
+    // Only the host can authorize the switch. Preview never changes keyboard
+    // focus, the selected account, or the conversation.
+    struct AccountChoice {
+        std::string id;
+        std::string label;
+    };
+    using AccountSubmitFn = std::function<bool(std::uint64_t session_id, const std::string& account_id)>;
+    [[nodiscard]] Status open_account_menu(std::vector<AccountChoice> choices,
+                                           std::string_view selected, AccountSubmitFn submit);
     [[nodiscard]] Status commit_session_selection(std::uint64_t tab_id, double now_sec);
     [[nodiscard]] Status close_tab(std::uint64_t tab_id, double now_sec);
     [[nodiscard]] Status undo_close_tab(double now_sec, std::uint64_t* out_id = nullptr);
@@ -139,6 +150,11 @@ public:
     using ArchiveSubmitFn = std::function<bool(std::uint64_t, std::uint64_t)>;
     void set_session_archive_handlers(ArchiveTargetFn target, ArchiveSubmitFn submit);
     bool archive_question_open() const noexcept;
+
+    void show_help(std::vector<HelpRow> rows);
+    bool help_open() const noexcept { return help_.has_value(); }
+    float help_scroll() const noexcept { return help_ ? help_->scroll : 0; }
+    void scroll_help(float delta) noexcept;
 
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
     [[nodiscard]] Status open_tab_menu(std::uint64_t tab_id, TabMenuKind kind);
@@ -244,6 +260,10 @@ public:
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionAgentsRecord* agents_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionStatusRecord* session_status_for(std::uint64_t session_id) const noexcept;
+    bool has_unread_prompts(std::uint64_t session_id) const noexcept {
+        const auto it = prompt_queues_.find(session_id);
+        return it != prompt_queues_.end() && !it->second.prompts.empty();
+    }
     [[nodiscard]] std::optional<SessionStatusBanner> session_status_banner_for(std::uint64_t session_id) const;
     [[nodiscard]] std::optional<SessionStatusBanner> active_session_status_banner() const;
     [[nodiscard]] bool tab_has_error(std::uint64_t tab_id) const noexcept;
@@ -277,6 +297,7 @@ private:
     ReplyImageCache images_;
     UiAudioEngine audio_;
     WidgetRenderer renderer_;
+    std::optional<HelpSheet> help_;
     std::uint64_t rendered_tab_id_ = 0;
     std::uint64_t prompt_drag_tab_ = 0;
     std::uint64_t prompt_drag_session_ = 0;
@@ -371,6 +392,23 @@ private:
     std::map<std::uint64_t, TabMenuKind> tab_menus_;
     std::map<std::uint64_t, std::vector<std::uint64_t>> tab_sessions_;
     std::map<std::uint64_t, std::uint64_t> pending_sessions_;
+    struct SessionMenuOrigin {
+        std::uint64_t tab_id;
+        std::uint64_t session_id;
+    };
+    std::optional<SessionMenuOrigin> session_menu_origin_;
+    void follow_session_menu(bool forward, double now_sec);
+    struct AccountMenuState {
+        std::uint64_t tab_id;
+        std::uint64_t session_id;
+        std::vector<AccountChoice> choices;
+        std::size_t selected;
+        std::size_t highlighted;
+        AccountSubmitFn submit;
+    };
+    std::optional<AccountMenuState> account_menu_;
+    bool account_menu_active() const noexcept;
+    UiAction commit_account_choice(double now_sec);
 
     WidgetTree live_tree_;
     WidgetTree overlay_tree_;

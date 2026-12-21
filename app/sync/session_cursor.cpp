@@ -202,6 +202,7 @@ const char* cursor_state_name(CursorState s) noexcept {
         case CursorState::Idle: return "idle";
         case CursorState::Down: return "down";
         case CursorState::Lost: return "lost";
+        case CursorState::OutOfCredits: return "out_of_credits";
     }
     return "none";
 }
@@ -290,7 +291,8 @@ CursorState cursor_from(LinkPhase phase, std::uint64_t heard_ms_ago, const Activ
 CursorState with_credits(CursorState state, bool credits_out) noexcept {
     if (!credits_out) return state;
     switch (state) {
-        case CursorState::Idle: return CursorState::None;
+        case CursorState::Idle: return CursorState::OutOfCredits;
+        case CursorState::OutOfCredits:
         case CursorState::None:
         case CursorState::Busy:
         case CursorState::Working:
@@ -310,6 +312,7 @@ CursorLook cursor_look(CursorState state) noexcept {
         case CursorState::Busy:
         case CursorState::Working: return CursorLook::Pulse;
         case CursorState::Idle: return CursorLook::Grey;
+        case CursorState::OutOfCredits:
         case CursorState::Down: return CursorLook::Red;
         case CursorState::Lost: return CursorLook::Outline;
         case CursorState::None: return CursorLook::None;
@@ -1419,6 +1422,7 @@ store::Bytes encode_synced_transcript(std::uint64_t session_id,
         if (e.sealed) flags |= 1u << 0;
         if (e.continues) flags |= 1u << 1;
         if (e.peer) flags |= 1u << 2;
+        if (e.tool) flags |= 1u << 3;
         w.u8(flags);
         w.str(e.text);
     }
@@ -1448,6 +1452,8 @@ bool decode_synced_transcript(store::ByteSpan data,
         e.sealed = (flags & 1u) != 0;
         e.continues = (flags & 2u) != 0;
         e.peer = (flags & 4u) != 0;
+        e.tool = (flags & 8u) != 0;
+        if (e.tool && e.kind != SyncedTranscriptKind::CommandNotice) return false;
         e.text = r.str();
         out_entries.push_back(std::move(e));
     }
@@ -1502,9 +1508,12 @@ bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
         // can ever sit before a CommandNotice or later entry!
         if (!sealed && (i + 1u < count || kind != SyncedTranscriptKind::Ai)) return false;
 
+        const bool tool = (flags & 8u) != 0;
+        if (tool && kind != SyncedTranscriptKind::CommandNotice) return false;
         if (kind == SyncedTranscriptKind::CommandNotice) {
             if (!sealed) return false;
-            if (i > 0) sealed_before_cmd_turn = turn_id;
+            if (tool) sealed_before_cmd_turn = 0;  // a tool ends the preceding block
+            else if (i > 0) sealed_before_cmd_turn = turn_id;
         } else if (kind == SyncedTranscriptKind::Ai && sealed_before_cmd_turn != 0 &&
                    turn_id == sealed_before_cmd_turn) {
             // R243 invariant 2: Streaming resumed in the same turn after a CommandNotice must mark continues=true.

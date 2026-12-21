@@ -260,7 +260,8 @@ private:
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
-                                       const std::string& ai, const std::string& failure);
+                                       const std::string& ai, const std::string& failure,
+                                       const std::string& name = {});
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
@@ -351,6 +352,7 @@ private:
 
 class ComposerCheckpoint;
 class RosterSelection;
+class ConversationQuiet;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
@@ -369,10 +371,11 @@ public:
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
     [[nodiscard]] bool active_draft_is_slash_command();
-    void submit_active_draft(bool plain_enter = false);
+    void submit_active_draft(bool plain_enter = false, bool force = false);
     void apply_draft_submission_results();
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
-                                                     std::uint64_t* out_cmd_seq = nullptr);
+                                                     std::uint64_t* out_cmd_seq = nullptr,
+                                                     sync::PromptAction action = sync::PromptAction::Send);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
 
@@ -396,12 +399,19 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    // Retain sync, pending commands and the session model when replacing
+    // the presentation runtime at the next frame boundary.
+    void restart_window_runtime(std::uint64_t session_id);
+    std::uint64_t restart_window_session_ = 0;
     void checkpoint_roster_selection();
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    bool handle_new_session_draft(std::uint64_t sid, const window::DraftState& draft);
+    void start_new_session(const window::TabState& tab, std::string_view typed, std::string_view name);
+    void select_created_session(std::uint64_t previous, std::uint64_t created);
     void sync_roster_tabs();
     bool dispatch_view_capability(
         const std::string& cap,
@@ -422,12 +432,16 @@ private:
         std::uint64_t command_seq;
         std::string text;
         std::optional<std::size_t> slash_position;
+        bool creates_session = false;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    std::map<std::uint64_t, std::uint64_t> pending_takes_;  // session -> command sequence
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<ConversationQuiet> quiet_;
+    std::string conversation_sound_key() const;
     bool restore_roster_selection_ = true;
     bool roster_selection_ready_ = false;
     bool reported_roster_selection_write_error_ = false;

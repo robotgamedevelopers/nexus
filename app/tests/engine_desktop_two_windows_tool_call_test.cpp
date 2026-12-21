@@ -415,8 +415,8 @@ void run_two_windows_tool_call_test(const char* repo_root) {
                                 "reopened desktop transcript preserves all 5 entries verbatim");
         const auto* durable = reopened_server.drivers().session(std::to_string(alpha_sid));
         check(durable && durable->open_turn == 0 && durable->next_turn == 3 &&
-                  durable->transcript.size() == 5u,
-              "reopened driver store preserved all 5 transcript items");
+                  durable->transcript.size() == 6u && durable->transcript[2].text == "Bash: git status",
+              "reopened driver store preserved all 5 visible transcript items and the tool summary");
         reopened.verify_render_clean();
 
         check(reopened_sends == 0u && reopened_host.spawned_specs().empty(),

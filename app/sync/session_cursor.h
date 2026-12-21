@@ -49,6 +49,7 @@ enum class CursorState : std::uint8_t {
     Idle,
     Down,
     Lost,
+    OutOfCredits,  // Derived from idle activity and the account flag, never serialized as activity.
 };
 
 enum class CursorLook : std::uint8_t {
@@ -370,6 +371,8 @@ struct SyncedTranscriptEntry {
     bool continues = false;
     std::string text;
     bool peer = false;
+    // Tool summaries use a flag on CommandNotice so old readers keep the existing kind range.
+    bool tool = false;
 };
 
 [[nodiscard]] store::Bytes encode_synced_transcript(std::uint64_t session_id,

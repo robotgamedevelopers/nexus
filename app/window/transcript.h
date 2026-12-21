@@ -165,6 +165,7 @@ enum class TranscriptBlockKind : std::uint8_t {
     CompactionBubble,
     OutOfCreditsBubble,
     ImageFallback,
+    ThematicBreak,
 };
 
 struct TranscriptBlock {
@@ -267,6 +268,32 @@ struct HideModeConfig {
         "Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"};
     bool show_tools = true;
     bool show_notices = true;
+    // Stock v1 transcript_style. Project tools once for paint, Find and copy.
+    std::map<std::string, std::string> tool_previews{
+        {"Read", "Read {filename}"},
+        {"read_file", "Read {filename}"},
+        {"Write", "Write {filename}"},
+        {"write_file", "Write {filename}"},
+        {"Edit", "Edit {filename}"},
+        {"MultiEdit", "Edit {filename}"},
+        {"NotebookEdit", "Edit {filename}"},
+        {"edit_file", "Edit {filename}"},
+        {"delete_file", "Delete {filename}"},
+        {"create_directory", "Create {filename}"},
+        {"ToolSearch", "Find tool {selection}"},
+        {"TaskStop", "Stop task"},
+        {"TaskGet", "Get task"},
+        {"TaskList", "List tasks"},
+        {"TaskOutput", "Read task output"},
+        {"TaskUpdate", "Update task"},
+        {"TaskCreate", "Create task"},
+        {"Monitor", "Monitor {tail_file}"},
+    };
+    std::map<std::string, std::string> tool_prompts{
+        {"Bash", "$ "},
+        {"Read", ""},
+    };
+    std::size_t work_lines = 3;
 
     bool hides_entry(const TranscriptEntry& e) const;
 };

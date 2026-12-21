@@ -48,9 +48,14 @@ inline constexpr std::size_t kMaxStatusMessageBytes = 4096u;
                                                  std::uint64_t client_epoch,
                                                  std::uint64_t cmd_seq);
 
+// A take is an ordered, deduplicated action, never a slash command or a synthetic prompt.
+// Standard text sends retain the original v1 wire and outbox encodings.
+enum class PromptAction : std::uint8_t { Send = 0, Take = 1, SendAndTake = 2, SendAndTakeIfQueued = 3 };
+
 struct SubmitPromptRequest {
     std::string session_id;
     std::string prompt;
+    PromptAction action = PromptAction::Send;
 };
 
 struct SubmitPromptAck {
@@ -69,6 +74,9 @@ struct PromptValidationLimits {
 
 [[nodiscard]] store::Bytes encode_submit_prompt_ack(const SubmitPromptAck& ack);
 [[nodiscard]] bool decode_submit_prompt_ack(store::ByteSpan data, SubmitPromptAck& out);
+
+// Shared by /name and a named session creation, which publishes the name with its receipt.
+[[nodiscard]] std::string normalize_session_name(std::string_view text);
 
 // A bare /name returns a distinct acknowledgement. An empty name selects the
 // same configured unnamed label as the session menu. Set and clear are silent.
@@ -147,6 +155,7 @@ struct PromptOutboxRecord {
     std::uint64_t cmd_seq = 0;
     std::string session_id;
     std::string prompt;
+    PromptAction action = PromptAction::Send;
 };
 
 [[nodiscard]] store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec);

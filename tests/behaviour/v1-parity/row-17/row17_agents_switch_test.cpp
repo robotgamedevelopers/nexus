@@ -9,10 +9,8 @@
 //     "Switched to another account. Please continue" exactly as often as v1 sends it (src/server/supervisor.cpp
 //     Supervisor::accountSwitched on main 01058c7a), and never as the person's own transcript entry.
 //
-// Expected on v2 today (2542e007f): FAILS. submit_user_command answers "/agents" with "Executed `/agents`", and
-// create_or_update_session with a new account sends nothing. Cases that v2 already meets by doing nothing (a switch
-// into an open turn, the same account, a model change) pass; they are the negative controls for a port that sends
-// the prompt too often.
+// A switch into an open turn, staying on the same account and changing the model are negative controls:
+// none may produce an extra prompt.
 //
 // No real time, sockets or network: a MockProcessHost, an in-memory store, Mock-harness protocol lines.
 
@@ -97,11 +95,6 @@ std::string json_strings(const std::vector<std::string>& v) {
     return out + "]";
 }
 
-Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
-                         std::vector<int>&) {
-    return Status::ok();
-}
-
 // One coordinator over an in-memory store, its driver a MockProcessHost whose written lines are kept.
 struct Rig {
     st::MemFs fs;
@@ -122,7 +115,9 @@ struct Rig {
             std::fprintf(stderr, "cannot open the coordinator for %s\n", tag.c_str());
             std::exit(2);
         }
-        mgr->set_wall_wrapper(pass_through_wall);
+        // This fixture links the shipped driver library. Its Mock gate checks
+        // the seat authority before launch, independently of the wall wrapper.
+        mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
     }
 
     Status feed(const std::string& session, const std::string& line) {

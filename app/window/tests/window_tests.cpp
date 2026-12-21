@@ -158,6 +158,15 @@ void test_session_menu_renders_and_selects_visible_rows() {
     CHECK(has_color_in_row(menu, credits->rect, 0xEA3D38FFu));
     const auto work_point = work->rect;
     const auto broken_point = broke->rect;
+    // All rows share the same transport. The window alone shows the hollow lost-link cell.
+    shell.sync_from_engine(replica, sync_ns::LinkPhase::Failed, 0, 0.016, AnimationPolicy{});
+    const auto lost = render();
+    for (const auto name : {"Working row", "Broken row", "Untitled", "Out of credits"}) {
+        const auto* entry = command_by_text(lost, name);
+        CHECK(entry && has_color_in_row(lost, entry->rect, 0x777777FFu));
+    }
+    shell.sync_from_engine(replica, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    (void)render();
     shell.move_session_menu_pointer(broken_point.x + 2, broken_point.y + 3);
     CHECK(shell.pending_session(2) == 12);
     CHECK(shell.tab_strip().active_tab()->session_id == 11);
@@ -387,6 +396,118 @@ void test_knight_rider_nonfinite_dt_desktop_port() {
     bar.tick(0.050, anim);
     CHECK(std::isfinite(bar.state().lit_level));
     for (float level : bar.state().lamp_levels) CHECK(std::isfinite(level));
+}
+
+void test_transcript_divider_projection_and_paint() {
+    for (const auto* mark : {"---", " * * * ", "____"}) {
+        const auto blocks = parse_transcript_markdown(1, std::string("top\n") + mark + "\nbottom");
+        CHECK(blocks.size() == 3 && blocks[1].kind == TranscriptBlockKind::ThematicBreak);
+        CHECK(blocks[1].rendered_text.empty());
+        const auto copied = copy_mixed_selection({true, 0, 0, 2, 6}, blocks);
+        CHECK(copied.markdown == "top\n\n---\n\nbottom");
+        CHECK(copied.plain_text == "top\nbottom");
+    }
+    for (const auto* literal : {"--", "- * -", "--- suffix", "___x", "~~~\n---\n~~~"}) {
+        const auto blocks = parse_transcript_markdown(1, literal);
+        CHECK(blocks.size() == 1 && blocks.front().kind != TranscriptBlockKind::ThematicBreak);
+    }
+
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState tab;
+    tab.tab_id = 1;
+    tab.session_id = 12;
+    tab.group = TabGroup::Ai;
+    tab.title = "Divider";
+    CHECK(shell.open_tab(tab).is_ok());
+    CHECK(shell.select_tab(tab.tab_id, 0).is_ok());
+    WidgetTree tree;
+    WidgetNode slot;
+    slot.kind = WidgetKind::Scroll;
+    slot.session_transcript = true;
+    slot.style.border_rgba = 0x234567ffu;
+    (void)tree.add_node(std::move(slot));
+    shell.set_panel_tree(0, std::move(tree));
+    auto& tx = shell.transcript_for_session(12);
+    HideModeConfig filter;
+    tx.append_streaming_ai(1, "top\n--");
+    CHECK(tx.viewport(filter, 240, 160).line_count == 1);
+    tx.append_streaming_ai(1, "-");
+    CHECK(tx.viewport(filter, 240, 160).line_count == 2);
+    CHECK(tx.viewport_line_kind(1) == TranscriptBlockKind::ThematicBreak);
+    tx.append_streaming_ai(1, "\nbottom");
+    tx.finish_ai_turn(1);
+    CHECK(tx.viewport(filter, 240, 160).line_count == 3);
+    CHECK(tx.viewport_entry(0).second == "top\n\nbottom");
+    CHECK(!tx.begin_viewport_selection(1, 0));
+    CHECK(tx.begin_viewport_selection(0, 0));
+    tx.extend_viewport_selection(2, 240);
+    CHECK(tx.viewport_selection_cells(1) == std::make_pair(0.f, 0.f));
+    const auto copy = tx.copy_viewport_selection();
+    CHECK(copy.plain_text == "top\n\nbottom");
+    CHECK(copy.markdown == "top\n---\nbottom");
+
+    float prior_width = 0;
+    for (float width : {480.f, 700.f}) {
+        shell.set_viewport(FormFactor::Desktop, width, 440);
+        const auto frame = shell.render_active_frame();
+        const DrawCmd* rule = nullptr;
+        const DrawCmd* top = nullptr;
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            const auto& cmd = frame.cmds[i];
+            if (cmd.kind == DrawCmdKind::RoundedRect && cmd.rgba == 0x234567ffu && cmd.rect.h == 1.f)
+                rule = &cmd;
+            if (cmd.kind == DrawCmdKind::TranscriptLine && cmd.text == "top") top = &cmd;
+            CHECK(cmd.text != "---");
+        }
+        CHECK(top && rule);
+        CHECK(rule->rect.x == top->rect.x && rule->rect.w == top->rect.w && rule->rect.w > prior_width);
+        CHECK(rule->rect.y + 0.5f == top->rect.y + 1.5f * SessionTranscript::kViewportLineHeight);
+        prior_width = rule->rect.w;
+    }
+}
+
+void test_find_only_rendered_work_labels() {
+    SessionTranscript tx;
+    HideModeConfig cfg;
+    cfg.enabled = false;
+    tx.append_tool_line("TaskGet: details");
+    tx.append_tool_line("Read: /hidden/source.cpp");
+    tx.append_tool_line("Monitor: tail -n 2 '/hidden/a b.log'");
+    CHECK(tx.viewport(cfg, 480, 160).line_count == 3);
+    CHECK(tx.viewport_line(0) == "Get task");
+    tx.append_tool_line("Bash: echo ésecret\nhidden");
+    CHECK(tx.viewport(cfg, 480, 160).line_count == 3);
+    CHECK(tx.viewport_entry(0).first == 0);
+    CHECK(tx.viewport_line(0) == "Read source.cpp");
+    CHECK(tx.viewport_line(1) == "Monitor a b.log");
+    CHECK(tx.viewport_line(2) == "$ echo ésecret");
+    ::nexus::window::TranscriptSearch search;
+    const auto hits = [&](std::string_view query, float width) {
+        (void)tx.viewport(cfg, width, 160);
+        search.set_query(query);
+        search.refresh(tx.viewport_entry_count(), [&](std::size_t i) {
+            const auto [id, text] = tx.viewport_entry(i);
+            return ::nexus::window::TranscriptSearchEntry{id, text};
+        }, tx.viewport_revision());
+        return search.hits().size();
+    };
+    CHECK(hits("Get task", 480) == 0);
+    CHECK(hits("hidden", 480) == 0);
+    CHECK(hits("Read source", 480) == 1);
+    CHECK(hits("secret", 480) == 1);
+    CHECK(hits("secret", 64) == 0);
+    CHECK(tx.viewport_line(2) == "$ echo é");
+    CHECK(tx.begin_viewport_selection(2, 0));
+    tx.extend_viewport_selection(2, 64);
+    CHECK(tx.copy_viewport_selection().plain_text == "$ echo é");
+    CHECK(hits("secret", 480) == 1);
+    cfg.enabled = true;
+    CHECK(hits("secret", 480) == 0);
+    cfg.enabled = false;
+    CHECK(hits("secret", 480) == 1);
+    cfg.tool_previews["Bash"] = "Run helper";
+    CHECK(hits("secret", 480) == 0);
+    CHECK(hits("Run helper", 480) == 1);
 }
 
 void test_ordered_list_viewport() {
@@ -1756,6 +1877,126 @@ void test_r243_streaming_command_ordering() {
     CHECK(idx_pre < idx_model && idx_model < idx_usage && idx_usage < idx_post);
 }
 
+void test_account_menu_preview() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 720.0f, 500.0f);
+    TabState tab;
+    tab.tab_id = 4;
+    tab.session_id = 12;
+    tab.title = "Emma";
+    CHECK(shell.open_tab(tab).is_ok());
+    CHECK(shell.set_tab_sessions(4, {12, 13}).is_ok());
+    shell.draft_for_session(12).text = "pending";
+    WidgetTree tree;
+    WidgetNode prompt;
+    prompt.kind = WidgetKind::Composer;
+    prompt.focusable = true;
+    const auto id = tree.add_node(std::move(prompt));
+    shell.set_panel_tree(0, std::move(tree));
+    shell.renderer().set_prompt_widget_id(id);
+    shell.renderer().set_focused_widget_id(id);
+    (void)shell.render_active_frame(1);
+    int switches = 0;
+    auto submit = [&](std::uint64_t session, const std::string& account) {
+        CHECK(session == 12 && account == "b");
+        ++switches;
+        return true;
+    };
+    const std::vector<WindowShell::AccountChoice> choices{{"a", "First"}, {"b", "Second"}};
+    CHECK(shell.open_account_menu(choices, "a", submit).is_ok());
+    const auto initial_focus = shell.render_active_frame(2).focused_widget_id;
+    (void)shell.key_press(KeyEvent{KeyCode::Down}, 1);
+    const auto preview = shell.render_active_frame(3);
+    CHECK(initial_focus == preview.focused_widget_id);
+    bool mark = false, first = false, second = false, highlight = false;
+    Rect first_row{}, second_row{}, checkmark{}, lit{};
+    for (std::size_t i = 0; i < preview.cmd_count; ++i) {
+        const auto& cmd = preview.cmds[i];
+        if (cmd.text == "First") { first_row = cmd.rect; first = true; }
+        if (cmd.text == "Second") { second_row = cmd.rect; second = true; }
+        if (cmd.text == "✓") { checkmark = cmd.rect; mark = true; }
+        if (cmd.kind == DrawCmdKind::RoundedRect && cmd.rgba == 0x86C5FF80u) {
+            lit = cmd.rect;
+            highlight = true;
+        }
+    }
+    CHECK(first && second && mark && highlight);
+    CHECK(first_row.y == checkmark.y && second_row.y == lit.y && first_row.y < second_row.y);
+    CHECK(switches == 0);
+    CHECK(shell.key_press(KeyEvent{KeyCode::Escape}, 2).kind == UiActionKind::DismissModal);
+    CHECK(shell.render_active_frame(4).focused_widget_id == id);
+    CHECK(switches == 0 && shell.draft_for_session(12).text == "pending");
+    CHECK(shell.open_account_menu(choices, "a", submit).is_ok());
+    (void)shell.key_press(KeyEvent{KeyCode::Up}, 3);
+    CHECK(shell.key_press(KeyEvent{KeyCode::Enter}, 4).action_id == "account.select");
+    CHECK(switches == 1 && shell.active_tab_menu() == TabMenuKind::None);
+    CHECK(shell.open_account_menu(choices, "a", submit).is_ok());
+    (void)shell.render_active_frame(5);
+    (void)shell.click(second_row.x + 2, second_row.y + 2, 5, false, true);
+    CHECK(switches == 1);
+    shell.release_session_menu_pointer(second_row.x + 2, second_row.y + 2, 6);
+    CHECK(switches == 2);
+    CHECK(shell.open_account_menu(choices, "a", submit).is_ok());
+    (void)shell.key_press(KeyEvent{KeyCode::Down}, 7);
+    CHECK(shell.set_tab_sessions(4, {13}).is_ok());
+    CHECK(shell.active_tab_menu() == TabMenuKind::None && switches == 2);
+}
+
+void test_session_menu_navigation_undo() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    for (std::uint64_t i = 1; i <= 3; ++i) {
+        TabState tab;
+        tab.tab_id = i;
+        tab.title = "Seat " + std::to_string(i);
+        tab.session_id = i * 10 + 1;
+        CHECK(shell.open_tab(tab).is_ok());
+        CHECK(shell.set_tab_sessions(i, {i * 10 + 1, i * 10 + 2}).is_ok());
+    }
+    CHECK(shell.select_tab(1, 0).is_ok());
+    CHECK(shell.select_session(1, 12, 0).is_ok());
+    shell.draft_for_session(12).text = "unsubmitted";
+    KeyEvent next{KeyCode::Right};
+    next.super_or_cmd = true;
+    KeyEvent previous{KeyCode::Left};
+    previous.mac_mode = false;
+    previous.alt = true;
+    CHECK(shell.step_session(1, 1).is_ok());
+    CHECK(shell.pending_session(1) == 11);
+    (void)shell.key_press(KeyEvent{KeyCode::Right}, 1);
+    CHECK(shell.tab_strip().active_tab_id() == 1);
+    (void)shell.key_press(next, 2);
+    CHECK(shell.tab_strip().active_tab_id() == 2 && shell.pending_session(2) == 21);
+    CHECK(shell.pending_session(1) == 0);
+    next.repeated = true;
+    (void)shell.key_press(next, 3);
+    CHECK(shell.tab_strip().active_tab_id() == 2);
+    next.repeated = false;
+    (void)shell.key_press(next, 4);
+    (void)shell.key_press(KeyEvent{KeyCode::Down}, 5);
+    CHECK(shell.tab_strip().active_tab_id() == 3 && shell.pending_session(3) == 32);
+    CHECK(shell.tab_strip().active_tab()->session_id == 31);
+    KeyEvent cancel{KeyCode::Escape};
+    cancel.super_or_cmd = true;
+    CHECK(shell.key_press(cancel, 6).kind == UiActionKind::DismissModal);
+    CHECK(shell.tab_strip().active_tab_id() == 1 && shell.tab_strip().active_tab()->session_id == 12);
+    CHECK(shell.active_tab_menu() == TabMenuKind::None && shell.pending_session(3) == 0);
+    CHECK(shell.draft_for_session(12).text == "unsubmitted");
+
+    // Confirm after wrapping backwards. A later Escape cannot reuse the old origin.
+    CHECK(shell.step_session(1, 1).is_ok());
+    (void)shell.key_press(previous, 7);
+    (void)shell.key_press(KeyEvent{KeyCode::Down}, 8);
+    (void)shell.key_press(KeyEvent{KeyCode::Enter}, 9);
+    CHECK(shell.active_tab_menu() == TabMenuKind::None);
+    CHECK(shell.tab_strip().active_tab_id() == 3 && shell.tab_strip().active_tab()->session_id == 32);
+    CHECK(shell.step_session(3, 1).is_ok());
+    (void)shell.key_press(next, 10);
+    CHECK(shell.tab_strip().active_tab_id() == 1);
+    CHECK(shell.set_tab_sessions(3, {31}).is_ok());
+    CHECK(shell.key_press(KeyEvent{KeyCode::Escape}, 11).kind == UiActionKind::DismissModal);
+    CHECK(shell.tab_strip().active_tab_id() == 3 && shell.tab_strip().active_tab()->session_id == 31);
+}
+
 void test_client_session_selection_in_one_ai_tab() {
     WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
     shell.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
@@ -2736,11 +2977,11 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     const OutOfCreditsStatus out_status{true, 1796090400u, "person@example.test"};
     shell.set_session_credits_out(101, out_status);
     shell.set_session_credits_out(102, out_status);
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
-    shell.cursor_for_session(102).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::OutOfCredits, 0);
+    shell.cursor_for_session(102).apply_sync_cursor(sync_ns::CursorState::OutOfCredits, 0);
 
-    // At rest while out of credits: no cursor, bubble shown on both siblings.
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::None);
+    // At rest while out of credits: red cursor, bubble shown on both siblings.
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Red);
     CHECK(shell.out_of_credits_for_session(101).has_value());
     CHECK(shell.out_of_credits_for_session(102).has_value());
 
@@ -2751,8 +2992,8 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     CHECK(!shell.out_of_credits_for_session(101).has_value());
     CHECK(shell.raw_credits_for_session(101).has_value());
 
-    // Even if a pre-turn sync snapshot reports None before the server accepts the send, Frame 1 stays blue!
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    // Even if a pre-turn sync snapshot reports OutOfCredits before the server accepts the send, Frame 1 stays blue!
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::OutOfCredits, 0);
     CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(101).has_value());
 
@@ -2763,9 +3004,9 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
         CHECK(!shell.out_of_credits_for_session(101).has_value());
     }
 
-    // If the turn finishes still out of credits, cursor settles to None and Out-of-credits bubble returns immediately.
+    // If the turn finishes still out of credits, cursor settles to red and Out-of-credits bubble returns immediately.
     shell.on_ai_turn_finished(101);
-    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Red);
     CHECK(shell.out_of_credits_for_session(101).has_value());
 
     // Down / Lost while out of credits preserve Red / Outline and keep bubble visible.
@@ -2775,7 +3016,7 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Lost, 0);
     CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Outline);
     CHECK(shell.out_of_credits_for_session(101).has_value());
-    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::OutOfCredits, 0);
 
     // Sibling recovery: clearing account credits clears BOTH sibling sessions 101 & 102 and settles them to Idle (Grey).
     shell.clear_account_credits("person@example.test");
@@ -2988,19 +3229,45 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 1u);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
 
-    // 2. Out of credits via CreditsBook yields passive waits to None + Out-of-credits bubble + tab working_agents=0.
+    // 2. Out of credits via CreditsBook yields passive waits to Red + Out-of-credits bubble + tab working_agents=0.
     CHECK(cur.set_account_credits_out("acct-alpha", 1796090400u).is_ok());
     shell.set_session_credits_out(501, OutOfCreditsStatus{true, 1796090400u, "user@example.test"});
     pump();
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
-    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Red);
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 0u);
     CHECK(shell.out_of_credits_for_session(501).has_value());
     CHECK(shell.out_of_credits_for_session(501)->account == "user@example.test");
 
+    // Drive the same transcript slot as the supervised window. Verify the emitted drawing commands,
+    // including the transition to an outline for a stale server connection and back to red.
+    shell.set_viewport(FormFactor::Desktop, 540.0f, 340.0f);
+    WidgetTree panel;
+    WidgetNode slot;
+    slot.kind = WidgetKind::Scroll;
+    slot.session_transcript = true;
+    (void)panel.add_node(std::move(slot));
+    shell.set_panel_tree(0u, std::move(panel));
+    (void)shell.transcript_for_session(501);
+    const auto draws = [&](DrawCmdKind kind, std::uint32_t color) {
+        const auto frame = shell.render_active_frame(1, &win);
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            const auto& cmd = frame.cmds[i];
+            if (cmd.kind == kind && cmd.rgba == color) return true;
+        }
+        return false;
+    };
+    CHECK(draws(DrawCmdKind::CursorCell, 0xEA3D38FFu));
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, sync_ns::kQuietMs, 0.016, AnimationPolicy{});
+    CHECK(draws(DrawCmdKind::StrokeRect, 0x555555FFu));
+    CHECK(!draws(DrawCmdKind::CursorCell, 0xEA3D38FFu));
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    CHECK(draws(DrawCmdKind::CursorCell, 0xEA3D38FFu));
+
     // 3. Optimistic prompt + active turn (`open_turn = true`) pulses blue & hides bubble; turn end returns to bubble
     // even while passive waits (wake/own/ssh) remain!
     shell.cursor_for_session(501).on_optimistic_prompt_send();
+    CHECK(!draws(DrawCmdKind::CursorCell, 0xEA3D38FFu));
     CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(501).has_value());
     s1.open_turn = true;
@@ -3014,7 +3281,7 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     CHECK(cur.set_session_state(s1).is_ok());
     pump();
     shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
-    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Red);
     CHECK(shell.tab_strip().find_tab(1)->working_agents == 0u);
     CHECK(shell.out_of_credits_for_session(501).has_value());
 
@@ -3622,6 +3889,8 @@ int main() {
     test_viewport_soft_break_joins_desktop_port();
     test_knight_rider_nonfinite_dt_desktop_port();
     test_ordered_list_viewport();
+    test_transcript_divider_projection_and_paint();
+    test_find_only_rendered_work_labels();
     test_transcript_slot_rich_display_and_search_offsets();
     test_r239_knight_rider_cursor_and_a10_sync();
     test_terminal_kinetic_scroll_and_audio_cues();
@@ -3652,6 +3921,8 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_account_menu_preview();
+    test_session_menu_navigation_undo();
     test_client_session_selection_in_one_ai_tab();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;

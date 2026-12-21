@@ -122,6 +122,7 @@ std::optional<Rect> WidgetRenderer::transcript_viewport_at(
         if (!node.held_preview.empty()) {
             content.h -= std::min(content.h, SessionTranscript::kViewportLineHeight);
         }
+        if (content.h >= node.transcript_cursor_height) content.h -= node.transcript_cursor_height;
         if (!content.contains(x, y)) continue;
         bool clipped = false;
         for (auto parent = node.parent; parent != kInvalidNode; parent = tree.nodes()[parent].parent) {
@@ -434,6 +435,19 @@ void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx,
         if (y + line_h <= content.y) continue;
         const auto text = transcript.viewport_line(line);
         const auto kind = transcript.viewport_line_kind(line);
+        if (kind == TranscriptBlockKind::ThematicBreak) {
+            // Centre a hairline in a single row inside the content clip.
+            const float stroke = node.style.border_width > 0 ? std::min(line_h, node.style.border_width) : 1.0f;
+            const float at = y + (line_h - stroke) * 0.5f;
+            const float top = std::max(content.y, at);
+            const float bottom = std::min(content.y + content.h, at + stroke);
+            if (top < bottom) {
+                const Rect rule{content.x, top, content.w, bottom - top};
+                push_cmd(DrawCmd{DrawCmdKind::RoundedRect, rule, 0.5f * rule.h, 0.0f,
+                                 node.style.border_rgba, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+            }
+            continue;
+        }
         if (kind == TranscriptBlockKind::CodeBlock) {
             const auto top = std::max(content.y, y);
             const auto bottom = std::min(content.y + content.h, y + line_h);
@@ -498,6 +512,73 @@ void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx,
     push_cmd(DrawCmd{DrawCmdKind::ClipPop, content, 0, 0, 0, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
 }
 
+void WidgetRenderer::paint_cursor(const WidgetNode& node, std::uint32_t idx, Rect r,
+                                  const ResponsiveMetrics& metrics, std::uint64_t anim_step) {
+    if (node.cursor_look == sync::CursorLook::None) return;
+    if (node.kind == WidgetKind::CursorPip || node.cursor_look != sync::CursorLook::Pulse) {
+        const auto kind = node.cursor_look == sync::CursorLook::Outline ? DrawCmdKind::StrokeRect : DrawCmdKind::CursorCell;
+        const auto ink = node.cursor_look == sync::CursorLook::Pulse ? node.style.accent_rgba :
+                         node.cursor_look == sync::CursorLook::Red ? 0xEA3D38FFu : 0x555555FFu;
+        push_cmd(DrawCmd{kind, Rect{r.x, r.y, 17.3f * metrics.zoom_k, 28.0f * metrics.zoom_k},
+                         3.36f * metrics.zoom_k, 1.0f, ink,
+                         static_cast<std::uint32_t>(node.cursor_look), idx, node.cursor_agents, 1.0f, 0.0f, 0.0f, {}, TextAlign::Start});
+        return;
+    }
+    const float lw = 17.3f * metrics.zoom_k;
+    const float lh = 28.0f * metrics.zoom_k;
+    const float gap = 4.0f * metrics.zoom_k;
+    auto measure_badge = [&](std::uint32_t over) noexcept -> float {
+        std::uint32_t digits = 1u;
+        for (std::uint32_t v = over; v >= 10u; v /= 10u) ++digits;
+        const float pw = std::max(28.0f * metrics.zoom_k,
+                                  static_cast<float>(1u + digits) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);
+        return pw + 2.0f * metrics.zoom_k;
+    };
+    KnightRiderLayout krl = compute_knight_rider_layout(
+        node.cursor_agents, r.w, lw, gap, metrics.scanner_share_percent, 0.0f, metrics.person_bubble_max_percent);
+    if (node.cursor_look == sync::CursorLook::Pulse && krl.clipped && krl.overflow_count > 0) {
+        for (int pass = 0; pass < 2; ++pass) {
+            const KnightRiderLayout next = compute_knight_rider_layout(
+                node.cursor_agents, r.w, lw, gap, metrics.scanner_share_percent,
+                measure_badge(krl.overflow_count), metrics.person_bubble_max_percent);
+            const bool same = (next.rendered_lamps == krl.rendered_lamps && next.above == krl.above);
+            krl = next;
+            if (same) break;
+        }
+    }
+    const std::uint32_t lamps = krl.rendered_lamps;
+    const std::uint32_t active_lamp = static_cast<std::uint32_t>(anim_step % lamps);
+    for (std::uint32_t l = 0; l < lamps; ++l) {
+        const float lx = r.x + static_cast<float>(l) * (lw + gap);
+        const float glow = (node.cursor_look == sync::CursorLook::Pulse) ? (l == active_lamp ? 1.0f : 0.35f) : 0.0f;
+        push_cmd(DrawCmd{DrawCmdKind::KnightRiderLamp, Rect{lx, r.y, lw, lh}, 3.36f * metrics.zoom_k, 1.0f,
+                         node.style.accent_rgba, static_cast<std::uint32_t>(node.cursor_look), idx, l, glow, 0.0f, 0.0f, {}, TextAlign::Start});
+    }
+    if (krl.clipped && krl.overflow_count > 0 && node.cursor_look == sync::CursorLook::Pulse) {
+        char* popup_buf = arena_.alloc_raw_array<char>(16);
+        std::string_view popup_sv;
+        if (popup_buf != nullptr) {
+            char rev[12]{};
+            std::size_t rlen = 0;
+            std::uint32_t v = krl.overflow_count;
+            do {
+                rev[rlen++] = static_cast<char>('0' + (v % 10u));
+                v /= 10u;
+            } while (v > 0 && rlen < sizeof(rev));
+            popup_buf[0] = '+';
+            for (std::size_t k = 0; k < rlen; ++k) {
+                popup_buf[1 + k] = rev[rlen - 1 - k];
+            }
+            popup_sv = std::string_view(popup_buf, 1u + rlen);
+        }
+        const float pill_w = std::max(28.0f * metrics.zoom_k,
+                                      static_cast<float>(popup_sv.size()) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);
+        const float pill_x = r.x + krl.bar_width_pt + 6.0f * metrics.zoom_k;
+        push_cmd(DrawCmd{DrawCmdKind::BadgePill, Rect{pill_x, r.y, pill_w, lh}, 6.0f * metrics.zoom_k, 0.0f,
+                         0x282A2EFFu, 0xAEB5BFFFu, idx, krl.overflow_count, 0.0f, 0.0f, 0.0f, popup_sv, TextAlign::Center});
+    }
+}
+
 void WidgetRenderer::paint_node(const WidgetTree& tree,
                                 std::uint32_t idx,
                                 const DiagnosticBannerState* diagnostics,
@@ -520,7 +601,17 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
     case WidgetKind::Scroll:
         push_cmd(DrawCmd{DrawCmdKind::ClipPush, r, 0.0f, 0.0f, 0, 0, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
         if (node.transcript != nullptr && node.transcript_hide_mode != nullptr) {
-            paint_transcript(node, idx, r);
+            Rect body = r;
+            const float pad = node.style.padding;
+            const float h = node.transcript_cursor_height;
+            const float other = (node.transcript_find ? SessionTranscript::kViewportLineHeight : 0.0f) +
+                                (node.held_preview.empty() ? 0.0f : SessionTranscript::kViewportLineHeight);
+            if (h > 0 && r.h >= h + 2.0f * pad + other) {
+                body.h -= h;
+                paint_cursor(node, idx, Rect{r.x + pad, r.y + body.h - pad, std::max(0.0f, r.w - 2.0f * pad), h},
+                             metrics, anim_step);
+            }
+            paint_transcript(node, idx, body);
         } else if (node.row_height > 0.0f && boxes_[idx].last_virtual_row > boxes_[idx].first_virtual_row) {
             for (std::uint32_t row = boxes_[idx].first_virtual_row; row < boxes_[idx].last_virtual_row; ++row) {
                 const float ry = r.y + node.style.padding + static_cast<float>(row) * node.row_height - node.scroll_y;
@@ -614,67 +705,9 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
                          node.style.text_rgba, idx, 0, 0.0f, 0.0f, 0.0f, node.label, node.style.text_align});
         break;
     case WidgetKind::CursorPip:
-        push_cmd(DrawCmd{DrawCmdKind::CursorCell, Rect{r.x, r.y, 17.3f * metrics.zoom_k, 28.0f * metrics.zoom_k},
-                         3.36f * metrics.zoom_k, 1.0f,
-                         node.cursor_look == sync::CursorLook::Pulse ? node.style.accent_rgba : 0x555555FFu,
-                         static_cast<std::uint32_t>(node.cursor_look), idx, node.cursor_agents, 1.0f, 0.0f, 0.0f, {}, TextAlign::Start});
+    case WidgetKind::KnightRider:
+        paint_cursor(node, idx, r, metrics, anim_step);
         break;
-    case WidgetKind::KnightRider: {
-        const float lw = 17.3f * metrics.zoom_k;
-        const float lh = 28.0f * metrics.zoom_k;
-        const float gap = 4.0f * metrics.zoom_k;
-        auto measure_badge = [&](std::uint32_t over) noexcept -> float {
-            std::uint32_t digits = 1u;
-            for (std::uint32_t v = over; v >= 10u; v /= 10u) ++digits;
-            const float pw = std::max(28.0f * metrics.zoom_k,
-                                      static_cast<float>(1u + digits) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);
-            return pw + 2.0f * metrics.zoom_k;
-        };
-        KnightRiderLayout krl = compute_knight_rider_layout(
-            node.cursor_agents, r.w, lw, gap, metrics.scanner_share_percent, 0.0f, metrics.person_bubble_max_percent);
-        if (node.cursor_look == sync::CursorLook::Pulse && krl.clipped && krl.overflow_count > 0) {
-            for (int pass = 0; pass < 2; ++pass) {
-                const KnightRiderLayout next = compute_knight_rider_layout(
-                    node.cursor_agents, r.w, lw, gap, metrics.scanner_share_percent,
-                    measure_badge(krl.overflow_count), metrics.person_bubble_max_percent);
-                const bool same = (next.rendered_lamps == krl.rendered_lamps && next.above == krl.above);
-                krl = next;
-                if (same) break;
-            }
-        }
-        const std::uint32_t lamps = krl.rendered_lamps;
-        const std::uint32_t active_lamp = static_cast<std::uint32_t>(anim_step % lamps);
-        for (std::uint32_t l = 0; l < lamps; ++l) {
-            const float lx = r.x + static_cast<float>(l) * (lw + gap);
-            const float glow = (node.cursor_look == sync::CursorLook::Pulse) ? (l == active_lamp ? 1.0f : 0.35f) : 0.0f;
-            push_cmd(DrawCmd{DrawCmdKind::KnightRiderLamp, Rect{lx, r.y, lw, lh}, 3.36f * metrics.zoom_k, 1.0f,
-                             node.style.accent_rgba, static_cast<std::uint32_t>(node.cursor_look), idx, l, glow, 0.0f, 0.0f, {}, TextAlign::Start});
-        }
-        if (krl.clipped && krl.overflow_count > 0 && node.cursor_look == sync::CursorLook::Pulse) {
-            char* popup_buf = arena_.alloc_raw_array<char>(16);
-            std::string_view popup_sv;
-            if (popup_buf != nullptr) {
-                char rev[12]{};
-                std::size_t rlen = 0;
-                std::uint32_t v = krl.overflow_count;
-                do {
-                    rev[rlen++] = static_cast<char>('0' + (v % 10u));
-                    v /= 10u;
-                } while (v > 0 && rlen < sizeof(rev));
-                popup_buf[0] = '+';
-                for (std::size_t k = 0; k < rlen; ++k) {
-                    popup_buf[1 + k] = rev[rlen - 1 - k];
-                }
-                popup_sv = std::string_view(popup_buf, 1u + rlen);
-            }
-            const float pill_w = std::max(28.0f * metrics.zoom_k,
-                                          static_cast<float>(popup_sv.size()) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);
-            const float pill_x = r.x + krl.bar_width_pt + 6.0f * metrics.zoom_k;
-            push_cmd(DrawCmd{DrawCmdKind::BadgePill, Rect{pill_x, r.y, pill_w, lh}, 6.0f * metrics.zoom_k, 0.0f,
-                             0x282A2EFFu, 0xAEB5BFFFu, idx, krl.overflow_count, 0.0f, 0.0f, 0.0f, popup_sv, TextAlign::Center});
-        }
-        break;
-    }
     case WidgetKind::Meter: {
         const float pct = std::clamp(node.meter_value, 0.0f, 1.0f);
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, 1.0f, node.style.fill_rgba,
@@ -751,6 +784,80 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
     }
 }
 
+// Keep complete groups together across columns. At narrow widths the
+// description goes below its key. Only fully visible rows emit draw commands.
+void WidgetRenderer::paint_help(HelpSheet& help) {
+    const float w = last_vp_w_;
+    const float h = last_vp_h_;
+    const float margin = std::min({18.0f, w * 0.04f, h * 0.04f});
+    const float available = std::max(0.0f, w - 4 * margin);
+    const float gap = 24;
+    float keys = 0;
+    float labels = 0;
+    for (const auto& row : help.rows) {
+        keys = std::max(keys, 16.0f + 8 * static_cast<float>(row.key.size()));
+        labels = std::max(labels, 8.0f * static_cast<float>(row.label.size()));
+    }
+    const float desired = keys + 12 + labels;
+    const std::size_t columns = available >= 3 * desired + 2 * gap ? 3 : available >= 2 * desired + gap ? 2 : 1;
+    const float column_w = std::min(desired, available);
+    const bool stacked = column_w < desired;
+    help.line = stacked ? 46.0f : 26.0f;
+    const auto n = help.rows.size();
+    std::size_t cuts[4] = {0, n, n, n};
+    std::size_t col = 1;
+    for (std::size_t i = 1; i < n && col < columns; ++i) {
+        if (!help.rows[i].key.empty()) continue;
+        const auto target = n * col / columns;
+        std::size_t next = i + 1;
+        while (next < n && !help.rows[next].key.empty()) ++next;
+        if (i >= target || i + next >= 2 * target) cuts[col++] = i;
+    }
+    const auto used = col;
+    std::size_t longest = 0;
+    for (std::size_t i = 0; i < used; ++i) longest = std::max(longest, cuts[i+1] - cuts[i]);
+    const float body_h = static_cast<float>(longest) * help.line;
+    const float header = 32;
+    const float card_w = column_w * static_cast<float>(used) + gap * static_cast<float>(used - 1) + 2 * margin;
+    const float card_h = std::min(h - 2 * margin, body_h + header + 2 * margin);
+    const Rect card{(w - card_w) / 2, (h - card_h) / 2, card_w, card_h};
+    const float left = card.x + margin;
+    const float top = card.y + margin + header;
+    const float visible = std::max(0.0f, card_h - header - 2 * margin);
+    help.limit = std::max(0.0f, body_h - visible);
+    help.scroll = std::clamp(help.scroll, 0.0f, help.limit);
+    help.page = std::max(help.line, visible - help.line);
+    const auto text = [&](Rect box, std::string_view value, std::uint32_t ink) {
+        push_cmd(DrawCmd{DrawCmdKind::TextRun, box, 0, 0, ink, 0, kInvalidNode,
+                         0, 0, 0, 0, value, TextAlign::Start, true});
+    };
+    push_cmd(DrawCmd{DrawCmdKind::FillRect, {0, 0, w, h}, 0, 0, 0x00000080u, 0, kInvalidNode, 0, 0, 0, 0, {}});
+    push_cmd(DrawCmd{DrawCmdKind::RoundedRect, card, 12, 1, 0x0c0f13ffu, 0x46494effu,
+                     kInvalidNode, 0, 0, 0, 0, {}});
+    const float right = card.x + card.w - margin;
+    text({left, card.y + margin, std::max(0.0f, right - left - 96), 20}, "nexus help", 0xffffffffu);
+    text({std::max(left, right - 88), card.y + margin, std::min(88.0f, right - left), 20},
+         "[Esc] Close", 0xc8cbd0ffu);
+    for (std::size_t i = 0; i < used; ++i) {
+        const float x = left + static_cast<float>(i) * (column_w + gap);
+        for (std::size_t j = cuts[i]; j < cuts[i+1]; ++j) {
+            const float y = top + static_cast<float>(j - cuts[i]) * help.line - help.scroll;
+            if (y < top || y + help.line > top + visible + 0.01f) continue;
+            const auto& row = help.rows[j];
+            if (row.key.empty()) {
+                text({x, y, column_w, 22}, row.label, 0x86c5ffffu);
+                continue;
+            }
+            const float pill = std::min(column_w, 16.0f + 8 * static_cast<float>(row.key.size()));
+            push_cmd(DrawCmd{DrawCmdKind::RoundedRect, {x, y, pill, 22}, 5, 0, 0x303030ffu, 0,
+                             kInvalidNode, 0, 0, 0, 0, {}});
+            text({x + 8, y, std::max(0.0f, pill - 16), 22}, row.key, 0xffffffffu);
+            const float offset = stacked ? 0 : keys + 12;
+            text({x + offset, y + (stacked ? 22 : 0), column_w - offset, 22}, row.label, 0xf3f3f3ffu);
+        }
+    }
+}
+
 RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
                                            const DiagnosticBannerState* diagnostics,
                                            std::size_t diagnostic_count,
@@ -761,7 +868,8 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
                                            const SessionMenuOverlay* session_menu,
                                            const NativeTabStrip* tab_strip,
                                            std::string_view session_status,
-                                           bool session_status_error) {
+                                           bool session_status_error,
+                                           HelpSheet* help) {
     arena_.reset();
     composer_zoom_ = metrics.zoom_k;
     last_vp_w_ = std::max(1.0f, metrics.viewport_w);
@@ -818,7 +926,7 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
         return out;
     }
 
-    popup_active_in_frame_ = question != nullptr || has_open_menu_or_popup(tree);
+    popup_active_in_frame_ = help != nullptr || question != nullptr || has_open_menu_or_popup(tree);
 
     Rect content_bounds{
         metrics.content_left,
@@ -911,7 +1019,7 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
             }
             const auto pip_color = row.cursor == sync::CursorLook::Pulse ? blue :
                                    row.cursor == sync::CursorLook::Red ? red : grey;
-            if (r.w >= 52.0f && r.h >= 8.0f) {
+            if (row.cursor != sync::CursorLook::None && r.w >= 52.0f && r.h >= 8.0f) {
                 const Rect pip{r.x + 14.0f, r.y + (r.h - 8.0f) * 0.5f, 8.0f, 8.0f};
                 const auto pip_kind = row.cursor == sync::CursorLook::Outline ?
                                       DrawCmdKind::StrokeRect : DrawCmdKind::RoundedRect;
@@ -940,6 +1048,7 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
                          style.text_rgba, 0, kInvalidNode, 0, 0, 0, 0, question->title, TextAlign::Center});
     }
 
+    if (help) paint_help(*help);
     out.locked = false;
     out.content_blanked = false;
     out.node_count = n;

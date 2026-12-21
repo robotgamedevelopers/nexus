@@ -12,7 +12,7 @@ ExpectedLook(pending, trying, broken, liveWork, credits, linkLost) ==
     IF linkLost THEN "outline"
     ELSE IF broken /\ ~liveWork THEN "red"
     ELSE IF trying THEN "pulse"
-    ELSE IF credits THEN "none"
+    ELSE IF credits THEN "red"
     ELSE IF pending THEN "pulse"
     ELSE "grey"
 
@@ -28,7 +28,7 @@ ValidRecord(r) ==
     /\ (r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
            (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
     /\ (~r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
-           (r.winLook = "none" /\ r.srvLook = "none" /\ r.act = "idle")
+           (r.winLook = "red" /\ r.srvLook = "red" /\ r.act = "idle")
     /\ (~r.linkLost) => (r.winLook = r.srvLook)
 
 Init ==

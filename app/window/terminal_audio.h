@@ -203,6 +203,9 @@ public:
 
     void set_sink(SinkFn sink) { sink_ = std::move(sink); }
     void set_slot(CueSlot slot, CueSpec spec);
+    // Resolve the selected conversation at cue time, including the first sound after a tab change.
+    void set_conversation_quiet(std::function<bool()> quiet) { quiet_ = std::move(quiet); }
+    bool conversation_quiet() const { return quiet_ && quiet_(); }
     void set_muted(bool muted) noexcept { muted_ = muted; }
     bool muted() const noexcept { return muted_; }
 
@@ -222,6 +225,7 @@ private:
         default_cue_for(CueSlot::Startup), default_cue_for(CueSlot::SignIn),
     };
     SinkFn sink_;
+    std::function<bool()> quiet_;
     bool muted_ = false;
     double last_play_sec_ = -10.0;
     std::uint64_t played_count_ = 0;

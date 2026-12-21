@@ -108,6 +108,18 @@ public:
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
+    // Muse admits host commands independently of provider rate limits. Only track
+    // actual writes, never the speculative encodings used for size checks.
+    enum class MuseCall { Initialize, Session, Start, Steer, Interrupt };
+    void muse_written(MuseCall call, std::uint64_t id, const std::string& line,
+                      std::uint64_t steer_id = 0, std::string_view text = {}, bool person = true);
+    std::optional<std::pair<std::string, bool>> muse_unadmitted_steer() const;
+    bool muse_opening() const;
+    bool muse_needs_session() const { return muse_init_ok_; }
+    bool muse_boot_failed() const { return muse_boot_failed_; }
+    bool muse_cancel_unadmitted();
+    Status muse_retry(std::uint64_t now_ms, std::uint64_t& next_id, std::string& line);
+
     // Decodes one native line from stdout into zero or more DriverMessages.
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out,
@@ -175,6 +187,8 @@ public:
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
+    const std::vector<std::string>& offered_models() const { return offered_models_; }
+    const std::map<std::string, std::string>& default_efforts() const { return default_efforts_; }
     std::size_t active_child_count() const { return active_children_.size(); }
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
@@ -249,6 +263,21 @@ private:
     std::set<std::string> claude_reported_messages_;
     std::string codex_turn_id_;
     std::string codex_last_closed_id_;
+    struct MuseRequest {
+        std::uint64_t id;
+        std::string line;
+        std::uint64_t steer_id;
+        std::optional<std::uint64_t> refused_ms;
+        std::uint64_t delay_ms = 0;
+        std::string steer_text;
+        bool person = true;
+    };
+    // At most one request per operation, tied to this process and never persisted.
+    std::map<MuseCall, MuseRequest> muse_requests_;
+    bool muse_tracking_ = false;
+    bool muse_stopping_ = false;
+    bool muse_init_ok_ = false;
+    bool muse_boot_failed_ = false;
     std::string muse_turn_id_;
     std::string muse_closed_turn_id_;
     std::optional<std::uint64_t> muse_retry_status_;

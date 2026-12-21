@@ -1,3 +1,4 @@
+#include "../common/agents_table.h"
 #include "../common/peer_question.h"
 #include "transcript.h"
 
@@ -599,8 +600,25 @@ std::size_t ordered_list_marker_len(std::string_view line) {
     return i + 2;
 }
 
+// A thematic break wins over a list marker, including when marker three
+// arrives in a later streaming delta.
+bool thematic_break(std::string_view content) noexcept {
+    if (content.size() < 3 || (content.front() != '-' && content.front() != '*' && content.front() != '_'))
+        return false;
+    std::size_t marks = 0;
+    for (const char c : content) {
+        if (c == content.front()) ++marks;
+        else if (c != ' ' && c != '\t' && c != '\r') return false;
+    }
+    return marks >= 3;
+}
+
 TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person, bool allow_image) {
     TranscriptBlock b;
+    if (thematic_break(trimmed)) {
+        b.kind = TranscriptBlockKind::ThematicBreak;
+        return b;
+    }
     if (allow_image && trimmed.rfind("![", 0) == 0 &&
         parse_inline_image_line(trimmed, b.image_alt, b.image_path)) {
         const auto& path = b.image_path;
@@ -812,6 +830,15 @@ ClipboardBundle copy_mixed_selection(const TranscriptSelection& sel, const std::
             any = true;
             continue;
         }
+        if (blk.kind == TranscriptBlockKind::ThematicBreak) {
+            if (first_block < i && i < last_block) {
+                if (!cb.markdown.empty()) cb.markdown += "\n\n";
+                cb.markdown += "---";
+                html_body += "<hr>";
+                any = true;
+            }
+            continue;
+        }
         const std::string& slice = blk.rendered_text;
         const std::size_t c0 = (i == first_block) ? std::min(slice.size(), first_char) : 0;
         std::size_t c1 = (i == last_block) ? std::min(slice.size(), last_char) : slice.size();
@@ -863,193 +890,20 @@ bool AnimationPolicy::may_animate() const noexcept {
 }
 
 std::string short_agent_model_name(std::string_view model) {
-    if (model.size() >= 4u && model.substr(model.size() - 4u) == "[1m]") {
-        model.remove_suffix(4u);
-    }
-    constexpr std::string_view kClaudePfx = "claude-";
-    if (model.size() <= kClaudePfx.size() || model.substr(0, kClaudePfx.size()) != kClaudePfx) {
-        return std::string(model);
-    }
-    std::string_view rest = model.substr(kClaudePfx.size());
-    std::vector<std::string> words;
-    std::vector<std::string> nums;
-    while (!rest.empty()) {
-        const std::size_t dash = rest.find('-');
-        const std::string_view part = (dash == std::string_view::npos) ? rest : rest.substr(0, dash);
-        if (!part.empty()) {
-            const bool all_digit = std::all_of(part.begin(), part.end(), [](unsigned char ch) {
-                return std::isdigit(ch) != 0;
-            });
-            if (all_digit) {
-                if (part.size() < 8u) nums.emplace_back(part);
-            } else {
-                std::string w(part);
-                w[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(w[0])));
-                words.push_back(std::move(w));
-            }
-        }
-        if (dash == std::string_view::npos) break;
-        rest.remove_prefix(dash + 1u);
-    }
-    std::string out;
-    for (const std::string& w : words) {
-        if (!out.empty()) out.push_back(' ');
-        out += w;
-    }
-    if (!nums.empty()) {
-        if (!out.empty()) out.push_back(' ');
-        for (std::size_t i = 0; i < nums.size(); ++i) {
-            if (i > 0) out.push_back('.');
-            out += nums[i];
-        }
-    }
-    return out;
+    return agents_table::short_agent_model_name(model);
 }
 
 std::string format_agents_table(const sync::SessionAgentsRecord& rec,
                                 const std::map<std::string, std::string>& default_efforts,
                                 const std::vector<std::string>& catalog_order) {
-    constexpr std::string_view kUnknown = "\xE2\x80\x94";  // "—"
-    const std::uint32_t total = std::min(rec.total_agents, sync::kMaxActiveAgents);
-    if (total == 0u) return "No agents at work";
-
-    const auto clean_choice = [](std::string_view v) -> std::string {
-        return (v == "default" || v == "selected") ? std::string{} : std::string(v);
-    };
-
-    std::vector<std::string> order;
-    order.reserve(catalog_order.size());
-    for (const std::string& m : catalog_order) {
-        if (!m.empty() && m != "default") order.push_back(m);
+    const auto total = std::min(rec.total_agents, sync::kMaxActiveAgents);
+    const auto child_count = std::min(rec.child_count, total);
+    std::vector<agents_table::Run> children;
+    for (std::size_t i = 0; i < child_count && i < rec.children.size(); ++i) {
+        children.push_back({rec.children[i].model, rec.children[i].effort});
     }
-
-    std::string parent_model = clean_choice(rec.parent_model);
-    std::string parent_effort = clean_choice(rec.parent_effort);
-    if (parent_model.empty() && !order.empty()) {
-        parent_model = order.front();
-    }
-    if (!parent_model.empty() && !order.empty() &&
-        std::find(order.begin(), order.end(), parent_model) == order.end() &&
-        std::all_of(parent_model.begin(), parent_model.end(),
-                    [](unsigned char ch) { return std::isalpha(ch) != 0; })) {
-        const std::string prefix = parent_model + "-";
-        for (const std::string& cand : order) {
-            if (cand.rfind(prefix, 0) == 0) {
-                parent_model = cand;
-                break;
-            }
-        }
-    }
-    if (parent_effort.empty() && !parent_model.empty()) {
-        const auto dit = default_efforts.find(parent_model);
-        if (dit != default_efforts.end()) {
-            parent_effort = clean_choice(dit->second);
-        }
-        if (parent_effort.empty() && rec.harness == "muse" && parent_model.rfind("muse-", 0) == 0) {
-            parent_effort = "high";
-        }
-    }
-
-    std::map<std::string, std::map<std::string, std::uint32_t>> rows;
-    std::set<std::string> seen_levels;
-    const auto add_agent = [&](const std::string& raw_model, const std::string& raw_effort) {
-        std::string model = raw_model;
-        if (model == "default" && !order.empty()) model = order.front();
-        std::string effort = raw_effort;
-        if (!model.empty() && effort.empty()) {
-            const auto dit = default_efforts.find(model);
-            if (dit != default_efforts.end()) effort = dit->second;
-        }
-        const std::string name = model.empty() ? std::string(kUnknown) : short_agent_model_name(model);
-        const std::string level = effort.empty() ? std::string(kUnknown) : effort;
-        rows[name][level] += 1u;
-        seen_levels.insert(level);
-    };
-
-    const std::uint32_t child_count = std::min(rec.child_count, total);
-    const std::uint32_t parents = total - child_count;
-    for (std::uint32_t i = 0; i < parents; ++i) {
-        add_agent(parent_model, parent_effort);
-    }
-    for (std::uint32_t i = 0; i < child_count; ++i) {
-        if (i < rec.children.size()) {
-            add_agent(rec.children[i].model, rec.children[i].effort);
-        } else {
-            add_agent(std::string{}, std::string{});
-        }
-    }
-
-    static const char* const kEffortOrder[] = {"none", "minimal", "low", "medium", "high", "xhigh", "max"};
-    std::vector<std::string> columns;
-    bool any_known = false;
-    for (const std::string& lv : seen_levels) {
-        if (lv != kUnknown) {
-            any_known = true;
-            break;
-        }
-    }
-    if (any_known) {
-        for (const char* std_lv : kEffortOrder) {
-            if (seen_levels.count(std_lv) > 0) columns.emplace_back(std_lv);
-        }
-        for (const std::string& lv : seen_levels) {
-            if (lv == kUnknown) continue;
-            if (std::find(columns.begin(), columns.end(), lv) == columns.end()) {
-                columns.push_back(lv);
-            }
-        }
-        if (seen_levels.count(std::string(kUnknown)) > 0) {
-            columns.emplace_back(kUnknown);
-        }
-    }
-
-    struct RowOut {
-        std::string name;
-        std::uint32_t count = 0;
-        const std::map<std::string, std::uint32_t>* levels = nullptr;
-    };
-    std::vector<RowOut> sorted;
-    sorted.reserve(rows.size());
-    for (const auto& kv : rows) {
-        std::uint32_t sum = 0;
-        for (const auto& lk : kv.second) sum += lk.second;
-        sorted.push_back(RowOut{kv.first, sum, &kv.second});
-    }
-    std::sort(sorted.begin(), sorted.end(), [](const RowOut& a, const RowOut& b) {
-        if (a.count != b.count) return a.count > b.count;
-        return a.name < b.name;
-    });
-
-    std::string out = "| Model | Agents";
-    for (const std::string& col : columns) {
-        out += " | " + col;
-    }
-    out += " |\n|:--|:-:";
-    for (std::size_t i = 0; i < columns.size(); ++i) {
-        out += "|:-:";
-    }
-    out += "|";
-    for (const RowOut& r : sorted) {
-        out += "\n| " + r.name + " | " + std::to_string(r.count);
-        for (const std::string& col : columns) {
-            const auto it = r.levels->find(col);
-            out += " | ";
-            if (it != r.levels->end() && it->second > 0u) out += std::to_string(it->second);
-        }
-        out += " |";
-    }
-    out += "\n| **Total** | ==**" + std::to_string(total) + "**==";
-    for (const std::string& col : columns) {
-        std::uint32_t col_sum = 0;
-        for (const RowOut& r : sorted) {
-            const auto it = r.levels->find(col);
-            if (it != r.levels->end()) col_sum += it->second;
-        }
-        out += " | ";
-        if (col_sum > 0u) out += "**" + std::to_string(col_sum) + "**";
-    }
-    out += " |";
-    return out;
+    return agents_table::format(rec.harness, {rec.parent_model, rec.parent_effort}, total - child_count,
+                                child_count, children, default_efforts, catalog_order);
 }
 
 std::string format_antigravity_usage(const sync::SessionMeter& meter) {
@@ -1264,11 +1118,87 @@ void SessionTranscript::clear() {
 
 namespace {
 
+std::string_view last_path_component(std::string_view path) {
+    auto end = path.find_last_not_of("/\\");
+    if (end == path.npos || path.empty() || path.front() == '{' || path.front() == '[') return {};
+    path = path.substr(0, end + 1);
+    return path.substr(path.find_last_of("/\\") + 1);
+}
+
+// Read the filename from a simple tail command for display. Never interpret or run the command.
+std::string tail_filename(std::string_view command) {
+    if (command.substr(0, 5) != "tail ") return {};
+    std::string word, file;
+    char quote = 0;
+    bool skipCount = false;
+    for (std::size_t i = 5; i <= command.size(); ++i) {
+        const char c = i < command.size() ? command[i] : ' ';
+        if (quote && c == quote) { quote = 0; continue; }
+        if (!quote && (c == '\'' || c == '"')) { quote = c; continue; }
+        if (c == '\\' && quote != '\'' && i + 1 < command.size()) { word += command[++i]; continue; }
+        const bool stop = !quote && (c == '|' || c == ';' || c == '&');
+        if (quote || (!stop && c != ' ' && c != '\t')) { word += c; continue; }
+        if (!word.empty()) {
+            if (skipCount) skipCount = false;
+            else if (word == "-n" || word == "-c") skipCount = true;
+            else if (word[0] != '-') {
+                if (!file.empty()) return {};
+                file = last_path_component(word);
+            }
+            word.clear();
+        }
+        if (stop) break;
+    }
+    return quote ? std::string{} : file;
+}
+
+std::string compact_tool_label(std::string_view format, std::string_view detail) {
+    const auto start = format.find('{');
+    if (start == format.npos) return std::string(format);
+    const auto field = format.substr(start);
+    std::string value;
+    if (field == "{filename}") value = last_path_component(detail);
+    else if (field == "{tail_file}") value = tail_filename(detail);
+    else if (field == "{selection}" && detail.substr(0, 7) == "select:") value = detail.substr(7);
+    auto label = std::string(format.substr(0, start));
+    if (value.empty() && !label.empty() && label.back() == ' ') label.pop_back();
+    return label + value;
+}
+
+std::string tool_line(std::string_view summary, const HideModeConfig& cfg, std::size_t columns) {
+    const auto separator = summary.find(": ");
+    std::string label;
+    if (separator == summary.npos) {
+        label = summary;
+    } else {
+        const std::string name(summary.substr(0, separator));
+        const auto detail = summary.substr(separator + 2);
+        const auto preview = cfg.tool_previews.find(name);
+        const auto prompt = cfg.tool_prompts.find(name);
+        if (preview != cfg.tool_previews.end()) label = compact_tool_label(preview->second, detail);
+        else if (prompt != cfg.tool_prompts.end()) label = prompt->second + std::string(detail);
+        else label = summary;
+    }
+    // One work line, clipped at a whole glyph. Retain the unabridged
+    // record in entries_ for a wider viewport or profile change.
+    std::size_t end = 0;
+    while (end < label.size() && label[end] != '\n' && label[end] != '\r') {
+        if ((static_cast<unsigned char>(label[end]) & 0xc0u) != 0x80u) {
+            if (columns == 0) break;
+            --columns;
+        }
+        ++end;
+    }
+    label.resize(end);
+    return label;
+}
+
 bool same_viewport_filter(const HideModeConfig& a, const HideModeConfig& b) {
     return a.enabled == b.enabled && a.peer_talk == b.peer_talk &&
            a.kinds == b.kinds && a.notice_fragments == b.notice_fragments &&
            a.hidden_tool_prefixes == b.hidden_tool_prefixes &&
-           a.show_tools == b.show_tools && a.show_notices == b.show_notices;
+           a.show_tools == b.show_tools && a.show_notices == b.show_notices &&
+           a.tool_previews == b.tool_previews && a.tool_prompts == b.tool_prompts && a.work_lines == b.work_lines;
 }
 
 }  // namespace
@@ -1295,15 +1225,21 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
         const auto front = line.find_first_not_of(" \t");
         const auto content = front == std::string_view::npos ? std::string_view{} : line.substr(front);
         MarkdownFence state{scan.fence_marker, scan.fence_length};
-        const bool fence = markdown && advance_markdown_fence(content, state);
+        // Keep literal fences in person/notice text, while shielding dashes inside.
+        const bool fence_marker = advance_markdown_fence(content, state);
+        const bool fence = markdown && fence_marker;
         scan.fence_marker = state.marker;
         scan.fence_length = state.length;
-        auto kind = state.length != 0 ? TranscriptBlockKind::CodeBlock : TranscriptBlockKind::Paragraph;
+        auto kind = markdown && state.length != 0 ? TranscriptBlockKind::CodeBlock : TranscriptBlockKind::Paragraph;
         std::string rendered;
         std::string poster_path;
         bool transformed = false;
         const auto marker = markdown && !fence && state.length == 0 ? ordered_list_marker_len(content) : 0;
-        if (markdown && state.length == 0 && !fence && !content.empty() &&
+        if (state.length == 0 && !fence_marker && thematic_break(content)) {
+            kind = TranscriptBlockKind::ThematicBreak;
+            line = {};
+            transformed = true;
+        } else if (markdown && state.length == 0 && !fence && !content.empty() &&
             (marker != 0 || content[0] == '#' || content[0] == '>' || content.rfind("- ", 0) == 0 ||
              content.rfind("* ", 0) == 0 || content.rfind("![", 0) == 0 ||
              content.find_first_of("$`") != std::string_view::npos)) {
@@ -1604,6 +1540,24 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
             } else if (cfg.hides_entry(entry)) {
                 continue;
             }
+            if (entry.kind == TranscriptEntryKind::Tool) {
+                // The last few visible tools form one work group. Replacing the
+                // oldest row here keeps an appended delta identical to replay.
+                const auto limit = std::clamp<std::size_t>(cfg.work_lines, 1, 20);
+                if (viewport_lines_.size() >= limit) {
+                    const auto first = viewport_lines_.end() - static_cast<std::ptrdiff_t>(limit);
+                    if (std::all_of(first, viewport_lines_.end(), [&](const IndexedLine& row) {
+                            return entries_[row.entry_index].kind == TranscriptEntryKind::Tool;
+                        })) {
+                        viewport_lines_.erase(first);
+                    }
+                }
+                const auto label = tool_line(entry.text, cfg, columns);
+                viewport_projections_[i] = {viewport_text_.size(), label.size(), true};
+                viewport_text_ += label;
+                viewport_lines_.push_back({i, 0, label.size(), TranscriptBlockKind::Paragraph});
+                continue;
+            }
             // The usage title is a wire marker. Copy and Find must see the
             // same rows as the viewport, while the saved notice stays intact.
             constexpr std::string_view marker = "**Usage**\n";
@@ -1771,6 +1725,7 @@ std::optional<SessionTranscript::SelectionPoint> SessionTranscript::viewport_sel
 }
 
 bool SessionTranscript::begin_viewport_selection(std::size_t line, float x) noexcept {
+    if (viewport_line_kind(line) == TranscriptBlockKind::ThematicBreak) return false;
     const auto point = viewport_selection_point(line, x);
     if (!point) return false;
     viewport_selection_.emplace(*point, *point);
@@ -1817,10 +1772,24 @@ ClipboardBundle SessionTranscript::copy_viewport_selection() const {
         const auto start = index == first.first ? first.second : 0;
         const auto length = index == last.first ? last.second - start : text.size() - start;
         if (start > text.size() || length > text.size() - start) return {};
+        // Dividers have zero display bytes. Reinsert the Markdown marker
+        // only for a selection crossing the divider, never in plain text.
+        const auto next = find_entry(index + 1);
+        std::size_t from = start;
+        for (auto it = row; it != next; ++it) {
+            if (it->kind != TranscriptBlockKind::ThematicBreak || it->begin < start ||
+                it->begin >= start + length) continue;
+            if (bundle.markdown.empty()) bundle.markdown = bundle.plain_text;
+            bundle.markdown.append(text.substr(from, it->begin - from));
+            bundle.markdown += "---";
+            from = it->begin;
+        }
+        if (!bundle.markdown.empty()) bundle.markdown.append(text.substr(from, start + length - from));
         bundle.plain_text.append(text.substr(start, length));
         if (index == last.first) break;
         bundle.plain_text += '\n';
-        row = find_entry(index + 1);
+        if (!bundle.markdown.empty()) bundle.markdown += '\n';
+        row = next;
     }
     bundle.has_content = !bundle.plain_text.empty();
     return bundle;
@@ -2215,14 +2184,15 @@ void KnightRiderBar::apply_sync_cursor(sync::CursorState state,
                                        bool suppressed_reset) noexcept {
     raw_state_ = state;
     agents_ = std::min(active_agents, kMaxActiveAgents);
-    if (state != sync::CursorState::Idle && state != sync::CursorState::None) {
+    const bool at_rest = state == sync::CursorState::Idle || state == sync::CursorState::None ||
+                         state == sync::CursorState::OutOfCredits;
+    if (!at_rest) {
         optimistic_working_ = false;
     }
     if (!suppressed_reset && raw_state_ == sync::CursorState::None && !optimistic_working_) {
         phase_sec_ = 0.0;
     }
-    const bool keep_optimistic =
-        optimistic_working_ && (state == sync::CursorState::Idle || state == sync::CursorState::None);
+    const bool keep_optimistic = optimistic_working_ && at_rest;
     state_.cursor_state = keep_optimistic ? sync::CursorState::Busy : raw_state_;
     state_.look = sync::cursor_look(state_.cursor_state);
     recompute_layout();
@@ -2239,7 +2209,8 @@ void KnightRiderBar::apply_window_sync(const sync::WindowSync& win,
 
 void KnightRiderBar::on_optimistic_prompt_send() noexcept {
     optimistic_working_ = true;
-    if (raw_state_ == sync::CursorState::Idle || raw_state_ == sync::CursorState::None) {
+    if (raw_state_ == sync::CursorState::Idle || raw_state_ == sync::CursorState::None ||
+        raw_state_ == sync::CursorState::OutOfCredits) {
         state_.cursor_state = sync::CursorState::Busy;
         state_.look = sync::CursorLook::Pulse;
         recompute_layout();

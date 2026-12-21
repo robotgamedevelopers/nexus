@@ -6,12 +6,13 @@
 // isError and text, the Grok batch line of nexus_health, which workers started, whether a restarted driver ended the
 // old one's workers, and the session/new params of a Grok parent and its child worker.
 //
-// Usage: v1_parity_child_batch_test [cases.json]. Exit 0 when every case passes, 1 when any fails, 2 when the
+// Usage: v1_parity_child_batch_test [--current-v1] [cases.json]. Exit 0 when every case passes, 1 when any fails, 2 when the
 // fixture cannot be read. No real time, socket or network: the clock is the rig's, the workers are scripted.
 #include "tests/behaviour/v1-parity/child-batch/binding.h"
 
 #include "app/broker/json.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,10 @@
 
 #ifndef NEXUS_V1_PARITY_CHILD_BATCH_CASES
 #define NEXUS_V1_PARITY_CHILD_BATCH_CASES "tests/fixtures/v1-parity/child-batch/cases.json"
+#endif
+
+#ifndef NEXUS_CURRENT_CHILD_BATCH_CASES
+#define NEXUS_CURRENT_CHILD_BATCH_CASES "tests/fixtures/v1-parity/child-batch/current.json"
 #endif
 
 namespace {
@@ -190,7 +195,7 @@ cb::Rig rig_of(const JsonValue& fixture, const std::string& harness, const std::
 }
 
 // The tool as v1 lists it to a Grok AI: name and input schema (grok_batch.tool_spec, tools.json).
-void check_tool(const JsonValue& fixture, const std::string& home) {
+void check_tool(const JsonValue& fixture, const std::string& home, bool current) {
     auto b = cb::make_v2_binding();
     const JsonValue* tool = fixture.find("tool");
     const std::string name = string_of(*tool, "name");
@@ -204,12 +209,14 @@ void check_tool(const JsonValue& fixture, const std::string& home) {
             if (string_of(t, "name") == name) found = &t;
         if (found == nullptr) {
             why = "tools/list for a Grok AI has no " + name;
+        } else if (current && string_of(*found, "description") != string_of(*tool, "description")) {
+            why = "the Grok tool description differs from v1";
         } else if (const JsonValue* schema = found->find("inputSchema");
                    schema == nullptr || !same_json(*schema, *tool->find("inputSchema"))) {
             why = "its inputSchema is not v1's: " + (schema ? dump_json(*schema) : std::string("none"));
         }
     }
-    record("tool/listed-for-grok-with-v1-schema", why);
+    record(current ? "tool/current-v1-except-retired-maxItems" : "tool/listed-for-grok-with-v1-schema", why);
 
     // v1 serves it to a Grok AI alone (project_tools.py:796-797, driver.py:1554).
     auto other = cb::make_v2_binding();
@@ -331,6 +338,91 @@ std::string run_step(Session& s, cb::Binding& b, const JsonValue& step, std::siz
     return why.empty() ? why : at + why;
 }
 
+// #2128 accepts the 257-task request that formerly left the malformed-calls rig empty.
+// Replay it on a separate conversation so the subsequent empty-state assertions still run.
+std::string capacity_case(cb::Binding& b, cb::Rig rig, const JsonValue& args, const JsonValue& expected,
+                          const std::string& prefix) {
+    if (rig.home.empty()) return "no temporary home";
+    if (auto why = b.open(rig); !why.empty()) return why;
+    Session s(b);
+    std::string text;
+    bool error = false;
+    if (auto why = s.call("nexus_child_batch", args, error, text); !why.empty()) return why;
+    if (error) return "submit refused: " + text;
+    const auto want = string_of(expected, "text");
+    if (text != want) return "submit: " + first_difference(want, text);
+    for (int refill = 0; refill <= 1; ++refill) {
+        if (refill) {
+            if (auto why = b.finish(prefix + "1", "done"); !why.empty()) return why;
+        }
+        std::vector<std::string> started;
+        if (auto why = b.started(started); !why.empty()) return why;
+        if (started.size() != static_cast<std::size_t>(rig.ceiling + refill))
+            return "wrong number of worker starts: " + std::to_string(started.size());
+        for (std::size_t i = 0; i < started.size(); ++i) {
+            if (started[i] != prefix + std::to_string(i + 1))
+                return "unexpected worker at position " + std::to_string(i + 1) + ": " + started[i];
+        }
+        if (auto why = s.call("nexus_health", JsonValue::make_object(), error, text); !why.empty()) return why;
+        const auto health = string_of(expected, refill ? "refilled" : "health");
+        if (error || health.empty() || text.find(health) == std::string::npos) return "expected " + health + ", got " + text;
+    }
+    return {};
+}
+
+void check_capacity(const JsonValue& fixture, const JsonValue& args, const JsonValue& expected, bool large) {
+    auto rig = rig_of(fixture, "grok", make_home());
+    if (large) rig.ceiling = 1024;
+    auto b = cb::make_v2_binding();
+    record(large ? "scenario/1500-submitted-1024-running-476-queued" : "scenario/257-accepted",
+           capacity_case(*b, rig, args, expected, large ? "t" : "b1-t"));
+    b.reset();
+    std::error_code ec;
+    if (!rig.home.empty()) std::filesystem::remove_all(rig.home, ec);
+}
+
+bool apply_current(JsonValue& fixture, JsonValue& current) {
+    if (string_of(current, "commit") != "73f5e722be593105b259122f5c041f9faf5f77de") return false;
+    // The pinned catalog still lists maxItems=256. Preserve the exact snapshot in current.json,
+    // but require v2's schema to allow the submissions that v1 #2128 accepts at runtime.
+    JsonValue* tool = current.mutable_find("tool");
+    JsonValue* schema = tool ? tool->mutable_find("inputSchema") : nullptr;
+    JsonValue* props = schema ? schema->mutable_find("properties") : nullptr;
+    JsonValue* tasks = props ? props->mutable_find("tasks") : nullptr;
+    std::int64_t cap = 0;
+    if (!tasks || !tasks->get_int("maxItems", cap) || cap != 256 || !current.find("large") ||
+        !current.find("boundary") || string_of(*tool, "name") != "nexus_child_batch") return false;
+    auto& fields = tasks->object_val;
+    fields.erase(std::remove_if(fields.begin(), fields.end(), [](const auto& kv) { return kv.first == "maxItems"; }),
+                 fields.end());
+    fixture.set("tool", *tool);
+    auto* scenarios = fixture.mutable_find("scenarios");
+    if (!scenarios || scenarios->array_val.empty()) return false;
+    auto& invalid = scenarios->array_val.front();
+    auto* steps = invalid.mutable_find("steps");
+    if (string_of(invalid, "name") != "invalid-and-malformed-calls" || !steps || steps->array_val.size() <= 4)
+        return false;
+    auto& old = steps->array_val[4];
+    const auto* args = old.find("args");
+    if (!args || !args->find("tasks") || args->find("tasks")->array_val.size() != 257 ||
+        string_of(old, "text") != "submit accepts at most 256 tasks per batch (got 257).") return false;
+    check_capacity(fixture, *args, *current.find("boundary"), false);
+    steps->array_val.erase(steps->array_val.begin() + 4);
+
+    JsonValue many = JsonValue::make_array();
+    for (int i = 1; i <= 1500; ++i) {
+        JsonValue task = JsonValue::make_object();
+        task.set("id", JsonValue::make_string("t" + std::to_string(i)));
+        task.set("prompt", JsonValue::make_string("work " + std::to_string(i)));
+        many.array_val.push_back(std::move(task));
+    }
+    JsonValue submit = JsonValue::make_object();
+    submit.set("action", JsonValue::make_string("submit"));
+    submit.set("tasks", std::move(many));
+    check_capacity(fixture, submit, *current.find("large"), true);
+    return true;
+}
+
 void check_scenarios(const JsonValue& fixture) {
     for (const auto& sc : fixture.find("scenarios")->array_val) {
         const std::string home = make_home();
@@ -349,7 +441,9 @@ void check_scenarios(const JsonValue& fixture) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_CHILD_BATCH_CASES;
+    const bool current = argc > 1 && std::string(argv[1]) == "--current-v1";
+    const int file_arg = current ? 2 : 1;
+    const std::string path = argc > file_arg ? argv[file_arg] : NEXUS_V1_PARITY_CHILD_BATCH_CASES;
     std::ifstream in(path, std::ios::binary);
     std::stringstream buf;
     buf << in.rdbuf();
@@ -361,8 +455,18 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (current) {
+        std::ifstream input(NEXUS_CURRENT_CHILD_BATCH_CASES, std::ios::binary);
+        std::stringstream data;
+        data << input.rdbuf();
+        JsonValue update;
+        if (!input || !parse_json(data.str(), update, why, true, 16u << 20) || !apply_current(fixture, update)) {
+            std::cerr << "Invalid child-batch fixture for v1 #2128: " << why << "\n";
+            return 2;
+        }
+    }
     const std::string home = make_home();
-    check_tool(fixture, home);
+    check_tool(fixture, home, current);
     std::error_code ec;
     if (!home.empty()) std::filesystem::remove_all(home, ec);
     check_session_new(fixture);

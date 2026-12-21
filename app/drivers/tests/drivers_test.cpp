@@ -750,6 +750,10 @@ void test_json_parser_and_protocol() {
     CHECK(ca.labels.size() == 2);
     CHECK(ca.labels[0] == "child line1");
     CHECK(ca.labels[1].size() == proto::kMaxChildLabel);
+    const std::string prefix(proto::kMaxChildLabel - 1, 'x');
+    CHECK(proto::sanitize_child_label(prefix + "\xe2\x82\xac") == prefix);
+    CHECK(proto::sanitize_child_label(prefix.substr(2) + "\xe2\x82\xac!") ==
+          prefix.substr(2) + "\xe2\x82\xac");
     CHECK(proto::kMaxChildLabels == 1024);
     CHECK(proto::kMaxChildModel == 128);
 
@@ -2271,6 +2275,105 @@ std::vector<std::uint8_t> make_png(std::uint32_t w, std::uint32_t h) {
     return out;
 }
 
+void test_muse_admission_keeps_turn_and_children() {
+    const TempDir tmp("muse-admission");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "admission", st::OpenOptions{}, store).is_ok());
+    std::vector<JsonValue> requests;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue req;
+        CHECK(parse_json(line, req).is_ok());
+        if (req.get("id")) requests.push_back(std::move(req));
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-muse", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "muse";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Muse;
+    cfg.binary = "/bin/muse";
+    cfg.project_dir = tmp.path.string();
+    cfg.account_home = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "run once").is_ok());
+    const auto poll = [&](std::uint64_t now) { CHECK(mgr->poll_session(cfg.session_id, 0, now).is_ok()); };
+    const auto reply = [&](unsigned id, const std::string& body) {
+        host.enqueue_stdout_all("{\"id\":" + std::to_string(id) + "," + body + "}");
+    };
+    const std::string busy = R"("error":{"code":-32001,"message":"host command admission capacity 4 is exhausted"})";
+    CHECK(requests.size() == 1 && mgr->session(cfg.session_id)->open_turn == 0);
+    reply(1, R"("result":{})");
+    poll(50);
+    reply(2, R"("result":{"session":{"sessionId":"s"}})");
+    poll(100);
+    CHECK(requests.size() == 3 && mgr->session(cfg.session_id)->open_turn == 1);
+    const auto pid = mgr->driver_pid(cfg.session_id);
+    reply(3, busy);
+    poll(200);
+    host.enqueue_stdout_all(
+        R"({"method":"item/started","params":{"item":{"kind":"subagent","itemId":"s1","agentPath":"main/general-purpose/1","role":"general-purpose","status":"inProgress","controlStatus":"running"}}})");
+    reply(3, busy); // repeated response cannot extend the backoff
+    reply(999, busy);
+    poll(449);
+    CHECK(requests.size() == 3);
+    CHECK(mgr->session(cfg.session_id)->child_count == 1);
+    poll(450);
+    CHECK(requests.size() == 4);
+    if (requests.size() != 4) return;
+    const auto* first = requests[2].get("params");
+    const auto* retry = requests[3].get("params");
+    CHECK(first && retry && retry->get_str("sessionId") == "s");
+    if (!first || !retry) return;
+    CHECK(first->get_str("commandId") && first->get_str("commandId") != retry->get_str("commandId"));
+    CHECK(first->get("input") && retry->get("input") && *first->get("input") == *retry->get("input"));
+    reply(3, busy);
+    reply(4, R"("result":{"turnId":"active"})");
+    poll(500);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "first", true, nullptr, 510).is_ok());
+    reply(5, R"("error":{"data":{"kind":"backpressured"}})");
+    poll(520);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "second", true, nullptr, 525).is_ok());
+    poll(769);
+    CHECK(requests.size() == 5);
+    poll(770);
+    CHECK(requests.size() == 6);
+    if (requests.size() != 6) return;
+    CHECK(requests[5].get_str("method") == "turn/steer");
+    CHECK(requests[5].dump().find("first") != std::string::npos);
+    CHECK(requests[5].get("params") && requests[5].get("params")->get_str("expectedTurnId") == "active");
+    reply(6, R"("result":{})");
+    poll(800);
+    CHECK(requests.size() == 7 && requests.back().dump().find("second") != std::string::npos);
+    reply(7, R"("result":{})");
+    reply(6, busy);
+    poll(9000);
+    CHECK(requests.size() == 7);
+    const auto* session = mgr->session(cfg.session_id);
+    CHECK(session->open_turn == 1 && !session->last_turn_errored && session->child_count == 1);
+    CHECK(session->delivered_steers.size() == 2);
+    CHECK(mgr->driver_pid(cfg.session_id) == pid);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "third", true, nullptr, 9001).is_ok());
+    reply(8, busy);
+    poll(9002);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "fourth", true, nullptr, 9003).is_ok());
+    host.enqueue_stdout_all(R"({"method":"turn/completed","params":{"sessionId":"s","turnId":"active","terminal":"completed"}})");
+    poll(9010);
+    CHECK(requests.size() == 9 && requests.back().get_str("method") == "turn/start");
+    CHECK(requests.back().dump().find("third") != std::string::npos);
+    session = mgr->session(cfg.session_id);
+    CHECK(session->open_turn == 2 && session->queue.size() == 1 && session->queue.front().text == "fourth");
+    reply(9, busy);
+    poll(9020);
+    CHECK(mgr->blank_slate(cfg.session_id).is_ok());
+    poll(9900);
+    CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+    CHECK(requests.size() == 10 && requests.back().get_str("method") == "turn/interrupt");
+    CHECK(mgr->session(cfg.session_id)->queue.empty());
+}
+
 void test_codex_failed_turn_keeps_driver_and_child() {
     const TempDir tmp("codex-turn-refusal");
     st::MemFs mem;
@@ -3037,6 +3140,66 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     std::printf("  PASS test_r244_antigravity_quota_usage_update_and_usage_report\n");
 }
 
+void test_agents_report_follows_active_turn_and_background_children() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "agents-report", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "agents-report", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "agents";
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Mock;
+    cfg.account_home = "/srv/fixture-account";
+    cfg.binary = "/bin/fixture";
+    cfg.model = "default";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    auto report = [&]() {
+        std::string text;
+        CHECK(mgr->submit_user_command(cfg.session_id, "/agents", &text).is_ok());
+        const auto& transcript = mgr->session(cfg.session_id)->transcript;
+        CHECK(!transcript.empty() && transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+              transcript.back().text == text);
+        return text;
+    };
+    CHECK(report() == "No agents at work");
+    CHECK(host.spawned_specs().empty());
+
+    HarnessCatalog catalog;
+    catalog.harness = Harness::Mock;
+    catalog.models.push_back({"claude-opus-5-5[1m]", {"medium"}, "medium", true});
+    CHECK(ModelCatalogStore::save(*store, catalog).is_ok());
+    std::uint64_t turn = 0;
+    CHECK(mgr->submit_prompt(cfg.session_id, "work", &turn, false).is_ok());
+    CHECK(turn != 0);
+    // Two runs with metadata plus one unlabelled worker. The open parent also counts.
+    host.enqueue_stdout_all(proto::encode_driver_message(
+        proto::ChildAgents{3, {}, false, {"my_model", "my_model"}, {"high", "high"}}));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+    CHECK(report() ==
+          "| Model | Agents | medium | high | — |\n"
+          "|:--|:-:|:-:|:-:|:-:|\n"
+          "| my\\_model | 2 |  | 2 |  |\n"
+          "| Opus 5.5 | 1 | 1 |  |  |\n"
+          "| — | 1 |  |  | 1 |\n"
+          "| **Total** | ==**4**== | **1** | **2** | **1** |");
+    CHECK(mgr->session(cfg.session_id)->open_turn == turn);
+    proto::Done done;
+    done.turn = turn;
+    done.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(done));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 2000).is_ok());
+    CHECK(report() ==
+          "| Model | Agents | high | — |\n"
+          "|:--|:-:|:-:|:-:|\n"
+          "| my\\_model | 2 | 2 |  |\n"
+          "| — | 1 |  | 1 |\n"
+          "| **Total** | ==**3**== | **2** | **1** |");
+    CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+    CHECK(host.spawned_specs().size() == 1u);
+}
+
 void test_r243_seal_growing_text_before_mid_turn_commands() {
     const TempDir tmp("r243");
     st::MemFs fs;
@@ -3159,8 +3322,11 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->poll_session("agy-silent", 0, 4000).is_ok());
     CHECK(mgr->session("agy-silent")->open_turn == 0);
     CHECK(!mgr->session("agy-silent")->driver_down);
-    CHECK(mgr->session("agy-silent")->transcript.size() == tr_before + 1);
-    CHECK(mgr->session("agy-silent")->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
+    const auto& tool_turn = mgr->session("agy-silent")->transcript;
+    CHECK(tool_turn.size() == tr_before + 2);
+    CHECK(tool_turn[tr_before].kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
+    CHECK(tool_turn.back().kind == SessionSnapshot::TranscriptItem::Kind::Tool);
+    CHECK(tool_turn.back().text == "nexus_bus_send");
 
     // 5. Whitespace on a CONTINUED chunk (after mid-turn command cut) MUST be preserved verbatim!
     CHECK(mgr->submit_prompt("agy-silent", "Stream with cut", nullptr, false).is_ok());
@@ -7323,12 +7489,14 @@ int main(int argc, char** argv) {
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
+        test_muse_admission_keeps_turn_and_children();
         test_codex_failed_turn_keeps_driver_and_child();
         test_codex_boot_waits_for_thread_before_first_prompt();
         test_codex_boot_timeout_preserves_queued_prompt();
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
         test_r244_antigravity_quota_usage_update_and_usage_report();
+        test_agents_report_follows_active_turn_and_background_children();
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();

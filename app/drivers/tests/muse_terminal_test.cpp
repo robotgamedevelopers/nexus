@@ -9,8 +9,32 @@ using namespace nexus::app::drivers;
 
 #define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (false)
 
+static void test_muse_admission_backoff() {
+    HarnessAdapter a(Harness::Muse);
+    std::vector<proto::DriverMessage> events;
+    a.begin_turn_context(1, "x", false, false, 0);
+    a.muse_written(HarnessAdapter::MuseCall::Start, 1, a.encode_turn_start(1, 1, "s", "x"));
+    std::uint64_t next = 2, now = 100;
+    std::string line;
+    for (const unsigned delay : {250u, 500u, 1000u, 2000u, 5000u, 5000u}) {
+        const auto response = "{\"id\":" + std::to_string(next - 1) +
+                              R"(,"error":{"code":-32031,"data":{"kind":"overloaded"}}})";
+        CHECK(a.feed_vendor_line(response, 1, events, now).is_ok() && events.empty());
+        now += delay;
+        CHECK(a.muse_retry(now - 1, next, line).is_ok() && line.empty());
+        CHECK(a.muse_retry(now, next, line).is_ok() && !line.empty());
+        CHECK(a.feed_vendor_line(response, 1, events, now).is_ok() && events.empty());
+        CHECK(a.muse_retry(now + 60000, next, line).is_ok() && line.empty());
+    }
+    const auto permanent = "{\"id\":" + std::to_string(next - 1) +
+                           R"(,"error":{"code":-32031,"data":{"retryable":false}}})";
+    CHECK(a.feed_vendor_line(permanent, 1, events, now).is_ok());
+    CHECK(a.muse_retry(now + 60000, next, line).is_ok() && line.empty());
+}
+
 int main() {
     try {
+        test_muse_admission_backoff();
         for (const auto status : {0, 429, 503, 529, 500}) {
             for (const std::string mode : {"failed", "quota", "progress", "unrelated",
                                            "replacement", "completed", "cancelled"}) {

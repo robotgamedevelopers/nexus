@@ -450,7 +450,7 @@ void UiAudioEngine::set_slot(CueSlot slot, CueSpec spec) {
 
 bool UiAudioEngine::play(CueSlot slot, bool draws_content, double now_sec, std::uint32_t sample_rate) {
     // Locked window invariant (client_lock.h): ZERO audio leaks while locked!
-    if (!draws_content || muted_) {
+    if (!draws_content || muted_ || conversation_quiet()) {
         ++suppressed_count_;
         return false;
     }

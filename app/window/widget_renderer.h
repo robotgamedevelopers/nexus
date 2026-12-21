@@ -152,6 +152,7 @@ struct WidgetNode {
     std::vector<float> series;      // Sparkline normalized [0..1] samples
     sync::CursorLook cursor_look = sync::CursorLook::Grey;
     std::uint32_t cursor_agents = 1;
+    float transcript_cursor_height = 0.0f;
     std::uint64_t session_id = 0;
 };
 
@@ -379,6 +380,19 @@ struct SessionMenuRow {
     bool highlighted = false;
 };
 
+struct HelpRow {
+    std::string key;  // empty for a group heading
+    std::string label;
+};
+
+struct HelpSheet {
+    std::vector<HelpRow> rows;
+    float scroll = 0;
+    float limit = 0;
+    float page = 0;
+    float line = 26;
+};
+
 struct SessionMenuOverlay {
     Rect bounds;
     std::vector<SessionMenuRow> rows;
@@ -412,7 +426,8 @@ public:
                                const SessionMenuOverlay* session_menu = nullptr,
                                const NativeTabStrip* tab_strip = nullptr,
                                std::string_view session_status = {},
-                               bool session_status_error = false);
+                               bool session_status_error = false,
+                               HelpSheet* help = nullptr);
 
     // O(1) spatial grid hit test over last rendered frame.
     const HitEntry* hit_test(float px, float py) const noexcept;
@@ -446,8 +461,11 @@ private:
                     std::size_t diagnostic_count,
                     const ResponsiveMetrics& metrics,
                     std::uint64_t anim_step);
+    void paint_cursor(const WidgetNode& node, std::uint32_t idx, Rect bounds,
+                      const ResponsiveMetrics& metrics, std::uint64_t anim_step);
     void paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect bounds);
     void push_cmd(const DrawCmd& cmd) noexcept;
+    void paint_help(HelpSheet& help);
     void push_hit(const HitEntry& hit) noexcept;
     void push_focus(std::uint32_t wid) noexcept;
 

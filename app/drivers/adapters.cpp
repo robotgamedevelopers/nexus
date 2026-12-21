@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <chrono>
+#include <random>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -22,6 +24,45 @@
 namespace nexus::app::drivers {
 
 namespace {
+
+// Muse MSP uses UUIDv7 for command IDs. JSON-RPC IDs are separately allocated
+// by the session manager and identify one attempt on this transport.
+std::string muse_command_id() {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    static thread_local std::random_device random;
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string id = "00000000-0000-7000-8000-000000000000";
+    auto stamp = static_cast<std::uint64_t>(ms);
+    for (int i = 12; i >= 0; --i) {
+        if (id[i] == '-') continue;
+        id[i] = hex[stamp & 15u];
+        stamp >>= 4;
+    }
+    for (std::size_t i = 15; i < id.size(); ++i) {
+        if (id[i] == '-') continue;
+        id[i] = hex[i == 19 ? 8u + (random() & 3u) : random() & 15u];
+    }
+    return id;
+}
+
+bool muse_admission_refused(const JsonValue& error) {
+    const auto* data = error.get("data");
+    if (data && data->get_bool("retryable") == false) return false;
+    const auto kind = data ? data->get_str("kind").value_or("") : "";
+    const auto code = error.get_i64("code");
+    if (kind == "overloaded" || kind == "backpressured" || code == -32001 || code == -32031) return true;
+    std::string message = error.get_str("message").value_or("");
+    for (char& c : message) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    constexpr std::string_view prefix = "admission capacity ", suffix = " is exhausted";
+    const auto at = message.find(prefix);
+    const auto word = [](unsigned char c) { return std::isalnum(c) || c == '_'; };
+    if (at == std::string::npos || (at && word(message[at - 1]))) return false;
+    const auto digits = at + prefix.size();
+    const auto end = message.find_first_not_of("0123456789", digits);
+    if (end == digits || end == std::string::npos || message.compare(end, suffix.size(), suffix) != 0) return false;
+    return end + suffix.size() == message.size() || !word(message[end + suffix.size()]);
+}
 
 bool is_valid_catalog_id(std::string_view s) {
     if (s.empty() || s.size() > 128) return false;
@@ -1688,6 +1729,10 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
 void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
+    if (harness_ == Harness::Muse) {
+        muse_stopping_ = false;
+        muse_requests_.erase(MuseCall::Interrupt);
+    }
     p0_req_id_ = p0_req_id;
     muse_turn_id_.clear();
     muse_retry_status_.reset();
@@ -1716,9 +1761,71 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     killed_conv_ids_.clear();
 }
 
+void HarnessAdapter::muse_written(MuseCall call, std::uint64_t id, const std::string& line,
+                                   std::uint64_t steer_id, std::string_view text, bool person) {
+    if (harness_ != Harness::Muse) return;
+    muse_tracking_ = true;
+    if (call == MuseCall::Initialize) {
+        muse_requests_.clear();
+        muse_boot_failed_ = false;
+        muse_init_ok_ = false;
+    }
+    if (call == MuseCall::Session) muse_init_ok_ = false;
+    muse_requests_.insert_or_assign(call, MuseRequest{id, line, steer_id, std::nullopt, 0,
+                                                      std::string(text), person});
+}
+
+std::optional<std::pair<std::string, bool>> HarnessAdapter::muse_unadmitted_steer() const {
+    const auto it = muse_requests_.find(MuseCall::Steer);
+    if (it == muse_requests_.end() || !it->second.refused_ms) return std::nullopt;
+    return std::make_pair(it->second.steer_text, it->second.person);
+}
+
+bool HarnessAdapter::muse_opening() const {
+    return muse_init_ok_ || muse_requests_.count(MuseCall::Initialize) || muse_requests_.count(MuseCall::Session);
+}
+
+bool HarnessAdapter::muse_cancel_unadmitted() {
+    if (harness_ != Harness::Muse) return false;
+    muse_stopping_ = true;
+    muse_requests_.erase(MuseCall::Steer);
+    const auto it = muse_requests_.find(MuseCall::Start);
+    if (it == muse_requests_.end() || !it->second.refused_ms) return false;
+    muse_requests_.erase(it);
+    return true;
+}
+
+Status HarnessAdapter::muse_retry(std::uint64_t now_ms, std::uint64_t& next_id, std::string& line) {
+    line.clear();
+    for (auto& [call, req] : muse_requests_) {
+        if (!req.refused_ms || now_ms < *req.refused_ms || now_ms - *req.refused_ms < req.delay_ms) continue;
+        // Consume the refusal before dispatch. Only a new matching error may authorize
+        // another attempt. Never retry on timeout, a failed write or transport loss.
+        req.refused_ms.reset();
+        JsonValue doc;
+        if (next_id > proto::kMaxInteger || !parse_json(req.line, doc).is_ok() || !doc.is_object())
+            return Status::failed("Cannot reconstruct a pending Muse command.");
+        auto& fields = *doc.as_object_mut();
+        auto& params = fields["params"];
+        if (params.get("commandId")) (*params.as_object_mut())["commandId"] = muse_command_id();
+        req.id = next_id++;
+        fields["id"] = req.id;
+        if (call == MuseCall::Start) p0_req_id_ = req.id;
+        req.line = doc.dump();
+        line = req.line;
+        break; // one retry per poll, never a blocking sleep on the stream
+    }
+    return Status::ok();
+}
+
 void HarnessAdapter::set_turn_active(bool v) {
     turn_active_ = v;
     if (!v) {
+        if (harness_ == Harness::Muse) {
+            muse_requests_.erase(MuseCall::Start);
+            muse_requests_.erase(MuseCall::Steer);
+            muse_requests_.erase(MuseCall::Interrupt);
+        }
         ahead_ = false;
         prompt_generating_ = false;
         saw_prompt_reply_ = false;
@@ -1772,6 +1879,8 @@ std::vector<std::string> HarnessAdapter::take_untaken_steers() {
 }
 
 bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
+    if (harness_ == Harness::Muse && muse_tracking_)
+        return !muse_stopping_ && !muse_requests_.count(MuseCall::Start) && !muse_requests_.count(MuseCall::Steer);
     if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return true;
     advance_clock(now_ms);
     return !prompt_generating_ && !handoff_pending();
@@ -1807,7 +1916,7 @@ void HarnessAdapter::on_steer_dispatched(std::uint64_t steer_id, bool person) {
             parent_tools_.clear();
             saw_prompt_reply_ = false;
         }
-    } else if (harness_ == Harness::Claude) {
+    } else if (harness_ == Harness::Claude || (harness_ == Harness::Muse && muse_tracking_)) {
         in_flight_steers_.insert(steer_id);
     } else {
         delivered_steers_.push_back(steer_id);
@@ -1945,6 +2054,7 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         JsonValue::Object p;
         p["workspaceRoot"] = std::string(cwd);
         p["approvalMode"] = "denyUnmatched";
+        p["commandId"] = muse_command_id();
         if (!resume_id.empty()) p["sessionId"] = std::string(resume_id);
         return build_jsonrpc_req(req_id, "session/start", JsonValue(std::move(p)));
     }
@@ -2013,6 +2123,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
             p["input"] = JsonValue(std::move(parts));
             if (!model.empty()) p["model"] = std::string(model);
             if (!effort.empty()) p["effort"] = std::string(effort);
+            if (harness_ == Harness::Muse) p["commandId"] = muse_command_id();
             return build_jsonrpc_req(req_id, "turn/start", JsonValue(std::move(p)));
         }
         case Harness::Mock:
@@ -2051,6 +2162,10 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
             p["input"] = JsonValue(std::move(parts));
             if (harness_ == Harness::Codex && turn == reply_turn_ && !codex_turn_id_.empty())
                 p["expectedTurnId"] = codex_turn_id_;
+            if (harness_ == Harness::Muse) {
+                p["commandId"] = muse_command_id();
+                if (!muse_turn_id_.empty()) p["expectedTurnId"] = muse_turn_id_;
+            }
             return build_jsonrpc_req(req_id, "turn/steer", JsonValue(std::move(p)));
         }
         case Harness::Grok: {
@@ -2132,6 +2247,10 @@ std::string HarnessAdapter::encode_stop(std::uint64_t req_id, std::uint64_t turn
             p[harness_ == Harness::Codex ? "threadId" : "sessionId"] = std::string(vendor_sid);
             if (harness_ == Harness::Codex && turn == reply_turn_ && !codex_turn_id_.empty())
                 p["turnId"] = codex_turn_id_;
+            if (harness_ == Harness::Muse) {
+                p["commandId"] = muse_command_id();
+                if (!muse_turn_id_.empty()) p["turnId"] = muse_turn_id_;
+            }
             return build_jsonrpc_req(req_id, "turn/interrupt", JsonValue(std::move(p)));
         }
         case Harness::Mock:
@@ -2577,6 +2696,52 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* result = doc.get("result");
     const JsonValue* error_obj = doc.get("error");
 
+    if (harness_ == Harness::Muse && muse_tracking_ && (result || error_obj)) {
+        if (doc.get("method") || (result && error_obj)) return Status::ok();
+        // Ignore duplicate or unrelated responses, including stale IDs during backoff.
+        const auto id = doc.get_u64("id");
+        const auto it = std::find_if(muse_requests_.begin(), muse_requests_.end(),
+            [&](const auto& entry) { return !entry.second.refused_ms && entry.second.id == id; });
+        if (it == muse_requests_.end()) return Status::ok();
+        auto& req = it->second;
+        const auto call = it->first;
+        if (!result && error_obj && error_obj->is_object() && muse_admission_refused(*error_obj)) {
+            if (call == MuseCall::Start && muse_stopping_) {
+                muse_requests_.erase(it);
+                proto::Done stopped;
+                stopped.turn = active_turn;
+                stopped.outcome = proto::Outcome::Stopped;
+                events_out.push_back(stopped);
+                return Status::ok();
+            }
+            req.refused_ms = now_ms;
+            req.delay_ms = req.delay_ms == 0 ? 250 : (req.delay_ms >= 2000 ? 5000 : 2 * req.delay_ms);
+            return Status::ok();
+        }
+        const auto steer_id = req.steer_id;
+        muse_requests_.erase(it);
+        if (call == MuseCall::Steer) {
+            in_flight_steers_.erase(steer_id);
+            if (!error_obj && result) delivered_steers_.push_back(steer_id);
+            else refused_steers_.insert(steer_id);
+            return Status::ok();
+        }
+        if (call == MuseCall::Initialize || call == MuseCall::Session) {
+            const auto* session = result ? result->get("session") : nullptr;
+            auto sid = result ? result->get_str("sessionId") : std::nullopt;
+            if (session) sid = session->get_str("sessionId").value_or(session->get_str("id").value_or(""));
+            if (error_obj || !result || !result->is_object() ||
+                (call == MuseCall::Session && (!sid || sid->empty()))) {
+                muse_boot_failed_ = true;
+                return Status::ok();
+            }
+            if (call == MuseCall::Initialize) {
+                muse_init_ok_ = true;
+                return Status::ok();
+            }
+        }
+    }
+
     if (error_obj && error_obj->is_object()) {
         const auto cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
         if (cause.rfind("The driver failed the turn: ", 0) == 0) {
@@ -2690,9 +2855,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         } else if (harness_ == Harness::Muse) {
             if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
-                if (auto msid = ses->get_str("id"); msid && !msid->empty()) {
-                    vendor_sid_ = *msid;
-                    events_out.push_back(proto::Session{*msid});
+                const auto msid = ses->get_str("sessionId").value_or(ses->get_str("id").value_or(""));
+                if (!msid.empty()) {
+                    vendor_sid_ = msid;
+                    events_out.push_back(proto::Session{msid});
                 }
                 if (auto smid = ses->get_str("modelId"); smid && !smid->empty()) {
                     session_model_ = *smid;
@@ -2878,8 +3044,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                 (muse_turn_id_.empty() || *id == muse_turn_id_);
         if (method == "turn/started" || method == "turn/retryScheduled" || method == "turn/completed") {
             if (!active_turn || !same_session || (id && !current_id)) return Status::ok();
-            if (id && (method == "turn/started" || method == "turn/retryScheduled"))
+            if (id && (method == "turn/started" || method == "turn/retryScheduled")) {
                 muse_turn_id_ = *id;
+                // A turn notification is proof of admission even if the reply was delayed.
+                muse_requests_.erase(MuseCall::Start);
+            }
             if (method == "turn/retryScheduled") {
                 if (current_id) muse_retry_status_ = params->get_u64("httpStatus");
                 return Status::ok();

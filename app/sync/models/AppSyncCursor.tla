@@ -88,7 +88,7 @@ ComputeWinLook(act, cr, lk) ==
     IF lk = "lost" THEN "outline"
     ELSE IF act = "down" THEN "red"
     ELSE IF act \in {"busy", "working"} THEN "pulse"
-    ELSE IF cr THEN "none"
+    ELSE IF cr THEN "red"
     ELSE "grey"
 
 SyncViews ==
@@ -238,7 +238,7 @@ TryingIsBlue ==
 
 PassiveWaitYieldsToOutOfCredits ==
     (creditsOut /\ ~ActiveTrying /\ ~broken /\ link = "live") =>
-        (srvAct = "idle" /\ winLook = "none")
+        (srvAct = "idle" /\ winLook = "red")
 
 \* A closed session stays closed unless explicitly opened (no late update, no close, reopens it).
 ClosedStaysClosed == \A x \in closed : ~IsOpenIn(x, priOpen, secOpen)
@@ -249,6 +249,6 @@ PrimaryIsOpen == primary # "none" => IsOpenIn(primary, priOpen, secOpen)
 \* Memory and the store agree on which sessions are open, after any close, failed or not.
 MemoryMatchesDisk == priOpen = priDisk /\ secOpen = secDisk
 
-CreditsHidesNonBroken ==
-    (creditsOut /\ link = "live" /\ srvAct = "idle") => (winLook = "none")
+IdleOutOfCreditsRed ==
+    (creditsOut /\ link = "live" /\ srvAct = "idle") => (winLook = "red")
 =============================================================================

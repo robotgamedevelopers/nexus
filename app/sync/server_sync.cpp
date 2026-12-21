@@ -40,10 +40,12 @@ bool wire::project_transcript(TranscriptView view, store::Bytes& value, bool tex
     std::size_t kept = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
         auto& e = entries[i];
+        // Never infer visibility from text. A command answer or someone's prose
+        // can legitimately contain the same strings as a hidden tool or bus row.
+        if (e.tool) continue;
         if (e.peer) {
-            if (e.kind == SyncedTranscriptKind::Person) continue; // incoming bus prompt
+            if (e.kind != SyncedTranscriptKind::Ai) continue; // bus envelope or peer notice
             if (view == TranscriptView::FoldPeers) {
-                if (e.kind != SyncedTranscriptKind::Ai) continue;
                 const bool last = i + 1 == entries.size() || entries[i + 1].turn_id != e.turn_id;
                 if (!last || !e.sealed || e.turn_id == open || !peer_question(e.text)) continue;
             }

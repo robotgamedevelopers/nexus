@@ -198,6 +198,8 @@ public:
 };
 
 // An optional WindowHello field. Old windows keep the complete stream.
+// Both hidden views omit tools and incoming peer messages. HideBus leaves AI
+// prose visible and FoldPeers keeps just the final question in a peer turn.
 enum class TranscriptView : std::uint8_t { Full, HideBus, FoldPeers };
 
 struct ServerOptions {

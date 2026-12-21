@@ -699,6 +699,8 @@ public:
                 if (!input.composing && !input.repeated) {
                     (void)shell_.key_press(window::KeyEvent{window::KeyCode::Escape}, static_cast<double>(++frame_seq_) * 0.016);
                 }
+            } else if (shell_.active_tab_menu() == window::TabMenuKind::SessionMenu) {
+                shell_.cancel_session_selection();
             } else {
                 shell_.close_tab_menu(0);
             }

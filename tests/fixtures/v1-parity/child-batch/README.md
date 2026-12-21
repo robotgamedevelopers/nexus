@@ -72,3 +72,29 @@ These are v1's real answers. Parity keeps them unless the port decides otherwise
 - The restart note says "1 of them were queued or running" (no singular form).
 - The `spoil_ledger` steps are v1's file-level faults (mode, not JSON). v2 may keep the batch state elsewhere; its
   binding spoils v2's own saved state the equivalent way, and the wording checked is the same.
+
+## Current v1 at #2128
+
+Run `child_batch_current_v1` alongside `v1_parity_child_batch` to compare current behavior with
+the historical snapshot. Both use the executable `v1_parity_child_batch_test`, built with
+`NEXUS_V1_PARITY_TESTS=ON`. The current run passes `--current-v1` and loads `current.json` in
+addition to `cases.json`.
+
+V1 commit `73f5e722be593105b259122f5c041f9faf5f77de` accepts more than 256 tasks in one
+batch. Its published schema still advertises `tasks.maxItems = 256`. The snapshot preserves that
+field. The current test requires the v2 tool to omit it so validating clients can submit the same
+work v1 accepts. It compares the rest of the schema and the description exactly, including the
+per-worker `effort` field.
+
+The 257-task call runs in a fresh conversation to preserve the remaining empty-state checks.
+A second conversation submits 1,500 tasks through the MCP broker, with 1,024 running and 476 queued.
+Both check the full submit receipt, launch order, health line and automatic refill after the first
+worker completes. The binding supplies a controlled clock and scripted workers. It uses a real
+broker, runner and on-disk ledger. The separate `app_drivers_grok_batch` test exercises the worker
+protocol, effort selection and refill of the entire queue.
+
+Regenerate from this directory using Python 3.10 or later and a checkout of the pinned v1 commit.
+
+```sh
+python3 -I generate_current.py /path/to/pinned-v1/drivers/rpc current.json
+```

@@ -138,10 +138,61 @@ void test_desktop_slash_command_suite(const char* repo_root) {
                                 "malformed /model with extra args produced usage notice");
         submit_expecting_notice("/info extra", "Use /info",
                                 "malformed /info with extra arg produced usage notice");
-        submit_expecting_notice("/select example", "Use /account",
+        submit_expecting_notice("/select example", "Use /account <email>.",
                                 "/select produced account hint notice");
-        submit_expecting_notice("/help", "/help is unavailable in this client",
-                                "/help produced unavailable notice");
+
+        // Help is local and modal, even over tabs. No command submission,
+        // transcript entry, or change to a message held before opening it.
+        namespace ci = nexus::core::interface;
+        const auto before_help = desktop.transcript(alpha_id)->committed_entries().size();
+        auto& shell = desktop.shell();
+        shell.draft_for_session(alpha_id).held_text = "still composing";
+        desktop.type_and_submit(alpha, "/help");
+        require(shell.help_open() && !desktop.selected_session(), "Help took focus");
+        const auto frame = shell.render_active_frame(1000, desktop.window_sync());
+        bool title = false;
+        bool help_key = false;
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            title |= frame.cmds[i].text == "nexus help";
+            help_key |= frame.cmds[i].text == "/help";
+        }
+        require(title && help_key && !frame.arena_overflow, "Help drew the live sheet");
+        auto key = [&](std::uint32_t sym, bool repeated = false) {
+            ci::Input input;
+            input.kind = ci::InputKind::key_down;
+            input.key_sym = sym;
+            input.repeated = repeated;
+            desktop.window().route_input(input);
+        };
+        key(32);
+        require(shell.help_scroll() > 0, "Space pages down inside Help");
+        key(0xff55u);
+        require(shell.help_scroll() == 0, "Page Up returns to first row");
+        ci::Input event;
+        event.kind = ci::InputKind::scroll;
+        event.dy = -44;
+        desktop.window().route_input(event);
+        require(shell.help_scroll() > 0, "wheel scrolls Help");
+        event.kind = ci::InputKind::pointer_down;
+        event.x = event.y = 1;
+        desktop.window().route_input(event);
+        event.kind = ci::InputKind::text;
+        event.text = "/help";
+        desktop.window().route_input(event);
+        key(13);
+        key(27, true);
+        desktop.pump();
+        require(shell.help_open() && shell.draft_for_session(alpha_id).text.empty() &&
+                    shell.draft_for_session(alpha_id).held_text == "still composing",
+                "Help swallowed typing, submit, click and repeated Escape");
+        key(27);
+        desktop.pump();
+        require(!shell.help_open() && desktop.selected_session() == alpha_id,
+                "Escape restored focus to prompt");
+        require(desktop.transcript(alpha_id)->committed_entries().size() == before_help &&
+                    shell.draft_for_session(alpha_id).held_text == "still composing",
+                "Help preserved conversation and held message");
+        shell.draft_for_session(alpha_id).held_text.clear();
 
         const auto* after_slash = server.drivers().session(alpha_sid);
         require(after_slash && after_slash->open_turn == 0 &&

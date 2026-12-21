@@ -110,6 +110,8 @@ struct SessionSnapshot {
         std::uint64_t steer_id = 0;
         std::string text;
         bool person = true;
+        // Original prompts remain in the durable queue until this steer can be written.
+        std::size_t queued_count = 0;
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<std::uint64_t> in_flight_steers;
@@ -117,7 +119,7 @@ struct SessionSnapshot {
     std::vector<std::uint64_t> refused_steers;
     bool concurrent_steer_sent = false;
     struct TranscriptItem {
-        enum class Kind { UserPrompt, AiText, Notice };
+        enum class Kind { UserPrompt, AiText, Notice, Tool };
         Kind kind = Kind::Notice;
         std::uint64_t turn = 0;
         std::string text;
@@ -227,6 +229,9 @@ public:
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
                          bool is_peer = false, std::uint64_t now_ms = 0);
+
+    // Deliver unread person prompts together into the current turn. Does not cancel work.
+    Status take_person_queue(const std::string& session_id, std::uint64_t now_ms);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -370,6 +375,8 @@ private:
     Status fail_codex_boot(Runtime& rt, std::string reason);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
+    Status steer_internal(const std::string& session_id, std::string text, bool person,
+                          std::string* yield_notice_out, std::uint64_t now_ms, std::size_t queued_count);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,

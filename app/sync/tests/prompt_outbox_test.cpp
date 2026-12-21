@@ -80,6 +80,27 @@ void test_codecs_bounds_and_full_consumption() {
     trailing.push_back(0x00u);
     CHECK(!decode_submit_prompt_payload(trailing, dec));
 
+    for (const auto action : {PromptAction::Take, PromptAction::SendAndTake, PromptAction::SendAndTakeIfQueued,
+                              PromptAction::Send}) {
+        const std::string text = action == PromptAction::Take ? "" : "message";
+        CHECK(decode_submit_prompt_payload(encode_submit_prompt_payload({"1", text, action}), dec));
+        CHECK(dec.action == action && dec.prompt == text);
+        PromptOutboxRecord record;
+        record.enqueue_seq = record.client_epoch = record.cmd_seq = 1;
+        record.client_id = "win1";
+        record.request_id = make_prompt_request_id(record.client_id, record.client_epoch, record.cmd_seq);
+        record.session_id = "1";
+        record.prompt = text;
+        record.action = action;
+        PromptOutboxRecord restored;
+        CHECK(decode_prompt_outbox_record(encode_prompt_outbox_record(record), restored));
+        CHECK(restored.action == action && restored.prompt == text);
+        record.prompt = text.empty() ? "unexpected" : "";
+        CHECK(!decode_prompt_outbox_record(encode_prompt_outbox_record(record), restored));
+        CHECK(!decode_submit_prompt_payload(encode_submit_prompt_payload({"1", record.prompt, action}), dec));
+    }
+    CHECK(!decode_submit_prompt_payload(encode_submit_prompt_payload({"1", "bad", static_cast<PromptAction>(99)}), dec));
+
     // Non-canonical sid rejected.
     CHECK(!decode_submit_prompt_payload(encode_submit_prompt_payload({"01", "hi"}), dec));
     CHECK(!decode_submit_prompt_payload(encode_submit_prompt_payload({"0", "hi"}), dec));

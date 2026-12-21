@@ -4,6 +4,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/conversation_quiet.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
@@ -1781,6 +1782,19 @@ void UnifiedServerEngine::close() {
 
 namespace {
 
+enum class WindowRestart { Other, Restart, Invalid };
+
+WindowRestart window_restart_command(std::string_view text) {
+    constexpr std::string_view whitespace = " \t\n\r\f\v";
+    const auto first = text.find_first_not_of(whitespace);
+    if (first == std::string_view::npos || text[first] != '/') return WindowRestart::Other;
+    text.remove_prefix(first);
+    const auto end = text.find_first_of(whitespace);
+    if (text.substr(0, end) != "/restart") return WindowRestart::Other;
+    return end == std::string_view::npos || text.find_first_not_of(whitespace, end) == std::string_view::npos
+        ? WindowRestart::Restart : WindowRestart::Invalid;
+}
+
 struct SlashRoute {
     std::string op;
     std::vector<std::string> args;
@@ -1810,22 +1824,19 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
 }
 
 drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus::BusEngine& message_bus,
-                                   const std::string& sid, const std::optional<SlashRoute>& route,
-                                   std::uint64_t now_ms) {
+                                   const std::string& sid, const std::optional<SlashRoute>& route) {
     if (route) {
         const auto& [op, args] = *route;
+        if (op == "agents" && args.empty()) return drivers.submit_user_command(sid, "/agents");
         if (op == "info" && args.empty()) return drivers.submit_user_command(sid, "/info");
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
-        if ((op == "stop" || op == "restart") && args.empty()) {
+        // An older client can still forward this local command. It must
+        // never stop the bus, interrupt a turn or restart the provider.
+        if (op == "restart") return drivers::Status::refused("/restart is a window command.");
+        if (op == "stop" && args.empty()) {
             const auto ai = bus::ascii_lower(drivers.session(sid)->config.ai_name);
             const auto stopped = message_bus.stop_by_person(ai);
             if (!stopped.ok) return drivers::Status::failed(stopped.message);
-            if (op == "restart") {
-                std::string answer;
-                const auto restarted = drivers.restart_driver(sid, true, now_ms, &answer);
-                if (!restarted.is_ok()) return restarted;
-                return drivers.append_mid_turn_notice(sid, answer);
-            }
             auto result = drivers::Status::ok();
             for (const auto& id : drivers.session_ids()) {
                 if (bus::ascii_lower(drivers.session(id)->config.ai_name) != ai) continue;
@@ -1853,12 +1864,13 @@ bool UnifiedWindowEngine::active_draft_is_slash_command() {
     const auto* tab = shell_.tab_strip().active_tab();
     if (!tab || tab->group != window::TabGroup::Ai || tab->session_id == 0) return false;
     const auto& draft = shell_.draft_for_session(tab->session_id);
+    if (window_restart_command(draft.text) != WindowRestart::Other) return true;
     const auto route = route_slash_command(starlark_.get(), draft.text);
     return route && route->op != "prompt";
 }
 
 sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, const std::string& prompt,
-                                                        std::uint64_t* out_cmd_seq) {
+                                                        std::uint64_t* out_cmd_seq, sync::PromptAction action) {
     if (!open_ || !win_sync_ || awaiting_window_handover_) {
         return sync::Status::make(sync::Code::Closed, "window disconnected");
     }
@@ -1866,28 +1878,148 @@ sync::Status UnifiedWindowEngine::submit_session_prompt(const std::string& sid, 
         return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
     }
     if (sid.empty() || sid.size() > sync::kMaxPromptSessionIdBytes ||
-        prompt.empty() || prompt.size() > sync::kMaxPromptBytes) {
+        prompt.empty() != (action == sync::PromptAction::Take) || prompt.size() > sync::kMaxPromptBytes) {
         return sync::Status::make(sync::Code::Refused, "invalid session or prompt length");
     }
-    const auto payload = sync::encode_submit_prompt_payload({sid, prompt});
+    const auto payload = sync::encode_submit_prompt_payload({sid, prompt, action});
     return win_sync_->send_command(sync::kCmdSessionSubmitPrompt, payload, out_cmd_seq);
 }
 
-void UnifiedWindowEngine::submit_active_draft(bool plain_enter) {
+static std::vector<window::HelpRow> desktop_help_rows(starlark::StarlarkHost* host, bool hold) {
+    if (!host) return {};
+#if defined(__APPLE__)
+    constexpr auto platform_arg = ",true]";
+#else
+    constexpr auto platform_arg = ",false]";
+#endif
+    const auto result = host->call("scripts/views/workspace.star", "help_rows",
+                                   std::string(hold ? "[true" : "[false") + platform_arg);
+    namespace jl = starlark::detail;
+    jl::JsonValue doc;
+    std::string error;
+    if (!result.ok || !jl::parse_json(result.result_json, doc, error)) return {};
+    const auto* items = doc.as_array();
+    if (!items || items->size() > 256) return {};
+    std::vector<window::HelpRow> rows;
+    rows.reserve(items->size());
+    for (const auto& item : *items) {
+        const auto* pair = item.as_array();
+        if (!pair || pair->size() != 2) return {};
+        const auto* key = (*pair)[0].as_string();
+        const auto* label = (*pair)[1].as_string();
+        if (!key || !label || key->size() > 128 || label->empty() || label->size() > 512) return {};
+        rows.push_back({*key, *label});
+    }
+    return rows;
+}
+
+void UnifiedWindowEngine::submit_active_draft(bool plain_enter, bool force) {
     const auto* tab = shell_.tab_strip().active_tab();
     if (!shell_.client_lock().draws_content() || !tab ||
         tab->group != window::TabGroup::Ai || tab->session_id == 0) return;
 
     const auto sid = tab->session_id;
-    if (draft_submissions_.find(sid) != draft_submissions_.end()) return;
     auto& draft = shell_.draft_for_session(sid);
+    // The literal command remains local even with an older applied bundle,
+    // while disconnected, or with a previous send awaiting its echo.
+    constexpr std::string_view spaces = " \t\n\r\f\v";
+    const auto start = draft.text.find_first_not_of(spaces);
+    if (start != std::string::npos && draft.text.compare(start, 5, "/help") == 0 &&
+        (start + 5 == draft.text.size() || spaces.find(draft.text[start + 5]) != std::string_view::npos)) {
+        // Keep pending quotes and held text on this client.
+        shell_.show_help(desktop_help_rows(starlark_.get(), cfg_.hold_on_enter));
+        if (!shell_.help_open()) {
+            shell_.append_session_command_notice(sid, "/help: the client policy gives no help sheet");
+            return;
+        }
+        shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
+        draft.text.clear();
+        draft.caret = draft.selection_anchor = 0;
+        checkpoint_composers();
+        return;
+    }
+    const auto restart = window_restart_command(draft.text);
+    if (restart == WindowRestart::Invalid) {
+        shell_.append_session_command_notice(sid,
+            "/restart takes nothing after it. It restarts this window only, never the server or any AI's session.");
+        return;
+    }
+    if (restart == WindowRestart::Restart) {
+        shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
+        draft.text.clear();
+        draft.caret = draft.selection_anchor = 0;
+        restart_window_session_ = sid;
+        checkpoint_composers();
+        return;
+    }
+    // Sound preferences bypass the server even while a previous send awaits
+    // its echo. Keep held text and attachments separate from this command.
+    if (start != std::string::npos && draft.text[start] == '/') {
+        const auto command = std::string_view(draft.text).substr(start);
+        const auto verb = command.substr(0, command.find_first_of(spaces));
+        if (verb == "/quiet" || verb == "/loud") {
+            const auto route = route_slash_command(starlark_.get(), command);
+            if (!route || (route->op != "quiet" && route->op != "loud")) {
+                shell_.append_session_command_notice(sid, route && route->op == "notice" && route->args.size() == 1
+                    ? route->args[0] : "Conversation sound settings are unavailable.");
+                return;
+            }
+            if (!quiet_) {
+                shell_.append_session_command_notice(sid, "Select a connected AI conversation to change its sound.");
+                return;
+            }
+            const auto result = quiet_->choose(conversation_sound_key(), route->op == "quiet");
+            if (!result.ok()) {
+                shell_.append_session_command_notice(sid, result.what);
+                return;
+            }
+            shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
+            draft.text.clear();
+            draft.caret = draft.selection_anchor = 0;
+            checkpoint_composers();
+            return;
+        }
+    }
+    const auto pending = draft_submissions_.find(sid);
+    const bool queued = shell_.has_unread_prompts(sid);
+    const auto* status = shell_.session_status_for(sid);
+    const bool working = status && status->open_turn_id != 0;
+    const auto nudge = [&](bool waiting) {
+        // A real take follows the previous send through the same ordered command
+        // stream even if its echo has not arrived. A cosmetic press stays local.
+        const bool take = shell_.cursor_for_session(sid).on_nudge(waiting);
+        if (!take || pending_takes_.count(sid)) return;
+        std::uint64_t seq = 0;
+        const auto sent = submit_session_prompt(std::to_string(sid), {}, &seq, sync::PromptAction::Take);
+        if (sent.is_ok()) pending_takes_[sid] = seq;
+        else shell_.append_session_command_notice(sid, "Could not nudge: " + sent.message);
+        checkpoint_composers();
+    };
+    if (pending != draft_submissions_.end()) {
+        // Until the ack the submitted draft remains visible. Never submit it twice.
+        if (!pending->second.creates_session && !pending->second.slash_position) {
+            std::string visible = draft.held_text;
+            if (draft.text.find_first_not_of(" \t\n\r\f\v") != std::string::npos) {
+                if (!visible.empty()) visible += "\n\n";
+                visible += draft.text;
+            }
+            if (visible.empty() || visible == pending->second.text) nudge(!plain_enter || working);
+        }
+        return;
+    }
     if (!draft.quoted_images.empty() || !draft.quoted_text_blocks.empty()) {
         shell_.append_session_command_notice(sid, "Send requires a plain-text draft on this connection.");
         return;
     }
     const bool typed = draft.text.find_first_not_of(" \t\n\r\f\v") != std::string::npos;
-    if (!typed && draft.held_text.empty()) return;
+    if (!typed && draft.held_text.empty()) {
+        draft = window::DraftState{};
+        nudge(queued && (!plain_enter || working));
+        checkpoint_composers();
+        return;
+    }
     const bool slash = typed && active_draft_is_slash_command();
+    if (slash && handle_new_session_draft(sid, draft)) return;
     std::string prompt = slash ? std::string{} : draft.held_text;
     if (typed) {
         if (!prompt.empty()) prompt += "\n\n";
@@ -1908,7 +2040,13 @@ void UnifiedWindowEngine::submit_active_draft(bool plain_enter) {
         return;
     }
     std::uint64_t seq = 0;
-    const auto result = submit_session_prompt(std::to_string(sid), prompt, &seq);
+    auto action = sync::PromptAction::Send;
+    if (!slash && cfg_.hold_on_enter && !plain_enter) {
+        const bool full = force || queued || !draft.held_text.empty();
+        if (full) shell_.cursor_for_session(sid).on_nudge(queued);
+        action = full ? sync::PromptAction::SendAndTake : sync::PromptAction::SendAndTakeIfQueued;
+    }
+    const auto result = submit_session_prompt(std::to_string(sid), prompt, &seq, action);
     if (!result.is_ok()) {
         shell_.append_session_command_notice(sid, "Could not send prompt: " + result.message);
         return;
@@ -1919,10 +2057,60 @@ void UnifiedWindowEngine::submit_active_draft(bool plain_enter) {
     checkpoint_composers();
 }
 
+void UnifiedWindowEngine::select_created_session(std::uint64_t previous, std::uint64_t created) {
+    sync_roster_tabs();
+    for (const auto& tab : shell_.tab_strip().tabs()) {
+        if (tab.group != window::TabGroup::Ai || tab.session_id != previous) continue;
+        const auto now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        // Update just the originating session. A switch to another tab or another
+        // session while this request was outstanding must not be undone.
+        if (shell_.select_session(tab.tab_id, created, now).is_ok()) checkpoint_roster_selection();
+        break;
+    }
+}
+
 void UnifiedWindowEngine::apply_draft_submission_results() {
     if (!win_sync_) return;
+    for (auto it = pending_takes_.begin(); it != pending_takes_.end();) {
+        const auto result = win_sync_->take_command_result(it->second);
+        if (!result && it->second > win_sync_->acked_command_watermark()) {
+            ++it;
+            continue;
+        }
+        if (result && !result->accepted) shell_.append_session_command_notice(it->first, "The server declined the nudge.");
+        it = pending_takes_.erase(it);
+    }
     for (auto it = draft_submissions_.begin(); it != draft_submissions_.end();) {
-        const auto result = win_sync_->take_command_result(it->second.command_seq);
+        const auto seq = it->second.command_seq;
+        auto result = win_sync_->take_command_result(seq);
+        if (it->second.creates_session && (result ? result->accepted : seq <= win_sync_->acked_command_watermark())) {
+            // An ACK only admits the request. Wait for provisioning and use this
+            // window's durable receipt, never the newest session of a shared AI.
+            const auto key = sync::make_prompt_request_id(win_sync_->client_id(), win_sync_->client_epoch(), seq);
+            const auto failed = win_sync_->get("roster", "failed:" + key);
+            const auto created = win_sync_->get("roster", "created:" + key);
+            if (!failed && !created) {
+                ++it;
+                continue;
+            }
+            // Provisioning can finish after the admission ACK was checkpointed.
+            // A shortcut has no draft edit to invalidate that checkpoint.
+            checkpoint_revision_ = std::numeric_limits<std::uint64_t>::max();
+            if (failed) {
+                result = sync::CommandResult{seq, false, 0, failed->value};
+            } else {
+                std::uint64_t id = 0;
+                if (sync::parse_canonical_session_id(bytes_to_str(created->value), id)) {
+                    select_created_session(it->first, id);
+                }
+                // Command-N never consumes the current draft or records a typed command.
+                if (!it->second.slash_position) {
+                    it = draft_submissions_.erase(it);
+                    continue;
+                }
+                result = sync::CommandResult{seq, true, 0, {}};
+            }
+        }
         if (!result) {
             ++it;
             continue;
@@ -1965,13 +2153,15 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
         } else {
             const std::string reason(result->payload.begin(), result->payload.end());
             shell_.append_session_command_notice(
-                sid, reason.empty() ? "The server declined the prompt." : "Could not send prompt: " + reason);
+                sid, it->second.creates_session ? "Could not create session: " + reason :
+                    (reason.empty() ? "The server declined the prompt." : "Could not send prompt: " + reason));
         }
         it = draft_submissions_.erase(it);
     }
 }
 
 static constexpr char kCmdSessionCreate[] = "session.create";
+static constexpr char kCmdSessionCreateNamed[] = "session.create_named";
 static constexpr char kKindSessionCreate[] = "session_create_outbox";
 static constexpr std::size_t kMaxSessionAiBytes = 255;
 
@@ -1985,6 +2175,46 @@ sync::Status UnifiedWindowEngine::create_session_for_ai(const std::string& ai, s
     if (ai.empty() || ai.size() > kMaxSessionAiBytes)
         return sync::Status::make(sync::Code::Refused, "invalid AI name length");
     return win_sync_->send_command(kCmdSessionCreate, str_to_bytes(ai), out_cmd_seq);
+}
+
+bool UnifiedWindowEngine::handle_new_session_draft(std::uint64_t sid, const window::DraftState& draft) {
+    const auto route = route_slash_command(starlark_.get(), draft.text);
+    if (!route || route->op != "new") return false;
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (tab && tab->session_id == sid && route->args.size() <= 1) {
+        start_new_session(*tab, draft.text, route->args.empty() ? std::string_view{} : route->args.front());
+    }
+    return true;
+}
+
+void UnifiedWindowEngine::start_new_session(const window::TabState& tab, std::string_view typed,
+                                             std::string_view name) {
+    const auto sid = tab.session_id;
+    if (sid == 0 || draft_submissions_.count(sid)) return;
+    if (name.size() > sync::kMaxPromptBytes || typed.size() > sync::kMaxPromptBytes) {
+        shell_.append_session_command_notice(sid, "Session name is too long.");
+        return;
+    }
+    std::uint64_t seq = 0;
+    const auto status = [&]() -> sync::Status {
+        if (name.empty()) return create_session_for_ai(tab.title, &seq);
+        if (!open_ || !win_sync_ || awaiting_window_handover_)
+            return sync::Status::make(sync::Code::Closed, "window disconnected");
+        if (checkpoint_blocked_)
+            return sync::Status::make(sync::Code::Refused, "composer checkpoint could not be read");
+        store::Writer payload;
+        payload.str(tab.title);
+        payload.str(name);
+        return win_sync_->send_command(kCmdSessionCreateNamed, payload.take(), &seq);
+    }();
+    if (!status.is_ok()) {
+        shell_.append_session_command_notice(sid, "Could not create session: " + status.message);
+        return;
+    }
+    std::optional<std::size_t> position;
+    if (!typed.empty()) position = shell_.prompt_history_position(sid);
+    draft_submissions_.emplace(sid, DraftSubmission{seq, typed.empty() ? "/new" : std::string(typed), position, true});
+    checkpoint_composers();
 }
 
 static std::uint64_t numeric_session_id(std::string_view sid) {
@@ -2025,6 +2255,7 @@ struct SessionCreate {
     std::string ai;
     std::uint64_t template_id = 0;
     std::uint64_t allocated_id = 0;
+    std::string name;
 };
 
 store::Bytes encode_session_create(const SessionCreate& row) {
@@ -2032,6 +2263,7 @@ store::Bytes encode_session_create(const SessionCreate& row) {
     writer.str(row.ai);
     writer.u64(row.template_id);
     writer.u64(row.allocated_id);
+    if (!row.name.empty()) writer.str(row.name);
     return writer.take();
 }
 
@@ -2040,6 +2272,7 @@ bool decode_session_create(store::ByteSpan bytes, SessionCreate& row) {
     row.ai = reader.str();
     row.template_id = reader.u64();
     row.allocated_id = reader.u64();
+    if (!reader.done()) row.name = reader.str(); // Original rows have no name suffix.
     return reader.ok() && reader.done() && !row.ai.empty() && row.template_id != 0;
 }
 
@@ -2063,11 +2296,26 @@ store::Status UnifiedServerEngine::queue_session_create(
         res.payload = str_to_bytes(why);
         return store::Status::ok();
     };
-    if (cmd.name != kCmdSessionCreate) return refuse("unknown sync command: " + cmd.name);
+    const bool named = cmd.name == kCmdSessionCreateNamed;
+    if (!named && cmd.name != kCmdSessionCreate) return refuse("unknown sync command: " + cmd.name);
     if (!cfg_.local_roster_window) return refuse("session.create requires a trusted local window");
-    if (cmd.payload.empty() || cmd.payload.size() > kMaxSessionAiBytes)
-        return refuse("invalid session.create payload");
-    const std::string ai(cmd.payload.begin(), cmd.payload.end());
+    std::string ai;
+    std::string name;
+    if (named) {
+        store::Reader reader(cmd.payload);
+        ai = reader.str();
+        const auto text = reader.str();
+        if (!reader.ok() || !reader.done() || text.empty() || text.size() > sync::kMaxPromptBytes)
+            return refuse("invalid named session payload");
+        // V1 follows /new with /name, including the special /name clear form.
+        if (text != "clear") {
+            name = sync::normalize_session_name(text);
+            if (name.empty()) return refuse("Session name must be valid text.");
+        }
+    } else {
+        ai.assign(cmd.payload.begin(), cmd.payload.end());
+    }
+    if (ai.empty() || ai.size() > kMaxSessionAiBytes) return refuse("invalid session.create payload");
     if (std::find(roster_ais_.begin(), roster_ais_.end(), ai) == roster_ais_.end())
         return refuse("AI is not configured in the server roster");
     const auto primary = tx.get("roster", "primary:" + ai);
@@ -2078,13 +2326,14 @@ store::Status UnifiedServerEngine::queue_session_create(
     const std::string key = sync::make_prompt_request_id(cmd.client_id, cmd.client_epoch, cmd.cmd_seq);
     if (key.size() + sizeof("created:") > store::kMaxKeyBytes) return refuse("session request ID is too long");
     if (tx.list(kKindSessionCreate).size() >= 64) return refuse("session creation queue is full; retry when it drains");
-    auto status = tx.put(kKindSessionCreate, key, encode_session_create({ai, numeric_session_id(sid), 0}));
+    auto status = tx.put(kKindSessionCreate, key, encode_session_create({ai, numeric_session_id(sid), 0, name}));
     if (status.is_ok()) res.payload = str_to_bytes(key);
     return status;
 }
 
 store::Status UnifiedServerEngine::finish_session_create(const store::Record& request, std::uint64_t sid,
-                                                         const std::string& ai, const std::string& failure) {
+                                                         const std::string& ai, const std::string& failure,
+                                                         const std::string& name) {
     return store_->transact([&](store::Transaction& tx) {
         // Keep a bounded completion history across reconnects, including failures.
         std::vector<store::Record> receipts = tx.list("roster", "created:");
@@ -2098,6 +2347,10 @@ store::Status UnifiedServerEngine::finish_session_create(const store::Record& re
             if (!removed.is_ok()) return removed;
         }
         if (failure.empty()) {
+            if (!name.empty()) {
+                const auto named = tx.put(sync::kKindSessionName, std::to_string(sid), str_to_bytes(name));
+                if (!named.is_ok()) return named;
+            }
             const auto shown = tx.put("roster", "session:" + std::to_string(sid), str_to_bytes(ai));
             if (!shown.is_ok()) return shown;
         }
@@ -2134,7 +2387,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
                         occupied = tx.get(drivers::DriverSessionManager::kSessionKind, std::to_string(id)).has_value();
                         if (occupied) return store::Status::refused("the allocated ID already has a driver record");
                         return tx.put_if_version(kKindSessionCreate, record.key,
-                                                encode_session_create({row.ai, row.template_id, id}),
+                                                encode_session_create({row.ai, row.template_id, id, row.name}),
                                                 record.version);
                     });
                 });
@@ -2157,7 +2410,7 @@ store::Status UnifiedServerEngine::provision_window_sessions() {
         const auto registered = cursor_->register_session(row.ai, row.allocated_id, false);
         if (!registered.is_ok()) return store::Status::failed(registered.message);
 
-        const auto finished = finish_session_create(record, row.allocated_id, row.ai, {});
+        const auto finished = finish_session_create(record, row.allocated_id, row.ai, {}, row.name);
         if (!finished.is_ok()) return finished;
     }
     return store::Status::ok();
@@ -2266,15 +2519,35 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
     auto drained = sync::drain_prompt_outbox(*store_, [this, now_ms](const auto& row) {
         sync::PromptDispatchOutcome result;
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
+            const auto* before = drivers_->session(row.session_id);
+            if (!before) return result;
+            if (row.action == sync::PromptAction::Take) {
+                // A take never resumes a stopped session or releases held peer mail.
+                const auto taken = drivers_->take_person_queue(row.session_id, now_ms);
+                result.ok = taken.is_ok();
+                result.turn_id = before->open_turn;
+                if (taken.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
+                return result;
+            }
             const auto route = route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
-            const auto submitted = is_prompt
+            // Decide on the server before enqueueing. Command-Enter on a fresh
+            // draft alone is an ordinary send even if a turn is working.
+            const bool take = is_prompt && !before->stopped_by_person &&
+                (row.action == sync::PromptAction::SendAndTake ||
+                 (row.action == sync::PromptAction::SendAndTakeIfQueued &&
+                  std::any_of(before->queue.begin(), before->queue.end(),
+                              [](const auto& q) { return !q.is_peer && !q.is_wake; })));
+            auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
-                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
-            if (!is_prompt && submitted.is_ok()) {
+                : apply_slash_command(*drivers_, *bus_, row.session_id, route);
+            if (take && submitted.is_ok()) {
+                submitted = drivers_->take_person_queue(row.session_id, now_ms);
+            }
+            if ((!is_prompt || take) && submitted.is_ok()) {
                 result.turn_id = drivers_->session(row.session_id)->open_turn;
             }
-            if (route && (route->op == "stop" || route->op == "restart") && !submitted.is_ok()) {
+            if (route && route->op == "stop" && !submitted.is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",
                              route->op.c_str(), row.session_id.c_str(), submitted.message().c_str());
             }
@@ -2353,6 +2626,11 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
             entry.continues = notice_turn != 0 && item.turn == notice_turn;
             notice_turn = 0;
             break;
+        case Kind::Tool:
+            entry.kind = sync::SyncedTranscriptKind::CommandNotice;
+            entry.tool = true;
+            notice_turn = 0;
+            break;
         case Kind::Notice:
             entry.kind = sync::SyncedTranscriptKind::CommandNotice;
             notice_turn = item.turn;
@@ -2420,6 +2698,9 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
     stop_sync_channel();
     options.expose_kind = [local = cfg_.local_roster_window, expose = std::move(options.expose_kind)](
                               std::string_view kind) {
+        // Even a host without a kind filter must not duplicate the unfiltered
+        // transcript via the server's private driver recovery record.
+        if (kind == drivers::DriverSessionManager::kSessionKind) return false;
         if (kind == ui_layer_store::kHistoryKind || (kind == ui_layer_store::kLayerKind && !local)) return false;
         return !expose || expose(kind);
     };
@@ -2432,6 +2713,8 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
+            if (window_restart_command(req.prompt) != WindowRestart::Other)
+                return sync::Status::make(sync::Code::Refused, "/restart is a window command.");
             return sync::Status::ok();
         }, {}, [this](const auto& cmd, auto& tx, auto& res) {
             return queue_session_create(cmd, tx, res);
@@ -3314,7 +3597,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 
     auto protected_store_kind = [](const std::string& kind) {
         return kind == "engine_grant" || kind == "roster" ||
-               kind == kKindSessionCreate || kind == sync::kKindPromptOutbox || kind == sync::kSyncDedupKind ||
+               kind == kKindSessionCreate || kind == sync::kKindSessionName ||
+               kind == sync::kKindPromptOutbox || kind == sync::kSyncDedupKind ||
                kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
                kind == sync::kKindSessionPromptQueue;
     };
@@ -3422,6 +3706,15 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
 
+std::string UnifiedWindowEngine::conversation_sound_key() const {
+    const auto* tab = shell_.tab_strip().active_tab();
+    if (!tab || tab->group != window::TabGroup::Ai || !tab->session_id) return {};
+    // Account is optional on the window link. Only use what the window already knows.
+    const auto* meter = shell_.meter_for_session(tab->session_id);
+    return cfg_.server_guid + " " + std::to_string(tab->session_id) + " " + tab->title + " " +
+           (meter ? meter->account : std::string{});
+}
+
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool await_handover) {
     if (open_) return Status{};
     std::unique_ptr<sync::WindowSync> pending;
@@ -3432,6 +3725,15 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
         wopts.view = transcript_view(shell_);
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
+    }
+
+    const auto& local_path = cfg_.composer_checkpoint_path.empty() ?
+        cfg_.roster_selection_path : cfg_.composer_checkpoint_path;
+    const auto client_home = local_path.empty() ? cfg_.state_dir :
+        std::filesystem::path(local_path).parent_path().string();
+    if (!client_home.empty()) {
+        quiet_ = std::make_unique<ConversationQuiet>(client_home);
+        shell_.audio().set_conversation_quiet([this] { return quiet_->quiet(conversation_sound_key()); });
     }
 
     if (!cfg_.composer_checkpoint_path.empty()) {
@@ -3693,6 +3995,37 @@ void UnifiedWindowEngine::checkpoint_roster_selection() {
     reported_roster_selection_write_error_ = !status.ok();
 }
 
+void UnifiedWindowEngine::restart_window_runtime(std::uint64_t session_id) {
+    // The native presenter belongs to Core. Rebuild the window's script VM,
+    // panel and renderer here, keeping the shell's live tabs, input, terminal
+    // state and WindowSync command lineage. Stage the script tree first so a
+    // bad local edit leaves the working window available.
+    auto replacement = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
+    if (!cfg_.game_root().empty()) {
+        const auto loaded = replacement->load_game_tree(cfg_.game_root());
+        if (!loaded.ok) {
+            shell_.append_session_command_notice(session_id,
+                "Could not restart this window: " + first_error_line(loaded.error));
+            return;
+        }
+    }
+    window::WidgetRenderer renderer;
+    panel_rt_.reset();
+    starlark_ = std::move(replacement);
+    {
+        std::lock_guard<std::mutex> lock(starlark_state_mu_);
+        starlark_last_error_.clear();
+    }
+    shell_.cancel_prompt_selection();
+    shell_.cancel_transcript_drag();
+    shell_.renderer() = std::move(renderer);
+    shell_.invalidate_transcript_layouts();
+    animation_clock_ = AnimationClock{};
+    unnamed_session_.clear();
+    ui_layer_version_.reset();
+    roster_revision_.reset();
+}
+
 Status UnifiedWindowEngine::render_surface_rgba(
     const std::string& default_module,
     const std::string& default_fn,
@@ -3704,6 +4037,11 @@ Status UnifiedWindowEngine::render_surface_rgba(
     float frame_scale,
     core::window::TextCaret* text_caret,
     bool follow_active_tab) {
+    if (restart_window_session_ != 0 && open_) {
+        const auto sid = restart_window_session_;
+        restart_window_session_ = 0;
+        restart_window_runtime(sid);
+    }
     const float scale = frame_scale > 0.0f ? frame_scale : cfg_.scale;
     const float width_points = static_cast<float>(width_px) / scale;
     const float height_points = static_cast<float>(height_px) / scale;
@@ -3854,6 +4192,7 @@ const char* session_switch_key(std::uint32_t sym, bool menu_open) noexcept {
 #endif
     case 0xFF54u:
     case 0xF701u: return "ArrowDown";
+    case 'n': case 'N': return "N";
     case '\n':
     case '\r':
     case 0xFF0Du: return menu_open ? "Enter" : nullptr;
@@ -3894,14 +4233,17 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         "scripts/views/workspace.star", "bridge_session_switch_intent", args);
     if (!routed.ok || routed.result_json == "null") return false;
     if (!shell_.record_user_input(now_sec)) return true;
-    if (routed.result_json == "\"next_session\"") {
+    if (routed.result_json == "\"new_session\"") {
+        if (menu_open) shell_.close_tab_menu(tab_id);
+        start_new_session(*tab, {}, {});
+    } else if (routed.result_json == "\"next_session\"") {
         (void)shell_.step_session(tab_id, 1, now_sec);
     } else if (routed.result_json == "\"previous_session\"") {
         (void)shell_.step_session(tab_id, -1, now_sec);
     } else if (routed.result_json == "\"confirm_session\"") {
         (void)shell_.commit_session_selection(tab_id, now_sec);
     } else if (routed.result_json == "\"dismiss_session_menu\"") {
-        shell_.close_tab_menu(tab_id);
+        shell_.cancel_session_selection();
     } else if (routed.result_json == "\"stop\"" && tab->session_id != 0) {
         const auto status = submit_session_prompt(std::to_string(tab->session_id), "/stop");
         if (!status.is_ok()) {
@@ -3953,6 +4295,28 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     const double now_sec =
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Help owns the entire window, including clipboard and IME commits.
+    if (shell_.help_open() && shell_.client_lock().draws_content()) {
+        if (input.kind == InputKind::scroll) {
+            if (shell_.record_user_input(now_sec)) shell_.scroll_help(-input.dy);
+        } else if (input.kind == InputKind::key_down && !input.composing) {
+            auto key = window::window_key_event(input);
+            if (input.key_sym == 0xff1bu) key.key = window::KeyCode::Escape;
+            // Page Up/Down on X11 and AppKit, and virtual keys on Windows.
+            bool page_up = input.key_sym == 0xff55u || input.key_sym == 0xf72cu;
+            bool page_down = input.key_sym == 0xff56u || input.key_sym == 0xf72du;
+#if defined(_WIN32)
+            page_up = page_up || input.key_sym == 0x21;
+            page_down = page_down || input.key_sym == 0x22;
+#endif
+            if (page_up || page_down) {
+                key.key = window::KeyCode::Space;
+                key.shift = page_up;
+            }
+            (void)shell_.key_press(key, now_sec);
+        }
+        return;
+    }
     switch (input.kind) {
     case InputKind::pointer_down:
         if (input.button == 0) {
@@ -4003,7 +4367,7 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
             (!key.shift || (key.super_or_cmd && (cfg_.hold_on_enter || (!input.repeated && active_draft_is_slash_command()))))) {
             if (!input.repeated) {
                 shell_.end_prompt_history();
-                submit_active_draft(!key.super_or_cmd);
+                submit_active_draft(!key.super_or_cmd, key.super_or_cmd && key.shift);
             }
         } else {
             (void)shell_.key_press(key, now_sec);
@@ -4048,12 +4412,20 @@ Status UnifiedWindowEngine::save_command_recovery(sync::WindowSync& synchronizer
     }
     const auto positions = std::count_if(draft_submissions_.begin(), draft_submissions_.end(),
                                          [](const auto& item) { return item.second.slash_position.has_value(); });
-    if (positions != 0) {
+    const auto creates = std::count_if(draft_submissions_.begin(), draft_submissions_.end(),
+                                       [](const auto& item) { return item.second.creates_session; });
+    if (positions != 0 || creates != 0) {
         w.u32(static_cast<std::uint32_t>(positions));
         for (const auto& [sid, submission] : draft_submissions_) {
             if (!submission.slash_position) continue;
             w.u64(sid);
             w.u64(*submission.slash_position);
+        }
+    }
+    if (creates != 0) {
+        w.u32(static_cast<std::uint32_t>(creates));
+        for (const auto& [sid, submission] : draft_submissions_) {
+            if (submission.creates_session) w.u64(sid);
         }
     }
     out = w.take();
@@ -4075,13 +4447,22 @@ Status UnifiedWindowEngine::restore_command_recovery(sync::WindowSync& synchroni
     }
     if (!r.done()) {
         const auto positions = r.u32();
-        if (positions == 0 || positions > count) return invalid;
+        if (positions > count || (positions == 0 && r.done())) return invalid;
         for (std::uint32_t i = 0; i < positions; ++i) {
             const auto it = submissions.find(r.u64());
             const auto position = r.u64();
             if (!r.ok() || it == submissions.end() || it->second.slash_position ||
                 position > std::numeric_limits<std::size_t>::max()) return invalid;
             it->second.slash_position = static_cast<std::size_t>(position);
+        }
+    }
+    if (!r.done()) {
+        const auto creates = r.u32();
+        if (!r.ok() || creates == 0 || creates > count) return invalid;
+        for (std::uint32_t i = 0; i < creates; ++i) {
+            const auto it = submissions.find(r.u64());
+            if (!r.ok() || it == submissions.end() || it->second.creates_session) return invalid;
+            it->second.creates_session = true;
         }
     }
     if (!r.done()) return invalid;
@@ -4283,7 +4664,7 @@ public:
             return kind == "roster" || kind == "sprint" || kind == ui_layer_store::kLayerKind ||
                    kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
                    kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                   kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
+                   kind == sync::kKindSessionName || kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
         };
         return eng_.start_sync_channel(transport_, std::move(sync_options));
     }
@@ -4918,7 +5299,7 @@ int run_ssp_server_loop(
                 return kind == "roster" || kind == "sprint" || kind == "fleet_machine" ||
                        kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
                        kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                       kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
+                       kind == sync::kKindSessionName || kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
             };
             if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
