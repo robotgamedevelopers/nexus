@@ -2372,7 +2372,7 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
     }
 
-    // Keep these verbs in sync with the desktop route in game/views/workspace.star.
+    // Keep these verbs in sync with the desktop route in scripts/views/workspace.star.
     if (lower_verb == "/upgrade" || lower_verb == "/extra-usage" || lower_verb == "/buy" ||
         lower_verb == "/billing" || lower_verb == "/subscribe" || lower_verb == "/purchase" ||
         lower_verb == "/top-up" || lower_verb == "/topup") {

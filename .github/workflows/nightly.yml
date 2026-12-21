@@ -96,8 +96,8 @@ jobs:
     with:
       prime: true
 
-  # ---- nexus v2 (core/, app/, game/: the top-level build without NEXUS_V1_LEGACY) --------------------------------
-  # Every v2 TLA+ check: each core, app and game model, its reversed witnesses, and the code's trace checks with their
+  # ---- nexus v2 (core/, app/, scripts/: the top-level build without NEXUS_V1_LEGACY) --------------------------------
+  # Every v2 TLA+ check: each core, app and scripting model, its reversed witnesses, and the code's trace checks with their
   # reversed trace witnesses and planted-fault mutants (core_tlc_connection_trace_mut_replay). Every layer's *_MODELS
   # option is ON, so nothing registered under a layer's models/ is left out, and core's trace checks run seeds 1..40
   # (NEXUS_CORE_TRACE_SEEDS), not a 3-seed sample. No time limit: NEXUS_TLC_UNCAPPED=ON (cmake/no_test_timeouts.cmake
@@ -143,7 +143,7 @@ jobs:
                   NEXUS_STARLARK_MODELS NEXUS_APP_EDGES_MODELS APP_MIGRATION_MODELS NEXUS_VAULT_MODELS APP_STORE_MODELS
                   NEXUS_GAME_MODELS NEXUS_SPRINT_MODELS NEXUS_GAME_FLEET_MODELS NEXUS_VIEWS_MODELS)
           # Every *_MODELS option in the tree is in the list above: one added without it fails here, by name.
-          for option in $(grep -rhoE 'option\([A-Z_]+_MODELS' --include=CMakeLists.txt core app game | sed 's/option(//' | sort -u); do
+          for option in $(grep -rhoE 'option\([A-Z_]+_MODELS' --include=CMakeLists.txt core app scripts | sed 's/option(//' | sort -u); do
             case " ${models[*]} " in *" $option "*) ;; *) echo "::error::$option is not turned on by v2-models"; exit 1 ;; esac
           done
           on=(); for option in "${models[@]}"; do on+=("-D$option=ON"); done

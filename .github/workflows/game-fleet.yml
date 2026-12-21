@@ -36,13 +36,13 @@ jobs:
         with:
           name: game-fleet-linux
           rust: "true"
-      - name: Configure, build, and test game/fleet
+      - name: Configure, build, and test scripts/fleet
         shell: bash
         run: |
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S game/fleet -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S scripts/fleet -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
@@ -59,13 +59,13 @@ jobs:
         with:
           name: game-fleet-macos
           rust: "true"
-      - name: Configure, build, and test game/fleet
+      - name: Configure, build, and test scripts/fleet
         shell: bash
         run: |
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S game/fleet -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S scripts/fleet -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 

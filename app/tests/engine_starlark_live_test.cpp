@@ -79,7 +79,7 @@ int main() {
     {
         const std::string resp = eng.handle_rpc(
             "emma",
-            R"({"op":"starlark.call","module":"game/fleet/orchestrator.star","fn":"api_read_verb","args":["rented",{}]})");
+            R"({"op":"starlark.call","module":"scripts/fleet/orchestrator.star","fn":"api_read_verb","args":["rented",{}]})");
         if (resp.find("\"ok\":true") == std::string::npos) {
             std::fprintf(stderr, "api_read_verb(rented) failed: %s\n", resp.c_str());
             return 1;
@@ -92,19 +92,19 @@ int main() {
     {
         const std::string w1 = eng.handle_rpc(
             "emma",
-            R"({"op":"starlark.call","module":"game/fleet/records.star","fn":"api_write","args":[{"kind":"machine","op":"add","name":"fictional-box","actor":"emma","reason":"live history test","fields":{"user":"fictional-user","os":"linux","arch":"x86_64"}}]})");
+            R"({"op":"starlark.call","module":"scripts/fleet/records.star","fn":"api_write","args":[{"kind":"machine","op":"add","name":"fictional-box","actor":"emma","reason":"live history test","fields":{"user":"fictional-user","os":"linux","arch":"x86_64"}}]})");
         CHECK(w1.find("\"ok\":true") != std::string::npos);
 
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
 
         const std::string w2 = eng.handle_rpc(
             "emma",
-            R"({"op":"starlark.call","module":"game/fleet/records.star","fn":"api_write","args":[{"kind":"machine","op":"set","name":"fictional-box","actor":"emma","reason":"second write","fields":{"note":"updated"}}]})");
+            R"({"op":"starlark.call","module":"scripts/fleet/records.star","fn":"api_write","args":[{"kind":"machine","op":"set","name":"fictional-box","actor":"emma","reason":"second write","fields":{"note":"updated"}}]})");
         CHECK(w2.find("\"ok\":true") != std::string::npos);
 
         const std::string hresp = eng.handle_rpc(
             "emma",
-            R"({"op":"starlark.call","module":"game/fleet/records.star","fn":"api_history","args":["machine","fictional-box",0,20,0]})");
+            R"({"op":"starlark.call","module":"scripts/fleet/records.star","fn":"api_history","args":["machine","fictional-box",0,20,0]})");
         CHECK(hresp.find("\"ok\":true") != std::string::npos);
         CHECK(hresp.find("fictional-box") != std::string::npos);
         CHECK(hresp.find("live history test") != std::string::npos);
@@ -122,7 +122,7 @@ int main() {
     {
         const std::string resp = eng.handle_rpc(
             "emma",
-            R"({"op":"starlark.call","module":"game/sprint/run.star","fn":"run_tick","args":[1000]})");
+            R"({"op":"starlark.call","module":"scripts/sprint/run.star","fn":"run_tick","args":[1000]})");
         if (resp.find("\"ok\":true") == std::string::npos) {
             std::fprintf(stderr, "run_tick failed: %s\n", resp.c_str());
             return 1;
@@ -133,12 +133,12 @@ int main() {
     {
         const std::string r1 = eng.handle_rpc(
             "emma",
-            R"({"op":"starlark.call","module":"game/fleet/guards.star","fn":"walk_seed_guard","args":["p",[]]})");
+            R"({"op":"starlark.call","module":"scripts/fleet/guards.star","fn":"walk_seed_guard","args":["p",[]]})");
         CHECK(r1.find("\"ok\":false") != std::string::npos);
 
         const std::string r2 = eng.handle_rpc(
             "emma",
-            R"({"op":"starlark.call","module":"game/fleet/orchestrator.star","fn":"api_status","args":["run-1"]})");
+            R"({"op":"starlark.call","module":"scripts/fleet/orchestrator.star","fn":"api_status","args":["run-1"]})");
         CHECK(r2.find("\"ok\":false") != std::string::npos);
     }
 

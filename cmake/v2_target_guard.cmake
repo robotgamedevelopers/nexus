@@ -1,6 +1,6 @@
 # Top-level Nexus v2 target guard (build-ci-provenance.md H7):
 # - Never silently fall back to legacy v1 when NEXUS_V1_LEGACY=OFF.
-# - Never silently drop app/ and game/ on targets where unified v2 is not supported.
+# - Never silently drop app/ and scripts/ on targets where unified v2 is not supported.
 include_guard(GLOBAL)
 
 function(nexus_check_v2_top_level_target)
@@ -43,6 +43,6 @@ function(nexus_check_v2_top_level_target)
 
     set(${ARG_OUT_MODE} "REFUSE" PARENT_SCOPE)
     set(${ARG_OUT_ERROR}
-        "Nexus v2 top-level build cannot silently drop app/ and game/ on target '${ARG_SYSTEM_NAME}' (crosscompiling=${ARG_CROSSCOMPILING}). Configure a standalone layer (cmake -S core ... or cmake -S app ...), pass -DNEXUS_V2_CORE_ONLY=ON explicitly for core-only, or pass -DNEXUS_V1_LEGACY=ON for legacy v1."
+        "Nexus v2 top-level build cannot silently drop app/ and scripts/ on target '${ARG_SYSTEM_NAME}' (crosscompiling=${ARG_CROSSCOMPILING}). Configure a standalone layer (cmake -S core ... or cmake -S app ...), pass -DNEXUS_V2_CORE_ONLY=ON explicitly for core-only, or pass -DNEXUS_V1_LEGACY=ON for legacy v1."
         PARENT_SCOPE)
 endfunction()

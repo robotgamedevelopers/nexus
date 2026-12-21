@@ -3,7 +3,7 @@
 // Drives v2's homes for the row with tests/fixtures/v1-parity/row-30 (v1's behaviour as data, cited there):
 //   A10 app/sync (ServerSync, WindowSync over MemoryChannelPair): the bundle's stamp, the server's carry per link, the
 //       window's decision, and one link with a HIDDEN window (only the link is ticked: no frame, no view poll).
-//   A13 game/views (ViewsHost): a refused bundle keeps the last good live; policy checked while hidden (#1707).
+//   A13 scripts/views (ViewsHost): a refused bundle keeps the last good live; policy checked while hidden (#1707).
 //
 // Each case prints PASS, FAIL (with what differed) or MISSING (v2 has no surface to drive yet, and why). Exit 0 only
 // when every case passes. Expected on v2 at 2542e007f: V passes; S, L, W, P are MISSING; H1, H2, H6, H7 FAIL (the
@@ -175,7 +175,7 @@ void window_steps() {
 }
 
 // ---- V: A13 reload, a refused bundle keeps the last good live (exists in v2) ---------------------------------------
-const char* kModule = "game/views/fixture_row30.star";
+const char* kModule = "scripts/views/fixture_row30.star";
 
 void views_reload() {
     for (const auto& w : walks(rows("views_reload.tsv", 5))) {
@@ -348,7 +348,7 @@ void hidden_verdict() {
     for (const auto& w : walks(rows("hidden_verdict.tsv", 7))) {
         // ViewsHost reloads and refuses (V) but has no verdict per loaded generation, no desktop policy timer apart from
         // a frame, and no record of which events wrote a verdict: nothing to drive for #1707 until the port adds them.
-        missing(w.first, "v2 game/views has no per-generation policy verdict or hidden policy tick (#1707); "
+        missing(w.first, "v2 scripts/views has no per-generation policy verdict or hidden policy tick (#1707); "
                          "ViewsHost only reloads and refuses");
     }
 }

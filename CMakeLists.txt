@@ -4,8 +4,8 @@
 # default (-DNEXUS_WINDOW=ON): a Linux configure without it builds and tests the server and the parts without a window.
 cmake_minimum_required(VERSION 3.28)
 
-option(NEXUS_V1_LEGACY "Build legacy Nexus v1 targets instead of unified Nexus v2 (core + app + game)" OFF)
-option(NEXUS_V2_CORE_ONLY "Build Nexus v2 core/ only when top-level app/ and game/ are not supported on this target" OFF)
+option(NEXUS_V1_LEGACY "Build legacy Nexus v1 targets instead of unified Nexus v2 (core + app + scripts)" OFF)
+option(NEXUS_V2_CORE_ONLY "Build Nexus v2 core/ only when top-level app/ and scripts/ are not supported on this target" OFF)
 
 include(cmake/v2_target_guard.cmake)
 
@@ -70,10 +70,10 @@ if(NOT NEXUS_V1_LEGACY)
     set_tests_properties(v2_vendor_provenance_check PROPERTIES LABELS check)
 
     # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
-    # and Game (game/ S1-S9) on macOS client + macOS/Linux server cutover targets.
+    # and Scripts (scripts/ S1-S9) on macOS client + macOS/Linux server cutover targets.
     if(_nexus_v2_mode STREQUAL "UNIFIED")
         add_subdirectory(app)
-        add_subdirectory(game)
+        add_subdirectory(scripts)
         if(NEXUS_APP_TESTS)
             add_subdirectory(tests/behaviour/v1-parity/row-53)
         endif()
@@ -108,7 +108,7 @@ if(NOT NEXUS_V1_LEGACY)
             LABELS "e2e;functional;nightly"
             TIMEOUT 180)
     else()
-        message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
+        message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and scripts/ skipped by explicit request)")
     endif()
 
     # The unified client owns the public Nexus.app when it is present. A core-only build

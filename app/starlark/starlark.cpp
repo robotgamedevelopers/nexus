@@ -1084,9 +1084,9 @@ bool collect_game_tree_stat_stamp(
     std::string& out_error) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path game_dir = fs::path(repo_root) / "game";
+    const fs::path game_dir = fs::path(repo_root) / "scripts";
     if (!fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
-        out_error = "game directory does not exist: " + game_dir.string();
+        out_error = "scripts directory does not exist: " + game_dir.string();
         return false;
     }
 

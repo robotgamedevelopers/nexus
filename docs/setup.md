@@ -115,7 +115,7 @@ brings an older one up).
 ```sh
 git clone https://github.com/robotgamedevelopers/nexus.git
 cd nexus
-# Builds unified Nexus v2 (core + app + game) on branch v2; pass -DNEXUS_V1_LEGACY=ON for the legacy v1 tree
+# Builds unified Nexus v2 (core + app + scripts) on branch v2; pass -DNEXUS_V1_LEGACY=ON for the legacy v1 tree
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j "$(sysctl -n hw.ncpu)"
 ```

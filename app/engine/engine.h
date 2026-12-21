@@ -52,7 +52,7 @@ namespace nexus::app::engine {
 struct EngineConfig {
     std::string state_dir;
     std::string repo_root;
-    // Optional config-driven game tree root (contains game/*.star); populated from NEXUS_GAME_DIR in
+    // Optional config-driven script tree root (contains scripts/<area>/*.star); populated from NEXUS_SCRIPTS_DIR (legacy NEXUS_GAME_DIR) in
     // run_unified_l6_side when empty, and falls back to repo_root if neither is set.
     std::string game_dir;
     [[nodiscard]] const std::string& game_root() const noexcept {
@@ -206,9 +206,9 @@ public:
     std::size_t tick_bus();
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
 
-    // Dispatches unified Engine + A7 MCP + A13/Game S2/S4/S5/S7 JSON-RPC or verb calls.
+    // Dispatches unified Engine + A7 MCP + A13/Starlark S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
-    // structured Engine/Game commands.
+    // structured Engine/Starlark commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").

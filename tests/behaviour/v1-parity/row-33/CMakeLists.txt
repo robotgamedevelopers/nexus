@@ -1,6 +1,6 @@
 # v1 parity, PORTS row 33 (sessions in a tab): the data-driven acceptance test over
 # tests/fixtures/v1-parity/row-33. Expected to fail on v2 until the row is ported (README in the fixture directory).
-# Wired by `add_subdirectory(tests/behaviour/v1-parity/row-33)` after game/ (nexus_game_views) is added.
+# Wired by `add_subdirectory(tests/behaviour/v1-parity/row-33)` after scripts/ (nexus_game_views) is added.
 if(TARGET nexus_game_views)
     if(MSVC)
         set(row33_warnings /W4 /WX /permissive- /utf-8)

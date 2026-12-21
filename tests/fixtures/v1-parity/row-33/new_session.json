@@ -2,7 +2,7 @@
   "row": 33,
   "what": "Command-N: a create for a new session of the tab's AI (the server copies the shown session's account, model and effort), and the id above which the tab awaits it (the AI's highest id, or the shown). Refused, with the words for the person: the primary conversation, a tab that shows no session, a second press while the first is on its way (silently), and the server's open-session limit (16, all AIs together).",
   "drive": {
-    "module": "game/views/sessions.star",
+    "module": "scripts/views/sessions.star",
     "fn": "new_session",
     "args": "[sessions [{id, ai}], ai, shown, awaiting]",
     "result": "{ok, why, mark, create {session, ai}}"

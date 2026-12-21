@@ -2,7 +2,7 @@
   "row": 33,
   "what": "The server's per-session clean flag (SessionInfo.clean, v2 kSessionClean): set only by the info that makes a session; kept by notices, the AI's entries and tools' entries (Command-N's opening keeps no entry); cleared for good by a person's or a bus entry, a queued prompt, a cleared context, a close or a load.",
   "drive": {
-    "module": "game/policy/sessions.star",
+    "module": "scripts/policy/sessions.star",
     "fn": "session_clean_after",
     "args": "[prior_clean, made, changes [{kind: info (clean) | entry (entry: person|ai|notice|tool|bus) | queue | clear | close | load}]]"
   },

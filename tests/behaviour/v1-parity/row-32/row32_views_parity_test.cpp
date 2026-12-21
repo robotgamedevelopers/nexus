@@ -1,12 +1,12 @@
 // v1 parity, PORTS row 32 (v1 #998, #1041): a refused live UI edit is said back to whoever made it, names the
 // setting, and changes nothing; the next good edit is taken at once.
 //
-// Drives v2's S3 views host (game/views/host ViewsHost: theme.star's apply_layer_op and the live bundle reload) with
+// Drives v2's S3 views host (scripts/views/host ViewsHost: theme.star's apply_layer_op and the live bundle reload) with
 // tests/fixtures/v1-parity/row-32 (its README cites the v1 source lines at main 01058c7a for every case):
 //   refused-edits.tsv    apply_ui_layer_op("set", key, value) by the AI "aria": refused, the error names the setting
 //                        and is never the generic list, and the live layer, theme and generation are unchanged
 //   taken-edits.tsv      a good edit after the refusals is live at once
-//   refused-bundles.tsv  a game/views module edited so its answer is invalid: the reload is refused, the reason names
+//   refused-bundles.tsv  a scripts/views module edited so its answer is invalid: the reload is refused, the reason names
 //                        the setting, the last good bundle and theme stay; the fixed bundle is taken again
 //
 // Expected on v2 today (2542e007f): tab-style-opacity and the bundle case pass; ui-flags-mac-mode,
@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
     ViewsHost host;
     const CompileReport first = host.load_from_sources(sources);
     if (!first.ok) {
-        std::printf("FAIL row-32 setup: the packaged game/views bundle did not load: %s\n", first.error.c_str());
+        std::printf("FAIL row-32 setup: the packaged scripts/views bundle did not load: %s\n", first.error.c_str());
         return 1;
     }
 

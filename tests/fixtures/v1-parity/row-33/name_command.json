@@ -2,7 +2,7 @@
   "row": 33,
   "what": "/name on the server: /name <words> names the session (silently), /name clear clears it, a bare /name changes nothing and answers with the name the session menu shows in a notice (Markdown-escaped; the fresh-session word when unnamed, and the opening prompt is no name). Answered by nexus in every state, never handed to the AI.",
   "drive": {
-    "module": "game/policy/sessions.star",
+    "module": "scripts/policy/sessions.star",
     "fn": "session_command",
     "args": "[state {text, session_name}, config {ui_text}]",
     "result": "list of ops, or null when the text is not nexus's command"

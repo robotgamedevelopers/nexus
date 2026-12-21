@@ -213,13 +213,13 @@ if(NEXUS_UNIFIED_ENGINE)
         set_source_files_properties("${unified_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
         target_sources(nexus_unified_client_app PRIVATE "${unified_icon}")
 
-        # The Starlark loader expects game/<area>/<module>.star relative to its root.
-        set(unified_game_root "${CMAKE_CURRENT_SOURCE_DIR}/../game")
+        # The Starlark loader expects scripts/<area>/<module>.star relative to its root.
+        set(unified_game_root "${CMAKE_CURRENT_SOURCE_DIR}/../scripts")
         foreach(game_area IN ITEMS prelude policy tools fleet sprint views)
             file(GLOB game_modules LIST_DIRECTORIES false CONFIGURE_DEPENDS "${unified_game_root}/${game_area}/*.star")
             foreach(game_module IN LISTS game_modules)
                 set_source_files_properties("${game_module}" PROPERTIES
-                    MACOSX_PACKAGE_LOCATION "Resources/game/${game_area}")
+                    MACOSX_PACKAGE_LOCATION "Resources/scripts/${game_area}")
                 target_sources(nexus_unified_client_app PRIVATE "${game_module}")
             endforeach()
         endforeach()

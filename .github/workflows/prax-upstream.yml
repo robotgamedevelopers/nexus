@@ -14,7 +14,7 @@
 # Two parts, because the fleet's runners stop every push and pull_request job at 2 minutes (nova-fleet's CI rules;
 # workflow_dispatch and schedule have no limit), and a build at a new Prax pin takes far longer:
 #   dispatch  on a pull request to v2 or a push to v2 that touches what uses Prax (the paths below; app/, core/ and
-#             game/ include no Prax), a job of seconds: it starts this workflow by workflow_dispatch on the pull
+#             scripts/ include no Prax), a job of seconds: it starts this workflow by workflow_dispatch on the pull
 #             request's head branch with that head's commit, and sets a pending commit status per configuration on it.
 #             A pull request from a fork has a read-only token and gets no run (dispatch it by hand).
 #   build     the workflow_dispatch run (or by hand: gh workflow run prax-upstream.yml --ref <branch> [-f sha=<commit>]):

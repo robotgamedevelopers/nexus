@@ -1,4 +1,4 @@
-# Engine -> Game Declarative UI Kit (app/ui_kit + app/starlark + game/prelude):
+# Engine -> Game Declarative UI Kit (app/ui_kit + app/starlark + scripts/prelude):
 # per pull request and push to main/v2, on the fleet's own nexus-pr runners (< 2 minutes per target).
 # TLA+ model checking + seeded trace walks (APP_UI_KIT_MODELS=ON) run on Linux/macOS benches and nightly verification.
 

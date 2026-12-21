@@ -1,6 +1,6 @@
 // v1 parity, PORTS row 34: Load (Command-L and /load, one selector headed "Load Session") and the archive question
 // ("Archive <session name>?", Enter and Escape, no buttons, the selection sound), driven against v2's homes:
-//   S3   game/views/workspace.star (the window's command table and key dispatcher, through the views host), and
+//   S3   scripts/views/workspace.star (the window's command table and key dispatcher, through the views host), and
 //   A9   app/bus BusEngine (the server's sessions: a load brings an archived session back under its own id).
 // Expected values: tests/fixtures/v1-parity/row-34/cases.json, each from v1 main 01058c7a (README.md there cites the
 // lines). This test is written before the port and is EXPECTED TO FAIL on v2 today: it names each missing piece as
@@ -43,7 +43,7 @@ namespace views = nexus::views;
 namespace json = nexus::views::detail;
 namespace bus = nexus::app::bus;
 
-const char* const kWorkspace = "game/views/workspace.star";
+const char* const kWorkspace = "scripts/views/workspace.star";
 
 int g_pass = 0;
 int g_fail = 0;

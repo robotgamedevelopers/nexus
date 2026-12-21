@@ -76,8 +76,8 @@ void test_desktop_starlark_reload_during_open_turn(const char* repo_root) {
 
     const fs::path game_copy_root = state.path / "game-copy";
     fs::create_directories(game_copy_root);
-    fs::copy(fs::path(repo_root) / "game", game_copy_root / "game", fs::copy_options::recursive);
-    const fs::path dashboard_star = game_copy_root / "game/sprint/dashboard.star";
+    fs::copy(fs::path(repo_root) / "scripts", game_copy_root / "scripts", fs::copy_options::recursive);
+    const fs::path dashboard_star = game_copy_root / "scripts/sprint/dashboard.star";
     const std::string original_dashboard = read_file(dashboard_star);
     const std::string clean_v2_dashboard =
         original_dashboard + "\n# live open-turn reload v2\ndef _desktop_open_turn_v2_probe():\n    return 2\n";

@@ -23,7 +23,7 @@ bool expect(bool condition, const char* description) {
 
 bool stock_ai_composer(const ae::EngineConfig& config) {
     ae::UnifiedWindowEngine engine(config);
-    if (!expect(engine.open().ok(), "open stock game tree")) return false;
+    if (!expect(engine.open().ok(), "open stock script tree")) return false;
     auto& shell = engine.shell();
 
     nexus::app::window::TabState tab;
@@ -39,7 +39,7 @@ bool stock_ai_composer(const ae::EngineConfig& config) {
     std::vector<std::uint8_t> rgba;
     cw::TextCaret caret{};
     const auto render = [&](std::uint64_t frame) {
-        return engine.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard", "",
+        return engine.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
                                            frame, 640, 400, rgba, 1.0f, &caret, true).ok();
     };
     const auto type = [&](std::string_view text) {
@@ -129,7 +129,7 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> actual;
     std::vector<std::uint8_t> expected;
     if (!expect(presenter.readback_presented(actual_width, actual_height, actual).ok(), "read presented pixels") ||
-        !expect(reference.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard",
+        !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                               "", sequence, width, height, expected, scale).ok(), "render reference") ||
         !expect(actual_width == width && actual_height == height && actual == expected,
                 "match presented RGBA pixels to rendered frame")) return false;

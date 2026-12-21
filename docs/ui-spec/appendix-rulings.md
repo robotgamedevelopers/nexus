@@ -1557,7 +1557,7 @@ Superseded by R267 (v1.0.52): the tool is retired and only the person creates se
 
 ### R245 — Knight Rider bar restricted from full-width wrap with grey overflow pill
 
-- Date: 2026-12-06. Source: live / `docs/ui-spec/06-knight-rider-bar.md`, `game/views/ui_dsl.star`, `game/sprint/dashboard.star`.
+- Date: 2026-12-06. Source: live / `docs/ui-spec/06-knight-rider-bar.md`, `scripts/views/ui_dsl.star`, `scripts/sprint/dashboard.star`.
 - Rule: Restrict the Knight Rider bar from wrapping or spanning the full row width, restoring the little grey overflow number popup/pill (`+N`) to the right of the lamps whenever active agent cells are clipped to fit (refining R092 and R093).
 - Note: Initial `1/2` (`50%`) cap widened on 2026-12-06 by **R246** to `2/3` (`66.666667%`) matching AI reply text.
 
@@ -1575,7 +1575,7 @@ Superseded by R267 (v1.0.52): the tool is retired and only the person creates se
 
 ### R248 — Suppress prompt caret and selection highlight while any tab menu or modal popup is open
 
-- Date: 2026-12-06. Source: live (`v1.0.38`, `src/view.cpp`, `tests/window/test_popups.cpp`, `app/window/`, `game/views/`).
+- Date: 2026-12-06. Source: live (`v1.0.38`, `src/view.cpp`, `tests/window/test_popups.cpp`, `app/window/`, `scripts/views/`).
 - Rule: Whenever any tab session menu, touch account menu, compact phone menu, picker, dialog, or modal popup is open on the active tab, the prompt is inactive: zero caret and zero selection highlight are drawn in the prompt window, and no prompt edit/history/submit keys fire. Dismissing the menu or popup on the same tab restores keyboard focus, caret, and prior selection cleanly without losing the draft.
 
 ### R249 — Silent empty-output ACP turns on wake/peer/post-tool and dropping standalone whitespace-only AI replies
@@ -1606,7 +1606,7 @@ Superseded by R267 (v1.0.52): the tool is retired and only the person creates se
 
 ### R254 — Show AI prose in peer turns by default in Command-H hide mode
 
-- Date: 2026-12-06. Source: `v1.0.42` (`8e89e925`, `policy/rules/config.json`, `src/window_app.h`, `src/peer_talk.h`, `src/sync/hub.cpp`, `src/sync/sessions.h`, `drivers/rpc/nexus_rpc/tools.json`, `docs/peer-talk.md`, `app/window/transcript.{h,cpp}`, `game/views/`).
+- Date: 2026-12-06. Source: `v1.0.42` (`8e89e925`, `policy/rules/config.json`, `src/window_app.h`, `src/peer_talk.h`, `src/sync/hub.cpp`, `src/sync/sessions.h`, `drivers/rpc/nexus_rpc/tools.json`, `docs/peer-talk.md`, `app/window/transcript.{h,cpp}`, `scripts/views/`).
 - Rule: Stock `transcript_style.hide_mode.peer_talk` is `"show"` (was `"fold"` in v1.0.35), so Command-H hide mode keeps white AI prose (completed and growing) visible in turns opened by another AI's bus message while still hiding incoming bus messages and tool calls (`hide_mode.kinds = ["tool", "bus"]`). Setting `peer_talk` explicitly to `"fold"` preserves full folding except an ending question. Refines **R099**.
 
 ### R255 — Emit `text-end` at Grok and Antigravity ACP step boundaries
@@ -1626,7 +1626,7 @@ Superseded by R267 (v1.0.52): the tool is retired and only the person creates se
 
 ### R258 — Stable adjacent AI reply spacing and cross-mode heights across `Command-H` (`0.00 px` shuffle)
 
-- Date: 2026-12-07. Source: `v1.0.43` (`bf4c8464`, `src/view.{h,cpp}`, `docs/policy.md`, `tests/window/test_input.cpp`, `app/window/`, `game/views/`).
+- Date: 2026-12-07. Source: `v1.0.43` (`bf4c8464`, `src/view.{h,cpp}`, `docs/policy.md`, `tests/window/test_input.cpp`, `app/window/`, `scripts/views/`).
 - Rule: Space adjacent visible `EntryKind::AI` items (and a live growing AI reply after a visible AI item) by a paragraph gap (`Part::ContinuedReply`, `kItemContinuesReply`, `ui_style.line_pitch`) whenever nothing shown stands between them in **both** hide mode on and off—whether directly adjacent or separated only by tools hidden in both modes by `hidden_tool_prefixes` / `!show_tools`—rather than gating `continues`/`continued` on `hideMode`. Backfill unmeasured single-entry non-tool item heights in `itemsOf()` from heights measured later in the other mode (adjusting for `kItemContinuesReply` gap differences when width matches within `1 px`) and clear `view.hiddenItems` alongside `view.items` on live `transcriptStyle` changes so toggling `Command-H` at the foot (with or without growing text) or scrolled up when no visible entry changes produces exact `0.00 px` vertical and horizontal movement (`hideModeDoesNotShuffleWhenNothingVisibleChanges`).
 
 ### R259 — Settle unfinished Muse sub-agents before `session/resume` (`re-f1cfac82`)

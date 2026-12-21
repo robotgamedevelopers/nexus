@@ -3,7 +3,7 @@
 //
 // Drives v2's homes for the row with v1's behaviour as data (tests/fixtures/v1-parity/row-42/, README there cites the v1
 // source lines of every case):
-//   - game/views (ViewsHost): the Starlark entry points in the Entry constants below, and the nexus_ui layer op (theme.star);
+//   - scripts/views (ViewsHost): the Starlark entry points in the Entry constants below, and the nexus_ui layer op (theme.star);
 //   - app/migration: parse_v1_server_config, which must carry a #1894 `dashboard id=<id> <url> <name>` line across.
 //
 // Every case runs and prints PASS or FAIL with what v2 answered; the exit status is 1 if any case failed. Expected to fail
@@ -42,21 +42,21 @@ struct Entry {
     const char* fn;
 };
 // (path, lines) -> {"dashboards": [{name, url, id, profile_id}], "errors": [string]}
-constexpr Entry kParseLines{"game/views/workspace.star", "parse_dashboard_lines"};
+constexpr Entry kParseLines{"scripts/views/workspace.star", "parse_dashboard_lines"};
 // (dashboards [{name, url, id}]) -> [{name, url, profile_id}], the tabs a window admits, in order
-constexpr Entry kTabs{"game/views/workspace.star", "dashboard_tabs"};
+constexpr Entry kTabs{"scripts/views/workspace.star", "dashboard_tabs"};
 // (profiles, profile_id) -> {style, script, fit_selector, origin}; an unlisted id: all empty
-constexpr Entry kLook{"game/views/workspace.star", "dashboard_look"};
+constexpr Entry kLook{"scripts/views/workspace.star", "dashboard_look"};
 // () -> the shipped client profile's dashboards map
-constexpr Entry kShipped{"game/views/workspace.star", "shipped_dashboard_profiles"};
+constexpr Entry kShipped{"scripts/views/workspace.star", "shipped_dashboard_profiles"};
 // (dashboards) -> {url, profile_id}: the first showable dashboard, both empty for none
-constexpr Entry kBoardAddress{"game/views/workspace.star", "board_address"};
+constexpr Entry kBoardAddress{"scripts/views/workspace.star", "board_address"};
 // (profile JSON text) -> {"ok": true, "dashboards": {name: look}} or {"ok": false, "error": string}
-constexpr Entry kReadProfiles{"game/views/workspace.star", "read_dashboard_profiles"};
+constexpr Entry kReadProfiles{"scripts/views/workspace.star", "read_dashboard_profiles"};
 // (look, fit {top, gap, below}) -> the style sheet text
-constexpr Entry kPageStyle{"game/views/workspace.star", "dashboard_page_style"};
+constexpr Entry kPageStyle{"scripts/views/workspace.star", "dashboard_page_style"};
 // (look, configured_url, document_url) -> bool
-constexpr Entry kApplies{"game/views/workspace.star", "dashboard_look_applies"};
+constexpr Entry kApplies{"scripts/views/workspace.star", "dashboard_look_applies"};
 
 int g_pass = 0;
 int g_fail = 0;

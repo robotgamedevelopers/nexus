@@ -17,7 +17,7 @@ Expected on v2 at 2542e007f: 10 of 35 pass, exit 1.
 | older driver format | refresh | reuse | no format stamp on the row |
 
 Not wired into the build: hooking it in is one line in the root `CMakeLists.txt` (outside this path), inside the
-`UNIFIED` block after `add_subdirectory(game)`:
+`UNIFIED` block after `add_subdirectory(scripts)`:
 
     add_subdirectory(tests/behaviour/v1-parity/row-06)
 

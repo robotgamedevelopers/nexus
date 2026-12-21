@@ -535,9 +535,9 @@ public:
         sopts.create_if_missing = true;
         CUTOVER_CHECK(nexus::app::store::Store::open(*fs_, (server_dir / "store").string(), sopts, store_).is_ok());
 
-        // Load S1 prelude + S2 live policy module + game/views/theme.star for ui-layer.json validation.
+        // Load S1 prelude + S2 live policy module + scripts/views/theme.star for ui-layer.json validation.
         const fs::path repo(NEXUS_CUTOVER_REPO_ROOT);
-        prelude_ = load_star_dir(repo / "game" / "prelude");
+        prelude_ = load_star_dir(repo / "scripts" / "prelude");
         std::vector<nexus::starlark::ModuleSource> policy_mods = prelude_;
         policy_mods.push_back({"live_policy.star",
                                "def policy_banner():\n"
@@ -545,7 +545,7 @@ public:
         CUTOVER_CHECK(starlark_.load_modules(policy_mods).ok);
 
         std::vector<nexus::starlark::ModuleSource> theme_mods;
-        theme_mods.push_back({"theme.star", read_whole_text(repo / "game" / "views" / "theme.star")});
+        theme_mods.push_back({"theme.star", read_whole_text(repo / "scripts" / "views" / "theme.star")});
         CUTOVER_CHECK(theme_host_.load_modules(theme_mods).ok);
 
         // Seed initial A2 Store records + 96 KiB PNG blob in A10 ServerSync.
@@ -619,7 +619,7 @@ private:
         const std::string body = bytes_str(cmd.payload);
 
         if (cmd.name == "ui_layer.set") {
-            // Validate through real game/views/theme.star apply_layer_op (checking locked AGENTS.md keys!).
+            // Validate through real scripts/views/theme.star apply_layer_op (checking locked AGENTS.md keys!).
             // Payload format: "<key>=<json_value>"
             const auto eq = body.find('=');
             if (eq == std::string::npos) {
@@ -766,7 +766,7 @@ T1Receipt run_t1_client_against_transport(
     // 4. Mount Starlark UI panel in UiTestHarness, set unsaved draft, perform `ui-layer.json` live edit
     //    (verifying locked AGENTS.md key refusal + valid accent update), and verify draft persistence!
     const fs::path repo(NEXUS_CUTOVER_REPO_ROOT);
-    nexus::ui_kit::UiTestHarness ui((repo / "game" / "prelude").string());
+    nexus::ui_kit::UiTestHarness ui((repo / "scripts" / "prelude").string());
     const std::string panel_src =
         "load(\"ui.star\", \"ui\")\n"
         "def render(ctx):\n"

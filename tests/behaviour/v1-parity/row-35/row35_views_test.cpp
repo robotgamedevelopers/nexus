@@ -1,5 +1,5 @@
 // v1 parity, PORTS row 35 (window half): the slash-command table, as v1 main 01058c7a's window policy answers it,
-// driven against v2's home for it, game/views (PORTS row 35: "Implement the slash-command table in game/views";
+// driven against v2's home for it, scripts/views (PORTS row 35: "Implement the slash-command table in scripts/views";
 // roadmap v2-one-commands, S3). Fixtures: tests/fixtures/v1-parity/row-35/ (README.md cites each case's v1 source).
 //
 // What it checks, each case a PASS or FAIL line:
@@ -11,20 +11,20 @@
 //   history.json     Up/Down history of a session includes submitted commands, at their place, newest first; no
 //                    wrap; Down past the newest is the empty prompt.
 //
-// The binding to v2 (one place, below): the module game/views/commands.star with
+// The binding to v2 (one place, below): the module scripts/views/commands.star with
 //   prompt_key(state, config)            -> list of ops, v1 window.star handle("prompt_key", ...)'s shape
 //   command_help_rows(config)            -> list of {"id", "keys", "text"}, v1 _command_rows's shape
 //   prompt_history(tab, commands)        -> list of strings, newest first (v1 PromptCommands::entries)
 //   prompt_history_step(index, key, history) -> new index, -1 the empty prompt (v1 PromptHistory::key)
 // Names follow v1's (port, don't redesign). If the port lands under other names, change only kCommands* below.
 //
-// Expected on v2 at 2542e007f: game/views/commands.star does not exist, so every prompt_key, help-row and history
+// Expected on v2 at 2542e007f: scripts/views/commands.star does not exist, so every prompt_key, help-row and history
 // case FAILs as "missing"; the no-help-chord cases PASS (workspace.star binds no help key).
 //
 // Pure: no clock, no sockets, no network. Exit 0 only when every case passes.
 
-#include "../../../../game/views/host/views_host.h"
-#include "../../../../game/views/host/json_lite.h"
+#include "../../../../scripts/views/host/views_host.h"
+#include "../../../../scripts/views/host/json_lite.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -48,12 +48,12 @@ using detail::JsonObject;
 using detail::JsonValue;
 namespace fs = std::filesystem;
 
-const char* const kCommandsModule = "game/views/commands.star";
+const char* const kCommandsModule = "scripts/views/commands.star";
 const char* const kCommandsPromptKey = "prompt_key";
 const char* const kCommandsHelpRows = "command_help_rows";
 const char* const kCommandsHistory = "prompt_history";
 const char* const kCommandsHistoryStep = "prompt_history_step";
-const char* const kWorkspaceModule = "game/views/workspace.star";
+const char* const kWorkspaceModule = "scripts/views/workspace.star";
 
 int g_pass = 0;
 int g_fail = 0;
@@ -268,7 +268,7 @@ int main(int argc, char** argv) {
     ViewsHost base;
     const CompileReport base_rep = base.load_from_directory(root, true);
     if (!base_rep.ok) {
-        std::fprintf(stderr, "row-35: v2 game/views does not load: %s\n", base_rep.error.c_str());
+        std::fprintf(stderr, "row-35: v2 scripts/views does not load: %s\n", base_rep.error.c_str());
         return 2;
     }
     no_help_chords(base, help);
@@ -278,7 +278,7 @@ int main(int argc, char** argv) {
     const ViewsHost* cmd = nullptr;
     std::string missing;
     if (!fs::exists(fs::path(root) / kCommandsModule)) {
-        missing = std::string("missing on v2: ") + kCommandsModule + " (no slash-command table in game/views)";
+        missing = std::string("missing on v2: ") + kCommandsModule + " (no slash-command table in scripts/views)";
     } else {
         const CompileReport rep = commands.load_from_directory(root, true, {kCommandsModule});
         if (rep.ok) cmd = &commands;

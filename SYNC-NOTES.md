@@ -4,10 +4,10 @@ Card F0.2 of the v2 flip. This is one merge of `main` at `01058c7a` (release 1.0
 
 ## The shape of the merge, and the rule applied
 
-v2 is additive. It kept the whole v1 tree (`src/`, `drivers/`, `models/`, `tools/`, `policy/`, `tests/`) as the legacy build (`-DNEXUS_V1_LEGACY=ON`), and it put the rewrite in new directories (`core/`, `app/`, `game/`). Since the split, v2 deleted only two files (`.github/model-bins.py`, `.github/model-times.txt`) and edited 68 existing ones. Main never touches `core/`, `app/` or `game/`. As a result:
+v2 is additive. It kept the whole v1 tree (`src/`, `drivers/`, `models/`, `tools/`, `policy/`, `tests/`) as the legacy build (`-DNEXUS_V1_LEGACY=ON`), and it put the rewrite in new directories (`core/`, `app/`, `scripts/`). Since the split, v2 deleted only two files (`.github/model-bins.py`, `.github/model-times.txt`) and edited 68 existing ones. Main never touches `core/`, `app/` or `scripts/`. As a result:
 
 - **Main's v1 changes to the legacy tree are taken whole.** No v1 code is brought back from deletion, because v2 deleted none: the legacy tree on v2 is now byte-level v1.0.73, except for v2's own edits (the Prax compat layer `src/prax_compat.h`, the `NEXUS_PRAX_IS_UPSTREAM` guards, and the docs). This keeps the reference that the read-only importer (M1) and the parity rows are measured against. It also makes `merge-base(v2, main)` equal to the frozen main tip, which is F0.2's done check.
-- **Every v1 behaviour change since the split is a port into v2's own code** (`app/`, `game/`, `core/`). None is done by linking the legacy code into v2. They are listed in `PORTS.md`.
+- **Every v1 behaviour change since the split is a port into v2's own code** (`app/`, `scripts/`, `core/`). None is done by linking the legacy code into v2. They are listed in `PORTS.md`.
 - **The roster and identity code (for Stella: roster).** `app/engine` (hard-coded names, caller identity, owner from config) is untouched by this merge: main has no change under `app/`, so there is no collision to list. The v1-side roster changes main made (`@primary`, `primary-admin`, the `stopped` state, setup `--sandboxed`) live in `src/server` and `docs/`. They are listed in `PORTS.md` as port items for the roster work, not applied to `app/engine`.
 
 The merge had 23 conflicted paths and about 80 hunks. Everything else merged cleanly, and the clean merges were taken as git made them.
@@ -136,7 +136,7 @@ Hunks are numbered in file order, as in the worktree's conflict markers.
 - h2: main. Setup writes `primary-admin` to the drivers file, `--sandboxed`, `check-ais`, and how to change it for the primary conversation. v2's text was base's "setup does not yet mark the installing AI admin", which is now false for v1.
 - Flag (outside the conflict, inherited from main): the "About you" bullet still says "setup takes no option for it, and you apply the answer once nexus runs". That contradicts h2's `--sandboxed`. Main left it stale; it should say to pass `--sandboxed` when the person chooses sandboxed. Not changed here.
 
-### Port candidates: v1 behaviour kept from main, no matching code found in v2's app/ core/ game/ (grep)
+### Port candidates: v1 behaviour kept from main, no matching code found in v2's app/ core/ scripts/ (grep)
 - primary-admin: the drivers-file line, setup `--sandboxed`, `check-ais` "primary conversation" line, and `isAdmin` covering the primary conversation (setup.md, driver-protocol.md `start`).
 - Fleet vault job: a `vault-jobs/.../<job>.json` with `"fleet": true` run through `nexus_ssh` `vaultJob`/`secret`, with the private-pipe handoff and `fleet-jobs/` records (secrets.md).
 - Locked usage card: "Usage x% used" / "Weekly"/"Fable" lines, and a `/usage` with no reading answered when the lookup ends or after 20 s (accounts.md).
@@ -175,7 +175,7 @@ Built on hetzner2 (`/srv/v2sync`; every build in an `mr31-build` slot; clang 21.
 |---|---|---|
 | core | `cmake -S core -B b/core -G Ninja -DCMAKE_BUILD_TYPE=Release`; build; `ctest -LE '^nightly$'` | pass, 46/46 |
 | app | `cmake -S app -B b/app ...`; build; `ctest -LE '^nightly$'` | build pass; 24/25. `app_broker_test` SEGFAULT (for Emma, below) |
-| game | `cmake -S game -B b/game ...`; build; `ctest -LE '^nightly$'` | pass, 4/4 |
+| game | `cmake -S scripts -B b/scripts ...`; build; `ctest -LE '^nightly$'` | pass, 4/4 |
 | v2 unified (v2-unified.yml linux) | `cmake -S . -B b/unified`; build of the workflow's target list; its `ctest -R` set | pass, 23/23 |
 | app-cutover (gcc) | `cmake -S app/cutover -DNEXUS_CUTOVER_TESTS=ON -DNEXUS_STARLARK_CARGO_OFFLINE=ON`; build; `ctest -LE '^nightly$'` | pass, 7/7 (after the fix above) |
 | legacy linux-pr (ci.yml linux config) | `cmake -S . -DNEXUS_V1_LEGACY=ON -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=ON -DNEXUS_SANDBOX_TOOLS=OFF -DNEXUS_OWN_OPTIMIZATION=-O0`; full build; `ctest -L '^unit$'` | build pass; 507/508 as `rowan`. `policy_unit_native` is environmental: its cargo is the CI runner's toolchain, not executable by `rowan` (`permission denied`). It passes as root. |

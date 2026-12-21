@@ -1,6 +1,6 @@
 # Engine -> Game Declarative UI Surface (`A11` / `A13` / `S1`–`S9`)
 
-*Design specification for the elevated declarative UI boundary served from Nexus Engine (`app/ui_kit/` + `app/starlark/`) up to Game Layer Starlark (`game/*.star`), unlocking `< 100 ms` live customization of dashboards, tabs, Sprint, Fleet, and new apps without touching Core (`core/`) or dropping connections.*
+*Design specification for the elevated declarative UI boundary served from Nexus Engine (`app/ui_kit/` + `app/starlark/`) up to Game Layer Starlark (`scripts/*.star`), unlocking `< 100 ms` live customization of dashboards, tabs, Sprint, Fleet, and new apps without touching Core (`core/`) or dropping connections.*
 
 ---
 
@@ -44,7 +44,7 @@ def my_surface(ctx):
 
 ## Upgrade 2 — Rich Semantic Nexus Widget Vocabulary (`32` Composable Primitives)
 
-All widgets map 1-for-1 to `nexus::ui_kit::WidgetKind` (`[[nodiscard]]`, exhaustive `-Wswitch-enum` / `/w44061 /w44062`) and `game/prelude/ui.star` builders, with zero ad-hoc raw pixel hacks required:
+All widgets map 1-for-1 to `nexus::ui_kit::WidgetKind` (`[[nodiscard]]`, exhaustive `-Wswitch-enum` / `/w44061 /w44062`) and `scripts/prelude/ui.star` builders, with zero ad-hoc raw pixel hacks required:
 
 1. **Layout & Chrome (12):**
    - `column`, `row`, `stack`, `split` (resizable panes via keyed ratio), `grid`

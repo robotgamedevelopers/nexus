@@ -28,7 +28,7 @@ int main() {
 
         const std::string denied = eng.handle_rpc(
             "mallory",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"unauth-box\","
             "\"actor\":\"mallory\",\"reason\":\"probe\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(denied.find("forbidden") != std::string::npos);
@@ -36,7 +36,7 @@ int main() {
 
         const std::string play_denied = eng.handle_rpc(
             "mallory",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/orchestrator.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/orchestrator.star\","
             "\"fn\":\"api_apply\",\"args\":[{\"actor\":\"mallory\",\"profile\":\"health\",\"run_id\":\"r1\"}]}");
         CHECK(play_denied.find("forbidden") != std::string::npos);
 
@@ -47,7 +47,7 @@ int main() {
         // A granted actor is not a pass for a different actor on the same call.
         const std::string spoof = eng.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"spoof-box\","
             "\"actor\":\"mallory\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(spoof.find("forbidden") != std::string::npos);
@@ -56,7 +56,7 @@ int main() {
         // The payload actor has the grant; the transport principal does not. Lookup must not follow the payload.
         const std::string inverse = eng.handle_rpc(
             "mallory",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"inverse-spoof\","
             "\"actor\":\"ada\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(inverse.find("forbidden") != std::string::npos);
@@ -87,7 +87,7 @@ int main() {
 
         const std::string allowed = eng.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"auth-box\","
             "\"actor\":\"ada\",\"reason\":\"granted\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(allowed.find("\"ok\":true") != std::string::npos);
@@ -95,7 +95,7 @@ int main() {
 
         const std::string play_still = eng.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/orchestrator.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/orchestrator.star\","
             "\"fn\":\"api_apply\",\"args\":[{\"actor\":\"ada\",\"profile\":\"health\",\"run_id\":\"r2\"}]}");
         CHECK(play_still.find("forbidden") != std::string::npos);
 
@@ -121,7 +121,7 @@ int main() {
 
         const std::string after = eng2.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"post-revoke-box\","
             "\"actor\":\"ada\",\"reason\":\"revoked\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(after.find("forbidden") != std::string::npos);
@@ -176,14 +176,14 @@ int main() {
 
         const std::string missing = eng.handle_rpc(
             "quinn",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"quinn-box\","
             "\"actor\":\"quinn\",\"reason\":\"missing\",\"fields\":{\"user\":\"quinn\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(missing.find("forbidden") != std::string::npos);
 
         const std::string matched = eng.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"ada-box\","
             "\"actor\":\"ada\",\"reason\":\"matched\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(matched.find("\"ok\":true") != std::string::npos);
@@ -191,7 +191,7 @@ int main() {
 
         const std::string as_owner = eng.handle_rpc(
             "pat",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"owner-spoof\","
             "\"actor\":\"ada\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(as_owner.find("forbidden") != std::string::npos);
@@ -210,13 +210,13 @@ int main() {
         CHECK(unknown.find("unknown driver credential") != std::string::npos);
         const std::string driven = eng.handle_driver_rpc(
             cred,
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"driver-box\","
             "\"actor\":\"ada\",\"reason\":\"driver\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(driven.find("\"ok\":true") != std::string::npos);
         const std::string driven_spoof = eng.handle_driver_rpc(
             cred,
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"driver-spoof\","
             "\"actor\":\"quinn\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(driven_spoof.find("forbidden") != std::string::npos);

@@ -332,7 +332,7 @@ jobs:
           lto: "OFF"
 
   # The Tailscale shim's primed key directory on each machine (one slot per runner), built and tested with no time limit.
-  # Rust and the crates v2's Windows legs compile (app/starlark's host under app/ui_kit, game/views), put on captain
+  # Rust and the crates v2's Windows legs compile (app/starlark's host under app/ui_kit, scripts/views), put on captain
   # once here so a per-commit job never installs or downloads them: rustup and the pinned toolchain into
   # D:\nexus-ci\rustup and D:\nexus-ci\cargo, shared by the machine's runners, and `cargo fetch --locked` of each lock
   # file, so the builds run cargo --offline (.github/windows-rust.ps1). The per-commit jobs only check for them and fail
@@ -351,7 +351,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/starlark/rust
-            game/views/rust
+            scripts/views/rust
             .github
       - name: Rust and the crates
         run: |

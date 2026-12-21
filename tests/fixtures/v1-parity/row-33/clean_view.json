@@ -2,7 +2,7 @@
   "row": 33,
   "what": "The window's judgement of a session's clean state (archivesWithoutAsking), for a server that does not say: clean when the server holds it clean, else when the transcript held from its start is notices, the AI's and tools' entries, past Command-N's opening prompt first (sent or queued). Its answer leaves it clean.",
   "drive": {
-    "module": "game/views/sessions.star",
+    "module": "scripts/views/sessions.star",
     "fn": "archives_without_asking",
     "args": "[view {clean, first, entries [{kind, text}], queue [text]}, opening]"
   },

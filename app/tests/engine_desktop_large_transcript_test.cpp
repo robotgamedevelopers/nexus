@@ -105,7 +105,7 @@ public:
     void pump(unsigned rounds = 10) {
         for (unsigned round = 0; round < rounds; ++round) {
             server_.pump_sync();
-            require(window_.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard",
+            require(window_.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                                 "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true).ok(),
                     "render desktop frame");
         }

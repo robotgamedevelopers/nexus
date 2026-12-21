@@ -1,6 +1,6 @@
 # v1 parity, PORTS row 34: Load (Command-L, /load) and the archive question, against v2's S3 window views and A9 bus.
 # Expected to fail until the row is ported (tests/fixtures/v1-parity/row-34/README.md); labelled so CI can hold it
-# apart from the gate until then. Needs the unified v2 tree: nexus_game_views (game/views) and nexus_app_bus (app/bus).
+# apart from the gate until then. Needs the unified v2 tree: nexus_game_views (scripts/views) and nexus_app_bus (app/bus).
 if(TARGET nexus_game_views AND TARGET nexus_app_bus)
     if(MSVC)
         set(row34_warnings /W4 /WX /permissive- /utf-8)

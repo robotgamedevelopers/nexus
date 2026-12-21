@@ -30,7 +30,7 @@ std::string bundled_game_root() {
     NSString* resource_dir = [NSBundle mainBundle].resourcePath;
     if (resource_dir == nil) return {};
 
-    NSString* dashboard = [resource_dir stringByAppendingPathComponent:@"game/sprint/dashboard.star"];
+    NSString* dashboard = [resource_dir stringByAppendingPathComponent:@"scripts/sprint/dashboard.star"];
     if (![[NSFileManager defaultManager] isReadableFileAtPath:dashboard]) return {};
     const char* path = resource_dir.fileSystemRepresentation;
     return path != nullptr ? std::string(path) : std::string{};
@@ -322,7 +322,7 @@ int run_application_child(ci::Side side, const EngineConfig& cfg, const std::str
         return 2;
     }
     if (!cfg.game_root().empty()) {
-        if (::setenv("NEXUS_GAME_DIR", cfg.game_root().c_str(), 1) != 0) return 1;
+        if (::setenv("NEXUS_SCRIPTS_DIR", cfg.game_root().c_str(), 1) != 0) return 1;
     }
     if (!cfg.state_dir.empty()) {
         if (::setenv("NEXUS_ENGINE_STATE_DIR", cfg.state_dir.c_str(), 1) != 0) return 1;
@@ -502,7 +502,7 @@ int main(int argc, char** argv) {
         if (!repo_root_overridden) {
             cfg.repo_root = bundled_game_root();
             if (cfg.repo_root.empty()) {
-                std::fprintf(stderr, "Nexus.app: missing readable Resources/game/sprint/dashboard.star; "
+                std::fprintf(stderr, "Nexus.app: missing readable Resources/scripts/sprint/dashboard.star; "
                                      "rebuild Nexus.app or supply --repo-root\n");
                 return 1;
             }
@@ -619,7 +619,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::vector<std::uint8_t> rgba_1;
-        const std::string surf_mod = cfg.repo_root.empty() ? "" : "game/sprint/dashboard.star";
+        const std::string surf_mod = cfg.repo_root.empty() ? "" : "scripts/sprint/dashboard.star";
         if (const auto rs = win_v1.render_surface_rgba(
                 surf_mod, "build_sprint_dashboard", "", 1, cfg.viewport_w, cfg.viewport_h, rgba_1);
             !rs.ok()) {
@@ -653,7 +653,7 @@ int main(int argc, char** argv) {
         if (const auto ws2 = win_v2.open(nullptr); !ws2.ok()) return 1;
         if (const auto rhs = win_v2.restore_handover(handover); !rhs.ok()) return 1;
         std::vector<std::uint8_t> rgba_2;
-        const std::string fleet_mod = cfg.repo_root.empty() ? "" : "game/views/fleet_app.star";
+        const std::string fleet_mod = cfg.repo_root.empty() ? "" : "scripts/views/fleet_app.star";
         if (const auto rs = win_v2.render_surface_rgba(
                 fleet_mod, "build_fleet_surface", "", 2, cfg.viewport_w, cfg.viewport_h, rgba_2);
             !rs.ok()) {

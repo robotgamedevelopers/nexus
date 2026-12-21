@@ -1,6 +1,6 @@
 // True Whole-Stack 3-Tier Integration Test (tests/v2_full_stack_e2e_test):
 // Exercises REAL Kernel (core/ L1-L9) + REAL Engine (app/ A1-A13 + nexus-engine + application.{dylib,so})
-// + REAL Game (game/ S1-S9 .star modules) together in one end-to-end runtime.
+// + REAL Game (scripts/ S1-S9 .star modules) together in one end-to-end runtime.
 
 #include "app/engine/engine.h"
 #include "core/boot/boot.h"
@@ -267,54 +267,54 @@ void run_whole_stack_3tier_e2e(
         eng1, 2,
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{"
         "\"name\":\"nexus_game_call\",\"arguments\":{"
-        "\"module\":\"game/policy/ssh_github.star\",\"fn\":\"classify_domain\","
+        "\"module\":\"scripts/policy/ssh_github.star\",\"fn\":\"classify_domain\","
         "\"args\":[\"github.com/robotgamedevelopers/nexus\"]}}}");
     E2E_CHECK(s2_pol.find("\"result\"") != std::string::npos);
 
     const std::string s4_tools = l6_rpc(
         eng1, 3,
-        "{\"op\":\"starlark.call\",\"module\":\"game/tools/bus_routing.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/bus_routing.star\","
         "\"fn\":\"finish_turn_visibility\",\"args\":[{\"text\":\"done\"},\"fold\"]}");
     E2E_CHECK(s4_tools.find("\"ok\":true") != std::string::npos);
 
     const std::string s5_fleet_1 = l6_rpc(
         eng1, 4,
-        "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
         "\"actor\":\"pat\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}");
     E2E_CHECK(s5_fleet_1.find("\"ok\":true") != std::string::npos);
 
     const std::string s5_fleet_2 = l6_rpc(
         eng1, 5,
-        "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"mini-m5\","
         "\"actor\":\"pat\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"macos\",\"arch\":\"arm64\",\"cores\":18,\"roles\":[\"bench\"]}}]}");
     E2E_CHECK(s5_fleet_2.find("\"ok\":true") != std::string::npos);
 
     E2E_CHECK(l6_rpc(
         eng1, 6,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
         "\"fn\":\"set_identity\",\"args\":[\"Emma Antigravity\",\"emma@mas-bandwidth.com\"]}")
                   .find("\"ok\":true") != std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 7,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
         "\"fn\":\"hook_seat\",\"args\":[\"emma\",\"worker\",\"live-emma\"]}")
                   .find("\"ok\":true") != std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 8,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
         "\"fn\":\"add_stream\",\"args\":[\"v2-unified\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}")
                   .find("\"ok\":true") != std::string::npos);
     E2E_CHECK(l6_rpc(
         eng1, 9,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
-        "\"fn\":\"add_card\",\"args\":[\"v2-unified\",\"card-31-layers\",[\"app/\",\"core/\",\"game/\"],[\"ctest --output-on-failure\"]]}")
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
+        "\"fn\":\"add_card\",\"args\":[\"v2-unified\",\"card-31-layers\",[\"app/\",\"core/\",\"scripts/\"],[\"ctest --output-on-failure\"]]}")
                   .find("\"ok\":true") != std::string::npos);
 
     const std::string s8_tick = l6_rpc(
         eng1, 10,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/run.star\",\"fn\":\"run_tick\",\"args\":[1000]}");
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/run.star\",\"fn\":\"run_tick\",\"args\":[1000]}");
     E2E_CHECK(s8_tick.find("card-31-layers") != std::string::npos || s8_tick.find("\"dealt_work\"") != std::string::npos);
 
     E2E_CHECK(l6_rpc(
@@ -363,7 +363,7 @@ void run_whole_stack_3tier_e2e(
     // Render S1 `ui.star` and S9 `dashboard.star` on Owner 1
     std::vector<std::uint8_t> frame1_rgba;
     E2E_CHECK(win_owner1.render_surface_rgba(
-        "game/sprint/dashboard.star", "build_sprint_dashboard", "", 1, 960, 600, frame1_rgba).ok());
+        "scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1, 960, 600, frame1_rgba).ok());
 
     cw::SurfaceDesc sdesc;
     sdesc.frame_number = 1;
@@ -394,7 +394,7 @@ void run_whole_stack_3tier_e2e(
     E2E_CHECK(win_owner2.restore_handover(win_handover).ok());
     std::vector<std::uint8_t> frame2_rgba;
     E2E_CHECK(win_owner2.render_surface_rgba(
-        "game/views/fleet_app.star", "build_fleet_surface", "", 2, 960, 600, frame2_rgba).ok());
+        "scripts/views/fleet_app.star", "build_fleet_surface", "", 2, 960, 600, frame2_rgba).ok());
     sdesc.frame_number = 2;
     E2E_CHECK(display.presenter().submit_surface(2, sdesc, frame2_rgba.data()).ok());
     E2E_CHECK(display.presenter().tick_frame(ftick).ok());
@@ -478,14 +478,14 @@ void run_whole_stack_3tier_e2e(
 
     const std::string after_fleet = l6_rpc(
         eng2, 22,
-        "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
         "\"fn\":\"api_list\",\"args\":[\"machine\"]}");
     E2E_CHECK(after_fleet.find("vision") != std::string::npos);
     E2E_CHECK(after_fleet.find("mini-m5") != std::string::npos);
 
     const std::string after_sprint = l6_rpc(
         eng2, 23,
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\","
         "\"fn\":\"verb_show\",\"args\":[\"card-31-layers\",true]}");
     E2E_CHECK(after_sprint.find("v2-unified") != std::string::npos);
     E2E_CHECK(after_sprint.find("card-31-layers") != std::string::npos);

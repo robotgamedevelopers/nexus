@@ -59,7 +59,7 @@ public:
     engine::UnifiedWindowEngine& engine() { return window_; }
 
     void render_frame() {
-        test::require(window_.render_surface_rgba("game/sprint/dashboard.star",
+        test::require(window_.render_surface_rgba("scripts/sprint/dashboard.star",
                                                   "build_sprint_dashboard", "", ++frame_, 640,
                                                   360, rgba_, 1.0f, nullptr, true)
                           .ok(),
@@ -145,8 +145,8 @@ void test_two_windows_starlark_reload(const char* repo_root) {
 
     const fs::path game_copy_root = state.path / "game-copy";
     fs::create_directories(game_copy_root);
-    fs::copy(fs::path(repo_root) / "game", game_copy_root / "game", fs::copy_options::recursive);
-    const fs::path dashboard_star = game_copy_root / "game/sprint/dashboard.star";
+    fs::copy(fs::path(repo_root) / "scripts", game_copy_root / "scripts", fs::copy_options::recursive);
+    const fs::path dashboard_star = game_copy_root / "scripts/sprint/dashboard.star";
     const std::string original_dashboard = read_file(dashboard_star);
     const std::string clean_v2_dashboard =
         original_dashboard + "\n# two-windows hot-reload v2\ndef _two_windows_reload_v2_probe():\n    return 2\n";

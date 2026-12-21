@@ -813,7 +813,7 @@ private:
         bool loaded_real_prelude = false;
         if (!cfg_.repo_root.empty()) {
             const std::filesystem::path rroot(cfg_.repo_root);
-            const std::filesystem::path pdir = rroot / "game" / "prelude";
+            const std::filesystem::path pdir = rroot / "scripts" / "prelude";
             if (std::filesystem::exists(pdir / "ui.star")) {
                 std::vector<std::filesystem::path> files;
                 for (const auto& e : std::filesystem::directory_iterator(pdir)) {
@@ -829,15 +829,15 @@ private:
                 loaded_real_prelude = !mods.empty();
             }
             for (const char* rel : {
-                     "game/views/ui_dsl.star",
-                     "game/views/theme.star",
-                     "game/views/workspace.star",
-                     "game/sprint/schema.star"}) {
+                     "scripts/views/ui_dsl.star",
+                     "scripts/views/theme.star",
+                     "scripts/views/workspace.star",
+                     "scripts/sprint/schema.star"}) {
                 std::string src;
                 if (read_text_file(rroot / rel, src)) {
                     mods.push_back(starlark::ModuleSource{rel, std::move(src)});
-                    if (std::strcmp(rel, "game/views/workspace.star") == 0) has_views_workspace_ = true;
-                    if (std::strcmp(rel, "game/sprint/schema.star") == 0) has_sprint_schema_ = true;
+                    if (std::strcmp(rel, "scripts/views/workspace.star") == 0) has_views_workspace_ = true;
+                    if (std::strcmp(rel, "scripts/sprint/schema.star") == 0) has_sprint_schema_ = true;
                 }
             }
         }
@@ -885,7 +885,7 @@ private:
             (void)panel_.evaluate(starlark_host_, ctx.str(), ui_kit::LockedUiPolicy{}, static_cast<float>(height_px_) / scale_);
             if (has_views_workspace_) {
                 const auto ws = starlark_host_.call(
-                    "game/views/workspace.star",
+                    "scripts/views/workspace.star",
                     "render_workspace",
                     "[{\"tabs\":[],\"active_tab_id\":0,\"viewport_width\":" +
                         std::to_string(static_cast<int>(static_cast<float>(width_px_) / scale_)) +

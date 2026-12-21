@@ -1,4 +1,4 @@
-// Red-first / regression test for PR #1248: live game/fleet/records.star:api_write
+// Red-first / regression test for PR #1248: live scripts/fleet/records.star:api_write
 // calls host_fault_mode() outside test_*; UnifiedServerEngine must handle host_fault_mode
 // cleanly (returning configured fault_mode, "" in production) while no-host StarlarkHost
 // continues to fail closed.
@@ -84,7 +84,7 @@ int main() {
 
     const std::string resp = eng.handle_rpc(
         "rowan",
-        "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
         "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
         "\"actor\":\"rowan\",\"reason\":\"c4-live-test\","
         "\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}");

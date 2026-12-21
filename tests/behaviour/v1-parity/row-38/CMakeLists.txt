@@ -1,6 +1,6 @@
 # v1 parity, PORTS row 38: session menu dots in the cursor colours (tests/fixtures/v1-parity/row-38).
-# Needs the nexus_game_views target (game/views). Not wired into the build by this branch: add
-# `add_subdirectory(${CMAKE_SOURCE_DIR}/tests/behaviour/v1-parity/row-38 v1-parity-row-38)` where game/views is added.
+# Needs the nexus_game_views target (scripts/views). Not wired into the build by this branch: add
+# `add_subdirectory(${CMAKE_SOURCE_DIR}/tests/behaviour/v1-parity/row-38 v1-parity-row-38)` where scripts/views is added.
 add_executable(nexus_v1_parity_row_38 session_menu_dots_test.cpp)
 target_link_libraries(nexus_v1_parity_row_38 PRIVATE nexus_game_views)
 target_compile_features(nexus_v1_parity_row_38 PRIVATE cxx_std_20)

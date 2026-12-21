@@ -46,7 +46,7 @@ int main() {
     fs::remove_all(tmp, ec);
     const fs::path game_root = tmp / "game_root";
     const fs::path state_dir = tmp / "state";
-    const fs::path star_file = game_root / "game" / "tools" / "ping.star";
+    const fs::path star_file = game_root / "scripts" / "tools" / "ping.star";
     fs::create_directories(star_file.parent_path(), ec);
     fs::create_directories(state_dir, ec);
 
@@ -91,7 +91,7 @@ int main() {
         return 5;
     }
     const std::string c_v1 = srv.handle_rpc(
-        "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        "emma", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
     if (c_v1.find("pong-v1") == std::string::npos || c_v1.find("\"starlark_error\":") != std::string::npos) {
         std::fprintf(stderr, "L3c: v1 call unexpected: %s\n", c_v1.c_str());
         return 6;
@@ -109,7 +109,7 @@ int main() {
         return 8;
     }
     const std::string c_still_v1 = srv.handle_rpc(
-        "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        "emma", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
     if (c_still_v1.find("pong-v1") == std::string::npos ||
         c_still_v1.find("\"starlark_error\":") == std::string::npos) {
         std::fprintf(stderr, "L3c: last-good not preserved or error missing: %s\n", c_still_v1.c_str());
@@ -128,7 +128,7 @@ int main() {
         return 11;
     }
     const std::string c_v2 = srv.handle_rpc(
-        "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        "emma", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
     if (c_v2.find("pong-v2-recovered") == std::string::npos || c_v2.find("\"starlark_error\":") != std::string::npos) {
         std::fprintf(stderr, "L3c: v2 call unexpected: %s\n", c_v2.c_str());
         return 12;

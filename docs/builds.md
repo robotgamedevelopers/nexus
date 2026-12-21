@@ -1,6 +1,6 @@
 # Installed builds
 
-> **Branch `v2` status:** Default `v2` CMake builds (`NEXUS_V1_LEGACY=OFF`) build the kernel/engine/game libraries and mock-backed verification targets rather than a real interactive app. The v1 packaging instructions below apply to branch `main` or `-DNEXUS_V1_LEGACY=ON` until v2 L4–L5 land (see [ROADMAP.md](ROADMAP.md)).
+> **Branch `v2` status:** Default `v2` CMake builds (`NEXUS_V1_LEGACY=OFF`) build the kernel/engine/scripts libraries and mock-backed verification targets rather than a real interactive app. The v1 packaging instructions below apply to branch `main` or `-DNEXUS_V1_LEGACY=ON` until v2 L4–L5 land (see [ROADMAP.md](ROADMAP.md)).
 
 **Setting nexus up on a machine for the first time? Stop here and follow [the setup guide](setup.md):
 `build/nexus-server setup` places the build, writes the login items and starts everything. This page is for packaging

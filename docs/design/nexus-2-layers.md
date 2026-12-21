@@ -29,7 +29,7 @@ the wall blocking an AI's own ssh and shell, and an MCP ssh tool that logs in as
 | A12 | Work edges | git (clone, branch, push), the forge (PR, CI status, merge), a headless application server on each bench running dealt work, the plays runner |
 | A13 | Starlark host | starlark-rust in both hosts; the capability API below; bounded steps and time; trace events for TLC; live reload, last good, under 100 ms save to screen |
 
-## Scripting layer — the game (Starlark)
+## Scripting layer (Starlark)
 
 | # | layer | owns |
 |---|---|---|

@@ -1,4 +1,4 @@
-# Engine Layer A13 (app/starlark) + Game Layer S1 (game/prelude): per pull request and push to main/v2, on the
+# Engine Layer A13 (app/starlark) + Scripting Layer S1 (scripts/prelude): per pull request and push to main/v2, on the
 # fleet's own nexus-pr runners, each job in 2 minutes, using cached CARGO_HOME / RUSTUP_HOME and NEXUS_CARGO_TARGET_DIR
 # from fleet-build (.github/actions/fleet-build). No TLC runs in pull-request CI (#966); AppStarlark.tla + 5 reversed
 # witnesses + seeded traces belong to nightly/bench verification.

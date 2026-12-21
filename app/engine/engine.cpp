@@ -1579,17 +1579,17 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
-    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds game/*.star, which the
-    // engine reloads and runs before every game call, and the human's checkout.
+    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
+    // engine reloads and runs before every script call, and the human's checkout.
     bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
     // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
     // whatever a root is named: checked by canonical path in the broker.
     if (!cfg_.repo_root.empty()) {
-        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/game");
+        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/scripts");
         bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/policy");
     }
     if (!cfg_.game_dir.empty() && cfg_.game_dir != cfg_.repo_root) {
-        bcfg.directory.protected_trees.push_back(cfg_.game_dir + "/game");
+        bcfg.directory.protected_trees.push_back(cfg_.game_dir + "/scripts");
         bcfg.directory.protected_trees.push_back(cfg_.game_dir + "/policy");
     }
     bcfg.directory.protected_trees.push_back(cfg_.state_dir);
@@ -1735,7 +1735,7 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
     if (first == std::string_view::npos || text[first] != '/') return SlashRoute{"prompt", {}};
     if (!host) return std::nullopt;
     namespace jl = starlark::detail;
-    const auto result = host->call("game/views/workspace.star", "route_slash_command",
+    const auto result = host->call("scripts/views/workspace.star", "route_slash_command",
                                    "[" + jl::json_escape(text) + "]");
     jl::JsonValue value;
     std::string error;
@@ -1842,7 +1842,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
             if (name) {
                 std::string unnamed;
                 if (name->empty() && starlark_) {
-                    const auto label = starlark_->call("game/views/session_labels.star", "session_unnamed", "[]");
+                    const auto label = starlark_->call("scripts/views/session_labels.star", "session_unnamed", "[]");
                     starlark::detail::JsonValue value;
                     std::string why;
                     if (label.ok && starlark::detail::parse_json(label.result_json, value, why)) {
@@ -3556,7 +3556,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
 
     const auto* tab = shell_.tab_strip().active_tab();
     const bool show_ai = follow_active_tab && tab && tab->group == window::TabGroup::Ai && tab->session_id != 0;
-    const std::string surface_module = show_ai ? "game/views/workspace.star" : default_module;
+    const std::string surface_module = show_ai ? "scripts/views/workspace.star" : default_module;
     const std::string surface_fn = show_ai ? "render_ai_session" : default_fn;
 
     bool rules_reloaded = false;
@@ -3600,7 +3600,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
 
     if (rules_reloaded) unnamed_session_.clear();
     if (starlark_ && shell_.active_tab_menu() == window::TabMenuKind::SessionMenu && unnamed_session_.empty()) {
-        const auto label = starlark_->call("game/views/session_labels.star", "session_unnamed", "[]");
+        const auto label = starlark_->call("scripts/views/session_labels.star", "session_unnamed", "[]");
         namespace jl = nexus::starlark::detail;
         jl::JsonValue parsed;
         std::string error;
@@ -3667,7 +3667,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     args += menu_open ? "true," : "false,";
     args += other_overlay_open ? "true]" : "false]";
     const auto routed = starlark_->call(
-        "game/views/workspace.star", "bridge_session_switch_intent", args);
+        "scripts/views/workspace.star", "bridge_session_switch_intent", args);
     if (!routed.ok || routed.result_json == "null") return false;
     (void)shell_.record_user_input(now_sec);
     if (routed.result_json == "\"next_session\"") {
@@ -4175,7 +4175,7 @@ public:
         }
         if (ch.name == "nexus.window.render") {
             std::vector<std::uint8_t> rgba;
-            const std::string mod = surface_mod_.empty() ? "game/sprint/dashboard.star" : surface_mod_;
+            const std::string mod = surface_mod_.empty() ? "scripts/sprint/dashboard.star" : surface_mod_;
             const std::string fn = surface_fn_.empty() ? "build_sprint_dashboard" : surface_fn_;
             Status rs = win_.render_surface_rgba(mod, fn, "", ++frame_seq_, 320, 200, rgba);
             if (!rs.ok()) return rs;
@@ -4283,7 +4283,8 @@ int run_unified_l6_side(
         if (env_root && env_root[0] != '\0') cfg.repo_root = env_root;
     }
     if (cfg.game_dir.empty()) {
-        const char* env_game = std::getenv("NEXUS_GAME_DIR");
+        const char* env_game = std::getenv("NEXUS_SCRIPTS_DIR");
+        if (!env_game || !*env_game) env_game = std::getenv("NEXUS_GAME_DIR");
         if (env_game && env_game[0] != '\0') cfg.game_dir = env_game;
     }
     if (cfg.nova_bin_dir.empty()) {
@@ -4375,7 +4376,7 @@ int run_unified_l6_side(
     }
     L6WindowHandler handler(host, borrowed.handle, win_eng, transport);
     if (!cfg.game_root().empty()) {
-        handler.set_default_surface("game/sprint/dashboard.star", "build_sprint_dashboard");
+        handler.set_default_surface("scripts/sprint/dashboard.star", "build_sprint_dashboard");
     }
     if (Status s = host.handshake(borrowed.handle); !s.ok()) {
         write_opt_error(options, s.what);
@@ -4752,10 +4753,10 @@ Status run_ssp_client_e2e(
         return false;
     };
 
-    // 1. S2 Policy check over A7 -> A13 -> game/policy/ssh_github.star
+    // 1. S2 Policy check over A7 -> A13 -> scripts/policy/ssh_github.star
     std::string r_pol;
     if (!rpc_roundtrip(
-            "{\"op\":\"starlark.call\",\"module\":\"game/policy/ssh_github.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/policy/ssh_github.star\","
             "\"fn\":\"classify_domain\",\"args\":[\"github.com/robotgamedevelopers/nexus\"]}",
             r_pol)) {
         return Status{Code::busy, 0, "SSP S2 policy RPC timed out"};
@@ -4763,32 +4764,32 @@ Status run_ssp_client_e2e(
     out_report.connected = session.connected();
     out_report.policy_ok = r_pol.find("\"ok\":true") != std::string::npos;
 
-    // 2. S5/S6 Fleet machine add over A7 -> A13 -> game/fleet/records.star -> A2 Store
+    // 2. S5/S6 Fleet machine add over A7 -> A13 -> scripts/fleet/records.star -> A2 Store
     std::string r_fleet;
     if (!rpc_roundtrip(
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
             "\"actor\":\"pat\",\"reason\":\"e2e\",\"fields\":{\"user\":\"pat\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}",
             r_fleet)) {
         return Status{Code::busy, 0, "SSP S5 fleet RPC timed out"};
     }
 
-    // 3. S7/S8/S9 Sprint stream + card lifecycle over A7 -> A13 -> game/sprint/card_machine.star -> A2 Store + A9 Bus
+    // 3. S7/S8/S9 Sprint stream + card lifecycle over A7 -> A13 -> scripts/sprint/card_machine.star -> A2 Store + A9 Bus
     std::string r_init;
     if (!rpc_roundtrip(
-            "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
             "\"fn\":\"set_identity\",\"args\":[\"Pat Operator\",\"pat@example.com\"]}",
             r_init)) {
         return Status{Code::busy, 0, "SSP S7 set_identity timed out"};
     }
     std::string r_stream;
     (void)rpc_roundtrip(
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
         "\"fn\":\"add_stream\",\"args\":[\"v2-cutover\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}",
         r_stream);
     std::string r_card;
     (void)rpc_roundtrip(
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
         "\"fn\":\"add_card\",\"args\":[\"v2-cutover\",\"c-unified\",[\"app/\"],[\"ctest --output-on-failure\"]]}",
         r_card);
     std::string r_cursor;
@@ -4827,7 +4828,7 @@ Status run_ssp_client_e2e(
 
     std::vector<std::uint8_t> rgba;
     if (Status rs = win_eng.render_surface_rgba(
-            "game/sprint/dashboard.star", "build_sprint_dashboard", "",
+            "scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
             1, client_cfg.viewport_w, client_cfg.viewport_h, rgba);
         !rs.ok()) {
         return rs;
@@ -4868,9 +4869,9 @@ Status run_ssp_client_e2e(
         const fs::path c3_root = c3_base / "repo";
         std::error_code ec;
         fs::remove_all(c3_base, ec);
-        fs::create_directories(c3_root / "game" / "tools", ec);
+        fs::create_directories(c3_root / "scripts" / "tools", ec);
         {
-            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
             f << "def ping(:\n    return 1\n";
         }
         EngineConfig c3_scfg;
@@ -4888,9 +4889,9 @@ Status run_ssp_client_e2e(
             return Status{Code::invalid, 0, "C3: RPC reply missing starlark_error on broken startup: " + r_broken_start};
         }
 
-        fs::create_directories(c3_root / "game" / "views", ec);
+        fs::create_directories(c3_root / "scripts" / "views", ec);
         {
-            std::ofstream f(c3_root / "game" / "views" / "c3_panel.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "views" / "c3_panel.star", std::ios::binary);
             f << "def surface(ctx):\n"
                  "    return {\"id\":\"c3\",\"title\":\"C3\",\"watches\":[],\"root\":{\"kind\":\"column\",\"key\":\"r\",\"children\":[{\"kind\":\"text\",\"key\":\"t\",\"value\":\"ok\"}]}}\n";
         }
@@ -4904,7 +4905,7 @@ Status run_ssp_client_e2e(
         }
         // Never-good startup: window banner MUST show actual compile error, NOT "no active Starlark bundle loaded".
         std::vector<std::uint8_t> c3_rgba;
-        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 1, 320, 200, c3_rgba);
+        (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 1, 320, 200, c3_rgba);
         {
             const auto& diags = c3_win.shell().diagnostics();
             if (diags.empty() || !diags[0].active ||
@@ -4917,42 +4918,42 @@ Status run_ssp_client_e2e(
         }
         // Fix script live -> picked up automatically on next RPC & window frame without restart!
         {
-            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
             f << "def ping():\n    return \"pong-v1\"\n";
         }
         const std::string r1 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r1.find("pong-v1") == std::string::npos || r1.find("\"starlark_error\":") != std::string::npos) {
             return Status{Code::invalid, 0, "C3: live fix not picked up cleanly: " + r1};
         }
-        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);
+        (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);
         if (!c3_win.shell().diagnostics().empty() && c3_win.shell().diagnostics()[0].active) {
             return Status{Code::invalid, 0, "C3: window banner did not clear after live fix"};
         }
         // Edit script live -> picked up automatically!
         {
-            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
             f << "def ping():\n    return \"pong-v2-live\"\n";
         }
         const std::string r2 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r2.find("pong-v2-live") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
         }
         // Break script live -> last-good pong-v2-live keeps serving, RPC carries starlark_error,
         // AND window shows "script error: ... - showing the last good version" banner!
         {
-            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
             f << "def ping(: broken\n";
         }
         const std::string r3 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r3.find("pong-v2-live") == std::string::npos ||
             r3.find("\"starlark_error\":") == std::string::npos ||
             c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: broken live edit did not keep last-good + surface starlark_error: " + r3};
         }
-        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
+        (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
         {
             const auto& diags = c3_win.shell().diagnostics();
             if (diags.empty() || !diags[0].active ||

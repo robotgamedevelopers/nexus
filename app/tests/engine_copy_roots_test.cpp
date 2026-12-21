@@ -1,5 +1,5 @@
 // The engine's nexus_ssh copy wiring, driven through UnifiedServerEngine::open(): the broker it builds must give each
-// AI its own <state_dir>/work/<ai> as its only root, and must fence <repo_root>/game, <repo_root>/policy and the state
+// AI its own <state_dir>/work/<ai> as its only root, and must fence <repo_root>/scripts, <repo_root>/policy and the state
 // dir. Deleting the ai_work_root_base line or any protected_trees line in engine.cpp fails a check here (#1281 cold
 // review, note 4). Each fence check has a witness: the same root with the engine's fence left out is reachable.
 #include "app/engine/engine.h"
@@ -71,10 +71,10 @@ void test_engine_copy_roots_wiring() {
     fs::remove_all(top, ec);
     const std::string state_dir = (top / "state").string();
     const std::string repo_root = (top / "repo").string();
-    fs::create_directories(repo_root + "/game");
+    fs::create_directories(repo_root + "/scripts");
     fs::create_directories(repo_root + "/policy");
     fs::create_directories(repo_root + "/src");
-    write_file(repo_root + "/game/notes.txt", "game\n");
+    write_file(repo_root + "/scripts/notes.txt", "scripts\n");
     write_file(repo_root + "/policy/notes.txt", "policy\n");
     write_file(repo_root + "/src/main.cpp", "int main() {}\n");
 
@@ -119,14 +119,14 @@ void test_engine_copy_roots_wiring() {
     CHECK(dir.allowed_workspace_roots.empty());
     CHECK(!reads(repo_root + "/src/main.cpp", dir, emma));
 
-    // protected_trees: were a shared root ever fed, the engine's fence keeps it off game/, policy/ and the state dir.
+    // protected_trees: were a shared root ever fed, the engine's fence keeps it off scripts/, policy/ and the state dir.
     // One root per fenced tree, so each protected_trees line has its own check.
     broker::BrokerDirectory fed = dir;
-    fed.allowed_workspace_roots = {repo_root + "/game", repo_root + "/policy", state_dir + "/tmp", repo_root + "/src"};
-    CHECK(reads(repo_root + "/game/notes.txt", fed, emma, false));  // witness: reachable without the fence
+    fed.allowed_workspace_roots = {repo_root + "/scripts", repo_root + "/policy", state_dir + "/tmp", repo_root + "/src"};
+    CHECK(reads(repo_root + "/scripts/notes.txt", fed, emma, false));  // witness: reachable without the fence
     CHECK(reads(repo_root + "/policy/notes.txt", fed, emma, false));
     CHECK(reads(state_dir + "/tmp/t.txt", fed, emma, false));
-    CHECK(!reads(repo_root + "/game/notes.txt", fed, emma));
+    CHECK(!reads(repo_root + "/scripts/notes.txt", fed, emma));
     CHECK(!reads(repo_root + "/policy/notes.txt", fed, emma));
     CHECK(!reads(state_dir + "/tmp/t.txt", fed, emma));
     // The fence is not wider than the trees: src/ stays readable, and the own dir inside the state dir is exempt.

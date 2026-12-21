@@ -1,7 +1,7 @@
 # v1 parity fixture: PORTS row 53 (v1.0.72, #1841 part)
 
 Row: "Config writes are refused when committed journal bytes are missing; a restored history can be retried".
-v2 home: A2 `app/store/journal.cpp` (the store under S5 `game/fleet/records.star`).
+v2 home: A2 `app/store/journal.cpp` (the store under S5 `scripts/fleet/records.star`).
 Done check: "A store test truncates the journal, and the next write is refused with both files intact".
 
 Source: main `01058c7a`, the change landed in `0edfb98c5` (#1841, commit "Refuse config writes when committed journal

@@ -2,7 +2,7 @@
   "row": 33,
   "what": "The session menu's rows: the AI's live sessions, newest first by id (creation order alone), the shown one marked; none for the primary conversation or a tab with no AI.",
   "drive": {
-    "module": "game/views/sessions.star",
+    "module": "scripts/views/sessions.star",
     "fn": "session_rows",
     "args": "[sessions [{id, ai, name}], ai, shown, words {unnamed, opening}]"
   },

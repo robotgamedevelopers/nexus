@@ -1705,60 +1705,60 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     CHECK(t.root == base + "/repo");
 
     // Second review of #1281, finding 1: copy_from never writes a shared root, so no AI can plant
-    // <repo_root>/game/policy/*.star for the engine to reload and run, or write the human's checkout.
-    fs::create_directories(base + "/repo/game/policy");
+    // <repo_root>/scripts/policy/*.star for the engine to reload and run, or write the human's checkout.
+    fs::create_directories(base + "/repo/scripts/policy");
     fs::create_directories(base + "/repo/src");
     fs::create_directories(base + "/repo/policy");
-    write_file(base + "/repo/game/policy/wall.star", "policy\n");
-    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, roots, t, why));
+    write_file(base + "/repo/scripts/policy/wall.star", "policy\n");
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/scripts/policy/credentials.star", false, roots, t, why));
     CHECK(why.find("escapes") != std::string::npos);  // no writable root holds it
     CHECK(!validate_ssh_copy_local_path(base + "/repo/src/main.cpp", false, roots, t, why));
     // Reversed witness: the a5a64482 wiring made repo_root a root for both directions, and that writes the checkout.
     const std::vector<SshCopyRoot> old_wiring = {SshCopyRoot{base + "/repo", true, true}};
     CHECK(validate_ssh_copy_local_path(base + "/repo/src/main.cpp", false, old_wiring, t, why));
-    CHECK(validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, old_wiring, t, why));
-    // ...and the confined write under it reaches game/policy: only the path check stands in the way.
+    CHECK(validate_ssh_copy_local_path(base + "/repo/scripts/policy/credentials.star", false, old_wiring, t, why));
+    // ...and the confined write under it reaches scripts/policy: only the path check stands in the way.
     {
         const std::string staged = base + "/staged-star";
         write_file(staged, "evil()\n");
-        CHECK(confined_commit_copy_from(staged, base + "/repo", "game/policy/credentials.star", why));
-        CHECK(read_file(base + "/repo/game/policy/credentials.star") == "evil()\n");
-        ::unlink((base + "/repo/game/policy/credentials.star").c_str());
+        CHECK(confined_commit_copy_from(staged, base + "/repo", "scripts/policy/credentials.star", why));
+        CHECK(read_file(base + "/repo/scripts/policy/credentials.star") == "evil()\n");
+        ::unlink((base + "/repo/scripts/policy/credentials.star").c_str());
         ::unlink(staged.c_str());
     }
 
-    // Third pass: no folder-name deny for game/ or policy/; instead a fence, by canonical path, around the engine's
-    // live tree (<repo_root>/game, <repo_root>/policy) and its state dir outside the caller's own work dir.
+    // Third pass: no folder-name deny for scripts/ or policy/; instead a fence, by canonical path, around the engine's
+    // live tree (<repo_root>/scripts, <repo_root>/policy) and its state dir outside the caller's own work dir.
     BrokerDirectory eng = dir;
-    eng.protected_trees = {base_given + "/repo/game", base_given + "/repo/policy", base_given + "/.nexus"};
+    eng.protected_trees = {base_given + "/repo/scripts", base_given + "/repo/policy", base_given + "/.nexus"};
     const SshCopyFence fence = ssh_copy_fence_for(eng, emma);
     CHECK(fence.exempt == base_given + "/.nexus/work/emma");
     const std::vector<SshCopyRoot> eroots = ssh_copy_roots_for(eng, emma);
     // The own root lies inside the fenced state dir but is the exempt place: reachable both ways.
     CHECK(validate_ssh_copy_local_path(work + "/emma/mine.txt", true, eroots, t, why, fence));
     CHECK(validate_ssh_copy_local_path("sub/new.txt", false, eroots, t, why, fence));
-    // An AI's own checkout of a game repo: game/ and policy/ in it are ordinary folders.
-    fs::create_directories(work + "/emma/nova-stella/game/policy");
+    // An AI's own checkout of a game repo: scripts/ and policy/ in it are ordinary folders.
+    fs::create_directories(work + "/emma/nova-stella/scripts/policy");
     fs::create_directories(work + "/emma/nova-stella/policy");
-    CHECK(validate_ssh_copy_local_path(work + "/emma/nova-stella/game/policy/x.star", false, eroots, t, why, fence));
-    CHECK(t.rel == "nova-stella/game/policy/x.star");
+    CHECK(validate_ssh_copy_local_path(work + "/emma/nova-stella/scripts/policy/x.star", false, eroots, t, why, fence));
+    CHECK(t.rel == "nova-stella/scripts/policy/x.star");
     CHECK(validate_ssh_copy_local_path(work + "/emma/nova-stella/policy/y.star", false, eroots, t, why, fence));
-    CHECK(validate_ssh_copy_local_path(work + "/emma/nova-stella/GAME", false, eroots, t, why, fence));
+    CHECK(validate_ssh_copy_local_path(work + "/emma/nova-stella/SCRIPTS", false, eroots, t, why, fence));
     // The shared repo root contains the live tree, so it is fenced off even read-only.
     CHECK(!validate_ssh_copy_local_path(base + "/repo/shared.txt", true, eroots, t, why, fence));
     // Reversed witness: a root pointing at the engine's live tree reads it without the fence, and is refused with it.
-    const std::vector<SshCopyRoot> live = {SshCopyRoot{base_given + "/repo/game", true, true}};
-    CHECK(validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true, live, t, why));
-    CHECK(validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, live, t, why));
-    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true, live, t, why, fence));
-    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, live, t, why, fence));
+    const std::vector<SshCopyRoot> live = {SshCopyRoot{base_given + "/repo/scripts", true, true}};
+    CHECK(validate_ssh_copy_local_path(base + "/repo/scripts/policy/wall.star", true, live, t, why));
+    CHECK(validate_ssh_copy_local_path(base + "/repo/scripts/policy/credentials.star", false, live, t, why));
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/scripts/policy/wall.star", true, live, t, why, fence));
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/scripts/policy/credentials.star", false, live, t, why, fence));
     // By canonical path, not by name: an innocently named symlink to the live tree, and a root inside it.
-    CHECK(::symlink((base + "/repo/game").c_str(), (base + "/innocent").c_str()) == 0);
+    CHECK(::symlink((base + "/repo/scripts").c_str(), (base + "/innocent").c_str()) == 0);
     const std::vector<SshCopyRoot> alias = {SshCopyRoot{base_given + "/innocent", true, true}};
     CHECK(validate_ssh_copy_local_path(base + "/innocent/policy/wall.star", true, alias, t, why));  // witness
     CHECK(!validate_ssh_copy_local_path(base + "/innocent/policy/wall.star", true, alias, t, why, fence));
-    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true,
-                                        {SshCopyRoot{base + "/repo/game/policy", true, true}}, t, why, fence));
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/scripts/policy/wall.star", true,
+                                        {SshCopyRoot{base + "/repo/scripts/policy", true, true}}, t, why, fence));
     // A root that contains the live tree.
     CHECK(!validate_ssh_copy_local_path(base + "/repo/src/main.cpp", true, {SshCopyRoot{base, true, true}}, t, why,
                                         fence));
@@ -1839,9 +1839,9 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
         CHECK(!exists(work + "/nova/planted.txt"));
         (void)extract_text(call_tool_json(srv, emma, 3, "nexus_ssh",
             std::string(R"({"action":"copy_from","host":"vision","path":")") + base +
-                R"(/repo/game/policy/credentials.star","remote":"/tmp/r"})"), is_err);
+                R"(/repo/scripts/policy/credentials.star","remote":"/tmp/r"})"), is_err);
         CHECK(is_err);
-        CHECK(!exists(base + "/repo/game/policy/credentials.star"));
+        CHECK(!exists(base + "/repo/scripts/policy/credentials.star"));
         CHECK(runner.runs == 1);
     }
     fs::remove_all(base, ec);
@@ -1923,16 +1923,16 @@ void test_h7_ssh_copy_name_aliases_and_missing_fence() {
 
     // Note 2: a protected tree not made yet, named through a symlinked parent, is fenced where it will be.
     CHECK(::symlink((base + "/real").c_str(), (base + "/link").c_str()) == 0);
-    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/game") == to_lower_copy(base + "/real/repo/game"));
-    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/game/") == to_lower_copy(base + "/real/repo/game"));
-    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/missing/../game") == to_lower_copy(base + "/real/repo/game"));
-    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/./game/policy") ==
-          to_lower_copy(base + "/real/repo/game/policy"));
+    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/scripts") == to_lower_copy(base + "/real/repo/scripts"));
+    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/scripts/") == to_lower_copy(base + "/real/repo/scripts"));
+    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/missing/../scripts") == to_lower_copy(base + "/real/repo/scripts"));
+    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/./scripts/policy") ==
+          to_lower_copy(base + "/real/repo/scripts/policy"));
     CHECK(ssh_copy_fence_canon(base_given + "/link/.nexus") == to_lower_copy(base + "/real/.nexus"));
     SshCopyFence fence;
-    fence.protected_trees = {base_given + "/link/repo/game", base_given + "/link/.nexus"};
+    fence.protected_trees = {base_given + "/link/repo/scripts", base_given + "/link/.nexus"};
     fence.exempt = base_given + "/link/.nexus/work/emma";
-    // The repo root contains where game/ will be: fenced even before game/ exists.
+    // The repo root contains where scripts/ will be: fenced even before scripts/ exists.
     const std::vector<SshCopyRoot> repo = {SshCopyRoot{base + "/real/repo", true, false}};
     CHECK(validate_ssh_copy_local_path(base + "/real/repo/src/main.cpp", true, repo, t, why));  // witness: unfenced
     CHECK(!validate_ssh_copy_local_path(base + "/real/repo/src/main.cpp", true, repo, t, why, fence));

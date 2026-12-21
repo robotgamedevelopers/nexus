@@ -1,5 +1,5 @@
 # The pinned Rust on a fleet Windows runner (captain) for the v2 layers that compile Rust (app/starlark's host, under
-# app/ui_kit and game/views), and the crates their Cargo.lock files name, kept in the machine's nexus-ci cache:
+# app/ui_kit and scripts/views), and the crates their Cargo.lock files name, kept in the machine's nexus-ci cache:
 # D:\nexus-ci\rustup and D:\nexus-ci\cargo, shared by the machine's runners.
 #
 #   -Mode install   cache-warm.yml's windows-rust job, with no per-commit limit: rustup-init from rustup's own site,
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:RUNNER_ENVIRONMENT -ne 'self-hosted') { throw "windows-rust.ps1 runs only on the fleet's own runners, not on $($env:RUNNER_ENVIRONMENT) ones" }
 $toolchain = '1.98.1-x86_64-pc-windows-msvc'
-$locks = @('app/starlark/rust/Cargo.lock', 'game/views/rust/Cargo.lock')
+$locks = @('app/starlark/rust/Cargo.lock', 'scripts/views/rust/Cargo.lock')
 $root = 'D:\nexus-ci'
 $rustupHome = "$root\rustup"
 $cargoHome = "$root\cargo"

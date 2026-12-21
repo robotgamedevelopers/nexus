@@ -1,6 +1,6 @@
 # Verifies build-ci-provenance.md H7:
 # 1. Top-level CMakeLists.txt never silently falls back to v1 on iOS/Android/watchOS when NEXUS_V1_LEGACY=OFF.
-# 2. Top-level CMakeLists.txt never silently drops app/ and game/ on Windows, cross-compiles, or unsupported OSes.
+# 2. Top-level CMakeLists.txt never silently drops app/ and scripts/ on Windows, cross-compiles, or unsupported OSes.
 # 3. Explicit -DNEXUS_V1_LEGACY=ON prints a visible STATUS line ("configuring the v1 tree: NEXUS_V1_LEGACY=ON").
 # 4. Real `cmake -S <repo> -B <scratch>` invocations refuse FictionalOS, watchOS, iOS, and Windows loudly (zero network).
 

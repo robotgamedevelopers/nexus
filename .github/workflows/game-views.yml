@@ -47,7 +47,7 @@ jobs:
         with:
           name: game-views-${{ matrix.target }}
           rust: "true"
-      - name: Configure, build, and test game/views
+      - name: Configure, build, and test scripts/views
         shell: bash
         env:
           BUILD_CC: ${{ matrix.cc }}
@@ -56,7 +56,7 @@ jobs:
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S game/views -B "$NEXUS_BUILD" -G Ninja \
+          cmake -S scripts/views -B "$NEXUS_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$BUILD_CC" \
             -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
@@ -81,13 +81,13 @@ jobs:
         with:
           name: game-views-macos
           rust: "true"
-      - name: Configure, build, and test game/views
+      - name: Configure, build, and test scripts/views
         shell: bash
         run: |
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
-          cmake -S game/views -B "$NEXUS_BUILD" -G Ninja \
+          cmake -S scripts/views -B "$NEXUS_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -113,10 +113,10 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            game/views
-            game/sprint
+            scripts/views
+            scripts/sprint
             .github
-      - name: Configure and build game/views
+      - name: Configure and build scripts/views
         env:
           COMPILER: ${{ matrix.compiler }}
         run: |
@@ -135,7 +135,7 @@ jobs:
           $cargoBin = Split-Path -Parent (Get-Command cargo).Source
           $env:NEXUS_CARGO_TARGET_DIR = $cargoTarget
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
-          cmake -S game/views -B $build -A x64 @toolset `
+          cmake -S scripts/views -B $build -A x64 @toolset `
             -DNEXUS_VIEWS_TESTS=ON `
             -DNEXUS_VIEWS_MODELS=OFF `
             -DNEXUS_VIEWS_CARGO_OFFLINE=ON

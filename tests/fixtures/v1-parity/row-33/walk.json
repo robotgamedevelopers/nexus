@@ -3,7 +3,7 @@
   "kind": "walk",
   "what": "The row's done check as one walk: name a session with /name, make a second with Command-N (a second press makes none), the opening prompt hidden and the new session clean, step with Command-Down (wrapping) and pick with Command-Enter, the per-session scroll and find state back on the switch, archive the clean session from the menu with Command-W and no question, then Command-W on the last, dirty session asks to clear it and Escape leaves everything as it was. The tab title is the AI's name throughout.",
   "drive": {
-    "module": "game/views/sessions.star",
+    "module": "scripts/views/sessions.star",
     "fn": "session_event",
     "args": "[state, event] -> {state, effects}; the test threads `state` from each step into the next",
     "state_read": "tab_title, shown, awaiting, page (new|session), problem, draft, sessions (live, newest first: id, label, clean), archived (ids), menu {open, lit}, modal (null or {kind, title}), output {scroll (top|end), find_open, find_query}, visible_person_entries",

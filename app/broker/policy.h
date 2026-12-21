@@ -67,7 +67,7 @@ struct BrokerDirectory {
     // <ai_work_root_base>/<caller.ai_name> as its own root, the only one it may write. Empty: no per-AI root.
     // allowed_workspace_roots are shared: nexus_ssh copy may read them (copy_to) and never writes them.
     // Trees no nexus_ssh copy root may overlap, compared by canonical path: the engine's live Starlark tree
-    // (<repo_root>/game, <repo_root>/policy) and its state_dir. A root that contains or lies inside one is refused,
+    // (<repo_root>/scripts, <repo_root>/policy) and its state_dir. A root that contains or lies inside one is refused,
     // read or write; the one exception is the caller's own work dir inside state_dir.
     std::vector<std::string> protected_trees;
     std::string ai_work_root_base;
