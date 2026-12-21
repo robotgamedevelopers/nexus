@@ -7365,6 +7365,131 @@ void test_terminal_notice_order_and_no_prompt_replay() {
     }
 }
 
+void test_codex_goal_command_and_deferred_clear() {
+    const TempDir tmp("codex-goal");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "native-goal", st::OpenOptions{}, store).is_ok());
+    std::vector<std::string> methods;
+    std::uint64_t set_id = 0;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue frame;
+        CHECK(parse_json(line, frame).is_ok());
+        const auto method = frame.get_str("method").value_or("");
+        methods.push_back(method);
+        const auto id = frame.get_u64("id").value_or(0);
+        const auto reply = "{\"id\":" + std::to_string(id);
+        if (method == "initialize") return {reply + R"(,"result":{}})"};
+        if (method == "thread/start") return {reply + R"(,"result":{"thread":{"id":"root"}}})"};
+        if (method == "thread/goal/set") {
+            const auto* params = frame.get("params");
+            CHECK(params && params->get_str("threadId") == "root" && params->get_str("objective") == "ship");
+            set_id = id;
+        }
+        if (method == "thread/goal/clear") return {reply + R"(,"result":{"cleared":true}})"};
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-goal", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "goal";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Codex;
+    cfg.binary = "/bin/codex";
+    cfg.project_dir = cfg.account_home = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    const auto& sid = cfg.session_id;
+    auto poll = [&](std::uint64_t now) { CHECK(mgr->poll_session(sid, 0, now).is_ok()); };
+    CHECK(mgr->goal_command(sid, "ship", 1000).is_ok());
+    poll(1001);
+    poll(1002);
+    CHECK(set_id && methods.back() == "thread/goal/set");
+    CHECK(mgr->session(sid)->open_turn == 0 && mgr->session(sid)->goal.empty());
+    host.enqueue_stdout_all(R"({"method":"thread/goal/updated","params":{"threadId":"root","goal":{"status":"active","objective":"ship"}}})");
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(set_id) + R"(,"result":{"goal":{"status":"paused","objective":"old"}}})");
+    poll(1003);
+    CHECK(mgr->session(sid)->goal == "ship" && !mgr->session(sid)->goal_next_ms);
+    const auto count = methods.size();
+    CHECK(mgr->blank_slate(sid).is_ok());
+    CHECK(mgr->session(sid)->goal.empty() && mgr->session(sid)->pending_goal_clear);
+    CHECK(mgr->submit_prompt(sid, "held", nullptr, true, 1004).is_ok());
+    poll(1005);
+    CHECK(methods.size() == count);
+    CHECK(mgr->submit_prompt(sid, "resume", nullptr, false, 1006).is_ok());
+    CHECK(methods.back() == "thread/goal/clear");
+    poll(1007);
+    CHECK(methods.back() == "turn/start" && mgr->session(sid)->open_turn == 1);
+    CHECK(mgr->session(sid)->queue.size() == 1 && mgr->session(sid)->queue.front().text == "held");
+}
+
+void test_goal_reminder_lifecycle() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "goals", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-goal", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "goal";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    const auto& sid = cfg.session_id;
+    constexpr std::uint64_t interval = 5 * 60 * 1000;
+    auto snap = [&] { return mgr->session(sid); };
+
+    CHECK(mgr->goal_command(sid, "", 500).is_ok());
+    CHECK(snap()->goal.empty() && snap()->goal_next_ms == 0 && snap()->open_turn == 0);
+    CHECK(!snap()->transcript.empty() && snap()->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+    CHECK(mgr->goal_command(sid, "first objective", 1000).is_ok());
+    CHECK(snap()->open_turn != 0 && snap()->goal_next_ms == 1000 + interval);
+    CHECK(mgr->goal_command(sid, "obsolete", 2000).is_ok());
+    CHECK(mgr->goal_command(sid, "finish the report", 3000).is_ok());
+    CHECK(snap()->queue.size() == 1 && snap()->queue.front().text.find("finish the report") != std::string::npos);
+    CHECK(mgr->goal_command(sid, "", 4000).is_ok());
+    CHECK(snap()->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+    CHECK(snap()->transcript.back().text.find("finish the report") != std::string::npos);
+    constexpr auto due = 3000 + interval;
+    CHECK(snap()->goal_next_ms == due);
+
+    // Finish the original turn and its queued replacement before reopening the manager.
+    for (std::uint64_t now : {5000ULL, 6000ULL}) {
+        proto::Done done;
+        done.turn = snap()->open_turn;
+        CHECK(done.turn != 0);
+        done.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr->poll_session(sid, 0, now).is_ok());
+    }
+    CHECK(snap()->open_turn == 0 && snap()->queue.empty());
+    mgr.reset();
+    CHECK(open_test_mgr(*store, host, "g-goal", "/srv", mgr).is_ok());
+    CHECK(snap() && snap()->goal == "finish the report" && snap()->goal_next_ms == due);
+    CHECK(snap()->driver_down);
+    CHECK(mgr->admin_start(sid, true, due - 2).is_ok());
+    CHECK(mgr->check_goal_reminder(sid, due - 1).is_ok());
+    CHECK(snap()->open_turn == 0 && snap()->queue.empty());
+    CHECK(mgr->check_goal_reminder(sid, due).is_ok());
+    const auto reminder = snap()->open_turn;
+    CHECK(reminder != 0 && snap()->goal_next_ms == due + interval);
+    CHECK(mgr->check_goal_reminder(sid, due).is_ok());
+    CHECK(snap()->open_turn == reminder && snap()->queue.empty());
+    CHECK(mgr->check_goal_reminder(sid, due + interval).is_ok());
+    CHECK(snap()->queue.size() == 1 && snap()->queue.front().text.find("finish the report") != std::string::npos);
+    CHECK(mgr->check_goal_reminder(sid, due + 5 * interval).is_ok());
+    CHECK(snap()->queue.size() == 1 && snap()->goal_next_ms == due + 6 * interval);
+    CHECK(mgr->goal_command(sid, "clear", due + 5 * interval + 1).is_ok());
+    CHECK(snap()->goal.empty() && snap()->goal_next_ms == 0 && snap()->queue.empty());
+    CHECK(mgr->check_goal_reminder(sid, due + 6 * interval).is_ok());
+    CHECK(snap()->queue.empty() && snap()->open_turn == reminder);
+
+    CHECK(mgr->goal_command(sid, "another objective", due + 6 * interval + 1).is_ok());
+    CHECK(mgr->blank_slate(sid).is_ok());
+    CHECK(snap()->goal.empty() && snap()->goal_next_ms == 0 && snap()->queue.empty());
+}
+
 // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop interrupts the open turn, drops
 // the person's queue and steers, keeps another AI's prompt; nothing but the person opens a turn after it, also across a
 // restart of the manager; the person's prompt goes first, then what was held.
@@ -7556,6 +7681,8 @@ int main(int argc, char** argv) {
         test_clear_retires_busy_driver_and_keeps_queued_peer_work();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
         test_stop_blank_slate_and_stay_stopped();
+        test_codex_goal_command_and_deferred_clear();
+        test_goal_reminder_lifecycle();
         test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
         test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();

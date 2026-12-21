@@ -7,8 +7,7 @@
 //     (what a friend's change tells) and FriendNotes::observe / ready (what a recipient holds, after its kinds off);
 //   - app/broker/mcp_server.cpp: build_broker_tool_registry, the MCP surface's nexus_bus_status, whose action must
 //     offer notify (v1's notify, notify on <kinds>, notify off <kinds>).
-// Kinds are named by string, never by v2's NoteKind enumerators, so the test builds on v2 as it is and fails per case
-// where v2 lacks the behaviour. Expected on v2 today: FAIL (see the report, row-23.md).
+// Use the public kind names so missing and removed kinds are checked individually.
 //
 // No real time, sockets or network: times are plain numbers handed to FriendNotes.
 #include "app/broker/mcp_server.h"
@@ -208,7 +207,10 @@ void test_observe() {
 void test_notify() {
     bool offered = false;
     std::string actions;
-    for (const auto& tool : nexus::app::broker::build_broker_tool_registry(true)) {
+    // The legacy Nova bridge selects a separate action list, even when a peer host is present.
+    for (const auto& tool : nexus::app::broker::build_broker_tool_registry(
+             /*include_nova_bridge=*/false, /*include_timers=*/false, /*include_board=*/false,
+             /*include_peer_bus=*/true)) {
         if (tool.name != "nexus_bus_status") continue;
         const auto* props = tool.input_schema.find("properties");
         const auto* action = props ? props->find("action") : nullptr;

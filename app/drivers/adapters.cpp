@@ -123,14 +123,30 @@ std::optional<std::uint64_t> parse_iso8601_utc_seconds(std::string_view s) {
         !num(11, 2, hr) || !num(14, 2, mn) || !num(17, 2, sc)) {
         return std::nullopt;
     }
-    if (mo < 1 || mo > 12 || dy < 1 || dy > 31 || hr > 23 || mn > 59 || sc > 60) return std::nullopt;
+    if (mo < 1 || mo > 12 || dy < 1 || hr > 23 || mn > 59 || sc > 59) return std::nullopt;
+    constexpr int month_days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    const bool leap = yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0);
+    if (dy > month_days[mo - 1] + (mo == 2 && leap)) return std::nullopt;
+    std::size_t pos = 19;
+    if (s[pos] == '.') {
+        const auto start = ++pos;
+        while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+        if (pos == start) return std::nullopt;
+    }
+    int offset = 0;
+    if (s.substr(pos) != "Z") {
+        int oh, om;
+        if (s.size() != pos + 6 || (s[pos] != '+' && s[pos] != '-') || s[pos + 3] != ':' ||
+            !num(pos + 1, 2, oh) || !num(pos + 4, 2, om) || oh > 23 || om > 59) return std::nullopt;
+        offset = (oh * 3600 + om * 60) * (s[pos] == '+' ? 1 : -1);
+    }
     std::int64_t y = yr - (mo <= 2 ? 1 : 0);
     const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
     const std::int64_t yoe = y - era * 400;
     const std::int64_t doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + dy - 1;
     const std::int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     const std::int64_t days = era * 146097 + doe - 719468;
-    const std::int64_t secs = days * 86400 + hr * 3600 + mn * 60 + sc;
+    const std::int64_t secs = days * 86400 + hr * 3600 + mn * 60 + sc - offset;
     return secs >= 0 ? std::optional<std::uint64_t>(static_cast<std::uint64_t>(secs)) : std::nullopt;
 }
 
@@ -176,6 +192,32 @@ std::string build_jsonrpc_str_req(std::string req_id, std::string_view method, J
 inline constexpr std::string_view kSilentTurnError =
     "model output must contain either output text or tool calls";
 inline constexpr std::string_view kSteerIdPrefix = "nexus-steer-";
+inline constexpr std::string_view kExecutorError = "agent executor error:";
+
+std::optional<double> billing_time(const JsonValue* value) {
+    if (!value) return std::nullopt;
+    if (const auto* text = value->as_string()) return parse_iso8601_utc_seconds(*text);
+    if (auto n = value->as_double()) return *n > 1e11 ? *n / 1000.0 : *n;
+    return std::nullopt;
+}
+
+bool throttle_status(std::optional<std::uint64_t> status) {
+    return status == 429 || status == 503 || status == 529;
+}
+
+proto::Error provider_limit(Harness harness, std::uint64_t turn, bool exhausted,
+                            std::optional<std::uint64_t> reset = std::nullopt) {
+    proto::Error error;
+    if (turn) error.turn = turn;
+    error.code = exhausted ? proto::ErrorCode::UsageLimit : proto::ErrorCode::RateLimit;
+    if (exhausted) {
+        error.cause = "The provider reports that this account has exhausted its included usage.";
+        error.resets_at = reset;
+    } else {
+        error.cause = "The " + std::string(harness_name(harness)) + " provider reported a rate limit or overload.";
+    }
+    return error;
+}
 
 proto::Error codex_turn_failure(const JsonValue* failure, std::uint64_t turn) {
     proto::Error error;
@@ -187,6 +229,13 @@ proto::Error codex_turn_failure(const JsonValue* failure, std::uint64_t turn) {
         if (const auto* name = info->as_string()) code = *name;
         else if (const auto* object = info->as_object(); object && !object->empty())
             code = object->begin()->first;
+    }
+    if (code == "rateLimitExceeded" || code == "serverOverloaded")
+        return provider_limit(Harness::Codex, turn, false);
+    if (info && info->as_object()) {
+        for (const auto& entry : *info->as_object())
+            if (throttle_status(entry.second.get_u64("httpStatusCode")))
+                return provider_limit(Harness::Codex, turn, false);
     }
     if (code == "usageLimitExceeded") {
         error.code = proto::ErrorCode::UsageLimit;
@@ -231,6 +280,101 @@ std::string_view ltrim_ascii(std::string_view sv) {
     std::size_t i = 0;
     while (i < sv.size() && (sv[i] == ' ' || sv[i] == '\t' || sv[i] == '\n' || sv[i] == '\r')) ++i;
     return sv.substr(i);
+}
+
+bool quota_phrase(std::string_view text, std::initializer_list<std::string_view> phrases) {
+    text = ltrim_ascii(text);
+    for (std::string_view mark : {"⚠", "\xef\xb8\x8f"}) {
+        if (text.substr(0, mark.size()) == mark) text.remove_prefix(mark.size());
+    }
+    text = ltrim_ascii(text);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    for (auto phrase : phrases) {
+        if (ascii_lower_contains(text.substr(0, phrase.size()), phrase) &&
+            (text.size() == phrase.size() || std::string_view(".!:").find(text[phrase.size()]) != std::string_view::npos))
+            return true;
+    }
+    return false;
+}
+
+bool has_word(std::string_view text, std::string_view word, bool check_end = true) {
+    const auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_'; };
+    for (auto i = text.find(word); i != std::string_view::npos; i = text.find(word, i + 1)) {
+        if ((!i || !ident(text[i-1])) && (!check_end || i + word.size() == text.size() ||
+                                          !ident(text[i + word.size()]))) return true;
+    }
+    return false;
+}
+
+bool agy_throttle(std::string words, bool http = false) {
+    const bool overloaded = http || has_word(words, "RATE_LIMIT_EXCEEDED") ||
+        has_word(words, "MODEL_CAPACITY_EXHAUSTED") || has_word(words, "RESOURCE_EXHAUSTED") ||
+        has_word(words, "rpc error: code = ResourceExhausted desc =", false);
+    if (!overloaded) return false;
+    for (auto& c : words) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return !has_word(words, "quota_exhausted") && !has_word(words, "gemini_enterprise_user_quota_exhausted") &&
+           !has_word(words, "stop_reason_quota_exhausted") && !has_word(words, "quota on this model");
+}
+
+// Classify provider failures, never assistant text. Quota precedes overload and
+// only a provider-specific typed failure or explicit account notice qualifies.
+std::optional<proto::Error> provider_refusal(Harness harness, const JsonValue& error, std::uint64_t turn,
+                                             std::optional<std::uint64_t> grok_reset = {}, bool completion = false) {
+    const auto* data = error.get("data");
+    const auto& fields = data ? *data : error;
+    const auto code = error.get_u64("code");
+    const bool allow_quota = code != 401 && code != 403;
+    auto says = [&](std::initializer_list<std::string_view> phrases) {
+        return quota_phrase(error.get_str("message").value_or(""), phrases) ||
+               quota_phrase(fields.get_str("message").value_or(""), phrases) ||
+               (fields.as_string() && quota_phrase(*fields.as_string(), phrases));
+    };
+    bool throttle = throttle_status(code);
+    if (harness == Harness::Muse) {
+        const auto* quota = fields.get("quota");
+        if (allow_quota && quota && quota->get_str("limitKind") == "tierLimit") {
+            auto limit = provider_limit(harness, turn, true);
+            const auto* ms = quota->get("resetsAtMs");
+            if (ms && ms->is_int()) {
+                if (auto t = ms->as_u64(); t && *t && *t <= (1ULL << 53) * 1000) limit.resets_at = *t / 1000;
+            }
+            return limit;
+        }
+        return std::nullopt; // only turn/retryScheduled carries the upstream status
+    }
+    if (harness == Harness::Grok) {
+        auto kind = fields.get_str("errorKind");
+        if (!kind || kind->empty()) kind = fields.get_str("kind");
+        if (!kind || kind->empty()) kind = fields.get_str("code");
+        if (allow_quota && (kind ? (*kind == "usage_limit_reached" || *kind == "usage_pool_exhausted")
+                                 : !completion && says({"usage limit reached", "usage balance exhausted", "out of credits"})))
+            return provider_limit(harness, turn, true, grok_reset);
+        const auto type = fields.get_str("kind");
+        throttle = throttle || (fields.get("errorKind") ? fields.get_str("errorKind") == "rate_limited"
+            : type == "rate_limited" || type == "global_rate_limit" || type == "service_unavailable" ||
+              type == "concurrency_limit");
+    } else if (harness == Harness::Antigravity) {
+        if (allow_quota && says({"individual quota reached", "out of credits", "out of ai credits",
+                                 "your ai credits balance is too low to continue"}))
+            return provider_limit(harness, turn, true);
+        std::string words = error.get_str("message").value_or("");
+        if (data && data->as_string()) words += " " + *data->as_string();
+        for (auto key : {"message", "reason", "status"})
+            if (auto value = fields.get_str(key)) words += " " + *value;
+        throttle = agy_throttle(std::move(words), throttle);
+    } else if (harness == Harness::Codex) {
+        if (fields.get("codexErrorInfo") || fields.get("codex_error_info")) {
+            auto detail = codex_turn_failure(&fields, turn);
+            if (detail.code == proto::ErrorCode::RateLimit ||
+                (detail.code == proto::ErrorCode::UsageLimit && allow_quota)) return detail;
+        } else if (allow_quota && says({"usage limit reached", "you've hit your usage limit",
+                                         "you've reached your usage limit", "you have hit your usage limit",
+                                         "you have reached your usage limit"})) {
+            return provider_limit(harness, turn, true);
+        }
+    }
+    if (throttle) return provider_limit(harness, turn, false);
+    return std::nullopt;
 }
 
 std::string_view strip_nexus_lead(std::string_view prompt) {
@@ -1726,6 +1870,38 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     killed_conv_ids_.clear();
 }
 
+std::string HarnessAdapter::encode_grok_billing() {
+    if (harness_ != Harness::Grok || !turn_active_ || !grok_billing_pending_.empty()) return {};
+    grok_billing_pending_ = "nexus-billing-" + std::to_string(++grok_billing_seq_);
+    grok_reading_current_ = true;
+    return build_jsonrpc_str_req(grok_billing_pending_, "_x.ai/billing", JsonValue::object());
+}
+
+bool HarnessAdapter::grok_defer_refusal(const proto::Error& error, std::uint64_t now_ms, std::string& query) {
+    if (!grok_may_recheck_ || grok_rechecked_ || !turn_active_ || !error.turn ||
+        error.code != proto::ErrorCode::Harness) return false;
+    grok_may_recheck_ = false;
+    grok_rechecked_ = true;
+    grok_refusal_ = error;
+    grok_refused_ms_ = now_ms;
+    // A refusal may have raced the turn-start reading. Let that request
+    // finish instead of issuing another one while it is still outstanding.
+    if (!grok_reading_current_) grok_billing_pending_.clear();
+    query = encode_grok_billing();
+    return true;
+}
+
+std::optional<proto::Error> HarnessAdapter::grok_finish_refusal(std::uint64_t now_ms, bool failed) {
+    if (!grok_refusal_) return std::nullopt;
+    if (!failed && !grok_billing_pending_.empty() &&
+        (now_ms < grok_refused_ms_ || now_ms - grok_refused_ms_ < 5000)) return std::nullopt;
+    grok_billing_pending_.clear();
+    auto refusal = std::move(*grok_refusal_);
+    grok_refusal_.reset();
+    if (grok_credits_out_) return provider_limit(harness_, *refusal.turn, true, grok_reset_);
+    return refusal;
+}
+
 void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
@@ -1734,6 +1910,12 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
         muse_requests_.erase(MuseCall::Interrupt);
     }
     p0_req_id_ = p0_req_id;
+    grok_reading_current_ = false;
+    grok_may_recheck_ = false;
+    grok_refusal_.reset();
+    grok_credits_out_ = false;
+    grok_reset_.reset();
+    agy_reply_prefix_.clear();
     muse_turn_id_.clear();
     muse_retry_status_.reset();
     muse_open_items_.clear();
@@ -2701,6 +2883,63 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* result = doc.get("result");
     const JsonValue* error_obj = doc.get("error");
 
+    const bool prompt_response = active_turn && p0_req_id_ && doc.get_u64("id") == p0_req_id_;
+    auto release_agy_prefix = [&]() {
+        if (agy_reply_prefix_.empty()) return false;
+        std::string held;
+        held.swap(agy_reply_prefix_);
+        if (held.compare(0, kExecutorError.size(), kExecutorError) != 0) {
+            in_text_block_ = true;
+            events_out.push_back(proto::Text{active_turn, std::move(held)});
+            return false;
+        }
+        proto::Error error;
+        error.turn = active_turn;
+        error.code = proto::ErrorCode::Harness;
+        error.cause = "Antigravity failed the turn: its agent could not start.";
+        if (agy_throttle(std::move(held))) error = provider_limit(harness_, active_turn, false);
+        events_out.push_back(std::move(error));
+        return true;
+    };
+    if (harness_ == Harness::Grok) {
+        // Billing is advisory. An unsupported call or delayed response must
+        // never close a prompt or supply a reading to another turn.
+        if (auto id = doc.get_str("id"); id && id->rfind("nexus-billing-", 0) == 0 && method.empty()) {
+            if (*id != grok_billing_pending_) return Status::ok();
+            grok_billing_pending_.clear();
+            if (!grok_reading_current_ || !turn_active_ || !active_turn || !result || error_obj)
+                return Status::ok();
+            if (const auto plan = result->get_str("subscription_tier"); plan && !plan->empty())
+                events_out.push_back(proto::Credential{proto::Billing::Subscription, *plan});
+            const auto* config = result->get("config");
+            const auto* period = config ? config->get("currentPeriod") : nullptr;
+            if (!period) return Status::ok();
+            const auto used = config->get_double("creditUsagePercent");
+            const auto start = billing_time(period->get("start"));
+            const auto end = billing_time(period->get("end"));
+            if (used && *used >= 100 && start && end && *end > *start) {
+                grok_credits_out_ = result->get_bool("on_demand_enabled") != true;
+                if (*end >= 1 && *end <= (1ULL << 53)) grok_reset_ = static_cast<std::uint64_t>(*end);
+            }
+            return Status::ok();
+        }
+        if ((result || error_obj) && grok_failed_prompt_ && doc.get_u64("id") == grok_failed_prompt_)
+            return Status::ok();
+        const bool notice = method == "_x.ai/session/prompt_complete";
+        const auto* fields = notice ? params : (prompt_response && result ? result->get("_meta") : nullptr);
+        if (notice && (!params || !active_turn || !turn_active_ || vendor_sid_.empty() ||
+                       params->get_str("sessionId") != vendor_sid_)) return Status::ok();
+        if (fields && fields->is_object()) {
+            if (auto limit = provider_refusal(harness_, *fields, active_turn, grok_reset_, true)) {
+                grok_failed_prompt_ = p0_req_id_;
+                (void)seal_text_block(active_turn, events_out);
+                turn_active_ = false;
+                events_out.push_back(std::move(*limit));
+                return Status::ok();
+            }
+        }
+    }
+
     if (harness_ == Harness::Muse && muse_tracking_ && (result || error_obj)) {
         if (doc.get("method") || (result && error_obj)) return Status::ok();
         // Ignore duplicate or unrelated responses, including stale IDs during backoff.
@@ -2827,17 +3066,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         proto::Error err;
         err.cause = cause;
         if (active_turn > 0) err.turn = active_turn;
-        const auto code_num = error_obj->get_i64("code").value_or(0);
-        if (const JsonValue* data = error_obj->get("data")) {
-            err.resets_at = data->get_u64("resetsAt");
-        }
-        if (err.cause.find("quota") != std::string::npos || err.cause.find("credits") != std::string::npos ||
-            code_num == -32029) {
-            err.code = proto::ErrorCode::UsageLimit;
-        } else if (err.cause.find("rate limit") != std::string::npos) {
-            err.code = proto::ErrorCode::RateLimit;
-        } else {
-            err.code = proto::ErrorCode::Harness;
+        err.code = proto::ErrorCode::Harness;
+        if (prompt_response || (active_turn && !p0_req_id_)) {
+            if (auto limit = provider_refusal(harness_, *error_obj, active_turn, grok_reset_))
+                err = std::move(*limit);
+            else if (harness_ == Harness::Grok && prompt_response && grok_credits_out_ &&
+                     error_obj->get_i64("code") != 401 && error_obj->get_i64("code") != 403)
+                err = provider_limit(harness_, active_turn, true, grok_reset_);
+            if (harness_ == Harness::Grok && prompt_response) {
+                grok_failed_prompt_ = p0_req_id_;
+                grok_may_recheck_ = err.code == proto::ErrorCode::Harness &&
+                    error_obj->get_i64("code") != 401 && error_obj->get_i64("code") != 403;
+            }
         }
         events_out.push_back(std::move(err));
         return Status::ok();
@@ -2894,12 +3134,12 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 if (!plan.empty()) events_out.push_back(proto::Credential{proto::Billing::Subscription, plan});
             }
             std::vector<proto::Quota> qrows;
-            if (parse_antigravity_quota(*result, 0, qrows).is_ok()) {
+            if (parse_antigravity_quota(*result, now_ms, qrows).is_ok()) {
                 for (auto& qr : qrows) events_out.push_back(std::move(qr));
             }
         } else if (result->get("buckets") || result->get("quotaBuckets")) {
             std::vector<proto::Quota> qrows;
-            if (parse_antigravity_quota(*result, 0, qrows).is_ok()) {
+            if (parse_antigravity_quota(*result, now_ms, qrows).is_ok()) {
                 for (auto& qr : qrows) events_out.push_back(std::move(qr));
             }
         }
@@ -2930,7 +3170,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
 
         if (auto stop_reason = result->get_str("stopReason")) {
+            if (harness_ == Harness::Grok && prompt_response && *stop_reason == "end_turn")
+                grok_rechecked_ = false;
             if (harness_ == Harness::Antigravity) {
+                if (release_agy_prefix()) return Status::ok();
                 const auto steer_id = extract_steer_id_from_doc(doc);
                 const auto num_id = doc.get_u64("id");
                 if (steer_id.has_value()) {
@@ -3044,18 +3287,20 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     if (harness_ == Harness::Muse && params) {
         const auto session = params->get_str("sessionId");
         const auto id = params->get_str("turnId");
-        const bool same_session = !session || vendor_sid_.empty() || *session == vendor_sid_;
+        const bool same_session = vendor_sid_.empty() || session == vendor_sid_;
         const bool current_id = id && !id->empty() && *id != muse_closed_turn_id_ &&
                                 (muse_turn_id_.empty() || *id == muse_turn_id_);
         if (method == "turn/started" || method == "turn/retryScheduled" || method == "turn/completed") {
-            if (!active_turn || !same_session || (id && !current_id)) return Status::ok();
-            if (id && (method == "turn/started" || method == "turn/retryScheduled")) {
+            if (!active_turn || !same_session || (id && !current_id) ||
+                (!id && !muse_turn_id_.empty())) return Status::ok();
+            if (id && method == "turn/started") {
                 muse_turn_id_ = *id;
                 // A turn notification is proof of admission even if the reply was delayed.
                 muse_requests_.erase(MuseCall::Start);
             }
             if (method == "turn/retryScheduled") {
-                if (current_id) muse_retry_status_ = params->get_u64("httpStatus");
+                if (!muse_turn_id_.empty() && id == muse_turn_id_)
+                    muse_retry_status_ = params->get_u64("httpStatus");
                 return Status::ok();
             }
         }
@@ -3073,7 +3318,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     }
                 }
             } else if (method == "item/delta" &&
-                       (id == muse_turn_id_ || (!id && muse_open_items_.count(
+                       (id == muse_turn_id_ || (!params->get("turnId") && muse_open_items_.count(
                            params->get_str("itemId").value_or(""))))) {
                 muse_retry_status_.reset();
             }
@@ -3090,6 +3335,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         const JsonValue* upd = params->get("update");
         if (!upd || !upd->is_object()) return Status::ok();
         const auto kind = upd->get_str("sessionUpdate").value_or("");
+        if (harness_ == Harness::Antigravity && !agy_reply_prefix_.empty() &&
+            (kind == "tool_call" || kind == "tool_call_update" || kind == "agent_thought_chunk" ||
+             kind == "plan" || kind == "user_message_chunk") && release_agy_prefix()) return Status::ok();
 
         // R251: Antigravity subagent tracking (invoke_subagent Role + manage_subagents kill & kill_all).
         bool handled_agy_subagent = false;
@@ -3393,6 +3641,23 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (active_turn == 0) return Status::ok();
             if (const JsonValue* c = upd->get("content")) {
                 if (auto txt = c->get_str("text"); txt && !txt->empty()) {
+                    // Only the opening of an ACP step can be an executor
+                    // diagnostic. Release ordinary prose as soon as it differs.
+                    if (harness_ == Harness::Antigravity && !in_text_block_) {
+                        if (!agy_reply_prefix_.empty()) {
+                            const auto taken = std::min(txt->size(), 8192 - agy_reply_prefix_.size());
+                            agy_reply_prefix_.append(*txt, 0, taken);
+                            if (agy_reply_prefix_.compare(0, kExecutorError.size(), kExecutorError) == 0 ||
+                                kExecutorError.substr(0, agy_reply_prefix_.size()) == agy_reply_prefix_)
+                                return Status::ok();
+                            *txt = agy_reply_prefix_ + txt->substr(taken);
+                            agy_reply_prefix_.clear();
+                        } else if (kExecutorError.substr(0, txt->size()) == *txt ||
+                                   txt->compare(0, kExecutorError.size(), kExecutorError) == 0) {
+                            agy_reply_prefix_ = txt->substr(0, 8192);
+                            return Status::ok();
+                        }
+                    }
                     in_text_block_ = true;
                     if (harness_ == Harness::Antigravity && !handoff_pending()) {
                         prompt_generating_ = true;
@@ -3464,7 +3729,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 mu.usage = std::move(u);
             }
             std::vector<proto::Quota> qrows;
-            if (parse_antigravity_quota(*upd, 0, qrows).is_ok()) {
+            if (parse_antigravity_quota(*upd, now_ms, qrows).is_ok()) {
                 mu.quota = std::move(qrows);
             }
             events_out.push_back(std::move(mu));
@@ -3608,22 +3873,19 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             muse_open_items_.clear();
             if (st == "failed") {
                 const auto* failure = params->get("error");
-                const auto* quota = failure ? failure->get("quota") : nullptr;
-                const bool tier_limit = quota && quota->get_str("limitKind") == "tierLimit";
-                const bool throttled = failure && failure->get_str("kind") == "modelError" &&
-                    (retry_status == 429 || retry_status == 503 || retry_status == 529);
-                if (tier_limit || throttled) {
-                    proto::Error error;
-                    error.turn = active_turn;
-                    if (tier_limit) {
-                        error.code = proto::ErrorCode::UsageLimit;
-                        error.cause = "Muse usage limit reached";
-                        if (const auto reset_ms = quota->get_u64("resetsAtMs"); reset_ms && *reset_ms >= 1000)
-                            error.resets_at = *reset_ms / 1000;
-                    } else {
-                        error.code = proto::ErrorCode::RateLimit;
-                        error.cause = "The Muse provider reported a rate limit or overload.";
-                    }
+                proto::Error error;
+                error.turn = active_turn;
+                error.code = proto::ErrorCode::Harness;
+                error.cause = "Muse did not complete the turn.";
+                if (failure) {
+                    if (auto quota = provider_refusal(harness_, *failure, active_turn))
+                        error = std::move(*quota);
+                    else if (failure->get_str("kind") == "modelError" && throttle_status(retry_status))
+                        error = provider_limit(harness_, active_turn, false);
+                }
+                // An unqualified failed status with no provider diagnostic
+                // continues to use Done(Error), as for other bare terminals.
+                if (error.code != proto::ErrorCode::Harness || (failure && failure->get_str("message"))) {
                     events_out.push_back(std::move(error));
                     return Status::ok();
                 }

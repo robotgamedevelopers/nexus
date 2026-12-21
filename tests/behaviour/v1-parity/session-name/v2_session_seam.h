@@ -2,10 +2,6 @@
 // `show sessions` from the server's own live sessions (src/sync/hub.cpp:967-1010 at main 01058c7a); the test seeds
 // those sessions from tests/fixtures/v1-parity/session-name/cases.json and drives v2's MCP surface for them.
 //
-// v2 today has no session directory behind its MCP broker, so the default surface (session_name_parity_test.cpp) is
-// v2's McpServer as built, holding nothing: every stateful case fails, as it should until the port lands. The port
-// provides a CMake target `nexus_v1_parity_session_seam` (defined before tests/behaviour is added) whose source
-// defines make_surface() over its real session state; the test then links it instead of the default.
 #pragma once
 
 #include <cstdint>

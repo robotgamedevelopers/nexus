@@ -39,6 +39,9 @@ public:
     virtual DutyAnswer peer_send(const CallerContext& caller, const std::string& to,
                                  const std::string& subject, const std::string& body, const std::string& reply_to) = 0;
     virtual DutyAnswer peer_status(const CallerContext& caller, const std::string& action, const std::string& id) = 0;
+    virtual DutyAnswer set_peer_status(const CallerContext&, const std::string&, const std::string&) {
+        return {false, "Bus status unavailable."};
+    }
     virtual DutyAnswer peer_ledger(const CallerContext& caller) = 0;
 };
 

@@ -290,6 +290,7 @@ struct LayoutBox {
     bool visible = false;
     std::uint32_t first_virtual_row = 0;
     std::uint32_t last_virtual_row = 0;
+    Rect transcript_content{}; // Exact selectable area after Find, held text and cursor.
 };
 
 struct RenderedFrame {
@@ -447,6 +448,7 @@ public:
     void set_prompt_widget_id(std::uint32_t id) noexcept { prompt_widget_id_ = id; }
     void set_active_modal_id(std::uint32_t id) noexcept { active_modal_id_ = id; }
     std::uint32_t active_modal_id() const noexcept { return active_modal_id_; }
+    void set_prompt_motion(bool enabled) noexcept { prompt_motion_ = enabled; }
     void set_active_menu_open(bool open) noexcept { active_menu_open_ = open; }
     bool active_menu_open() const noexcept { return active_menu_open_; }
     bool has_open_menu_or_popup(const WidgetTree& tree) const noexcept;
@@ -463,13 +465,17 @@ private:
                     std::uint64_t anim_step);
     void paint_cursor(const WidgetNode& node, std::uint32_t idx, Rect bounds,
                       const ResponsiveMetrics& metrics, std::uint64_t anim_step);
-    void paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect bounds);
+    void paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect bounds,
+                          const ResponsiveMetrics& metrics, std::uint64_t anim_step);
+    void paint_held(const WidgetNode& node, std::uint32_t idx, Rect& content,
+                    const ResponsiveMetrics& metrics, std::uint64_t anim_step);
     void push_cmd(const DrawCmd& cmd) noexcept;
     void paint_help(HelpSheet& help);
     void push_hit(const HitEntry& hit) noexcept;
     void push_focus(std::uint32_t wid) noexcept;
 
     FrameArena arena_;
+    bool prompt_motion_ = true;
     float composer_zoom_ = 1.0f;
     float last_vp_w_ = 1000.0f;
     float last_vp_h_ = 780.0f;

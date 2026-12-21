@@ -509,6 +509,7 @@ Status WindowShell::open_ai_named_session(std::uint64_t tab_id,
     Status s = tabs_.open_ai_named_session(tab_id, session_id, std::move(name), std::move(brief));
     if (!s.is_ok()) return s;
     (void)cursor_for_session(session_id);
+    sync_transcript_find();
     return Status::ok();
 }
 
@@ -540,7 +541,7 @@ void WindowShell::refresh_secret_overlay() {
     }
     if (pending_archive_ && pending_archive_->tab_id == secrets_.card().tab_id) pending_archive_.reset();
     if ((secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id()) &&
-        (active_tab_menu() == TabMenuKind::SessionMenu || account_menu_active())) {
+        (active_tab_menu() == TabMenuKind::SessionMenu || account_menu_active() || session_loader_open())) {
         close_tab_menu();
     }
     overlay_tree_ = live_tree_;
@@ -643,6 +644,7 @@ Status WindowShell::open_tab_menu(std::uint64_t tab_id, TabMenuKind kind) {
         close_tab_menu(tab_id);
         return Status::ok();
     }
+    if (session_loader_ && session_loader_->tab_id == tab_id) session_loader_.reset();
     if (account_menu_ && account_menu_->tab_id == tab_id) account_menu_.reset();
     if (kind != tab_menu_for(tab_id) && rendered_menu_tab_ == tab_id) {
         rendered_menu_tab_ = 0;
@@ -665,6 +667,7 @@ Status WindowShell::open_tab_menu(std::uint64_t tab_id, TabMenuKind kind) {
 void WindowShell::close_tab_menu(std::uint64_t tab_id) noexcept {
     const std::uint64_t target = (tab_id == 0) ? tabs_.active_tab_id() : tab_id;
     if (target == tabs_.active_tab_id()) session_menu_origin_.reset();
+    if (session_loader_ && session_loader_->tab_id == target) session_loader_.reset();
     if (account_menu_ && account_menu_->tab_id == target) account_menu_.reset();
     tab_menus_.erase(target);
     pending_sessions_.erase(target);
@@ -725,7 +728,7 @@ UiAction WindowShell::request_session_archive(const TabState& tab, double now_se
     }
 
     pending_archive_ = PendingArchive{tab.tab_id, target->session_id,
-                                     "Archive " + (target->label.empty() ? "session" : target->label) + "?"};
+                                     "Archive " + (target->label.empty() ? "new session" : target->label) + "?"};
     (void)audio_.play(CueSlot::Open, lock_.draws_content(), now_sec);
     return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "ask_archive_session", 0};
 }
@@ -799,6 +802,7 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
     if (pending_archive_ && pending_archive_->tab_id != tab_id) pending_archive_.reset();
     if (previous != tab_id) {
         if (tab_menu_for(previous) == TabMenuKind::SessionMenu ||
+            (session_loader_ && session_loader_->tab_id == previous) ||
             (account_menu_ && account_menu_->tab_id == previous)) close_tab_menu(previous);
         session_menu_origin_.reset();
         if (active_tab_menu() == TabMenuKind::SessionMenu) {
@@ -808,7 +812,7 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
     if (previous != tab_id && renderer_.prompt_widget_id() != kInvalidNode) {
         renderer_.set_focused_widget_id(kInvalidNode);
     }
-    if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
+    sync_transcript_find();
     (void)audio_.play(CueSlot::Tab, lock_.draws_content(), now_sec);
     return Status::ok();
 }
@@ -848,6 +852,7 @@ Status WindowShell::set_tab_sessions(std::uint64_t tab_id, std::vector<std::uint
         tab->unread_count = 0;
     }
     tab_sessions_[tab_id] = std::move(session_ids);
+    sync_transcript_find();
     return Status::ok();
 }
 
@@ -867,6 +872,7 @@ Status WindowShell::select_session(std::uint64_t tab_id, std::uint64_t session_i
     if (tab->session_id != session_id) {
         if (account_menu_ && account_menu_->tab_id == tab_id) close_tab_menu(tab_id);
         tab->session_id = session_id;
+        sync_transcript_find();
         tab->working_agents = 0;
         tab->unread_count = 0;
     }
@@ -942,9 +948,71 @@ void WindowShell::cancel_session_selection() {
     if (tab->session_id != home->session_id && sessions &&
         std::find(sessions->begin(), sessions->end(), home->session_id) != sessions->end()) {
         tab->session_id = home->session_id;
+        sync_transcript_find();
         tab->working_agents = 0;
         tab->unread_count = 0;
     }
+}
+
+void WindowShell::set_session_loader_handlers(LoaderListFn list, LoaderRestoreFn restore) {
+    if (session_loader_) close_tab_menu(session_loader_->tab_id);
+    loader_list_ = std::move(list);
+    loader_restore_ = std::move(restore);
+}
+
+bool WindowShell::session_loader_open() const noexcept {
+    return session_loader_ && session_loader_->tab_id == tabs_.active_tab_id() &&
+           active_tab_menu() == TabMenuKind::Picker;
+}
+
+Status WindowShell::open_session_loader(std::uint64_t tab_id, bool clear_draft) {
+    const auto* tab = tabs_.active_tab();
+    if (!tab || tab->tab_id != tab_id || tab->group != TabGroup::Ai ||
+        !lock_.draws_content() || is_prompt_suppressed())
+        return Status::refused("Load Session requires an active AI tab");
+    if (!loader_list_ || !loader_restore_)
+        return Status::refused("Archived sessions are unavailable");
+    const auto source = tab->session_id;
+    SessionLoader loader{tab_id, {}};
+    if (auto result = loader_list_(tab_id, loader.rows); !result.is_ok()) return result;
+    std::sort(loader.rows.begin(), loader.rows.end(),
+              [](const auto& a, const auto& b) { return a.id > b.id; });
+    std::uint64_t last = 0;
+    for (const auto& row : loader.rows) {
+        if (!row.id || row.id == last || row.label.empty())
+            return Status::refused("Invalid archived session list");
+        last = row.id;
+    }
+    tab = tabs_.active_tab();
+    if (!tab || tab->tab_id != tab_id || tab->session_id != source ||
+        !lock_.draws_content() || is_prompt_suppressed())
+        return Status::refused("Active conversation changed");
+    if (auto result = open_tab_menu(tab_id, TabMenuKind::Picker); !result.is_ok()) return result;
+    session_loader_ = std::move(loader);
+    clear_composing_text();
+    end_prompt_history();
+    if (clear_draft && source) {
+        auto& draft = draft_for_session(source);
+        draft.text.clear();
+        draft.caret = draft.selection_anchor = 0;
+    }
+    return Status::ok();
+}
+
+UiAction WindowShell::commit_session_load(std::uint64_t id, double now_sec) {
+    if (!session_loader_open() || !id || !lock_.draws_content()) return {};
+    const auto tab_id = session_loader_->tab_id;
+    const auto source = tabs_.active_tab()->session_id;
+    close_tab_menu(tab_id);
+    // Another window may already have restored this session while we were choosing.
+    const auto* live = tab_sessions(tab_id);
+    const auto result = live && std::find(live->begin(), live->end(), id) != live->end()
+        ? select_session(tab_id, id, now_sec) : loader_restore_(tab_id, id);
+    if (!result.is_ok()) {
+        if (source) append_session_command_notice(source, "Could not load session: " + result.message());
+        return {};
+    }
+    return UiAction{UiActionKind::ActivateWidget, kInvalidNode, "session.load", 0, id};
 }
 
 Status WindowShell::open_account_menu(std::vector<AccountChoice> choices,
@@ -1005,7 +1073,7 @@ Status WindowShell::close_tab(std::uint64_t tab_id, double now_sec) {
     if (pending_archive_ && pending_archive_->tab_id == tab_id) pending_archive_.reset();
     close_tab_menu(tab_id);
     tab_sessions_.erase(tab_id);
-    if (transcript_find_tab_ != tabs_.active_tab_id()) transcript_find_.reset();
+    sync_transcript_find();
     (void)audio_.play(CueSlot::Close, lock_.draws_content(), now_sec);
     return Status::ok();
 }
@@ -1013,6 +1081,7 @@ Status WindowShell::close_tab(std::uint64_t tab_id, double now_sec) {
 Status WindowShell::undo_close_tab(double now_sec, std::uint64_t* out_id) {
     Status s = tabs_.undo_close_tab(out_id);
     if (!s.is_ok()) return s;
+    sync_transcript_find();
     end_prompt_history();
     (void)audio_.play(CueSlot::Open, lock_.draws_content(), now_sec);
     return Status::ok();
@@ -1023,6 +1092,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                    std::uint64_t heard_ms_ago,
                                    double dt_sec,
                                    const AnimationPolicy& anim) {
+    renderer_.set_prompt_motion(anim.may_animate());
     for (auto it = tab_sessions_.begin(); it != tab_sessions_.end();) {
         if (tabs_.find_tab(it->first) == nullptr) {
             close_tab_menu(it->first);
@@ -1137,6 +1207,7 @@ std::uint64_t WindowShell::request_unlock(double now_sec) {
 }
 
 void WindowShell::relock(LockReason why) {
+    if (session_loader_) close_tab_menu(session_loader_->tab_id);
     help_.reset();
     cancel_prompt_selection();
     pending_archive_.reset();
@@ -1147,6 +1218,7 @@ void WindowShell::relock(LockReason why) {
 
 void WindowShell::tick_lock(double now_sec) {
     lock_.tick(now_sec);
+    if (!lock_.draws_content() && session_loader_) close_tab_menu(session_loader_->tab_id);
     if (!lock_.draws_content()) {
         help_.reset();
         pending_archive_.reset();
@@ -1250,13 +1322,51 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
     const auto tab_id = tabs_.active_tab_id();
     const auto* ids = tab_sessions(tab_id);
     const auto* tab = tabs_.active_tab();
+    if (session_loader_open()) {
+        auto& loader = *session_loader_;
+        const float available = metrics.viewport_w - safe_.left - safe_.right;
+        const float height = metrics.viewport_h - safe_.top - safe_.bottom;
+        if (available <= 0 || height < 2 * kSessionMenuRowHeight) return;
+        const float width = std::min(available, kSessionMenuMaxWidth);
+        const auto capacity = static_cast<std::size_t>(height / kSessionMenuRowHeight) - 1;
+        const auto count = std::min(capacity, std::max<std::size_t>(1, loader.rows.size()));
+        const auto lower = loader.highlighted >= count ? loader.highlighted + 1 - count : 0;
+        const auto upper = loader.rows.size() > count ? std::min(loader.highlighted, loader.rows.size() - count) : 0;
+        loader.first_visible = std::clamp(loader.first_visible, lower, upper);
+        const float h = static_cast<float>(count + 1) * kSessionMenuRowHeight;
+        const float x = safe_.left + (available - width) * 0.5f;
+        const float y = safe_.top + (height - h) * 0.5f;
+        rendered_menu_tab_ = tab_id;
+        session_menu_overlay_.bounds = {x, y, width, h};
+        auto& rows = session_menu_overlay_.rows;
+        rows.resize(count + 1);
+        for (std::size_t i = 0; i <= count; ++i) {
+            auto& row = rows[i];
+            row.rect = {x, y + static_cast<float>(i) * kSessionMenuRowHeight, width, kSessionMenuRowHeight};
+            row.selected = row.highlighted = false;
+            row.cursor = sync::CursorLook::None;
+            row.session_id = 0;
+            if (i == 0) row.label = "Load Session";
+            else if (loader.rows.empty()) row.label = "No archived sessions";
+            else {
+                const auto index = loader.first_visible + i - 1;
+                row.session_id = loader.rows[index].id;
+                row.label = loader.rows[index].label;
+                row.highlighted = index == loader.highlighted;
+            }
+            fit_session_label(row.label, width - kSessionMenuLabelInsets);
+        }
+        return;
+    }
     const auto& tab_rects = rendered_tab_strip_.tabs;
     const auto anchor = std::find_if(tab_rects.begin(), tab_rects.end(),
                                      [tab_id](const TabRect& rect) { return rect.tab_id == tab_id; });
     const bool accounts = account_menu_active();
     if ((!accounts && (!ids || ids->empty())) || !tab || anchor == tab_rects.end()) return;
 
-    const float x = anchor->x;
+    const auto visible_anchor = rendered_tab_strip_.clipped_tab(*anchor);
+    if (visible_anchor.w <= 0.0f) return;
+    const float x = visible_anchor.x;
     const float y = anchor->y + anchor->h + kSessionMenuGap;
     const float available = metrics.viewport_w - safe_.right - x - kSessionMenuGap;
     const float below_anchor = metrics.viewport_h - safe_.bottom - y;
@@ -1267,10 +1377,11 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
     const auto visible_rows = static_cast<std::size_t>(std::ceil(below_anchor / kSessionMenuRowHeight));
     const auto total = accounts ? account_menu_->choices.size() : ids->size();
     rows.resize(std::min(total, visible_rows));
-    const auto start = accounts && account_menu_->highlighted >= rows.size()
-        ? account_menu_->highlighted + 1 - rows.size() : 0;
     float widest = anchor->w;
     const auto pending = pending_session(tab_id);
+    const auto lit = accounts ? account_menu_->highlighted :
+        static_cast<std::size_t>(std::find(ids->begin(), ids->end(), pending ? pending : tab->session_id) - ids->begin());
+    const auto start = lit < total && lit >= rows.size() ? lit + 1 - rows.size() : 0;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         auto& row = rows[i];
         if (accounts) {
@@ -1284,7 +1395,7 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
             row.cursor = sync::CursorLook::None;
             continue;
         }
-        row.session_id = (*ids)[i];
+        row.session_id = (*ids)[start + i];
         row.label = replica ? session_menu_label(*replica, row.session_id, unnamed) : std::string(unnamed);
         widest = std::max(widest, static_cast<float>(session_label_columns(row.label)) * kSessionLabelCell + kSessionMenuLabelInsets);
         row.selected = row.session_id == tab->session_id;
@@ -1312,7 +1423,7 @@ void WindowShell::layout_session_menu(const ResponsiveMetrics& metrics, const sy
 
 const SessionMenuRow* WindowShell::session_menu_row_at(float px, float py) const noexcept {
     if (rendered_menu_tab_ != tabs_.active_tab_id() ||
-        (active_tab_menu() != TabMenuKind::SessionMenu && !account_menu_active()) ||
+        (active_tab_menu() != TabMenuKind::SessionMenu && !account_menu_active() && !session_loader_open()) ||
         !session_menu_overlay_.bounds.contains(px, py)) return nullptr;
     const auto index = static_cast<std::size_t>((py - session_menu_overlay_.bounds.y) / kSessionMenuRowHeight);
     return index < session_menu_overlay_.rows.size() ? &session_menu_overlay_.rows[index] : nullptr;
@@ -1320,7 +1431,8 @@ const SessionMenuRow* WindowShell::session_menu_row_at(float px, float py) const
 
 UiAction WindowShell::click_native_tab(float px, float py, double now_sec) {
     if (!native_tab_strip_drawn_ || is_prompt_suppressed() ||
-        px >= responsive_metrics().viewport_w - safe_.right) return {};
+        px < rendered_tab_strip_.lane_x ||
+        px >= rendered_tab_strip_.lane_x + rendered_tab_strip_.lane_width) return {};
     const auto& rects = rendered_tab_strip_.tabs;
     const auto tab = std::find_if(rects.begin(), rects.end(), [px, py](const TabRect& rect) {
         return Rect{rect.x, rect.y, rect.w, rect.h}.contains(px, py);
@@ -1342,6 +1454,13 @@ UiAction WindowShell::click_native_tab(float px, float py, double now_sec) {
 void WindowShell::move_session_menu_pointer(float px, float py) {
     if (!lock_.draws_content()) return;
     if (const auto* row = session_menu_row_at(px, py)) {
+        if (session_loader_open()) {
+            const auto& rows = session_loader_->rows;
+            const auto it = std::find_if(rows.begin(), rows.end(),
+                                         [row](const auto& entry) { return entry.id == row->session_id; });
+            if (it != rows.end()) session_loader_->highlighted = static_cast<std::size_t>(it - rows.begin());
+            return;
+        }
         if (account_menu_active()) {
             account_menu_->highlighted = row->session_id - 1;
             return;
@@ -1358,7 +1477,9 @@ void WindowShell::release_session_menu_pointer(float px, float py, double now_se
     const auto pressed = std::exchange(pressed_menu_session_, 0);
     if (pressed == 0 || !lock_.input(now_sec)) return;
     if (const auto* row = session_menu_row_at(px, py); row && row->session_id == pressed) {
-        if (account_menu_active()) {
+        if (session_loader_open()) {
+            (void)commit_session_load(pressed, now_sec);
+        } else if (account_menu_active()) {
             account_menu_->highlighted = pressed - 1;
             (void)commit_account_choice(now_sec);
         } else {
@@ -1369,6 +1490,8 @@ void WindowShell::release_session_menu_pointer(float px, float py, double now_se
 
 RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sync::WindowSync* session_replica,
                                                 std::string_view unnamed_session, bool show_native_tabs) {
+    if (session_loader_ && !session_loader_open()) close_tab_menu(session_loader_->tab_id);
+    sync_transcript_find();
     if (composing_session_ != 0 && focused_composer_session() != composing_session_) clear_composing_text();
     const ResponsiveMetrics m = responsive_metrics();
     const bool secret_on_active = secrets_.is_open() &&
@@ -1377,9 +1500,6 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     rendered_tab_id_ = tabs_.active_tab_id();
     sync_active_draft_to_tree(active_tree);
     const TabState* tab = tabs_.active_tab();
-    if (!tab || transcript_find_tab_ != tab->tab_id || transcript_find_session_ != tab->session_id) {
-        transcript_find_.reset();
-    }
     SessionTranscript* transcript = nullptr;
     if (tab && tab->group == TabGroup::Ai) {
         const auto it = transcripts_.find(tab->session_id);
@@ -1404,7 +1524,7 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
             if (draft != drafts_.end() && !draft->second.held_text.empty()) {
                 node.held_preview = draft->second.held_text;
                 for (char& ch : node.held_preview) {
-                    if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+                    if (ch == '\t') ch = ' ';
                 }
             }
         }
@@ -1413,15 +1533,21 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
         help_.reset();
         renderer_.set_active_modal_id(secret_modal_id_);
         pending_archive_.reset();
-        if (active_tab_menu() == TabMenuKind::SessionMenu || account_menu_active()) close_tab_menu();
+        if (active_tab_menu() == TabMenuKind::SessionMenu || account_menu_active() || session_loader_open()) close_tab_menu();
     }
     renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active);
     rendered_menu_tab_ = 0;
     const bool show_session_menu = lock_.draws_content() &&
-        (active_tab_menu() == TabMenuKind::SessionMenu || account_menu_active());
+        (active_tab_menu() == TabMenuKind::SessionMenu || account_menu_active() || session_loader_open());
     native_tab_strip_drawn_ = lock_.draws_content() && show_native_tabs && m.show_tab_strip;
     if (native_tab_strip_drawn_ || show_session_menu) {
-        rendered_tab_strip_ = tabs_.compute_layout(chrome_, m.viewport_w, safe_, form_factor_);
+        if (account_menu_active()) {
+            auto menu_chrome = chrome_;
+            menu_chrome.account_caption = account_menu_->choices[account_menu_->selected].label;
+            rendered_tab_strip_ = tabs_.compute_layout(menu_chrome, m.viewport_w, safe_, form_factor_);
+        } else {
+            rendered_tab_strip_ = tabs_.compute_layout(chrome_, m.viewport_w, safe_, form_factor_);
+        }
     }
     if (show_session_menu) {
         layout_session_menu(m, session_replica, unnamed_session);
@@ -1445,9 +1571,16 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
 bool WindowShell::scroll_transcript_at(float x, float y, float delta_y, double now_sec) {
     if (archive_question_open() || active_tab_menu() != TabMenuKind::None ||
         !std::isfinite(delta_y) || delta_y == 0.0f || !lock_.draws_content() ||
-        painted_transcript_session_ == 0 || is_prompt_suppressed()) {
+        is_prompt_suppressed()) {
         return false;
     }
+    const auto& strip = rendered_tab_strip_;
+    if (native_tab_strip_drawn_ && strip.scroll_range > 0.0f &&
+        Rect{strip.lane_x, strip.strip_y, strip.lane_width, strip.strip_height}.contains(x, y)) {
+        tabs_.scroll_by(-delta_y);
+        return true;
+    }
+    if (painted_transcript_session_ == 0) return false;
     const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());
     if (!tab || tab->group != TabGroup::Ai || tab->session_id != painted_transcript_session_) return false;
     const auto hit = renderer_.transcript_viewport_at(live_tree_, x, y);
@@ -1533,9 +1666,10 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     if (archive_question_open()) {
         if (archive_question(responsive_metrics()).card.contains(px, py)) return {};
         pending_archive_.reset();
+        (void)audio_.play(CueSlot::Close, lock_.draws_content(), now_sec);
         return UiAction{UiActionKind::DismissModal, kInvalidNode, "archive_session_cancelled", 0};
     }
-    if (active_tab_menu() == TabMenuKind::SessionMenu || account_menu_active()) {
+    if (active_tab_menu() == TabMenuKind::SessionMenu || account_menu_active() || session_loader_open()) {
         if (const auto* row = session_menu_row_at(px, py)) {
             const auto sid = row->session_id;
             if (wait_for_session_release) {
@@ -1543,6 +1677,7 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
                 pressed_menu_session_ = sid;
                 return {};
             }
+            if (session_loader_open()) return commit_session_load(sid, now_sec);
             if (account_menu_active()) {
                 account_menu_->highlighted = sid - 1;
                 return commit_account_choice(now_sec);
@@ -1810,6 +1945,49 @@ static void edit_transcript_find(TranscriptFindBar& bar, const KeyEvent& ev, boo
     }
 }
 
+void WindowShell::sync_transcript_find() {
+    const auto* tab = tabs_.active_tab();
+    const auto tab_id = tab ? tab->tab_id : 0;
+    const auto sid = tab && tab->group == TabGroup::Ai ? tab->session_id : 0;
+    if (transcript_find_tab_ == tab_id && transcript_find_session_ == sid) return;
+
+    // Save only the field. Matches belong to the visible units at the next paint.
+    if (transcript_find_session_ && (transcript_find_ || !find_query_.empty())) {
+        SavedFind saved;
+        saved.query = find_query_;
+        if (transcript_find_) {
+            saved.open = true;
+            saved.focused = transcript_find_->focused;
+            saved.selection_anchor = transcript_find_->selection_anchor;
+            saved.caret = transcript_find_->caret;
+        }
+        session_find_[transcript_find_session_] = std::move(saved);
+    }
+    if (tab_id != transcript_find_tab_) {
+        for (auto& entry : session_find_) entry.second.open = false;
+    }
+    transcript_find_.reset();
+    transcript_find_tab_ = tab_id;
+    transcript_find_session_ = sid;
+    find_query_.clear();
+    const auto it = session_find_.find(sid);
+    if (it == session_find_.end()) return;
+    auto& saved = it->second;
+    find_query_ = std::move(saved.query);
+    if (saved.open) {
+        auto& bar = transcript_find_.emplace();
+        bar.search.set_query(find_query_);
+        bar.focused = saved.focused;
+        bar.selection_anchor = saved.selection_anchor;
+        bar.caret = saved.caret;
+    }
+    session_find_.erase(it);
+}
+
+const TranscriptFindBar* WindowShell::active_transcript_find() const noexcept {
+    return transcript_find_open() ? &*transcript_find_ : nullptr;
+}
+
 bool WindowShell::transcript_find_open() const noexcept {
     const TabState* tab = tabs_.active_tab();
     return transcript_find_ && tab && transcript_find_tab_ == tab->tab_id &&
@@ -1817,6 +1995,7 @@ bool WindowShell::transcript_find_open() const noexcept {
 }
 
 bool WindowShell::insert_transcript_find_text(std::string_view text) {
+    sync_transcript_find();
     if (!lock_.draws_content() || secrets_.is_open() || active_tab_menu() != TabMenuKind::None ||
         !transcript_find_open() || !transcript_find_->focused) return false;
     auto& bar = *transcript_find_;
@@ -1849,6 +2028,7 @@ bool WindowShell::transfer_prompt_selection(bool cut, double now_sec,
 }
 
 UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
+    sync_transcript_find();
     if (ev.key == KeyCode::Escape) end_prompt_history();
     if (!lock_.draws_content() || !lock_.input(now_sec)) {
         pending_archive_.reset();
@@ -1897,6 +2077,7 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (ev.repeated) return {};
         if (ev.key == KeyCode::Escape) {
             pending_archive_.reset();
+            (void)audio_.play(CueSlot::Close, lock_.draws_content(), now_sec);
             return UiAction{UiActionKind::DismissModal, kInvalidNode, "archive_session_cancelled", 0};
         }
         if (ev.key != KeyCode::Enter || ev.super_or_cmd || ev.ctrl || ev.alt || ev.shift) return {};
@@ -1913,6 +2094,17 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         if (active_menu == TabMenuKind::SessionMenu) cancel_session_selection();
         else close_tab_menu();
         return UiAction{UiActionKind::DismissModal, kInvalidNode, "tab_menu_dismissed", 0};
+    }
+    if (session_loader_open() && !secret_on_active) {
+        auto& loader = *session_loader_;
+        const auto count = loader.rows.size();
+        if (!count || ev.repeated || ev.shift || ev.super_or_cmd || ev.ctrl || ev.alt) return {};
+        if (ev.key == KeyCode::Up || ev.key == KeyCode::Down) {
+            loader.highlighted = (loader.highlighted + (ev.key == KeyCode::Down ? 1 : count - 1)) % count;
+        } else if (ev.key == KeyCode::Enter) {
+            return commit_session_load(loader.rows[loader.highlighted].id, now_sec);
+        }
+        return {};
     }
     if (account_menu_active() && !secret_on_active) {
         auto& menu = *account_menu_;
@@ -2112,6 +2304,10 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
     tab_sessions_.clear();
     pending_sessions_.clear();
     session_menu_origin_.reset();
+    if (session_loader_) {
+        tab_menus_.erase(session_loader_->tab_id);
+        session_loader_.reset();
+    }
     if (account_menu_) {
         tab_menus_.erase(account_menu_->tab_id);
         account_menu_.reset();
@@ -2121,6 +2317,12 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
         else ++it;
     }
     selections_ = std::move(st.session_selections);
+    session_find_.clear();
+    transcript_find_.reset();
+    transcript_find_tab_ = 0;
+    transcript_find_session_ = 0;
+    find_query_.clear();
+    sync_transcript_find();
     find_query_ = std::move(st.find_query);
     phone_in_tab_ = st.phone_in_tab;
     voice_phase_ = st.voice_phase;
@@ -2131,7 +2333,6 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
         tv.restore_handover(term_st);
         terminals_.emplace(term_st.tab_id, std::move(tv));
     }
-    transcript_find_.reset();
     cancel_transcript_drag();
     transcripts_.clear();
     for (const auto& kv : st.session_transcripts) {

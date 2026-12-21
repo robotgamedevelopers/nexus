@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "app/broker/json.h"
+#include "app/broker/house.h"
 #include "app/broker/policy.h"
 #include "app/broker/traits.h"
 
@@ -25,13 +26,24 @@ struct OwnedWorkItem {
     std::string what;
     std::string until;
     std::string how_to_stop;
+    std::uint64_t at_ms = 0;
+    std::uint64_t until_ms = 0;
+    bool recorded = false;
 };
 
 class OwnedWorkLedger {
 public:
+    OwnedWorkLedger() = default;
+    OwnedWorkLedger(const std::string& dir, const house::Disk& disk);
     bool declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                 const std::string& how_to_stop, std::string& out_id, std::string& why);
-    bool release(const std::string& ai_name, const std::string& id, std::string& why);
+                 const std::string& how_to_stop, std::string& out_id, std::string& why,
+                 std::uint64_t now_ms = 0, std::uint64_t until_ms = 0, bool explicit_declaration = false);
+    bool release(const std::string& ai_name, const std::string& id, std::string& why, std::string* what = nullptr);
+    void set_ended(const std::string& ai, const std::string& session, std::uint64_t notice,
+                   const std::vector<std::string>& lines, const std::vector<std::string>& later,
+                   std::uint64_t next_turn);
+    std::string ended_list(const std::string& ai) const;
+    std::string release_ended(const std::string& ai, const std::string& id);
     std::vector<OwnedWorkItem> list(const std::string& ai_name) const;
 
     void link_ssh_job(const std::string& ai_name, const std::string& host, const std::string& job_id,
@@ -41,7 +53,17 @@ public:
 
 private:
     mutable std::mutex mu_;
-    std::uint64_t next_id_ = 0;
+    struct Ended {
+        std::uint64_t notice;
+        std::vector<std::string> lines, later;
+        std::uint64_t next_turn;
+    };
+    std::map<std::string, std::map<std::string, Ended>> ended_;
+    std::map<std::string, std::uint64_t> next_id_;
+    house::Disk disk_;
+    std::string journal_;
+    bool ready_ = true;
+    bool record(const house::Fields& fields, std::string& why);
     std::vector<OwnedWorkItem> items_;
     std::map<std::string, std::string> ssh_jobs_;
 };
@@ -57,7 +79,8 @@ struct BrokerInfraResult {
     std::vector<std::string> key_names;
 };
 
-BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger);
+BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger,
+                             std::uint64_t now_ms = 0);
 
 BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                              const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,

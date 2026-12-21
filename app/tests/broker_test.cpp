@@ -239,8 +239,8 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     JsonValue list_doc;
     CHECK(parse_json(list_r, list_doc, why));
     const JsonValue* tools = list_doc.find("result")->find("tools");
-    CHECK(tools && tools->is_array() && tools->array_val.size() == 22);
-    CHECK(build_broker_tool_registry(false).size() == 11);
+    CHECK(tools && tools->is_array() && tools->array_val.size() == 24);
+    CHECK(build_broker_tool_registry(false).size() == 13);
 
     // Stringified JSON Arguments rough edge (re-fc59146b) works cleanly!
     const std::string stringified_call =

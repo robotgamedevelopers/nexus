@@ -46,16 +46,24 @@ void send_server_frame(sync_ns::MemoryChannelPair& ch,
 // 1. Adversarial tests for session_cursor.cpp decoders (huge counts, truncations, trailing garbage, bad enums).
 void test_session_cursor_decoders_adversarial() {
     // --- decode_synced_transcript ---
-    {
+    for (std::uint8_t version : {std::uint8_t{1}, std::uint8_t{2}}) {
         std::vector<sync_ns::SyncedTranscriptEntry> valid_entries = {
             sync_ns::SyncedTranscriptEntry{1u, 1u, sync_ns::SyncedTranscriptKind::Person, true, false, "hi"},
             sync_ns::SyncedTranscriptEntry{2u, 1u, sync_ns::SyncedTranscriptKind::Ai, false, true, "hey"},
         };
+        // A legacy entry may precede a stamped entry in the same v2 record.
+        if (version == 2u) valid_entries[1].at_ms = 1700000000123ULL;
         const store_ns::Bytes valid = sync_ns::encode_synced_transcript(7u, 1u, valid_entries);
         std::uint64_t sid = 0u, open_t = 0u;
         std::vector<sync_ns::SyncedTranscriptEntry> out;
         CHECK(sync_ns::decode_synced_transcript(valid, sid, open_t, out));
         CHECK(sid == 7u && open_t == 1u && out.size() == 2u);
+        CHECK(valid.front() == version);
+        CHECK(out[0].at_ms == 0u && out[1].at_ms == valid_entries[1].at_ms);
+        CHECK(out[0].text == "hi" && out[1].text == "hey");
+        auto wrong_layout = valid;
+        wrong_layout.front() = version == 1u ? 2u : 1u;
+        CHECK(!sync_ns::decode_synced_transcript(wrong_layout, sid, open_t, out));
 
         // Truncations & trailing garbage
         for (std::size_t cut = 0; cut < valid.size(); ++cut) {
@@ -68,7 +76,7 @@ void test_session_cursor_decoders_adversarial() {
         // Huge count prefixes (must not OOM / UB)
         for (std::uint32_t bad_cnt : {0xFFFFFFFFu, 0x80000000u, 1000000u}) {
             store_ns::Writer w;
-            w.u8(1u);
+            w.u8(version);
             w.u64(7u);
             w.u64(0u);
             w.u32(bad_cnt);
@@ -76,7 +84,7 @@ void test_session_cursor_decoders_adversarial() {
         }
 
         // Wrong version & invalid SyncedTranscriptKind enum
-        for (std::uint8_t bad_ver : {static_cast<std::uint8_t>(0u), static_cast<std::uint8_t>(2u)}) {
+        for (std::uint8_t bad_ver : {static_cast<std::uint8_t>(0u), static_cast<std::uint8_t>(3u)}) {
             store_ns::Writer w;
             w.u8(bad_ver);
             w.u64(7u);
@@ -86,7 +94,7 @@ void test_session_cursor_decoders_adversarial() {
         }
         for (std::uint8_t bad_kind : {static_cast<std::uint8_t>(3u), static_cast<std::uint8_t>(255u)}) {
             store_ns::Writer w;
-            w.u8(1u);
+            w.u8(version);
             w.u64(7u);
             w.u64(0u);
             w.u32(1u);
@@ -95,6 +103,7 @@ void test_session_cursor_decoders_adversarial() {
             w.u8(bad_kind);
             w.u8(1u);
             w.str("x");
+            if (version == 2u) w.u64(1700000000123ULL);
             CHECK(!sync_ns::decode_synced_transcript(w.out(), sid, open_t, out));
         }
     }

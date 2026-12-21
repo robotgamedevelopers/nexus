@@ -294,24 +294,30 @@ ScheduleReceipt schedule_wake(BusState& state, const ScheduleRequest& req, std::
     std::string_view stripped = raw_to;
     if (stripped.size() >= 6 && ascii_lower(stripped.substr(0, 6)) == "nexus/") stripped.remove_prefix(6);
     const auto* direct_ai = bare_ai_address(raw_to) ? find_ai(state, stripped) : nullptr;
+    const auto invalid_target = [&](std::string code) {
+        return fail(Status::Refused(std::move(code),
+            "A timed message goes to yourself or to one AI of this nexus; " + std::string(stripped) +
+            " is not one (nexus_bus_status who lists them)."));
+    };
     if (direct_ai) {
-        if (direct_ai->removed) {
-            return fail(Status::Refused("removed_ai", "recipient AI '" + direct_ai->name + "' was removed",
-                                        "choose an active AI"));
-        }
+        if (direct_ai->removed) return invalid_target("removed_ai");
         is_bare = true;
         target_ai = direct_ai->name;
     } else {
-        const ResolvedTarget resolved = resolve_target(state, raw_to);
-        if (!resolved.error.ok) {
-            return fail(Status::Refused(resolved.error.code, "A timed message goes to yourself or to one AI of this nexus; " +
-                                                                 std::string(stripped) +
-                                                                 " is not one (nexus_bus_status who lists them)."));
+        // v1 tab addresses are for immediate sends only. Check after exact AI lookup
+        // and before resolving v2 named sessions, which can also contain dashes.
+        if (ascii_lower(stripped.substr(0, 6)) == "nexus-") {
+            const auto dash = stripped.rfind('-');
+            const auto suffix = stripped.substr(dash + 1);
+            if (dash > 6 && !suffix.empty() &&
+                (suffix == "*" || suffix.find_first_not_of("0123456789") == std::string_view::npos)) {
+                return invalid_target("scheduled_tab_unsupported");
+            }
         }
+        const ResolvedTarget resolved = resolve_target(state, raw_to);
+        if (!resolved.error.ok) return invalid_target(resolved.error.code);
         if (resolved.kind == ResolvedTarget::Kind::OutsideBridge) {
-            return fail(Status::Refused("scheduled_outside_unsupported",
-                                        "A timed message goes to yourself or to one AI of this nexus; " +
-                                            std::string(stripped) + " is not one (nexus_bus_status who lists them)."));
+            return invalid_target("scheduled_outside_unsupported");
         }
         target_ai = resolved.ai_name;
         if (resolved.kind == ResolvedTarget::Kind::Session) {

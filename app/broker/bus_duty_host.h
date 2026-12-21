@@ -17,6 +17,8 @@
 #include <vector>
 
 #include "app/broker/duty_tool.h"
+#include "app/broker/notify_status.h"
+#include "app/broker/pending_status.h"
 #include "app/bus/bus.h"
 #include "app/bus/presence.h"
 
@@ -89,19 +91,38 @@ public:
         ask.subject = subject;
         ask.body = body;
         ask.reply_to = reply_to;
+        ask.peer_tool = true;
         const auto receipt = bus_.send(ask);
         if (!receipt.status.ok) return {false, receipt.status.message};
         return {true, receipt.message_id + "\n" + receipt.status_line};
     }
 
+    DutyAnswer set_peer_status(const CallerContext& caller, const std::string& taking,
+                               const std::string& text) override {
+        if (caller.is_child || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
+        const auto reply = bus_.set_status(caller.ai_name, taking, text);
+        return reply.empty() ? DutyAnswer{false, "Bus status unavailable."} : DutyAnswer{true, reply};
+    }
+
     DutyAnswer peer_status(const CallerContext& caller, const std::string& action, const std::string& id) override {
         if (caller.is_child || !configured(caller.ai_name)) return {false, kDutyCallerRefusal};
         if (action == "delivery") {
-            const std::string status = bus_.delivery_status(caller.ai_name, id);
-            if (status.empty()) return {false, "No message you sent has id '" + id + "'."};
+            const auto dash = id.find('-', 3);
+            if (id.rfind("nx-", 0) != 0 || dash == std::string::npos || dash <= 3 || dash > 23 ||
+                id.find_first_not_of("0123456789", 3) != dash || id.size() != dash + 33 ||
+                id.find_first_not_of("0123456789abcdef", dash + 1) != std::string::npos) {
+                return {false, "Give an id with the delivery action, and only with it."};
+            }
+            const std::string status = bus_.delivery_status(caller.ai_name, id, true);
+            if (status.empty()) return {true, "No message with that id was sent from this conversation's AI."};
             return {status.rfind("ERROR [", 0) != 0, status};
         }
-        const std::string roster = bus_.who();
+        if (action == "notify" || action == "notify on" || action == "notify off") {
+            std::lock_guard<std::mutex> lock(mu_);
+            return {true, notify_status(bus_, caller.ai_name, action, id)};
+        }
+        if (action == "pending") return pending_status(bus_, caller, clock_.now_ms());
+        const std::string roster = bus_.who(id);
         if (roster.rfind("ERROR [", 0) == 0) return {false, roster};
         // The native roster always has a presence field on its AI rows. The v1 MCP roster
         // omits default presence while still giving a status field on every AI row.

@@ -373,6 +373,7 @@ struct SyncedTranscriptEntry {
     bool peer = false;
     // Tool summaries use a flag on CommandNotice so old readers keep the existing kind range.
     bool tool = false;
+    std::uint64_t at_ms = 0;  // Unix milliseconds at first storage, zero when unknown.
 };
 
 [[nodiscard]] store::Bytes encode_synced_transcript(std::uint64_t session_id,

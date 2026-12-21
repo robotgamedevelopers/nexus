@@ -5,12 +5,23 @@
 #include "draft_edit.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <new>
 
 namespace nexus::app::window {
 
 namespace {
+
+constexpr std::size_t kHeldCommandBudget = 1024;
+constexpr std::uint32_t kCaretInk = 0xFF801FFFu;
+
+// A single scanner lamp and the prompt use opposite halves of one 1.5s cycle.
+// The fallback rasterizer takes straight-alpha ink and has no HDR glow pass.
+float lamp_gain(std::uint64_t step, bool opposite) noexcept {
+    const auto phase = (step % 90 + (opposite ? 45 : 0)) % 90;
+    return 0.56f - 0.44f * std::cos(6.28318530718f * static_cast<float>(phase) / 90.0f);
+}
 
 Rect composer_caret(Rect line, float insertion_x, float zoom, bool at_end) noexcept {
     const float height = std::min(line.h, 28.0f * zoom);
@@ -64,6 +75,111 @@ const char* widget_kind_name(WidgetKind kind) noexcept {
 
 void WidgetTree::clear() noexcept { nodes_.clear(); }
 
+// Held text never enters transcript history, selection, search or sync. Keep the
+// visible suffix as views into the node so the frame owns no additional strings.
+void WidgetRenderer::paint_held(const WidgetNode& node, std::uint32_t idx, Rect& content,
+                                const ResponsiveMetrics& metrics, std::uint64_t anim_step) {
+    constexpr float cell = SessionTranscript::kViewportCellWidth;
+    constexpr float line = SessionTranscript::kViewportLineHeight;
+    const float zoom = std::max(0.25f, metrics.zoom_k);
+    const float width = content.w * std::clamp(metrics.person_bubble_max_percent, 1.0f, 100.0f) / 100.0f;
+    if (width < cell || content.h < line) return;
+    // Compact padding before wrapping short messages on narrow desktop panels.
+    const float px = std::min({29.96f * zoom, width * 0.16f,
+                               std::max(6.0f * zoom, (width - 14 * cell) * 0.5f)});
+    const float py = std::min(21.0f * zoom, (content.h - line) * 0.25f);
+    const auto columns = std::max<std::size_t>(1, static_cast<std::size_t>((width - 2 * px) / cell));
+    std::array<std::string_view, 64> rows{};
+    const auto room = std::clamp<std::size_t>(static_cast<std::size_t>((content.h - 2 * py) / line), 1, rows.size());
+    const bool caption = room > 1 && columns >= 6;
+    const auto capacity = room - (caption ? 1 : 0);
+    const std::string_view text = node.held_preview;
+    std::size_t count = 0, widest = caption ? 6 : 1;
+    for (std::size_t start = 0;;) {
+        std::size_t end = start, split = start, cells = 0, split_cells = 0;
+        while (end < text.size() && cells < columns && text[end] != '\r' && text[end] != '\n') {
+            const bool space = text[end] == ' ';
+            end = prompt_cell_end(text, end);
+            if (space) { split = end; split_cells = cells + 1; }
+            ++cells;
+        }
+        const bool hard = end < text.size() && (text[end] == '\r' || text[end] == '\n');
+        if (!hard && end < text.size() && split > start && text[end] != ' ') {
+            end = split;
+            cells = split_cells;
+        }
+        widest = std::max(widest, cells);
+        rows[count++ % capacity] = text.substr(start, end - start);
+        if (end == text.size()) break;
+        start = hard ? prompt_cell_end(text, end) : end;
+    }
+    const auto visible = std::min(count, capacity);
+    const float w = std::min(width, widest * cell + 2 * px);
+    const float h = (visible + (caption ? 1 : 0)) * line + 2 * py;
+    content.h = std::max(0.0f, content.h - h);
+    const Rect box{content.x + content.w - w, content.y + content.h, w, h};
+    const float radius = std::min(25.2f * zoom, 0.5f * std::min(w, h));
+    push_cmd(DrawCmd{DrawCmdKind::RoundedRect, box, radius, 0, 0x252525FFu, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+
+    // The engine clock advances at 60 Hz independent of presentation rate.
+    const auto tick = prompt_motion_ ? anim_step : 0;
+    constexpr float tau = 6.28318530718f;
+    const float gain = 0.95f + 0.05f * std::cos(tau * static_cast<float>(tick % 168) / 168.0f);
+    const auto channel = [&](unsigned shift) {
+        return static_cast<std::uint32_t>(std::lround(((node.style.text_rgba >> shift) & 255u) * gain)) << shift;
+    };
+    const auto ink = channel(24) | channel(16) | channel(8) | (node.style.text_rgba & 255u);
+    Rect row{box.x + px, box.y + py, w - 2 * px, line};
+    const auto emit = [&](std::string_view value, std::uint32_t color) {
+        if (!value.empty()) push_cmd(DrawCmd{DrawCmdKind::PromptText, row, 0, 0, color, 0, idx, 0, cell,
+                                             0, 0, value, TextAlign::Start});
+        row.y += line;
+    };
+    if (caption) emit(count > visible ? "Held.." : "Held", kCaretInk);
+    for (auto i = count - visible; i < count; ++i) emit(rows[i % capacity], ink);
+
+    const auto dash = compute_pending_dash_pattern(w, h, 3 * zoom, radius, 3, 2,
+                                                   static_cast<unsigned>((tick % 120) * 64 / 120));
+    if (!dash.dashed) return;
+    // Traverse clockwise from the top-left tangent. Draw a single rectangle
+    // per straight dash, sampling the curved parts at sub-stroke intervals.
+    float distance = 0;
+    std::size_t budget = kHeldCommandBudget - rows.size() - 2;
+    for (int side = 0; side < 4; ++side) {
+        const float along = side % 2 ? h : w;
+        const float straight = std::max(0.0f, along - 2 * radius);
+        const float arc = dash.radius * tau / 4;
+        const auto stamp = [&](float x, float y, float length) {
+            Rect b{x, y, length, dash.width};
+            if (side == 1) b = {w - y - dash.width, x, dash.width, length};
+            if (side == 2) b = {w - x - length, h - y - dash.width, length, dash.width};
+            if (side == 3) b = {y, h - x - length, dash.width, length};
+            b.x += box.x;
+            b.y += box.y;
+            push_cmd(DrawCmd{DrawCmdKind::FillRect, b, 0, 0, kCaretInk, 0, idx, 0, 0, 0, 0, {}, TextAlign::Start});
+            --budget;
+        };
+        const float phase = distance + dash.dash_offset;
+        for (float at = std::floor(phase / dash.period) * dash.period - phase;
+             at < straight && budget; at += dash.period) {
+            const float first = std::max(0.0f, at);
+            const float last = std::min(straight, at + dash.dash);
+            if (last > first) stamp(radius + first, 0, last - first);
+        }
+        distance += straight;
+        const int steps = std::max(1, static_cast<int>(std::ceil(arc / (dash.width * 0.35f))));
+        for (int i = 0; i < steps && budget; ++i) {
+            const float t = (i + 0.5f) / steps;
+            const float p = (distance + arc * t + dash.dash_offset) / dash.period;
+            if ((p - std::floor(p)) * dash.period >= dash.dash) continue;
+            const float a = t * tau / 4;
+            stamp(along - radius - dash.inset + dash.radius * std::sin(a),
+                  dash.radius * (1 - std::cos(a)), dash.width);
+        }
+        distance += arc;
+    }
+}
+
 std::uint32_t WidgetTree::add_node(WidgetNode node, std::uint32_t parent_idx) {
     const auto idx = static_cast<std::uint32_t>(nodes_.size());
     node.id = idx;
@@ -110,19 +226,7 @@ std::optional<Rect> WidgetRenderer::transcript_viewport_at(
     for (std::size_t i = node_count_; i-- > 0;) {
         const auto& node = tree.nodes()[i];
         if (!boxes_[i].visible || !node.transcript || node.kind != WidgetKind::Scroll) continue;
-        const auto& rect = boxes_[i].rect;
-        const float pad = node.style.padding;
-        Rect content{rect.x + pad, rect.y + pad, std::max(0.0f, rect.w - 2.0f * pad),
-                     std::max(0.0f, rect.h - 2.0f * pad)};
-        if (node.transcript_find) {
-            const auto bar_height = std::min(SessionTranscript::kViewportLineHeight, content.h);
-            content.y += bar_height;
-            content.h -= bar_height;
-        }
-        if (!node.held_preview.empty()) {
-            content.h -= std::min(content.h, SessionTranscript::kViewportLineHeight);
-        }
-        if (content.h >= node.transcript_cursor_height) content.h -= node.transcript_cursor_height;
+        const Rect content = boxes_[i].transcript_content;
         if (!content.contains(x, y)) continue;
         bool clipped = false;
         for (auto parent = node.parent; parent != kInvalidNode; parent = tree.nodes()[parent].parent) {
@@ -322,7 +426,8 @@ void WidgetRenderer::solve_node(const WidgetTree& tree, std::uint32_t idx, Rect 
     }
 }
 
-void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect r) {
+void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect r,
+                                      const ResponsiveMetrics& metrics, std::uint64_t anim_step) {
     const float pad = node.style.padding;
     Rect content{r.x + pad, r.y + pad, std::max(0.0f, r.w - 2.0f * pad), std::max(0.0f, r.h - 2.0f * pad)};
     auto& transcript = *node.transcript;
@@ -356,26 +461,8 @@ void WidgetRenderer::paint_transcript(const WidgetNode& node, std::uint32_t idx,
         content.y += field.h;
         content.h -= field.h;
     }
-    // Local-only preview stays outside transcript selection, Find and sync.
-    if (!node.held_preview.empty()) {
-        const float height = std::min(content.h, line_h);
-        content.h -= height;
-        const float y = content.y + content.h;
-        const auto columns = static_cast<std::size_t>(content.w / cell);
-        const auto available = columns > 6 ? columns - 6 : 0;
-        const std::string_view preview(node.held_preview);
-        std::size_t first = preview.size();
-        for (std::size_t i = 0; i < available && first; ++i) {
-            --first;
-            while (first && (static_cast<unsigned char>(preview[first]) & 0xc0u) == 0x80u) --first;
-        }
-        const auto tail = preview.substr(first);
-        const float width = std::min(content.w, cell * (6 + bytes_to_cells(tail)));
-        const float x = content.x + content.w - width;
-        fill({x, y, width, height}, node.style.fill_rgba);
-        label({x, y, std::min(width, cell * 6), height}, first ? "Held.." : "Held", cell, true);
-        if (!tail.empty()) label({x + cell * 6, y, width - cell * 6, height}, tail, cell);
-    }
+    if (!node.held_preview.empty()) paint_held(node, idx, content, metrics, anim_step);
+    boxes_[idx].transcript_content = content;
     auto viewport = transcript.viewport(*node.transcript_hide_mode, content.w, content.h);
     std::optional<::nexus::window::TranscriptSearchHit> current;
     if (bar != nullptr) {
@@ -550,7 +637,8 @@ void WidgetRenderer::paint_cursor(const WidgetNode& node, std::uint32_t idx, Rec
     const std::uint32_t active_lamp = static_cast<std::uint32_t>(anim_step % lamps);
     for (std::uint32_t l = 0; l < lamps; ++l) {
         const float lx = r.x + static_cast<float>(l) * (lw + gap);
-        const float glow = (node.cursor_look == sync::CursorLook::Pulse) ? (l == active_lamp ? 1.0f : 0.35f) : 0.0f;
+        const float glow = lamps == 1 ? (prompt_motion_ ? lamp_gain(anim_step, false) : 1.0f)
+                                      : (l == active_lamp ? 1.0f : 0.35f);
         push_cmd(DrawCmd{DrawCmdKind::KnightRiderLamp, Rect{lx, r.y, lw, lh}, 3.36f * metrics.zoom_k, 1.0f,
                          node.style.accent_rgba, static_cast<std::uint32_t>(node.cursor_look), idx, l, glow, 0.0f, 0.0f, {}, TextAlign::Start});
     }
@@ -611,7 +699,7 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
                 paint_cursor(node, idx, Rect{r.x + pad, r.y + body.h - pad, std::max(0.0f, r.w - 2.0f * pad), h},
                              metrics, anim_step);
             }
-            paint_transcript(node, idx, body);
+            paint_transcript(node, idx, body, metrics, anim_step);
         } else if (node.row_height > 0.0f && boxes_[idx].last_virtual_row > boxes_[idx].first_virtual_row) {
             for (std::uint32_t row = boxes_[idx].first_virtual_row; row < boxes_[idx].last_virtual_row; ++row) {
                 const float ry = r.y + node.style.padding + static_cast<float>(row) * node.row_height - node.scroll_y;
@@ -685,7 +773,10 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
                                                      metrics.zoom_k, at_end);
                     if (caret.w > 0.0f) {
                         const float radius = std::min({3.36f * metrics.zoom_k, caret.w * 0.5f, caret.h * 0.5f});
-                        push_cmd(DrawCmd{DrawCmdKind::PromptCaret, caret, radius, 0.0f, 0xFF801FFFu, 0, idx,
+                        const auto alpha = prompt_motion_
+                            ? static_cast<std::uint32_t>(std::lround(255 * lamp_gain(anim_step, true))) : 255u;
+                        push_cmd(DrawCmd{DrawCmdKind::PromptCaret, caret, radius, 0.0f,
+                                         (kCaretInk & 0xffffff00u) | alpha, 0, idx,
                                          static_cast<std::uint32_t>(layout.caret), 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
                     }
                 }
@@ -878,8 +969,11 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
     const std::size_t n = tree.nodes().size();
     node_count_ = n;
     const std::size_t menu_commands = session_menu ? 1 + 4 * session_menu->rows.size() : 0;
-    const std::size_t strip_commands = tab_strip ? 2 + 4 * tab_strip->layout.tabs.size() : 0;
-    cmd_cap_ = std::clamp<std::size_t>(n * 8u + 64u + menu_commands + strip_commands, 256u, kMaxDrawCmds);
+    const std::size_t strip_commands = tab_strip ? 5 + 4 * tab_strip->layout.tabs.size() : 0;
+    const auto held_count = std::count_if(tree.nodes().begin(), tree.nodes().end(),
+        [](const WidgetNode& node) { return node.transcript && !node.held_preview.empty(); });
+    cmd_cap_ = std::min(kMaxDrawCmds, std::max<std::size_t>(256u, n * 8u + 64u + menu_commands + strip_commands)
+                                       + held_count * kHeldCommandBudget);
     hit_cap_ = std::clamp<std::size_t>(n * 2u + 16u, 64u, kMaxHits);
     link_cap_ = std::clamp<std::size_t>(hit_cap_ * 4u, 256u, kMaxGridLinks);
     focus_cap_ = std::max<std::size_t>(64u, n);
@@ -978,10 +1072,13 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
         const Rect divider{left, strip.divider_y, bar.w, strip.divider_height};
         push_cmd(DrawCmd{DrawCmdKind::FillRect, divider, 0, 0, style.divider_color,
                          0, kInvalidNode, 0, 0, 0, 0, {}});
+        const Rect lane{strip.lane_x, strip.strip_y, strip.lane_width, strip.strip_height};
+        push_cmd(DrawCmd{DrawCmdKind::ClipPush, lane, 0, 0, 0, 0, kInvalidNode, 0, 0, 0, 0, {}});
         for (std::size_t i = 0; i < strip.tabs.size(); ++i) {
             const auto& tab = strip.tabs[i];
-            if (tab.x >= right) break;
-            const float width = std::min(tab.w, right - tab.x);
+            if (tab.x >= lane.x + lane.w) break;
+            if (strip.clipped_tab(tab).w <= 0.0f) continue;
+            const float width = tab.w;
             if (tab.selected) {
                 push_cmd(DrawCmd{DrawCmdKind::RoundedRect, {tab.x, tab.y, width, tab.h},
                                  style.selected_radius, 0, style.selected_fill,
@@ -991,16 +1088,28 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
             const float text_width = width - 2 * padding;
             const float pip_space = tab.working || tab.unread ? 10.0f : 0.0f;
             if (text_width > pip_space) {
-                const Rect title{tab.x + padding, tab.y, text_width - pip_space, tab.h};
+                const bool account = tab.selected && strip.account_width > 0.0f;
+                const Rect title{tab.x + padding, tab.y, text_width - pip_space, account ? tab.h * 0.5f : tab.h};
                 push_cmd(DrawCmd{DrawCmdKind::TextRun, title, 0, 0,
                                  tab.selected ? style.selected_ink : style.ink,
                                  0, kInvalidNode, 0, 0, 0, 0, tab_strip->tabs.tabs()[i].title, TextAlign::Start, true});
+                if (account) {
+                    const Rect caption{strip.account_x, tab.y + title.h, strip.account_width, tab.h - title.h};
+                    push_cmd(DrawCmd{DrawCmdKind::TextRun, caption, 0, 0, style.selected_ink,
+                                     0, kInvalidNode, 0, 0, 0, 0, strip.account_caption, TextAlign::Start, true});
+                }
             }
             if (pip_space != 0.0f && text_width >= 2 * pip_space) {
                 const Rect pip{tab.x + width - padding - 6.0f, tab.y + (tab.h - 6.0f) * 0.5f, 6.0f, 6.0f};
                 push_cmd(DrawCmd{DrawCmdKind::RoundedRect, pip, 3, 0, style.accent_color,
                                  0, kInvalidNode, 0, 0, 0, 0, {}});
             }
+        }
+        push_cmd(DrawCmd{DrawCmdKind::ClipPop, lane, 0, 0, 0, 0, kInvalidNode, 0, 0, 0, 0, {}});
+        if (strip.show_clock && strip.clock_width > 0.0f) {
+            const Rect clock_rect{strip.clock_x, strip.strip_y, strip.clock_width, strip.strip_height};
+            push_cmd(DrawCmd{DrawCmdKind::TextRun, clock_rect, 0, 0, 0xF3F3F3FFu,
+                             0, kInvalidNode, 0, 0, 0, 0, strip.clock_text, TextAlign::End, true});
         }
     }
 

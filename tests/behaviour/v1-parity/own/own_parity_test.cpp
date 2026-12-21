@@ -3,14 +3,12 @@
 // EndedWorkTracker::write_notice), compared with v1's behaviour as data: tests/fixtures/v1-parity/own/cases.json
 // (its README cites the main source lines of each case).
 //
-// Expected to FAIL on v2 as of e7a726da4: v2's nexus_own answers in its own words, keeps no wall clock, loses the
-// ledger on a new server, and cannot release an ended-work notice. Each case prints PASS or FAIL with what differed;
+// Each case prints PASS or FAIL with what differed;
 // the exit status is the number of failed cases (capped at 125), 0 when v2 behaves as v1 did.
 //
-// Two adapter points name what a v2 port must expose, and are the only lines a port should need to touch here:
-//   Harness::restart          a new McpServer over the same durable state (today: a fresh McpServer, which forgets)
-//   Harness::plant_ended_work a notice of ended work waiting for a conversation (today: no way through the MCP
-//                             surface, so it returns false and the case fails, saying so)
+// Two adapter points connect the broker:
+//   Harness::restart          a new McpServer over the same disk
+//   Harness::plant_ended_work a notice of ended work waiting for a conversation
 // No real time, sockets, network or processes: the clock is the fixture's, and nothing is run.
 
 #include "app/broker/json.h"
@@ -20,6 +18,7 @@
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -87,6 +86,7 @@ struct Answer {
 // The v2 server under test, with the fixture's wall clock.
 struct Harness {
     std::uint64_t now_ms = 0;
+    std::map<std::string, std::string> files;
     std::unique_ptr<McpServer> server;
     std::int64_t next_id = 1;
 
@@ -95,24 +95,42 @@ struct Harness {
     void make() {
         BrokerConfig cfg;
         cfg.directory.owner = "person";
+        cfg.house_dir = "/test/house";
+        cfg.house_disk.read = [this](const std::string& path, std::string* bytes) {
+            const auto it = files.find(path);
+            if (it == files.end()) return false;
+            *bytes = it->second;
+            return true;
+        };
+        cfg.house_disk.list = [this](const std::string& dir) {
+            std::vector<std::string> names;
+            for (const auto& file : files)
+                if (file.first.rfind(dir + "/", 0) == 0) names.push_back(file.first.substr(dir.size() + 1));
+            return names;
+        };
+        cfg.house_disk.append = [this](const std::string& path, const std::string& header,
+                                       const std::string& record, std::string*) {
+            auto& bytes = files[path];
+            if (bytes.empty()) bytes = header + "\n";
+            bytes += record;
+            return true;
+        };
         cfg.clock_ms = [this] { return now_ms; };
         server = std::make_unique<McpServer>(std::move(cfg));
     }
 
-    // ADAPTER: a restart of the server over the same durable state. A port that keeps the ledger in a store passes
-    // the same store to the new server here.
-    void restart() { make(); }
+    // Only the disk survives. The broker must replay the journal.
+    void restart() { server.reset(); make(); }
 
     // ADAPTER: put a notice of ended work, as v1's driver end leaves it, on conversation `session` of AI `ai`: its
     // id `notice`, its lines as sent, newer evidence seen while it was in flight (`later`), and the conversation's
-    // next turn (the id of the notice that evidence becomes). v2's MCP surface reaches no ended-work state today.
+    // next turn (the id of the notice that evidence becomes).
     bool plant_ended_work(const std::string& ai, const std::string& session, std::uint64_t notice,
                           const std::vector<std::string>& lines, const std::vector<std::string>& later,
                           std::uint64_t next_turn, std::string& why) {
-        (void)ai, (void)session, (void)notice, (void)lines, (void)later, (void)next_turn;
-        why = "v2 has no way to put an ended-work notice where nexus_own reaches it (McpServer holds no ended-work "
-              "state; app/jobs EndedWorkTracker is not given to the broker)";
-        return false;
+        server->ledger().set_ended(ai, session, notice, lines, later, next_turn);
+        why.clear();
+        return true;
     }
 
     static CallerContext caller(const std::string& ai, const std::string& session) {

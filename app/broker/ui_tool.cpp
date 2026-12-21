@@ -221,22 +221,6 @@ bool put_path(JsonValue& root, const std::vector<std::string>& path, const JsonV
     return true;
 }
 
-// v1 merge: objects merged member by member, anything else replaced.
-void merge(JsonValue& base, const JsonValue& over) {
-    if (base.is_object() && over.is_object()) {
-        for (const auto& kv : over.object_val) {
-            JsonValue* slot = base.mutable_find(kv.first);
-            if (slot != nullptr && slot->is_object() && kv.second.is_object()) {
-                merge(*slot, kv.second);
-            } else {
-                base.set(kv.first, kv.second);
-            }
-        }
-        return;
-    }
-    base = over;
-}
-
 std::string shown(const JsonValue* v) {
     return v == nullptr ? std::string("the shipped default") : ui_json(*v);
 }
@@ -512,6 +496,28 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
         }
         return true;
     };
+    // A raw merge would report rejected settings as live and miss mode-dependent defaults.
+    auto resolve = [&](const JsonValue& layer, JsonValue& theme) -> bool {
+        JsonValue args = JsonValue::make_array();
+        args.array_val.push_back(layer);
+        JsonValue result;
+        if (!star("resolve_theme", args, result)) return false;
+        bool accepted = false;
+        const auto* value = result.find("theme");
+        if (!result.get_bool("ok", accepted) || (accepted && (!value || !value->is_object()))) {
+            why = "the window's rules (theme.star resolve_theme) gave no usable theme";
+            return false;
+        }
+        if (!accepted) {
+            std::string error;
+            result.get_string("error", error);
+            why = "the window refuses it: " + (error.empty() ? std::string("invalid theme") : error) +
+                  ". Nothing changed; the last good setting stays";
+            return false;
+        }
+        theme = *value;
+        return true;
+    };
     // theme.star check_locked, worded as v1's locked(): null when the key is free.
     auto locked = [&](const std::string& key, JsonValue& out) -> bool {
         JsonValue args = JsonValue::make_array();
@@ -553,25 +559,12 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
         return ui_json(out);
     }
     if (verb == "show") {
-        // The shipped settings under the layer: theme.star's theme with no layer.
-        JsonValue args = JsonValue::make_array();
-        args.array_val.push_back(JsonValue::make_object());
-        JsonValue base;
-        if (!star("resolve_theme", args, base)) return refused_json(why);
-        const JsonValue* theme = base.find("theme");
-        const JsonValue shipped = theme != nullptr && theme->is_object() ? *theme : JsonValue::make_object();
-        JsonValue effective = shipped;
-        if (!settings.object_val.empty()) {
-            args.array_val[0] = settings;
-            JsonValue resolved;
-            if (!star("resolve_theme", args, resolved)) return refused_json(why);
-            const JsonValue* resolved_theme = resolved.find("theme");
-            if (resolved_theme != nullptr && resolved_theme->is_object()) {
-                effective = *resolved_theme;
-            } else {
-                // A retired or invalid setting must still be visible so it can be repaired.
-                merge(effective, settings);
-            }
+        JsonValue shipped, effective;
+        if (!resolve(JsonValue::make_object(), shipped)) return refused_json(why);
+        if (settings.object_val.empty()) {
+            effective = shipped;
+        } else if (!resolve(settings, effective)) {
+            return refused_json(why);
         }
         std::string key;
         req.get_string("key", key);
@@ -668,17 +661,8 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
 
     JsonValue candidate = settings;
     if (!put_path(candidate, path, after, why)) return refused_json(why);
-    JsonValue args = JsonValue::make_array();
-    args.array_val.push_back(candidate);
     JsonValue checked;
-    if (!star("resolve_theme", args, checked)) return refused_json(why);
-    bool taken = false;
-    checked.get_bool("ok", taken);
-    if (!taken) {
-        std::string err;
-        checked.get_string("error", err);
-        return refused_json("the window refuses it: " + err + ". Nothing changed; the last good setting stays");
-    }
+    if (!resolve(candidate, checked)) return refused_json(why);
 
     JsonValue entry = JsonValue::make_object();
     entry.set("n", JsonValue::make_int(static_cast<std::int64_t>(history.size())));

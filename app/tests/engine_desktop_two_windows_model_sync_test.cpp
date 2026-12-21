@@ -1,18 +1,18 @@
 // Standalone behavioral acceptance test: Mock Desktop Two Simultaneous Windows
 // Where Window A Reconfigures /model & Window B Reconfigures /effort -> Both
-// Windows See Notices & Execute Turns Under Updated Config + Reopen Fixture.
+// Windows Receive Settings & Execute Turns Under Updated Config + Reopen Fixture.
 // Verifies end-to-end (mock-only via EngineConfig::driver_process_host_override):
 //   1. Boot 1 UnifiedServerEngine + 2 simultaneous desktop windows (window-a, window-b)
 //      both viewing alpha via desktop_test_harness.h.
 //   2. Window A submits /model sonnet high -> driver config updates (model == "sonnet",
 //      effort == "high", sends == 0, spawned_specs == 0), BOTH Window A and Window B
-//      display the config-change notice verbatim with verify_render_clean().
+//      receive the settings silently with verify_render_clean().
 //   3. Window B submits Turn 1 -> both windows observe live stream (is_visible_stream_prefix)
 //      & settle (sends == 1, spawned_specs == 1); Window B then submits /effort max ->
-//      both windows see the notice (model == "sonnet", effort == "max", sends == 1),
+//      both windows receive the settings (model == "sonnet", effort == "max", sends == 1),
 //      Window A submits Turn 2 -> both windows settle (sends == 2, spawned_specs == 1).
 //   4. Full server + desktop reopen preserves model == "sonnet", effort == "max", and all
-//      6 settled entries/notices verbatim with zero replay (sends == 2, spawned_specs == 1).
+//      4 settled entries verbatim with zero replay (sends == 2, spawned_specs == 1).
 #include "desktop_test_harness.h"
 
 #include <cstddef>
@@ -36,13 +36,11 @@ void check(bool ok, const char* message) {
     test::require(ok, message);
 }
 
-constexpr char kNoticeModel[] = "Model set to `sonnet` with `high` effort";
-constexpr char kNoticeEffort[] = "Effort set to `max`";
 
 sync::ServerOptions make_server_options() {
     sync::ServerOptions options;
     options.expose_kind = [](std::string_view kind) {
-        return kind == "roster" || kind == sync::kKindSessionCursor ||
+        return kind == "roster" || kind == sync::kKindSessionCursor || kind == sync::kKindSessionAgents ||
                kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
                kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName;
     };
@@ -105,6 +103,16 @@ public:
         window_.route_input(enter);
     }
 
+    bool has_settings(std::uint64_t sid, std::string_view model, std::string_view effort) const {
+        const auto* row = window_.shell().agents_for_session(sid);
+        return row && row->parent_model == model && row->parent_effort == effort;
+    }
+
+    bool silent(std::uint64_t sid) const {
+        const auto* view = transcript(sid);
+        return view && view->streaming_text().empty() && view->committed_entries().empty();
+    }
+
     const window::SessionTranscript* transcript(std::uint64_t sid) const {
         return window_.shell().find_transcript_for_session(sid);
     }
@@ -128,13 +136,11 @@ void verify_full_transcript(const window::SessionTranscript* tx,
     check(tx != nullptr, label);
     check(tx->streaming_text().empty(), label);
     const auto& entries = tx->committed_entries();
-    check(entries.size() == 6u, label);
-    check(entries[0].kind == window::TranscriptEntryKind::Notice && entries[0].text == kNoticeModel, label);
-    check(entries[1].kind == window::TranscriptEntryKind::Person && entries[1].text == p1, label);
-    check(entries[2].kind == window::TranscriptEntryKind::Ai && entries[2].closed && entries[2].text == r1, label);
-    check(entries[3].kind == window::TranscriptEntryKind::Notice && entries[3].text == kNoticeEffort, label);
-    check(entries[4].kind == window::TranscriptEntryKind::Person && entries[4].text == p2, label);
-    check(entries[5].kind == window::TranscriptEntryKind::Ai && entries[5].closed && entries[5].text == r2, label);
+    check(entries.size() == 4u, label);
+    check(entries[0].kind == window::TranscriptEntryKind::Person && entries[0].text == p1, label);
+    check(entries[1].kind == window::TranscriptEntryKind::Ai && entries[1].closed && entries[1].text == r1, label);
+    check(entries[2].kind == window::TranscriptEntryKind::Person && entries[2].text == p2, label);
+    check(entries[3].kind == window::TranscriptEntryKind::Ai && entries[3].closed && entries[3].text == r2, label);
 }
 
 void run_two_windows_model_sync_test(const char* repo_root) {
@@ -253,20 +259,15 @@ void run_two_windows_model_sync_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // 1. Window A submits /model sonnet high -> both windows observe notice verbatim (sends == 0).
+        // 1. Window A submits /model sonnet high -> both windows observe a silent update (sends == 0).
         win_a.type_and_enter(alpha_a, "/model sonnet high");
         check(pump_until([&]() {
             const auto* drv = server.drivers().session(alpha_sid_str);
-            const auto* ta = win_a.transcript(alpha_sid);
-            const auto* tb = win_b.transcript(alpha_sid);
             return drv && drv->config.model == "sonnet" && drv->config.effort == "high" &&
-                   ta && ta->committed_entries().size() == 1u &&
-                   ta->committed_entries()[0].kind == window::TranscriptEntryKind::Notice &&
-                   ta->committed_entries()[0].text == kNoticeModel &&
-                   tb && tb->committed_entries().size() == 1u &&
-                   tb->committed_entries()[0].kind == window::TranscriptEntryKind::Notice &&
-                   tb->committed_entries()[0].text == kNoticeModel;
-        }), "both windows observed /model sonnet high notice and updated driver config");
+                   drv->transcript.empty() && win_a.silent(alpha_sid) && win_b.silent(alpha_sid) &&
+                   win_a.has_settings(alpha_sid, "sonnet", "high") &&
+                   win_b.has_settings(alpha_sid, "sonnet", "high");
+        }), "both windows received sonnet/high without a transcript notice");
         check(win_a.draft(alpha_sid).text.empty(), "Window A draft cleared after /model");
         check(sends == 0u && host.spawned_specs().empty(),
               "/model sonnet high did not send a prompt or spawn a driver");
@@ -292,28 +293,29 @@ void run_two_windows_model_sync_test(const char* repo_root) {
             const auto* ta = win_a.transcript(alpha_sid);
             const auto* tb = win_b.transcript(alpha_sid);
             return drv && drv->open_turn == 0 &&
-                   ta && ta->streaming_text().empty() && ta->committed_entries().size() == 3u &&
-                   ta->committed_entries()[2].text == r1_full &&
-                   tb && tb->streaming_text().empty() && tb->committed_entries().size() == 3u &&
-                   tb->committed_entries()[2].text == r1_full;
-        }), "both windows settled Turn 1 cleanly (3 entries)");
+                   ta && ta->streaming_text().empty() && ta->committed_entries().size() == 2u &&
+                   ta->committed_entries()[1].text == r1_full &&
+                   tb && tb->streaming_text().empty() && tb->committed_entries().size() == 2u &&
+                   tb->committed_entries()[1].text == r1_full;
+        }), "both windows settled Turn 1 cleanly (2 entries)");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // 3. Window B submits /effort max -> both windows observe notice verbatim (sends == 1).
+        // 3. Window B submits /effort max -> both windows observe a silent update (sends == 1).
         win_b.type_and_enter(alpha_b, "/effort max");
         check(pump_until([&]() {
             const auto* drv = server.drivers().session(alpha_sid_str);
             const auto* ta = win_a.transcript(alpha_sid);
             const auto* tb = win_b.transcript(alpha_sid);
             return drv && drv->config.model == "sonnet" && drv->config.effort == "max" &&
-                   ta && ta->committed_entries().size() == 4u &&
-                   ta->committed_entries()[3].kind == window::TranscriptEntryKind::Notice &&
-                   ta->committed_entries()[3].text == kNoticeEffort &&
-                   tb && tb->committed_entries().size() == 4u &&
-                   tb->committed_entries()[3].kind == window::TranscriptEntryKind::Notice &&
-                   tb->committed_entries()[3].text == kNoticeEffort;
-        }), "both windows observed /effort max notice while preserving model == sonnet");
+                   drv->transcript.size() == 2u &&
+                   win_a.has_settings(alpha_sid, "sonnet", "max") &&
+                   win_b.has_settings(alpha_sid, "sonnet", "max") &&
+                   ta && ta->streaming_text().empty() && ta->committed_entries().size() == 2u &&
+                   ta->committed_entries()[0].text == p1 && ta->committed_entries()[1].text == r1_full &&
+                   tb && tb->streaming_text().empty() && tb->committed_entries().size() == 2u &&
+                   tb->committed_entries()[0].text == p1 && tb->committed_entries()[1].text == r1_full;
+        }), "both windows received max effort while preserving sonnet and the first turn");
         check(win_b.draft(alpha_sid).text.empty(), "Window B draft cleared after /effort");
         check(sends == 1u && host.spawned_specs().size() == 1u,
               "/effort max did not replay prompts or respawn driver");
@@ -340,14 +342,14 @@ void run_two_windows_model_sync_test(const char* repo_root) {
             const auto* tb = win_b.transcript(alpha_sid);
             return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                    drv->config.model == "sonnet" && drv->config.effort == "max" &&
-                   ta && ta->streaming_text().empty() && ta->committed_entries().size() == 6u &&
-                   tb && tb->streaming_text().empty() && tb->committed_entries().size() == 6u;
-        }), "both windows settled Turn 2 cleanly (6 total entries)");
+                   ta && ta->streaming_text().empty() && ta->committed_entries().size() == 4u &&
+                   tb && tb->streaming_text().empty() && tb->committed_entries().size() == 4u;
+        }), "both windows settled Turn 2 cleanly (4 total entries)");
 
         verify_full_transcript(win_a.transcript(alpha_sid), p1, r1_full, p2, r2_full,
-                               "Window A transcript matches all 6 entries/notices verbatim");
+                               "Window A transcript matches all 4 entries verbatim");
         verify_full_transcript(win_b.transcript(alpha_sid), p1, r1_full, p2, r2_full,
-                               "Window B transcript matches all 6 entries/notices verbatim");
+                               "Window B transcript matches all 4 entries verbatim");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
         check(sends == 2u && host.spawned_specs().size() == 1u,
@@ -356,7 +358,7 @@ void run_two_windows_model_sync_test(const char* repo_root) {
         server.stop_sync_channel();
     }
 
-    // --- Phase 2: Full server + desktop reopen preserves model/effort & all 6 entries with zero replay ---
+    // --- Phase 2: Full server + desktop reopen preserves model/effort & all 4 entries with zero replay ---
     {
         unsigned reopened_sends = 0;
         test::PerSessionMockHost reopened_host([&](const std::string&, std::string_view) -> std::vector<std::string> {
@@ -374,13 +376,16 @@ void run_two_windows_model_sync_test(const char* repo_root) {
         check(alpha.session_id == alpha_sid, "reopened alpha preserved session_id");
         reopened.select(alpha);
 
+        const auto* settings = reopened.shell().agents_for_session(alpha_sid);
+        check(settings && settings->parent_model == "sonnet" && settings->parent_effort == "max",
+              "reopened window received persisted sonnet/max settings");
         verify_full_transcript(reopened.transcript(alpha_sid), p1, r1_full, p2, r2_full,
-                               "reopened desktop transcript matches all 6 entries/notices verbatim");
+                               "reopened desktop transcript matches all 4 entries verbatim");
         const auto* durable = reopened_server.drivers().session(std::to_string(alpha_sid));
         check(durable && durable->open_turn == 0 && durable->next_turn == 3 &&
                   durable->config.model == "sonnet" && durable->config.effort == "max" &&
-                  durable->transcript.size() == 6u,
-              "reopened driver store preserved model == sonnet, effort == max, and all 6 entries");
+                  durable->transcript.size() == 4u,
+              "reopened driver store preserved model == sonnet, effort == max, and all 4 entries");
         reopened.verify_render_clean();
 
         check(reopened_sends == 0u && reopened_host.spawned_specs().empty(),

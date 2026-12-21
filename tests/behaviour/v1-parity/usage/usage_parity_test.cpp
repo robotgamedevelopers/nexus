@@ -8,13 +8,13 @@
 // by the owner 2026-12-08). Purchase commands are answered with v1's one refusal and never handed to the AI.
 //
 // No process, no time, no socket, no network: an in-memory store, a mock process host (nothing is spawned), invented
-// names and numbers. Expected to fail on v2 at e7a726da4, whose /usage answers "**Usage**\nWeekly 58% left ...",
-// "Using API Rate", "Meter: ..." and "No usage reported yet." (app/drivers/meter.cpp format_usage_report).
+// names and numbers. Additional edge cases exercise the command without changing the v1 fixtures.
 
 #include "sessions.h"
 
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -291,11 +291,31 @@ void check_purchase(const Fixture& fx, const std::string& command) {
     if (!one_notice)
         fail(name, "nexus never buys usage: one fixed refusal (conversation.star _PURCHASE_COMMANDS)",
              "[notice] " + fx.purchase_notice, shown(a.added));
+    if (a.notice_out != fx.purchase_notice) fail(name, "answer text", fx.purchase_notice, a.notice_out);
     if (a.turn_opened) fail(name, "a purchase command went to the AI", "never handed to the AI", "a turn opened");
     if (g_failures == before) {
         ++g_passes;
         std::printf("PASS %s\n", name.c_str());
     }
+}
+
+void check_meter_boundaries() {
+    const double invalid = std::numeric_limits<double>::quiet_NaN();
+    const double huge = std::numeric_limits<double>::max();
+    SessionMeter meter;
+    meter.quota = {{300, invalid, ""}, {10080, -1, ""}, {60, 42.9, ""}};
+    const auto report = format_usage_report(Harness::Codex, meter);
+    if (report != "**Usage**\nUsage 42% used")
+        fail("fractional quota", "ignore invalid and truncate", "Usage 42% used", report);
+    const auto limit = zero_quota_window(Harness::Codex, false, {{300, invalid, ""}, {0, 100, ""}}, "");
+    if (limit != "at its usage limit") fail("limit marker", "description", "at its usage limit", limit);
+    if (quota_text(300, "", huge) != "5h 0% left")
+        fail("huge quota", "cap before converting", "5h 0% left", quota_text(300, "", huge));
+    const auto tokens = fmt_tokens(std::numeric_limits<std::uint64_t>::max());
+    if (tokens != "18446744073709.6M") fail("token count", "avoid overflow", "18446744073709.6M", tokens);
+    const auto cost = fmt_cost(1e20);
+    if (cost != "$100000000000000000000.00")
+        fail("large cost", "avoid overflow", "$100000000000000000000.00", cost);
 }
 
 }  // namespace
@@ -306,6 +326,16 @@ int main() {
         std::fprintf(stderr, "FAIL: the fixture %s did not load\n", NEXUS_V1_PARITY_USAGE_CASES);
         return 2;
     }
+    check_meter_boundaries();
+    fx.usage.push_back({"codex-zero", "codex", "acct-ada", "/usage", false,
+                        {{300, "", 0}}, {}, true, "**Usage**\nUsage 0% used"});
+    fx.usage.push_back({"marker-only", "grok", "acct-ada", "/usage", false,
+                        {{0, "", 100}}, {}, false, ""});
+    fx.usage.push_back({"claude-zero", "claude", "acct-ada", "/usage", false,
+                        {{10080, "Fable", 0}, {10080, "", 0}}, {}, true, "**Usage**\nWeekly 0% used\nFable 0% used"});
+    fx.usage.push_back({"claude-only-known-labels", "claude", "acct-ada", "/usage", false,
+                        {{10080, "Other", 95}, {10080, "Fable", 123}, {10080, "", 108}}, {}, true,
+                        "**Usage**\nWeekly 100% used\nFable 100% used"});
     for (const auto& c : fx.usage) check_usage(fx, c);
     for (const auto& cmd : fx.purchase_commands) check_purchase(fx, cmd);
     const std::size_t total = fx.usage.size() + fx.purchase_commands.size();

@@ -9,6 +9,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::window {
@@ -197,9 +198,28 @@ CueSpec unpack_cue(PackedCue packed) noexcept;
 SynthesizedCue synthesize_cue(const CueSpec& spec, std::uint32_t sample_rate = 48000);
 CueSpec default_cue_for(CueSlot slot) noexcept;
 
+// One 48 kHz mono voice rendered to interleaved stereo. The output owns
+// synchronization. Rendering neither allocates nor frees sample buffers.
+class CueMixer {
+public:
+    void submit(SynthesizedCue pcm);
+    void render(float* stereo, std::size_t frames) noexcept;
+    // Device loss may retain only the newest request not yet rendered.
+    void discard_playing() noexcept;
+    void clear() noexcept;
+    bool busy() const noexcept { return pending() || cursor_ < current_.samples.size() || fade_left_; }
+    bool pending() const noexcept { return pending_; }
+
+private:
+    SynthesizedCue next_, current_, fading_;
+    bool pending_ = false;
+    std::size_t cursor_ = 0, fading_cursor_ = 0, fade_left_ = 0;
+    float gain_ = 1.f, fading_gain_ = 1.f;
+};
+
 class UiAudioEngine {
 public:
-    using SinkFn = std::function<void(CueSlot slot, const SynthesizedCue& pcm)>;
+    using SinkFn = std::function<void(CueSlot slot, SynthesizedCue pcm)>;
 
     void set_sink(SinkFn sink) { sink_ = std::move(sink); }
     void set_slot(CueSlot slot, CueSpec spec);
@@ -210,7 +230,7 @@ public:
     bool muted() const noexcept { return muted_; }
 
     // Triggers a cue ONLY when window is unlocked (`draws_content == true`) and gain > 0.
-    // Interruption fades prior cue over 5 ms; rapid bursts apply gentle gain ducking.
+    // CueMixer handles ducking only when a cue actually interrupts playback.
     bool play(CueSlot slot, bool draws_content, double now_sec, std::uint32_t sample_rate = 48000);
     std::uint64_t played_count() const noexcept { return played_count_; }
     std::uint64_t suppressed_count() const noexcept { return suppressed_count_; }
@@ -227,7 +247,6 @@ private:
     SinkFn sink_;
     std::function<bool()> quiet_;
     bool muted_ = false;
-    double last_play_sec_ = -10.0;
     std::uint64_t played_count_ = 0;
     std::uint64_t suppressed_count_ = 0;
 };

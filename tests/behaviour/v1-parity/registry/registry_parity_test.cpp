@@ -168,11 +168,47 @@ Workspace make_workspace(const fs::path& fixture, int n) {
     return w;
 }
 
-BrokerConfig make_config(const Workspace& w, HostProcessRunner& runner, const std::string& secret,
+// Exercise the broker's local-helper protocol without starting a real helper. The empty store's only
+// supported operation in this fixture is inventory. Every other local case must fail before dispatch.
+class FixtureRunner final : public ProcessRunner {
+public:
+    FixtureRunner(const Workspace& w, std::string actor) : workspace_(w), actor_(std::move(actor)) {}
+
+    int local_calls = 0;
+
+    CommandOutput run(const CommandSpec& spec, int timeout, std::string_view input) override {
+        if (spec.program == (workspace_.bin / "nova-config").string()) return registry_.run(spec, timeout, input);
+        ++local_calls;
+        const std::string helper = (workspace_.bin / "nexus-config").string();
+        const std::vector<std::string> expected{helper, "mcp-call", (workspace_.server / "fleet-config").string(), actor_};
+        CHECK(spec.program == helper && spec.argv == expected);
+        CHECK(timeout == 15);
+        for (const auto& entry : spec.env) CHECK(entry.rfind("NOVA_PG_", 0) != 0);
+        CommandOutput result;
+        result.exit_code = 1;
+        if (input == R"({"action":"inventory"})") {
+            // tools/config/call.go noInventory, as returned on the helper's stderr.
+            result.stderr_text = "nexus's own records hold no machines, so nexus_config has no inventory to give; the fleet's "
+                                 "inventory is the registry's: nexus_registry [\"inventory\"] (a summary), "
+                                 "[\"inventory\", \"--host\", <name>] or [\"inventory\", \"--list\"]\n";
+        } else {
+            result.spawn_error = "unexpected local helper request";
+        }
+        return result;
+    }
+
+private:
+    const Workspace& workspace_;
+    std::string actor_;
+    HostProcessRunner registry_;
+};
+
+BrokerConfig make_config(const Workspace& w, ProcessRunner& runner, const std::string& secret,
                          const std::string& password, bool& seam) {
     BrokerConfig cfg;
     cfg.directory.owner = "owner";
     cfg.directory.nova_bin_dir = w.bin.string();
+    cfg.directory.config_sidecar = (w.bin / "nexus-config").string();
     cfg.directory.enable_host_nova_bridge = true;
     cfg.directory.raw_secrets_for_tests[secret] = password;
     seam = set_server_dir(cfg.directory, w.server.string());
@@ -269,7 +305,7 @@ int main(int argc, char** argv) {
         expect->get_string("text", want_text);
 
         Workspace w = make_workspace(fixture, n);
-        HostProcessRunner runner;
+        FixtureRunner runner(w, ai);
         bool seam = false;
         McpServer srv(make_config(w, runner, secret, value, seam));
         const JsonValue* grants = c.find("grants");
@@ -312,7 +348,12 @@ int main(int argc, char** argv) {
             }
             want_calls += "\n";
         }
-        if (tool == "nexus_registry" && calls != want_calls) {
+        std::string action;
+        arguments->get_string("action", action);
+        if (runner.local_calls != (tool == "nexus_config" && action == "inventory" ? 1 : 0)) {
+            detail += "unexpected number of local helper calls: " + std::to_string(runner.local_calls) + "\n";
+        }
+        if (calls != want_calls) {
             detail += "nova-config ran\n    got:  " + (calls.empty() ? std::string("(nothing)\n") : calls) +
                       "    want: " + (want_calls.empty() ? std::string("(nothing)\n") : want_calls);
         }

@@ -1,5 +1,5 @@
-// v1 parity, PORTS row 53 (v1.0.72, #1841 part): a write is refused when committed journal bytes are missing, both
-// files are left as they were, and restoring the committed history lets the write be retried.
+// v1 parity, PORTS row 53 (v1.0.72, #1841 part): a write is refused when committed journal bytes are missing.
+// The log, snapshot and committed floor stay unchanged, and restoring the history lets the write be retried.
 //
 // Drives the v2 home, the A2 store (app/store/journal.cpp under S5 scripts/fleet/records.star), on MemFs (no real
 // files, time or network) with the cases in tests/fixtures/v1-parity/row-53/cases.tsv; see that directory's README
@@ -237,6 +237,7 @@ std::vector<std::string> run(const Case& c) {
     }
     const FileState damaged_log = file_state(fs, "log");
     const FileState damaged_snapshot = file_state(fs, "snapshot");
+    const FileState floor_before = file_state(fs, "log.floor");
 
     // The write.
     Put w;
@@ -247,9 +248,22 @@ std::vector<std::string> run(const Case& c) {
     std::string why;
     const bool accepted = try_write(fs, w, seq, why);
     if (c.expect == "refused") {
+        if (!floor_before.present || floor_before.bytes.empty()) {
+            fails.push_back("missing or empty committed log floor before refusal");
+        }
         if (accepted) {
             fails.push_back("write accepted as seq " + std::to_string(seq) +
                             ", v1 refuses it (v1: \"" + c.v1_message + "\")");
+        } else {
+            // Require evidence that recovery used the full pre-damage length, including after compaction.
+            const auto reason = "missing committed log bytes (expected " + std::to_string(committed_log.bytes.size()) +
+                                ", got " + std::to_string(damaged_log.bytes.size()) + ")";
+            if (why.find(reason) == std::string::npos) {
+                fails.push_back("expected refusal for " + reason + ", got " + why);
+            }
+        }
+        if (!(file_state(fs, "log.floor") == floor_before)) {
+            fails.push_back("the committed log floor changed during refusal");
         }
     } else {
         std::uint64_t want = 0;

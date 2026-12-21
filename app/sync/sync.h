@@ -282,7 +282,8 @@ public:
     std::uint64_t deltas_sent() const;
 
 private:
-    // Bounded, link-local cache of projected rows. Never part of durable command state.
+    // Bounded cache for one window epoch. Never part of durable command state.
+    std::pair<std::string, std::uint64_t> projection_owner_;
     std::map<std::string, store::Bytes> projected_;
     std::size_t projected_bytes_ = 0;
     void clear_projection_cache();

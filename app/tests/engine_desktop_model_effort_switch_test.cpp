@@ -28,22 +28,16 @@ constexpr char kTurn2Prompt[] = "Turn 2 on m2/max.";
 constexpr char kTurn2Partial[] = "Turn 2 partial ";
 constexpr char kTurn2Suffix[] = "answer.";
 constexpr char kTurn2Answer[] = "Turn 2 partial answer.";
-constexpr char kNotice1[] = "Model set to `m1` with `low` effort";
-constexpr char kNotice2[] = "Model set to `m2` with `high` effort";
-constexpr char kNotice3[] = "Effort set to `max`";
 
 void require_full_transcript(const Desktop& desktop, std::uint64_t id, const char* context) {
     const auto* view = desktop.transcript(id);
     require(view && view->streaming_text().empty(), context);
     const auto& entries = view->committed_entries();
-    require(entries.size() == 7, context);
-    require(entries[0].kind == window::TranscriptEntryKind::Notice && entries[0].text == kNotice1, context);
-    require(entries[1].kind == window::TranscriptEntryKind::Person && entries[1].text == kTurn1Prompt, context);
-    require(entries[2].kind == window::TranscriptEntryKind::Ai && entries[2].text == kTurn1Answer, context);
-    require(entries[3].kind == window::TranscriptEntryKind::Notice && entries[3].text == kNotice2, context);
-    require(entries[4].kind == window::TranscriptEntryKind::Notice && entries[4].text == kNotice3, context);
-    require(entries[5].kind == window::TranscriptEntryKind::Person && entries[5].text == kTurn2Prompt, context);
-    require(entries[6].kind == window::TranscriptEntryKind::Ai && entries[6].text == kTurn2Answer, context);
+    require(entries.size() == 4, context);
+    require(entries[0].kind == window::TranscriptEntryKind::Person && entries[0].text == kTurn1Prompt, context);
+    require(entries[1].kind == window::TranscriptEntryKind::Ai && entries[1].closed && entries[1].text == kTurn1Answer, context);
+    require(entries[2].kind == window::TranscriptEntryKind::Person && entries[2].text == kTurn2Prompt, context);
+    require(entries[3].kind == window::TranscriptEntryKind::Ai && entries[3].closed && entries[3].text == kTurn2Answer, context);
 }
 
 void test_model_effort_switch_across_turns_and_reopen(const char* repo_root) {
@@ -105,11 +99,13 @@ void test_model_effort_switch_across_turns_and_reopen(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
+                    const auto* row = desktop.shell().agents_for_session(alpha_id);
                     return drv && drv->config.model == "m1" && drv->config.effort == "low" &&
-                           view && view->committed_entries().size() == 1 &&
-                           view->committed_entries()[0].text == kNotice1;
+                           row && row->parent_model == "m1" && row->parent_effort == "low" &&
+                           drv->transcript.empty() &&
+                           view && view->committed_entries().empty() && view->streaming_text().empty();
                 }),
-                "initial /model m1 low updated driver config and appended notice");
+                "initial /model m1 low updated driver and window settings silently");
         require(sends == 0 && host.spawned_specs().empty(),
                 "slash command did not spawn driver or send prompt");
 
@@ -129,8 +125,8 @@ void test_model_effort_switch_across_turns_and_reopen(const char* repo_root) {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
                     return drv && drv->open_turn == 0 && view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 3 &&
-                           view->committed_entries()[2].text == kTurn1Answer;
+                           view->committed_entries().size() == 2 &&
+                           view->committed_entries()[1].text == kTurn1Answer;
                 }),
                 "turn 1 completed cleanly on m1/low");
 
@@ -139,9 +135,13 @@ void test_model_effort_switch_across_turns_and_reopen(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
+                    const auto* row = desktop.shell().agents_for_session(alpha_id);
                     return drv && drv->config.model == "m2" && drv->config.effort == "high" &&
-                           view && view->committed_entries().size() == 4 &&
-                           view->committed_entries()[3].text == kNotice2;
+                           row && row->parent_model == "m2" && row->parent_effort == "high" &&
+                           drv->transcript.size() == 2 && view && view->streaming_text().empty() &&
+                           view->committed_entries().size() == 2 &&
+                           view->committed_entries()[0].text == kTurn1Prompt &&
+                           view->committed_entries()[1].text == kTurn1Answer;
                 }),
                 "live /model m2 high updated driver config cleanly");
 
@@ -149,9 +149,13 @@ void test_model_effort_switch_across_turns_and_reopen(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* drv = server.drivers().session(alpha_sid);
                     const auto* view = desktop.transcript(alpha_id);
+                    const auto* row = desktop.shell().agents_for_session(alpha_id);
                     return drv && drv->config.model == "m2" && drv->config.effort == "max" &&
-                           view && view->committed_entries().size() == 5 &&
-                           view->committed_entries()[4].text == kNotice3;
+                           row && row->parent_model == "m2" && row->parent_effort == "max" &&
+                           drv->transcript.size() == 2 && view && view->streaming_text().empty() &&
+                           view->committed_entries().size() == 2 &&
+                           view->committed_entries()[0].text == kTurn1Prompt &&
+                           view->committed_entries()[1].text == kTurn1Answer;
                 }),
                 "live /effort max updated effort cleanly while keeping model m2");
         require(sends == 1, "live slash reconfigurations did not send prompts to driver");
@@ -173,16 +177,16 @@ void test_model_effort_switch_across_turns_and_reopen(const char* repo_root) {
                     const auto* view = desktop.transcript(alpha_id);
                     return drv && drv->open_turn == 0 && drv->next_turn == 3 &&
                            view && view->streaming_text().empty() &&
-                           view->committed_entries().size() == 7;
+                           view->committed_entries().size() == 4;
                 }),
                 "turn 2 completed cleanly while preserving turn 1 transcript");
         require(sends == 2 && host.spawned_specs().size() == 1,
                 "both turns ran on the same live driver with exact send count");
         require_full_transcript(desktop, alpha_id,
-                                "live transcript matches exact 7-entry order across model/effort switches");
+                                "live transcript matches exact 4-entry order across model/effort switches");
     }
 
-    // 3. Full server + desktop reopen: updated model/effort ("m2"/"max") and all 7 entries survive verbatim.
+    // 3. Full server + desktop reopen: updated model/effort ("m2"/"max") and all 4 entries survive verbatim.
     {
         engine::UnifiedServerEngine server(config);
         const auto opening = server.open();
@@ -193,13 +197,16 @@ void test_model_effort_switch_across_turns_and_reopen(const char* repo_root) {
         require(alpha.session_id == alpha_id, "reopened roster retained alpha session identity");
         desktop.select(alpha);
 
+        const auto* settings = desktop.shell().agents_for_session(alpha_id);
+        require(settings && settings->parent_model == "m2" && settings->parent_effort == "max",
+                "reopened window received m2/max");
         require_full_transcript(desktop, alpha_id,
-                                "reopened window transcript preserved both turns and all 3 notices verbatim");
+                                "reopened window transcript preserved both turns verbatim without setting notices");
         const auto* durable = server.drivers().session(std::to_string(alpha_id));
         require(durable && durable->open_turn == 0 && durable->next_turn == 3 &&
                     durable->config.model == "m2" && durable->config.effort == "max" &&
-                    durable->transcript.size() == 7,
-                "reopened driver store preserved updated model/effort (m2/max) and all 7 transcript items");
+                    durable->transcript.size() == 4,
+                "reopened driver store preserved updated model/effort (m2/max) and all 4 transcript items");
         require(sends == 2 && host.spawned_specs().size() == 1,
                 "reopen did not replay turn 1 or turn 2");
     }

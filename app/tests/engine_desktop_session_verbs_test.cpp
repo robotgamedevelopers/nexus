@@ -105,6 +105,25 @@ void run(const char* root) {
                 "new window receives session name");
         require(host.spawned_specs().empty(), "commands never reached a provider");
     }
+    require(server.bus().archive_session(named).ok, "archive a named session");
+    server.close();
+    require(server.open().ok(), "reopen with an archived session");
+    {
+        Desktop desk(server, config);
+        const auto alpha = desk.tab("alpha");
+        desk.select(alpha);
+        type(desk, "keep while loading");
+        enter(desk);
+        type(desk, "/load");
+        enter(desk);
+        require(desk.shell().session_loader_open(), "load opens the archive picker");
+        enter(desk);
+        require(desk.pump_until([&] { return desk.selected_session() == named; }), "restore selected session");
+        require(sync::read_replicated_session_name(*desk.window_sync(), named) == "To reopen", "restore name");
+        require(!desk.window_sync()->get("roster", "archived:" + std::to_string(named)), "clear archive listing");
+        require(desk.shell().draft_for_session(alpha.session_id).held_text == "keep while loading", "keep hold");
+        require(host.spawned_specs().empty(), "loading a session starts no turn");
+    }
 }
 
 }  // namespace

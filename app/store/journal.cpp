@@ -477,7 +477,8 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     if (!cw.is_ok()) {
         return cw;
     }
-    if (seq != last_seq_ + 1) {
+    if (min_reader_major == 0) return Status::refused("journal batch requires a nonzero reader major");
+    if (seq == 0 || seq != last_seq_ + 1) {
         return Status::refused("journal commit_batch seq " + std::to_string(seq) +
                                " out of order (expected " + std::to_string(last_seq_ + 1) + ")");
     }
@@ -527,6 +528,7 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
                                " bytes) exceeds limit (" + std::to_string(max_payload_) + ")");
     }
 
+    if (min_reader_major == 0) return Status::refused("journal snapshot requires a nonzero reader major");
     if (seq != durable_seq_) {
         return Status::refused("journal " + dir_ + ": snapshot must match the durable sequence");
     }

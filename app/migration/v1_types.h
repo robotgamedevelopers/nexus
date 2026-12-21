@@ -187,12 +187,13 @@ struct V1Entry {
     bool continues = false;
     bool peer = false;
     bool compaction = false;
+    std::uint64_t at_ms = 0;  // Unknown in pre-1.0.59 frames.
 
     bool operator==(const V1Entry& o) const {
         return kind == o.kind && text == o.text && closed == o.closed &&
                account_email_end == o.account_email_end && detail_start == o.detail_start &&
                bus_prompt == o.bus_prompt && answer == o.answer && continues == o.continues &&
-               peer == o.peer && compaction == o.compaction;
+               peer == o.peer && compaction == o.compaction && at_ms == o.at_ms;
     }
 };
 

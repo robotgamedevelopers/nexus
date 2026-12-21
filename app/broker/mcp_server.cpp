@@ -6,9 +6,20 @@
 #include <chrono>
 #include <initializer_list>
 #include <set>
+#include <utility>
 
 namespace nexus::app::broker {
 namespace {
+
+#include "app/broker/asked_tool.inc"
+#include "app/broker/rough_edge_tool.inc"
+
+// House records and declarations use Unix milliseconds. The audit timer is monotonic.
+std::uint64_t wall_ms(const BrokerConfig& config) {
+    if (config.clock_ms) return config.clock_ms();
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+}
 
 std::uint64_t steady_ms() {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
@@ -106,7 +117,21 @@ ToolSpec bus_status_tool(bool bridge, bool timers, bool board, bool peer = false
     }
     if (peer) {
         tool.description = "Inspect the native bus roster (who) or the delivery of your own message (delivery with id). ";
-        add_actions({"who", "delivery"});
+        add_actions({"who", "delivery", "status", "notify", "pending"});
+        tool.description += "Use who with name for tab details, pending for waiting mail, status to set text "
+                            "or taking, notify to list notes or switch comma-separated kinds on or off. ";
+        props.set("name", text);
+        props.set("text", text);
+        auto taking = text;
+        auto choices = JsonValue::make_array();
+        for (const auto* value : {"open", "busy", "clear"}) choices.array_val.push_back(JsonValue::make_string(value));
+        taking.set("enum", std::move(choices));
+        props.set("taking", std::move(taking));
+        auto kinds = text;
+        kinds.set("maxLength", JsonValue::make_int(256));
+        kinds.set("pattern", JsonValue::make_string("^[a-z-]+(?:,[a-z-]+)*$"));
+        props.set("on", kinds);
+        props.set("off", kinds);
     }
     if (timers) {
         tool.description += kTimedStatusDesc;
@@ -138,7 +163,7 @@ BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string
         return BrokerInfraResult{result.ok, !result.ok, result.text, capability, target, action,
                                  caller.access_domain(), {}};
     };
-    static const std::set<std::string_view> send_keys = {"to", "subject", "body", "re"};
+    static const std::set<std::string_view> send_keys = {"to", "subject", "body", "re", "reply_to"};
     static const std::set<std::string_view> status_keys = {"action", "id"};
     const auto& keys = writes ? send_keys : status_keys;
     for (const auto& item : args.object_val) {
@@ -151,7 +176,10 @@ BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string
             !args.get_string("body", body)) {
             return answer({false, "Give to, subject and body for the peer message."}, "bus.peer.send");
         }
-        args.get_string("re", reply_to);
+        if (args.find("reply_to") && args.find("re")) {
+            return answer({false, "Give only one reply id."}, "bus.peer.send");
+        }
+        args.get_string(args.find("reply_to") ? "reply_to" : "re", reply_to);
     } else {
         args.get_string("action", action);
         args.get_string("id", target);
@@ -159,7 +187,7 @@ BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string
             return answer({false, "Give action as who or delivery."}, "bus.peer");
         }
         if ((action == "delivery" && target.empty()) || (action == "who" && args.find("id") != nullptr)) {
-            return answer({false, "Give a message id with delivery."}, "bus.peer." + action);
+            return answer({false, "Give an id with the delivery action, and only with it."}, "bus.peer." + action);
         }
     }
     const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool, action, target, writes, args});
@@ -170,13 +198,17 @@ BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string
                          : host.peer_status(caller, action, target), decision.capability);
 }
 
-bool has_caller_spoof_key(const JsonValue& params) {
+bool has_caller_spoof_key(const JsonValue& params, std::string* key = nullptr) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
         "caller", "ai", "ai_name", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
         "workspace_org", "is_child", "identity", "as", "from",
     };
-    for (const auto& kv : params.object_val) if (kSpoof.count(kv.first)) return true;
+    for (const auto& kv : params.object_val) {
+        if (!kSpoof.count(kv.first)) continue;
+        if (key) *key = kv.first;
+        return true;
+    }
     return false;
 }
 
@@ -187,7 +219,9 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
     std::vector<ToolSpec> tools;
     tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_version", "Show the running nexus server and connected client build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
-    tools.push_back(make_tool("nexus_own", "Your ledger of work in flight: declare, release, or list declared work.", R"({"type":"object","properties":{"action":{"type":"string","enum":["declare","release","list"]},"id":{"type":"string"},"what":{"type":"string"},"until":{"type":"string"},"how_to_stop":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_own", "Your ledger of work in flight (docs/coming-back.md). declare: say you own work nexus cannot see (a benchmark in a code cell, a job on another machine), with what, optional until (+90m, +2h or a UTC time 2026-12-01T18:00:00Z) and how_to_stop; it stays across restarts until you release it. release: by its id (own-<n>), or a notice of ended work by the id list shows (ended-work-<n>), whose lines the answer gives. list: everything in flight for you: your conversations at work, what you declared, messages you sent not yet given, messages waiting for you oldest first, and your presence.", R"J({"additionalProperties":false,"properties":{"action":{"enum":["declare","release","list"],"type":"string"},"how_to_stop":{"maxLength":400,"minLength":1,"type":"string"},"id":{"pattern":"^(?:own|ended-work)-[1-9][0-9]*$","type":"string"},"until":{"pattern":"^(?:\\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$","type":"string"},"what":{"maxLength":200,"minLength":1,"type":"string"}},"required":["action"],"type":"object"})J"));
+    tools.push_back(make_tool("nexus_rough_edge", "Report something in nexus that grates, the moment it happens: you get a receipt and are told when a build with the fix is running. mine lists the edges you reported and their state.", R"J({"additionalProperties":false,"properties":{"action":{"description":"report (the default) or mine","enum":["report","mine"],"type":"string"},"did":{"description":"What you did","maxLength":4096,"type":"string"},"expected":{"description":"What you expected","maxLength":4096,"type":"string"},"happened":{"description":"What happened","maxLength":4096,"type":"string"},"how_often":{"description":"How often it happens (once when left out)","enum":["once","sometimes","often","always"],"type":"string"}},"type":"object"})J"));
+    tools.push_back(make_tool("nexus_asked", "The three questions nexus asks every AI on a schedule: show the open round, or answer in your own words. An honest no is the answer wanted.", R"J({"additionalProperties":false,"properties":{"action":{"enum":["show","answer"],"type":"string"},"comfortable":{"description":"Is nexus comfortable for you?","maxLength":16384,"type":"string"},"good":{"description":"Is nexus a good harness for an AI to work inside of?","maxLength":16384,"type":"string"},"love":{"description":"Do you love nexus? If not, what is needed before you can truly love it?","maxLength":16384,"type":"string"},"round":{"description":"answer: the round's name, as show gives it","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?$","type":"string"}},"required":["action"],"type":"object"})J"));
     tools.push_back(make_tool("nexus_secrets", "Use account secrets; exec requires a non-child admin AI seat.", R"({"type":"object","properties":{"action":{"type":"string","enum":["names","init","seat add","seat list","seat remove","set","grant","exec"]},"name":{"type":"string"},"seat":{"type":"string"},"publicKey":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"only":{"type":"array","items":{"type":"string"}},"command":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeoutSeconds":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_ssh", "Run command or copy files over post-quantum SSH as this AI's owner-scoped vault key.", R"({"type":"object","properties":{"action":{"type":"string","enum":["run","wait","copy_to","copy_from"]},"host":{"type":"string"},"command":{"type":"string"},"job":{"type":"string"},"timeoutSeconds":{"type":"integer"},"path":{"type":"string"},"remote":{"type":"string"}},"required":["action","host"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_github", "Run GitHub CLI with SEC-02 policy enforcement and central isolated credentials.", R"({"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer"}},"required":["args"],"additionalProperties":false})"));
@@ -223,7 +257,8 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
                 send.description = "Send a peer message using this conversation's identity. " + send.description;
                 JsonValue ref = JsonValue::make_object();
                 ref.set("type", JsonValue::make_string("string"));
-                send.input_schema.mutable_find("properties")->set("re", std::move(ref));
+                send.input_schema.mutable_find("properties")->set("re", ref);
+                send.input_schema.mutable_find("properties")->set("reply_to", std::move(ref));
             }
             tools.push_back(std::move(send));
         }
@@ -235,8 +270,37 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
 McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
+      ledger_(config_.house_dir, config_.house_disk),
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr,
                                         config_.board_host != nullptr, config_.peer_bus_host != nullptr)) {
+    if (!config_.house_dir.empty()) {
+        home_ = std::make_unique<house::House>(config_.house_dir, config_.house_disk, config_.house_source);
+        std::string why;
+        if (!home_->load(wall_ms(config_), &why)) home_.reset();
+    }
+    if (config_.session_directory) {
+        auto status = std::find_if(tools_.begin(), tools_.end(),
+                                   [](const ToolSpec& t) { return t.name == "nexus_bus_status"; });
+        if (status == tools_.end()) {
+            tools_.push_back(bus_status_tool(false, false, false));
+            status = tools_.end() - 1;
+        }
+        status->description += " Action name, with text, names the session you are in (the name its AI's session "
+                               "menu shows; nexus keeps it lowercase): a session /merge made is named \"merged\" "
+                               "until you name it. show sessions lists open tabs for all AIs: ID, name, address, "
+                               "model and effort (optional name, then after for more).";
+        auto& props = *status->input_schema.mutable_find("properties");
+        auto& actions = props.mutable_find("action")->mutable_find("enum")->array_val;
+        actions.push_back(JsonValue::make_string("name"));
+        actions.push_back(JsonValue::make_string("show sessions"));
+        auto field = JsonValue::make_object();
+        field.set("type", JsonValue::make_string("string"));
+        props.set("name", field);
+        props.set("text", field);
+        field.set("pattern", JsonValue::make_string("^[0-9]{1,20}$"));
+        field.set("description", JsonValue::make_string("Last session ID seen with show sessions."));
+        props.set("after", std::move(field));
+    }
     if (!config_.directory.config_sidecar.empty()) {
         const auto tool = std::find_if(tools_.begin(), tools_.end(),
                                        [](const ToolSpec& t) { return t.name == "nexus_config"; });
@@ -512,10 +576,13 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     ProcessRunner& runner = config_.process_runner != nullptr ? *config_.process_runner : null_runner;
     PqTlsTransport& tls = config_.tls_transport != nullptr ? *config_.tls_transport : null_tls;
 
-    if (has_caller_spoof_key(tool_args)) {
+    std::string spoof_key;
+    if (has_caller_spoof_key(tool_args, &spoof_key)) {
         BrokerInfraResult spoof{false, true,
                                 "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session",
                                 tool_name + ".spoof", "", "", caller.access_domain(), {}};
+        if (tool_name == "nexus_asked" || tool_name == "nexus_rough_edge")
+            spoof.text = "Unknown field \"" + spoof_key + "\".";
         return make_tool_response(id, tool_name, spoof, caller, start_ms);
     }
 
@@ -543,8 +610,21 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_health(caller);
     } else if (tool_name == "nexus_version") {
         result = handle_version(caller, tool_args);
+    } else if (tool_name == "nexus_asked" || tool_name == "nexus_rough_edge") {
+        std::string action;
+        if (!tool_args.get_string("action", action) && tool_name == "nexus_rough_edge") action = "report";
+        const auto decision = policy.evaluate(PolicyQuery{caller, tool_name, action, caller.ai_name,
+                                                         action == "report" || action == "answer", tool_args});
+        if (!decision.allowed) {
+            result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", action, decision.domain, {}};
+        } else {
+            const auto now = wall_ms(config_);
+            std::lock_guard<std::mutex> guard(house_mu_);
+            result = tool_name == "nexus_asked" ? call_asked(home_.get(), caller, tool_args, now)
+                                                 : call_rough_edge(home_.get(), caller, tool_args, now);
+        }
     } else if (tool_name == "nexus_own") {
-        result = handle_own(caller, tool_args, ledger_);
+        result = handle_own(caller, tool_args, ledger(), wall_ms(config_));
         if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr &&
             !config_.directory.enable_host_nova_bridge && !caller.is_child) {
             const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
@@ -555,15 +635,30 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                 const DutyAnswer native = config_.peer_bus_host->peer_ledger(caller);
                 result.ok = native.ok;
                 result.refused = !native.ok;
-                if (native.ok && !ledger_.list(caller.ai_name).empty()) result.text = native.text + "\n" + result.text;
-                else result.text = native.text;
+                // The peer summary supplies the current presence and bus sections.
+                // Insert declarations once, before presence, replacing an empty bus's placeholder.
+                constexpr std::string_view heading = "[nexus: your ledger]";
+                constexpr std::string_view empty = "\nNothing is in flight.";
+                const auto end = result.text.rfind("\nYour presence: ");
+                auto position = native.text.rfind("\nYour presence: ");
+                std::string combined = native.text;
+                if (native.ok && end > heading.size() && end != std::string::npos &&
+                    result.text.compare(heading.size(), empty.size(), empty) != 0) {
+                    if (position == std::string::npos) position = combined.size();
+                    if (position >= empty.size() && combined.compare(position - empty.size(), empty.size(), empty) == 0) {
+                        position -= empty.size();
+                        combined.erase(position, empty.size());
+                    }
+                    combined.insert(position, result.text, heading.size(), end - heading.size());
+                }
+                result.text = std::move(combined);
             }
         }
     } else if (tool_name == "nexus_secrets") {
         result = handle_secrets(caller, tool_args, policy, config_.directory, runner, config_.inherited_env,
                                 config_.vault_prompt_host, config_.vault_store, &red);
     } else if (tool_name == "nexus_ssh") {
-        result = handle_ssh(caller, tool_args, policy, config_.directory, runner, ledger_, config_.inherited_env);
+        result = handle_ssh(caller, tool_args, policy, config_.directory, runner, ledger(), config_.inherited_env);
     } else if (tool_name == "nexus_github") {
         result = handle_github(caller, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else if (tool_name == "nexus_bsky") {
@@ -579,6 +674,20 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_duty(caller, tool_args, config_.duty_host);
     } else if (tool_name == "nexus_session_open") {
         result = handle_session_open(caller, tool_args, policy, config_.session_host);
+    } else if (tool_name == "nexus_bus_status" && config_.session_directory && tool_args.find("after") &&
+               (!tool_args.find("action") || tool_args.find("action")->string_val != "show sessions")) {
+        result = BrokerInfraResult{false, true, "Only show sessions takes after.", "bus.session.list",
+                                   caller.session_id, "after", caller.access_domain(), {}};
+    } else if (tool_name == "nexus_bus_status" && config_.session_directory &&
+               tool_args.find("action") && tool_args.find("action")->is_string() &&
+               (tool_args.find("action")->string_val == "name" || tool_args.find("action")->string_val == "show sessions")) {
+        const auto& action = tool_args.find("action")->string_val;
+        const auto decision = policy.evaluate(PolicyQuery{caller, tool_name, action, caller.session_id,
+                                                          action == "name", tool_args});
+        const auto answer = decision.allowed ? config_.session_directory(caller, tool_args)
+                                             : std::make_pair(false, decision.reason);
+        result = BrokerInfraResult{answer.first, !answer.first, answer.second, decision.capability,
+                                   caller.session_id, action, decision.domain, {}};
     } else if (tool_name == "nexus_bus_status" && config_.board_host != nullptr &&
                tool_args.find("action") != nullptr && tool_args.find("action")->is_string() &&
                is_board_action(tool_args.find("action")->string_val)) {
@@ -599,7 +708,15 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_timer_status(caller, tool_args, policy, config_.timer_port);
     } else if (config_.peer_bus_host != nullptr && !config_.directory.enable_host_nova_bridge &&
                (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
-        result = handle_peer_bus(caller, tool_name, tool_args, policy, *config_.peer_bus_host);
+        std::string action;
+        tool_args.get_string("action", action);
+        if (tool_name == "nexus_bus_status" &&
+            (action == "notify" || action == "pending" || action == "status" || action == "who" ||
+             tool_args.find("on") || tool_args.find("off"))) {
+            result = handle_presence_status(caller, tool_args, policy, *config_.peer_bus_host, redactor());
+        } else {
+            result = handle_peer_bus(caller, tool_name, tool_args, policy, *config_.peer_bus_host);
+        }
     } else if (config_.timer_port != nullptr && !config_.directory.enable_host_nova_bridge &&
                (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
         result = BrokerInfraResult{false, true,

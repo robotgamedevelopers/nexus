@@ -3,6 +3,7 @@
 #include "common/stop_rule.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace nexus::app::sync {
@@ -453,7 +454,9 @@ std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSy
     auto rec = win.get(kKindSessionCursor, std::to_string(session_id));
     if (!rec.has_value()) return std::nullopt;
     SessionCursorRecord out;
-    if (!decode_session_cursor_record(rec->value, out)) return std::nullopt;
+    if (session_id == 0 || !decode_session_cursor_record(rec->value, out) || out.session_id != session_id) {
+        return std::nullopt;
+    }
     return out;
 }
 
@@ -479,7 +482,9 @@ std::optional<SessionAgentsRecord> read_replicated_session_agents(const WindowSy
     auto rec = win.get(kKindSessionAgents, std::to_string(session_id));
     if (!rec.has_value()) return std::nullopt;
     SessionAgentsRecord out;
-    if (!decode_session_agents_record(rec->value, out)) return std::nullopt;
+    if (session_id == 0 || !decode_session_agents_record(rec->value, out) || out.session_id != session_id) {
+        return std::nullopt;
+    }
     return out;
 }
 
@@ -523,7 +528,9 @@ std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win,
     auto rec = win.get(kKindSessionMeter, std::to_string(session_id));
     if (!rec.has_value()) return std::nullopt;
     SessionMeter out;
-    if (!decode_session_meter_record(rec->value, out)) return std::nullopt;
+    if (session_id == 0 || !decode_session_meter_record(rec->value, out) || out.session_id != session_id) {
+        return std::nullopt;
+    }
     return out;
 }
 
@@ -763,20 +770,27 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
 Status SessionCursorEngine::register_session(const std::string& ai, std::uint64_t session_id, bool is_primary) {
     if (ai.empty() || session_id == 0) return Status::make(Code::Refused, "invalid ai or session_id");
     std::lock_guard<std::mutex> g(mu_);
-    ledger_.open_sessions.insert(session_id);
-    bool write_primary = is_primary;
-    if (is_primary || ledger_.primary_sessions.find(ai) == ledger_.primary_sessions.end()) {
-        ledger_.primary_sessions[ai] = session_id;
-        write_primary = true;
-    }
+    const auto existing = sessions_.find(session_id);
+    if (existing != sessions_.end() && existing->second.ai != ai)
+        return Status::make(Code::Refused, "session belongs to another AI");
+    const auto primary = ledger_.primary_sessions.find(ai);
+    const bool had_primary = primary != ledger_.primary_sessions.end();
+    const auto previous_primary = had_primary ? primary->second : 0;
+    const bool write_primary = is_primary || !had_primary;
+    // Cursor projection needs the proposed routing while the transaction runs.
+    const bool opened = ledger_.open_sessions.insert(session_id).second;
+    if (write_primary) ledger_.primary_sessions[ai] = session_id;
     // A new session of an AI the person stopped is stopped too: the stop is the AI's (v1 Hub::stopped), not a tab's.
     bool ai_stopped = false;
     for (const auto& [sid, other] : sessions_) {
         if (sid != session_id && other.ai == ai && ledger_.open_sessions.count(sid) > 0 && other.stopped) ai_stopped = true;
     }
     SessionActivityInputs& sess = sessions_[session_id];
-    sess.session_id = session_id;
-    sess.ai = ai;
+    const bool was_stopped = sess.stopped;
+    if (existing == sessions_.end()) {
+        sess.session_id = session_id;
+        sess.ai = ai;
+    }
     if (ai_stopped) sess.stopped = true;
 
     auto st = store_.transact([&](store::Transaction& tx) {
@@ -790,7 +804,13 @@ Status SessionCursorEngine::register_session(const std::string& ai, std::uint64_
         if (!ss.is_ok()) return ss;
         return flush_ai_cursors_unlocked(tx, ai);
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (st.is_ok()) return Status::ok();
+    if (existing == sessions_.end()) sessions_.erase(session_id);
+    else sess.stopped = was_stopped;
+    if (opened) ledger_.open_sessions.erase(session_id);
+    if (had_primary) ledger_.primary_sessions[ai] = previous_primary;
+    else ledger_.primary_sessions.erase(ai);
+    return Status::make(Code::Failed, st.message());
 }
 
 std::uint64_t SessionCursorEngine::primary_of(const std::string& ai) const {
@@ -877,18 +897,20 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
     if (ledger_.open_sessions.count(in.session_id) == 0 || sessions_.count(in.session_id) == 0) {
         return Status::make(Code::NotFound, "session not open; register_session opens it");
     }
+    auto& current = sessions_.at(in.session_id);
+    if (current.ai != in.ai) return Status::make(Code::Refused, "session belongs to another AI");
     SessionActivityInputs clamped = in;
     clamped.child_agents = std::min(in.child_agents, kMaxChildAgents);
     // The stop has one writer here (blank_slate, prompted_by_person): a state update never sets or clears it.
-    clamped.stopped = sessions_.at(in.session_id).stopped;
+    clamped.stopped = current.stopped;
     apply_credits_book_unlocked(clamped);
-    sessions_[clamped.session_id] = clamped;
 
     auto st = store_.transact([&](store::Transaction& tx) {
         auto ss = tx.put(kKindSessionWaits, session_key(clamped.session_id), encode_session_inputs(clamped));
         if (!ss.is_ok()) return ss;
         return flush_session_unlocked(tx, clamped);
     });
+    if (st.is_ok()) current = std::move(clamped);
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
@@ -1058,10 +1080,10 @@ Status SessionCursorEngine::set_session_agents(const SessionAgentsRecord& rec) {
     if (norm.children.size() > kMaxChildLabels) {
         norm.children.resize(kMaxChildLabels);
     }
-    agents_[norm.session_id] = norm;
     auto st = store_.transact([&](store::Transaction& tx) {
         return tx.put(kKindSessionAgents, std::to_string(norm.session_id), encode_session_agents_record(norm));
     });
+    if (st.is_ok()) agents_[norm.session_id] = std::move(norm);
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
@@ -1410,7 +1432,9 @@ store::Bytes encode_synced_transcript(std::uint64_t session_id,
                                       std::uint64_t open_turn_id,
                                       const std::vector<SyncedTranscriptEntry>& entries) {
     store::Writer w;
-    w.u8(1u);
+    // Preserve untimed records byte for byte. Version 2 adds a u64 after each text.
+    const bool timed = std::any_of(entries.begin(), entries.end(), [](const auto& e) { return e.at_ms != 0; });
+    w.u8(timed ? 2u : 1u);
     w.u64(session_id);
     w.u64(open_turn_id);
     w.u32(static_cast<std::uint32_t>(entries.size()));
@@ -1425,6 +1449,7 @@ store::Bytes encode_synced_transcript(std::uint64_t session_id,
         if (e.tool) flags |= 1u << 3;
         w.u8(flags);
         w.str(e.text);
+        if (timed) w.u64(e.at_ms);
     }
     return w.take();
 }
@@ -1434,11 +1459,12 @@ bool decode_synced_transcript(store::ByteSpan data,
                               std::uint64_t& out_open_turn_id,
                               std::vector<SyncedTranscriptEntry>& out_entries) {
     store::Reader r(data);
-    if (r.u8() != 1u) return false;
+    const auto version = r.u8();
+    if (version != 1u && version != 2u) return false;
     out_session_id = r.u64();
     out_open_turn_id = r.u64();
     const std::uint32_t count = r.u32();
-    if (!r.ok() || count > r.remaining() / 22u) return false;
+    if (!r.ok() || count > r.remaining() / (version == 2u ? 30u : 22u)) return false;
     out_entries.clear();
     out_entries.reserve(count);
     for (std::uint32_t i = 0; i < count && r.ok(); ++i) {
@@ -1455,12 +1481,20 @@ bool decode_synced_transcript(store::ByteSpan data,
         e.tool = (flags & 8u) != 0;
         if (e.tool && e.kind != SyncedTranscriptKind::CommandNotice) return false;
         e.text = r.str();
+        if (version == 2u) e.at_ms = r.u64();
         out_entries.push_back(std::move(e));
     }
     return r.ok() && r.done();
 }
 
 namespace {
+
+std::uint64_t next_entry_time(const std::vector<SyncedTranscriptEntry>& entries) {
+    using namespace std::chrono;
+    const auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    const std::uint64_t previous = entries.empty() ? 0 : entries.back().at_ms;
+    return now > 0 ? std::max(previous, static_cast<std::uint64_t>(now)) : previous;
+}
 
 struct R243ScanCtx {
     std::uint32_t count = 0;
@@ -1472,13 +1506,14 @@ bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
     if (data.size() < 21u) return false;
     const std::uint8_t* p = data.data();
     std::size_t rem = data.size();
-    if (p[0] != 1u) return false;
+    if (p[0] != 1u && p[0] != 2u) return false;
+    const std::size_t stamp_bytes = p[0] == 2u ? 8u : 0u;
     p += 17u;  // ver(1) + session_id(8) + open_turn_id(8)
     rem -= 17u;
     const std::uint32_t count = store::get_u32(p);
     p += 4u;
     rem -= 4u;
-    if (count > rem / 22u) return false;
+    if (count > rem / (22u + stamp_bytes)) return false;
 
     std::uint64_t prev_seq = 0;
     std::uint64_t sealed_before_cmd_turn = 0;
@@ -1496,6 +1531,9 @@ bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
         if (rem < tlen || kr > static_cast<std::uint8_t>(SyncedTranscriptKind::CommandNotice)) return false;
         p += tlen;
         rem -= tlen;
+        if (rem < stamp_bytes) return false;
+        p += stamp_bytes;
+        rem -= stamp_bytes;
 
         if (seq <= prev_seq) return false;
         prev_seq = seq;
@@ -1572,6 +1610,7 @@ Status SessionTranscriptSequencer::append_streaming_ai(std::uint64_t session_id,
         } else {
             SyncedTranscriptEntry e;
             e.entry_seq = st.next_seq++;
+            e.at_ms = next_entry_time(st.entries);
             e.turn_id = turn_id;
             e.kind = SyncedTranscriptKind::Ai;
             e.sealed = false;
@@ -1598,6 +1637,7 @@ Status SessionTranscriptSequencer::seal_growing_text_before_command(std::uint64_
     }
     SyncedTranscriptEntry cmd;
     cmd.entry_seq = st.next_seq++;
+    cmd.at_ms = next_entry_time(st.entries);
     cmd.turn_id = interrupted_turn != 0 ? interrupted_turn : st.open_turn_id;
     cmd.kind = SyncedTranscriptKind::CommandNotice;
     cmd.sealed = true;

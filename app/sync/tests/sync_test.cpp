@@ -169,8 +169,32 @@ void test_peer_filter_on_wire() {
     update("PEER-HIDDEN-AFTER-SNAPSHOT", false);
     pump(sa, wa);
     CHECK(air.captured.empty());
-    update("Question for you?", true);
+
+    // A satellite reconnect during folded streaming owes only a hello.
+    // Neither the old answer nor the growing turn should cross the link.
+    const auto before_resume = wa.applied_seq();
+    const auto before_deltas = sa.deltas_sent();
+    sa.unbind_connection(1);
+    wa.on_link_reconnected();
+    update("PEER-OFFLINE", false);
     pump(sa, wa);
+    CHECK(wa.ready() && wa.applied_seq() == before_resume);
+    CHECK(sa.deltas_sent() == before_deltas);
+    CHECK(!air.captured.empty());
+    CHECK(air.captured.find("ANSWER-VISIBLE") == std::string::npos);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    air.captured.clear();
+    // Conversely a lost visible question must be replayed, even though
+    // the server has already cached its new projection.
+    update("Question for you?", true);
+    CHECK(sa.tick().is_ok());
+    CHECK(air.captured.find("Question for you?") != std::string::npos);
+    a.drop_channel_queues(sync_ns::kChannelState);
+    sa.unbind_connection(1);
+    wa.on_link_reconnected();
+    air.captured.clear();
+    pump(sa, wa);
+    CHECK(wa.applied_seq() == store->seq());
     CHECK(air.captured.find("Question for you?") != std::string::npos);
     CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
     wa.set_transcript_view(View::Full);

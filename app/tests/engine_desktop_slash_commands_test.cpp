@@ -126,8 +126,19 @@ void test_desktop_slash_command_suite(const char* repo_root) {
         submit_expecting_notice("/Extra-Usage now", "nexus never buys usage",
                                 "purchase command refused locally after silent usage query");
         submit_expecting_notice("/model", "Model: default", "/model query reported default");
-        submit_expecting_notice("/model sonnet high", "Model set to `sonnet` with `high` effort",
-                                "/model sonnet high updated model and effort");
+        const auto before_model = desktop.transcript(alpha_id)->committed_entries().size();
+        desktop.type_and_submit(alpha, "/model sonnet high");
+        require(desktop.pump_until([&] {
+                    const auto* drv = server.drivers().session(std::to_string(alpha_id));
+                    const auto* settings = desktop.shell().agents_for_session(alpha_id);
+                    const auto* view = desktop.transcript(alpha_id);
+                    return drv && drv->config.model == "sonnet" && drv->config.effort == "high" &&
+                           settings && settings->parent_model == "sonnet" && settings->parent_effort == "high" &&
+                           drv->transcript.size() == before_model && view && view->streaming_text().empty() &&
+                           view->committed_entries().size() == before_model &&
+                           view->committed_entries().back().text == "Model: default";
+                }),
+                "/model sonnet high silently updated both driver and window settings");
         submit_expecting_notice("/effort", "Effort: high", "/effort query reported high");
         desktop.type_and_submit(alpha, "/stop");
         desktop.pump();

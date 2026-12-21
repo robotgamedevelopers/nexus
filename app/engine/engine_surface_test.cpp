@@ -85,7 +85,7 @@ bool stock_ai_composer(const ae::EngineConfig& config) {
                   "returning to the first AI restores its own edited draft");
 }
 
-bool live_selected_tab_opacity(const ae::EngineConfig& config) {
+bool live_selected_tab_opacity(const ae::EngineConfig& config, std::uint32_t width) {
     namespace layer = ae::ui_layer_store;
     namespace store = nexus::app::store;
     namespace sync = nexus::app::sync;
@@ -100,7 +100,6 @@ bool live_selected_tab_opacity(const ae::EngineConfig& config) {
     if (!expect(server.start().is_ok() && window.open(&link.window_side()).ok(),
                 "open window with a live settings connection")) return false;
 
-    constexpr std::uint32_t width = 160;
     constexpr std::uint32_t height = 96;
     std::vector<std::uint8_t> rgba;
     std::uint64_t frame = 0;
@@ -109,10 +108,12 @@ bool live_selected_tab_opacity(const ae::EngineConfig& config) {
             !expect(window.render_surface_rgba("", "", "", ++frame, width, height, rgba).ok() &&
                     rgba.size() == width * height * 4u, "render desktop chrome")) return false;
 
-        // Inside the selected pill, left of the label. Select a second pixel
-        // outside the pill to make sure only the highlight is affected.
-        constexpr std::size_t pill = (16 * width + 26) * 4u;
-        constexpr std::size_t header = 16 * width * 4u;
+        // At 160 px the desktop clock leaves exactly one tab's width. Reveal
+        // scrolls away the leading inset, so x=0 at y=16 is inside the pill.
+        // Sample its left padding and the black strip above it in that case.
+        const bool scrolled = width == 160;
+        const std::size_t pill = (16 * width + (scrolled ? 4u : 26u)) * 4u;
+        const std::size_t header = (scrolled ? 3u : 16u) * width * 4u;
         return expect(std::equal(expected.begin(), expected.end(), rgba.begin() + pill) &&
                       rgba[header] == 0 && rgba[header + 1] == 0 && rgba[header + 2] == 0 &&
                       rgba[header + 3] == 255, description);
@@ -212,7 +213,8 @@ int main(int argc, char** argv) {
     config.frame_time_override = [](std::uint64_t frame) {
         return ae::AnimationClock::Clock::time_point{} + 17ms * static_cast<std::int64_t>(frame);
     };
-    if (!stock_ai_composer(config) || !live_selected_tab_opacity(config)) return 1;
+    if (!stock_ai_composer(config) || !live_selected_tab_opacity(config, 160) ||
+        !live_selected_tab_opacity(config, 640)) return 1;
     // Match the real window's connecting state without feeding it a server snapshot.
     nexus::app::sync::MemoryChannelPair reference_link;
     ae::UnifiedWindowEngine reference(config);

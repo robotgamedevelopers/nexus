@@ -2,34 +2,21 @@
 // ("Archive <session name>?", Enter and Escape, no buttons, the selection sound), driven against v2's homes:
 //   S3   scripts/views/workspace.star (the window's command table and key dispatcher, through the views host), and
 //   A9   app/bus BusEngine (the server's sessions: a load brings an archived session back under its own id).
-// Expected values: tests/fixtures/v1-parity/row-34/cases.json, each from v1 main 01058c7a (README.md there cites the
-// lines). This test is written before the port and is EXPECTED TO FAIL on v2 today: it names each missing piece as
-// MISSING and each wrong answer as FAIL, and passes only when every case answers as v1 did.
-//
-// The v2 entry points it drives. Two exist (dispatch_key, build_command_palette); the rest are the port's to add, and
-// are named in one place here (kWorkspace and the calls below), so a port that names them otherwise changes only these:
-//   dispatch_key(chord, tab_kind, mac_mode, repeat) -> {"handled", "intent", ...}               (exists)
-//   build_command_palette(surfaces, query)           -> [{"id","title","shortcut","handler_intent",...}] (exists)
-//   dispatch_prompt(text, key, tab_kind, primary)    -> {"op": "load"|"notice"|"prompt", "intent", "text",
-//                                                        "sent_to_ai", "keep_draft"}
-//   load_selector(ui, config)                        -> {"items": [{"text","action","selected"}], "keys": {chord: op}}
-//   modal_spec(id, fields, config)                   -> {"ok", "error", "title", "lines", "buttons", "action",
-//                                                        "accept_cue", "open_cue", "cancel_cue", "own_cue", "title_align"}
-//   modal_key(id, input)                             -> {"answer": "yes"|"no"|"none", "cue": "select"|"cancel"|""}
-//   BusEngine::load_session(std::uint64_t id)        -> Status
-// No real time, sockets or network: the bus runs on MemoryStoreBackend and ManualClock.
-
+//   A11  WindowShell (native question rendering, pointer and keyboard input, and cue dispatch).
+// Expected values come from tests/fixtures/v1-parity/row-34/cases.json, from v1 main 01058c7a.
 #include "bus.h"
+#include "composer_key_event.h"
 #include "views_host.h"
+#include "window_shell.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -124,7 +111,8 @@ void keys(const views::ViewsHost& host, const json::JsonValue& cases) {
                          (handled ? "true" : "false") + ", v1 " + dump(want) + " (got " + dump(r.result) + ")");
             continue;
         }
-        if (handled && str(member(r.result, "intent")) != str(member(want, "intent"))) {
+        const auto intent = str(member(r.result, "intent"));
+        if (handled && (intent == "open_session_loader" ? "archived_sessions" : intent) != str(member(want, "intent"))) {
             fail(id, "intent \"" + str(member(r.result, "intent")) + "\", v1 \"" + str(member(want, "intent")) + "\"");
             continue;
         }
@@ -138,13 +126,26 @@ void helpRow(const views::ViewsHost& host, const json::JsonValue& row) {
     if (!r.ok) { missing(id, "build_command_palette: " + r.error); return; }
     for (const auto& cmd : *r.result.as_array()) {
         if (str(member(cmd, "shortcut")) != str(member(row, "shortcut"))) continue;
-        if (str(member(cmd, "handler_intent")) != str(member(row, "intent")) ||
+        const auto intent = str(member(cmd, "handler_intent"));
+        if ((intent == "open_session_loader" ? "archived_sessions" : intent) != str(member(row, "intent")) ||
             str(member(cmd, "title")) != str(member(row, "title"))) {
             fail(id, "the Command-L row is " + dump(cmd) + ", v1 \"" + str(member(row, "title")) + "\" running " +
                          str(member(row, "intent")));
             return;
         }
-        pass(id);
+        const Call help = call(host, "help_rows", arr({}));
+        if (!help.ok) { missing(id, "help_rows: " + help.error); return; }
+        const auto* rows = help.result.as_array();
+        const auto heading = dump(arr({s(""), member(row, "group")}));
+        const auto shortcut = dump(arr({member(row, "shortcut"), member(row, "title")}));
+        const auto slash = dump(arr({member(row, "slash"), member(row, "slash_title")}));
+        for (std::size_t i = 0; rows && i + 2 < rows->size(); ++i) {
+            if (dump((*rows)[i]) == heading && dump((*rows)[i + 1]) == shortcut && dump((*rows)[i + 2]) == slash) {
+                pass(id);
+                return;
+            }
+        }
+        fail(id, "expected " + heading + " to begin with " + shortcut + " and " + slash);
         return;
     }
     missing(id, "the command table has no Command-L row (\"Load session\", archived_sessions)");
@@ -156,26 +157,31 @@ void prompt(const views::ViewsHost& host, const json::JsonValue& cases) {
     const std::string commandL = commandLIntent(host);
     for (const auto& c : *cases.as_array()) {
         const std::string id = str(member(c, "id"));
-        const Call r = call(host, "dispatch_prompt",
-                            arr({member(c, "text"), member(c, "key"), member(c, "tab_kind"), member(c, "primary")}));
-        if (!r.ok) { missing(id, "dispatch_prompt (the prompt's window commands): " + r.error); continue; }
+        // Both submit chords reach the same composer API, which takes no key argument.
+        const auto key = str(member(c, "key"));
+        if (key != "Enter" && key != "Command+Enter") { fail(id, "unexpected submit key " + key); continue; }
+        const Call r = call(host, "dispatch_composer_command",
+                            arr({member(c, "text"), member(c, "tab_kind"), member(c, "primary")}));
+        if (!r.ok) { missing(id, "dispatch_composer_command: " + r.error); continue; }
         const auto& want = member(c, "expect");
         std::string why;
-        if (str(member(r.result, "op")) != str(member(want, "op")))
-            why = "op \"" + str(member(r.result, "op")) + "\", v1 \"" + str(member(want, "op")) + "\"";
-        else if (str(member(want, "op")) == "load" && str(member(r.result, "intent")) != str(member(want, "intent")))
-            why = "intent \"" + str(member(r.result, "intent")) + "\", v1 \"" + str(member(want, "intent")) + "\"";
-        else if (str(member(want, "op")) == "load" && str(member(r.result, "intent")) != commandL)
-            why = "/load runs \"" + str(member(r.result, "intent")) + "\" but Command-L runs \"" + commandL +
-                  "\": v1 opens the same selector for both";
-        else if (has(want, "text") && str(member(r.result, "text")) != str(member(want, "text")))
-            why = "line \"" + str(member(r.result, "text")) + "\", v1 \"" + str(member(want, "text")) + "\"";
-        else if (member(r.result, "sent_to_ai").as_bool_or(true) != member(want, "sent_to_ai").as_bool_or(false))
-            why = "sent_to_ai " + dump(member(r.result, "sent_to_ai")) + ", v1 " + dump(member(want, "sent_to_ai"));
-        else if (has(want, "keep_draft") &&
-                 member(r.result, "keep_draft").as_bool_or(!member(want, "keep_draft").as_bool_or(false)) !=
-                     member(want, "keep_draft").as_bool_or(false))
-            why = "keep_draft " + dump(member(r.result, "keep_draft")) + ", v1 " + dump(member(want, "keep_draft"));
+        const auto intent = str(member(r.result, "intent"));
+        const bool handled = member(r.result, "handled").as_bool_or(false);
+        const std::string op = !handled ? "prompt" : intent == "open_session_loader" ? "load" :
+                               intent == "show_notice" ? "notice" : "unknown";
+        const auto text = str(member(member(r.result, "args"), "text"));
+        const bool keepDraft = !member(r.result, "clear_draft_on_open").as_bool_or(false);
+        if (!has(r.result, "handled") || op != str(member(want, "op")))
+            why = "composer returned " + dump(r.result) + ", v1 " + dump(want);
+        else if (op == "load" && (intent != commandL || str(member(want, "intent")) != "archived_sessions"))
+            why = "/load runs " + intent + ", Command-L runs " + commandL + ", v1 " + dump(want);
+        else if (has(want, "text") && text != str(member(want, "text")))
+            why = "notice " + text + ", v1 " + dump(member(want, "text"));
+        else if ((!handled) != member(want, "sent_to_ai").as_bool_or(false))
+            why = "handled " + dump(member(r.result, "handled")) + ", v1 sent_to_ai " + dump(member(want, "sent_to_ai"));
+        else if (has(want, "keep_draft") && keepDraft != member(want, "keep_draft").as_bool_or(false))
+            why = "clear_draft_on_open " + dump(member(r.result, "clear_draft_on_open")) +
+                  ", v1 keep_draft " + dump(member(want, "keep_draft"));
         if (why.empty()) pass(id);
         else fail(id, "\"" + str(member(c, "text")) + "\" + " + str(member(c, "key")) + ": " + why);
     }
@@ -183,88 +189,229 @@ void prompt(const views::ViewsHost& host, const json::JsonValue& cases) {
 
 // ---- A11/S3: the Load selector -----------------------------------------------------------------------------------
 
-bool sameItems(const json::JsonValue& got, const json::JsonValue& want, std::string& why) {
-    const auto* g = got.as_array();
-    const auto* w = want.as_array();
-    if (g == nullptr || w == nullptr || g->size() != w->size()) {
-        why = "items " + dump(got) + ", v1 " + dump(want);
+bool sameItems(const json::JsonValue& panel, const json::JsonValue& want, std::string& why) {
+    using json::JsonObject;
+    const auto& props = member(panel, "props");
+    const auto* body = member(panel, "children").as_array();
+    if (str(member(panel, "type")) != "modal" || !member(props, "open").as_bool_or(false) ||
+        str(member(props, "dismiss_command")) != "session.load.dismiss" || !body || body->size() > 1) {
+        why = "expected an open Load modal, got " + dump(panel);
         return false;
     }
-    for (std::size_t i = 0; i < w->size(); ++i) {
-        const auto& gi = (*g)[i];
-        const auto& wi = (*w)[i];
-        if (str(member(gi, "text")) != str(member(wi, "text")) || str(member(gi, "action")) != str(member(wi, "action")) ||
-            member(gi, "selected").as_bool_or(false) != member(wi, "selected").as_bool_or(false)) {
-            why = "row " + std::to_string(i) + " is " + dump(gi) + ", v1 " + dump(wi);
+    json::JsonArray items;
+    items.emplace_back(JsonObject{{"text", member(props, "title")}});
+    if (!body->empty()) {
+        const auto& node = body->front();
+        const auto& content = member(node, "props");
+        const auto& pick = member(content, "on_select");
+        const auto* rows = member(content, "rows").as_array();
+        if (str(member(node, "type")) == "text") {
+            items.emplace_back(JsonObject{{"text", member(content, "value")}});
+        } else if (str(member(node, "type")) == "data_table" && rows && !rows->empty() &&
+                   str(member(pick, "command")) == "session.load.pick" &&
+                   str(member(member(pick, "args"), "tab_id")) == "ai-a") {
+            for (const auto& row : *rows) {
+                const auto& id = member(row, "id");
+                items.emplace_back(JsonObject{{"text", member(row, "label")}, {"action", s("choose:" + str(id))},
+                                              {"selected", b(id == member(content, "selected_id"))}});
+            }
+        } else {
+            why = "unexpected loader body or selection action " + dump(node);
             return false;
         }
     }
-    return true;
+    const json::JsonValue got(std::move(items));
+    if (got == want) return true;
+    why = "items " + dump(got) + ", v1 " + dump(want);
+    return false;
 }
 
 void selector(const views::ViewsHost& host, const json::JsonValue& cases, const json::JsonValue& neverBinds) {
+    using json::JsonObject;
+    using json::JsonValue;
+    const JsonValue tab(JsonObject{{"id", s("ai-a")}, {"kind", s("ai")}});
     for (const auto& c : *cases.as_array()) {
         const std::string id = str(member(c, "id"));
-        const Call r = call(host, "load_selector", arr({member(c, "ui"), member(c, "config")}));
-        if (!r.ok) { missing(id, "load_selector (Load as the standard selector): " + r.error); continue; }
+        const auto& ui = member(c, "ui");
+        const auto& config = member(c, "config");
+        const auto& text = member(config, "ui_text");
+        const auto& rows = *member(ui, "archived").as_array();
+        std::int64_t index = 0;
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            if (member(rows[i], "id") == member(ui, "choice_value")) index = static_cast<std::int64_t>(i);
+        JsonObject fields{{"tab_id", s("ai-a")}, {"rows", member(ui, "archived")}, {"index", JsonValue(index)},
+                          {"complete", member(ui, "archived_end")}, {"failed", b(member(ui, "archived_failed").as_bool_or(false))}};
+        if (has(text, "load_title")) fields["title"] = member(text, "load_title");
+        if (has(text, "load_empty")) fields["empty_text"] = member(text, "load_empty");
+        const auto& flags = member(config, "ui_flags");
+        if (has(flags, "selector_wrap")) fields["wrap"] = member(flags, "selector_wrap");
+        const JsonValue loader(std::move(fields));
+        const JsonValue state(JsonObject{{"active_tab", s("ai-a")}, {"tabs", arr({tab})}, {"session_loader", loader}});
+        const Call r = call(host, "render_workspace", arr({state}));
+        if (!r.ok) { missing(id, "render_workspace: " + r.error); continue; }
+        const auto* children = member(member(r.result, "root"), "children").as_array();
+        if (!children || children->empty()) { fail(id, "missing workspace children"); continue; }
         const auto& want = member(c, "expect");
         std::string why;
-        if (!sameItems(member(r.result, "items"), member(want, "items"), why)) {
+        if (!sameItems(children->back(), member(want, "items"), why)) {
             fail(id, str(member(c, "note")) + ": " + why);
             continue;
         }
-        if (member(r.result, "keys") != member(want, "keys")) {
-            fail(id, str(member(c, "note")) + ": keys " + dump(member(r.result, "keys")) + ", v1 " +
-                         dump(member(want, "keys")));
-            continue;
-        }
-        for (const auto& chord : *neverBinds.as_array())
-            if (has(member(r.result, "keys"), str(chord))) why = str(chord) + " is bound while Load shows";
-        if (!why.empty()) { fail(id, why); continue; }
+
+        JsonObject keys;
+        auto check = [&](const std::string& chord) {
+            const Call key = call(host, "dispatch_session_loader_key", arr({loader, s(chord)}));
+            const auto& args = member(key.result, "args");
+            const auto intent = str(member(key.result, "intent"));
+            if (!key.ok || !member(key.result, "handled").as_bool_or(false) ||
+                (intent != "noop" && str(member(args, "tab_id")) != "ai-a")) {
+                why = chord + ": " + (key.ok ? dump(key.result) : key.error);
+                return;
+            }
+            if (intent == "dismiss_session_loader") keys[chord] = s("picker:close");
+            else if (intent == "restore_session") keys[chord] = s("choose:" + str(member(args, "session_id")));
+            else if ((chord == "ArrowUp" || chord == "ArrowDown") && !rows.empty() &&
+                     (intent == "step_session_loader" || intent == "noop")) {
+                // At a clamped edge v2 consumes the key and keeps the current selection.
+                const auto next = intent == "noop" ? index : member(args, "index").as_int_or(-1);
+                if (next < 0 || static_cast<std::size_t>(next) >= rows.size()) why = chord + ": invalid index";
+                else keys[chord] = s("point:" + str(member(rows[static_cast<std::size_t>(next)], "id")));
+            } else if (intent != "noop") why = chord + ": " + dump(key.result);
+        };
+        for (const auto* chord : {"Escape", "ArrowUp", "ArrowDown", "Enter"}) check(chord);
+        for (const auto& chord : *neverBinds.as_array()) check(str(chord));
+        const JsonValue actual(std::move(keys));
+        if (actual != member(want, "keys")) why = "keys " + dump(actual) + ", v1 " + dump(member(want, "keys"));
+        if (!why.empty()) { fail(id, str(member(c, "note")) + ": " + why); continue; }
         pass(id);
     }
 }
 
 // ---- A11: the archive question -----------------------------------------------------------------------------------
 
+namespace archive_test {
+using namespace nexus::app::window;
+
+struct Question {
+    std::vector<CueSlot> cues;
+    std::vector<std::uint64_t> submissions;
+    WindowShell shell{{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false};
+    Rect card{};
+    std::string title;
+    TextAlign align = TextAlign::Start;
+
+    bool open(const std::string& label) {
+        TabState tab;
+        tab.tab_id = 41;
+        tab.session_id = 101;
+        tab.title = "Emma";
+        if (!shell.open_tab(tab).is_ok()) return false;
+        shell.set_session_archive_handlers(
+            [label](std::uint64_t tab_id, std::uint64_t requested) -> std::optional<SessionArchiveTarget> {
+                if (tab_id != 41 || (requested && requested != 101)) return std::nullopt;
+                return SessionArchiveTarget{101, label, true};
+            },
+            [this](std::uint64_t tab_id, std::uint64_t session_id) {
+                submissions.push_back(session_id);
+                return tab_id == 41;
+            });
+        shell.audio().set_sink([this](CueSlot cue, SynthesizedCue) { cues.push_back(cue); });
+        const auto before = shell.render_active_frame().cmd_count;
+        KeyEvent close{KeyCode::CharW};
+        close.super_or_cmd = true;
+        if (shell.key_press(close, 1.0).action_id != "ask_archive_session" ||
+            !shell.archive_question_open() || !shell.is_prompt_suppressed() || !submissions.empty()) return false;
+        const auto frame = shell.render_active_frame();
+        // Exactly a scrim, card and title. No extra lines or buttons.
+        if (frame.cmd_count != before + 3 || frame.cmds[before].kind != DrawCmdKind::FillRect ||
+            frame.cmds[before + 1].kind != DrawCmdKind::RoundedRect ||
+            frame.cmds[before + 2].kind != DrawCmdKind::TextRun) return false;
+        card = frame.cmds[before + 1].rect;
+        title = frame.cmds[before + 2].text;
+        align = frame.cmds[before + 2].text_align;
+        return true;
+    }
+
+    bool answer(const std::string& input, const std::string& expected, const std::string& cue,
+                const std::string& action = "archive_session") {
+        cues.clear();
+        UiAction result;
+        if (input == "press_outside") result = shell.click(0, 0, 2.0);
+        else if (input == "press_on_card") result = shell.click(card.x + 1, card.y + 1, 2.0);
+        else {
+            nexus::core::interface::Input key;
+            if (input == "Enter" || input == "Shift+Enter") key.key_sym = 13;
+            else if (input == "Escape") key.key_sym = 27;
+            else if (input == "Y" || input == "N") key.key_sym = input.front();
+            else return false;
+            if (input == "Shift+Enter") key.modifiers = nexus::core::interface::mod::shift;
+            result = shell.key_press(window_key_event(key), 2.0);
+        }
+        std::vector<CueSlot> expected_cues;
+        if (cue == "select") expected_cues.push_back(CueSlot::Select);
+        else if (cue == "cancel") expected_cues.push_back(CueSlot::Close);
+        else if (!cue.empty()) return false;
+        if (cues != expected_cues) return false;
+        if (shell.archive_question_open() != (expected == "none")) return false;
+        if (expected == "yes")
+            return result.kind == UiActionKind::ActivateWidget && result.action_id == action &&
+                   submissions == std::vector<std::uint64_t>{101};
+        if (!submissions.empty()) return false;
+        if (expected == "no") return result.kind == UiActionKind::DismissModal;
+        return expected == "none" && result.kind == UiActionKind::None;
+    }
+};
+}  // namespace archive_test
+
 void modal(const views::ViewsHost& host, const json::JsonValue& cases) {
     for (const auto& c : *cases.as_array()) {
         const std::string id = str(member(c, "id"));
-        const Call r = call(host, "modal_spec", arr({member(c, "modal"), member(c, "fields"), member(c, "config")}));
-        if (!r.ok) { missing(id, "modal_spec (the declared archive_session modal): " + r.error); continue; }
         const auto& want = member(c, "expect");
-        const bool ok = member(r.result, "ok").as_bool_or(false);
-        if (ok != member(want, "ok").as_bool_or(false)) {
-            fail(id, "ok " + std::string(ok ? "true" : "false") + ", v1 " + dump(want) + " (got " + dump(r.result) + ")");
+        const auto label = str(member(member(c, "fields"), "session"));
+        const auto spec = call(host, "archive_question_spec", arr({s(label), member(c, "config")}));
+        if (!spec.ok) { missing(id, spec.error); continue; }
+        if (member(spec.result, "ok") != member(want, "ok")) {
+            fail(id, "unexpected archive configuration result " + dump(spec.result));
             continue;
         }
-        std::string why;
-        for (const auto& [key, value] : *want.as_object()) {
-            if (key == "ok") continue;
-            const auto& got = member(r.result, key);
-            // No buttons: an absent list is none.
-            if (key == "buttons" && (got.is_null() || (got.is_array() && got.as_array()->empty())) &&
-                value.as_array()->empty())
+        if (!member(want, "ok").as_bool_or(false)) {
+            if (member(spec.result, "error") != member(want, "error")) fail(id, dump(spec.result));
+            else pass(id);
+            continue;
+        }
+        archive_test::Question question;
+        if (!question.open(label) || question.title != str(member(spec.result, "title")) ||
+            question.title != str(member(want, "title"))) {
+            fail(id, "expected a title-only archive question " + dump(want) + ", got " + question.title);
+            continue;
+        }
+        if (has(want, "action")) {
+            using namespace nexus::app::window;
+            archive_test::Question cancel;
+            if (!member(want, "lines").as_array()->empty() || !member(want, "buttons").as_array()->empty() ||
+                str(member(want, "title_align")) != "center" || question.align != TextAlign::Center ||
+                !member(want, "open_cue").as_bool_or(false) || member(want, "own_cue").as_bool_or(true) ||
+                question.cues != std::vector<CueSlot>{CueSlot::Open} ||
+                !question.answer("Enter", "yes", str(member(want, "accept_cue")), str(member(want, "action"))) ||
+                !member(want, "cancel_cue").as_bool_or(false) || !cancel.open(label) ||
+                !cancel.answer("Escape", "no", "cancel")) {
+                fail(id, "archive layout, submission or audio differs from " + dump(want));
                 continue;
-            if (got != value) {
-                why = key + " " + dump(got) + ", v1 " + dump(value);
-                break;
             }
         }
-        if (why.empty()) pass(id);
-        else fail(id, why);
+        pass(id);
     }
 }
 
-void modalKeys(const views::ViewsHost& host, const json::JsonValue& cases) {
+void modalKeys(const json::JsonValue& cases) {
     for (const auto& c : *cases.as_array()) {
         const std::string id = str(member(c, "id"));
-        const Call r = call(host, "modal_key", arr({member(c, "modal"), member(c, "input")}));
-        if (!r.ok) { missing(id, "modal_key (Enter answers, Escape backs out): " + r.error); continue; }
         const auto& want = member(c, "expect");
-        if (str(member(r.result, "answer")) != str(member(want, "answer")) ||
-            str(member(r.result, "cue")) != str(member(want, "cue"))) {
-            fail(id, str(member(c, "input")) + " on the archive question: " + dump(r.result) + ", v1 " + dump(want));
+        const auto input = str(member(c, "input"));
+        archive_test::Question question;
+        if (!question.open("Fix the CI") ||
+            !question.answer(input, str(member(want, "answer")), str(member(want, "cue")))) {
+            fail(id, input + " on the archive question: expected " + dump(want));
             continue;
         }
         pass(id);
@@ -273,25 +420,9 @@ void modalKeys(const views::ViewsHost& host, const json::JsonValue& cases) {
 
 // ---- A9: a load brings the archived session back -----------------------------------------------------------------
 
-template <class T, class = void>
-struct HasLoadSession : std::false_type {};
-template <class T>
-struct HasLoadSession<T, std::void_t<decltype(std::declval<T&>().load_session(std::uint64_t{}))>> : std::true_type {};
-
-template <class Engine>
-bus::Status loadSession(Engine& engine, std::uint64_t id) {
-    if constexpr (HasLoadSession<Engine>::value) return engine.load_session(id);
-    else return bus::Status::Refused("missing", "v2 BusEngine has no load_session");
-}
-
 void loads(const json::JsonValue& cases) {
     for (const auto& c : *cases.as_array()) {
         const std::string id = str(member(c, "id"));
-        if (!HasLoadSession<bus::BusEngine>::value) {
-            missing(id, "BusEngine has no load_session: archiving is one way in v2 (bus.h, AppBus.tla "
-                        "ArchivedStaysArchived), so nothing brings an archived session back into its tab");
-            continue;
-        }
         bus::MemoryStoreBackend store;
         bus::ManualClock clock(1'796'000'000'000ull);
         bus::BuiltinSecretScanner scanner;
@@ -312,8 +443,8 @@ void loads(const json::JsonValue& cases) {
         if (!setup) { fail(id, "setup: open_session or archive_session refused"); continue; }
         const std::string target = str(member(c, "load"));
         const std::uint64_t sid = ids.count(target) ? ids[target] : 9'999'999ull;
-        const auto before = engine.snapshot().sessions.size();
-        const bus::Status st = loadSession(engine, sid);
+        const auto before = engine.snapshot();
+        const bus::Status st = engine.restore_session(sid, "rowan");
         const auto& want = member(c, "expect");
         if (st.ok != member(want, "ok").as_bool_or(false)) {
             fail(id, str(member(c, "note")) + ": load " + (st.ok ? "accepted" : "refused (" + st.message + ")") +
@@ -322,7 +453,29 @@ void loads(const json::JsonValue& cases) {
         }
         const auto after = engine.snapshot();
         std::string why;
-        if (after.sessions.size() != before) why = "a load made or dropped a session record: the same id comes back";
+        if (has(want, "why")) {
+            auto message = str(member(want, "why"));
+            const auto placeholder = message.find("{id}");
+            if (placeholder != std::string::npos) message.replace(placeholder, 4, std::to_string(sid));
+            if (st.message != message) why = "expected " + message + ", got " + st.message;
+        }
+        if (after.sessions.size() != before.sessions.size())
+            why = "a load made or dropped a session record: the same id comes back";
+        if (why.empty() && has(want, "archived")) {
+            const auto restored = std::find_if(after.sessions.begin(), after.sessions.end(),
+                                               [sid](const auto& sess) { return sess.id == sid; });
+            if (restored == after.sessions.end()) why = "target session disappeared";
+            else if (restored->archived != member(want, "archived").as_bool_or(false))
+                why = "target session has the wrong archived flag";
+        }
+        if (why.empty() && has(want, "new_session")) {
+            const bool created = std::any_of(after.sessions.begin(), after.sessions.end(), [&](const auto& sess) {
+                return std::none_of(before.sessions.begin(), before.sessions.end(),
+                                    [&](const auto& old) { return old.id == sess.id; });
+            });
+            if (created != member(want, "new_session").as_bool_or(false))
+                why = "new_session differs from v1";
+        }
         if (why.empty() && has(want, "live_ids_by_creation")) {
             std::vector<std::string> live;
             for (const auto& [label, num] : ids)
@@ -388,7 +541,7 @@ int main(int argc, char** argv) {
     prompt(host, member(cases, "prompt"));
     selector(host, member(cases, "selector"), member(cases, "selector_never_binds"));
     modal(host, member(cases, "modal"));
-    modalKeys(host, member(cases, "modal_keys"));
+    modalKeys(member(cases, "modal_keys"));
     loads(member(cases, "load_session"));
 
     std::printf("row 34: %d passed, %d failed, %d missing in v2\n", g_pass, g_fail, g_missing);

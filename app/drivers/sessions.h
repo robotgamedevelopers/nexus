@@ -72,6 +72,9 @@ struct SessionSnapshot {
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     bool wake_pending = false;
+    std::string goal; // Confirmed native objective, or text scheduled for reminders.
+    std::uint64_t goal_next_ms = 0; // Zero for native goals.
+    bool pending_goal_clear = false; // Stop defers a native clear to the person's next send.
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
@@ -80,6 +83,7 @@ struct SessionSnapshot {
         std::string text;
         bool is_peer = false;
         bool is_wake = false;
+        bool is_goal = false;
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -246,6 +250,9 @@ public:
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
                          bool is_peer = false, std::uint64_t now_ms = 0);
 
+    Status goal_command(const std::string& session_id, std::string_view args, std::uint64_t now_ms);
+    Status check_goal_reminder(const std::string& session_id, std::uint64_t now_ms);
+
     // Deliver unread person prompts together into the current turn. Does not cancel work.
     Status take_person_queue(const std::string& session_id, std::uint64_t now_ms);
 
@@ -360,6 +367,11 @@ private:
         std::optional<std::uint64_t> codex_boot_started_ms;
         bool codex_boot_reaping = false;
         std::uint64_t next_req_id = 1;
+        CodexGoalTracker codex_goal;
+        std::uint64_t goal_request = 0;
+        std::uint64_t goal_revision = 0;
+        std::string goal_method;
+        std::uint64_t native_goal_turn = 0;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
@@ -386,7 +398,10 @@ private:
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
-                              std::uint64_t* turn_out, bool is_peer = false);
+                              std::uint64_t* turn_out, bool is_peer = false, bool is_goal = false);
+    Status queue_goal(Runtime& rt, std::string text, std::uint64_t now_ms, bool reminder);
+    Status write_codex_goal(Runtime& rt, std::string_view command);
+    Status read_goal_report(Runtime& rt, std::string_view line, bool& consumed);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);

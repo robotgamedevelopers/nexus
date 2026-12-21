@@ -223,6 +223,44 @@ def _merge_dict(base, overlay):
             out[k] = v
     return out
 
+# The named surfaces seed the kit. Explicit palette entries replace them last,
+# including the alpha byte. Keep ui_palette itself sparse for nexus_ui show.
+_PALETTE_SLOTS = [
+    "accent", "accentWeak", "textSelection", "accentText", "accentHover", "accentPress",
+    "success", "warning", "danger", "bg0", "bg1", "bg2", "bg3", "bg4", "bgViewport",
+    "line1", "line2", "line3", "text1", "text2", "text3", "text4", "textInverse",
+    "hudFill", "hudBorder", "axisX", "axisY", "axisZ", "axisW",
+]
+
+_COLOR_SLOTS = {
+    "background": "bg0",
+    "control_hover": "bg2",
+    "control_divider": "line2",
+    "control_ink": "text1",
+    "control_muted_ink": "text3",
+    "control_faint_ink": "text4",
+    "credits_fill": "creditsFill",
+    "credits_outline": "creditsOutline",
+    "switch_fill": "switchFill",
+}
+
+def _named_colors(pal):
+    colors = {
+        "output_border": pal["line1"],
+        "clock_ink": pal["text1"],
+        "image_copy_flash": "#ffffff",
+        "connecting_ink": "#ffffff",
+        "find_match": "#5c4a12",
+        "find_current": "#c77a1a",
+        "credits_ink": "#ffffff",
+        "switch_outline": "#5cb4ef",
+        "switch_ink": "#ffffff",
+        "table_highlight_ink": pal["textInverse"],
+    }
+    for name, slot in _COLOR_SLOTS.items():
+        colors[name] = pal[slot]
+    return colors
+
 def _validate_merged(merged):
     mode = merged["theme_mode"]
     for key in ["tab_style", "ui_palette", "ui_colors", "transcript_style"]:
@@ -246,15 +284,24 @@ def _validate_merged(merged):
     if lock_mins != None and (type(lock_mins) != "int" or lock_mins < 1 or lock_mins > 1440):
         return {"ok": False, "error": "lock_idle_minutes must be null or integer [1, 1440]"}
     pal = dict(PALETTES[mode])
+    for field in ["fill", "ink", "selected_fill", "selected_ink", "divider"]:
+        if not is_hex_color(ts[field]) or len(ts[field]) != 7:
+            return {"ok": False, "error": "tab_style." + field + " must be #RRGGBB"}
+    pal["bg1"] = ts["fill"]
+    colors = merged["ui_colors"]
+    known_colors = _named_colors(pal)
+    for ck, cv in colors.items():
+        if ck not in known_colors:
+            return {"ok": False, "error": "ui_colors." + ck + " is no setting the window knows"}
+        if not is_hex_color(cv) or len(cv) != 7:
+            return {"ok": False, "error": "ui_colors." + ck + " has a value the window cannot take"}
+        if ck in _COLOR_SLOTS:
+            pal[_COLOR_SLOTS[ck]] = cv
     palette_overrides = merged["ui_palette"]
     for pk, pv in palette_overrides.items():
-        if pk not in pal or not is_hex_color(pv):
+        if pk not in _PALETTE_SLOTS or not is_hex_color(pv):
             return {"ok": False, "error": "invalid ui_palette entry: " + str(pk)}
         pal[pk] = pv
-    colors = merged["ui_colors"]
-    for ck, cv in colors.items():
-        if not is_hex_color(cv):
-            return {"ok": False, "error": "ui_colors." + ck + " must be hex color"}
     bg = colors["background"]
     fg = colors["control_ink"]
     palette_bg = palette_overrides.get("bg0", bg)
@@ -283,6 +330,9 @@ def resolve_theme(layer = {}, palette_name = "dark"):
         return {"ok": False, "error": "layer must be a dict"}
     if "dashboards" in layer:
         return {"ok": False, "error": "dashboards is locked to the client profile"}
+    for root in layer:
+        if root not in ALLOWED_ROOT_KEYS:
+            return {"ok": False, "error": "unknown root key: " + str(root)}
     eff_mode = layer.get("theme_mode", palette_name)
     if type(eff_mode) != "string" or eff_mode not in PALETTES:
         return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
@@ -298,10 +348,7 @@ def resolve_theme(layer = {}, palette_name = "dark"):
         "knight_rider_max_width_fraction": FIXED_CHROME["knight_rider_max_width_fraction"],
         "transcript_style": {"hide_mode": dict(FIXED_CHROME["hide_mode"])},
         "ui_palette": {},
-        "ui_colors": {
-            "background": pal_def["bg0"],
-            "control_ink": pal_def["text1"],
-        },
+        "ui_colors": _named_colors(pal_def),
         "spacing": dict(SPACING),
         "radii": dict(RADII),
         "typography": dict(TYPOGRAPHY),
@@ -378,11 +425,17 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         if not hist:
             return {"ok": False, "error": "ui-layer history is empty"}
         last = hist[-1]
+        sp = _split_key(last.get("key", ""))
+        if not sp["ok"]:
+            return sp
         lk = check_locked(last["key"])
         if not lk["ok"]:
             return lk
         next_layer = _set_path(layer, last["key"].split("."), last["old_value"]) if last["had_old"] else _unset_path(layer, last["key"].split("."))
-        return {"ok": True, "layer": next_layer, "history": hist[:-1], "reverted": last}
+        rt = resolve_theme(next_layer)
+        if not rt["ok"]:
+            return rt
+        return {"ok": True, "layer": next_layer, "history": hist[:-1], "reverted": last, "theme": rt["theme"]}
 
     sp = _split_key(key)
     if not sp["ok"]:
@@ -433,6 +486,25 @@ def test_theme_tokens_and_locked_refusals():
         bad = resolve_theme(layer)
         if bad["ok"] or bad["error"] != error:
             fail("expected refusal for " + str(layer))
+
+    named = resolve_theme({"ui_colors": {"control_hover": "#111222"}, "tab_style": {"fill": "#010203"}})
+    if not named["ok"] or named["theme"]["palette"]["bg2"] != "#111222" or named["theme"]["palette"]["bg1"] != "#010203":
+        fail("named surfaces must seed the effective palette")
+    if named["theme"]["ui_palette"] != {}:
+        fail("derived colors must not become personal overrides")
+    for bad in [
+        {"unknown": {}},
+        {"ui_palette": {"cursorRed": "#ff0000"}},
+        {"ui_colors": {"no_such_ink": "#112233"}},
+        {"ui_colors": {"control_hover": "#11223300"}},
+        {"tab_style": {"fill": "bad"}},
+    ]:
+        if resolve_theme(bad)["ok"]:
+            fail("invalid surface color accepted: " + str(bad))
+    for key, value in [("unknown", True), ("overlay_opacity", 2)]:
+        old = {"key": key, "old_value": value, "had_old": True}
+        if apply_layer_op({}, [old], "undo")["ok"]:
+            fail("undo restored invalid setting " + key)
 
     # Valid live overlay set -> undo roundtrip
     r1 = apply_layer_op({}, [], "set", "tab_style.selected_opacity", 0.75, "emma", "brighter pill", 100)

@@ -8,31 +8,19 @@
 // server-made caller, exactly as an AI's harness calls it. No process is spawned (the runner below refuses), no
 // socket, no clock read.
 //
-// notes.jsonl and prompt.jsonl need friend readings put in and the next turn's prompt read out, which no MCP tool
-// does. They go through one replay seam the port provides: the executable NEXUS_V2_NOTICES_REPLAY names, given one
-// scenario (a fixture line) on stdin, answers one JSON object {"results":[...]} with one entry per step that carries
-// "expect", in order: ready -> [note], to_wake -> [ai], turn_prompt -> string, wake_message -> {sender,
-// display_body, body}, conversation_entry -> string, rides_on -> true|false|"kept". Unset, every such case fails
-// as missing: v2 has no friend notices today.
-//
-// Exit 0 only when every case matches. Expected on v2 at e7a726da4 / 2542e007f: FAIL (notify is refused as "action
-// must be who, pending, or show"; no notices surface).
+// Replay friend readings and prompt delivery in process, comparing each observed result in fixture order.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
+#include "app/broker/bus_duty_host.h"
+#include "notices_replay.h"
+#include "prompt_replay.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
-#include <map>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <vector>
-
-#if !defined(_WIN32)
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -121,26 +109,49 @@ CallerContext caller_for(const std::string& ai) {
     return c;
 }
 
-// The one place a port changes if its notify choice needs a store the server is built with: a restart is a new
-// server from the same config.
-std::unique_ptr<McpServer> make_server(RefusingRunner& runner) {
-    BrokerConfig cfg;
-    cfg.process_runner = &runner;
-    cfg.directory.nova_bin_dir = "/nonexistent/notices-parity";
-    cfg.clock_ms = [] { return std::uint64_t{1'796'000'000'000}; };
-    return std::make_unique<McpServer>(std::move(cfg));
-}
+namespace bus = nexus::app::bus;
+
+// Only the store survives restart_server. Rebuild the bus, host, and MCP server together.
+struct NotifyServer {
+    bus::ManualClock clock;
+    bus::BuiltinSecretScanner scanner;
+    bus::NullWakeSink sink;
+    bus::BusEngine engine;
+    nexus::app::broker::BusDutyHost host;
+    McpServer server;
+
+    NotifyServer(bus::MemoryStoreBackend& store, RefusingRunner& runner)
+        : engine(store, clock, scanner, sink), host(engine, clock), server(config(runner)) {}
+
+    BrokerConfig config(RefusingRunner& runner) {
+        BrokerConfig cfg;
+        cfg.process_runner = &runner;
+        cfg.directory.owner = "tester";
+        cfg.directory.enable_host_nova_bridge = false;
+        cfg.peer_bus_host = &host;
+        cfg.duty_host = &host;
+        cfg.clock_ms = [this] { return clock.now_ms(); };
+        return cfg;
+    }
+};
 
 void run_notify(const std::string& dir) {
     RefusingRunner runner;
-    auto server = make_server(runner);
+    bus::MemoryStoreBackend store;
+    auto server = std::make_unique<NotifyServer>(store, runner);
+    if (!server->engine.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok ||
+        !server->engine.add_ai("bo").ok || !server->engine.add_ai("cy").ok) {
+        verdict("notify", "setup", false, "could not initialize bus");
+        return;
+    }
     int rpc_id = 1;
     for (const auto& c : read_jsonl(dir + "/notify.jsonl")) {
         std::string id, op, ai;
         c.get_string("id", id);
         c.get_string("caller", ai);
         if (c.get_string("op", op) && op == "restart_server") {
-            server = make_server(runner);
+            server.reset();
+            server = std::make_unique<NotifyServer>(store, runner);
             continue;
         }
         const JsonValue* args = c.find("arguments");
@@ -148,7 +159,7 @@ void run_notify(const std::string& dir) {
         const std::string rpc = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(rpc_id++) +
                                 ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_bus_status\",\"arguments\":" +
                                 dump_json(*args) + "}}";
-        const std::string reply = server->handle_json(caller_for(ai), rpc);
+        const std::string reply = server->server.handle_json(caller_for(ai), rpc);
         JsonValue doc;
         std::string why;
         const JsonValue* result = parse_json(reply, doc, why) ? doc.find("result") : nullptr;
@@ -177,49 +188,39 @@ void run_notify(const std::string& dir) {
         }
         verdict("notify", id, ok, detail);
     }
+    // Verify that status is attached to the caller, then read the public line from a different AI.
+    const auto check = [&](const char* id, const char* caller, const char* arguments, bool error, const char* match) {
+        const auto rpc = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(rpc_id++) +
+                         ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_bus_status\",\"arguments\":" +
+                         arguments + "}}";
+        const auto reply = server->server.handle_json(caller_for(caller), rpc);
+        JsonValue doc;
+        std::string why, text;
+        bool failed_call = false;
+        const auto* result = parse_json(reply, doc, why) ? doc.find("result") : nullptr;
+        const auto* content = result ? result->find("content") : nullptr;
+        const bool ok = content && content->is_array() && !content->array_val.empty() &&
+                        content->array_val.front().get_string("text", text) &&
+                        result->get_bool("isError", failed_call) && failed_call == error &&
+                        text.find(match) != std::string::npos;
+        verdict("status", id, ok, ok ? "" : reply);
+    };
+    check("one-line", "bo", R"({"action":"status","text":"Fixing\tthe CI"})", false, "Fixing the CI.");
+    check("preserve-text", "bo", R"({"action":"status","taking":"busy"})", false, "Fixing the CI; busy for new work.");
+    check("reject-mixed", "bo", R"({"action":"status","taking":"clear","on":"goal"})", true, "notify");
+    check("named-who", "cy", R"({"action":"who","name":"bo"})", false, "bo\tsays\tFixing the CI\tbusy for new work");
+    check("clear", "bo", R"({"action":"status","taking":"clear"})", false, "nothing said.");
     if (!runner.asked.empty()) verdict("notify", "never-bridged-to-a-host-binary", false,
                                        "asked to run " + runner.asked.front());
     else verdict("notify", "never-bridged-to-a-host-binary", true);
 }
 
-// One scenario through the port's replay seam: its {"results":[...]}, or why not.
-bool replay(const std::string& cmd, const JsonValue& scenario, std::vector<JsonValue>& results, std::string& why) {
-#if defined(_WIN32)
-    (void)cmd; (void)scenario; (void)results;
-    why = "replay seam not supported on Windows";
-    return false;
-#else
-    char dir[] = "/tmp/notices-parity-XXXXXX";
-    if (::mkdtemp(dir) == nullptr) { why = "mkdtemp failed"; return false; }
-    const std::string in = std::string(dir) + "/in.json", out = std::string(dir) + "/out.json";
-    { std::ofstream f(in); f << dump_json(scenario) << "\n"; }
-    const std::string sh = "'" + cmd + "' < '" + in + "' > '" + out + "'";
-    const int status = std::system(sh.c_str());
-    std::ifstream f(out);
-    std::stringstream body;
-    body << f.rdbuf();
-    std::remove(in.c_str());
-    std::remove(out.c_str());
-    ::rmdir(dir);
-    if (status != 0) { why = "replay exited with status " + std::to_string(status); return false; }
-    JsonValue doc;
-    if (!parse_json(body.str(), doc, why, true, 16u * 1024u * 1024u)) return false;
-    const JsonValue* r = doc.find("results");
-    if (r == nullptr || !r->is_array()) { why = "no results array"; return false; }
-    results = r->array_val;
-    return true;
-#endif
-}
+using Replay = bool (*)(const JsonValue&, std::vector<JsonValue>&, std::string&);
 
-void run_replayed(const std::string& dir, const std::string& file) {
-    const char* seam = std::getenv("NEXUS_V2_NOTICES_REPLAY");
+void run_replayed(const std::string& dir, const std::string& file, Replay replay) {
     for (const auto& c : read_jsonl(dir + "/" + file + ".jsonl")) {
         std::string id;
         c.get_string("id", id);
-        if (seam == nullptr || *seam == '\0') {
-            verdict(file, id, false, "missing: v2 has no friend-notices surface (NEXUS_V2_NOTICES_REPLAY unset)");
-            continue;
-        }
         // The expectations, in step order (notes.jsonl), or the case's own (prompt.jsonl).
         std::vector<const JsonValue*> wants;
         if (const JsonValue* steps = c.find("steps"); steps != nullptr) {
@@ -230,7 +231,7 @@ void run_replayed(const std::string& dir, const std::string& file) {
         }
         std::vector<JsonValue> got;
         std::string why;
-        if (!replay(seam, c, got, why)) {
+        if (!replay(c, got, why)) {
             verdict(file, id, false, why);
             continue;
         }
@@ -260,8 +261,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     run_notify(dir);
-    run_replayed(dir, "notes");
-    run_replayed(dir, "prompt");
+    run_replayed(dir, "notes", replay_notes);
+    run_replayed(dir, "prompt", replay_prompt);
     std::printf("notices v1 parity: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }

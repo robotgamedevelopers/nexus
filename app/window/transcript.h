@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -405,6 +406,13 @@ public:
     void set_scroll_y(float y) noexcept;
     void scroll_to(float y, float max_y) noexcept;
     void jump_to_latest() noexcept;
+    bool following_latest() const noexcept { return following_latest_; }
+
+    // Session-local UI state. Entry indices refer to the unfiltered transcript.
+    void set_details_open(std::size_t index, bool open);
+    const std::set<std::size_t>& open_details() const noexcept { return open_details_; }
+    void set_hide_anchor(std::optional<std::size_t> index) noexcept { hide_anchor_ = index; }
+    std::optional<std::size_t> hide_anchor() const noexcept { return hide_anchor_; }
     bool has_unread_tail() const noexcept { return unread_tail_; }
     float scroll_y() const noexcept { return scroll_y_; }
 
@@ -553,6 +561,8 @@ private:
     std::uint64_t streaming_entry_id_ = 0;
     bool next_chunk_continues_ = false;
     std::string streaming_text_;
+    std::set<std::size_t> open_details_;
+    mutable std::optional<std::size_t> hide_anchor_;
     mutable float scroll_y_ = 0.0f;
     bool following_latest_ = true;
     bool unread_tail_ = false;

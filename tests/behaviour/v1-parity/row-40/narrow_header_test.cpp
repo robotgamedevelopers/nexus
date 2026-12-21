@@ -9,8 +9,10 @@
 // today). When v2 ports the v1 scroll lane it must report the drawn positions (x minus the lane's scroll), or this
 // test must be taught the new field; either way the expectations below stay v1's.
 #include "chrome.h"
+#include "window_shell.h"
 
 #include <cstdio>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -77,6 +79,8 @@ void layoutCase(const Row& r) {
     ChromeConfig cfg;
     cfg.is_ipados = false;  // v1 narrowHeader's pad has no + (no newTerminalButton)
     cfg.show_overlay_clock = form != "single";
+    cfg.clock_text = "Fri 27 Nov 10:45 AM";
+    if (account != "-") cfg.account_caption = account;
     const FormFactor ff = form == "pad" ? FormFactor::Tablet : FormFactor::Desktop;
     const SafeInsets safe{};
 
@@ -113,8 +117,12 @@ void layoutCase(const Row& r) {
         check(lay.show_clock == (expectClock == "1"), kase,
               std::string("clock ") + (expectClock == "1" ? "shown" : "absent") + " (v1 narrowHeader)");
 
-    // The lane ends at the clock's left edge (v1 `end`), else at the window's right edge.
-    const float end = lay.show_clock ? lay.clock_x : width - safe.right;
+    const float end = lay.lane_x + lay.lane_width;
+    check(lay.lane_x >= 0 && lay.lane_width > 0 && lay.scroll_range > 0, kase, "scrollable tab lane");
+    if (lay.show_clock) {
+        check(end <= lay.clock_x && lay.clock_width > 0 && lay.clock_x + lay.clock_width <= width + 1,
+              kase, "clock visible inside the window after the lane");
+    }
     check(end <= width + 1, kase, "clock's left edge inside the window: clock_x=" + fmt(lay.clock_x) +
                                       " width=" + fmt(width));
 
@@ -131,18 +139,11 @@ void layoutCase(const Row& r) {
     if (lay.show_plus)
         check(lay.plus_x + lay.plus_w <= end + 1, kase, "+ beside the tabs, inside the lane");
 
-    // None under the clock: with a clock, every tab drawn on screen ends at or before the clock's left edge. v2's
-    // StripLayout has no lane clip, so a rect straddling or behind the clock is drawn under it. (Without a clock a tab
-    // cut by the window edge is v1's lane clip, allowed.)
-    for (const TabRect& t : lay.tabs) {
-        if (!lay.show_clock) break;
-        const bool straddles = t.x < end - 1 && t.x + t.w > end + 1;
-        const bool behindClock = t.x >= end - 1 && t.x < width;
-        if (straddles || behindClock) {
-            check(false, kase, "tab " + std::to_string(t.tab_id) + " at [" + fmt(t.x) + ", " + fmt(t.x + t.w) +
-                                   "] is under the clock / past the lane end " + fmt(end));
-            break;
-        }
+    // Full bounds drive reordering. The renderer clips all groups to this same lane.
+    for (const auto& raw : lay.tabs) {
+        const auto t = lay.clipped_tab(raw);
+        check(t.x >= lay.lane_x - 1 && t.x + t.w <= end + 1, kase, "paint stays in lane");
+        if (raw.selected) check(std::abs(t.w - raw.w) <= 1, kase, "selected tab fully painted");
     }
 
     // The case really is narrow (v1: the lane has a positive scroll range); a sanity check on the fixture.
@@ -152,10 +153,72 @@ void layoutCase(const Row& r) {
 
     if (account != "-") {
         // v1: the selected tab is as wide as the wider of its title and its account button, which lies inside it.
-        // v2's TabState carries no account caption, so this cannot be expressed against v2 today.
-        check(false, kase, "account caption '" + account +
-                               "' inside the selected tab: v2 TabState/TabRect have no account caption");
+        check(lay.account_caption == account && lay.account_width > 0 && lay.account_x >= sel->x &&
+              lay.account_x + lay.account_width <= sel->x + sel->w + 1, kase, "account fits selected tab");
     }
+}
+
+void nativeHeader() {
+    ChromeConfig cfg;
+    cfg.clock_text = "Fri 27 Nov 10:45 AM";
+    WindowShell shell(cfg, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 390, 500);
+    for (std::uint64_t id = 1; id <= 6; ++id) {
+        TabState tab;
+        tab.tab_id = id;
+        tab.session_id = id;
+        tab.title = "F" + std::to_string(id);
+        check(shell.open_tab(tab).is_ok(), "native", "open tab");
+    }
+    check(shell.select_tab(1, 0).is_ok(), "native", "select first");
+    const auto frame = shell.render_active_frame(1, nullptr, "Untitled", true);
+    bool clipped = false, painted = false, in_lane = false;
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        const auto& cmd = frame.cmds[i];
+        if (cmd.kind == DrawCmdKind::ClipPush) in_lane = cmd.rect.w > 0 && cmd.rect.w < 230;
+        if (cmd.kind == DrawCmdKind::ClipPop) in_lane = false;
+        if (cmd.text == "F1") clipped = in_lane;
+        if (cmd.text == *cfg.clock_text)
+            painted = !in_lane && cmd.clip_text_to_rect && cmd.rect.x + cmd.rect.w <= 390;
+    }
+    check(clipped && painted, "native", "lane clipped independently of clock");
+    // The third pill would cover this point without lane hit testing.
+    (void)shell.click(255, 24, 1);
+    check(shell.tab_strip().active_tab_id() == 1, "native", "clock click cannot select hidden tab");
+}
+
+void scrollAndResize() {
+    ChromeConfig cfg;
+    cfg.clock_text = "Fri 27 Nov 10:45 AM";
+    cfg.account_caption = "Long account name";
+    const SafeInsets safe{0, 10, 0, 18};
+    TabStrip strip;
+    for (std::uint64_t id = 1; id <= 8; ++id) {
+        TabState t;
+        t.tab_id = id;
+        t.title = "AI";
+        check(strip.add_tab(t).is_ok(), "scroll", "add AI");
+    }
+    check(strip.select_tab(8).is_ok(), "scroll", "select last");
+    const auto frame = [&](float width) {
+        return strip.compute_layout(cfg, width, safe, FormFactor::Desktop);
+    };
+    const auto initial = frame(450);
+    check(initial.scroll_offset > 40 && initial.tabs.back().w > initial.tabs.front().w,
+          "scroll", "account expands selected pill");
+    strip.scroll_by(-40);
+    const auto moved = frame(450);
+    check(std::abs(initial.scroll_offset - moved.scroll_offset - 40) < 0.01f,
+          "scroll", "manual scroll survives stable frame");
+    const auto resized = frame(300);
+    const auto& last = resized.tabs.back();
+    check(last.x >= safe.left - 0.01f && last.x + last.w <= resized.lane_x + resized.lane_width + 0.01f &&
+          resized.clock_x + resized.clock_width <= 300 - safe.right + 0.01f,
+          "scroll", "resize reveals selection inside safe area");
+    check(strip.select_tab(1).is_ok(), "scroll", "select first");
+    const auto first = frame(300);
+    check(first.tabs.front().x >= safe.left - 0.01f && first.tabs.front().x + first.tabs.front().w <=
+          first.lane_x + first.lane_width + 0.01f, "scroll", "selection reveals first on same frame");
 }
 
 }  // namespace
@@ -173,17 +236,27 @@ int main(int argc, char** argv) {
         return 2;
     }
     for (const Row& r : layouts) layoutCase(r);
+    scrollAndResize();
+    nativeHeader();
 
-    // v1's exact clock budget (view.cpp 2397-2406) and reveal offset (2420) need v2 to expose the clock's width and
-    // the lane's scroll offset. StripLayout has neither today, so these cases are reported, not driven: each counts
-    // as a failure until v2 grows the fields, so the row cannot pass with them silently unchecked.
-    for (const Row& r : budget)
-        check(false, "clock-budget/" + r.at("case"),
-              "v2 StripLayout has no clock width or lane width (want clock_width=" + r.at("clock_width") +
-                  " lane_after=" + r.at("lane_after") + ")");
-    for (const Row& r : reveal)
-        check(false, "reveal-offset/" + r.at("case"),
-              "v2 StripLayout has no lane scroll offset (want offset=" + r.at("offset") + ")");
+    for (const Row& r : budget) {
+        const auto v = [&](const char* key) { return std::stof(r.at(key)); };
+        const float reserve = r.at("span_measured") == "1" ? v("span_right") - v("span_left") : 0;
+        const auto b = budget_clock(v("lane_width"), reserve, v("clock_advance"),
+                                    v("margin_left_in"), v("margin_right_in"));
+        const auto verify = [&](float actual, const char* key) {
+            check(std::abs(actual - v(key)) < 0.001f, "clock-budget/" + r.at("case"), key);
+        };
+        verify(b.width, "clock_width");
+        verify(b.margin_left, "margin_left");
+        verify(b.margin_right, "margin_right");
+        verify(b.lane_after, "lane_after");
+    }
+    for (const Row& r : reveal) {
+        const auto v = [&](const char* key) { return std::stof(r.at(key)); };
+        const auto offset = reveal_offset(v("previous_scroll"), v("span_left"), v("span_right"), v("lane_width"));
+        check(std::abs(offset - v("offset")) < 0.001f, "reveal-offset/" + r.at("case"), "offset");
+    }
 
     std::printf("row 40: %d checks, %d failed (%zu layout, %zu clock-budget, %zu reveal cases)\n", checks, failures,
                 layouts.size(), budget.size(), reveal.size());

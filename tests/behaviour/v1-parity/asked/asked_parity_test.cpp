@@ -3,12 +3,7 @@
 // Each step is one tools/call by the named AI at the step's clock; the reply's isError and content[0].text must equal
 // v1's word for word. tools/list must offer nexus_asked with v1's description and inputSchema.
 //
-// Expected to fail on v2 at e7a726da4 / 2542e007f: the broker does not serve nexus_asked (PORTS.md, "A note on the v2
-// broker"), so tools/list lacks it and every call is a JSON-RPC error "unknown tool: nexus_asked".
-//
-// The one seam the port fills: give_house() hands the broker the house directory, laid out as v1's
-// <server dir>/house (asked/<round> files, "nexus-house-asked 1"), which the scenario's seed is copied into. v1's
-// rounds must read unchanged after cutover, so the port reads this layout (or migrates it) and this seam says where.
+// Each scenario seeds a v1 house directory once. Restarts reopen the same files to check persisted answers.
 //
 //   asked_parity_test <cases.json>      (the seeds are read from seeds/ beside it)
 #include "app/broker/json.h"
@@ -33,12 +28,6 @@ int g_fail = 0, g_pass = 0;
 void fail(const std::string& where, const std::string& what) {
     ++g_fail;
     std::fprintf(stderr, "FAIL %s: %s\n", where.c_str(), what.c_str());
-}
-
-// PORT: give the broker the house at `house_dir` (v1: <server dir>/house). Today v2 has no house: nothing to set.
-void give_house(BrokerConfig& cfg, const std::string& house_dir) {
-    (void)cfg;
-    (void)house_dir;
 }
 
 std::string read_file(const fs::path& p) {
@@ -101,11 +90,12 @@ struct Broker {
     std::uint64_t now = 0;
     std::unique_ptr<McpServer> srv;
     void start(const std::string& house_dir) {
+        srv.reset();
         BrokerConfig cfg;
         cfg.directory.owner = "owner-a";
         cfg.directory.enable_host_nova_bridge = false;
         cfg.clock_ms = [this] { return now; };
-        give_house(cfg, house_dir);
+        cfg.house_dir = house_dir;
         srv = std::make_unique<McpServer>(std::move(cfg));
     }
 };
@@ -140,7 +130,7 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
     std::string name, seed;
     sc.get_string("name", name);
     std::error_code ec;
-    const fs::path tmp = fs::temp_directory_path() / ("v1-parity-asked-" + name);
+    const fs::path tmp = fs::canonical(fs::temp_directory_path()) / ("v1-parity-asked-" + name);
     fs::remove_all(tmp, ec);
     const fs::path house = tmp / "house";
     fs::create_directories(house);
@@ -163,7 +153,8 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
         st.get_string("ai", ai);
         st.get_string("text", want_text);
         st.get_bool("isError", want_err);
-        if (st.get_int("now_ms", now)) b.now = static_cast<std::uint64_t>(now);
+        st.get_int("now_ms", now);
+        b.now = static_cast<std::uint64_t>(now);
 
         JsonValue params = JsonValue::make_object();
         params.set("name", JsonValue::make_string("nexus_asked"));
@@ -194,6 +185,7 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
         else
             ++g_pass;
     }
+    b.srv.reset();
     fs::remove_all(tmp, ec);
 }
 

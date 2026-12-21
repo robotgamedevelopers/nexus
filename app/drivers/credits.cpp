@@ -107,6 +107,7 @@ void SessionCredits::exhausted() {
 }
 
 void SessionCredits::answered() {
+    awaits_person_ = false;
     out_ = false;
     reset_at_ = 0;
     out_account_.clear();
@@ -116,6 +117,9 @@ void SessionCredits::answered() {
 }
 
 void SessionCredits::throttled(std::optional<std::uint64_t> reset_at_s) {
+    // A terminal provider throttle without a deadline owes no recovery.
+    // A fallback credit balance cannot resolve provider capacity.
+    awaits_person_ = !reset_at_s || *reset_at_s == 0 || *reset_at_s > kMaxResetAtSeconds;
     if (reset_at_s.has_value() && *reset_at_s > 0 && *reset_at_s <= kMaxResetAtSeconds &&
         *reset_at_s > wait_until_) {
         wait_until_ = *reset_at_s;
@@ -142,6 +146,7 @@ bool SessionCredits::holds(std::uint64_t now_ms, bool has_fallback) const {
 }
 
 bool SessionCredits::can_auto_send(std::uint64_t now_ms, Harness harness, bool account_has_fallback) const {
+    if (awaits_person_) return false;
     const bool fallback = app::drivers::account_has_fallback_credits(harness, account_has_fallback);
     if (fallback) return true;
     return !holds(now_ms, false);

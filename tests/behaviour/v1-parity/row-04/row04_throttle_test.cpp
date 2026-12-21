@@ -63,22 +63,39 @@ struct Outcome {
     std::string code;  // v1's vocabulary: rate-limit, harness, usage-limit, ..., or ok; else done:stopped, done:error, none
     std::string cause;
     std::string reply;
+    int terminals = 0;
 };
 
+// The fixture uses request 3 for the first turn, following initialize and session open.
+constexpr char initialized[] = R"({"jsonrpc":"2.0","id":1,"result":{}})";
+constexpr char opened[] = R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"provider-session"}})";
+
 // What v2's adapter makes of one case's lines: the first Error decides, else the turn's Done.
-Outcome adapter_outcome(Harness h, const JsonValue::Array& lines) {
+Outcome adapter_outcome(Harness h, const std::string& name, const JsonValue::Array& lines) {
     HarnessAdapter adapter(h);
-    adapter.set_turn_active(true);
+    if (h == Harness::Codex) {
+        adapter.bind_codex_thread("provider-session");
+    } else {
+        std::vector<proto::DriverMessage> boot;
+        expect(adapter.feed_vendor_line(initialized, 0, boot, 900).is_ok(), "adapter", name, "initialize failed");
+        expect(adapter.feed_vendor_line(opened, 0, boot, 950).is_ok() &&
+                   adapter.vendor_session_id() == "provider-session", "adapter", name, "session did not bind");
+    }
+    adapter.begin_turn_context(3, "Example?", false, false, 1000);
+    // v1.0.72 classified raw RPC refusals before Muse had local admission retries.
+    // Leave writes untracked here so a local "overloaded" refusal reaches the classifier.
+    // Part B exercises the full tracked session for every Grok and Muse provider throttle.
     std::vector<proto::DriverMessage> events;
     for (const auto& line : lines) {
         std::vector<proto::DriverMessage> evs;
-        (void)adapter.feed_vendor_line(line.dump(), 1, evs, 1000);
+        expect(adapter.feed_vendor_line(line.dump(), 1, evs, 1000).is_ok(), "adapter", name, "vendor line rejected");
         for (auto& e : evs) events.push_back(std::move(e));
     }
     Outcome out{"none", "", ""};
     bool decided = false;
     for (const auto& e : events) {
         if (const auto* t = std::get_if<proto::Text>(&e)) out.reply += t->delta;
+        if (std::holds_alternative<proto::Error>(e) || std::holds_alternative<proto::Done>(e)) ++out.terminals;
         if (decided) continue;
         if (const auto* er = std::get_if<proto::Error>(&e)) {
             out.code = code_name(er->code);
@@ -116,7 +133,7 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
         return {};
     });
     std::unique_ptr<DriverSessionManager> mgr;
-    if (!DriverSessionManager::open(*store, host, "g-row04", dir, mgr, {}, 1000).is_ok() || !mgr) {
+    if (!DriverSessionManager::open(*store, host, "g-row04", dir, mgr, {}, 800).is_ok() || !mgr) {
         expect(false, part, name, "session manager did not open");
         return;
     }
@@ -126,11 +143,24 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
     cfg.session_id = "s-row04";
     cfg.ai_name = "ada";  // invented
     cfg.harness = h;
+    cfg.project_dir = dir;
+    if (h == Harness::Grok) cfg.account_home = dir + "/grok";
     cfg.binary = std::string("/bin/") + std::string(harness_name(h));
     if (!mgr->create_or_update_session(cfg).is_ok()) {
         expect(false, part, name, "session not created");
         return;
     }
+    // Muse opens its session only after initialize succeeds. Poll each response separately.
+    if (!mgr->start_driver(cfg.session_id).is_ok()) {
+        expect(false, part, name, "driver did not start");
+        return;
+    }
+    host.enqueue_stdout_all(initialized);
+    expect(mgr->poll_session(cfg.session_id, 0, 900).is_ok(), part, name, "initialize failed");
+    host.enqueue_stdout_all(opened);
+    expect(mgr->poll_session(cfg.session_id, 0, 950).is_ok(), part, name, "session open failed");
+    const auto* ready = mgr->session(cfg.session_id);
+    expect(ready && ready->vendor_session_id == "provider-session", part, name, "session did not bind");
     std::uint64_t turn = 0;
     if (!mgr->submit_prompt(cfg.session_id, "Example?", &turn, false, 1000).is_ok() || turn == 0) {
         expect(false, part, name, "the person's prompt did not open a turn");
@@ -141,6 +171,9 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
         expect(false, part, name, "peer prompt not queued");
         return;
     }
+    JsonValue request;
+    expect(!sent.empty() && parse_json(sent.back(), request).is_ok() && request.get_u64("id") == 3 &&
+               sent.back().find("Example?") != std::string::npos, part, name, "fixture does not answer the prompt");
     const std::size_t sent_before = sent.size();
     const std::size_t spawned_before = host.spawned_specs().size();
 
@@ -153,7 +186,9 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
         return;
     }
     expect(snap->open_turn == 0, part, name, "the throttled turn is still open");
-    expect(!snap->driver_down, part, name, "a throttle took the driver down (v1 keeps it up)");
+    expect(snap->last_turn_errored && snap->last_error_code == "rate-limit" && !snap->wake_pending,
+           part, name, "throttle did not leave a terminal rate-limit with no wake owed");
+    expect(snap->driver_alive && !snap->driver_down, part, name, "a throttle took the driver down (v1 keeps it up)");
     expect(!snap->credits.out(), part, name, "a throttle marked the account out of credits (v1: quota != capacity)");
     expect(sent.size() == sent_before, part, name,
            "the server sent " + std::to_string(sent.size() - sent_before) +
@@ -165,11 +200,22 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
     // throttled prompt.
     expect(mgr->poll_session(cfg.session_id, 0, 2000 + 600'000).is_ok(), part, name, "late poll failed");
     expect(host.spawned_specs().size() == spawned_before, part, name, "the driver was restarted after a throttle");
+    const auto* late = mgr->session(cfg.session_id);
+    expect(late && !late->open_turn && !late->wake_pending && late->queue.size() == 1 &&
+               late->queue.front().text == "peer-note", part, name, "late poll released held work");
+    expect(sent.size() == sent_before, part, name, "late poll sent an unsolicited command");
     std::size_t resent = 0;
     for (std::size_t i = sent_before; i < sent.size(); ++i) {
         if (sent[i].find("Example?") != std::string::npos) ++resent;
     }
     expect(resent == 0, part, name, "the throttled prompt was sent again");
+    expect(mgr->submit_prompt(cfg.session_id, "Try again", nullptr, false, 603000).is_ok(), part, name,
+           "person could not resume a throttled session");
+    const auto* resumed = mgr->session(cfg.session_id);
+    expect(resumed && resumed->open_turn == turn + 1 && !resumed->credits.awaits_person() &&
+               resumed->queue.size() == 1 && resumed->queue.front().text == "peer-note" &&
+               !sent.empty() && sent.back().find("Try again") != std::string::npos,
+           part, name, "the person's new prompt must open before held work");
 }
 
 }  // namespace
@@ -204,9 +250,10 @@ int main(int argc, char** argv) {
 
         // A. classification at the turn boundary.
         const int before = g_failures;
-        const Outcome got = adapter_outcome(*h, *lines->as_array());
+        const Outcome got = adapter_outcome(*h, name, *lines->as_array());
         expect(got.code == want, "adapter", name, "v1 " + want + ", v2 " + got.code + (got.cause.empty() ? "" : " (" + got.cause + ")"));
         if (want == "rate-limit") {
+            expect(got.terminals == 1, "adapter", name, "expected exactly one terminal event");
             // v1 test_throttle.py: assertIn("rate limit", str(failure).lower()).
             expect(lower(got.cause).find("rate limit") != std::string::npos, "adapter", name,
                    "cause does not say rate limit: \"" + got.cause + "\"");

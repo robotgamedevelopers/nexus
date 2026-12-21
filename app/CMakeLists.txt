@@ -66,6 +66,7 @@ add_library(nexus_app_broker STATIC
     broker/registry_tool.cpp
     broker/social_services.h
     broker/social_services.cpp
+    broker/house.cpp
     broker/status_tools.h
     broker/status_tools.cpp
     broker/timer_tools.h
@@ -80,7 +81,7 @@ add_library(nexus_app_broker STATIC
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
+target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform nexus_core_crypto)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
@@ -232,7 +233,8 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(application)
         nexus_core_sign_program(nexus-engine)
 
-        add_executable(nexus_unified_client_app MACOSX_BUNDLE engine/macos_client_main.mm)
+        add_executable(nexus_unified_client_app MACOSX_BUNDLE engine/macos_client_main.mm
+            ../src/ui_audio_queue.cpp ../src/ui_audio_session.cpp)
         set(unified_icon "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/nexus.icns")
         set_source_files_properties("${unified_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
         target_sources(nexus_unified_client_app PRIVATE "${unified_icon}")
@@ -248,6 +250,7 @@ if(NEXUS_UNIFIED_ENGINE)
             endforeach()
         endforeach()
         target_link_libraries(nexus_unified_client_app PRIVATE
+            "-framework AudioToolbox"
             nexus_app_engine
             "-framework AppKit"
             "-framework Cocoa"
@@ -365,6 +368,11 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_starlark_reload_test COMMAND app_engine_starlark_reload_test)
         set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(desktop_cues_test tests/desktop_cues_test.cpp)
+        target_link_libraries(desktop_cues_test PRIVATE nexus_app_window)
+        add_test(NAME desktop_cues_test COMMAND desktop_cues_test)
+        set_tests_properties(desktop_cues_test PROPERTIES LABELS unit TIMEOUT 60)
+
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_delivery_test PRIVATE

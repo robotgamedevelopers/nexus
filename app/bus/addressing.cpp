@@ -266,10 +266,11 @@ void prune_retired_bridges(BusState& state, std::uint64_t now_ms) {
 
 ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
     ResolvedTarget res;
-    if (raw_to.empty()) {
-        res.error = Status::Refused("bad_address", "recipient address is empty", "pass <ai>, <ai>.<id>, <ai>-<slug>, or <server_guid>.<id>");
-        return res;
-    }
+    const auto bad_address = [] {
+        return Status::Refused("bad_address",
+            "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never holds '/', but for "
+            "nexus/<name>, an AI of this nexus.");
+    };
     bool prefixed = false;
     std::string_view trimmed = raw_to;
     if (trimmed.size() >= 6 && ascii_lower(trimmed.substr(0, 6)) == "nexus/") {
@@ -277,10 +278,13 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
         trimmed.remove_prefix(6);
     }
     if (trimmed.empty() || trimmed.find('/') != std::string_view::npos) {
-        res.error = Status::Refused("bad_address", "invalid address '" + std::string(raw_to) + "'",
-                                    "names never contain '/', except the optional local nexus/<ai> prefix");
+        res.error = bad_address();
         return res;
     }
+    const auto unknown_local = [&trimmed](std::string code) {
+        return Status::Refused(std::move(code), "No nexus AI here is named " + std::string(trimmed) +
+            ". Check the name with nexus_bus_status who.");
+    };
     const std::string low = ascii_lower(trimmed);
 
     // 1. Check permanent global identity "<guid>.<session_id>"
@@ -356,13 +360,15 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
     if (!prefixed && low.compare(0, 6, "nexus-") == 0 && !find_ai(state, low)) {
         const auto dash = low.rfind('-');
         const auto suffix = std::string_view(low).substr(dash + 1);
-        if (dash > 6 && !suffix.empty() && suffix.find_first_not_of("0123456789") == std::string_view::npos) {
+        std::uint64_t sid = 0;
+        const auto parsed = std::from_chars(suffix.data(), suffix.data() + suffix.size(), sid);
+        if (dash > 6 && parsed.ec == std::errc{} && parsed.ptr == suffix.data() + suffix.size()) {
             const auto* ai = find_ai(state, std::string_view(low).substr(6, dash - 6));
-            std::uint64_t sid = 0;
-            const auto* tab = parse_u64_id(suffix, sid) ? find_session(state, sid) : nullptr;
-            if (!ai || ai->removed || !tab || tab->archived || tab->ai_uid != ai->ai_uid) {
-                res.error = Status::Refused("unknown_session", "no open tab matches '" + low + "'",
-                                            "choose an open tab of the named AI");
+            const auto* tab = sid ? find_session(state, sid) : nullptr;
+            if (!ai || ai->removed || !tab || tab->archived || tab->ai_uid != ai->ai_uid ||
+                ascii_lower(tab->ai_name) != ascii_lower(ai->name)) {
+                res.error = Status::Refused("unknown_session",
+                    "No open tab matches that address. List open tabs with nexus_bus_status show sessions.");
                 return res;
             }
             res.kind = ResolvedTarget::Kind::Session;
@@ -377,11 +383,9 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
     for (const auto& ai : state.ais) {
         if (ai.removed) continue;
         for (const auto& ep : ai.outside_endpoints) {
-            if (ascii_lower(ep) == low) {
+            if (ascii_lower(ep) == low && !find_ai(state, low)) {
                 if (prefixed) {
-                    res.error = Status::Refused("outside_not_local",
-                                                "'" + std::string(raw_to) + "' is an outside-session endpoint, not a local nexus AI",
-                                                "address outside bridge endpoints without nexus/ (e.g. '" + ep + "')");
+                    res.error = unknown_local("outside_not_local");
                     return res;
                 }
                 res.kind = ResolvedTarget::Kind::OutsideBridge;
@@ -445,6 +449,16 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
         return res;
     }
 
+    // Preserve existing long session aliases before applying v1's peer name limit.
+    if (trimmed.size() > 128 || trimmed.front() == '-' ||
+        !std::all_of(trimmed.begin(), trimmed.end(), is_ident_char)) {
+        res.error = bad_address();
+        return res;
+    }
+    if (prefixed) {
+        res.error = unknown_local("unknown_recipient");
+        return res;
+    }
     // 6. Unknown name: refuse with nearest candidates (#1016 §2.8).
     const auto cand = nearest_candidates(state, low);
     std::string fix = "check live AIs and sessions with who";
@@ -455,7 +469,10 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
             fix += cand[i];
         }
     }
-    res.error = Status::Refused("unknown_recipient", "no AI or session named '" + std::string(raw_to) + "'", fix);
+    res.error = Status::Refused("unknown_recipient", std::string(trimmed) +
+        " is not an AI of this nexus and not in your message bus roster, so nothing would read it. "
+        "Check the name with nexus_bus_status who; an AI outside nexus is reachable once it is enabled in "
+        "the fleet's nova-config.", fix);
     return res;
 }
 

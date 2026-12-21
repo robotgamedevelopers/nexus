@@ -223,7 +223,7 @@ public:
     // Dispatches unified Engine + A7 MCP + A13/Starlark S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
     // structured Engine/Starlark commands.
-    [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json, std::uint64_t caller_session = 0);
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
     // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
@@ -278,7 +278,7 @@ private:
 
     EngineConfig cfg_;
     bool open_ = false;
-    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json, std::uint64_t caller_session);
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -439,7 +439,8 @@ private:
         bool creates_session = false;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
-    std::map<std::uint64_t, std::uint64_t> pending_takes_;  // session -> command sequence
+    std::map<std::uint64_t, std::uint64_t> pending_takes_;
+    std::map<std::uint64_t, std::uint64_t> pending_goal_clears_;  // session -> command sequence
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;

@@ -13,6 +13,11 @@
 
 namespace nexus::app::broker {
 
+class PeerBusHost;
+BrokerInfraResult handle_presence_status(const CallerContext& caller, const JsonValue& args,
+                                         const PolicyEvaluator& policy, PeerBusHost& host,
+                                         const SecretRedactor& redactor);
+
 std::string format_tokens(std::uint64_t n);
 std::string format_cost(double usd);
 std::string format_meter_line(const SessionMeterSnapshot& meter);

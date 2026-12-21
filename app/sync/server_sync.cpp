@@ -718,28 +718,47 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     const bool already_known = !enter_epoch_unlocked(
         client, client_id, client_epoch, has_watermark ? std::optional<std::uint64_t>(last_cmd_seq) : std::nullopt);
 
-    std::uint64_t head = store_.seq();
-    std::uint64_t floor = store_.history_floor_seq();
-    std::vector<store::WatchEvent> probe_events;
-    const bool history_truncated =
-        (applied_seq < head) && !store_.poll_watches(applied_seq, probe_events).is_ok();
+    const std::uint64_t head = store_.seq();
+    const std::uint64_t floor = store_.history_floor_seq();
     const bool changed_view = client.view != view;
+    const auto owner = std::make_pair(client_id, client_epoch);
+    // A hidden token can advance scanned_seq without advancing stream_seq.
+    // Only reuse that work when the window confirms receipt of the exact
+    // visible state. A lost delta must be replayed even if it is cached.
+    const bool resume_projection = client_epoch != 0 && already_known && !changed_view &&
+        !force_resync && projection_owner_ == owner && client.stream_seq == applied_seq &&
+        client.scanned_seq >= applied_seq && client.scanned_seq <= head &&
+        (view != TranscriptView::Full || !opts_.text_session.empty());
+    if (!resume_projection) clear_projection_cache();
+    projection_owner_ = owner;
     client.view = view;
-    clear_projection_cache();
-    bool need_snap = changed_view || force_resync || applied_seq > head ||
-                     (!already_known && applied_seq == 0 && head > 0) ||
-                     history_truncated;
+    std::uint64_t resume_after = resume_projection ? client.scanned_seq : applied_seq;
+    std::vector<store::WatchEvent> probe_events;
+    const bool need_snap = changed_view || force_resync || applied_seq > head ||
+        (!already_known && applied_seq == 0 && head > 0) ||
+        (resume_after < head && !store_.poll_watches(resume_after, probe_events).is_ok());
 
-    // The head a resumed window can reach: transactions with no visible records are never
-    // streamed, so when nothing visible follows applied_seq the window is already current.
+    // A wire-2 window can skip invisible transactions. If the whole backlog
+    // is invisible, the hello itself completes catch-up, with no delta due.
     std::uint64_t visible_head = head;
-    if (!need_snap && applied_seq < head && client.client_epoch != 0 &&
-        std::all_of(probe_events.begin(), probe_events.end(),
-                    [this](const store::WatchEvent& ev) {
-                        return !visible_kind(ev.kind) ||
-                               (!opts_.text_session.empty() && ev.key != opts_.text_session);
-                    })) {
-        visible_head = applied_seq;
+    if (!need_snap && applied_seq < head && client_epoch != 0) {
+        bool hidden_only = true;
+        for (auto& ev : probe_events) {
+            if (!visible_kind(ev.kind) ||
+                (!opts_.text_session.empty() && ev.key != opts_.text_session)) continue;
+            if (resume_projection && ev.kind == kKindSessionTranscript && ev.op == store::HistoryOp::Put) {
+                const auto prev = projected_.find(ev.key);
+                if (prev != projected_.end() &&
+                    wire::project_transcript(view, ev.value, !opts_.text_session.empty()) &&
+                    prev->second == ev.value) continue;
+            }
+            hidden_only = false;
+            break;
+        }
+        if (hidden_only) {
+            visible_head = applied_seq;
+            resume_after = head;
+        }
     }
     store::Writer ws;
     ws.u8(need_snap ? 0 : 1);
@@ -754,8 +773,8 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
         rs = send_snapshot(client);
     } else {
         client.stream_seq = applied_seq;
-        client.scanned_seq = applied_seq;
-        rs = send_delta_range(client, applied_seq);
+        client.scanned_seq = resume_after;
+        rs = send_delta_range(client, resume_after);
     }
     if (!rs.is_ok()) return rs;
     // The hello counts as seen only once its reply is queued (sent, or in the outbox ahead of
@@ -1152,7 +1171,7 @@ void ServerSync::clear_link_buffers_unlocked() {
     for (auto& [ch, fb] : rx_frames_) fb.buf.clear();
     // The window resends unanswered commands. Never judge an old link's held
     // commands against a later hello, even for the same client and epoch.
-    clear_projection_cache();
+    // Retain the bounded projection until the next hello checks its owner and cursor.
     for (auto& [id, client] : clients_) {
         client.hello_seen = false;
         client.parked.clear();
@@ -1382,6 +1401,8 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     std::lock_guard<std::mutex> g(mu_);
     clients_ = std::move(restored_clients);
     blobs_ = std::move(restored_blobs);
+    projection_owner_ = {};
+    clear_projection_cache();
     stream_client_.clear();
     if (!active_conn_id_ && !transport_.connection_id()) active_conn_id_ = saved_link;
     const auto current = current_link_unlocked();
@@ -1404,7 +1425,6 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     buffered_conn_id_ = current;
     stalled_cmd_ = std::move(restored_stalled);
     rx_frames_ = std::move(restored_rx);
-    clear_projection_cache();
     outbox_ = std::move(restored_outbox);
     outbox_bytes_ = 0;
     for (const auto& [ch, q] : outbox_) {

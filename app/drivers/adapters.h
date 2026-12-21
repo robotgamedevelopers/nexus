@@ -105,6 +105,11 @@ public:
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
+    std::string encode_grok_billing();
+    // Once per run of refused prompts, the manager can request one fresh
+    // billing reading before delivering an otherwise untyped prompt error.
+    bool grok_defer_refusal(const proto::Error& error, std::uint64_t now_ms, std::string& query);
+    std::optional<proto::Error> grok_finish_refusal(std::uint64_t now_ms, bool failed = false);
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -259,6 +264,17 @@ private:
     std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
     std::uint64_t reply_turn_ = 0;
+    std::uint64_t grok_billing_seq_ = 0;
+    std::string grok_billing_pending_;
+    bool grok_reading_current_ = false;
+    bool grok_credits_out_ = false;
+    std::optional<std::uint64_t> grok_reset_;
+    std::optional<std::uint64_t> grok_failed_prompt_;
+    bool grok_may_recheck_ = false;
+    bool grok_rechecked_ = false;
+    std::optional<proto::Error> grok_refusal_;
+    std::uint64_t grok_refused_ms_ = 0;
+    std::string agy_reply_prefix_;
     std::string claude_message_id_;
     std::set<std::string> claude_reported_messages_;
     std::string codex_turn_id_;

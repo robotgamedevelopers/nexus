@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/own_time.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
 #include "app/broker/registry_tool.h"
@@ -22,6 +23,7 @@
 #endif
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -523,34 +525,127 @@ const std::set<std::string>& cached_host_ssh_key_algorithms() {
 
 }  // namespace
 
-bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
-                              const std::string& how_to_stop, std::string& out_id, std::string& why) {
-    out_id.clear();
-    why.clear();
-    if (ai_name.empty()) { why = "empty caller ai"; return false; }
-    if (what.empty() || what.size() > 200) { why = "what must be 1 to 200 bytes"; return false; }
-    if (!valid_until(until)) { why = "until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ"; return false; }
-    if (how_to_stop.size() > 400) { why = "how_to_stop must be at most 400 bytes"; return false; }
-    std::lock_guard<std::mutex> lock(mu_);
-    out_id = "own-" + std::to_string(++next_id_);
-    items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
+namespace {
+constexpr char kWorkHeader[] = "nexus-owned-work 1";
+}
+
+// Only explicit declarations go to the journal. Automatic SSH tracking includes
+// command fragments and is scoped to the live broker and its job table.
+OwnedWorkLedger::OwnedWorkLedger(const std::string& dir, const house::Disk& disk) {
+    if (dir.empty()) return;
+    disk_ = disk;
+    journal_ = dir + "/owned-work";
+    std::string bytes;
+    if (!disk_.read(journal_, &bytes)) {
+        const auto names = disk_.list(dir);
+        ready_ = std::find(names.begin(), names.end(), "owned-work") == names.end();
+        return;
+    }
+    const auto lines = house::completeLines(bytes);
+    if (lines.empty()) return;
+    ready_ = false;
+    if (lines.front() != kWorkHeader) return;
+    std::vector<OwnedWorkItem> active;
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        auto fields = house::parseRecord(lines[i]);
+        const auto& ai = fields["ai"];
+        const auto& id = fields["id"];
+        if (ai.empty() || id.rfind("own-", 0) != 0) return;
+        if (fields["op"] == "release") {
+            const auto it = std::find_if(active.begin(), active.end(), [&](const OwnedWorkItem& item) {
+                return item.id == id && item.ai_name == ai;
+            });
+            if (it == active.end()) return;
+            active.erase(it);
+            continue;
+        }
+        auto n = own_time_detail::number(std::string_view(id).substr(4));
+        auto at = own_time_detail::number(fields["at"]);
+        auto end = own_time_detail::number(fields["end"]);
+        if (fields["op"] != "declare" || fields["what"].empty() || !at || !end || !n ||
+            *n <= next_id_[ai] || *n == UINT64_MAX) return;
+        next_id_[ai] = *n;
+        active.push_back({id, ai, fields["what"], fields["until"], fields["stop"], *at, *end, true});
+    }
+    items_ = std::move(active);
+    ready_ = true;
+}
+
+bool OwnedWorkLedger::record(const house::Fields& fields, std::string& why) {
+    if (journal_.empty()) return true;
+    if (!ready_ || !disk_.append(journal_, kWorkHeader, house::recordLine(fields), &why)) {
+        ready_ = false;
+        why = "The work ledger is unavailable. Check the server's storage before retrying.";
+        return false;
+    }
     return true;
 }
 
-bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id, std::string& why) {
+bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
+                              const std::string& how_to_stop, std::string& out_id, std::string& why,
+                              std::uint64_t now_ms, std::uint64_t until_ms, bool explicit_declaration) {
+    out_id.clear();
     why.clear();
-    if (id.rfind("own-", 0) != 0) { why = "id must match own-<n>"; return false; }
+    if (ai_name.empty()) { why = "empty caller ai"; return false; }
+    if (what.empty() || what.size() > 200) {
+        why = "Say what you own in what: one line of at most 200 bytes.";
+        return false;
+    }
+    if (how_to_stop.size() > 400) {
+        why = "Give how_to_stop as one line of at most 400 bytes.";
+        return false;
+    }
+    if (!valid_until(until)) {
+        why = "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto held = std::count_if(items_.begin(), items_.end(),
+                                    [&](const OwnedWorkItem& item) { return item.ai_name == ai_name; });
+    if (held >= 32) {
+        why = "You hold " + std::to_string(held) + " declarations, the most there may be; release one first "
+              "(nexus_own list shows them).";
+        return false;
+    }
+    const auto id = "own-" + std::to_string(next_id_[ai_name] + 1);
+    if (explicit_declaration && !record({{"op", "declare"}, {"ai", ai_name}, {"id", id}, {"what", what},
+        {"until", until}, {"stop", how_to_stop}, {"at", std::to_string(now_ms)}, {"end", std::to_string(until_ms)}},
+        why)) return false;
+    ++next_id_[ai_name];
+    out_id = id;
+    items_.push_back({id, ai_name, what, until, how_to_stop, now_ms, until_ms, explicit_declaration});
+    return true;
+}
+
+bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id, std::string& why, std::string* what) {
+    why.clear();
+    if (what) what->clear();
+    if (id.rfind("own-", 0) != 0) {
+        why = "Name what to release by the id nexus_own list shows: own-<n>, or ended-work-<n>.";
+        return false;
+    }
     std::lock_guard<std::mutex> lock(mu_);
     for (auto it = items_.begin(); it != items_.end(); ++it) {
-        if (it->id == id) {
-            if (it->ai_name != ai_name) { why = "REFUSED: work item " + id + " is owned by another AI"; return false; }
+        if (it->ai_name == ai_name && it->id == id) {
+            if (it->recorded && !record({{"op", "release"}, {"ai", ai_name}, {"id", id}}, why)) return false;
+            if (what) *what = it->what;
             items_.erase(it);
             return true;
         }
     }
-    why = "unknown work item " + id;
+    // IDs are consecutive per AI. An issued ID absent from the active list was already released.
+    const auto last = next_id_.find(ai_name);
+    if (last != next_id_.end() && id.size() > 4 && id[4] != '0') {
+        std::uint64_t number = 0;
+        const auto end = id.data() + id.size();
+        const auto parsed = std::from_chars(id.data() + 4, end, number);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && number <= last->second) return true;
+    }
+    why = "No declaration " + id + " of yours. nexus_own list shows what you hold.";
     return false;
 }
+
+#include "app/broker/own_ended.inc"
 
 std::vector<OwnedWorkItem> OwnedWorkLedger::list(const std::string& ai_name) const {
     std::lock_guard<std::mutex> lock(mu_);
@@ -575,41 +670,79 @@ bool OwnedWorkLedger::take_ssh_job_own_id(const std::string& ai_name, const std:
     return true;
 }
 
-BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger) {
+BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args, OwnedWorkLedger& ledger,
+                             std::uint64_t now_ms) {
     static const std::set<std::string_view> allowed = {"action", "id", "what", "until", "how_to_stop"};
     static const std::set<std::string_view> spoof = {"ai", "owner", "as"};
     std::string why;
     if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("", "", "own", caller.access_domain(), {}, why);
     std::string action;
-    if (!args.get_string("action", action)) return make_refusal("", "", "own", caller.access_domain(), {}, "nexus_own: action is required");
+    const auto invalid = [&]() {
+        return make_refusal(action, "", "own", caller.access_domain(), {}, "Invalid ledger call: see the tool's schema.");
+    };
+    if (caller.ai_name.empty())
+        return make_refusal("", "", "own", caller.access_domain(), {}, "Ask from a configured nexus AI's conversation.");
+    if (!args.get_string("action", action) || (action != "declare" && action != "release" && action != "list") ||
+        (action == "declare") != (args.find("what") != nullptr) ||
+        (action == "release") != (args.find("id") != nullptr) ||
+        (action != "declare" && (args.find("until") || args.find("how_to_stop")))) return invalid();
     if (action == "declare") {
         std::string what, until, how, id;
-        args.get_string("what", what);
-        args.get_string("until", until);
-        args.get_string("how_to_stop", how);
-        if (!ledger.declare(caller.ai_name, what, until, how, id, why)) {
-            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, "REFUSED: " + why);
-        }
-        return make_ok(action, id, "own.declare", caller.access_domain(), {}, "Declared " + id + ": " + what);
+        if (!args.get_string("what", what) ||
+            (args.find("how_to_stop") && !args.get_string("how_to_stop", how)) ||
+            (args.find("until") && !args.get_string("until", until))) return invalid();
+        const auto refuse = [&](const std::string& reason) {
+            return make_refusal(action, "", "own.declare", caller.access_domain(), {}, reason);
+        };
+        if (what.size() > 200 || what.find_first_not_of(' ') == std::string::npos || has_ctrl_or_nul(what))
+            return refuse("Say what you own in what: one line of at most 200 bytes.");
+        if (args.find("how_to_stop") &&
+            (how.size() > 400 || how.find_first_not_of(' ') == std::string::npos || has_ctrl_or_nul(how)))
+            return refuse("Give how_to_stop as one line of at most 400 bytes.");
+        std::uint64_t until_ms = 0;
+        if (args.find("until") && (until.empty() || !own_until(until, now_ms, until_ms)))
+            return refuse("Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.");
+        if (!ledger.declare(caller.ai_name, what, until, how, id, why, now_ms, until_ms, true)) return refuse(why);
+        std::string txt = "Declared " + id + ": " + what +
+            ". It stays on your ledger, across restarts, until you release it (nexus_own release " + id + ")";
+        if (until_ms) txt += "; at " + own_time(until_ms) + " your next turn asks you about it";
+        return make_ok(action, id, "own.declare", caller.access_domain(), {}, txt + ".");
     }
     if (action == "release") {
-        std::string id;
-        args.get_string("id", id);
-        if (!ledger.release(caller.ai_name, id, why)) return make_refusal(action, id, "own.release", caller.access_domain(), {}, why);
-        return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + id);
-    }
-    if (action == "list") {
-        const auto items = ledger.list(caller.ai_name);
-        std::string txt = "In flight for " + caller.ai_name + (items.empty() ? ": (none)" : ":\n");
-        for (const auto& it : items) {
-            txt += "- " + it.id + ": " + it.what;
-            if (!it.until.empty()) txt += " (until " + it.until + ")";
-            if (!it.how_to_stop.empty()) txt += " [stop: " + it.how_to_stop + "]";
-            txt += "\n";
+        std::string id, what, txt;
+        if (!args.get_string("id", id)) return invalid();
+        const bool ended = id.rfind("ended-work-", 0) == 0;
+        const std::size_t prefix = ended ? 11 : 4;
+        if ((!ended && id.rfind("own-", 0) != 0) || id.size() <= prefix || id[prefix] == '0' ||
+            id.find_first_not_of("0123456789", prefix) != std::string::npos) return invalid();
+        if (ended) {
+            txt = ledger.release_ended(caller.ai_name, id);
+            if (txt.rfind("No notice ", 0) == 0)
+                return make_refusal(action, id, "own.release", caller.access_domain(), {}, txt);
+        } else {
+            if (!ledger.release(caller.ai_name, id, why, &what))
+                return make_refusal(action, id, "own.release", caller.access_domain(), {}, why);
+            txt = what.empty() ? id + " was released already." : "Released " + id + ": " + what + ".";
         }
-        return make_ok(action, "", "own.list", caller.access_domain(), {}, std::move(txt));
+        return make_ok(action, id, "own.release", caller.access_domain(), {}, std::move(txt));
     }
-    return make_refusal(action, "", "own", caller.access_domain(), {}, "nexus_own: unknown action '" + action + "'");
+    const auto items = ledger.list(caller.ai_name);
+    const auto ended = ledger.ended_list(caller.ai_name);
+    std::string txt = "[nexus: your ledger]";
+    if (!ended.empty()) txt += "\n" + ended;
+    if (!items.empty()) txt += "\nWhat you left running:";
+    for (const auto& it : items) {
+        txt += "\n- " + it.id + ": " + it.what + " (declared " + own_time(it.at_ms);
+        if (it.until_ms) {
+            txt += it.until_ms <= now_ms ? ", past its until time " : ", until ";
+            txt += own_time(it.until_ms);
+        }
+        txt += "). To stop: " + (it.how_to_stop.empty() ? std::string("not given") : it.how_to_stop) +
+               ". Its state now: unknown to nexus, which cannot see it; check it before starting it again";
+    }
+    if (items.empty() && ended.empty()) txt += "\nNothing is in flight.";
+    txt += "\nYour presence: on duty.";
+    return make_ok(action, "", "own.list", caller.access_domain(), {}, std::move(txt));
 }
 
 #if !defined(_WIN32)

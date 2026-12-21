@@ -58,6 +58,34 @@ public:
     }
 };
 
+void test_explicit_local_restore() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "restore: initialize home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "restore: add peers");
+    std::uint64_t sender = 0, local = 0, remote = 0;
+    check(bus.open_session("emma", sender).ok && bus.open_session("rowan", local, "main").ok,
+          "restore: open sessions");
+    check(bus.send(SendRequest{sender, {}, "rowan", "Hello", "Only once", {}, {}}).status.ok &&
+              bus.dispatch_session(local).delivered_messages == 1, "restore: deliver original mail");
+    check(bus.archive_session(local).ok && !bus.restore_session(local, "emma").ok &&
+              !bus.restore_session(0, "rowan").ok, "restore: reject mismatched and missing sessions");
+    check(bus.restore_session(local, "rowan").ok &&
+              bus.restore_session(local, "rowan").code == "session_already_open",
+          "restore: reject an already open session");
+    const auto state = bus.snapshot();
+    const auto* restored = find_session(state, local);
+    check(restored && !restored->archived && restored->slug == "main" &&
+              state.continuing_sessions.at(restored->ai_uid) == local, "restore: original endpoint continues");
+    check(bus.dispatch_session(local).attempted_messages == 0 && sink.delivered.size() == 1,
+          "restore: do not replay prompt");
+    check(bus.open_session("rowan", remote, {}, "other").ok && bus.archive_session(remote).ok &&
+              !bus.restore_session(remote, "rowan").ok, "restore: reject remote endpoint");
+}
+
 void test_peer_mail_passes_held_peer_timer() {
     MemoryStoreBackend store;
     ManualClock clock(1'796'000'000'000ull);
@@ -211,7 +239,8 @@ void test_failed_start_finish_commit() {
     check(!report.status.ok && report.status.code == "write_failed" && report.attempted_messages == 1 &&
           report.wake_failed_messages == 0 && report.failure_detail == "driver unavailable",
           "finish failure: surface storage failure with driver detail and no committed wake failure");
-    check(bus.delivery_status("alpha", receipt.message_id).find("awaiting confirmation") != std::string::npos,
+    check(bus.delivery_status("alpha", receipt.message_id) ==
+              "QUEUED at 2026-11-30T00:53:20Z: given to beta's driver, for its next turn.",
           "finish failure: durable state still pending");
     check(bus.dispatch_session(to).attempted_messages == 0, "finish failure: no immediate duplicate");
 }
@@ -493,7 +522,9 @@ void test_duty_availability_and_friend_notes() {
     check(bus.set_duty("rowan", Duty::On, {}, {}, r1, &fresh_summary).ok, "set duty On");
     check(fresh_summary.empty(), "fresh un-replied session suppressed return summary");
     check(bus.dispatch_session(r1).status.ok, "dispatch r1"); // delivers held_rc & marks r1 replied
-    check(bus.delivery_status("emma", held_rc.message_id).rfind("DELIVERED", 0) == 0, "held message delivered after On duty");
+    check(bus.delivery_status("emma", held_rc.message_id) ==
+              "DELIVERED at " + utc_time(clock.now_ms()) + ": rowan was given it in a turn.",
+          "held message delivered after On duty");
 
     // Put rowan off duty again, seed Collaborator availability, send 2 msgs, resume -> ReturnSummary!
     bus.set_availability("emma", RuntimeAvailability{false, true, 1'796'003'600, 0, false, {}, false, 0, bit(NoteKind::Stopped)});
@@ -765,12 +796,16 @@ void test_reconcile_and_wake_failures() {
     sink.next_kind = WakeDeliveryOutcome::Kind::FailedStart;
     const DispatchReport rep1 = bus.dispatch_session(auth_s);
     check(rep1.wake_failed_messages == 1 &&
-          bus.delivery_status("emma", m1.message_id).rfind("WAKE FAILED", 0) == 0,
+          bus.delivery_status("emma", m1.message_id) ==
+              "QUEUED at 2026-11-30T00:53:20Z: given to rowan's driver, for its next turn."
+              " WAKE FAILED at 2026-11-30T00:53:20Z: rowan's driver could not be started for it;"
+              " nexus starts it again for what waits.",
           "wake_failed preserved with detail");
 
     sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
     check(bus.dispatch_session(auth_s).attempted_messages == 1, "wake_failed message retried into TakenPending");
-    check(bus.delivery_status("emma", m1.message_id).find("awaiting confirmation") != std::string::npos,
+    check(bus.delivery_status("emma", m1.message_id) ==
+              "QUEUED at 2026-11-30T00:53:20Z: given to rowan's driver, for its next turn.",
           "TakenPending reports awaiting confirmation");
 
     // Capable archive + Reconcile Negative moves message to continuing session (r2)!
@@ -1915,6 +1950,35 @@ void test_stopped_before_driver_handoff() {
           "available stop: held from send time, never reported as given to the driver");
 }
 
+void test_wildcard_peer_replies() {
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusOptions options;
+    options.auto_dispatch = true;
+    BusEngine bus(store, clock, scanner, sink, options);
+    std::uint64_t sender = 0, first = 0, second = 0;
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok &&
+          bus.add_ai("emma").ok && bus.add_ai("rowan").ok &&
+          bus.open_session("emma", sender).ok && bus.open_session("rowan", first).ok &&
+          bus.open_session("rowan", second).ok, "wildcard: setup");
+    store.inject_conflict_once();
+    const auto mail = bus.send(SendRequest{sender, "emma", "nexus-rowan-*", "review", "both tabs", {}, {}, true});
+    check(mail.status.ok && sink.delivered.empty(), "wildcard: MCP returns before the driver pump");
+    BusEngine reopened(store, clock, scanner, sink);
+    const auto a = reopened.messages_for_session(first);
+    const auto b = reopened.messages_for_session(second);
+    check(a.size() == 1 && b.size() == 1 && a.front().id == mail.message_id && b.front().id == mail.message_id &&
+          a.front().seq != b.front().seq, "wildcard: one durable record per tab after retry and reopen");
+    check(reopened.dispatch_session(second).delivered_messages == 1 &&
+          reopened.dispatch_session(first).delivered_messages == 1, "wildcard: independent turn acceptance");
+    for (auto tab : {first, second}) {
+        const auto reply = reopened.send(SendRequest{tab, "rowan", "emma", "re", "done", mail.message_id, {}, true});
+        check(reply.status.ok && reply.target_session == sender, "wildcard: both tabs may reply to the same id");
+    }
+}
+
 void test_stop_during_peer_handoff() {
     using Kind = WakeDeliveryOutcome::Kind;
     for (Kind kind : {Kind::BusyRetryLater, Kind::FailedStart, Kind::DispatchedPendingConfirm, Kind::AcceptedInTurn}) {
@@ -1943,7 +2007,10 @@ void test_stop_during_peer_handoff() {
         sink.conflict_on_finish = nullptr;
         check(report.attempted_messages == 2, "stop race: both messages claimed");
         if (kind == Kind::DispatchedPendingConfirm) {
-            check(bus.delivery_status("emma", before.message_id).find("awaiting confirmation") != std::string::npos,
+            check(bus.delivery_status("emma", before.message_id) ==
+                      "QUEUED at 2026-11-30T00:53:20Z: given to rowan's driver, for its next turn."
+                      " STOPPED: the person stopped rowan, so that turn opens only once the person prompts rowan."
+                      " There is no need to send it again.",
                   "stop race: no premature decision during asynchronous handoff");
             sink.probe_result = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
             check(bus.on_driver_exit(recipient).ok, "stop race: reconcile definitive rejection");
@@ -2067,6 +2134,7 @@ void test_stop_and_stay_stopped(bool fault) {
 }
 
 int main() {
+    test_explicit_local_restore();
     test_failed_start_finish_commit();
     test_peer_mail_passes_held_peer_timer();
     test_due_batch_preserves_order();
@@ -2125,6 +2193,7 @@ int main() {
     test_archive_is_one_way();
     test_refused_stored_ai_names_are_reported();
     test_stopped_before_driver_handoff();
+    test_wildcard_peer_replies();
     test_stop_during_peer_handoff();
     test_stop_and_stay_stopped(false);
     test_stop_and_stay_stopped(true);

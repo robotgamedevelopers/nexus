@@ -320,8 +320,7 @@ void test_pending_dash_perimeter_snapping_all_64_steps() {
 
 
 // v1 #1206 (v1.0.58): one-symbol inline math ($\to$) draws as its character anywhere in a text step,
-// not only at its end. Ported from v1 tests/window/test_chat_links.cpp latexSymbols, adapted to v2's
-// broader inline-math rendering (docs/ui-spec 4.4.10): currency and code keep their bytes.
+// per docs/ui-spec 4.4.10. Currency, code and equations keep their bytes.
 void test_inline_math_symbol_anywhere_1206() {
     const auto drawn = [](const std::string& md) {
         auto blocks = parse_transcript_markdown(99, md, false, false);
@@ -584,7 +583,7 @@ void test_transcript_slot_rich_display_and_search_offsets() {
     CHECK(first.line_count == 6);
     CHECK(transcript.viewport_line(0) == "literal $\\gets$");
     CHECK(transcript.viewport_line(1) == "Bounds");
-    CHECK(transcript.viewport_line(2) == "• a ≤ b");
+    CHECK(transcript.viewport_line(2) == "• $a \\leq b$");
     CHECK(transcript.viewport_line(3) == "    $\\gets$");
     CHECK(transcript.viewport_line(4) == "~~~");
     CHECK(transcript.viewport_line(5) == "Use a ` $\\to$ then →.");
@@ -766,8 +765,8 @@ void test_issue_1098_image_quote_rich_copy_and_math() {
     auto blocks = parse_transcript_markdown(77, md, false, false);
     CHECK(blocks.size() == 4);
     CHECK(blocks[0].kind == TranscriptBlockKind::Heading && blocks[0].rendered_text == "Findings");
-    CHECK(blocks[1].rendered_text.find("≤") != std::string::npos);
-    CHECK(blocks[1].rendered_text.find("→ ∞") != std::string::npos);
+    // UI spec 4.4.10 leaves equations as typed, even with known commands.
+    CHECK(blocks[1].rendered_text == "Cost check $5 vs $10 and bound $x \\le 12\\text{k} \\to \\infty$.");
     CHECK(blocks[1].rendered_text.find("$5") != std::string::npos);  // currency left intact!
     CHECK(blocks[2].kind == TranscriptBlockKind::ImagePoster);
 
@@ -1747,7 +1746,11 @@ void test_transcript_viewport_anchors_hide_toggle() {
     const auto toggled = transcript.viewport(hidden, 100, pitch * 2);
     CHECK(toggled.scroll_y == pitch);
     CHECK(transcript.viewport_line(toggled.first_line) == "surviving");
+    CHECK(transcript.hide_anchor() == 2);
     CHECK(transcript.viewport(shown, 100, pitch * 2).scroll_y == 2 * pitch);
+    CHECK(transcript.hide_anchor() == 2);
+    transcript.set_scroll_y(pitch);
+    CHECK(!transcript.hide_anchor());
 }
 
 void test_transcript_slot_virtualizes_a_long_reply() {
@@ -1875,6 +1878,81 @@ void test_r243_streaming_command_ordering() {
     }
     CHECK(idx_pre < blocks.size() && idx_model < blocks.size() && idx_usage < blocks.size() && idx_post < blocks.size());
     CHECK(idx_pre < idx_model && idx_model < idx_usage && idx_usage < idx_post);
+}
+
+void test_archived_session_picker() {
+    WindowShell shell({}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 720.0f, 500.0f);
+    TabState tab;
+    tab.tab_id = 4;
+    tab.session_id = 12;
+    tab.title = "Emma";
+    CHECK(shell.open_tab(tab).is_ok());
+    CHECK(shell.set_tab_sessions(4, {12}).is_ok());
+    auto& draft = shell.draft_for_session(12);
+    draft.text = "/load";
+    draft.caret = draft.selection_anchor = 5;
+    draft.held_text = "held";
+    CHECK(!shell.open_session_loader(4, true).is_ok());
+    bool available = false;
+    std::vector<ArchivedSession> records;
+    std::vector<std::uint64_t> requests;
+    shell.set_session_loader_handlers([&](std::uint64_t id, std::vector<ArchivedSession>& out) {
+        CHECK(id == 4);
+        out = records;
+        return available ? Status::ok() : Status::failed("disconnected");
+    }, [&](std::uint64_t id, std::uint64_t session) {
+        CHECK(id == 4 && !shell.session_loader_open());
+        requests.push_back(session);
+        return Status::ok();
+    });
+    CHECK(!shell.open_session_loader(4, true).is_ok());
+    CHECK(!shell.session_loader_open() && draft.text == "/load");
+    available = true;
+    CHECK(shell.open_session_loader(4, true).is_ok());
+    CHECK(draft.text.empty() && draft.caret == 0 && draft.selection_anchor == 0 && draft.held_text == "held");
+    CHECK(shell.is_prompt_suppressed());
+    const auto empty = shell.render_active_frame();
+    bool title = false, no_sessions = false;
+    for (std::size_t i = 0; i < empty.cmd_count; ++i) {
+        title |= empty.cmds[i].text == "Load Session";
+        no_sessions |= empty.cmds[i].text == "No archived sessions";
+    }
+    CHECK(title && no_sessions);
+    CHECK(shell.key_press(KeyEvent{KeyCode::Enter}, 1).kind == UiActionKind::None);
+    CHECK(shell.key_press(KeyEvent{KeyCode::Escape}, 2).kind == UiActionKind::DismissModal);
+    CHECK(requests.empty() && !shell.is_prompt_suppressed());
+    records = {{3, "Older"}, {3, "Duplicate"}};
+    CHECK(!shell.open_session_loader(4).is_ok());
+    records = {{3, "Older"}, {9, "Recent"}};
+    draft.text = "leave this";
+    CHECK(shell.open_session_loader(4).is_ok());
+    const auto frame = shell.render_active_frame();
+    Rect older{}, recent{};
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        if (frame.cmds[i].text == "Older") older = frame.cmds[i].rect;
+        if (frame.cmds[i].text == "Recent") recent = frame.cmds[i].rect;
+        CHECK(frame.cmds[i].text != "✓");
+    }
+    CHECK(recent.h > 0 && recent.y < older.y);
+    (void)shell.key_press(KeyEvent{KeyCode::Up}, 3);
+    KeyEvent repeated{KeyCode::Enter};
+    repeated.repeated = true;
+    (void)shell.key_press(repeated, 4);
+    CHECK(requests.empty());
+    CHECK(shell.key_press(KeyEvent{KeyCode::Enter}, 5).action_id == "session.load");
+    CHECK(requests.size() == 1 && requests[0] == 3);
+    CHECK(shell.tab_strip().active_tab()->session_id == 12 && draft.text == "leave this");
+    CHECK(shell.open_session_loader(4).is_ok());
+    (void)shell.render_active_frame();
+    (void)shell.click(recent.x + 1, recent.y + 1, 6, false, true);
+    CHECK(requests.size() == 1);
+    shell.release_session_menu_pointer(recent.x + 1, recent.y + 1, 7);
+    CHECK(requests.size() == 2 && requests.back() == 9);
+    CHECK(shell.open_session_loader(4).is_ok());
+    CHECK(shell.set_tab_sessions(4, {12, 9}).is_ok());
+    (void)shell.key_press(KeyEvent{KeyCode::Enter}, 8);
+    CHECK(requests.size() == 2 && shell.tab_strip().active_tab()->session_id == 9);
 }
 
 void test_account_menu_preview() {
@@ -3921,6 +3999,7 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_archived_session_picker();
     test_account_menu_preview();
     test_session_menu_navigation_undo();
     test_client_session_selection_in_one_ai_tab();

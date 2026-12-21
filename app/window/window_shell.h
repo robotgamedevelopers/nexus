@@ -53,6 +53,11 @@ enum class TabMenuKind : std::uint8_t {
     AccountServerDialog,
 };
 
+struct ArchivedSession {
+    std::uint64_t id = 0;
+    std::string label;
+};
+
 struct SessionArchiveTarget {
     std::uint64_t session_id = 0;
     std::string label;
@@ -105,6 +110,14 @@ public:
     [[nodiscard]] Status step_session(std::uint64_t tab_id, int direction, double now_sec = 0.0, bool wrap = true);
     std::uint64_t pending_session(std::uint64_t tab_id) const noexcept;
     void cancel_session_selection();
+
+    // Listing returns a complete snapshot. The host selects the restored
+    // session only after authoritative confirmation.
+    using LoaderListFn = std::function<Status(std::uint64_t, std::vector<ArchivedSession>&)>;
+    using LoaderRestoreFn = std::function<Status(std::uint64_t, std::uint64_t)>;
+    void set_session_loader_handlers(LoaderListFn list, LoaderRestoreFn restore);
+    [[nodiscard]] Status open_session_loader(std::uint64_t tab_id, bool clear_draft = false);
+    bool session_loader_open() const noexcept;
 
     // Only the host can authorize the switch. Preview never changes keyboard
     // focus, the selected account, or the conversation.
@@ -200,6 +213,7 @@ public:
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
     void clear_composing_text() noexcept;
     bool transcript_find_open() const noexcept;
+    const TranscriptFindBar* active_transcript_find() const noexcept;
     bool insert_transcript_find_text(std::string_view text);
     UiAction key_press(const KeyEvent& ev, double now_sec);
 
@@ -316,6 +330,15 @@ private:
     };
     std::optional<TranscriptDrag> transcript_drag_;
     SessionTranscript* active_viewport_transcript() noexcept;
+    void sync_transcript_find();
+    struct SavedFind {
+        std::string query;
+        std::size_t selection_anchor = 0;
+        std::size_t caret = 0;
+        bool focused = false;
+        bool open = false;
+    };
+    std::map<std::uint64_t, SavedFind> session_find_;
     std::optional<TranscriptFindBar> transcript_find_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
@@ -343,6 +366,16 @@ private:
         std::string title;
     };
 
+    struct SessionLoader {
+        std::uint64_t tab_id;
+        std::vector<ArchivedSession> rows;
+        std::size_t highlighted = 0;
+        std::size_t first_visible = 0;
+    };
+    std::optional<SessionLoader> session_loader_;
+    LoaderListFn loader_list_;
+    LoaderRestoreFn loader_restore_;
+    UiAction commit_session_load(std::uint64_t id, double now_sec);
     ArchiveTargetFn archive_target_;
     ArchiveSubmitFn archive_submit_;
     std::optional<PendingArchive> pending_archive_;

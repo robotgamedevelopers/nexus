@@ -38,6 +38,8 @@ public:
     void exhausted();
     void answered();
     void throttled(std::optional<std::uint64_t> reset_at_s);
+    bool awaits_person() const { return awaits_person_; }
+    void person_prompted() { awaits_person_ = false; }
     void account_changed();
 
     bool out() const { return out_; }
@@ -61,6 +63,7 @@ public:
 
 private:
     bool out_ = false;
+    bool awaits_person_ = false;
     std::uint64_t reset_at_ = 0;
     std::string out_account_;
     std::uint64_t reported_ = 0;

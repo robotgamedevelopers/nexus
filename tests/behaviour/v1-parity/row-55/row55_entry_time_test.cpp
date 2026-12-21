@@ -239,6 +239,11 @@ bool v1_store_keeps_each_entry_time(const std::string& dir) {
         EXPECT(at_ms_of(t[i]) == rows[i].at_ms_read,
                rows[i].name + ": at_ms " + std::to_string(at_ms_of(t[i])) + " != " + std::to_string(rows[i].at_ms_read));
     }
+    const auto snapshot = mig::encode_v1_snapshot_file(2, mig::encode_v1_snapshot_payload(st));
+    mig::V1StoreState reopened;
+    EXPECT(mig::parse_v1_store_bytes(snapshot, true, {}, false, reopened).ok(), "reopen migrated snapshot");
+    EXPECT(reopened.sessions.count(1) != 0 && reopened.sessions.at(1).transcript == t,
+           "snapshot preserves each entry and its timestamp");
     return ok;
 }
 
@@ -276,6 +281,8 @@ bool v2_store_two_entries_stamped_increasing(const std::string&) {
     }
     sync_ns::SessionTranscriptSequencer seq(*store);
     EXPECT(seq.append_streaming_ai(7, 100, "first sealed reply").is_ok(), "append");
+    const auto first = seq.entries_for(7);
+    EXPECT(seq.append_streaming_ai(7, 100, " continued").is_ok(), "continue growing text");
     EXPECT(seq.seal_growing_text_before_command(7, "/usage: 12k tokens").is_ok(), "seal");
     const auto rec = store->get(sync_ns::kKindSessionTranscript, "7");
     if (!rec) {
@@ -294,9 +301,16 @@ bool v2_store_two_entries_stamped_increasing(const std::string&) {
         return false;
     }
     if (entries.size() == 2) {
+        EXPECT(first.size() == 1 && at_ms_of(first.front()) == at_ms_of(entries[0]),
+               "growth and sealing preserve the original stamp");
         EXPECT(at_ms_of(entries[0]) != 0 && at_ms_of(entries[1]) != 0, "both stamped when stored");
         EXPECT(at_ms_of(entries[0]) <= at_ms_of(entries[1]), "stored order is time order");
     }
+    auto truncated = rec->value;
+    if (!truncated.empty()) truncated.pop_back();
+    EXPECT(!sync_ns::decode_synced_transcript(store_ns::ByteSpan(truncated.data(), truncated.size()), sid, open_turn,
+                                              entries),
+           "a partial timestamp is refused");
     return ok;
 }
 

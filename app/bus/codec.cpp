@@ -449,6 +449,7 @@ void write_meta_records(Writer& w, const BusState& s) {
     for (const auto& kv : s.interrupted_turns) { w.rec("INT"); w.u(kv.first); w.u(kv.second); }
     for (const auto& occ : s.fired_occurrences) { w.rec("FIRED"); w.s(occ); }
     for (const auto& n : s.session_notices) { w.rec("NOTICE"); w.s(n); }
+    for (const auto& kv : s.kinds_off_by_ai) { w.rec("NOTEOFF"); w.s(kv.first); w.u(kv.second); }
     for (const auto& kv : s.stopped) { w.rec("STOP"); w.s(kv.first); w.u(kv.second); }
 }
 
@@ -581,6 +582,12 @@ Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
             BoardNote bn;
             if (!read_board_fields(r, bn)) return bad("malformed BOARD");
             out.board.push_back(std::move(bn));
+        } else if (tag == "NOTEOFF") {
+            std::string ai;
+            std::uint64_t mask = 0;
+            if (!r.s(ai) || !r.u(mask) || ai.empty() || ai != ascii_lower(ai) ||
+                mask >= bit(NoteKind::Count) ||
+                !out.kinds_off_by_ai.emplace(ai, static_cast<KindsOff>(mask)).second) return bad("malformed NOTEOFF");
         } else if (tag == "STOP") {
             std::string ai; std::uint64_t since = 0;
             if (!(r.s(ai) && r.u(since)) || ai.empty() || ai != ascii_lower(ai)) return bad("malformed STOP");

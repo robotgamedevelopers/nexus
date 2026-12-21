@@ -122,7 +122,7 @@ struct RuntimeAvailability {
 
 struct FriendStatus {
     std::string name;
-    std::string state = "configured"; // working, idle, down, configured
+    std::string state = "configured"; // working, idle, stopped, down, configured
     std::vector<std::string> children;
     std::string goal, model, effort, harness, account;
     bool out_of_credits = false;
@@ -147,8 +147,8 @@ struct FriendStatus {
 };
 
 enum class NoteKind : std::uint8_t {
-    Working, Stopped, Credits, CreditsLow, Online, Account, Model, Human, Goal, Compaction, AiAdded, AiRemoved,
-    Restart, Delivery, WakeFromOthers, Blocked, Count
+    Working, TurnEnded, SessionBroke, OffDuty, Stopped, Credits, CreditsLow, Online, Account, Model, Goal, Compaction,
+    AiAdded, AiRemoved, Restart, Delivery, WakeFromOthers, Blocked, Count
 };
 using KindsOff = std::uint32_t;
 constexpr KindsOff bit(NoteKind k) { return KindsOff(1) << static_cast<unsigned>(k); }
@@ -162,6 +162,7 @@ struct FriendEvent {
     std::size_t flips = 0;
     std::size_t returned = 0;
     std::optional<std::size_t> children_at_event;
+    std::string cause;
 };
 
 struct Undelivered {
@@ -218,6 +219,7 @@ struct SendRequest {
     std::string body;
     std::string reply_to;
     std::string upstream_id;
+    bool peer_tool = false; // Native MCP uses the sending AI's outside roster.
 };
 
 struct [[nodiscard]] SendReceipt {
@@ -348,6 +350,7 @@ struct BusState {
     // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms.
     // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.
     std::map<std::string, std::uint64_t> stopped;
+    std::map<std::string, KindsOff> kinds_off_by_ai; // lower(ai) -> durable friend note filter
 };
 
 // What the bus half of the person's blank slate did (BusEngine::stop_by_person; v1 Hub::blankSlate).

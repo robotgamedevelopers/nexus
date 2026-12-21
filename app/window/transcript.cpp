@@ -234,6 +234,18 @@ bool advance_markdown_fence(std::string_view line, MarkdownFence& state) noexcep
     return true;
 }
 
+// The complete alias vocabulary from v1 latexSymbols (UI spec 4.4.10).
+std::string_view math_symbol(std::string_view command) noexcept {
+    static constexpr std::pair<std::string_view, std::string_view> symbols[] = {
+        {"\\to", "→"}, {"\\rightarrow", "→"}, {"\\leftarrow", "←"}, {"\\gets", "←"}, {"\\leftrightarrow", "↔"},
+        {"\\Rightarrow", "⇒"}, {"\\times", "×"}, {"\\le", "≤"}, {"\\leq", "≤"}, {"\\ge", "≥"}, {"\\geq", "≥"},
+        {"\\ne", "≠"}, {"\\neq", "≠"}, {"\\approx", "≈"}, {"\\pm", "±"}, {"\\cdot", "·"}, {"\\infty", "∞"}};
+    for (const auto& [name, glyph] : symbols) {
+        if (command == name) return glyph;
+    }
+    return {};
+}
+
 std::string replace_math_spans(std::string_view in) {
     std::string out;
     out.reserve(in.size());
@@ -248,39 +260,20 @@ std::string replace_math_spans(std::string_view in) {
             ++span;
             continue;
         }
-        if (in[i] == '\\' && i + 1 < in.size() && in[i + 1] == '$') {
-            out.append(in.substr(i, 2));
-            i += 2;
-            continue;
-        }
-        if (in[i] == '$') {
-            const bool dbl = (i + 1 < in.size() && in[i + 1] == '$');
-            const std::size_t dlen = dbl ? 2u : 1u;
-            const std::size_t start = i + dlen;
-            // Currency heuristic: `$5` or `$10` (digit immediately after opening `$` with no closing `$` math tokens)
-            if (start < in.size() && in[start] != ' ') {
-                const std::size_t close = dbl ? in.find("$$", start) : in.find('$', start);
-                if (close != std::string_view::npos && close > start &&
-                    (span == code.end() || close < span->open)) {
-                    const std::string_view body = in.substr(start, close - start);
-                    const bool looks_currency =
-                        !dbl && body.find('\\') == std::string_view::npos &&
-                        std::all_of(body.begin(), body.end(), [](char ch) {
-                            return (ch >= '0' && ch <= '9') || ch == '.' || ch == ',' || ch == ' ';
-                        });
-                    const bool followed_by_digit =
-                        !dbl && (close + 1 < in.size()) && (in[close + 1] >= '0' && in[close + 1] <= '9');
-                    if (!looks_currency && !followed_by_digit && body.back() != ' ') {
-                        // v1 #1206 parity: a span nothing converts (unknown command, plain $x$)
-                        // keeps its dollars, exactly as written.
-                        const std::string rendered = render_math_unicode(body);
-                        if (rendered == trim_copy(body)) out.append(in.substr(i, close + dlen - i));
-                        else out += rendered;
-                        i = close + dlen;
-                        continue;
-                    }
+        if (in[i] == '$' && i + 1 < in.size() && in[i + 1] == '\\') {
+            auto escape = i;
+            while (escape && in[escape - 1] == '\\') --escape;
+            const auto close = in.find('$', i + 1);
+            if ((i - escape) % 2 == 0 && close != in.npos &&
+                (span == code.end() || close < span->open)) {
+                const auto glyph = math_symbol(in.substr(i + 1, close - i - 1));
+                if (!glyph.empty()) {
+                    out.append(glyph);
+                    i = close + 1;
+                    continue;
                 }
             }
+            // A nonmatching close may itself open the next symbol.
         }
         out.push_back(in[i]);
         ++i;
@@ -545,48 +538,8 @@ std::size_t ReplyImageCache::held_bytes() const noexcept {
 }
 
 std::string render_math_unicode(std::string_view latex_source) {
-    std::string s(latex_source);
-    struct Sub {
-        const char* from;
-        const char* to;
-    };
-    static constexpr Sub subs[] = {
-        {"\\leftrightarrow", "↔"}, {"\\Rightarrow", "⇒"}, {"\\rightarrow", "→"}, {"\\leftarrow", "←"},
-        {"\\leq", "≤"},            {"\\geq", "≥"},         {"\\neq", "≠"},         {"\\gets", "←"},
-        {"\\to", "→"},             {"\\le", "≤"},         {"\\ge", "≥"},         {"\\ne", "≠"},
-        {"\\approx", "≈"},         {"\\equiv", "≡"},      {"\\times", "×"},      {"\\cdot", "·"},
-        {"\\pm", "±"},             {"\\div", "÷"},        {"\\infty", "∞"},      {"\\alpha", "α"},
-        {"\\beta", "β"},           {"\\gamma", "γ"},      {"\\delta", "δ"},      {"\\epsilon", "ε"},
-        {"\\theta", "θ"},          {"\\lambda", "λ"},     {"\\mu", "μ"},         {"\\pi", "π"},
-        {"\\sigma", "σ"},          {"\\omega", "ω"},      {"\\Delta", "Δ"},      {"\\Omega", "Ω"},
-        {"\\sum", "∑"},            {"\\prod", "∏"},       {"\\int", "∫"},
-    };
-    for (const Sub& rule : subs) {
-        std::size_t pos = 0;
-        const std::size_t flen = std::strlen(rule.from);
-        const std::size_t tlen = std::strlen(rule.to);
-        while ((pos = s.find(rule.from, pos)) != std::string::npos) {
-            const auto end = pos + flen;
-            if (end < s.size() && ((s[end] >= 'a' && s[end] <= 'z') || (s[end] >= 'A' && s[end] <= 'Z'))) {
-                pos = end;
-            } else {
-                s.replace(pos, flen, rule.to);
-                pos += tlen;
-            }
-        }
-    }
-    for (const char* cmd : {"\\text{", "\\mathrm{"}) {
-        std::size_t pos = 0;
-        const std::size_t clen = std::strlen(cmd);
-        while ((pos = s.find(cmd, pos)) != std::string::npos) {
-            const std::size_t end = s.find('}', pos + clen);
-            if (end == std::string::npos) break;
-            const std::string inner = s.substr(pos + clen, end - (pos + clen));
-            s.replace(pos, end - pos + 1, inner);
-            pos += inner.size();
-        }
-    }
-    return trim_copy(s);
+    const auto glyph = math_symbol(latex_source);
+    return std::string(glyph.empty() ? latex_source : glyph);
 }
 
 namespace {
@@ -635,12 +588,6 @@ TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person
         }
         b.image_alt.clear();
         b.image_path.clear();
-    }
-    if (!from_person && trimmed.size() >= 4 && trimmed.rfind("$$", 0) == 0 &&
-        trimmed.substr(trimmed.size() - 2) == "$$") {
-        b.kind = TranscriptBlockKind::MathDisplay;
-        b.rendered_text = render_math_unicode(trimmed.substr(2, trimmed.size() - 4));
-        return b;
     }
     const auto draw_text = [&](std::string_view raw) {
         // A person's bubble draws what was typed (v1 #1206): no math conversion.
@@ -1097,7 +1044,14 @@ void SessionTranscript::finish_ai_turn(std::uint64_t turn_id) {
     }
 }
 
+void SessionTranscript::set_details_open(std::size_t index, bool open) {
+    if (open) open_details_.insert(index);
+    else open_details_.erase(index);
+}
+
 void SessionTranscript::clear() {
+    open_details_.clear();
+    hide_anchor_.reset();
     preloaded_reply_images_.clear();
     poster_references_.clear();
     poster_layout_.clear();
@@ -1252,8 +1206,7 @@ void SessionTranscript::index_lines(std::size_t entry_index, std::string_view te
             if (kind == TranscriptBlockKind::ListItem) rendered = marker ? content.substr(0, marker) : "• ";
             if (kind == TranscriptBlockKind::Quote) rendered = "│ ";
             const auto& block_text = block.rendered_text;
-            if (kind == TranscriptBlockKind::ImagePoster || kind == TranscriptBlockKind::ImageFallback ||
-                kind == TranscriptBlockKind::MathDisplay) {
+            if (kind == TranscriptBlockKind::ImagePoster || kind == TranscriptBlockKind::ImageFallback) {
                 rendered += block_text;
             } else {
                 std::size_t start_text = 0;
@@ -1359,6 +1312,7 @@ void SessionTranscript::set_scroll_y(float y) noexcept {
     if (!std::isfinite(y)) return;
     scroll_y_ = std::max(0.0f, y);
     following_latest_ = false;
+    hide_anchor_.reset();
 }
 
 void SessionTranscript::scroll_to(float y, float max_y) noexcept {
@@ -1372,6 +1326,7 @@ void SessionTranscript::scroll_to(float y, float max_y) noexcept {
 
 void SessionTranscript::jump_to_latest() noexcept {
     scroll_y_ = 0.0f;
+    hide_anchor_.reset();
     following_latest_ = true;
     unread_tail_ = false;
 }
@@ -1497,6 +1452,10 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
         const auto old_line = viewport_line_at(scroll_y_);
         anchor = viewport_lines_[old_line];
         anchor_offset = scroll_y_ - viewport_row_top(old_line);
+        if (filter_changed && hide_anchor_ && *hide_anchor_ != anchor->entry_index) {
+            anchor = IndexedLine{*hide_anchor_, 0, 0, TranscriptBlockKind::Paragraph};
+            anchor_offset = 0.0;
+        }
     }
     // A growing number can become a list marker. Its preceding soft space
     // then becomes a two-byte CRLF, shifting selection offsets in that tail.
@@ -1630,6 +1589,12 @@ TranscriptViewport SessionTranscript::viewport(const HideModeConfig& cfg, float 
     }
     const double y = following_latest_ ? max_scroll : std::clamp<double>(scroll_y_, 0.0, max_scroll);
     const auto first = viewport_row_at(y);
+    if (anchor && filter_changed) {
+        // When Hide removes the old top row, the surviving row now anchors
+        // the next toggle. This also accounts for clamping near the bottom.
+        if (first < count) hide_anchor_ = viewport_lines_[first].entry_index;
+        else hide_anchor_.reset();
+    }
     const auto end = std::min(count, viewport_row_at(std::nextafter(y + height, y)) + 1);
     return {first, end, count, static_cast<float>(y), static_cast<float>(max_scroll)};
 }
@@ -1803,6 +1768,14 @@ void SessionTranscript::adopt_synced_content(SessionTranscript&& next) {
                a.continues == b.continues && a.answer == b.answer && a.from_person == b.from_person &&
                a.peer == b.peer && a.compaction == b.compaction && a.text == b.text;
     };
+    const auto retained = [&](std::size_t i) {
+        return i < entries_.size() && i < next.entries_.size() && same_entry(entries_[i], next.entries_[i]);
+    };
+    for (auto it = open_details_.begin(); it != open_details_.end();) {
+        if (retained(*it)) ++it;
+        else it = open_details_.erase(it);
+    }
+    if (hide_anchor_ && !retained(*hide_anchor_)) hide_anchor_.reset();
     if (viewport_columns_ != 0 &&
         (indexed_entries_ > next.entries_.size() ||
          !std::equal(entries_.begin(), entries_.begin() + indexed_entries_, next.entries_.begin(), same_entry))) {
@@ -2021,6 +1994,8 @@ TranscriptHandoverState SessionTranscript::export_handover() const {
 }
 
 void SessionTranscript::restore_handover(const TranscriptHandoverState& st) {
+    open_details_.clear();
+    hide_anchor_.reset();
     preloaded_reply_images_.clear();
     poster_references_.clear();
     poster_layout_.clear();

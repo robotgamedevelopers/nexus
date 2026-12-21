@@ -18,7 +18,7 @@ DEFAULT_WINDOW_COMMANDS = [
     ui.command("palette.open", "Open Command Palette", "Command+P", "window", "palette.open"),
     ui.command("tab.new_terminal", "New Terminal", "Command+T", "tabs", "open_terminal"),
     ui.command("tab.new_session", "New AI Session", "Command+N", "sessions", "new_session"),
-    ui.command("session.load", "Load Session", "Command+L", "sessions", "open_session_loader"),
+    ui.command("session.load", "Load session", "Command+L", "sessions", "open_session_loader"),
     ui.command("tab.close", "Close Tab or Archive Session", "Command+W", "tabs", "close_tab"),
     ui.command("tab.prev", "Previous Tab", "Command+ArrowLeft", "tabs", "tab_prev"),
     ui.command("tab.next", "Next Tab", "Command+ArrowRight", "tabs", "tab_next"),
@@ -39,9 +39,9 @@ _SLASH_COMMANDS = {
     "/clear": ("clear", 0),
     "/close": ("unavailable", 1),
     "/compact": ("compact", 0),
-    "/goal": ("unavailable", -1),
+    "/goal": ("goal", -1),
     "/help": ("help", 0),
-    "/load": ("unavailable", 0),
+    "/load": ("load", 0),
     "/logout": ("unavailable", 0),
     "/loud": ("loud", 0),
     "/merge": ("unavailable", 0),
@@ -86,6 +86,9 @@ def route_slash_command(text):
         return {"op": "notice", "args": ["/close takes nothing after it but all: /close all closes every session of this AI."]}
     if verb == "/logout" and args:
         return {"op": "notice", "args": ["/logout takes nothing after it: it logs out of this conversation's account."]}
+    if op == "goal":
+        text = text.strip()[len(verb):].strip()
+        return {"op": op, "args": [text] if text else []}
     if op in ["name", "new"]:
         return {"op": op, "args": [" ".join(args)] if args else []}
     if op == "unavailable":
@@ -93,6 +96,8 @@ def route_slash_command(text):
     # The v1 server applies a person's stop to the sessions of this AI.
     if op in ["usage", "agents", "stop", "help"]:
         return {"op": op, "args": []}
+    if op == "load" and args:
+        return {"op": "notice", "args": ["/load takes nothing after it: it opens this AI's archived sessions, as Command-L does."]}
     if op == "quit" and args:
         return {"op": "notice", "args": ["/quit takes nothing after it: type /quit alone to quit this window."]}
     if op in ["clear", "compact"] and args:
@@ -123,6 +128,8 @@ def test_route_slash_command():
         ("/stop", "stop", []),
         ("  /clear  ", "clear", []),
         ("/clear extra", "notice", ["Use /clear on its own."]),
+        ("/goal", "goal", []),
+        ("/goal work  on this", "goal", ["work  on this"]),
         ("/compact", "compact", []),
         ("/compact now", "notice", ["Use /compact on its own."]),
         ("/quit", "quit", []),
@@ -270,7 +277,7 @@ def dispatch_composer_command(text, active_tab_kind = "ai", primary_ai = False):
         return {"handled": False}
     if len(words) != 1:
         return {"handled": True, "command": "session.load", "intent": "show_notice", "args": {
-            "text": "Use /load to choose an archived session.",
+            "text": "/load takes nothing after it: it opens this AI's archived sessions, as Command-L does.",
         }}
     result = _open_session_loader(active_tab_kind, primary_ai)
     if result["intent"] == "open_session_loader":
@@ -352,7 +359,16 @@ def _session_key_result(intent, repeat = False):
         return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
     return {"handled": True, "command": "session." + intent, "intent": intent, "args": {}}
 
-def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = [], overlay_open = False, session_menu_open = False, session_menu_repeats = True, session_window_keys = _SESSION_WINDOW_KEYS, session_menu_keys = _SESSION_MENU_KEYS, primary_ai = False, session_loader = None):
+# The archive question is keyboard-only. Reject button declarations before
+# issuing an archive intent, even if the selected conversation is clean.
+def archive_question_spec(label, config = {}):
+    dialog = config.get("modals", {}).get("archive_session", {})
+    if "buttons" in dialog:
+        return {"ok": False, "error": 'a modal has no buttons: Enter answers it and Escape backs out; take "buttons" out'}
+    name = label or config.get("ui_text", {}).get("session_unnamed", "new session")
+    return {"ok": True, "title": dialog.get("title", "Archive {session}?").replace("{session}", name)}
+
+def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = [], overlay_open = False, session_menu_open = False, session_menu_repeats = True, session_window_keys = _SESSION_WINDOW_KEYS, session_menu_keys = _SESSION_MENU_KEYS, primary_ai = False, session_loader = None, session_label = "", config = {}):
     norm = _translate_chord(chord, mac_mode)
     loader_open = session_loader != None and active_tab_kind == "ai" and not primary_ai
     session_menu_open = session_menu_open and active_tab_kind == "ai" and not loader_open
@@ -363,6 +379,11 @@ def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False,
             return _session_key_result(intent, repeat and (not step or not session_menu_repeats))
 
     result = _dispatch_window_key(norm, active_tab_kind, repeat, custom_bindings, surfaces, overlay_open, session_window_keys, primary_ai, session_loader, loader_open)
+    if result.get("intent") == "archive_session":
+        question = archive_question_spec(session_label, config)
+        if not question["ok"]:
+            return {"handled": True, "intent": "show_notice", "args": {"text": question["error"]}}
+        result["args"] = {"title": question["title"]}
     if not session_menu_open or result.get("intent") == "window.rescue":
         return result
     if result.get("intent") in ["tab_prev", "tab_next"]:
@@ -408,6 +429,8 @@ def _dispatch_window_key(norm, active_tab_kind, repeat, custom_bindings, surface
                 return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
             if cmd["id"] == "session.load":
                 return _open_session_loader(active_tab_kind, primary_ai)
+            if handler == "close_tab" and active_tab_kind == "ai":
+                return {"handled": True, "command": cmd["id"], "intent": "archive_session", "args": {}}
             return {"handled": True, "command": cmd["id"], "intent": cmd["handler_intent"], "args": {}}
 
     if norm in custom_bindings:
@@ -460,7 +483,7 @@ def test_session_switch_keys():
         fail("terminal must keep its Alt+Down")
     if dispatch_key("ArrowUp")["handled"] or dispatch_key("Command+Enter")["handled"]:
         fail("closed menu must leave prompt navigation and submit alone")
-    for chord, intent in [("Command+N", "new_session"), ("Command+W", "close_tab"), ("Command+2", "select_tab")]:
+    for chord, intent in [("Command+N", "new_session"), ("Command+W", "archive_session"), ("Command+2", "select_tab")]:
         passed = dispatch_key(chord, session_menu_open = True)
         if passed["intent"] != intent or not passed.get("close_session_menu"):
             fail("session menu must pass " + chord + " to the workspace")
@@ -505,6 +528,15 @@ def _session_body():
 
 def render_ai_session(_ctx = None):
     return ui.surface("nexus.ai.session", "AI session", root = _session_body())
+
+def _theme_overrides(theme):
+    tabs = theme["tab_style"]
+    return {
+        "tab_style.height": tabs["height"],
+        "tab_style.tab_height": tabs["tab_height"],
+        "tab_style.selected_opacity": tabs["selected_opacity"],
+        "ui_palette.bg0": theme["palette"]["bg0"],
+    }
 
 def render_workspace(state, surfaces = [], palette_open = False, palette_query = "", theme_layer = {}):
     idiom = state.get("idiom", "desktop")
@@ -595,9 +627,19 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
         icon = "layout",
         watches = ["workspace/", "sprint/", "fleet/", "a7/"],
         commands = DEFAULT_WINDOW_COMMANDS,
-        theme_overrides = {"tab_style.height": theme["tab_style"]["height"], "tab_style.tab_height": theme["tab_style"]["tab_height"]},
+        theme_overrides = _theme_overrides(theme),
         root = ui.column(children, gap = 0, key = "ws.root"),
     )
+
+def test_workspace_theme_overrides():
+    layer = {"ui_colors": {"background": "#101112"}, "tab_style": {"selected_opacity": 0.75}}
+    override = render_workspace({"tabs": []}, theme_layer = layer)["theme_overrides"]
+    if override["ui_palette.bg0"] != "#101112" or override["tab_style.selected_opacity"] != 0.75:
+        fail("workspace lost the named canvas or selected tab opacity")
+    layer["ui_palette"] = {"bg0": "#20212280"}
+    override = render_workspace({"tabs": []}, theme_layer = layer)["theme_overrides"]
+    if override["ui_palette.bg0"] != "#20212280" or override["tab_style.height"] != 52:
+        fail("workspace must apply the explicit palette last and keep unspecified tab geometry")
 
 def test_workspace_routing_r142_and_responsive():
     s_sprint = ui.surface("sprint.dashboard", "Dashboard", commands = [ui.command("sprint.land", "Land Ready Card", "Command+Shift+L", "sprint")])

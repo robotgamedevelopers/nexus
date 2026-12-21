@@ -6,6 +6,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <cmath>
+#include <ctime>
+#include <cstdio>
 #include <utility>
 
 namespace nexus::app::window {
@@ -29,6 +31,24 @@ const char* tab_group_name(TabGroup g) noexcept {
 }
 
 namespace {
+
+std::string local_clock_text() {
+    const auto now = std::time(nullptr);
+    std::tm local{};
+#if defined(_WIN32)
+    if (localtime_s(&local, &now) != 0) return {};
+#else
+    if (!localtime_r(&now, &local)) return {};
+#endif
+    constexpr const char* days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    constexpr const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    char text[64];
+    std::snprintf(text, sizeof text, "%s %d %s %d:%02d %s", days[local.tm_wday], local.tm_mday,
+                  months[local.tm_mon], (local.tm_hour + 11) % 12 + 1, local.tm_min,
+                  local.tm_hour < 12 ? "AM" : "PM");
+    return text;
+}
 
 int group_rank(TabGroup g) noexcept {
     switch (g) {
@@ -398,6 +418,7 @@ std::vector<TabState> TabStrip::undo_tabs() const {
 }
 
 void TabStrip::replace_all(std::vector<TabState> tabs, std::uint64_t active_id, std::vector<TabState> closed_stack) {
+    lane_ = {};
     tabs_ = std::move(tabs);
     std::stable_sort(tabs_.begin(), tabs_.end(),
                      [](const TabState& a, const TabState& b) { return group_rank(a.group) < group_rank(b.group); });
@@ -426,6 +447,30 @@ const TabState* TabStrip::find_tab(std::uint64_t tab_id) const noexcept {
     return nullptr;
 }
 
+ClockBudget budget_clock(float lane, float selected_width, float advance,
+                         float margin_left, float margin_right) noexcept {
+    const float room = std::max(0.0f, lane - selected_width);
+    const float right = std::clamp(margin_right, 0.0f, room);
+    const float left = std::clamp(margin_left, 0.0f, room - right);
+    const float width = std::clamp(advance, 0.0f, std::max(0.0f, room - right - left));
+    return {left, right, width, std::max(0.0f, lane - (left + right + width))};
+}
+
+float reveal_offset(float previous, float left, float right, float lane_width) noexcept {
+    return std::min(left, std::max(previous, right - lane_width));
+}
+
+TabRect StripLayout::clipped_tab(const TabRect& tab) const noexcept {
+    TabRect clipped = tab;
+    clipped.x = std::clamp(tab.x, lane_x, lane_x + lane_width);
+    clipped.w = std::max(0.0f, std::min(tab.x + tab.w, lane_x + lane_width) - clipped.x);
+    return clipped;
+}
+
+void TabStrip::scroll_by(float delta) noexcept {
+    if (std::isfinite(delta)) lane_.offset = std::max(0.0f, lane_.offset + delta);
+}
+
 StripLayout TabStrip::compute_layout(const ChromeConfig& cfg, float viewport_w, SafeInsets safe, FormFactor ff) const {
     StripLayout out;
     if (ff == FormFactor::Phone || !cfg.tab_style.show_tabs) {
@@ -445,11 +490,25 @@ StripLayout TabStrip::compute_layout(const ChromeConfig& cfg, float viewport_w, 
     out.header_height = cfg.tab_style.strip_border_height + out.strip_height + out.divider_height;
 
     const float pill_y = out.strip_y + 0.5f * (out.strip_height - out.pill_height);
-    float x = safe.left + ((ff == FormFactor::Tablet) ? cfg.tablet_edge : cfg.tab_style.leading * k);
+    out.lane_x = safe.left;
+    out.lane_width = std::max(0.0f, viewport_w - safe.right - safe.left);
+    float x = (ff == FormFactor::Tablet) ? cfg.tablet_edge : cfg.tab_style.leading * k;
+    float selected_left = 0.0f;
+    float selected_right = 0.0f;
     const float gap = cfg.tab_style.gap * k;
     for (std::size_t i = 0; i < tabs_.size(); ++i) {
         const TabState& t = tabs_[i];
-        const float w = estimate_tab_width(t, cfg, ff);
+        float w = estimate_tab_width(t, cfg, ff);
+        if (t.tab_id == active_tab_id_) {
+            if (!cfg.account_caption.empty()) {
+                out.account_caption = cfg.account_caption;
+                // Match the title advance estimate, allowing room for the button insets and arrow.
+                out.account_width = (8.2f * static_cast<float>(out.account_caption.size()) + 28.0f) * k;
+                w = std::max(w, out.account_width + 2.0f * cfg.tab_style.padding_x * k);
+            }
+            selected_left = x;
+            selected_right = x + w;
+        }
         TabRect r;
         r.tab_id = t.tab_id;
         r.group = t.group;
@@ -470,12 +529,43 @@ StripLayout TabStrip::compute_layout(const ChromeConfig& cfg, float viewport_w, 
         out.show_plus = true;
         out.plus_x = x;
         out.plus_w = cfg.min_touch_target;
+        x += out.plus_w;
+    } else if (!tabs_.empty()) {
+        x -= gap;
+    } else {
+        x = 0.0f;
     }
     // R014: iOS/iPadOS/Android show no clock in the header; macOS/Windows/Linux desktop keeps it.
     if (ff == FormFactor::Desktop && cfg.show_overlay_clock) {
-        out.show_clock = true;
-        out.clock_x = std::max(x + 12.0f, viewport_w - safe.right - 140.0f * k);
+        out.clock_text = cfg.clock_text ? *cfg.clock_text : local_clock_text();
+        out.show_clock = !out.clock_text.empty();
+        if (out.show_clock) {
+            const float advance = std::ceil(static_cast<float>(out.clock_text.size()) * 8.2f * k);
+            const float reserve = cfg.tab_style.reserve_width ? selected_right - selected_left : 0.0f;
+            const auto budget = budget_clock(out.lane_width, reserve, advance,
+                                              cfg.clock_margin_left * k, cfg.clock_margin_right * k);
+            out.lane_width = budget.lane_after;
+            out.clock_x = out.lane_x + out.lane_width + budget.margin_left;
+            out.clock_width = budget.width;
+        }
     }
+    // Reveal in this frame's lane, without fighting manual scrolling on subsequent frames.
+    out.scroll_range = std::max(0.0f, x - out.lane_width);
+    if (tabs_.empty()) {
+        lane_ = {};
+    } else if (lane_.selected_id != active_tab_id_ || lane_.width != out.lane_width ||
+               lane_.selected_right != selected_right) {
+        lane_ = {reveal_offset(lane_.offset, selected_left, selected_right, out.lane_width),
+                 out.lane_width, selected_right, active_tab_id_};
+    }
+    lane_.offset = std::clamp(lane_.offset, 0.0f, out.scroll_range);
+    out.scroll_offset = lane_.offset;
+    const float origin = out.lane_x - out.scroll_offset;
+    for (auto& tab : out.tabs) tab.x += origin;
+    if (out.account_width > 0.0f) {
+        out.account_x = origin + selected_left + cfg.tab_style.padding_x * k;
+    }
+    if (out.show_plus) out.plus_x += origin;
     if (drag_.active && drag_.armed) {
         out.show_drop_marker = true;
         out.drop_marker_x = drag_.marker_x;
@@ -501,7 +591,7 @@ ResponsiveMetrics compute_responsive_metrics(const ChromeConfig& cfg,
     const float usable_w = std::max(60.0f, m.viewport_w - safe.left - safe.right);
     if (ff == FormFactor::Desktop) {
         m.show_tab_strip = cfg.tab_style.show_tabs;
-        m.show_clock = cfg.show_overlay_clock;
+        m.show_clock = cfg.show_overlay_clock && (!cfg.clock_text || !cfg.clock_text->empty());
         m.reply_width_percent = std::clamp(cfg.prompt_width_percent, 10.0f, 100.0f);
         m.person_bubble_max_percent = std::min(50.0f, cfg.person_bubble_max_percent);
         m.panel_width = m.viewport_w * (m.reply_width_percent / 100.0f);

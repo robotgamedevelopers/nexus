@@ -7,6 +7,8 @@
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
 #include "core/window/internal.h"
+#include "src/ui_audio_output.h"
+#include "src/ui_audio_session.h"
 
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
@@ -15,11 +17,13 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <poll.h>
 #include <string>
 #include <thread>
@@ -179,6 +183,112 @@ cp::Status route_window_input(cr::DisplayRuntime& display, Route route) {
     return {};
 }
 
+namespace aw = nexus::app::window;
+
+// No device operations on the Cocoa loop, and no waiting or allocations
+// in AudioQueue's playback-only render callback.
+class DesktopVoice {
+public:
+    ~DesktopVoice() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_one();
+        if (worker_.joinable()) worker_.join();
+    }
+
+    void submit(aw::SynthesizedCue pcm) {
+        std::lock_guard lock(mutex_);
+        session_.setQuiet(false);
+        mixer_.submit(std::move(pcm));
+        session_.request(1);
+        if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+        wake_.notify_one();
+    }
+
+    void silence() {
+        std::lock_guard lock(mutex_);
+        if (session_.quiet()) return;
+        session_.setQuiet(true);
+        mixer_.clear();
+        close_requested_ = true;
+        wake_.notify_one();
+    }
+
+private:
+    using Session = nexus::UiAudioSession;
+    static double now_ms() {
+        return std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
+    }
+
+    static void render(void* context, float* stereo, std::uint32_t frames) {
+        auto& self = *static_cast<DesktopVoice*>(context);
+        std::unique_lock lock(self.mutex_, std::try_to_lock);
+        if (!lock || self.close_requested_ || self.stopping_) {
+            std::fill_n(stereo, frames * 2, 0.f);
+            return;
+        }
+        ++self.renders_;
+        self.mixer_.render(stereo, frames);
+    }
+
+    void run() {
+        using namespace std::chrono_literals;
+        std::unique_lock lock(mutex_);
+        while (!stopping_) {
+            wake_.wait(lock, [&] { return stopping_ || session_.wantsOpen(); });
+            if (stopping_) break;
+            close_requested_ = false;
+            renders_ = 0;
+            lock.unlock();
+            auto output = nexus::openGatedUiAudioOutput({48000, 2},
+                std::getenv(nexus::kUiAudioSilentVariable), nexus::openUiAudioOutput);
+            const bool started = output && output->start(render, this);
+            lock.lock();
+            session_.opened(started, now_ms());
+            if (!started) mixer_.clear();
+            const auto note = session_.note();
+            lock.unlock();
+            if (note == Session::Note::Refused)
+                std::fprintf(stderr, "Nexus.app: %s unavailable\n", nexus::uiAudioOutputBackend());
+            if (note == Session::Note::Recovered)
+                std::fprintf(stderr, "Nexus.app: %s recovered\n", nexus::uiAudioOutputBackend());
+            lock.lock();
+            auto why = Session::Check::Quiet;
+            while (started && !stopping_ && !close_requested_) {
+                // The mixer owns the newest PCM. The session tracks only
+                // whether to open the device and retry an untaken cue.
+                (void)session_.take();
+                const bool woke = wake_.wait_for(lock, 150ms, [&] {
+                    return stopping_ || close_requested_ || session_.waiting();
+                });
+                if (stopping_ || close_requested_) break;
+                why = session_.check(renders_, mixer_.busy(), !woke, now_ms());
+                if (why == Session::Check::Lost) break;
+            }
+            close_requested_ = true;
+            const bool untaken = mixer_.pending();
+            mixer_.discard_playing();
+            lock.unlock();
+            output.reset();
+            lock.lock();
+            if (started) {
+                session_.closed(why, untaken ? 1 : 0);
+                if (!session_.waiting()) mixer_.clear();
+            }
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::thread worker_;
+    Session session_;
+    aw::CueMixer mixer_;
+    std::uint64_t renders_ = 0;
+    bool stopping_ = false, close_requested_ = false;
+};
+
 class RemoteApplicationWindow {
 public:
     static constexpr bool remote = true;
@@ -193,6 +303,24 @@ public:
 
     bool quit_requested() { return client_.window().quit_requested(); }
 
+    void enable_audio(const cw::WindowOptions& options) {
+        auto& audio = client_.window().shell().audio();
+        audio.set_sink([this](aw::CueSlot, aw::SynthesizedCue pcm) { voice_.submit(std::move(pcm)); });
+        // The Apple presenter leaves a registered overlay hidden until
+        // the hotkey is pressed. Registration failure shows it immediately.
+        if (options.global_overlay_hotkey) {
+            NSString* title = [NSString stringWithUTF8String:options.title.c_str()];
+            for (NSWindow* candidate in NSApp.windows) {
+                if (candidate.level == NSStatusWindowLevel && [candidate.title isEqualToString:title] &&
+                    !candidate.isVisible) {
+                    overlay_ = candidate;
+                    startup_pending_ = true;
+                    break;
+                }
+            }
+        }
+    }
+
     bool exchanged_sync(std::uint64_t presented_frame) const {
         return synced_frame_ != 0 && synced_frame_ == presented_frame;
     }
@@ -200,8 +328,15 @@ public:
     cp::Status step(cr::DisplayRuntime& display, const ci::FrameTick& tick) {
         if (auto st = client_.pump(); !st.ok()) return st;
         auto& window = client_.window();
-        if (auto st = route_window_input(display, [&window](const ci::Message& input) {
+        const auto silence_if_needed = [&] {
+            auto& shell = window.shell();
+            if (!shell.client_lock().draws_content() || shell.audio().muted() ||
+                shell.audio().conversation_quiet() || display.presenter().snapshot().rescue_active)
+                voice_.silence();
+        };
+        if (auto st = route_window_input(display, [&](const ci::Message& input) {
                 if (!window.quit_requested()) window.route_input(input.input);
+                silence_if_needed();
                 return cp::Status{};
             }); !st.ok()) return st;
 
@@ -216,6 +351,18 @@ public:
         const auto* sync = window.window_sync();
         synced_frame_ = client_.connected() && sync && sync->ready() && sync->snapshots_applied() > 0
             ? tick.frame_number : 0;
+        if (overlay_ && synced_frame_ && !display.presenter().snapshot().rescue_active &&
+            (startup_pending_ || overlay_visible_ != overlay_.isVisible)) {
+            const bool visible = overlay_.isVisible;
+            const auto cue = visible ? aw::CueSlot::Open :
+                (startup_pending_ ? aw::CueSlot::Startup : aw::CueSlot::Close);
+            overlay_visible_ = visible;
+            startup_pending_ = false;
+            auto& shell = window.shell();
+            const auto now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+            shell.audio().play(cue, shell.client_lock().draws_content(), now);
+        }
+        silence_if_needed();
         return {};
     }
 
@@ -223,6 +370,10 @@ private:
     std::string host_;
     std::uint16_t gateway_port_;
     nexus::core::link::ConnectInfo info_;
+    DesktopVoice voice_;
+    NSWindow* overlay_ = nil;
+    bool overlay_visible_ = false;
+    bool startup_pending_ = false;
     nexus::app::engine::RemoteWindowClient client_;
     std::vector<std::uint8_t> pixels_;
     std::uint64_t synced_frame_ = 0;
@@ -482,6 +633,11 @@ int run_live_window(const EngineConfig& cfg, std::unique_ptr<Session> session, b
     if (auto st = presenter.activate_initial(kWindowOwner); !st.ok()) return failure(st);
 
     auto status = session->start(cfg);
+    if constexpr (Session::remote) {
+        if (status.ok() && !headless && !once &&
+            !nexus::uiAudioSilenced(std::getenv(nexus::kUiAudioSilentVariable)))
+            session->enable_audio(opts);
+    }
     const auto once_deadline = Clock::now() + (Session::remote ? std::chrono::seconds(30) : kFrameBudget);
     for (;;) {
         @autoreleasepool {
