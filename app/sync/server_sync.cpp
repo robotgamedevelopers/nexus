@@ -1,4 +1,5 @@
 #include "wire.h"
+#include "../common/peer_question.h"
 
 #include <algorithm>
 #include <charconv>
@@ -12,6 +13,44 @@ constexpr std::size_t kRxScratchBytes = 64u * 1024u;
 
 bool is_internal_sync_kind(std::string_view kind) noexcept {
     return kind == kSyncDedupKind || kind == kKindPromptOutbox;
+}
+
+// Project a copy at the sync boundary. Never send the source row on a decode failure.
+bool project_transcript(TranscriptView view, store::Bytes& value, bool text_only) {
+    if (!text_only && view == TranscriptView::Full) return true;
+    std::uint64_t sid = 0, open = 0;
+    std::vector<SyncedTranscriptEntry> entries;
+    if (!decode_synced_transcript(value, sid, open, entries)) return false;
+    if (text_only) {
+        // Resuming a flight connection needs the last finished person turn.
+        // Never echo prompts, growing text, tool notices or autonomous turns.
+        std::uint64_t last = 0;
+        for (const auto& e : entries) {
+            if (e.turn_id != open && !e.peer && e.kind == SyncedTranscriptKind::Person)
+                last = e.turn_id;
+        }
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [last](const auto& e) {
+            return !last || e.turn_id != last || e.peer || !e.sealed || e.kind != SyncedTranscriptKind::Ai;
+        }), entries.end());
+        value = encode_synced_transcript(sid, open, entries);
+        return true;
+    }
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        auto& e = entries[i];
+        if (e.peer) {
+            if (e.kind == SyncedTranscriptKind::Person) continue; // incoming bus prompt
+            if (view == TranscriptView::FoldPeers && e.kind == SyncedTranscriptKind::Ai) {
+                const bool last = i + 1 == entries.size() || entries[i + 1].turn_id != e.turn_id;
+                if (!last || !e.sealed || e.turn_id == open || !peer_question(e.text)) continue;
+            }
+        }
+        if (kept != i) entries[kept] = std::move(e);
+        ++kept;
+    }
+    entries.resize(kept);
+    value = encode_synced_transcript(sid, open, entries);
+    return true;
 }
 
 std::string dedup_store_key(const std::string& client_id, std::uint64_t epoch) {
@@ -65,6 +104,7 @@ Status ServerSync::bind_connection(std::uint64_t conn_id, const std::string& cli
 
 void ServerSync::unbind_connection(std::uint64_t conn_id) {
     std::lock_guard<std::mutex> g(mu_);
+    if (conn_id && buffered_conn_id_ == conn_id) clear_link_buffers_unlocked();
     auto it = conn_to_client_.find(conn_id);
     if (it != conn_to_client_.end()) {
         auto lit = live_client_to_conn_.find(it->second);
@@ -259,15 +299,11 @@ void ServerSync::apply_watermark_unlocked(ClientSession& client, std::uint64_t w
     }
 }
 
-// Stage this session's durable dedup record, and drop the records it bounds out: a drained older
-// epoch of the same client_id (every outcome in it was delivered); then, past
-// max_durable_dedup_records, the drained records least recently written; then, if still past it,
-// the undrained records least recently written of clients not connected here. An undrained record
-// is a window that went (crashed or quit) with an outcome it never received; if that window ever
-// came back, a resend of such a seq would run again, so only the cap evicts one, oldest first, and
-// dedup_undrained_evictions_ counts it. An undrained older epoch of the same client_id is trimmed
-// to the acks above its drained mark instead. If only connected clients' records are left over the
-// cap, they are kept and dedup_cap_overflows_ counts it. A wire-1 session (epoch 0) has no record.
+// Stage the durable dedup record for this epoch. Prune drained older epochs and
+// trim acknowledged outcomes from undrained older epochs. Past the soft cap,
+// remove the least recently written drained records. Disconnected windows can
+// still replay unacknowledged commands, so their records must survive restart.
+// A wire-1 session (epoch 0) has no durable record.
 store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSession& cs,
                                                std::vector<std::pair<std::string, std::uint64_t>>& dropped) {
     dropped.clear();
@@ -306,26 +342,8 @@ store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSes
         std::sort(by_age.begin(), by_age.end());
         for (std::size_t i = 0; i < by_age.size() && kept > cap; ++i, --kept) dropped.push_back(by_age[i].second);
         if (kept > cap) {
-            std::vector<std::pair<std::uint64_t, std::pair<std::string, std::uint64_t>>> gone;
-            for (const auto& [k, rec] : durable_dedup_) {
-                if (k == self || k.first == cs.client_id) continue;
-                if (is_drained(rec.drained, rec.last_cmd_seq)) continue;
-                if (live_client_to_conn_.count(k.first) > 0) continue;
-                gone.push_back({rec.touch, k});
-            }
-            std::sort(gone.begin(), gone.end());
-            for (std::size_t i = 0; i < gone.size() && kept > cap; ++i, --kept) {
-                dropped.push_back(gone[i].second);
-                if (dedup_undrained_evictions_++ == 0) {
-                    std::fprintf(stderr, "ServerSync: over max_durable_dedup_records=%zu, evicting the undrained "
-                                 "record of %s#%llu (a window gone with an answer undelivered)\n", cap,
-                                 gone[i].second.first.c_str(), static_cast<unsigned long long>(gone[i].second.second));
-                }
-            }
-        }
-        if (kept > cap) {
             if (dedup_cap_overflows_++ == 0) {
-                std::fprintf(stderr, "ServerSync: %zu dedup records of connected windows exceed "
+                std::fprintf(stderr, "ServerSync: %zu dedup records exceed "
                              "max_durable_dedup_records=%zu; keeping them\n", kept, cap);
             }
         }
@@ -350,6 +368,7 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 }
 
 bool ServerSync::visible_kind(std::string_view kind) const {
+    if (!opts_.text_session.empty() && kind != kKindSessionTranscript) return false;
     return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
 }
 
@@ -384,6 +403,7 @@ void ServerSync::stop() {
         started_ = false;
         conn_to_client_.clear();
         live_client_to_conn_.clear();
+        clear_link_buffers_unlocked();
     }
     if (wid != 0) store_.unwatch(wid);
 }
@@ -411,6 +431,7 @@ void ServerSync::emit_sync_error(Code code, const std::string& msg) {
 }
 
 Status ServerSync::send_snapshot(ClientSession& client) {
+    client.last_transcript.reset();
     std::uint64_t snap_seq = 0;
     std::map<std::string, store::SchemaVersion> snap_kinds;
     std::vector<store::Record> records;
@@ -451,6 +472,9 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         records.reserve(assembled.size());
         for (auto& [rk, rec] : assembled) {
             (void)rk;
+            if (!opts_.text_session.empty() && rec.key != opts_.text_session) continue;
+            if (rec.kind == kKindSessionTranscript && !project_transcript(client.view, rec.value, !opts_.text_session.empty()))
+                return Status::make(Code::Failed, "invalid stored transcript");
             records.push_back(std::move(rec));
         }
         break;
@@ -518,6 +542,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
 }
 
 Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_seq) {
+    if (after_seq != client.scanned_seq) client.last_transcript.reset();
     std::uint64_t head = store_.seq();
     if (after_seq > head) {
         return send_snapshot(client);
@@ -541,8 +566,30 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         while (j < events.size() && events[j].tx_seq == tx) ++j;
 
         std::uint32_t vis_count = 0;
+        std::optional<std::size_t> remember;
         for (std::size_t k = i; k < j; ++k) {
-            if (visible_kind(events[k].kind)) ++vis_count;
+            auto& ev = events[k];
+            if (!visible_kind(ev.kind)) continue;
+            if (!opts_.text_session.empty() && ev.key != opts_.text_session) {
+                ev.kind.clear();
+                continue;
+            }
+            if ((!opts_.text_session.empty() || client.view != TranscriptView::Full) && ev.kind == kKindSessionTranscript) {
+                if (ev.op == store::HistoryOp::Put) {
+                    if (!project_transcript(client.view, ev.value, !opts_.text_session.empty()))
+                        return Status::make(Code::Failed, "invalid transcript update");
+                    // A growing hidden reply would otherwise resend all visible history on every token.
+                    const auto& prev = client.last_transcript;
+                    if (prev && prev->first == ev.key && prev->second == ev.value) {
+                        ev.kind.clear();
+                        continue;
+                    }
+                    remember = k;
+                } else {
+                    client.last_transcript.reset();
+                }
+            }
+            ++vis_count;
         }
         if (vis_count == 0 && client.client_epoch != 0) {
             // Transaction with no visible records: a wire-2 window is never sent one (its batches may
@@ -560,7 +607,7 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         w.u32(vis_count);
         for (std::size_t k = i; k < j; ++k) {
             const auto& ev = events[k];
-            if (!visible_kind(ev.kind)) continue;
+            if (ev.kind.empty() || !visible_kind(ev.kind)) continue;
             {
                 std::lock_guard<std::mutex> kg(kinds_mu_);
                 known_kinds_.insert(ev.kind);
@@ -578,6 +625,12 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         Status s = send_frame_unlocked(kChannelState, std::move(frame));
         if (!s.is_ok()) return s;
 
+        if (remember) {
+            auto& ev = events[*remember];
+            client.last_transcript.reset();
+            if (ev.value.size() <= 2 * 1024 * 1024)
+                client.last_transcript = std::make_shared<const TranscriptCache>(ev.key, std::move(ev.value));
+        }
         client.stream_seq = tx;
         client.scanned_seq = tx;
         prev_store_seq = tx;
@@ -595,6 +648,9 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     bool force_resync = r.u8() != 0;
     std::uint64_t client_epoch = 0;
     if (r.ok() && !r.done()) client_epoch = r.u64();
+    const auto view = r.ok() && !r.done() ? static_cast<TranscriptView>(r.u8()) : TranscriptView::Full;
+    if (view > TranscriptView::FoldPeers)
+        return Status::make(Code::Refused, "unsupported transcript view");
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed WindowHello");
 
     Status bs = check_and_bind_connection_unlocked(client_id);
@@ -614,7 +670,10 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     std::vector<store::WatchEvent> probe_events;
     const bool history_truncated =
         (applied_seq < head) && !store_.poll_watches(applied_seq, probe_events).is_ok();
-    bool need_snap = force_resync || applied_seq > head ||
+    const bool changed_view = client.view != view;
+    client.view = view;
+    client.last_transcript.reset();
+    bool need_snap = changed_view || force_resync || applied_seq > head ||
                      (!already_known && applied_seq == 0 && head > 0) ||
                      history_truncated;
 
@@ -623,7 +682,10 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     std::uint64_t visible_head = head;
     if (!need_snap && applied_seq < head && client.client_epoch != 0 &&
         std::all_of(probe_events.begin(), probe_events.end(),
-                    [this](const store::WatchEvent& ev) { return !visible_kind(ev.kind); })) {
+                    [this](const store::WatchEvent& ev) {
+                        return !visible_kind(ev.kind) ||
+                               (!opts_.text_session.empty() && ev.key != opts_.text_session);
+                    })) {
         visible_head = applied_seq;
     }
     store::Writer ws;
@@ -647,6 +709,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     // anything newer on sync.state). Commands that reached this server before it and were ahead
     // of the record run now, in the order they came, judged against the watermark.
     if (client.client_epoch == 0 || has_watermark) client.hello_seen = true;
+    stream_client_ = client_id;
     return replay_parked_unlocked(client);
 }
 
@@ -713,6 +776,7 @@ Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
         }
         conn_to_client_.erase(it);
     }
+    stream_client_.clear();
     ++links_dropped_;
     std::fprintf(stderr, "nexus sync: %s\n", why);
     transport_.drop_link(why);
@@ -748,6 +812,8 @@ Status ServerSync::handle_resync(store::ByteSpan body) {
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed ResyncRequest");
     Status bs = check_and_bind_connection_unlocked(client_id);
     if (!bs.is_ok()) return bs;
+    // Resync has no view field. Wait for the link's hello before sending history.
+    if (stream_client_ != client_id) return Status::ok();
     ClientSession& client = clients_[client_id];
     client.client_id = client_id;
     client.initialized = true;
@@ -1015,8 +1081,22 @@ Status ServerSync::pump_channel(const std::string& ch) {
     return Status::ok();
 }
 
+void ServerSync::clear_link_buffers_unlocked() {
+    stream_client_.clear();
+    outbox_.clear();
+    outbox_bytes_ = 0;
+    rx_frames_.clear();
+    stalled_cmd_.reset();
+    buffered_conn_id_ = 0;
+}
+
 Status ServerSync::tick() {
     std::lock_guard<std::mutex> g(mu_);
+    // The transport serves one link. Don't flush an old link's frames to its successor.
+    const auto link_id = transport_.connection_id();
+    const auto current_link = link_id ? link_id : active_conn_id_;
+    if (buffered_conn_id_ && buffered_conn_id_ != current_link) clear_link_buffers_unlocked();
+    buffered_conn_id_ = current_link;
     flush_outbox_unlocked();
     Status s = pump_channel(kChannelState);
     if (!s.is_ok()) return s;
@@ -1032,13 +1112,12 @@ Status ServerSync::tick() {
 
     // No new catch-up while sync.state's frames wait: the window is not reading them yet.
     if (!outbox_holds_unlocked(kChannelState)) {
-        std::uint64_t head = store_.seq();
-        for (auto& [id, client] : clients_) {
-            (void)id;
-            if (client.initialized && client.scanned_seq < head) {
-                Status ds = send_delta_range(client, client.scanned_seq);
-                if (!ds.is_ok()) return ds;
-            }
+        // A command can establish a session before its hello supplies a view.
+        // Retained sessions for disconnected windows have no stream on this link.
+        auto it = clients_.find(stream_client_);
+        if (it != clients_.end() && it->second.hello_seen && it->second.scanned_seq < store_.seq()) {
+            Status ds = send_delta_range(it->second, it->second.scanned_seq);
+            if (!ds.is_ok()) return ds;
         }
     }
     flush_outbox_unlocked();
@@ -1085,7 +1164,7 @@ Status ServerSync::save_handover(store::Bytes& out) const {
     w.u32(static_cast<std::uint32_t>(clients_.size()));
     for (const auto& [id, cs] : clients_) {
         w.str(id);
-        w.u8(cs.hello_seen ? 1 : 0);
+        w.u8(static_cast<std::uint8_t>((cs.hello_seen ? 1 : 0) | (static_cast<unsigned>(cs.view) << 1)));
         w.u32(static_cast<std::uint32_t>(cs.parked.size()));
         for (const auto& b : cs.parked) w.bytes(b);
     }
@@ -1176,7 +1255,10 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
         std::uint32_t hc = r.u32();
         for (std::uint32_t i = 0; i < hc && r.ok(); ++i) {
             std::string id = r.str();
-            const bool seen = r.u8() != 0;
+            const auto flags = r.u8();
+            const bool seen = (flags & 1) != 0;
+            const auto view = static_cast<TranscriptView>(flags >> 1);
+            if (view > TranscriptView::FoldPeers) return Status::make(Code::Failed, "bad transcript view");
             std::uint32_t pc = r.u32();
             std::deque<store::Bytes> parked;
             std::size_t parked_bytes = 0;
@@ -1187,6 +1269,7 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
             auto it = restored_clients.find(id);
             if (it != restored_clients.end()) {
                 it->second.hello_seen = seen;
+                it->second.view = view;
                 it->second.parked = std::move(parked);
                 it->second.parked_bytes = parked_bytes;
             }
@@ -1213,6 +1296,13 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
 
     std::lock_guard<std::mutex> g(mu_);
     clients_ = std::move(restored_clients);
+    // A server-only handover keeps its window. With multiple saved sessions
+    // the old format cannot identify the live one, so wait for its hello.
+    stream_client_.clear();
+    if (clients_.size() == 1 && clients_.begin()->second.hello_seen)
+        stream_client_ = clients_.begin()->first;
+    const auto link_id = transport_.connection_id();
+    buffered_conn_id_ = link_id ? link_id : active_conn_id_;
     blobs_ = std::move(restored_blobs);
     stalled_cmd_ = std::move(restored_stalled);
     rx_frames_ = std::move(restored_rx);
@@ -1237,7 +1327,6 @@ std::uint64_t ServerSync::client_last_cmd_seq(const std::string& id) const {
 }
 std::size_t ServerSync::durable_dedup_records() const { std::lock_guard<std::mutex> g(mu_); return durable_dedup_.size(); }
 std::uint64_t ServerSync::dedup_cap_overflows() const { std::lock_guard<std::mutex> g(mu_); return dedup_cap_overflows_; }
-std::uint64_t ServerSync::dedup_undrained_evictions() const { std::lock_guard<std::mutex> g(mu_); return dedup_undrained_evictions_; }
 std::uint64_t ServerSync::cmd_read_stalls() const { std::lock_guard<std::mutex> g(mu_); return cmd_read_stalls_; }
 std::uint64_t ServerSync::sends_deferred() const { std::lock_guard<std::mutex> g(mu_); return sends_deferred_; }
 std::size_t ServerSync::outbox_bytes() const { std::lock_guard<std::mutex> g(mu_); return outbox_bytes_; }

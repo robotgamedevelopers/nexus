@@ -33,6 +33,12 @@ NexusA13EvalLimits to_ffi_limits(const EvalLimits& l) {
     return out;
 }
 
+bool same_compile_limits(const EvalLimits& lhs, const EvalLimits& rhs) {
+    return lhs.max_steps == rhs.max_steps && lhs.max_ticks == rhs.max_ticks &&
+           lhs.max_duration_ms == rhs.max_duration_ms && lhs.max_heap_bytes == rhs.max_heap_bytes &&
+           lhs.max_callstack_depth == rhs.max_callstack_depth;
+}
+
 uint64_t fnv1a_64(const std::string& s) {
     uint64_t h = 14695981039346656037ULL;
     for (char raw_c : s) {
@@ -166,10 +172,71 @@ bool read_file_exact(const std::filesystem::path& path, std::string& out, std::s
         err = "unable to open file: " + path.string();
         return false;
     }
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    out = ss.str();
+    char buffer[8192];
+    out.clear();
+    while (ifs.read(buffer, sizeof(buffer))) {
+        out.append(buffer, sizeof(buffer));
+    }
+    if (ifs.bad() || !ifs.eof()) {
+        err = "unable to read file: " + path.string();
+        return false;
+    }
+    out.append(buffer, static_cast<std::size_t>(ifs.gcount()));
     return true;
+}
+
+bool collect_star_files(
+    const std::filesystem::path& dir,
+    std::vector<std::filesystem::path>& files,
+    std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    const fs::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const auto& path = it->path();
+        const std::string name = path.filename().string();
+        if (name.empty() || name[0] == '.' || path.extension() != ".star") {
+            continue;
+        }
+        if (it->is_regular_file(ec)) {
+            files.push_back(path);
+        } else if (ec) {
+            err = "failed to inspect Starlark file " + path.string() + ": " + ec.message();
+            return false;
+        }
+    }
+    if (ec) {
+        err = "failed reading directory " + dir.string() + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+bool inspect_script_directory(
+    const std::filesystem::path& path, bool allow_missing, bool& exists, std::string& error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto status = fs::symlink_status(path, ec);
+    if (allow_missing && status.type() == fs::file_type::not_found) {
+        exists = false;
+        return true;
+    }
+    if (fs::is_symlink(status)) {
+        status = fs::status(path, ec);
+    }
+    exists = fs::is_directory(status);
+    if (exists) {
+        return true;
+    }
+    if (status.type() == fs::file_type::not_found) {
+        error = "directory does not exist: " + path.string();
+    } else if (ec) {
+        error = "failed to inspect scripts directory " + path.string() + ": " + ec.message();
+    } else {
+        error = "not a directory: " + path.string();
+    }
+    return false;
 }
 
 bool collect_modules_from_dirs(
@@ -185,33 +252,18 @@ bool collect_modules_from_dirs(
     }
 
     std::map<std::string, std::string> by_name;
-    std::error_code ec;
     for (const auto& dir : dirs) {
         if (dir.empty()) {
             continue;
         }
         std::filesystem::path dp(dir);
-        if (!std::filesystem::exists(dp, ec) || !std::filesystem::is_directory(dp, ec)) {
-            err = "directory does not exist: " + dir;
+        bool exists = false;
+        if (!inspect_script_directory(dp, false, exists, err)) {
             return false;
         }
         std::vector<std::filesystem::path> files;
-        for (const auto& entry : std::filesystem::directory_iterator(dp, ec)) {
-            if (ec) {
-                err = "failed reading directory " + dir + ": " + ec.message();
-                return false;
-            }
-            if (!entry.is_regular_file(ec)) {
-                continue;
-            }
-            std::filesystem::path p = entry.path();
-            std::string fname = p.filename().string();
-            if (fname.empty() || fname[0] == '.') {
-                continue;
-            }
-            if (p.extension() == ".star") {
-                files.push_back(p);
-            }
+        if (!collect_star_files(dp, files, err)) {
+            return false;
         }
         std::sort(files.begin(), files.end());
         for (const auto& p : files) {
@@ -1028,6 +1080,10 @@ ReloadResult StarlarkHost::load_modules_locked(
     out.module_count = mod_count;
     out.test_count = res.test_count;
     out.compile_duration_us = elapsed_us;
+    // The previous filesystem fingerprints described the bundle just replaced.
+    last_loaded_stat_stamp_.reset();
+    last_loaded_digest_.reset();
+    rejected_game_tree_.reset();
     return out;
 }
 
@@ -1083,10 +1139,9 @@ bool collect_game_tree_stat_stamp(
     std::string& out_stamp,
     std::string& out_error) {
     namespace fs = std::filesystem;
-    std::error_code ec;
-    const fs::path game_dir = fs::path(repo_root) / "game";
-    if (!fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
-        out_error = "game directory does not exist: " + game_dir.string();
+    const fs::path game_dir = fs::path(repo_root) / "scripts";
+    bool exists = false;
+    if (!inspect_script_directory(game_dir, false, exists, out_error)) {
         return false;
     }
 
@@ -1094,15 +1149,9 @@ bool collect_game_tree_stat_stamp(
     out_files.clear();
     for (const char* sub : kSubdirs) {
         const fs::path d = game_dir / sub;
-        if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
-        for (const auto& entry : fs::directory_iterator(d, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
-            const std::string fname = entry.path().filename().string();
-            if (fname.empty() || fname[0] == '.') continue;
-            if (entry.path().extension() == ".star") {
-                out_files.push_back(entry.path());
-            }
+        if (!inspect_script_directory(d, true, exists, out_error) ||
+            (exists && !collect_star_files(d, out_files, out_error))) {
+            return false;
         }
     }
     std::sort(out_files.begin(), out_files.end());
@@ -1129,21 +1178,15 @@ bool read_game_tree_modules(
     std::string& out_digest,
     std::string& out_error) {
     namespace fs = std::filesystem;
-    std::error_code ec;
     out_modules.clear();
     out_modules.reserve(star_files.size());
     std::string digest_acc = "v1:";
     for (const auto& p : star_files) {
-        std::ifstream ifs(p, std::ios::binary);
-        if (!ifs) {
-            out_error = "failed to read Starlark file: " + p.string();
+        std::string content;
+        if (!read_file_exact(p, content, out_error)) {
             return false;
         }
-        std::string content(
-            (std::istreambuf_iterator<char>(ifs)),
-            std::istreambuf_iterator<char>());
-        const fs::path rel = fs::relative(p, fs::path(repo_root), ec);
-        const std::string rel_s = rel.generic_string();
+        const std::string rel_s = p.lexically_relative(fs::path(repo_root)).generic_string();
         digest_acc += rel_s;
         digest_acc.push_back('\0');
         digest_acc += content;
@@ -1189,11 +1232,11 @@ ReloadResult StarlarkHost::load_game_tree(
     }
     EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
     ReloadResult res = load_modules_locked(modules, eff);
-    last_attempted_stat_stamp_ = stamp;
-    last_attempted_digest_ = digest;
     if (res.ok) {
         last_loaded_stat_stamp_ = std::move(stamp);
         last_loaded_digest_ = std::move(digest);
+    } else {
+        rejected_game_tree_ = RejectedGameTree{std::move(stamp), std::move(digest), eff, res.error};
     }
     return res;
 }
@@ -1236,16 +1279,20 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     if (cur && last_loaded_stat_stamp_.has_value() && stamp == *last_loaded_stat_stamp_) {
         return unchanged_reload(out_changed);
     }
-    if (last_attempted_stat_stamp_.has_value() && stamp == *last_attempted_stat_stamp_) {
-        const std::string prev_err = last_error();
-        if (!prev_err.empty()) {
-            if (out_changed) *out_changed = false;
-            ReloadResult out{};
-            out.ok = false;
-            out.generation = cur ? cur->generation() : 0;
-            out.error = prev_err;
-            return out;
-        }
+    const EvalLimits eff =
+        compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    const bool same_limits = rejected_game_tree_ && same_compile_limits(rejected_game_tree_->limits, eff);
+    const auto report_rejection = [&]() {
+        if (out_changed) *out_changed = false;
+        std::lock_guard<std::mutex> live_lock(live_mu_);
+        last_error_ = rejected_game_tree_->error;
+        ReloadResult out{};
+        out.generation = cur ? cur->generation() : 0;
+        out.error = last_error_;
+        return out;
+    };
+    if (same_limits && stamp == rejected_game_tree_->stat_stamp) {
+        return report_rejection();
     }
 
     // Metadata changed (or first load): read file contents and check content digest before compiling.
@@ -1268,26 +1315,17 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
         last_loaded_stat_stamp_ = std::move(stamp);
         return unchanged_reload(out_changed);
     }
-    if (last_attempted_digest_.has_value() && digest == *last_attempted_digest_) {
-        const std::string prev_err = last_error();
-        if (!prev_err.empty()) {
-            last_attempted_stat_stamp_ = std::move(stamp);
-            if (out_changed) *out_changed = false;
-            ReloadResult out{};
-            out.ok = false;
-            out.generation = cur ? cur->generation() : 0;
-            out.error = prev_err;
-            return out;
-        }
+    if (same_limits && digest == rejected_game_tree_->digest) {
+        rejected_game_tree_->stat_stamp = std::move(stamp);
+        return report_rejection();
     }
 
-    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
     ReloadResult res = load_modules_locked(modules, eff);
-    last_attempted_stat_stamp_ = stamp;
-    last_attempted_digest_ = digest;
     if (res.ok) {
         last_loaded_stat_stamp_ = std::move(stamp);
         last_loaded_digest_ = std::move(digest);
+    } else {
+        rejected_game_tree_ = RejectedGameTree{std::move(stamp), std::move(digest), eff, res.error};
     }
     if (out_changed) *out_changed = res.ok;
     return res;
@@ -1313,7 +1351,6 @@ ReloadResult StarlarkHost::load_from_directory(
         return out;
     }
     ReloadResult res = load_modules_locked(modules, compile_limits);
-    last_attempted_digest_ = digest;
     if (res.ok) {
         last_loaded_digest_ = std::move(digest);
     }
@@ -1349,7 +1386,6 @@ ReloadResult StarlarkHost::reload_if_changed(
 
     if (out_changed) *out_changed = true;
     ReloadResult res = load_modules_locked(modules, compile_limits);
-    last_attempted_digest_ = digest;
     if (res.ok) {
         last_loaded_digest_ = std::move(digest);
     }

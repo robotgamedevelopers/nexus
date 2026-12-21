@@ -5,6 +5,7 @@
 // Renderer, A12 PQ Work Edges, and A13 Starlark + ui_kit + Game S1-S9.
 #pragma once
 
+#include "app/broker/board_bus_host.h"
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
@@ -52,7 +53,7 @@ namespace nexus::app::engine {
 struct EngineConfig {
     std::string state_dir;
     std::string repo_root;
-    // Optional config-driven game tree root (contains game/*.star); populated from NEXUS_GAME_DIR in
+    // Optional config-driven script tree root (contains scripts/<area>/*.star); populated from NEXUS_SCRIPTS_DIR (legacy NEXUS_GAME_DIR) in
     // run_unified_l6_side when empty, and falls back to repo_root if neither is set.
     std::string game_dir;
     [[nodiscard]] const std::string& game_root() const noexcept {
@@ -63,6 +64,7 @@ struct EngineConfig {
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
+    bool fold_peer_talk = false;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
@@ -148,7 +150,8 @@ void rasterize_rendered_frame(
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba,
-    float scale = 1.0f);
+    float scale = 1.0f,
+    std::uint32_t canvas_rgba = 0x13161bffu);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
 class UnifiedServerEngine {
@@ -159,7 +162,13 @@ public:
     UnifiedServerEngine(const UnifiedServerEngine&) = delete;
     UnifiedServerEngine& operator=(const UnifiedServerEngine&) = delete;
 
-    [[nodiscard]] core::platform::Status open(bool is_restart_recovery = false);
+    // A same-parent transfer may supply detached, quiescent drivers after releasing the previous engine's store.
+    // The process host takes ownership of adopted descriptors. Keep the transfer in memory within that parent.
+    [[nodiscard]] core::platform::Status open(
+        bool is_restart_recovery = false,
+        const std::map<std::string, drivers::HandoverProcessState>* live_drivers = nullptr);
+    // Stop engine calls and release borrowed component references before closing.
+    // Close releases the store and reaps drivers still owned by this engine.
     void close();
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
@@ -206,9 +215,9 @@ public:
     std::size_t tick_bus();
     DriverPollSlice last_driver_poll_slice() const noexcept { return driver_polling_.last_slice(); }
 
-    // Dispatches unified Engine + A7 MCP + A13/Game S2/S4/S5/S7 JSON-RPC or verb calls.
+    // Dispatches unified Engine + A7 MCP + A13/Starlark S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
-    // structured Engine/Game commands.
+    // structured Engine/Starlark commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
@@ -258,7 +267,8 @@ private:
         std::string& out_json,
         bool& handled);
 
-    void close_components();
+    [[nodiscard]] core::platform::Status open_components(
+        bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers);
 
     EngineConfig cfg_;
     bool open_ = false;
@@ -315,7 +325,11 @@ private:
 
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
+    std::unique_ptr<broker::BusBoardHost> board_host_;
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
+    std::unique_ptr<broker::TimerPort> broker_timer_port_;
+    std::unique_ptr<broker::DutyHost> duty_host_;
+    std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
     std::unique_ptr<broker::McpServer> broker_;
 
     mutable std::mutex game_mu_;
@@ -420,6 +434,8 @@ private:
     std::string starlark_last_error_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
     std::string unnamed_session_;
+    std::optional<std::uint64_t> ui_layer_version_;
+    std::uint32_t canvas_rgba_ = 0x13161bffu;
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.
@@ -468,7 +484,8 @@ private:
     std::int64_t max_ms,
     const std::string& state_dir,
     bool key_is_new,  // load_or_create_link_key made the key just now: only then may the epoch file be missing
-    bool print_connect = false);
+    bool print_connect = false,
+    const std::string& text_session = {});
 
 // Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)
 // over real Core Layer 4 SSP UDP, executes an RPC sequence over `"nexus.mcp"`, syncs A2 Store
@@ -487,13 +504,27 @@ struct SspClientReport {
     std::string window_backend;
 };
 
-[[nodiscard]] core::platform::Status run_ssp_client_e2e(
+struct SspClientOptions {
+    std::uint16_t gateway_port = 0;
+    std::string text_session;
+    std::string prompt; // empty reads the last completed reply
+    std::int64_t timeout_ms = 30000;
+};
+
+[[nodiscard]] core::platform::Status run_ssp_client(
     const EngineConfig& client_cfg,
     const std::string& server_host,
     std::uint16_t server_port,
     const std::vector<std::uint8_t>& key,
     bool send_shutdown,
-    SspClientReport& out_report);
+    SspClientReport& out_report,
+    const SspClientOptions& options);
+
+inline core::platform::Status run_ssp_client_e2e(
+    const EngineConfig& cfg, const std::string& host, std::uint16_t port,
+    const std::vector<std::uint8_t>& key, bool shutdown, SspClientReport& report) {
+    return run_ssp_client(cfg, host, port, key, shutdown, report, {});
+}
 
 
 struct UnifiedCutoverConfig {

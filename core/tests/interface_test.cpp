@@ -707,6 +707,80 @@ void func_all_families_and_handles() {
     CHECK_OK(s_hs); CHECK_OK(s_ho); CHECK_OK(s_pr); CHECK_OK(s_pn); CHECK_OK(s_wr); CHECK(s_ok);
 }
 
+void func_handover_keeps_outgoing_session_ready() {
+    phase("func_handover_keeps_outgoing_session_ready");
+    Limits limits;
+    limits.io_timeout_ms = 1000;
+    struct Link {
+        explicit Link(const Limits& limits) : core(Role::core, limits), app(Role::application, limits) {}
+
+        platform::Handle core_conn, app_conn;
+        Session core, app;
+    };
+    Link outgoing(limits), candidate(limits);
+    Message got;
+    auto handshake = [&](Link& link) {
+        CHECK_OK(platform::local_pair(link.core_conn, link.app_conn));
+        Message hello;
+        hello.kind = MessageKind::hello;
+        hello.hello = {Side::window, 1, 0, 0, schema_build(), 1, 1};
+        CHECK_OK(link.app.send(link.app_conn, hello));
+        Hello peer;
+        CHECK_OK(link.core.accept_hello(link.core_conn, peer));
+        CHECK_OK(link.app.recv(link.app_conn, got));
+        CHECK(got.kind == MessageKind::hello_reply && got.hello_reply.accepted);
+    };
+    auto mark_ready = [&](Link& link) {
+        Message ready;
+        ready.kind = MessageKind::ready;
+        ready.ready = {Side::window, "drawn"};
+        CHECK_OK(link.app.send(link.app_conn, ready));
+        CHECK_OK(link.core.recv(link.core_conn, got));
+        CHECK(got.kind == MessageKind::ready);
+    };
+    handshake(outgoing);
+    mark_ready(outgoing);
+
+    Message snapshot;
+    snapshot.kind = MessageKind::handover;
+    snapshot.handover = {Side::window, 4, {'d', 'r', 'a', 'f', 't'}};
+    CHECK_OK(outgoing.app.send(outgoing.app_conn, snapshot));
+    CHECK_OK(outgoing.core.recv(outgoing.core_conn, got));
+    CHECK(got.kind == MessageKind::handover && got.handover.generation == 4);
+
+    handshake(candidate);
+    CHECK_OK(candidate.core.send(candidate.core_conn, snapshot));
+    CHECK_OK(candidate.app.recv(candidate.app_conn, got));
+    CHECK(got.kind == MessageKind::handover && got.handover.payload == snapshot.handover.payload);
+    mark_ready(candidate);
+    CHECK(outgoing.core.phase() == Phase::ready && outgoing.app.phase() == Phase::ready);
+
+    // The outgoing window can answer heartbeats while the candidate is ready.
+    Message beat;
+    beat.kind = MessageKind::heartbeat;
+    beat.heartbeat = {Side::window, 9};
+    CHECK_OK(outgoing.core.send(outgoing.core_conn, beat));
+    CHECK_OK(outgoing.app.recv(outgoing.app_conn, got));
+    CHECK(got.kind == MessageKind::heartbeat && got.heartbeat.round == 9);
+    CHECK_OK(outgoing.app.send(outgoing.app_conn, beat));
+    CHECK_OK(outgoing.core.recv(outgoing.core_conn, got));
+    CHECK(got.kind == MessageKind::heartbeat && got.heartbeat.round == 9);
+
+    // Rollback can resume the outgoing window's frame ticks on the same session.
+    candidate.core_conn.reset();
+    CHECK_REFUSED(candidate.app.recv(candidate.app_conn, got), platform::Code::closed);
+    Message tick;
+    tick.kind = MessageKind::frame_tick;
+    tick.frame_tick = {10, 640, 480, 640.0f, 480.0f, 1.0f};
+    CHECK_OK(outgoing.core.send(outgoing.core_conn, tick));
+    CHECK_OK(outgoing.app.recv(outgoing.app_conn, got));
+    CHECK(got.kind == MessageKind::frame_tick && got.frame_tick.frame_number == 10);
+
+    outgoing.core_conn.reset();
+    CHECK_REFUSED(outgoing.app.recv(outgoing.app_conn, got), platform::Code::closed);
+    CHECK(outgoing.app.phase() == Phase::closed);
+}
+
 void unit_slice1_aurora_hardening() {
     // Rescue chord mask matching: superset modifier (e.g. + super) matches; missing required modifier does not.
     RescueChord rc{};
@@ -872,6 +946,7 @@ int main(int argc, char** argv) {
         func_corrupt_oversize_and_truncated_frames();
         func_accept_hello_phase_guard_and_send_transport_failure();
         func_all_families_and_handles();
+        func_handover_keeps_outgoing_session_ready();
         func_slice1_aurora_hardening();
     }
     return check::finish("interface_test");

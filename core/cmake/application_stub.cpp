@@ -127,8 +127,14 @@ int run(interface::Side side, RunOptions* options) {
                     interface::Message req;
                     req.kind = interface::MessageKind::process_request;
                     req.process_request.op = interface::ProcessOp::spawn;
+#if defined(_WIN32)
+                    // The Windows fixture supplies the absolute path of the test program.
+                    req.process_request.executable = cmd;
+                    req.process_request.args = {"held_child"};
+#else
                     req.process_request.executable = "/bin/sh";
                     req.process_request.args = {"-c", cmd};
+#endif
                     req.process_request.held = true;
                     s = session.send(conn, req);
                 }

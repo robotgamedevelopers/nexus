@@ -105,6 +105,9 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     }
     app_conn.reset();
     says.reset();
+#if defined(_WIN32)
+    if (Status s = side.proc.bind_inherited_peer(side.conn); !s.ok()) return s;
+#endif
 
     // The child says IFACE once it has loaded the application, just before the application speaks.
     char buf[64] = {};
@@ -234,7 +237,8 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
                 if (Status s = sibling.session->send(sibling.conn, m); !s.ok()) {
                     ended(pair, sibling, 1 - r, s.what);
                 }
-            } else if (m.kind == interface::MessageKind::process_request && r == 0 && held_ != nullptr) {
+            } else if (m.kind == interface::MessageKind::process_request && r == 0 && held_ != nullptr &&
+                       !sibling.ended) {
                 handle_process_request(pair, side, m.process_request);
             }
         }
@@ -401,25 +405,19 @@ Status ProcessPeer::lend_held_to(PairId pair, held::HeldId id) {
     if (held_ == nullptr) {
         return refuse("lend_held_to: no held manager");
     }
-    auto it = pairs_.find(pair);
-    if (it == pairs_.end() || it->second.sides[0].ended || !it->second.sides[0].session) {
-        return Status{Code::closed, 0, "lend_held_to: server side not connected"};
+    if (!held_->app_connected() || pair != held_host_->active_pair() || !pair_alive(pair)) {
+        return Status{Code::closed, 0, "lend_held_to: application pair is not active and connected"};
     }
-    Side& srv = it->second.sides[0];
+    Side& srv = pairs_.at(pair).sides[0];
     held::HeldInfo hi{};
     if (Status gs = held_->get(id, hi); !gs.ok()) {
         return gs;
     }
     held::LendResult lr{};
     auto send_one = [&](std::size_t slot, platform::native_handle h) -> Status {
-        interface::Message msg{};
-        msg.kind = interface::MessageKind::process_notice;
-        msg.process_notice = {interface::ProcessNoticeOp::lent, id, hi.record.pid, false, 0,
-                              static_cast<std::uint32_t>(slot), ""};
-        msg.handle = platform::Handle(h);
-        const Status s = srv.session->send(srv.conn, msg);
-        (void)msg.handle.release();
-        return s;
+        return send_process_notice(pair, srv,
+                                   {interface::ProcessNoticeOp::lent, id, hi.record.pid, false, 0,
+                                    static_cast<std::uint32_t>(slot), ""}, h);
     };
     auto notify_exit = [&](const held::HeldInfo& exited_info) -> Status {
         const auto& ex = exited_info.record.exit_status;
@@ -428,12 +426,14 @@ Status ProcessPeer::lend_held_to(PairId pair, held::HeldId id) {
     if (Status ls = held_->lend_via(id, send_one, lr, notify_exit); !ls.ok()) {
         return ls;
     }
-    active_held_pair_ = pair;
     return Status{};
 }
 
 void ProcessPeer::handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req) {
-    active_held_pair_ = pair;
+    // A warm app can have requests queued from before its held epoch ended.
+    if (pair != held_host_->active_pair() || !held_->app_connected()) {
+        return;
+    }
     auto fail_notice = [&](const Status& s) {
         (void)send_process_notice(pair, side, {interface::ProcessNoticeOp::failed, req.process_id, 0, false, 0, 0, s.what});
     };
@@ -489,12 +489,17 @@ void ProcessPeer::handle_process_request(PairId pair, Side& side, const interfac
 }
 
 void ProcessPeer::poll_held() {
-    if (held_ == nullptr || !held_->app_connected() || active_held_pair_ == 0) {
+    if (held_ == nullptr) {
         return;
     }
     (void)held_->poll_all();
-    auto it = pairs_.find(active_held_pair_);
-    if (it == pairs_.end() || it->second.sides[0].ended || !it->second.sides[0].session) {
+    if (!held_->app_connected()) {
+        return;
+    }
+    const PairId active_pair = held_host_->active_pair();
+    auto it = pairs_.find(active_pair);
+    if (it == pairs_.end() || it->second.sides[0].ended || it->second.sides[1].ended ||
+        !it->second.sides[0].session) {
         return;
     }
     Side& srv = it->second.sides[0];
@@ -506,7 +511,7 @@ void ProcessPeer::poll_held() {
             continue;
         }
         const auto& ex = info.record.exit_status;
-        if (send_process_notice(active_held_pair_, srv,
+        if (send_process_notice(active_pair, srv,
                                 {interface::ProcessNoticeOp::exited, info.record.id, info.record.pid, ex.signaled, ex.code, 0, ""})
                 .ok()) {
             (void)held_->mark_exit_delivered(info.record.id);

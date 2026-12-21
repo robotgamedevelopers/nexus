@@ -1,6 +1,9 @@
 #include "app/engine/engine.h"
+#include "app/engine/ui_layer_store.h"
 #include "core/window/window.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
@@ -23,7 +26,7 @@ bool expect(bool condition, const char* description) {
 
 bool stock_ai_composer(const ae::EngineConfig& config) {
     ae::UnifiedWindowEngine engine(config);
-    if (!expect(engine.open().ok(), "open stock game tree")) return false;
+    if (!expect(engine.open().ok(), "open stock script tree")) return false;
     auto& shell = engine.shell();
 
     nexus::app::window::TabState tab;
@@ -39,7 +42,7 @@ bool stock_ai_composer(const ae::EngineConfig& config) {
     std::vector<std::uint8_t> rgba;
     cw::TextCaret caret{};
     const auto render = [&](std::uint64_t frame) {
-        return engine.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard", "",
+        return engine.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
                                            frame, 640, 400, rgba, 1.0f, &caret, true).ok();
     };
     const auto type = [&](std::string_view text) {
@@ -80,6 +83,68 @@ bool stock_ai_composer(const ae::EngineConfig& config) {
     return expect(shell.select_tab(2, 0.0).is_ok() && render(6) && (caret.width != 0) &&
                       shell.draft_for_session(101).text == "Cafe" && shell.draft_for_session(202).text == "other",
                   "returning to the first AI restores its own edited draft");
+}
+
+bool live_selected_tab_opacity(const ae::EngineConfig& config) {
+    namespace layer = ae::ui_layer_store;
+    namespace store = nexus::app::store;
+    namespace sync = nexus::app::sync;
+    store::MemFs fs;
+    std::unique_ptr<store::Store> state;
+    if (!expect(store::Store::open(fs, "ui-layer", store::OpenOptions{}, state).is_ok(),
+                "open customization fixture store")) return false;
+
+    sync::MemoryChannelPair link;
+    sync::ServerSync server(*state, link.server_side());
+    ae::UnifiedWindowEngine window(config);
+    if (!expect(server.start().is_ok() && window.open(&link.window_side()).ok(),
+                "open window with a live settings connection")) return false;
+
+    constexpr std::uint32_t width = 160;
+    constexpr std::uint32_t height = 96;
+    std::vector<std::uint8_t> rgba;
+    std::uint64_t frame = 0;
+    const auto paint = [&](std::array<std::uint8_t, 4> expected, const char* description) {
+        if (!expect(server.tick().is_ok(), "sync customization state") ||
+            !expect(window.render_surface_rgba("", "", "", ++frame, width, height, rgba).ok() &&
+                    rgba.size() == width * height * 4u, "render desktop chrome")) return false;
+
+        // Inside the selected pill, left of the label. Select a second pixel
+        // outside the pill to make sure only the highlight is affected.
+        constexpr std::size_t pill = (16 * width + 26) * 4u;
+        constexpr std::size_t header = 16 * width * 4u;
+        return expect(std::equal(expected.begin(), expected.end(), rgba.begin() + pill) &&
+                      rgba[header] == 0 && rgba[header + 1] == 0 && rgba[header + 2] == 0 &&
+                      rgba[header + 3] == 255, description);
+    };
+    const auto put_layer = [&](const std::string& settings) {
+        store::AdditiveRecordBuilder record;
+        record.add_str(settings);
+        return expect(state->transact([&](store::Transaction& tx) {
+            return tx.put(layer::kLayerKind, layer::kLayerKey, record.finish());
+        }).is_ok(), "write customization fixture");
+    };
+    const auto erase_layer = [&]() {
+        return expect(state->transact([](store::Transaction& tx) {
+            return tx.erase(layer::kLayerKind, layer::kLayerKey);
+        }).is_ok(), "remove customization fixture");
+    };
+
+    constexpr std::array<std::uint8_t, 4> stock{67, 98, 128, 255};
+    constexpr std::array<std::uint8_t, 4> opaque{134, 197, 255, 255};
+    constexpr std::array<std::uint8_t, 4> transparent{0, 0, 0, 255};
+    return paint(stock, "use stock selected tab opacity") &&
+           put_layer(R"({"settings":{"tab_style":{"selected_opacity":1}}})") &&
+           paint(opaque, "apply an opaque highlight on the next frame") &&
+           put_layer(R"({"settings":{"tab_style":{"selected_opacity":2}}})") &&
+           paint(opaque, "keep the last good highlight when validation refuses a value") &&
+           put_layer(R"({"settings":{"tab_style":{"selected_opacity":0}}})") &&
+           paint(transparent, "apply a transparent highlight without restarting the window") &&
+           put_layer(R"({"settings":{"tab_style":{}}})") &&
+           paint(stock, "restore stock opacity when the setting is unset") &&
+           put_layer(R"({"settings":{"tab_style":{"selected_opacity":1}}})") &&
+           paint(opaque, "apply a new highlight after resetting") &&
+           erase_layer() && paint(stock, "restore stock opacity when the layer is removed");
 }
 
 bool receive(ci::Session& session, const cp::Handle& connection, ci::Message& message) {
@@ -129,7 +194,7 @@ bool present_tick(ci::Session& session, const cp::Handle& connection, cw::Presen
     std::vector<std::uint8_t> actual;
     std::vector<std::uint8_t> expected;
     if (!expect(presenter.readback_presented(actual_width, actual_height, actual).ok(), "read presented pixels") ||
-        !expect(reference.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard",
+        !expect(reference.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                               "", sequence, width, height, expected, scale).ok(), "render reference") ||
         !expect(actual_width == width && actual_height == height && actual == expected,
                 "match presented RGBA pixels to rendered frame")) return false;
@@ -147,7 +212,7 @@ int main(int argc, char** argv) {
     config.frame_time_override = [](std::uint64_t frame) {
         return ae::AnimationClock::Clock::time_point{} + 17ms * static_cast<std::int64_t>(frame);
     };
-    if (!stock_ai_composer(config)) return 1;
+    if (!stock_ai_composer(config) || !live_selected_tab_opacity(config)) return 1;
     // Match the real window's connecting state without feeding it a server snapshot.
     nexus::app::sync::MemoryChannelPair reference_link;
     ae::UnifiedWindowEngine reference(config);

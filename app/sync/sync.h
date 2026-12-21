@@ -13,6 +13,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -196,6 +197,9 @@ public:
     virtual void on_step(const SyncEvent& ev) = 0;
 };
 
+// An optional WindowHello field. Old windows keep the complete stream.
+enum class TranscriptView : std::uint8_t { Full, HideBus, FoldPeers };
+
 struct ServerOptions {
     SyncVersion version;
     std::size_t max_chunk_bytes = kDefaultChunkBytes;
@@ -224,6 +228,8 @@ struct ServerOptions {
     // If supplied, only these Store kinds are visible to the window. Sync internals
     // stay private regardless of this filter.
     std::function<bool(std::string_view)> expose_kind;
+    // Optional dedicated text listener, scoped by the server to one conversation.
+    std::string text_session;
 };
 
 class ServerSync {
@@ -259,10 +265,8 @@ public:
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
-    // Over the cap with only live records left (kept). See ServerOptions::max_durable_dedup_records.
+    // Pruning attempts that leave durable records above the soft cap.
     std::uint64_t dedup_cap_overflows() const;
-    // Undrained records of windows not connected here, evicted oldest first past the cap.
-    std::uint64_t dedup_undrained_evictions() const;
     // Times sync.cmd reading stopped because a client's held commands reached their bound.
     std::uint64_t cmd_read_stalls() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
@@ -276,7 +280,9 @@ public:
     std::uint64_t deltas_sent() const;
 
 private:
+    using TranscriptCache = std::pair<std::string, store::Bytes>;
     struct ClientSession {
+        std::shared_ptr<const TranscriptCache> last_transcript;
         std::string client_id;
         SyncVersion version;
         bool initialized = false;
@@ -288,6 +294,7 @@ private:
         std::deque<CommandResult> spillover_acks;
         std::uint64_t touch = 0;    // logical clock of the last durable write, for the LRU cap
         std::uint64_t drained = 0;  // highest watermark this epoch's window reported (durable)
+        TranscriptView view = TranscriptView::Full;
         bool hello_seen = false;    // this server has had a hello for this epoch
         std::deque<store::Bytes> parked;  // commands ahead of last_cmd_seq + 1 before the hello
         std::size_t parked_bytes = 0;
@@ -315,6 +322,7 @@ private:
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
     void emit_sync_error(Code code, const std::string& msg);
+    void clear_link_buffers_unlocked();
     Status check_and_bind_connection_unlocked(const std::string& client_id);
     void load_durable_dedup_unlocked();
     bool is_dedup_corrupt_unlocked(const std::string& client_id, std::uint64_t epoch) const;
@@ -343,7 +351,6 @@ private:
     bool corrupt_dedup_unparseable_ = false;
     std::uint64_t touch_clock_ = 0;
     std::uint64_t dedup_cap_overflows_ = 0;
-    std::uint64_t dedup_undrained_evictions_ = 0;
     std::uint64_t cmd_read_stalls_ = 0;
     // A Command frame body the server could not hold (its client's bound is reached): sync.cmd is
     // not read past it until it is judged (handle_command), after that client's hello.
@@ -356,6 +363,8 @@ private:
     std::size_t outbox_bytes_ = 0;
     std::uint64_t links_dropped_ = 0;
     std::uint64_t active_conn_id_ = 1;
+    std::uint64_t buffered_conn_id_ = 0;
+    std::string stream_client_;
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
     std::map<std::string, store::Bytes> blobs_;
@@ -371,6 +380,7 @@ struct WindowOptions {
     std::uint64_t client_epoch = 0; // 0 = auto-generate unique incarnation epoch per WindowSync
     SyncVersion version{kWireMajor, kWireMinor, kWindowMinServerMajor};
     SyncObserver* observer = nullptr;
+    TranscriptView view = TranscriptView::Full;
     bool durable_commands = false; // The window advances both limits after checkpoint persistence.
 };
 
@@ -385,6 +395,7 @@ public:
     WindowSync(const WindowSync&) = delete;
     WindowSync& operator=(const WindowSync&) = delete;
 
+    void set_transcript_view(TranscriptView view);
     [[nodiscard]] Status send_hello(bool force_resync = false);
     [[nodiscard]] Status send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq = nullptr);
     [[nodiscard]] Status request_blob(const std::string& blob_id);

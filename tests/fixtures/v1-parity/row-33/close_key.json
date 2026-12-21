@@ -2,7 +2,7 @@
   "row": 33,
   "what": "Command-W on an AI's tab. The new session's page (before the server made it) closes at once. Two live sessions or more: the lit session (menu open) or the shown one is archived at once when clean, else the window asks \"Archive <session name>?\" (Enter archives, Escape cancels). Dirty: something in the tab's prompt draft, held bubble or queue, a session the server does not hold clean, or ui_flags archive_clean_session_without_asking off. The AI's last live session: v1 at 01058c7a clears it (what /clear does), asking \"Clear <session name>?\" when dirty (this replaced 1.0.18-1.0.23's do-nothing on 2026-12-08). No live session, or AI tabs made closable: the close key's rule.",
   "drive": {
-    "module": "game/views/sessions.star",
+    "module": "scripts/views/sessions.star",
     "fn": "close_session_key",
     "args": "[ctx {key, live, lit, shown, new_page, draft, held, queue, session_clean, archive_clean_session_without_asking, closable, label, unnamed}]",
     "result": "{do: close_new_page | archive | ask | clear | close_tab | problem, session, modal, title, text}"

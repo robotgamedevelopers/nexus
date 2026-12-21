@@ -1,6 +1,8 @@
 // nexus application, layer A7: access domains, PQ-crypto verification, owner key isolation, GitHub floor, auth, redactor.
 #include "app/broker/policy.h"
 
+#include "app/broker/board_tools.h"
+
 #include "app/common/ai_name.h"
 
 #include <algorithm>
@@ -1501,7 +1503,8 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         return dec;
     }
 
-    if (query.tool == "nexus_health" || query.tool == "nexus_version" || query.tool == "nexus_own") {
+    if (query.tool == "nexus_health" || query.tool == "nexus_version" || query.tool == "nexus_own" ||
+        query.tool == "nexus_ui") {
         dec.capability = query.tool.substr(6) + (query.action.empty() ? "" : "." + query.action);
         dec.allowed = true;
     } else if (query.tool == "nexus_secrets") {
@@ -1640,6 +1643,21 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         }
         dec.key_names.push_back(it->second.secret_name);
         dec.allowed = true;
+    } else if ((query.tool == "nexus_bus_send" && query.action == "schedule") ||
+               (query.tool == "nexus_bus_status" && (query.action == "scheduled" || query.action == "cancel"))) {
+        // Timed messages (docs/notes.md): every AI may set, list and cancel its own, answered by the server's bus
+        // (app/broker/timer_tools.h), never a host CLI; who acts is the bound caller.
+        dec.capability = "bus.timer." + query.action;
+        dec.allowed = true;
+    } else if (query.tool == "nexus_bus_status" && is_board_action(query.action)) {
+        dec.capability = "board." + query.action;
+        dec.allowed = true;
+    } else if (!dir_.enable_host_nova_bridge &&
+               ((query.tool == "nexus_bus_send" && query.action == "send") ||
+                (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery")))) {
+        dec.capability = "bus.peer." + query.action;
+        dec.allowed = !query.caller.is_child;
+        if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_cairn" && query.caller.is_child &&

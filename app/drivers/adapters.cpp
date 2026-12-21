@@ -135,6 +135,38 @@ inline constexpr std::string_view kSilentTurnError =
     "model output must contain either output text or tool calls";
 inline constexpr std::string_view kSteerIdPrefix = "nexus-steer-";
 
+proto::Error codex_turn_failure(const JsonValue* failure, std::uint64_t turn) {
+    proto::Error error;
+    error.turn = turn;
+    const JsonValue* info = failure ? failure->get("codexErrorInfo") : nullptr;
+    if (!info && failure) info = failure->get("codex_error_info");
+    std::string_view code;
+    if (info) {
+        if (const auto* name = info->as_string()) code = *name;
+        else if (const auto* object = info->as_object(); object && !object->empty())
+            code = object->begin()->first;
+    }
+    if (code == "usageLimitExceeded") {
+        error.code = proto::ErrorCode::UsageLimit;
+        error.cause = "Codex usage limit reached";
+        return error;
+    }
+    error.code = proto::ErrorCode::Harness;
+    error.cause = "Codex did not complete the turn (failed)";
+    if (!code.empty()) {
+        error.cause += " [";
+        error.cause += code;
+        error.cause += ']';
+    }
+    if (failure) {
+        if (const auto message = failure->get_str("message"); message && !message->empty()) {
+            error.cause += ": ";
+            error.cause += *message;
+        }
+    }
+    return error;
+}
+
 bool ascii_lower_contains(std::string_view hay, std::string_view needle_lower) {
     if (needle_lower.empty()) return true;
     if (hay.size() < needle_lower.size()) return false;
@@ -2182,7 +2214,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         claude_reported_messages_.clear();
         codex_turn_id_.clear();
         codex_text_.clear();
-        codex_quota_notice_ = false;
+        codex_error_notice_.reset();
         codex_images_.reset();
     }
 
@@ -2790,6 +2822,36 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         return Status::ok();
     }
 
+    if (harness_ == Harness::Codex && params && !vendor_sid_.empty()) {
+        const auto thread = params->get_str("threadId").value_or("");
+        if (active_children_.count(thread) && (method == "turn/completed" || method == "thread/closed")) {
+            record_child_end(thread);
+            events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
+            return Status::ok();
+        }
+        if (thread == vendor_sid_ && method == "item/completed") {
+            const auto* item = params->get("item");
+            if (item && item->get_str("type") == "subAgentActivity") {
+                const auto id = item->get_str("agentThreadId").value_or("");
+                const auto kind = item->get_str("kind").value_or("");
+                if (id.empty() || id == vendor_sid_) return Status::ok();
+                if ((kind == "started" || kind == "interacted") && active_turn != 0) {
+                    const auto turn = params->get_str("turnId").value_or("");
+                    if (!turn.empty() && (turn == codex_last_closed_id_ ||
+                        (!codex_turn_id_.empty() && turn != codex_turn_id_))) return Status::ok();
+                    const bool added = active_children_.count(id) == 0;
+                    record_child_start(id, item->get_str("agentPath").value_or(""),
+                                       item->get_str("model").value_or(""),
+                                       item->get_str("reasoningEffort").value_or(""));
+                    if (added) events_out.push_back(make_child_agents_msg());
+                } else if ((kind == "completed" || kind == "interrupted") && record_child_end(id)) {
+                    events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
+                }
+                return Status::ok();
+            }
+        }
+    }
+
     if (harness_ == Harness::Codex && params &&
         (method == "turn/started" || method == "turn/completed" ||
          method == "item/agentMessage/delta" || method == "item/completed" || method == "error")) {
@@ -2805,7 +2867,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
         if (method == "error" && params->get_bool("willRetry") == false) {
             const auto* notice = params->get("error");
-            codex_quota_notice_ = notice && notice->get_str("codexErrorInfo") == "usageLimitExceeded";
+            if (notice && notice->is_object()) codex_error_notice_ = codex_turn_failure(notice, active_turn);
         }
     }
 
@@ -3396,17 +3458,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if (st == "cancelled") st = "interrupted";
         }
         if (harness_ == Harness::Codex && st == "failed") {
+            if (const auto id = turn_obj ? turn_obj->get_str("id") : std::nullopt; id && !id->empty())
+                codex_last_closed_id_ = *id;
             const auto* failure = turn_obj ? turn_obj->get("error") : nullptr;
-            const bool quota = failure && failure->is_object()
-                ? failure->get_str("codexErrorInfo") == "usageLimitExceeded" : codex_quota_notice_;
-            if (quota) {
-                // Error closes the manager turn. Sending Done as well could
-                // close a prompt that was queued behind this one.
-                proto::Error error;
-                error.turn = active_turn;
-                error.code = proto::ErrorCode::UsageLimit;
-                error.cause = "Codex usage limit reached";
-                events_out.push_back(std::move(error));
+            // Error closes the manager turn and lets the existing driver serve the next prompt.
+            if (failure && failure->is_object()) {
+                events_out.push_back(codex_turn_failure(failure, active_turn));
+                codex_error_notice_.reset();
+                return Status::ok();
+            }
+            if (codex_error_notice_) {
+                events_out.push_back(std::move(*codex_error_notice_));
+                codex_error_notice_.reset();
                 return Status::ok();
             }
         }

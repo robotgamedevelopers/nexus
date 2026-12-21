@@ -1,7 +1,7 @@
 # v1 parity acceptance, PORTS row 35 (slash commands: /account only, per-session /model and /effort, /help without a
 # hotkey, commands in Up/Down history, Command-Enter wakes a busy AI). Fixtures: tests/fixtures/v1-parity/row-35.
 # Not yet added by any parent CMakeLists (one writer per path): add_subdirectory(tests/behaviour/v1-parity/row-35)
-# after game/views and app/drivers. Both tests are expected to FAIL on v2 at 2542e007f (see the fixture README).
+# after scripts/views and app/drivers. Both tests are expected to FAIL on v2 at 2542e007f (see the fixture README).
 
 set(V1_PARITY_ROW35_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../..")
 if(MSVC)

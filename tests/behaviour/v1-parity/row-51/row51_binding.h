@@ -9,7 +9,7 @@
 //
 // ROW51_BIND_V1   drives v1's code from the legacy tree (src/server/log_stamp.*): the positive control, it passes.
 // otherwise       drives v2. v2 at 2542e007f has no such code (no log-line gathering anywhere in app/, core/ or
-//                 game/; app/engine/engine_main.cpp writes unbuffered fprintf(stderr) and drivers inherit that
+//                 scripts/; app/engine/engine_main.cpp writes unbuffered fprintf(stderr) and drivers inherit that
 //                 descriptor, app/drivers/process_posix.cpp), so `present` is false and every case reports MISSING.
 //                 The port names its header in ROW51_V2_HEADER and maps the four names below to it; the test and
 //                 the fixture do not change.

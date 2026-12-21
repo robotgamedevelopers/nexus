@@ -299,32 +299,35 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
                 return refuse(Code::invalid, "app dispatch: process_notice received in invalid phase");
             }
             const auto& n = msg.process_notice;
+            if (n.op == ProcessNoticeOp::lent && !msg.handle.valid()) {
+                return refuse(Code::invalid, "app dispatch: lent process_notice missing handle");
+            }
             HeldProcess& hp = held_processes_[n.process_id];
             hp.process_id = n.process_id;
             if (n.os_pid != 0) hp.os_pid = n.os_pid;
-            hp.descriptor_slot = n.descriptor_slot;
             if (n.op == ProcessNoticeOp::lent) {
-                if (!msg.handle.valid()) {
-                    return refuse(Code::invalid, "app dispatch: lent process_notice missing handle");
-                }
                 hp.held = true;
                 hp.exited = false;
-                hp.handle = std::move(msg.handle);
+                hp.descriptors.insert_or_assign(n.descriptor_slot, std::move(msg.handle));
                 if (adopted_lent_ids_.insert(n.process_id).second) {
                     ++held_adopted_;
                 }
             } else if (n.op == ProcessNoticeOp::held) {
                 hp.held = true;
-                if (msg.handle.valid()) hp.handle = std::move(msg.handle);
+                if (msg.handle.valid()) {
+                    hp.descriptors.insert_or_assign(n.descriptor_slot, std::move(msg.handle));
+                }
             } else if (n.op == ProcessNoticeOp::spawned) {
                 hp.exited = false;
-                if (msg.handle.valid()) hp.handle = std::move(msg.handle);
+                if (msg.handle.valid()) {
+                    hp.descriptors.insert_or_assign(n.descriptor_slot, std::move(msg.handle));
+                }
             } else if (n.op == ProcessNoticeOp::stopped || n.op == ProcessNoticeOp::exited ||
                        n.op == ProcessNoticeOp::failed) {
                 hp.exited = true;
                 hp.signaled = n.signaled;
                 hp.exit_code = n.exit_code;
-                hp.handle.reset();
+                hp.descriptors.clear();
             }
             return handler.on_process_notice(n, &hp);
         }

@@ -2,7 +2,7 @@
 // as it was, and its reason goes to whoever made it, never to another AI.
 //
 // Drives v2's engine surfaces with tests/fixtures/v1-parity/row-32/refused-bundles.tsv (its README cites v1 source
-// lines at main 01058c7a) on a private copy of the game tree (game/<prelude|policy|tools|fleet|sprint|views>/*.star):
+// lines at main 01058c7a) on a private copy of the game tree (scripts/<prelude|policy|tools|fleet|sprint|views>/*.star):
 //   window  UnifiedWindowEngine::render_surface_rgba before and after the module edit, same frame number: v1 draws
 //           nothing (session_menu_unit refusedPolicyDrawsNothing: View::problem empty, no transcript entry), so
 //           no WindowShell diagnostic is active and the frame's pixels are the same; the reason is still the
@@ -93,16 +93,16 @@ std::vector<std::vector<std::string>> read_tsv(const fs::path& p) {
 bool copy_game_tree(const fs::path& from, const fs::path& to) {
     std::error_code ec;
     for (const char* sub : {"prelude", "policy", "tools", "fleet", "sprint", "views"}) {
-        const fs::path src = from / "game" / sub;
+        const fs::path src = from / "scripts" / sub;
         if (!fs::is_directory(src, ec)) continue;
-        fs::create_directories(to / "game" / sub, ec);
+        fs::create_directories(to / "scripts" / sub, ec);
         for (const auto& entry : fs::directory_iterator(src, ec)) {
             if (!entry.is_regular_file(ec) || entry.path().extension() != ".star") continue;
-            fs::copy_file(entry.path(), to / "game" / sub / entry.path().filename(), fs::copy_options::overwrite_existing, ec);
+            fs::copy_file(entry.path(), to / "scripts" / sub / entry.path().filename(), fs::copy_options::overwrite_existing, ec);
             if (ec) return false;
         }
     }
-    return fs::is_regular_file(to / "game" / "views" / "theme.star", ec);
+    return fs::is_regular_file(to / "scripts" / "views" / "theme.star", ec);
 }
 
 // Applies the fixture's one textual edit to the copy; false when the text to replace is not there.
@@ -166,13 +166,13 @@ int main(int argc, char** argv) {
             std::vector<std::uint8_t> good, after;
             if (!win.open(nullptr).ok()) {
                 why = "the window engine did not open";
-            } else if (!win.render_surface_rgba("game/views/fleet_app.star", "build_fleet_surface", "", 1, 320, 200, good).ok()) {
+            } else if (!win.render_surface_rgba("scripts/views/fleet_app.star", "build_fleet_surface", "", 1, 320, 200, good).ok()) {
                 why = "the good frame did not render";
             } else if (!active_diagnostics(win).empty()) {
                 why = "a diagnostic is drawn before any edit: " + active_diagnostics(win);
             } else if (!apply_edit(root, row)) {
                 why = "fixture edit not found in " + row[1];
-            } else if (!win.render_surface_rgba("game/views/fleet_app.star", "build_fleet_surface", "", 1, 320, 200, after).ok()) {
+            } else if (!win.render_surface_rgba("scripts/views/fleet_app.star", "build_fleet_surface", "", 1, 320, 200, after).ok()) {
                 why = "the frame after the refused edit did not render";
             } else if (const std::string drawn = active_diagnostics(win); !drawn.empty()) {
                 why = "the refusal is drawn in the person's window: " + drawn;
@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             const std::string applier = srv.handle_rpc(
-                "aria", R"({"op":"starlark.call","module":"game/views/theme.star","fn":"resolve_theme","args":[]})");
+                "aria", R"({"op":"starlark.call","module":"scripts/views/theme.star","fn":"resolve_theme","args":[]})");
             std::string why;
             if (!has(applier, named)) why = "the applier's answer does not name " + named + ": " + applier.substr(0, 400);
             else if (has(applier, row[5])) why = "the applier's reason is the generic list";

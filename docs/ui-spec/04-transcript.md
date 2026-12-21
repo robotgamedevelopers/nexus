@@ -467,7 +467,7 @@ confirmed from the child's own transcript once it names a model; Muse children b
 family prefix is shown by its effective model and effort. Up to 1024 children are named one by one; past that the
 count stays true and no child becomes a parent row. Covered in v2 code: `app/drivers/adapters.cpp`
 (`park_antigravity_turn`, Muse role defaults), `app/sync/session_cursor.h` (`kMaxChildLabels = 1024`, true
-`child_count`), `app/window/transcript.h`, `game/views/ui_dsl.star`.
+`child_count`), `app/window/transcript.h`, `scripts/views/ui_dsl.star`.
 
 ```
   .-------------------------------------------.

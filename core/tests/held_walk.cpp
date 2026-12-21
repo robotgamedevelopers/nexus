@@ -409,9 +409,9 @@ int main(int argc, char** argv) {
     MemoryTable table;
     held::Manager manager;
     window::Presenter presenter;
-    supervisor::ProcessPeer peer(root, presenter, boot::system_clock());
-    peer.set_held(&manager);
     supervisor::ManagerHeldHost held_host(manager);
+    supervisor::ProcessPeer peer(root, presenter, boot::system_clock());
+    peer.set_held(manager, held_host);
     held_host.set_pair_lender([&](supervisor::PairId pair, held::HeldId id) { return peer.lend_held_to(pair, id); });
     supervisor::PairId active_pair = 0;
     supervisor::PairId next_pair = 1;
@@ -463,6 +463,22 @@ int main(int argc, char** argv) {
             ls = manager.open(&table, &obs);
             obs.in_restart = false;
             if (!ls.ok()) return fail("reopen after restart", ls);
+            held::HeldSnapshot recovered;
+            if (!(ls = table.load(recovered)).ok()) return fail("load after restart", ls);
+            if (recovered.last_core_epoch != crashed_snap.last_core_epoch + 1 ||
+                recovered.next_id != crashed_snap.next_id) {
+                std::fprintf(stderr, "held_walk: incorrect table metadata after restart\n");
+                return 1;
+            }
+            for (const held::HeldRecord& prior : crashed_snap.records) {
+                if (prior.state != held::State::running) continue;
+                const auto entry = std::find_if(recovered.records.begin(), recovered.records.end(),
+                                                [&](const held::HeldRecord& record) { return record.id == prior.id; });
+                if (entry == recovered.records.end() || entry->state != held::State::lost || entry->has_exit_status) {
+                    std::fprintf(stderr, "held_walk: table did not persist the lost child after restart\n");
+                    return 1;
+                }
+            }
             continue;
         }
 

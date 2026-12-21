@@ -3,7 +3,7 @@
 PORTS row 35 (v1 1.0.20, 1.0.22, 1.0.24-1.0.26): `/account <email>` is the only account switch (`/select`, `/switch`,
 `/login` answer "Use /account"); `/model`, `/effort`, `/account` change only their session; `/help` (no hotkey);
 submitted commands recalled in history; the first Command-Enter with queued input wakes a busy AI.
-v2 home: S3 one command table (roadmap `v2-one-commands`) in `game/views`, A8. Done check: `/select x` refused with
+v2 home: S3 one command table (roadmap `v2-one-commands`) in `scripts/views`, A8. Done check: `/select x` refused with
 the hint, `/model` in session 2 leaves session 1 unchanged, Up recalls the last command.
 
 Every case comes from v1 main at `01058c7a` (`git show 01058c7a:<path>`). Synthetic data only: invented AI names
@@ -52,8 +52,8 @@ Every case comes from v1 main at `01058c7a` (`git show 01058c7a:<path>`). Synthe
 
 ## The test
 
-`tests/behaviour/v1-parity/row-35/`: `row35_views_test.cpp` drives `game/views` through `ViewsHost` (the command table
-expected at `game/views/commands.star`, functions `prompt_key`, `command_help_rows`, `prompt_history`,
+`tests/behaviour/v1-parity/row-35/`: `row35_views_test.cpp` drives `scripts/views` through `ViewsHost` (the command table
+expected at `scripts/views/commands.star`, functions `prompt_key`, `command_help_rows`, `prompt_history`,
 `prompt_history_step`, named after v1's; the binding is one block of constants at the top of the test), and
 `workspace.star dispatch_key` for the no-help-chord cases. `row35_sessions_test.cpp` drives
 `DriverSessionManager::submit_user_command` (app/drivers, A8) with an in-memory store and a mock process host.

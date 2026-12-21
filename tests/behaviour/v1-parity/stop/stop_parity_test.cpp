@@ -6,10 +6,6 @@
 // stopDropsGivenBackSteers, selfWakeFromTheStoppedTurnIsCancelled; tests/store/durable_test.cpp:1125-1139) and checks
 // each fixture row by its id. Every row marked driven=yes must be checked here, or the test fails.
 //
-// Expected to FAIL on v2 today (e7a726da4 / 2542e007f): v2 has no stopped state (roadmap t-v2-stay-stopped,
-// t-v2-grey-pip, t-v2-stop-blank-slate are :todo); "/stop" reaches DriverSessionManager::submit_user_command, which
-// only notes "Executed `/stop`". The port is done when this passes unchanged but for the V2Surface adapter below.
-//
 // No real time, sockets, network or processes: a ManualClock, an in-memory scripted ProcessHost, a temp state dir.
 // The bus tools nexus_bus_send / nexus_bus_status are, on v2 today, bridged to the host's nova-bus binary
 // (app/broker/ssh_github.cpp handle_nova_bridge), which a unit test must never run; so V2Surface reaches v2's own
@@ -17,7 +13,7 @@
 // bus.status). When the port gives nexus_bus_status its native who <name> / delivery <id> (v1's surface), switch the
 // three V2Surface functions marked SURFACE to tools/call; nothing else changes.
 
-#include "app/engine/engine.h"
+#include "../window_prompt.h"
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
 #include "app/starlark/json_lite.h"
@@ -176,18 +172,24 @@ void behave(const std::string& id, bool ok, const std::string& detail = {}) {
 
 // ---- A scripted driver host: one handle per AI, what nexus wrote to it kept, what it says queued by the test ------
 
+// Keep the transcripts alive in the scripted host after an engine restart destroys its handles.
+struct DriverLog {
+    std::vector<std::string> written;
+    std::deque<std::string> pending;
+};
+
 class ScriptedHandle : public drivers::ProcessHandle {
 public:
-    explicit ScriptedHandle(std::int64_t pid) : pid_(pid) {}
+    ScriptedHandle(std::int64_t pid, DriverLog& log) : pid_(pid), log_(log) {}
     drivers::Status write_line(std::string_view line) override {
         if (exited_) return drivers::Status::failed("scripted driver exited");
-        written.emplace_back(line);
+        log_.written.emplace_back(line);
         return drivers::Status::ok();
     }
     drivers::Status close_stdin() override { return drivers::Status::ok(); }
     drivers::Status read_lines(int, std::vector<std::string>& out, bool& eof) override {
-        out.assign(pending.begin(), pending.end());
-        pending.clear();
+        out.assign(log_.pending.begin(), log_.pending.end());
+        log_.pending.clear();
         eof = exited_;
         return drivers::Status::ok();
     }
@@ -195,11 +197,9 @@ public:
     drivers::Status terminate(bool) override { exited_ = true; return drivers::Status::ok(); }
     std::int64_t pid() const override { return pid_; }
 
-    std::vector<std::string> written;
-    std::deque<std::string> pending;
-
 private:
     std::int64_t pid_;
+    DriverLog& log_;
     bool exited_ = false;
 };
 
@@ -207,17 +207,17 @@ class ScriptedHost : public drivers::ProcessHost {
 public:
     drivers::Status spawn(const drivers::HarnessLaunchSpec& spec, const std::vector<int>&,
                           std::unique_ptr<drivers::ProcessHandle>& out) override {
-        auto h = std::make_unique<ScriptedHandle>(2000 + static_cast<std::int64_t>(all.size()));
-        all.push_back(h.get());
-        by_cwd[spec.cwd] = h.get();
-        last = h.get();
+        all.emplace_back();
+        last = &all.back();
+        by_cwd[spec.cwd] = last;
+        auto h = std::make_unique<ScriptedHandle>(2000 + static_cast<std::int64_t>(all.size()), *last);
         last_cwd = spec.cwd;
         out = std::move(h);
         return drivers::Status::ok();
     }
-    std::vector<ScriptedHandle*> all;
-    std::map<std::string, ScriptedHandle*> by_cwd;
-    ScriptedHandle* last = nullptr;
+    std::deque<DriverLog> all;
+    std::map<std::string, DriverLog*> by_cwd;
+    DriverLog* last = nullptr;
     std::string last_cwd;
 };
 
@@ -227,10 +227,11 @@ struct Rig {
     fs::path dir;
     bus::ManualClock clock{1'796'140'800'000ULL};  // 2026-12-01T16:00:00Z, synthetic
     ScriptedHost host;
+    std::uint64_t command_seq = 0;
     std::unique_ptr<engine::UnifiedServerEngine> eng;
     std::map<std::string, std::uint64_t> sid;           // AI -> its bus session
-    std::map<std::string, ScriptedHandle*> driver;      // AI -> its driver now
-    std::map<std::string, std::vector<ScriptedHandle*>> drivers_of;  // AI -> every driver it had (a restart makes one)
+    std::map<std::string, DriverLog*> driver;      // AI -> its driver now
+    std::map<std::string, std::vector<DriverLog*>> drivers_of;  // AI -> every driver it had (a restart makes one)
     std::map<std::string, std::uint64_t> last_turn;     // AI -> the last turn seen open
     std::map<std::string, std::string> cwd_of;          // AI -> the cwd its driver was launched in
 
@@ -249,7 +250,8 @@ struct Rig {
         engine::EngineConfig cfg;
         cfg.state_dir = (dir / "state").string();
         cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-0000000057a0";  // synthetic
-        cfg.repo_root.clear();
+        cfg.game_dir = NEXUS_PARITY_SCRIPTS_ROOT;
+        cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         cfg.clock_override = &clock;
         cfg.driver_process_host_override = &host;
         cfg.day1_bridge_nova_clis = false;  // never a host nova-* binary
@@ -265,7 +267,7 @@ struct Rig {
         eng.reset();
         open(true);
         for (const auto& [ai, s] : sid) {
-            ScriptedHandle* before = host.last;
+            DriverLog* before = host.last;
             (void)eng->drivers().start_driver(std::to_string(s));
             // By its launch cwd when that names it alone; else the driver this start_driver spawned, if any.
             const std::string cwd = cwd_of[ai];
@@ -273,7 +275,7 @@ struct Rig {
                 return kv.second == cwd;
             }) == 1;
             const auto by = unique ? host.by_cwd.find(cwd) : host.by_cwd.end();
-            ScriptedHandle* now = by != host.by_cwd.end() ? by->second : (host.last != before ? host.last : nullptr);
+            DriverLog* now = by != host.by_cwd.end() ? by->second : (host.last != before ? host.last : nullptr);
             if (now && now != driver[ai]) {
                 driver[ai] = now;
                 drivers_of[ai].push_back(now);
@@ -341,14 +343,11 @@ struct Rig {
 
     // The person's acts in the AI's tab.
     void person_prompt(const std::string& ai, const std::string& text) {
-        (void)eng->drivers().submit_prompt(ssid(ai), text, nullptr, /*is_peer=*/false, clock.now_ms());
+        check(parity::submit_window_prompt(*eng, command_seq, ssid(ai), text), "window prompt accepted");
         pump();
     }
-    // The person types /stop in the AI's tab (v1: Command-Escape, /stop, `nexus-server stop-turn` are one act). v2's
-    // only entry for a typed slash command today; the port routes the stop from here (or replaces this one line).
     void person_stop(const std::string& ai) {
-        (void)eng->drivers().submit_user_command(ssid(ai), "/stop");
-        pump();
+        person_prompt(ai, "/stop");
     }
 
     std::string rpc(const std::string& caller, const std::string& req) { return eng->handle_rpc(caller, req); }
@@ -364,8 +363,7 @@ struct Rig {
     }
     // SURFACE: v1's nexus_bus_status action=who [name=<ai>].
     std::string who(const std::string& caller, const std::string& name = {}) {
-        (void)name;  // v2's bus.status has no named form; the whole who is compared
-        return field(rpc(caller, R"({"op":"bus.status"})"), "who");
+        return field(rpc(caller, R"({"op":"bus.status","name":)" + jl::json_escape(name) + "}"), "who");
     }
     // SURFACE: v1's nexus_bus_status action=delivery id=<id>.
     std::string delivery(const std::string& caller, const std::string& id) {

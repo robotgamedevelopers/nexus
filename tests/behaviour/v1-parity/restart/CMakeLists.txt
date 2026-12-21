@@ -6,6 +6,7 @@ if(TARGET nexus_app_engine)
     add_executable(v1_parity_restart_test restart_parity_test.cpp)
     target_link_libraries(v1_parity_restart_test PRIVATE nexus_app_engine)
     target_compile_definitions(v1_parity_restart_test PRIVATE
+    NEXUS_PARITY_SCRIPTS_ROOT="${CMAKE_SOURCE_DIR}"
         NEXUS_V1_PARITY_RESTART_FIXTURE="${_v1_parity_restart_fixture}")
     add_test(NAME v1_parity_restart COMMAND v1_parity_restart_test "${_v1_parity_restart_fixture}")
     set_tests_properties(v1_parity_restart PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 120)

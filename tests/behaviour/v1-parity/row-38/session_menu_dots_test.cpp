@@ -2,7 +2,7 @@
 // the scanner's blue at work (busy or in its tools), the cursor's red when down, grey otherwise (stopped, link lost, no
 // state held). Fixture: tests/fixtures/v1-parity/row-38/cases.json (README cites main 01058c7a's source lines).
 //
-// Drives v2's home for the row, game/views/workspace.star render_workspace, through the views host, with the session
+// Drives v2's home for the row, scripts/views/workspace.star render_workspace, through the views host, with the session
 // menu open on an AI tab, and reads each row's dot colour from the rendered tree.
 //
 // The v2 contract this test assumes (v2 has no session-menu rows yet; the port settles it, and this test follows):
@@ -181,7 +181,7 @@ void runCase(const ViewsHost& host, const JsonValue& fixture, const JsonValue& c
     };
     const JsonValue* layer = field(c, "theme_layer");
     const std::string args = "[" + dump(JsonValue(state)) + ",[],false,\"\"," + (layer ? dump(*layer) : "{}") + "]";
-    CallOutcome out = host.call("game/views/workspace.star", "render_workspace", args);
+    CallOutcome out = host.call("scripts/views/workspace.star", "render_workspace", args);
     if (!out.ok) {
         fail(name + ": render_workspace failed: " + out.error);
         return;

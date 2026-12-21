@@ -312,12 +312,12 @@ double number(const std::string& text, const char* pattern) {
 }
 
 void settingCases() {
-    const std::string theme = source("game/views/theme.star");
+    const std::string theme = source("scripts/views/theme.star");
     const std::string window = source("app/window/chrome.h") + source("app/window/chrome.cpp") +
                                source("app/window/transcript.h") + source("app/window/transcript.cpp") +
                                source("app/window/window_shell.h") + source("app/window/window_shell.cpp");
     if (theme.empty()) {
-        std::fprintf(stderr, "cannot read game/views/theme.star under %s\n", NEXUS_SOURCE_DIR);
+        std::fprintf(stderr, "cannot read scripts/views/theme.star under %s\n", NEXUS_SOURCE_DIR);
         std::exit(2);
     }
     const std::string v2 = theme + window;
@@ -347,7 +347,7 @@ void settingCases() {
                 if (id == k) pattern = p;
             if (!pattern) { result(id, "FAIL", "no check for this row"); continue; }
             if (std::regex_search(v2, std::regex(pattern))) result(id, "PASS", r[1]);
-            else result(id, "MISSING", r[1] + ": not in game/views/theme.star or app/window");
+            else result(id, "MISSING", r[1] + ": not in scripts/views/theme.star or app/window");
         }
     }
 }

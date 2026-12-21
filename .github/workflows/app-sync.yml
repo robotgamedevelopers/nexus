@@ -41,6 +41,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            app/common
             app/store
             app/sync
             .github
@@ -70,6 +71,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            app/common
             app/store
             app/sync
             .github
@@ -106,6 +108,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            app/common
             app/store
             app/sync
             .github

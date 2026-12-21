@@ -753,11 +753,11 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
         std::fprintf(stderr, "load_game_tree error: %s\n", rep.error.c_str());
     }
     CHECK(rep.ok);
-    CHECK(rep.module_count == 36u);  // Includes game/views/session_labels.star.
-    CHECK(rep.test_count >= 43u);
+    CHECK(rep.module_count == 39u);  // Includes capacity, placement and their test module.
+    CHECK(rep.test_count >= 48u);
 
     std::vector<uint8_t> arena_bytes;
-    auto s9 = host.eval_ui("game/sprint/dashboard.star", "build_sprint_dashboard", "", arena_bytes);
+    auto s9 = host.eval_ui("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", arena_bytes);
     if (!s9.ok) {
         std::fprintf(stderr, "dashboard eval_ui error: %s\n", s9.error.c_str());
     }
@@ -765,14 +765,14 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
     CHECK(arena_bytes.size() >= 60u);
     CHECK(arena_bytes[0] == 'N' && arena_bytes[1] == 'X' && arena_bytes[2] == 'U' && arena_bytes[3] == 'I');
 
-    auto s3_fleet = host.eval_ui("game/views/fleet_app.star", "build_fleet_surface", "", arena_bytes);
+    auto s3_fleet = host.eval_ui("scripts/views/fleet_app.star", "build_fleet_surface", "", arena_bytes);
     if (!s3_fleet.ok) {
         std::fprintf(stderr, "fleet_app eval_ui error: %s\n", s3_fleet.error.c_str());
     }
     CHECK(s3_fleet.ok);
     CHECK(arena_bytes.size() >= 60u);
 
-    auto s3_mail = host.eval_ui("game/views/mail_app.star", "build_mail_surface", "", arena_bytes);
+    auto s3_mail = host.eval_ui("scripts/views/mail_app.star", "build_mail_surface", "", arena_bytes);
     if (!s3_mail.ok) {
         std::fprintf(stderr, "mail_app eval_ui error: %s\n", s3_mail.error.c_str());
     }
@@ -1457,21 +1457,21 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     const ScopedUniqueTempDir tmp_guard("nexus_a13_c3_live_reload");
     const fs::path tmp = tmp_guard.path;
     std::error_code ec;
-    fs::create_directories(tmp / "game" / "tools", ec);
+    fs::create_directories(tmp / "scripts" / "tools", ec);
     {
-        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        std::ofstream f(tmp / "scripts" / "tools" / "sample.star", std::ios::binary);
         f << "def greet():\n    return \"v1\"\n";
     }
     {
         // AppleDouble dotfile with invalid UTF-8 and broken syntax: must be skipped!
-        std::ofstream f(tmp / "game" / "tools" / "._sample.star", std::ios::binary);
+        std::ofstream f(tmp / "scripts" / "tools" / "._sample.star", std::ios::binary);
         f << "\x80\xFF def broken(:\n";
     }
     CapabilityHost caps;
     StarlarkHost host(caps);
     const auto rep1 = host.load_game_tree(tmp.string());
     CHECK(rep1.ok);
-    const auto c1 = host.call("game/tools/sample.star", "greet", "[]");
+    const auto c1 = host.call("scripts/tools/sample.star", "greet", "[]");
     CHECK(c1.ok && c1.result_json == "\"v1\"");
     const uint64_t g1 = rep1.generation;
 
@@ -1482,31 +1482,48 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
 
     // Live edit v1 -> v2 must reload and bump generation.
     {
-        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        std::ofstream f(tmp / "scripts" / "tools" / "sample.star", std::ios::binary);
         f << "def greet():\n    return \"v2-live\"\n";
     }
     const auto rep2 = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(rep2.ok && changed && rep2.generation > g1);
-    const auto c2 = host.call("game/tools/sample.star", "greet", "[]");
+    const auto c2 = host.call("scripts/tools/sample.star", "greet", "[]");
     CHECK(c2.ok && c2.result_json == "\"v2-live\"");
 
     // Broken live edit must fail cleanly and keep last-good v2 serving!
     {
-        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        std::ofstream f(tmp / "scripts" / "tools" / "sample.star", std::ios::binary);
         f << "def greet(: broken\n";
     }
     const auto rep_bad = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(!rep_bad.ok && !changed && rep_bad.generation == rep2.generation);
-    const auto c_still_v2 = host.call("game/tools/sample.star", "greet", "[]");
+    const auto c_still_v2 = host.call("scripts/tools/sample.star", "greet", "[]");
     CHECK(c_still_v2.ok && c_still_v2.result_json == "\"v2-live\"");
 
     // Unchanged broken edit must not recompile on repeated ticks.
     const auto rep_bad_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(!rep_bad_again.ok && !changed && rep_bad_again.generation == rep2.generation);
 
+    // An unrelated load error must not replace the rejected tree's diagnostic.
+    const auto unrelated = host.load_game_tree((tmp / "missing-root").string());
+    CHECK(!unrelated.ok && unrelated.error != rep_bad.error);
+    const auto cached_rejection = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!cached_rejection.ok && !changed && cached_rejection.error == rep_bad.error);
+    CHECK(host.last_error() == rep_bad.error);
+
+    // Restoring a rejected tree restores its compile diagnostic.
+    fs::rename(tmp / "scripts", tmp / "away", ec);
+    CHECK(!ec);
+    const auto missing = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!missing.ok && !changed && missing.error != rep_bad.error);
+    fs::rename(tmp / "away", tmp / "scripts", ec);
+    CHECK(!ec);
+    const auto rejected_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!rejected_again.ok && !changed && rejected_again.error == rep_bad.error);
+
     // Exact revert: no generation bump, no stale error. Check both reload APIs.
     CHECK(!host.last_error().empty());
-    const auto sample = tmp / "game" / "tools" / "sample.star";
+    const auto sample = tmp / "scripts" / "tools" / "sample.star";
     {
         std::ofstream f(sample, std::ios::binary);
         f << "def greet():\n    return \"v2-live\"\n";
@@ -1517,14 +1534,48 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     CHECK(reverted.error.empty() && host.last_error().empty());
 
     // Losing the directory and finding it again exercises the cached stamp path.
-    fs::rename(tmp / "game", tmp / "away", ec);
+    fs::rename(tmp / "scripts", tmp / "away", ec);
     CHECK(!ec && !host.reload_game_tree_if_changed(tmp.string()).ok);
     CHECK(!host.last_error().empty());
-    fs::rename(tmp / "away", tmp / "game", ec);
+    fs::rename(tmp / "away", tmp / "scripts", ec);
     CHECK(!ec);
     const auto restored = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(restored.ok && !changed && restored.generation == rep2.generation);
     CHECK(host.last_error().empty());
+
+    // A path that replaced a script directory must fail discovery.
+    const auto tools_path = sample.parent_path();
+    fs::rename(tools_path, tmp / "tools-away", ec);
+    CHECK(!ec);
+    {
+        std::ofstream f(tools_path, std::ios::binary);
+        f << "not a directory\n";
+    }
+    const auto bad_dir = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!bad_dir.ok && !changed && bad_dir.generation == rep2.generation);
+    CHECK(bad_dir.error.find("not a directory") != std::string::npos);
+    fs::remove(tools_path, ec);
+    CHECK(!ec);
+    fs::rename(tmp / "tools-away", tools_path, ec);
+    CHECK(!ec);
+    const auto recovered_dir = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(recovered_dir.ok && !changed && recovered_dir.generation == rep2.generation);
+
+#if !defined(_WIN32)
+    // A discovery failure must preserve the previously published bundle.
+    const auto loop = sample.parent_path() / "loop.star";
+    fs::create_symlink(loop.filename(), loop, ec);
+    CHECK(!ec);
+    const auto refused = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!refused.ok && !changed && refused.generation == rep2.generation);
+    CHECK(refused.error.find("loop.star") != std::string::npos);
+    const auto still_live = host.call("scripts/tools/sample.star", "greet", "[]");
+    CHECK(still_live.ok && still_live.result_json == "\"v2-live\"");
+    fs::remove(loop, ec);
+    CHECK(!ec);
+    const auto after_loop = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(after_loop.ok && !changed && after_loop.generation == rep2.generation);
+#endif
 
     StarlarkHost directory_host(caps);
     const auto tools = sample.parent_path().string();
@@ -1547,15 +1598,61 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
 
     // Fixing the script live recovers cleanly to v3!
     {
-        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        std::ofstream f(tmp / "scripts" / "tools" / "sample.star", std::ios::binary);
         f << "def greet():\n    return \"v3\"\n";
     }
     const auto rep3 = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(rep3.ok && changed && rep3.generation > rep2.generation);
-    const auto c3 = host.call("game/tools/sample.star", "greet", "[]");
+    const auto c3 = host.call("scripts/tools/sample.star", "greet", "[]");
     CHECK(c3.ok && c3.result_json == "\"v3\"");
     fs::remove_all(tmp, ec);
     std::printf("[PASS] test_game_tree_dotfiles_and_live_reload_c3\n");
+}
+
+void test_game_tree_reload_after_other_loaders() {
+    namespace fs = std::filesystem;
+    const ScopedUniqueTempDir tmp_guard("nexus_a13_reload_switch");
+    const auto tools = tmp_guard.path / "scripts" / "tools";
+    const auto root = tmp_guard.path.string();
+    CHECK(fs::create_directories(tools));
+    {
+        std::ofstream f(tools / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"game\"\n";
+    }
+
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    CHECK(host.load_game_tree(root).ok);
+    const auto direct = host.load_modules({{"sample.star", "def greet():\n    return \"direct\"\n"}});
+    CHECK(direct.ok);
+    bool changed = false;
+    const auto after_direct = host.reload_game_tree_if_changed(root, &changed);
+    CHECK(after_direct.ok && changed && after_direct.generation > direct.generation);
+    const auto directory = host.load_from_directory(tools.string());
+    CHECK(directory.ok);
+    changed = false;
+    const auto after_directory = host.reload_game_tree_if_changed(root, &changed);
+    CHECK(after_directory.ok && changed && after_directory.generation > directory.generation);
+    const auto result = host.call("scripts/tools/sample.star", "greet");
+    CHECK(result.ok && result.result_json == "\"game\"");
+
+    // A rejection with tiny limits is retried when the caller allows a normal compile.
+    {
+        std::ofstream f(tools / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"updated\"\n"
+          << "def test_compile_budget():\n"
+          << "    total = 0\n"
+          << "    for n in range(8):\n"
+          << "        total += n\n";
+    }
+    EvalLimits tiny{};
+    tiny.max_steps = 1;
+    const auto limited = host.reload_game_tree_if_changed(root, &changed, tiny);
+    CHECK(!limited.ok && !changed && limited.generation == after_directory.generation);
+    const auto recovered = host.reload_game_tree_if_changed(root, &changed);
+    CHECK(recovered.ok && changed && recovered.generation > limited.generation);
+    CHECK(host.last_error().empty());
+    std::printf("[PASS] test_game_tree_reload_after_other_loaders\n");
 }
 
 void test_c3_empty_dir_sentinel_and_concurrent_reload() {
@@ -1563,9 +1660,9 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     const ScopedUniqueTempDir tmp_guard("nexus_c3_empty_concurrent");
     const fs::path tmp = tmp_guard.path;
     std::error_code ec;
-    fs::create_directories(tmp / "game" / "tools", ec);
+    fs::create_directories(tmp / "scripts" / "tools", ec);
 
-    // 1. Empty game directory MUST produce a real sentinel digest and short-circuit on second tick!
+    // 1. Empty scripts directory MUST produce a real sentinel digest and short-circuit on second tick!
     CapabilityHost caps;
     StarlarkHost host(caps);
     const auto rep0 = host.load_game_tree(tmp.string());
@@ -1573,14 +1670,14 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     bool changed = true;
     const auto rep0_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
     if (changed || rep0_again.compile_duration_us != 0u || rep0_again.error != rep0.error) {
-        std::fprintf(stderr, "C3 FAIL: empty game dir did not short-circuit (changed=%d us=%llu)\n",
+        std::fprintf(stderr, "C3 FAIL: empty scripts directory did not short-circuit (changed=%d us=%llu)\n",
                      changed ? 1 : 0, (unsigned long long)rep0_again.compile_duration_us);
     }
     CHECK(!rep0_again.ok && !changed && rep0_again.compile_duration_us == 0u && rep0_again.error == rep0.error);
 
     // 2. Two threads racing reload_game_tree_if_changed while scripts edit/break/fix must be race-free.
     {
-        std::ofstream f(tmp / "game" / "tools" / "race.star", std::ios::binary);
+        std::ofstream f(tmp / "scripts" / "tools" / "race.star", std::ios::binary);
         f << "def val():\n    return 1\n";
     }
     CHECK(host.reload_game_tree_if_changed(tmp.string()).ok);
@@ -1600,8 +1697,8 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     std::thread t1(worker, std::ref(reloads_a));
     std::thread t2(worker, std::ref(reloads_b));
     for (int i = 2; i <= 12; ++i) {
-        const fs::path dst = tmp / "game" / "tools" / "race.star";
-        const fs::path staging = tmp / "game" / "tools" / ".race.star.tmp";
+        const fs::path dst = tmp / "scripts" / "tools" / "race.star";
+        const fs::path staging = tmp / "scripts" / "tools" / ".race.star.tmp";
         {
             std::ofstream f(staging, std::ios::binary);
             if (i % 3 == 0) {
@@ -1619,8 +1716,8 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     CHECK(reloads_a.load() > 0 && reloads_b.load() > 0);
     // Final edit is i=12 (broken), so fix to i=13 and verify clean recovery:
     {
-        const fs::path dst = tmp / "game" / "tools" / "race.star";
-        const fs::path staging = tmp / "game" / "tools" / ".race.star.tmp";
+        const fs::path dst = tmp / "scripts" / "tools" / "race.star";
+        const fs::path staging = tmp / "scripts" / "tools" / ".race.star.tmp";
         {
             std::ofstream f(staging, std::ios::binary);
             f << "def val():\n    return 13\n";
@@ -1629,7 +1726,7 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
     }
     const auto rep_final = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(rep_final.ok && host.last_error().empty());
-    const auto c_final = host.call("game/tools/race.star", "val", "[]");
+    const auto c_final = host.call("scripts/tools/race.star", "val", "[]");
     CHECK(c_final.ok && c_final.result_json == "13");
 
     fs::remove_all(tmp, ec);
@@ -1655,6 +1752,7 @@ int main() {
     test_capability_host_bounded_retention_h4();
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
+    test_game_tree_reload_after_other_loaders();
     test_c3_empty_dir_sentinel_and_concurrent_reload();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;

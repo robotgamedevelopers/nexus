@@ -142,6 +142,14 @@ void WindowSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
     if (opts_.observer) opts_.observer->on_step({step, seq, cmd_seq, count});
 }
 
+void WindowSync::set_transcript_view(TranscriptView view) {
+    std::lock_guard<std::mutex> g(mu_);
+    if (opts_.view == view) return;
+    opts_.view = view;
+    needs_hello_ = true;
+    force_snapshot_on_hello_ = true;
+}
+
 Status WindowSync::send_hello(bool force_resync) {
     std::lock_guard<std::mutex> g(mu_);
     if (opts_.client_id.empty()) return Status::make(Code::Refused, "empty client_id");
@@ -170,7 +178,8 @@ Status WindowSync::send_hello_unlocked(bool force_resync) {
     const auto watermark = opts_.durable_commands ? std::min(acked, checkpointed_commands_.acked_through) : acked;
     w.u64(client_epoch_ != 0 ? watermark : next_cmd_seq_);
     w.u8(force_resync ? 1 : 0);
-    if (client_epoch_ != 0) w.u64(client_epoch_);
+    if (client_epoch_ != 0 || opts_.view != TranscriptView::Full) w.u64(client_epoch_);
+    if (opts_.view != TranscriptView::Full) w.u8(static_cast<std::uint8_t>(opts_.view));
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
@@ -212,6 +221,14 @@ Status WindowSync::send_resync_unlocked() {
 
 void WindowSync::on_link_reconnected() {
     std::lock_guard<std::mutex> g(mu_);
+    // The replacement byte streams start at frame boundaries. A partial ack
+    // from the old link would corrupt the ack replayed on the new link.
+    for (auto& [channel, frames] : rx_frames_) {
+        (void)channel;
+        frames.clear();
+    }
+    staging_ = StagingSnapshot{};
+    staging_blobs_.clear();
     needs_hello_ = true;
     server_major_ = 0;   // a new link may reach another server build
     refused_ = false;

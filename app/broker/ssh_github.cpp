@@ -2,6 +2,7 @@
 #include "app/broker/ssh_github.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
+#include "app/broker/registry_tool.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1128,9 +1129,157 @@ BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonVal
                    "Opened secondary session '" + name + "' (" + res.session_id + ") for " + caller.ai_name);
 }
 
+namespace {
+
+BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonValue& args,
+                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
+                                      const std::vector<std::string>& inherited_env) {
+    const std::string tool = "nexus_config";
+    const std::string helper = "nexus-config";
+    static const std::set<std::string_view> allowed = {
+        "action", "kind", "name", "reason", "since", "fields", "after", "waitSeconds", "dryRun", "limit",
+    };
+    static const std::set<std::string_view> spoof = {
+        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
+    };
+    std::string action, why;
+    auto refuse = [&](const std::string& reason) {
+        return make_refusal(action, helper, "bridge." + tool, caller.access_domain(), {}, reason);
+    };
+    if (!check_unknown_keys(args, allowed, spoof, why)) return refuse(why);
+    if (!args.get_string("action", action) || action.empty()) return refuse("nexus_config: action is required");
+    if (!caller.is_valid()) return refuse("nexus_config: missing caller binding");
+    if (dir.server_dir.empty() || dir.server_dir.front() != '/' || has_ctrl_or_nul(dir.server_dir) ||
+        dir.config_sidecar.front() != '/' || has_ctrl_or_nul(dir.config_sidecar)) {
+        return refuse("nexus_config: missing server binding");
+    }
+    const bool watch = action == "friend watch";
+    const JsonValue* cursor = args.find("after");
+    const JsonValue* wait = args.find("waitSeconds");
+    if ((cursor && (!watch || !cursor->is_int() || cursor->int_val < 0)) ||
+        (wait && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8 || (!watch && wait->int_val != 0)))) {
+        return refuse("invalid watch cursor");
+    }
+    bool writes = false;
+    if (!watch && action != "inventory" && action != "history" && action != "fleet targets" && action != "fleet rented") {
+        static const std::set<std::string_view> kinds = {"machine", "service", "friend", "harness", "provider", "model", "rented"};
+        const auto space = action.find(' ');
+        const std::string kind = action.substr(0, space);
+        const std::string op = space == std::string::npos ? std::string{} : action.substr(space + 1);
+        if (!kinds.count(kind) || (op != "list" && op != "show" && op != "add" && op != "set" && op != "remove")) {
+            action.clear();
+            return refuse("nexus_config: unsupported action");
+        }
+        writes = op == "add" || op == "set" || op == "remove";
+        if (writes) {
+            const std::string grant = "config." + kind + "." + op;
+            if (!tool_grants_allow(dir.server_dir + "/tool-grants", caller.ai_name, grant)) {
+                return refuse(capability_refusal({}, caller.ai_name, grant));
+            }
+        }
+    }
+    const std::string input = dump_json(args);
+    if (input.size() > 65536) return refuse("invalid config request");
+    const PolicyQuery query{caller, tool, action, helper, writes, args};
+    const PolicyDecision dec = policy.evaluate(query);
+    if (!dec.allowed) return make_refusal(action, helper, dec.capability, dec.domain, dec.key_names, dec.reason);
+
+    CommandSpec spec;
+    spec.program = dir.config_sidecar;
+    spec.argv = {spec.program, "mcp-call", dir.server_dir + "/fleet-config", caller.ai_name};
+    spec.env = minimal_safe_env(inherited_env);
+    const CommandOutput out = runner.run(spec, 15, input);
+    const bool ok = out.spawn_error.empty() && !out.timed_out && out.exit_code == 0;
+    std::string text = out.stdout_text;
+    if (!ok) {
+        if (!out.spawn_error.empty()) text = "nexus_config: could not start the configured helper";
+        else if (out.timed_out) text = "nexus_config: helper timed out after 15 seconds";
+        else if (!out.stderr_text.empty()) text = out.stderr_text;
+        while (!text.empty() && text.back() == '\n') text.pop_back();
+    }
+    if (text.empty() && !ok) text = "nexus_config: helper exited with status " + std::to_string(out.exit_code);
+    return BrokerInfraResult{ok, false, text, dec.capability, helper, action, dec.domain, dec.key_names};
+}
+
+// nexus_registry (registry_tool.h, v1 tools/secrets/registry.go): nova-config
+// with no --as (it takes none); the caller is the actor through NOVA_ACTOR, reads for every AI, a write for the admin or
+// with registry.<kind>.<op> in the server's tool-grants, friend watch refused.
+BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
+                                     const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
+                                     const std::vector<std::string>& inherited_env) {
+    const std::string grants_path = tool_grants_path(dir.server_dir, inherited_env);
+    const GrantCheck granted = [&](const std::string& ai, const std::string& cap) {
+        return tool_grants_allow(grants_path, ai, cap);
+    };
+    const NovaConfigPlan plan = plan_registry_call(caller, args, granted, {}, inherited_env);
+    const std::string bin_name = "nova-config";
+    if (!plan.ok) {
+        return make_refusal(plan.action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
+                            plan.refusal);
+    }
+    PolicyQuery pq{caller, std::string(tool_name), plan.action, bin_name, plan.writes, args};
+    const PolicyDecision dec = policy.evaluate(pq);
+    if (!dec.allowed) return make_refusal(plan.action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason);
+
+    CommandSpec spec;
+    spec.program = resolve_nova_bin_dir(dir, inherited_env) + "/" + bin_name;
+    spec.argv.push_back(spec.program);
+    spec.argv.insert(spec.argv.end(), plan.args.begin(), plan.args.end());
+    spec.env = clean_nova_bridge_env(inherited_env, caller);
+    spec.env.insert(spec.env.end(), plan.env.begin(), plan.env.end());
+    // Scrub the helper's output before inventory parsing or command-hint rewriting.
+    auto mask_private = [&](std::string text) {
+        for (const auto& entry : plan.env) {
+            const std::size_t eq = entry.find('=');
+            const std::string_view key(entry.data(), eq);
+            if (key != "NOVA_PG_PASSWORD" && key != "NOVA_PG_DSN") continue;
+            const std::string value = entry.substr(eq + 1);
+            const std::string quoted = dump_json(JsonValue::make_string(value));
+            const std::string marker = key == "NOVA_PG_PASSWORD" ? "<NOVA_PG_CONFIG_PASSWORD>" : "<NOVA_PG_DSN>";
+            const std::string escaped = quoted.substr(1, quoted.size() - 2);
+            for (const auto& literal : {escaped, escaped == value ? std::string{} : value}) {
+                if (literal.empty()) continue;
+                for (std::size_t at = 0; (at = text.find(literal, at)) != std::string::npos; at += marker.size()) {
+                    text.replace(at, literal.size(), marker);
+                }
+            }
+        }
+        return text;
+    };
+    const CommandOutput out = runner.run(spec, plan.timeout_seconds, {});
+    if (!out.spawn_error.empty()) {
+        return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + mask_private(out.spawn_error),
+                                 dec.capability, bin_name, plan.action, dec.domain, dec.key_names};
+    }
+    if (out.timed_out) {
+        return BrokerInfraResult{false, false, "Timed out after " + std::to_string(plan.timeout_seconds) +
+                                 " s (the limit), killed: nova-config did not answer", dec.capability, bin_name,
+                                 plan.action, dec.domain, dec.key_names};
+    }
+    // Only stdout is shaped: an inventory's JSON is nova-config's standard output.
+    bool ok = out.exit_code == 0;
+    std::string text = finish_nova_config_output(plan, mask_private(out.stdout_text), ok);
+    if (!out.stderr_text.empty()) {
+        if (!text.empty() && text.back() != '\n') text.push_back('\n');
+        text += nova_config_hints(mask_private(out.stderr_text));
+    }
+    // An error is said as v1 said it (tools/secrets/mcp.go): its trailing newlines trimmed.
+    if (!ok) while (!text.empty() && text.back() == '\n') text.pop_back();
+    return BrokerInfraResult{ok, false, text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
+                             dec.capability, bin_name, plan.action, dec.domain, dec.key_names};
+}
+
+}  // namespace
+
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env) {
+    if (tool_name == "nexus_config" && !dir.config_sidecar.empty()) {
+        return handle_local_config(caller, args, policy, dir, runner, inherited_env);
+    }
+    if (tool_name == "nexus_registry") {
+        return handle_nova_config(caller, tool_name, args, policy, dir, runner, inherited_env);
+    }
     static const std::set<std::string_view> allowed = {
         "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
         "query", "text", "waitSeconds", "timeoutSeconds",
@@ -1287,10 +1436,10 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-    } else if (tool_name == "nexus_registry" || tool_name == "nexus_config") {
+    } else if (tool_name == "nexus_config") {
         bin_name = "nova-config";
         if (!action.empty()) split_ws_words(action, cli_argv);
-        else if (tool_name == "nexus_config") cli_argv = {"friend", "watch"};
+        else cli_argv = {"friend", "watch"};
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());

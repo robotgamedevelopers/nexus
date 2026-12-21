@@ -92,6 +92,7 @@ public:
 
     template <class Channel>
     void open(Channel& channel) {
+        window_.shell().set_hide_mode(false); // Compare complete wake envelopes across both windows.
         test::require(window_.open(&channel).ok(), "open UnifiedWindowEngine peer");
     }
 
@@ -100,7 +101,7 @@ public:
     }
 
     void render_frame() {
-        test::require(window_.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard",
+        test::require(window_.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                                   "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true).ok(),
                       "render window peer RGBA frame");
     }

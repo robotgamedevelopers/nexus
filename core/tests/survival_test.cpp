@@ -2,6 +2,7 @@
 // + Stella's L7 persistence invariants. Covers unit + bounded functional scenarios across all platforms.
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +22,7 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #else
 #ifndef WIN32_LEAN_AND_MEAN
@@ -569,6 +571,30 @@ void test_cli_recovery_and_audit_fixes(const std::string& self_exe) {
         std::fclose(f);
         return rc;
     };
+    // whole.md L1: with no daemon running, `core status` must report `stopped` (not `running`),
+    // and when a daemon is running, `resolve_status_phase` must prefer the live daemon phase.
+    {
+        const std::string out_path = root + "/status_offline.txt";
+        std::FILE* sf = std::fopen(out_path.c_str(), "wb");
+        CHECK(sf != nullptr);
+        if (sf) {
+            CHECK(supervisor::recovery_verb({"status", root}, sf, sf) == 0);
+            std::fclose(sf);
+            std::string st_out;
+            CHECK_OK(platform::read_file(out_path, 65536, st_out));
+            CHECK(st_out.find("app.phase=stopped\n") != std::string::npos);
+            CHECK(st_out.find("app.phase=running\n") == std::string::npos);
+            CHECK(st_out.find("daemon=(not running)\n") != std::string::npos);
+        }
+        CHECK(supervisor::resolve_status_phase(true, "ok phase=running last_good=abc candidate=(none) shun_count=0", true, false, false) == "running");
+        CHECK(supervisor::resolve_status_phase(true, "ok phase=checking last_good=abc candidate=def shun_count=0", true, false, false) == "checking");
+        CHECK(supervisor::resolve_status_phase(true, "ok phase=rescue last_good=abc candidate=(none) shun_count=0", true, false, false) == "rescue");
+        CHECK(supervisor::resolve_status_phase(true, "", true, false, false) == "running");
+        CHECK(supervisor::resolve_status_phase(false, "", true, false, false) == "stopped");
+        CHECK(supervisor::resolve_status_phase(false, "", true, true, false) == "probation");
+        CHECK(supervisor::resolve_status_phase(false, "", true, false, true) == "rescue");
+        CHECK(supervisor::resolve_status_phase(false, "", false, false, false) == "rescue");
+    }
     CHECK(run_cli({"status", root}) == 0);
     CHECK(run_cli({"logs", root, "10"}) == 0);
     CHECK(run_cli({"rollback", root}) == 0);
@@ -808,6 +834,106 @@ void test_cli_recovery_and_audit_fixes(const std::string& self_exe) {
     }
 }
 
+#if !defined(_WIN32)
+int held_stdio_child() {
+    if (std::getchar() != 'A' || std::getchar() != 'B' || std::getchar() != EOF ||
+        std::ferror(stdin)) {
+        return 72;
+    }
+    if (std::fputc('O', stdout) == EOF || std::fflush(stdout) != 0 ||
+        std::fputc('E', stderr) == EOF || std::fflush(stderr) != 0) {
+        return 73;
+    }
+    return 42;
+}
+
+void test_held_stdio_close_after_reconnect(const std::string& self) {
+    phase("held process: stdin EOF and residual stdout/stderr across application epochs");
+    held::Manager mgr;
+    held::Epoch first_epoch = 0;
+    CHECK_OK(mgr.open());
+    CHECK_OK(mgr.begin_app(first_epoch));
+    held::SpawnRequest req;
+    req.argv = {self, "held-stdio-eof"};
+    req.channels.push_back({{0}, "stdin", {}, {}});
+    req.channels.push_back({{1}, "stdout", {}, {}});
+    req.channels.push_back({{2}, "stderr", {}, {}});
+    held::HeldInfo spawned;
+    const auto spawn_status = mgr.spawn(req, spawned);
+    CHECK_OK(spawn_status);
+    if (!spawn_status.ok()) return;
+    const auto id = spawned.record.id;
+
+    auto lend = [&](std::array<platform::Handle, 3>& streams, held::LendResult& result) -> Status {
+        platform::Handle send_end, recv_end;
+        if (const auto status = platform::local_pair(send_end, recv_end); !status.ok()) return status;
+        auto send_one = [&](std::size_t slot, platform::native_handle handle) -> Status {
+            if (const auto status = platform::send_handle(send_end, handle); !status.ok()) return status;
+            return platform::recv_handle_timeout(recv_end, streams.at(slot), 2000);
+        };
+        return mgr.lend_via(id, send_one, result);
+    };
+
+    held::LendResult first_lend;
+    {
+        std::array<platform::Handle, 3> first_streams;
+        const auto status = lend(first_streams, first_lend);
+        CHECK_OK(status);
+        if (!status.ok()) return;
+        CHECK(first_lend.handles_sent == first_streams.size() && !first_lend.exit_delivered);
+        CHECK_OK(platform::write_all_timeout(first_streams[0], "A", 1, 2000));
+    }
+    CHECK_OK(mgr.disconnect_app());
+
+    held::Epoch next_epoch = 0;
+    CHECK_OK(mgr.begin_app(next_epoch));
+    CHECK(next_epoch > first_epoch);
+    held::HeldInfo continued;
+    CHECK_OK(mgr.adopt({id, spawned.record.token, spawned.record.pid}, continued));
+    CHECK(continued.record.id == id && continued.record.pid == spawned.record.pid);
+    CHECK(continued.record.state == held::State::running);
+
+    std::array<platform::Handle, 3> streams;
+    held::LendResult next_lend;
+    const auto next_status = lend(streams, next_lend);
+    CHECK_OK(next_status);
+    if (!next_status.ok()) return;
+    CHECK(next_lend.handles_sent == streams.size() && !next_lend.exit_delivered);
+    CHECK_OK(platform::write_all_timeout(streams[0], "B", 1, 2000));
+    // Half-close the writer so the child sees EOF while the manager retains its handle.
+    CHECK(::shutdown(static_cast<int>(streams[0].get()), SHUT_WR) == 0);
+    streams[0].reset();
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+        const auto status = mgr.poll(id, continued);
+        CHECK_OK(status);
+        if (!status.ok()) return;
+        if (continued.record.state != held::State::running) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (std::chrono::steady_clock::now() < deadline);
+    CHECK(continued.record.state == held::State::exited);
+    if (continued.record.state != held::State::exited) return;
+    CHECK(continued.record.has_exit_status && !continued.record.exit_status.signaled &&
+          continued.record.exit_status.code == 42);
+
+    for (std::size_t i = 1; i < streams.size(); ++i) {
+        char byte = 0;
+        std::size_t got = 0;
+        CHECK_OK(platform::read_some_timeout(streams[i], &byte, 1, 2000, got));
+        CHECK(got == 1 && byte == (i == 1 ? 'O' : 'E'));
+        CHECK_OK(platform::read_some_timeout(streams[i], &byte, 1, 2000, got));
+        CHECK(got == 0);
+    }
+
+    platform::ExitStatus cached;
+    CHECK_REFUSED(mgr.stop(id, cached), Code::closed);
+    CHECK(!cached.signaled && cached.code == 42);
+    CHECK_OK(mgr.retire(id));
+    CHECK(mgr.list().empty());
+}
+#endif
+
 int child_check_limits(int argc, char** argv) {
     if (argc != 2 || std::strcmp(argv[1], "check-limits") != 0) return -1;
 #if !defined(_WIN32) && defined(RLIMIT_NOFILE)
@@ -845,6 +971,9 @@ int seed_enospc_root(const std::string& dir) {
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--seed-enospc-root") == 0) return seed_enospc_root(argv[2]);
     if (argc >= 2 && std::strcmp(argv[1], "run") == 0) return 0;
+#if !defined(_WIN32)
+    if (argc == 2 && std::strcmp(argv[1], "held-stdio-eof") == 0) return held_stdio_child();
+#endif
     int c = child_check_limits(argc, argv);
     if (c >= 0) return c;
     std::string self;
@@ -854,6 +983,9 @@ int main(int argc, char** argv) {
     test_pq_verification_and_rotation();
     test_ring_step_back_gc_and_stella_fixes();
     test_cli_recovery_and_audit_fixes(self);
+#if !defined(_WIN32)
+    if (!self.empty()) test_held_stdio_close_after_reconnect(self);
+#endif
     fs::remove_all("work");
     return check::finish("core_survival_test");
 }

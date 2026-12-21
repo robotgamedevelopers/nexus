@@ -1,4 +1,4 @@
-set(UI_KIT_PRELUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../game/prelude")
+set(UI_KIT_PRELUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../scripts/prelude")
 
 add_executable(nexus_ui_kit_test ui_kit_test.cpp)
 target_link_libraries(nexus_ui_kit_test PRIVATE nexus_ui_kit)

@@ -23,23 +23,23 @@ order). To port the row, make each drive answer. If v2 puts a function elsewhere
 
 | File | Cases | Drive | What it pins (main 01058c7a) |
 |---|---|---|---|
-| `keys.json` | 7 | `game/views/workspace.star` `dispatch_key` | Command-N makes, never on repeat; Command-Up/Down on AI tabs only; Command-W archives on an AI tab (`policy/rules/client/window.star:848-859, 1265-1271`) |
-| `tab_title.json` | 2 | `game/views/workspace.star` `format_tab_title` | the tab is the AI's name alone (#985) |
-| `session_menu.json` | 18 | `game/views/workspace.star` `session_menu_key` | open one step from the shown row, wrap both ways, Enter/Command-Enter pick, Escape/Command-Escape close, other keys modal, Command-N/W pass, Command-W on the lit row (`src/session_menu.h:177-219, 295-300`; `src/view.cpp:10659-10860`) |
-| `session_label.json` | 8 | `game/views/sessions.star` `session_label` | own name, harness's, prompt's, fallback; the opening prompt names nothing (`src/sync/tab_sessions.cpp:86-103`) |
-| `short_name.json` | 6 | `game/views/sessions.star` `session_short_name` | first non-blank line, 48 characters, U+2026 (`src/sync/tab_sessions.cpp:65-84`) |
-| `session_rows.json` | 3 | `game/views/sessions.star` `session_rows` | newest first, shown marked, none for `@primary` (`src/sync/tab_sessions.cpp:105-113`) |
-| `new_session.json` | 6 | `game/views/sessions.star` `new_session` | the create, the awaited mark, the refusals and their exact words, limit 16 (`src/sync/tab_sessions.cpp:14-38`, `src/sync/hub.h:247`) |
-| `name_command.json` | 9 | `game/policy/sessions.star` `session_command` | `/name <words>`, `/name clear`, bare `/name` notice with Markdown escaping (`policy/rules/server/conversation.star:5-8, 148-205`) |
-| `close_key.json` | 14 | `game/views/sessions.star` `close_session_key` | Command-W decision table: new page, archive clean, ask when dirty with "Archive <name>?", last session clears, close tab (`src/view.cpp:8875-8913`, `window.star:354, 358`) |
-| `clean_step.json` | 10 | `game/policy/sessions.star` `session_clean_after` | the server's clean flag (`src/sync/hub.cpp:174-193`, `src/sync/sessions.h:188-190`, `docs/formats.md:598-610`) |
-| `clean_view.json` | 7 | `game/views/sessions.star` `archives_without_asking` | the window's clean judgement, opening prompt excepted (`src/sync/sessions.h:211-240`) |
-| `walk.json` | 17 steps | `game/views/sessions.star` `session_event` | the row's done check, end to end (below) |
+| `keys.json` | 7 | `scripts/views/workspace.star` `dispatch_key` | Command-N makes, never on repeat; Command-Up/Down on AI tabs only; Command-W archives on an AI tab (`policy/rules/client/window.star:848-859, 1265-1271`) |
+| `tab_title.json` | 2 | `scripts/views/workspace.star` `format_tab_title` | the tab is the AI's name alone (#985) |
+| `session_menu.json` | 18 | `scripts/views/workspace.star` `session_menu_key` | open one step from the shown row, wrap both ways, Enter/Command-Enter pick, Escape/Command-Escape close, other keys modal, Command-N/W pass, Command-W on the lit row (`src/session_menu.h:177-219, 295-300`; `src/view.cpp:10659-10860`) |
+| `session_label.json` | 8 | `scripts/views/sessions.star` `session_label` | own name, harness's, prompt's, fallback; the opening prompt names nothing (`src/sync/tab_sessions.cpp:86-103`) |
+| `short_name.json` | 6 | `scripts/views/sessions.star` `session_short_name` | first non-blank line, 48 characters, U+2026 (`src/sync/tab_sessions.cpp:65-84`) |
+| `session_rows.json` | 3 | `scripts/views/sessions.star` `session_rows` | newest first, shown marked, none for `@primary` (`src/sync/tab_sessions.cpp:105-113`) |
+| `new_session.json` | 6 | `scripts/views/sessions.star` `new_session` | the create, the awaited mark, the refusals and their exact words, limit 16 (`src/sync/tab_sessions.cpp:14-38`, `src/sync/hub.h:247`) |
+| `name_command.json` | 9 | `scripts/policy/sessions.star` `session_command` | `/name <words>`, `/name clear`, bare `/name` notice with Markdown escaping (`policy/rules/server/conversation.star:5-8, 148-205`) |
+| `close_key.json` | 14 | `scripts/views/sessions.star` `close_session_key` | Command-W decision table: new page, archive clean, ask when dirty with "Archive <name>?", last session clears, close tab (`src/view.cpp:8875-8913`, `window.star:354, 358`) |
+| `clean_step.json` | 10 | `scripts/policy/sessions.star` `session_clean_after` | the server's clean flag (`src/sync/hub.cpp:174-193`, `src/sync/sessions.h:188-190`, `docs/formats.md:598-610`) |
+| `clean_view.json` | 7 | `scripts/views/sessions.star` `archives_without_asking` | the window's clean judgement, opening prompt excepted (`src/sync/sessions.h:211-240`) |
+| `walk.json` | 17 steps | `scripts/views/sessions.star` `session_event` | the row's done check, end to end (below) |
 
 107 cases in all (90 cases and 17 walk steps).
 
-`game/views/sessions.star` and `game/policy/sessions.star` are proposed homes: v2 at `2542e007f` has neither, and
-PORTS names `game/views/workspace.star` (session menu), A2 `kSessionNames`/`kSessionClean`/`kSessionArchived` and A10
+`scripts/views/sessions.star` and `scripts/policy/sessions.star` are proposed homes: v2 at `2542e007f` has neither, and
+PORTS names `scripts/views/workspace.star` (session menu), A2 `kSessionNames`/`kSessionClean`/`kSessionArchived` and A10
 session records as the row's home. The server-side drives (`/name`, the clean flag) may be backed by C++ (A2/A10)
 behind a Starlark seam; the walk's `session_event` stands for the window and server together.
 

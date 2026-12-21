@@ -8,7 +8,7 @@ else()
     set(a13_test_warnings -Wall -Wextra -Wpedantic -Werror -Wconversion -Wswitch-enum)
 endif()
 
-set(NEXUS_S1_PRELUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../game/prelude")
+set(NEXUS_S1_PRELUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../scripts/prelude")
 
 if(NEXUS_STARLARK_TESTS)
     add_executable(nexus_a13_starlark_test starlark_test.cpp)

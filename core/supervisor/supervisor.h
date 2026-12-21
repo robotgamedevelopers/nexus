@@ -217,7 +217,8 @@ private: friend struct WalkFaultAccess;
     void add_shun(const std::string& build_id, const std::string& reason, std::int64_t now);
     void push_good_ring(const std::string& build_id);
     Status save_record_durable();
-    void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now);
+    void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now,
+                                 bool restore_held_owner = false);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
     void advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now);
     void begin_restart_last_good(const std::string& reason, std::int64_t now);
@@ -254,6 +255,8 @@ private: friend struct WalkFaultAccess;
     bool swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
     std::uint64_t presented_surface_ = 0, lg_surface_ = 0, lg_pending_surface_ = 0, cand_pending_surface_ = 0;
     std::vector<std::uint8_t> cand_handover_;
+    // Live incumbent window state for cold rollback, scoped to this swap.
+    std::vector<std::uint8_t> rollback_window_handover_;
     std::int64_t lg_srv_hb_ms_ = 0, lg_win_hb_ms_ = 0, cand_srv_hb_ms_ = 0, cand_win_hb_ms_ = 0;
     std::int64_t probation_started_ms_ = 0, frame_wait_since_ms_ = 0, last_clock_ms_ = 0, promote_retry_at_ms_ = 0;
     CheckState check_{};
@@ -265,6 +268,11 @@ private: friend struct WalkFaultAccess;
 // no daemon listens there (the caller then works on the record itself), os.
 std::string control_endpoint(const std::string& root);
 Status control_request(const std::string& root, const std::string& request, std::string& reply);
+
+// whole.md L1: resolves the `app.phase` line for `core status`, preferring the running daemon's live
+// phase over the on-disk record and reporting "stopped" (not "running") when no daemon is running.
+std::string resolve_status_phase(bool daemon_up, const std::string& live_reply,
+                                 bool has_last_good, bool in_probation, bool has_rescue_reason);
 
 int recovery_verb(const std::vector<std::string>& args, std::FILE* out = stdout, std::FILE* err = stderr);
 int cli_main(int argc, char** argv, std::FILE* out = stdout, std::FILE* err = stderr);

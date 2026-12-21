@@ -92,6 +92,8 @@ void test_desktop_wake_during_open_turn(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("open server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         alpha_id = alpha.session_id;
@@ -176,6 +178,8 @@ void test_desktop_wake_during_open_turn(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("reopen server: " + opening.what);
         Desktop desktop(server, config);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
         (void)server.tick_bus();
         desktop.pump();
         desktop.verify_render_clean();

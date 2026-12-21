@@ -177,7 +177,8 @@ BrokerConfig make_config(const Workspace& w, HostProcessRunner& runner, const st
     cfg.directory.raw_secrets_for_tests[secret] = password;
     seam = set_server_dir(cfg.directory, w.server.string());
     cfg.process_runner = &runner;
-    cfg.inherited_env = {"PATH=/usr/bin:/bin", "HOME=" + w.base.string()};
+    cfg.inherited_env = {"PATH=/usr/bin:/bin", "HOME=" + w.base.string(),
+                         "NOVA_PG_DSN=postgres://fixture@registry.invalid/fixture", "NOVA_PG_PASSWORD=" + password};
     return cfg;
 }
 

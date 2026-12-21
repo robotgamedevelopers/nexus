@@ -1,7 +1,7 @@
 {
   "row": 33,
   "what": "The tab shows the AI's name alone: never a session name, count or state.",
-  "drive": {"module": "game/views/workspace.star", "fn": "format_tab_title", "args": "[tab]"},
+  "drive": {"module": "scripts/views/workspace.star", "fn": "format_tab_title", "args": "[tab]"},
   "cases": [
     {"id": "named-session", "args": [{"id": "ada", "kind": "ai", "name": "Ada", "session_name": "Tune the solver", "session_count": 3}], "expect": "Ada",
      "cite": "PR #985 a8e99ce8d (src/view.cpp, src/frame_host.cpp drop the session label from the tab); tests/window/test_session_menu.cpp:509 theTabIsTheAINameAlone"},

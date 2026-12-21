@@ -28,7 +28,7 @@ int main() {
 
         const std::string denied = eng.handle_rpc(
             "mallory",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"unauth-box\","
             "\"actor\":\"mallory\",\"reason\":\"probe\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(denied.find("forbidden") != std::string::npos);
@@ -36,7 +36,7 @@ int main() {
 
         const std::string play_denied = eng.handle_rpc(
             "mallory",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/orchestrator.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/orchestrator.star\","
             "\"fn\":\"api_apply\",\"args\":[{\"actor\":\"mallory\",\"profile\":\"health\",\"run_id\":\"r1\"}]}");
         CHECK(play_denied.find("forbidden") != std::string::npos);
 
@@ -47,7 +47,7 @@ int main() {
         // A granted actor is not a pass for a different actor on the same call.
         const std::string spoof = eng.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"spoof-box\","
             "\"actor\":\"mallory\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(spoof.find("forbidden") != std::string::npos);
@@ -56,7 +56,7 @@ int main() {
         // The payload actor has the grant; the transport principal does not. Lookup must not follow the payload.
         const std::string inverse = eng.handle_rpc(
             "mallory",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"inverse-spoof\","
             "\"actor\":\"ada\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(inverse.find("forbidden") != std::string::npos);
@@ -87,7 +87,7 @@ int main() {
 
         const std::string allowed = eng.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"auth-box\","
             "\"actor\":\"ada\",\"reason\":\"granted\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(allowed.find("\"ok\":true") != std::string::npos);
@@ -95,7 +95,7 @@ int main() {
 
         const std::string play_still = eng.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/orchestrator.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/orchestrator.star\","
             "\"fn\":\"api_apply\",\"args\":[{\"actor\":\"ada\",\"profile\":\"health\",\"run_id\":\"r2\"}]}");
         CHECK(play_still.find("forbidden") != std::string::npos);
 
@@ -121,7 +121,7 @@ int main() {
 
         const std::string after = eng2.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"post-revoke-box\","
             "\"actor\":\"ada\",\"reason\":\"revoked\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(after.find("forbidden") != std::string::npos);
@@ -176,14 +176,14 @@ int main() {
 
         const std::string missing = eng.handle_rpc(
             "quinn",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"quinn-box\","
             "\"actor\":\"quinn\",\"reason\":\"missing\",\"fields\":{\"user\":\"quinn\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(missing.find("forbidden") != std::string::npos);
 
         const std::string matched = eng.handle_rpc(
             "ada",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"ada-box\","
             "\"actor\":\"ada\",\"reason\":\"matched\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(matched.find("\"ok\":true") != std::string::npos);
@@ -191,7 +191,7 @@ int main() {
 
         const std::string as_owner = eng.handle_rpc(
             "pat",
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"owner-spoof\","
             "\"actor\":\"ada\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(as_owner.find("forbidden") != std::string::npos);
@@ -208,15 +208,27 @@ int main() {
         CHECK(rejected.empty());
         const std::string unknown = eng.handle_driver_rpc("not-a-credential", "{\"op\":\"bus.status\"}");
         CHECK(unknown.find("unknown driver credential") != std::string::npos);
+        // The driver's presence changes reach the same bus used for peer delivery.
+        const auto tools = eng.handle_driver_rpc(cred, R"({"jsonrpc":"2.0","id":301,"method":"tools/list","params":{}})");
+        CHECK(tools.find("nexus_duty") != std::string::npos);
+        const auto off = eng.handle_driver_rpc(cred,
+            R"({"jsonrpc":"2.0","id":302,"method":"tools/call","params":{"name":"nexus_duty","arguments":{"state":"off"}}})");
+        CHECK(off.find("off duty") != std::string::npos);
+        CHECK(eng.bus().presence("ada").duty == nexus::app::bus::Duty::Off);
+        CHECK(eng.bus().presence("quinn").duty != nexus::app::bus::Duty::Off);
+        const auto back = eng.handle_driver_rpc(cred,
+            R"({"jsonrpc":"2.0","id":303,"method":"tools/call","params":{"name":"nexus_duty","arguments":{"state":"on"}}})");
+        CHECK(back.find("since you were last here") != std::string::npos);
+        CHECK(eng.bus().presence("ada").duty == nexus::app::bus::Duty::On);
         const std::string driven = eng.handle_driver_rpc(
             cred,
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"driver-box\","
             "\"actor\":\"ada\",\"reason\":\"driver\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(driven.find("\"ok\":true") != std::string::npos);
         const std::string driven_spoof = eng.handle_driver_rpc(
             cred,
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"driver-spoof\","
             "\"actor\":\"quinn\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(driven_spoof.find("forbidden") != std::string::npos);
@@ -302,7 +314,7 @@ int main() {
         CHECK(platform::durable_make_directory(col_dir + "/nexus-config").ok());
         CHECK(write_str(
                   col_dir + "/nexus-config/accounts.json",
-                  R"({"version":2,"owner":"ada","accounts":[{"name":"a1","provider":"claude"}]})")
+                  R"({"version":2,"owner":"Ada.","accounts":[{"name":"a1","provider":"claude"}]})")
                   .ok());
         CHECK(write_str(
                   col_dir + "/nexus-config/ais.json",
@@ -312,6 +324,28 @@ int main() {
         const auto st = engine::load_configured_roster(col_dir, r);
         CHECK(!st.ok());
         CHECK(st.what.find("collides with owner") != std::string::npos);
+
+        CHECK(write_str(
+                  col_dir + "/nexus-config/accounts.json",
+                  R"({"version":2,"owner":"pat","accounts":[{"name":"a1","provider":"claude"},{"name":"a2","provider":"codex"}]})")
+                  .ok());
+        for (const char* roster : {
+                 R"({"version":2,"ais":[{"name":"ada","admin":false,"accounts":["a1"]},{"name":"Ada","admin":true,"accounts":["a2"]}]})",
+                 R"({"version":2,"ais":[{"name":"Ada","admin":true,"accounts":["a2"]},{"name":"ada","admin":false,"accounts":["a1"]}]})"}) {
+            CHECK(write_str(col_dir + "/nexus-config/ais.json", roster).ok());
+            const auto collision = engine::load_configured_roster(col_dir, r);
+            CHECK(!collision.ok());
+            CHECK(collision.what.find("collide without case") != std::string::npos);
+            CHECK(r.ais.empty());
+        }
+
+        CHECK(write_str(
+                  col_dir + "/nexus-config/ais.json",
+                  R"({"version":2,"ais":[{"name":"ada.1","admin":true,"accounts":["a1"]}]})")
+                  .ok());
+        const auto invalid_name = engine::load_configured_roster(col_dir, r);
+        CHECK(!invalid_name.ok());
+        CHECK(invalid_name.what.find("reserved for <ai>.<session_id>") != std::string::npos);
         (void)platform::remove_tree(col_dir);
     }
 

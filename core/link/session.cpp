@@ -584,6 +584,10 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only, const Endpoint& 
         }
     }
     tx_inst_.protocol_version = kProtocolVersion; tx_inst_.old_num = peer_acked_state_; tx_inst_.new_num = tx_state_num_; tx_inst_.ack_num = rx_state_num_; tx_inst_.throwaway_num = peer_acked_state_; tx_inst_.diff.clear();
+    // A restart nudge carries no channel opens. Advertising the state of a
+    // lost direct transmission here lets a returning peer acknowledge an
+    // OPEN it never received, stranding the first channel after a route change.
+    if (heartbeat_only) tx_inst_.new_num = peer_acked_state_;
     tx_inst_.chaff = {'N', 'X', 'E', 'P', 0, 0, 0, 0, 0, 0, 0, 0};
     for (int i = 0; i < 8; ++i) tx_inst_.chaff[4 + i] = static_cast<std::uint8_t>((boot_epoch_ >> ((7 - i) * 8)) & 0xFFu);
     if (!tx_diff_.empty()) { Status s = encode_diff(tx_diff_, tx_inst_.diff); if (!s.ok()) return s; }

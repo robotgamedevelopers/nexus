@@ -2,7 +2,7 @@
   "row": 33,
   "what": "A session's name in its AI's list: the person's own (/name), else the harness's, else the one the server took from the person's first prompt; for a session from before names, the first person prompt in the transcript that is not a slash command (past Command-N's opening prompt when it came first); else ui_text session_unnamed. The opening prompt names nothing.",
   "drive": {
-    "module": "game/views/sessions.star",
+    "module": "scripts/views/sessions.star",
     "fn": "session_label",
     "args": "[info {name, harness_name, prompt_name, first, entries [{kind, text}]}, words {unnamed, opening}]"
   },

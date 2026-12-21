@@ -2,6 +2,7 @@
 // Core Layer 9 Rescue View (DisplayRuntime), dynamic application.dylib live hot-swap
 // at frame boundaries, crash fallback to Rescue View, and Core Layer 4 SSP client E2E.
 #include "app/engine/engine.h"
+#include "app/engine/macos_travel.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
@@ -30,7 +31,7 @@ std::string bundled_game_root() {
     NSString* resource_dir = [NSBundle mainBundle].resourcePath;
     if (resource_dir == nil) return {};
 
-    NSString* dashboard = [resource_dir stringByAppendingPathComponent:@"game/sprint/dashboard.star"];
+    NSString* dashboard = [resource_dir stringByAppendingPathComponent:@"scripts/sprint/dashboard.star"];
     if (![[NSFileManager defaultManager] isReadableFileAtPath:dashboard]) return {};
     const char* path = resource_dir.fileSystemRepresentation;
     return path != nullptr ? std::string(path) : std::string{};
@@ -82,6 +83,7 @@ public:
         cp::SpawnOptions options;
         const char* mode = side_ == ci::Side::server ? "--app-server" : "--app-window";
         options.argv = {exe, mode, "--dylib", dylib_path, "--state-dir", cfg.state_dir};
+        if (cfg.fold_peer_talk && side_ == ci::Side::window) options.argv.push_back("--fold-peer-talk");
         if (!cfg.game_root().empty()) {
             options.argv.insert(options.argv.end(), {"--repo-root", cfg.game_root()});
         }
@@ -322,12 +324,13 @@ int run_application_child(ci::Side side, const EngineConfig& cfg, const std::str
         return 2;
     }
     if (!cfg.game_root().empty()) {
-        if (::setenv("NEXUS_GAME_DIR", cfg.game_root().c_str(), 1) != 0) return 1;
+        if (::setenv("NEXUS_SCRIPTS_DIR", cfg.game_root().c_str(), 1) != 0) return 1;
     }
     if (!cfg.state_dir.empty()) {
         if (::setenv("NEXUS_ENGINE_STATE_DIR", cfg.state_dir.c_str(), 1) != 0) return 1;
     }
 
+    if (cfg.fold_peer_talk && ::setenv("NEXUS_FOLD_PEER_TALK", "1", 1) != 0) return 1;
     nexus::app::runtime::AppModule module;
     auto status = nexus::app::runtime::AppModule::load(dylib_path, module);
     if (status.ok()) {
@@ -464,6 +467,10 @@ int main(int argc, char** argv) {
         cfg.viewport_w = 960;
         cfg.viewport_h = 600;
         cfg.scale = 2.0f;
+        if (argc > 1 && std::strcmp(argv[1], "text-client") == 0) {
+            cfg.repo_root = bundled_game_root();
+            return run_travel_client(argc, argv, cfg);
+        }
         std::string dylib_path = default_dylib_beside_exe(argc > 0 ? argv[0] : nullptr);
         std::string server_host = "127.0.0.1";
         std::string connect_file;
@@ -488,6 +495,7 @@ int main(int argc, char** argv) {
             else if (arg == "--state-dir") cfg.state_dir = next_val();
             else if (arg == "--dylib") dylib_path = next_val();
             else if (arg == "--host") server_host = next_val();
+            else if (arg == "--fold-peer-talk") cfg.fold_peer_talk = true;
             else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
             else if (arg == "--connect-file") connect_file = next_val();
             else if (arg == "--app-window" && i == 1) mode = "app-window";
@@ -497,12 +505,17 @@ int main(int argc, char** argv) {
             else if (arg == "--headless") headless = true;
             else if (arg == "--no-overlay") overlay = false;
             else if (arg == "--shutdown") send_shutdown = true;
+            else if (arg == "text-client" || arg == "--text-client" || arg == "--gateway-port" ||
+                     arg == "--text-session" || arg == "--read-latest") {
+                std::fprintf(stderr, "Nexus.app: travel options require text-client as the first argument\n");
+                return 2;
+            }
         }
 
         if (!repo_root_overridden) {
             cfg.repo_root = bundled_game_root();
             if (cfg.repo_root.empty()) {
-                std::fprintf(stderr, "Nexus.app: missing readable Resources/game/sprint/dashboard.star; "
+                std::fprintf(stderr, "Nexus.app: missing readable Resources/scripts/sprint/dashboard.star; "
                                      "rebuild Nexus.app or supply --repo-root\n");
                 return 1;
             }
@@ -619,7 +632,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::vector<std::uint8_t> rgba_1;
-        const std::string surf_mod = cfg.repo_root.empty() ? "" : "game/sprint/dashboard.star";
+        const std::string surf_mod = cfg.repo_root.empty() ? "" : "scripts/sprint/dashboard.star";
         if (const auto rs = win_v1.render_surface_rgba(
                 surf_mod, "build_sprint_dashboard", "", 1, cfg.viewport_w, cfg.viewport_h, rgba_1);
             !rs.ok()) {
@@ -653,7 +666,7 @@ int main(int argc, char** argv) {
         if (const auto ws2 = win_v2.open(nullptr); !ws2.ok()) return 1;
         if (const auto rhs = win_v2.restore_handover(handover); !rhs.ok()) return 1;
         std::vector<std::uint8_t> rgba_2;
-        const std::string fleet_mod = cfg.repo_root.empty() ? "" : "game/views/fleet_app.star";
+        const std::string fleet_mod = cfg.repo_root.empty() ? "" : "scripts/views/fleet_app.star";
         if (const auto rs = win_v2.render_surface_rgba(
                 fleet_mod, "build_fleet_surface", "", 2, cfg.viewport_w, cfg.viewport_h, rgba_2);
             !rs.ok()) {

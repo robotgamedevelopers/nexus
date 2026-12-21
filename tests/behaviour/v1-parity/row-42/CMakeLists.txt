@@ -1,6 +1,6 @@
 # v1 parity, PORTS row 42 (#1894): per-dashboard profiles. Not wired into the root build by this card; to run it, add
 #   add_subdirectory(tests/behaviour/v1-parity/row-42)
-# after game/ and app/ are added (it needs the nexus_game_views and nexus_app_migration targets).
+# after scripts/ and app/ are added (it needs the nexus_game_views and nexus_app_migration targets).
 if(TARGET nexus_game_views AND TARGET nexus_app_migration)
     add_executable(row42_dashboard_profiles_test row42_dashboard_profiles_test.cpp)
     set_target_properties(row42_dashboard_profiles_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)

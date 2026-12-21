@@ -191,8 +191,16 @@ struct SeatAssignment {
 struct [[nodiscard]] RosterPlan {
     std::vector<SeatAssignment> seats;
     std::vector<Refusal> refusals;
+    // Seats left out alone, the rest planned as ever: a name that folds onto an earlier seat's (fold_seat_name),
+    // which would be that seat's home, key and user. Each names both seats. ok() does not count them: one bad
+    // roster line never stops the others or the admin.
+    std::vector<Refusal> dropped;
     bool ok() const { return refusals.empty(); }
 };
+
+// A seat name as one seat: ASCII A-Z folded to a-z (never the locale's), and trailing dots and spaces dropped, as
+// Windows drops them, so "Emma", "emma" and "emma." are one home on a case-insensitive or Windows volume.
+[[nodiscard]] std::string fold_seat_name(std::string_view name);
 
 [[nodiscard]] RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std::uint32_t>& existing_uids = {});
 

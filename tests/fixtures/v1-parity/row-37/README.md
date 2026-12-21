@@ -46,5 +46,5 @@ All sources are `git show 01058c7a:<path>`. All data is synthetic (invented AI n
 FAIL. Missing in v2: the server switch (S1-S4), the switch marker on `window::TranscriptEntry` and
 `sync::SyncedTranscriptEntry` (W1-W4, Y1), any producer of `TranscriptBlockKind::SwitchBubble` (declared in
 transcript.h, never made), the hide-mode switch exception, and the theme's `switchOutline` / `switchInk`
-(`game/views/theme.star` has only `switchFill`). Passing today as controls: S5-S8, W5-W10, the fill colour.
+(`scripts/views/theme.star` has only `switchFill`). Passing today as controls: S5-S8, W5-W10, the fill colour.
 The test: `tests/behaviour/v1-parity/row-37/`.

@@ -53,11 +53,13 @@ public:
     std::map<std::string, int> fail_next;
     std::map<std::string, bool> refuse_all;
     int refused = 0;
+    std::string captured;
     sync_ns::Status send(const std::string& ch, const void* data, std::size_t size) override {
         if (refuse_all[ch] || (fail_next[ch] > 0 && fail_next[ch]-- > 0)) {
             ++refused;
             return sync_ns::Status::make(sync_ns::Code::Busy, "tx queue full");
         }
+        if (ch == sync_ns::kChannelState) captured.append(static_cast<const char*>(data), size);
         return inner_.send(ch, data, size);
     }
     sync_ns::Status receive(const std::string& ch, void* data, std::size_t cap, std::size_t& got) override {
@@ -76,6 +78,114 @@ void pump(sync_ns::ServerSync& srv, sync_ns::WindowSync& win, int rounds = 6) {
         CHECK(srv.tick().is_ok());
         CHECK(win.tick().is_ok());
     }
+}
+
+void test_peer_filter_on_wire() {
+    using View = sync_ns::TranscriptView;
+    using Kind = sync_ns::SyncedTranscriptKind;
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "peer-filter", store_ns::OpenOptions{}, store).is_ok());
+    auto update = [&](std::string reply, bool sealed) {
+        std::vector<sync_ns::SyncedTranscriptEntry> entries = {
+            {1, 1, Kind::Person, true, false, "PERSON-VISIBLE"},
+            {2, 1, Kind::Ai, true, false, "ANSWER-VISIBLE"},
+            {3, 2, Kind::Person, true, false, "PEER-ENVELOPE", true},
+            {4, 2, Kind::Ai, sealed, false, reply, true}};
+        const auto value = sync_ns::encode_synced_transcript(42, sealed ? 0 : 2, entries);
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put(sync_ns::kKindSessionTranscript, "42", value);
+        }).is_ok());
+    };
+    update("PEER-HISTORY", true);
+    CHECK(store->transact([](store_ns::Transaction& tx) {
+        return tx.put(sync_ns::kKindSessionTranscript, "9", sync_ns::encode_synced_transcript(
+            9, 0, {{1, 1, Kind::Person, true, false, "OTHER-USER"}, {2, 1, Kind::Ai, true, false, "OTHER-ANSWER"}}));
+    }).is_ok());
+    sync_ns::MemoryChannelPair text_link;
+    FlakyTransport narrow(text_link.server_side());
+    sync_ns::ServerOptions text_opts;
+    text_opts.text_session = "42";
+    sync_ns::ServerSync text_server(*store, narrow, text_opts);
+    CHECK(text_server.start().is_ok());
+    sync_ns::WindowSync text_window(text_link.window_side());
+    pump(text_server, text_window);
+    CHECK(narrow.captured.find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(narrow.captured.find("OTHER-") == std::string::npos);
+    CHECK(narrow.captured.find("PERSON-VISIBLE") == std::string::npos);
+    CHECK(narrow.captured.find("PEER-") == std::string::npos);
+    sync_ns::MemoryChannelPair a, b;
+    FlakyTransport air(a.server_side()), desk(b.server_side());
+    sync_ns::ServerSync sa(*store, air), sb(*store, desk);
+    CHECK(sa.start().is_ok() && sb.start().is_ok());
+    sync_ns::WindowOptions opt;
+    opt.client_id = "folded-first";
+    opt.view = View::FoldPeers;
+    sync_ns::WindowSync wa(a.window_side(), opt), wb(b.window_side());
+    // sync.cmd can arrive before sync.state. The command creates a session,
+    // but the server has not learned this window's transcript view yet.
+    a.hold_window_to_server(sync_ns::kChannelState, true);
+    CHECK(wa.send_command("probe", bytes_of("early")).is_ok());
+    CHECK(wa.tick().is_ok());
+    CHECK(sa.tick().is_ok());
+    CHECK(sa.has_client(opt.client_id));
+    CHECK(air.captured.empty());
+    a.hold_window_to_server(sync_ns::kChannelState, false);
+    pump(sa, wa);
+    pump(sb, wb);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    CHECK(air.captured.find("PERSON-VISIBLE") != std::string::npos);
+    CHECK(air.captured.find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(desk.captured.find("PEER-HISTORY") != std::string::npos);
+    update("PEER-STREAM?", false);
+    pump(text_server, text_window);
+    CHECK(narrow.captured.find("PEER-") == std::string::npos);
+    pump(sa, wa);
+    pump(sb, wb);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    CHECK(desk.captured.find("PEER-STREAM?") != std::string::npos);
+    air.captured.clear();
+    update("PEER-STREAM-MORE", false);
+    pump(sa, wa);
+    CHECK(air.captured.empty());
+    CHECK(wa.send_hello(true).is_ok());
+    pump(sa, wa);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    update("Question for you?", true);
+    pump(sa, wa);
+    CHECK(air.captured.find("Question for you?") != std::string::npos);
+    CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
+    wa.set_transcript_view(View::Full);
+    pump(sa, wa);
+    CHECK(air.captured.find("PEER-ENVELOPE") != std::string::npos);
+    air.captured.clear();
+    wa.set_transcript_view(View::HideBus);
+    pump(sa, wa);
+    update("PEER-PROSE", true);
+    pump(sa, wa);
+    CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
+    CHECK(air.captured.find("PEER-PROSE") != std::string::npos);
+
+    // Reuse the server for a folded window. The disconnected Full session
+    // must never stream its own deltas down the replacement window's link.
+    sb.unbind_connection(1);
+    sb.set_active_connection(2);
+    desk.captured.clear();
+    sync_ns::WindowOptions replacement;
+    replacement.client_id = "folded-replacement";
+    replacement.view = View::FoldPeers;
+    sync_ns::WindowSync folded(b.window_side(), replacement);
+    pump(sb, folded);
+    CHECK(desk.captured.find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
+    desk.captured.clear();
+    update("PEER-AFTER-SWITCH", true);
+    pump(sb, folded);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
+    update("Still there?", true);
+    pump(sb, folded);
+    CHECK(desk.captured.find("Still there?") != std::string::npos);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
 }
 
 void test_kind_filter_snapshot_delta_and_resume() {
@@ -2292,9 +2402,8 @@ void test_cmd_read_before_hello_is_held_then_runs() {
     srv.stop();
 }
 
-// Round 3 review, lesser 4: a window that goes (crash, quit) with an answer undelivered leaves an
-// undrained record; past the cap the oldest such record of a window not connected here goes.
-void test_dedup_cap_evicts_oldest_gone_window() {
+// A disconnected window can still replay a command with an unread outcome.
+void test_dedup_cap_preserves_undrained_windows() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "dedup-undrained", store_ns::OpenOptions{}, store).is_ok());
@@ -2320,10 +2429,9 @@ void test_dedup_cap_evicts_oldest_gone_window() {
         channels.drop_channel_queues(sync_ns::kChannelCmd);
     }
     auto recs = store->list(sync_ns::kSyncDedupKind);
-    CHECK(recs.size() == 2);
-    for (const auto& r : recs) CHECK(r.key.rfind("u0#", 0) != 0);  // u0's, the oldest, went
-    CHECK(srv.dedup_undrained_evictions() == 1);
-    CHECK(srv.durable_dedup_records() == 2);
+    CHECK(recs.size() == 3);
+    CHECK(srv.dedup_cap_overflows() == 1);
+    CHECK(srv.durable_dedup_records() == 3);
     srv.stop();
 }
 
@@ -2981,6 +3089,108 @@ void review_r5_outbox_past_cap_drops_link() {
     r.srv->stop();
 }
 
+// Stop and stay stopped, the grey pip (app/common/stop_rule.h pendingShowsWork; v1 #1295, models/StopGrey.tla): once
+// the person stops an AI, only what runs shows at work; what waits shows grey; the stop survives a restart and a state
+// update, and only the person's prompt ends it.
+void test_stop_grey_pip() {
+    using sync_ns::Activity;
+    sync_ns::PendingWaitLedger ledger;
+    ledger.eager_notes_loaded = true;
+    ledger.primary_sessions["stella"] = 1;
+    ledger.open_sessions = {1};
+    sync_ns::SessionActivityInputs in;
+    in.session_id = 1;
+    in.ai = "stella";
+    in.stopped = true;
+
+    // Pending only: grey (each of these is Busy or Working when not stopped).
+    in.queued_prompts = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    in.queued_prompts = false;
+    in.queued_wakeable_bus = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    in.queued_wakeable_bus = false;
+    in.recovery_owed = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    in.recovery_owed = false;
+    in.goal = "keep going";
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    in.goal.clear();
+    ledger.wakes.push_back({"wk-s", "stella", "stella", 0, 0, false, false});
+    ledger.ownerships.push_back({"own-s", "stella", 0, "bench", false});
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    CHECK(!sync_ns::has_active_trying(in));
+    in.stopped = false;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Working);  // the same waits, not stopped: at work
+    in.stopped = true;
+
+    // What runs shows, stopped or not: a turn, a sub-agent, a starting driver, a running nexus_ssh job.
+    in.open_turn = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Busy);
+    in.open_turn = false;
+    in.child_agents = 1;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Working);
+    in.child_agents = 0;
+    in.driver_starting = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Busy);
+    in.driver_starting = false;
+    ledger.ssh_jobs.push_back({"ssh-s", 1, false, false});
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Working);
+    ledger.ssh_jobs.back().finished = true;  // finished, not collected: only pending now
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Idle);
+    // Down stays down.
+    in.crashed = true;
+    CHECK(sync_ns::compute_activity(in, ledger) == Activity::Down);
+
+    // The engine: blank_slate stops every session of the AI, drops its self-wakes and declarations, and survives.
+    auto dir = std::filesystem::current_path() / "a10_sync_stop_grey";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    auto fs = store_ns::make_os_fs();
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("alpha", 1, true).is_ok());
+    CHECK(engine->register_session("beta", 2, true).is_ok());
+    CHECK(engine->schedule_wake({"wk-a", "alpha", "alpha", 0, 0, false, false}).is_ok());
+    CHECK(engine->schedule_wake({"wk-b", "beta", "alpha", 0, 0, true, false}).is_ok());  // beta's, retrying
+    CHECK(engine->declare_ownership({"own-a", "alpha", 0, "bench", false}).is_ok());
+    sync_ns::SessionActivityInputs a;
+    a.session_id = 1;
+    a.ai = "alpha";
+    a.queued_wakeable_bus = true;
+    CHECK(engine->set_session_state(a).is_ok());
+    CHECK(engine->activity_for(1) == Activity::Busy);
+
+    CHECK(engine->blank_slate("alpha").is_ok());
+    CHECK(engine->stopped("alpha") && !engine->stopped("beta"));
+    CHECK(engine->activity_for(1) == Activity::Idle);  // grey although mail and a peer's wake wait
+    CHECK(engine->set_session_state(a).is_ok());       // a state update (stopped = false) keeps the stop
+    CHECK(engine->activity_for(1) == Activity::Idle);
+    CHECK(engine->register_session("alpha", 3, false).is_ok());  // a new tab of a stopped AI is stopped
+    CHECK(engine->record_for(3).has_value());
+    CHECK(engine->stopped("alpha"));
+
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);  // a restart finds it stopped
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->stopped("alpha"));
+    CHECK(engine->activity_for(1) == Activity::Idle);
+
+    CHECK(engine->prompted_by_person("alpha").is_ok());
+    CHECK(!engine->stopped("alpha"));
+    CHECK(engine->activity_for(1) == Activity::Busy);  // the waiting mail shows again
+    a.queued_wakeable_bus = false;
+    CHECK(engine->set_session_state(a).is_ok());
+    // alpha's own wake and declaration went with the stop; beta's retrying wake for alpha is kept: still at work.
+    CHECK(engine->activity_for(1) == Activity::Working);
+    CHECK(engine->mark_wake_delivered("wk-b").is_ok());
+    CHECK(engine->activity_for(1) == Activity::Idle);
+    engine.reset();
+    store.reset();
+    std::filesystem::remove_all(dir);
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2990,6 +3200,7 @@ int main(int argc, char** argv) {
     }
     if (do_unit) {
         test_initial_snapshot_chunking_and_live_deltas();
+        test_peer_filter_on_wire();
         test_kind_filter_snapshot_delta_and_resume();
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_handover_zero_resync_and_idempotent_commands();
@@ -2997,6 +3208,7 @@ int main(int argc, char** argv) {
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
         test_cursor_only_publishes_changed_sessions();
+        test_stop_grey_pip();
         test_close_primary_never_wakes_a_closed_session();
         test_late_state_update_never_reopens_a_closed_session();
         test_failed_close_keeps_memory_and_disk_agreeing();
@@ -3020,7 +3232,7 @@ int main(int argc, char** argv) {
         review_r1_cmd_before_hello_wedges();
         review_r2_superseded_rerun();
         test_cmd_read_before_hello_is_held_then_runs();
-        test_dedup_cap_evicts_oldest_gone_window();
+        test_dedup_cap_preserves_undrained_windows();
         test_window_client_id_unique_by_default();
         review_r3_old_window_lost_cmd_runs_once();
         review_r3_new_window_meets_old_server();

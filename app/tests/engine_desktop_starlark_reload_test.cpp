@@ -89,11 +89,11 @@ void test_desktop_starlark_reload_and_rollback(const char* repo_root) {
         state.path,
         R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
 
-    // Copy game/ tree into scratch so hot-reload edits never touch the repo tree.
+    // Copy scripts/ tree into scratch so hot-reload edits never touch the repo tree.
     const fs::path game_copy_root = state.path / "game-copy";
     fs::create_directories(game_copy_root);
-    fs::copy(fs::path(repo_root) / "game", game_copy_root / "game", fs::copy_options::recursive);
-    const fs::path dashboard_star = game_copy_root / "game/sprint/dashboard.star";
+    fs::copy(fs::path(repo_root) / "scripts", game_copy_root / "scripts", fs::copy_options::recursive);
+    const fs::path dashboard_star = game_copy_root / "scripts/sprint/dashboard.star";
     const std::string original_dashboard = read_file(dashboard_star);
 
     unsigned sends = 0;

@@ -127,14 +127,18 @@ jobs:
           $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
           $dir = "$root\$runner\core-$env:COMPILER"
           & ./.github/windows-clean-dir.ps1 -Dir $dir
-          $srcSlash = "$PWD\core".Replace('\', '/')
-          if ((Test-Path "$dir\CMakeCache.txt") -and -not (Select-String -Path "$dir\CMakeCache.txt" -SimpleMatch $srcSlash -Quiet)) {
-            Remove-Item -Recurse -Force $dir
+          $source = (Join-Path $PWD.Path 'core').Replace('\', '/')
+          $cache = Join-Path $dir 'CMakeCache.txt'
+          if (Test-Path -LiteralPath $cache) {
+            $sourceEntry = Select-String -LiteralPath $cache -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL='
+            if ($sourceEntry.Line -ne "CMAKE_HOME_DIRECTORY:INTERNAL=$source") {
+              Remove-Item -LiteralPath $dir -Recurse -Force
+            }
           }
           & ./.github/msvc-stale-build-dir.ps1 $dir
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
-          cmake -S core -B $dir -A x64 @toolset
+          cmake -S core -B $dir -A x64 -DNEXUS_CORE_TESTS=ON @toolset
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           & ./.github/windows-cmake-build.ps1 -Dir $dir
           foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib', 'nexus_core_bearssl.lib', 'nexus_core_monocypher.lib', 'nexus_core_pqclean.lib', 'nexus_core_crypto.lib', 'nexus_core_link.lib', 'nexus_core_held.lib', 'nexus_core_schema.lib', 'nexus_core_interface.lib', 'nexus_core_supervisor.lib', 'nexus_core_window.lib', 'nexus_core_rescue_font.lib', 'nexus_core_rescue.lib', 'nexus_core_daemon.lib', 'core.exe', 'nexus_core_probe.exe')) {

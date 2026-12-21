@@ -1,30 +1,35 @@
-// The v2 side of the board parity test's seam (board_surface.h): one McpServer (app/broker/mcp_server.h) with every
-// AI's calls bound to its own server-minted CallerContext, as the broker binds callers; work directories under
-// BrokerDirectory::ai_work_root_base, which is where v2 puts an AI's own work dir (<base>/<ai>).
+// The parity fixture starts the production engine and supplies synthetic session callers to its MCP broker.
 #include "board_surface.h"
 
 #include <atomic>
 #include <filesystem>
 #include <map>
+#include <stdexcept>
 
 #include "app/broker/json.h"
-#include "app/broker/mcp_server.h"
+#include "app/engine/engine.h"
 
 namespace nexus::behaviour::board {
 namespace {
 
 namespace fs = std::filesystem;
-using app::broker::BrokerConfig;
 using app::broker::CallerContext;
 using app::broker::JsonValue;
-using app::broker::McpServer;
 
 class V2Surface final : public Surface {
 public:
-    V2Surface(const std::string& root, const std::vector<std::string>& ais) : work_base_((fs::path(root) / "work").string()) {
-        std::error_code ec;
+    V2Surface(const std::string& root, const std::vector<std::string>& ais)
+        : work_base_((fs::path(root) / "state" / "work").string()) {
+        app::engine::EngineConfig config;
+        config.state_dir = (fs::path(root) / "state").string();
+        config.day1_bridge_nova_clis = false;
+        engine_ = std::make_unique<app::engine::UnifiedServerEngine>(std::move(config));
+        if (const auto opened = engine_->open(); !opened.ok())
+            throw std::runtime_error("opening board parity engine: " + opened.what);
         for (const std::string& ai : ais) {
-            fs::create_directories(fs::path(work_base_) / ai, ec);
+            fs::create_directories(fs::path(work_base_) / ai);
+            if (const auto added = engine_->bus().add_ai(ai); !added.ok)
+                throw std::runtime_error("adding board parity AI " + ai + ": " + added.message);
             CallerContext c;
             c.ai_name = ai;
             c.owner = "parity-owner";
@@ -32,23 +37,18 @@ public:
             c.session_id = "parity-" + ai;
             callers_[ai] = c;
         }
-        BrokerConfig cfg;
-        cfg.directory.owner = "parity-owner";
-        cfg.directory.ai_work_root_base = work_base_;
-        cfg.directory.protected_trees = {(fs::path(root) / "state").string()};
-        server_ = std::make_unique<McpServer>(std::move(cfg));
     }
 
     Reply bus_status(const std::string& ai, const std::string& arguments_json) override {
         const std::string rpc = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(next_id_++) +
                                 ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_bus_status\",\"arguments\":" +
                                 arguments_json + "}}";
-        return decode(server_->handle_json(caller(ai), rpc));
+        return decode(engine_->broker().handle_json(caller(ai), rpc));
     }
 
     std::string tools_list(const std::string& ai) override {
         const std::string rpc = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(next_id_++) + ",\"method\":\"tools/list\"}";
-        return server_->handle_json(caller(ai), rpc);
+        return engine_->broker().handle_json(caller(ai), rpc);
     }
 
     std::string work_dir(const std::string& ai) const override { return (fs::path(work_base_) / ai).string(); }
@@ -86,7 +86,7 @@ private:
 
     std::string work_base_;
     std::map<std::string, CallerContext> callers_;
-    std::unique_ptr<McpServer> server_;
+    std::unique_ptr<app::engine::UnifiedServerEngine> engine_;
     std::atomic<long long> next_id_{1};
 };
 

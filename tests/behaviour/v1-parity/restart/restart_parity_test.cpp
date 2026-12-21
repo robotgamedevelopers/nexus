@@ -8,16 +8,14 @@
 //
 // This program drives v2 through its own surfaces, offline: a UnifiedServerEngine on a temporary state directory, a
 // ManualClock (no real time) and a MockProcessHost (no processes, no sockets). The person's command goes in where v2
-// takes a person's slash command (DriverSessionManager::submit_user_command, the seam v2's /usage, /model, /signin and
-// /info already use); what the AI's friends read goes through the engine's RPC (op bus.status: nexus_bus_status
+// dispatches the window prompt outbox through the shipped Starlark policy, and what the AI's friends read goes through the engine's RPC (op bus.status: nexus_bus_status
 // delivery's reader) and the bus's friend notes. Each driven case's setup is a scenario below, named by the case's
 // "setup"; its expected outputs are the fixture's, compared exactly where the fixture gives an exact string.
 //
-// Expected today: FAIL. v2 has no /restart: submit_user_command answers "Executed `/restart`" and restarts nothing.
 // Cases the fixture marks "driven": false need a v2 seam that does not exist yet (the person's stop mark, ais.json
 // listing at the drivers layer, `nexus-server restart-ai`); they are listed, never counted as passed.
 
-#include "app/engine/engine.h"
+#include "../window_prompt.h"
 #include "app/drivers/json.h"
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
@@ -77,7 +75,8 @@ public:
         engine::EngineConfig cfg;
         cfg.state_dir = dir_.string();
         cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-0000000a11e5";
-        cfg.repo_root.clear();
+        cfg.game_dir = NEXUS_PARITY_SCRIPTS_ROOT;
+        cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         cfg.clock_override = &clock_;
         cfg.driver_process_host_override = &host_;
         eng_ = std::make_unique<engine::UnifiedServerEngine>(cfg);
@@ -88,6 +87,7 @@ public:
         std::error_code ec;
         std::filesystem::remove_all(dir_, ec);
     }
+    std::uint64_t command_seq = 0;
     bool ok() const { return ok_; }
     engine::UnifiedServerEngine& eng() { return *eng_; }
     dr::MockProcessHost& host() { return host_; }
@@ -103,9 +103,9 @@ public:
         return eng_->bus().add_ai(name).ok;
     }
     // A session of `ai`, its bus and driver session one id (the engine's mapping).
-    std::string open(const std::string& ai, bool start) {
+    std::string open(const std::string& ai, bool start, const std::string& slug = "main") {
         std::uint64_t sid = 0;
-        if (!eng_->bus().open_session(ai, sid, "main", "local", true).ok) return {};
+        if (!eng_->bus().open_session(ai, sid, slug, "local", true).ok) return {};
         dr::SessionConfig c;
         c.session_id = std::to_string(sid);
         c.ai_name = ai;
@@ -168,9 +168,15 @@ void restart_in(World& w, const std::string& sid, const std::string& input, Actu
                 const std::function<void()>& after = {}) {
     const std::size_t spawns = w.host().spawned_specs().size();
     const std::size_t writes = w.writes();
-    std::string notice;
-    a.status_ok = w.eng().drivers().submit_user_command(sid, input, &notice).is_ok();
-    a.answer = notice;
+    const auto* before = w.eng().drivers().session(sid);
+    const auto entries = before ? before->transcript.size() : 0;
+    a.status_ok = parity::submit_window_prompt(w.eng(), w.command_seq, sid, input);
+    if (const auto* snap = w.eng().drivers().session(sid)) {
+        for (std::size_t i = entries; i < snap->transcript.size(); ++i) {
+            const auto& item = snap->transcript[i];
+            if (item.kind == dr::SessionSnapshot::TranscriptItem::Kind::Notice) a.answer = item.text;
+        }
+    }
     if (after) after();
     w.settle();
     a.spawn_delta = w.host().spawned_specs().size() - spawns;
@@ -243,14 +249,20 @@ std::map<std::string, Scenario> scenarios() {
     s["working_deadline"] = [](World& w, const std::string& in, Actual& a) {
         const std::string sid = working_wren(w);
         if (sid.empty()) return false;
-        // The driver never ends the stopped turn: past v1's stop deadline (10 s), and well past it.
+        // The driver never ends the stopped turn: check both sides of v1's 10-second deadline.
+        const auto old_driver = w.pid(sid);
+        bool ends_at_deadline = false;
         restart_in(w, sid, in, a, [&] {
             w.poll();
-            w.clock().advance(11'000);
+            w.clock().advance(9'999);
             w.poll();
+            const bool still_running = w.pid(sid) == old_driver && w.eng().drivers().session(sid)->open_turn != 0;
+            w.clock().advance(1);
+            w.poll();
+            ends_at_deadline = still_running && w.pid(sid) > 0 && w.pid(sid) != old_driver;
             w.clock().advance(60'000);
         });
-        return true;
+        return ends_at_deadline;
     };
     s["working_exit"] = [](World& w, const std::string& in, Actual& a) {
         const std::string sid = working_wren(w);
@@ -306,7 +318,7 @@ std::map<std::string, Scenario> scenarios() {
     s["two_sessions"] = [](World& w, const std::string& in, Actual& a) {
         if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
         const std::string w1 = w.open("wren", true);
-        const std::string w2 = w.open("wren", true);
+        const std::string w2 = w.open("wren", true, "second");
         const std::string i1 = w.open("ivy", true);
         if (w1.empty() || w2.empty() || i1.empty()) return false;
         w.settle();
@@ -340,9 +352,11 @@ std::map<std::string, Scenario> scenarios() {
         w.say(proto::encode_driver_message(kids));
         w.settle();
         restart_in(w, sid, in, a);
+        if (a.spawn_delta != 1 || a.send_after || !a.stop_written ||
+            w.eng().drivers().session(sid)->child_count != 0) return false;
         // The person's next prompt, to the fresh driver: what the AI is told comes ahead of it.
         const std::size_t from = w.writes();
-        if (!w.eng().drivers().submit_prompt(sid, "next", nullptr, false, w.clock().now_ms()).is_ok()) return true;
+        if (!w.eng().drivers().submit_prompt(sid, "next", nullptr, false, w.clock().now_ms()).is_ok()) return false;
         w.settle();
         for (std::size_t i = from; i < w.written().size() && a.next_send.empty(); ++i)
             (void)is_send(w.written()[i], &a.next_send);

@@ -149,7 +149,7 @@ int run_daemon(int argc, char** argv) {
     supervisor::ManagerHeldHost held_host(held_mgr);
     supervisor::ProcessPeer peer(root, runtime.presenter(), boot::system_clock(),
                                  std::max<std::int64_t>(50, config.heartbeat_timeout_ms / 5));
-    peer.set_held(&held_mgr);
+    peer.set_held(held_mgr, held_host);
     held_host.set_pair_lender([&](supervisor::PairId pair, held::HeldId id) { return peer.lend_held_to(pair, id); });
     supervisor::Options sopts{};
     sopts.headless = headless;
@@ -166,7 +166,7 @@ int run_daemon(int argc, char** argv) {
     daemon.start();
     supervisor::ControlChannel control;
     if (auto s = control.open(root); !s.ok()) {
-        std::fprintf(stderr, "nexus core run: no control channel (%s); the verbs work on the record\n", s.what.c_str());
+        std::fprintf(stderr, "nexus core run: no control channel (%s); recovery writes require stopping the daemon\n", s.what.c_str());
     }
     const platform::native_handle in_raw = platform::standard_handle(0);
     const bool has_lifeline = platform::is_lifeline_handle(in_raw);

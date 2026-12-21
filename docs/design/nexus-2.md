@@ -1,7 +1,7 @@
 # nexus 2: core, application, scripting
 
 Status: active implementation on branch `v2` (branched from `main` at `bb73e4f9`, 2026-12-04). Today `v2` builds the
-kernel (`core/` L1–L9), engine libraries (`app/` A1–A13), and scripting layer (`game/` S1–S9) with unit tests, TLA+
+kernel (`core/` L1–L9), engine libraries (`app/` A1–A13), and scripting layer (`scripts/` S1–S9) with unit tests, TLA+
 models, and a mock-backed 31-layer E2E harness (`v2_full_stack_e2e_test`); config-driven roster/owner identity (L2),
 live window-to-server sync, real Claude/Codex CLI turns, and live Starlark reload (L3), a real interactive `Nexus.app`
 window (L4), fresh-Mac install/setup (L5), and cold-start acceptance (L6) are still in progress (see
@@ -37,6 +37,12 @@ Terminology update (Glenn, 2026-12-06): *"I would like to say that the applicati
 The test of the design: a change made from inside nexus, remotely, can never leave nexus unable to come back.
 
 ## The three layers
+
+The source directories are `core/` (kernel), `app/` (engine) and `scripts/` (Starlark).
+The scripts define views, policy, tools, fleet and sprint behavior. Existing build targets and CI checks
+keep their identifiers. For a separate script tree, set `NEXUS_SCRIPTS_DIR` to the **parent** of
+`scripts/`. The engine also accepts the old `NEXUS_GAME_DIR` variable when the new one is unset or empty.
+The v1 policy tree stays in `policy/`.
 
 | | nexus core | application layer | scripting layer |
 |---|---|---|---|

@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
         if (act == 0) {
             const std::string resp = eng.handle_rpc(
                 "mallory",
-                "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+                "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
                 "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\","
                 "\"name\":\"walk-spoof-" + std::to_string(step) + "\",\"actor\":\"ada\","
                 "\"reason\":\"walk\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");

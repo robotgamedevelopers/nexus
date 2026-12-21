@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Synthetic Claude stream-json subprocess for the dual-harness desktop test."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+
+SESSION_ID = "5dddc49a-57ae-4427-8d37-673db56f4129"
+FIRST_PROMPT = "claude first turn"
+RESUMED_PROMPT = "claude after restart"
+
+
+def emit(**message):
+    print(json.dumps(message), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--print", action="store_true", required=True)
+    parser.add_argument("--verbose", action="store_true", required=True)
+    parser.add_argument("--input-format", choices=["stream-json"], required=True)
+    parser.add_argument("--output-format", choices=["stream-json"], required=True)
+    parser.add_argument("--resume", choices=[SESSION_ID])
+    parser.add_argument("--model")
+    args = parser.parse_args()
+
+    cwd = Path.cwd()
+    if cwd.name != "claude-seat":
+        parser.error("fixture must run in the claude-seat project")
+
+    expected_home = cwd.parent.parent / "accounts" / "claude-fixture"
+    if (Path(os.environ["HOME"]).resolve() != expected_home or
+            Path(os.environ["CLAUDE_CONFIG_DIR"]).resolve() != expected_home / ".claude"):
+        parser.error("fixture requires the isolated Claude account home")
+
+    expected = RESUMED_PROMPT if args.resume else FIRST_PROMPT
+    initialized = False
+    answered = False
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request.get("type") == "control_request" and not initialized:
+            if request["request"]["subtype"] != "initialize":
+                parser.error("expected Claude initialize request")
+            initialized = True
+            emit(type="control_response", response={
+                "subtype": "success", "request_id": request["request_id"], "response": {},
+            })
+            emit(type="system", subtype="init", session_id=SESSION_ID)
+            continue
+
+        if request.get("type") != "user" or not initialized:
+            parser.error("expected a Claude user message after initialization")
+        if answered:
+            parser.error("expected one turn in this fixture process")
+        answered = True
+        message = request["message"]
+        # A resumed turn may include a restart notice before the user's text.
+        if message["role"] != "user" or message["content"].strip().splitlines()[-1:] != [expected]:
+            parser.error(f"expected the {expected!r} prompt for this launch")
+
+        reply = f"claude desktop fixture: {expected}"
+        emit(type="assistant", parent_tool_use_id=None, session_id=SESSION_ID, message={
+            "id": "claude-fixture-resumed" if args.resume else "claude-fixture-first",
+            "content": [{"type": "text", "text": reply}],
+        })
+        emit(type="result", subtype="success", is_error=False, result=reply, session_id=SESSION_ID)
+
+
+if __name__ == "__main__":
+    main()

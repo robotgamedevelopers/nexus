@@ -6,7 +6,7 @@
 //   - window: app/window/transcript.{h,cpp} SessionTranscript (entries in through restore_handover, the one public
 //     path that takes a whole TranscriptEntry; out through visible_entries and rendered_blocks), HideModeConfig;
 //   - sync:   app/sync/session_cursor.{h,cpp} SyncedTranscriptEntry encode/decode (the switch marker must survive);
-//   - look:   game/views/theme.star (switch bubble fill, outline, ink);
+//   - look:   scripts/views/theme.star (switch bubble fill, outline, ink);
 //   - server: v1's Hub::switchModelAfterLimit words and notification (no v2 counterpart exists to call; reported).
 //
 // The switch marker is named account_email_end, the name v2 already uses for it in app/migration/v1_types.h. The test
@@ -232,11 +232,11 @@ void sync_cases() {
 // ---- look ----
 
 void style_cases(const std::string& dir, const std::string& root) {
-    std::ifstream in(root + "/game/views/theme.star");
+    std::ifstream in(root + "/scripts/views/theme.star");
     std::stringstream ss;
     ss << in.rdbuf();
     const std::string theme = ss.str();
-    if (theme.empty()) { report("L0", false, "game/views/theme.star not found under " + root); return; }
+    if (theme.empty()) { report("L0", false, "scripts/views/theme.star not found under " + root); return; }
     const std::pair<const char*, const char*> keys[] = {
         {"switch_fill", "switchFill"}, {"switch_outline", "switchOutline"}, {"switch_ink", "switchInk"}};
     int n = 0;

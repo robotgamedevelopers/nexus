@@ -219,7 +219,7 @@ void torture_scm_rights_msg_ctrunc_and_unexpected() {
         platform::Handle a, b;
         CHECK_OK(platform::local_pair(a, b));
 
-        // Build 20 real FDs to trigger MSG_CTRUNC (> 8 FD cmsg buffer inside recv_handle).
+        // Pass several real descriptors in one message and verify that all are closed on refusal.
         std::vector<platform::Handle> donor;
         std::vector<int> raw_fds;
         for (int i = 0; i < 10; ++i) {
@@ -231,12 +231,11 @@ void torture_scm_rights_msg_ctrunc_and_unexpected() {
             donor.push_back(std::move(q));
         }
 
-        // Round 1..5: stuff 20 FDs into recv_handle (MSG_CTRUNC) and check zero FDs leak!
-for (int r = 0; r < 5; ++r) {
+        for (int r = 0; r < 5; ++r) {
             char hbyte = 'H';
             CHECK(send_scm_rights(a, &hbyte, 1, raw_fds));
             platform::Handle got_h;
-            CHECK_REFUSED(platform::recv_handle(b, got_h), platform::Code::invalid);
+            CHECK_REFUSED(platform::recv_handle_timeout(b, got_h, 1000), platform::Code::invalid);
             CHECK(!got_h.valid());
         }
         {
@@ -244,7 +243,7 @@ for (int r = 0; r < 5; ++r) {
             char hbyte = 'H';
             CHECK(send_scm_rights(a, &hbyte, 1, max_fds));
             platform::Handle got_h;
-            CHECK_REFUSED(platform::recv_handle(b, got_h), platform::Code::invalid);
+            CHECK_REFUSED(platform::recv_handle_timeout(b, got_h, 1000), platform::Code::invalid);
             CHECK(!got_h.valid());
         }
 

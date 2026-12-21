@@ -4,7 +4,7 @@
 # fails too: that is a listing that went wrong, not a clean program.
 cmake_minimum_required(VERSION 3.20)
 
-set(allowed_linux "^(libc\\.so\\.6|libm\\.so\\.6|libstdc\\+\\+\\.so\\.6|libgcc_s\\.so\\.1|ld-linux-x86-64\\.so\\.2|ld-linux-aarch64\\.so\\.1)$")
+set(allowed_linux "^(libc\\.so\\.6|libm\\.so\\.6|libpthread\\.so\\.0|libstdc\\+\\+\\.so\\.6|libgcc_s\\.so\\.1|ld-linux-x86-64\\.so\\.2|ld-linux-aarch64\\.so\\.1)$")
 set(allowed_android "^(libc\\.so|libm\\.so|libdl\\.so)$")
 set(allowed_freebsd "^(libc\\.so\\.7|libm\\.so\\.5|libc\\+\\+\\.so\\.1|libcxxrt\\.so\\.1|libgcc_s\\.so\\.1|libthr\\.so\\.3)$")
 set(allowed_apple "^(/usr/lib/libsystem\\.b\\.dylib|/usr/lib/libc\\+\\+\\.1\\.dylib|/usr/lib/libobjc\\.a\\.dylib|/system/library/frameworks/(appkit|uikit|quartzcore|iosurface|coregraphics|foundation|corefoundation|carbon)\\.framework/.*)$")

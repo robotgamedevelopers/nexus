@@ -1,7 +1,7 @@
 {
   "row": 33,
   "what": "Session keys on an AI tab: Command-N makes a session (press only, never on repeat), Command-Up/Down step sessions (AI tabs only), Command-W archives the session on an AI tab (the close key is rebound there) and closes the tab elsewhere.",
-  "drive": {"module": "game/views/workspace.star", "fn": "dispatch_key", "args": "[chord, active_tab_kind, mac_mode, repeat]"},
+  "drive": {"module": "scripts/views/workspace.star", "fn": "dispatch_key", "args": "[chord, active_tab_kind, mac_mode, repeat]"},
   "cases": [
     {"id": "cmd-n-makes", "args": ["Command+N", "ai", true, false], "expect": {"handled": true, "intent": "new_session"},
      "cite": "policy/rules/client/window.star:848 (\"Command+N\", \"new_session\"); PR #934"},

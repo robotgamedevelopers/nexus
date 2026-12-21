@@ -29,6 +29,18 @@ void pump_pair(ServerSync& srv, WindowSync& win, int rounds = 8) {
     }
 }
 
+void deliver_ack_prefix_then_disconnect(MemoryChannelPair& pair, WindowSync& win) {
+    // Deliver the frame header without the body, then lose the rest of the stream.
+    std::uint8_t prefix[8];
+    std::size_t received = 0;
+    CHECK(pair.window_side().receive(kChannelCmd, prefix, sizeof(prefix), received).is_ok());
+    CHECK(received == sizeof(prefix));
+    pair.drop_channel_queues(kChannelCmd);
+    pair.inject_server_to_window(kChannelCmd, store_ns::ByteSpan(prefix, received));
+    CHECK(win.tick().is_ok());
+    CHECK(win.pending_command_count() == 1u);
+}
+
 void test_canonical_sid_and_collision_free_request_id() {
     std::uint64_t sid = 0;
     CHECK(parse_canonical_session_id("1", sid) && sid == 1u);
@@ -260,15 +272,18 @@ void test_link_drop_dedup_and_validation_and_v1_transcript() {
     auto r_nf = win.take_command_results();
     CHECK(r_nf.size() == 1u && !r_nf[0].accepted && r_nf[0].code == static_cast<std::uint32_t>(Code::NotFound));
 
-    // Valid prompt, then drop link BEFORE CommandAck reaches window!
-    CHECK(win.send_command(kCmdSessionSubmitPrompt, encode_submit_prompt_payload({"1", "once-only"})).is_ok());
-    (void)srv.tick();  // Server executes & enqueues + sends CommandAck into s2w queue.
-    pair.drop_channel_queues(kChannelCmd);  // Lose the CommandAck in flight!
+    // The prompt commits, but the link drops midway through the acknowledgement.
+    std::uint64_t seq = 0;
+    CHECK(win.send_command(kCmdSessionSubmitPrompt, encode_submit_prompt_payload({"1", "once-only"}), &seq).is_ok());
+    CHECK(srv.tick().is_ok());
+    deliver_ack_prefix_then_disconnect(pair, win);
     win.on_link_reconnected();
     pump_pair(srv, win);
 
-    auto r_dedup = win.take_command_results();
-    CHECK(r_dedup.size() == 1u && r_dedup[0].accepted);
+    const auto replay = win.take_command_result(seq);
+    const auto request_id = make_prompt_request_id(wopts.client_id, wopts.client_epoch, seq);
+    CHECK(replay && replay->accepted && replay->payload == encode_submit_prompt_ack(SubmitPromptAck{request_id}));
+    CHECK(win.pending_command_count() == 0u);
     CHECK(srv.deduped_cmds() >= 1u);
 
     // Outbox must contain ONLY 1 entry for "once-only".
@@ -322,6 +337,90 @@ void test_link_drop_dedup_and_validation_and_v1_transcript() {
     CHECK(!win.get(kKindSessionPromptQueue, "1").has_value());
     CHECK(read_replicated_session_transcript(win, 1u, open_tid, entries));
     CHECK(entries.size() == 3u && entries.back().text == "newest queued");
+}
+
+void test_lost_prompt_ack_survives_dedup_cap_and_restart() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> st;
+    CHECK(store_ns::Store::open(fs, "outbox_ack_restart", store_ns::OpenOptions{}, st).is_ok());
+
+    MemoryChannelPair pair;
+    ServerOptions sopts;
+    sopts.max_durable_dedup_records = 2;
+    WindowOptions oldest_opts;
+    oldest_opts.client_id = "oldest-win";
+    oldest_opts.client_epoch = 101u;
+    WindowSync oldest(pair.window_side(), oldest_opts);
+
+    unsigned oldest_submissions = 0;
+    const auto handler = make_submit_prompt_command_handler(
+        [&](const SyncCommand& cmd, const SubmitPromptRequest&, store_ns::Transaction&) {
+            if (cmd.client_id == oldest_opts.client_id) ++oldest_submissions;
+            return Status::ok();
+        });
+    std::uint64_t oldest_seq = 0;
+    {
+        ServerSync srv(*st, pair.server_side(), sopts);
+        srv.set_command_handler(handler);
+        CHECK(srv.start().is_ok());
+        CHECK(oldest.send_hello().is_ok());
+        pump_pair(srv, oldest);
+        CHECK(oldest.ready());
+        CHECK(oldest.send_command(kCmdSessionSubmitPrompt, encode_submit_prompt_payload({"1", "oldest prompt"}),
+                                  &oldest_seq).is_ok());
+        CHECK(srv.tick().is_ok());
+        CHECK(oldest_submissions == 1u && oldest.pending_command_count() == 1u);
+        CHECK(st->list(kKindPromptOutbox, "p/").size() == 1u);
+        deliver_ack_prefix_then_disconnect(pair, oldest);
+
+        // Disconnect each window with its acknowledgement undelivered before binding the next one.
+        for (unsigned i = 0; i < 2u; ++i) {
+            srv.unbind_connection(1);
+            WindowOptions wopts;
+            wopts.client_id = "newer-win-" + std::to_string(i);
+            wopts.client_epoch = 102u + i;
+            WindowSync newer(pair.window_side(), wopts);
+            CHECK(newer.send_hello().is_ok());
+            pump_pair(srv, newer);
+            CHECK(newer.ready());
+            CHECK(newer.send_command(kCmdSessionSubmitPrompt,
+                                     encode_submit_prompt_payload({"1", "newer prompt"})).is_ok());
+            CHECK(srv.tick().is_ok());
+            CHECK(newer.pending_command_count() == 1u);
+            pair.drop_channel_queues(kChannelCmd);
+        }
+        CHECK(st->list(kKindPromptOutbox, "p/").size() == 3u);
+        srv.stop();
+    }
+
+    st.reset();
+    CHECK(store_ns::Store::open(fs, "outbox_ack_restart", store_ns::OpenOptions{}, st).is_ok());
+    pair.drop_channel_queues(kChannelState);
+    ServerSync restarted(*st, pair.server_side(), sopts);
+    restarted.set_command_handler(handler);
+    CHECK(restarted.start().is_ok());
+    oldest.on_link_reconnected();
+    pump_pair(restarted, oldest);
+
+    const auto ack = oldest.take_command_result(oldest_seq);
+    CHECK(ack && ack->accepted && ack->code == static_cast<std::uint32_t>(Code::Ok));
+    const auto request_id = make_prompt_request_id(oldest_opts.client_id, oldest_opts.client_epoch, oldest_seq);
+    CHECK(ack && ack->payload == encode_submit_prompt_ack(SubmitPromptAck{request_id}));
+    CHECK(oldest.pending_command_count() == 0u);
+    CHECK(restarted.deduped_cmds() == 1u && oldest_submissions == 1u);
+
+    const auto rows = st->list(kKindPromptOutbox, "p/");
+    CHECK(rows.size() == 3u);
+    unsigned oldest_rows = 0;
+    for (const auto& row : rows) {
+        PromptOutboxRecord record;
+        CHECK(decode_prompt_outbox_record(row.value, record));
+        if (record.request_id == request_id) {
+            ++oldest_rows;
+            CHECK(record.prompt == "oldest prompt" && record.state == PromptOutboxState::Queued);
+        }
+    }
+    CHECK(oldest_rows == 1u);
 }
 
 void test_session_name_is_durable_silent_and_scoped() {
@@ -398,6 +497,7 @@ int main() {
     test_codecs_bounds_and_full_consumption();
     test_crash_before_and_after_external_call();
     test_link_drop_dedup_and_validation_and_v1_transcript();
+    test_lost_prompt_ack_survives_dedup_cap_and_restart();
     test_session_name_is_durable_silent_and_scoped();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_sync_prompt_outbox_test: %d/%d FAILED\n", g_failed, g_checks);

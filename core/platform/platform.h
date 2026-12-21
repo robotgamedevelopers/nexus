@@ -22,6 +22,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#if defined(_WIN32)
+#include <memory>
+#endif
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,17 +49,36 @@ constexpr native_handle invalid_handle = -1;
 class Handle {
 public: Handle() = default;
     explicit Handle(native_handle h) : h_(h) {}
-    Handle(Handle&& other) noexcept : h_(other.release()) {}
-    Handle& operator=(Handle&& other) noexcept { if (this != &other) reset(other.release()); return *this; }
+    Handle(Handle&& other) noexcept { *this = std::move(other); }
+    Handle& operator=(Handle&& other) noexcept {
+        if (this != &other) {
+            reset(std::exchange(other.h_, invalid_handle));
+#if defined(_WIN32)
+            child_ = std::move(other.child_);
+#endif
+        }
+        return *this;
+    }
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
     ~Handle() { reset(); }
 
     native_handle get() const { return h_; }
     bool valid() const { return h_ != invalid_handle; }
-    [[nodiscard]] native_handle release() { native_handle h = h_; h_ = invalid_handle; return h; }
+    [[nodiscard]] native_handle release() {
+#if defined(_WIN32)
+        child_.reset();
+#endif
+        return std::exchange(h_, invalid_handle);
+    }
     void reset(native_handle h = invalid_handle);
 
+#if defined(_WIN32)
+    native_handle inherited_peer() const { return child_ ? child_->get() : invalid_handle; }
+private:
+    friend class Process;
+    std::unique_ptr<Handle> child_;
+#endif
 private: native_handle h_ = invalid_handle;
 };
 
@@ -146,6 +168,8 @@ struct SpawnOptions {
     // The child leads a session of its own, with its handle 0 (a terminal from open_terminal) as its controlling
     // terminal, so the terminal's interrupt reaches what runs in it. POSIX only; refused elsewhere.
     bool terminal = false;
+    // Reserve a POSIX reaper handoff before spawning for callers with a bounded stop.
+    bool defer_reap = false;
 };
 
 // A child process in a group of its own (POSIX: a process group it leads; Windows: a job object that kills the
@@ -167,6 +191,10 @@ public: Process() = default;
     // number or the same number twice; POSIX: SIGCHLD ignored or SA_NOCLDWAIT set), not_found (no such program), os
     // (the OS refused the program or the fork). The child starts with every signal at its default and none blocked.
     static Status spawn(const SpawnOptions& options, Process& out);
+#if defined(_WIN32)
+    // Call after giving the client end of a private local_pair to this child at spawn.
+    Status bind_inherited_peer(Handle& server_end) const;
+#endif
 
     std::int64_t pid() const { return pid_; }
     bool running() const { return pid_ > 0 && !reaped_; }
@@ -180,14 +208,21 @@ public: Process() = default;
     // child is reaped: after that its process id may name another process, so this refuses with closed.
     Status soft_terminate();
     Status kill_group();
+    // After signaling has finished, relinquish the process without waiting. Requires defer_reap on POSIX, where
+    // the reaper waits only for this child and discards its exit status. Windows closes the job and process handles.
     void abandon_unreaped() noexcept;
 
 private: std::int64_t pid_ = 0;
     bool reaped_ = false;
 #if defined(_WIN32)
+    friend class PseudoConsole;
+    static Status spawn_windows(const SpawnOptions& options, Process& out, void* console);
     Handle process_;
     Handle job_;  // kills the whole group when closed
     bool killed_ = false;
+#else
+    struct DeferredReap;
+    DeferredReap* deferred_reap_ = nullptr;
 #endif
     void drop();
 };
@@ -226,12 +261,18 @@ public: Listener() = default;
     static Status listen(const std::string& name, Listener& out);
     // Blocks until a client connects. Refusals: closed (not listening), os.
     Status accept(Handle& out);
-    // Takes a client that is waiting, without waiting: `got` false when none is. POSIX; Windows refuses with os for
-    // now (an overlapped wait on the pipe is not wired).
+    // Takes a waiting client without blocking. got is false if none has arrived.
     Status accept_ready(Handle& out, bool& got);
     void close();
 
-private: Handle handle_;
+private:
+#if defined(_WIN32)
+    // Windows keeps a pointer to the request until completion, even if the listener moves.
+    struct PendingAccept;
+    std::shared_ptr<PendingAccept> pending_;
+    Status accept_pipe(Handle& out, bool wait, bool& got);
+#endif
+    Handle handle_;
     Handle spare_;  // Windows: a second pipe instance, so a client never finds the name with none listening
     Lock lock_;     // POSIX: `<name>.lock`, held while listening, so only a dead listener's socket is ever replaced
     std::string name_;
@@ -267,13 +308,33 @@ Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms
 
 // ---- A terminal ----
 
+#if defined(_WIN32)
+// ConPTY has two independent streams and a launch attribute, not an inheritable terminal fd.
+class PseudoConsole {
+public:
+    PseudoConsole() = default;
+    PseudoConsole(const PseudoConsole&) = delete;
+    PseudoConsole& operator=(const PseudoConsole&) = delete;
+    ~PseudoConsole();
+    Status start(std::uint16_t cols, std::uint16_t rows, const SpawnOptions& options, Process& child);
+    Status read(void* data, std::size_t capacity, std::size_t& got);
+    Status write(const void* data, std::size_t size);
+    void close();
+
+private:
+    Handle input_, output_;
+    void* console_ = nullptr;
+};
+Status system_command_processor(std::string& path);
+#else
 // A pseudo-terminal of `cols` by `rows`: `controller` is core's end (it never blocks: a read with nothing there is
-// refused busy), `terminal` the program's, to give a child as handles 0, 1 and 2 with SpawnOptions::terminal. POSIX;
-// Windows refuses with os (its pseudoconsole is not wired yet).
+// refused busy), `terminal` the program's, to give a child as handles 0, 1 and 2 with SpawnOptions::terminal.
 Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, std::uint16_t rows);
 Status resize_terminal(const Handle& controller, std::uint16_t cols, std::uint16_t rows);
 // Reads what the program wrote, without waiting: busy when nothing is there; ok with `got` 0 when its end is gone.
 Status read_terminal(const Handle& controller, void* data, std::size_t capacity, std::size_t& got);
+
+#endif
 
 class DynamicLibrary {
 public: DynamicLibrary() = default;

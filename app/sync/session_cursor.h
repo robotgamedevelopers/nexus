@@ -124,6 +124,9 @@ struct SessionActivityInputs {
     // Account credits exhaustion (raw_credits_out stays stable for friend notes while trying).
     std::string account;
     bool credits_out = false;
+
+    // Stopped by the person (app/common/stop_rule.h): only what runs shows at work; what waits shows grey.
+    bool stopped = false;
 };
 
 struct PendingWaitLedger {
@@ -268,6 +271,12 @@ public:
     // Refused (NotFound) for a session that is not open: a late update never reopens a closed session.
     [[nodiscard]] Status set_session_state(const SessionActivityInputs& in);
     [[nodiscard]] Status set_session_meter(const SessionMeter& meter);
+    // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295). blank_slate: the person's stop of `ai`: each
+    // of its open sessions stopped (only what runs shows at work: the grey pip), its self-wakes dropped and its
+    // declarations released. prompted_by_person: the person's prompt ends the stop. A state update keeps the stop.
+    [[nodiscard]] Status blank_slate(const std::string& ai);
+    [[nodiscard]] Status prompted_by_person(const std::string& ai);
+    bool stopped(const std::string& ai) const;
     // v1.0.44: records `account` in persisted CreditsBook and marks all sibling sessions on `account` out of credits.
     [[nodiscard]] Status set_account_credits_out(const std::string& account, std::uint64_t reset_at);
     std::optional<std::uint64_t> account_credits_until(const std::string& account) const;
@@ -360,6 +369,7 @@ struct SyncedTranscriptEntry {
     bool sealed = true;
     bool continues = false;
     std::string text;
+    bool peer = false;
 };
 
 [[nodiscard]] store::Bytes encode_synced_transcript(std::uint64_t session_id,

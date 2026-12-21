@@ -292,9 +292,14 @@ private:
     uint64_t next_generation_ = 1;
     std::string last_error_;
     std::optional<std::string> last_loaded_digest_;
-    std::optional<std::string> last_attempted_digest_;
     std::optional<std::string> last_loaded_stat_stamp_;
-    std::optional<std::string> last_attempted_stat_stamp_;
+    struct RejectedGameTree {
+        std::string stat_stamp;
+        std::string digest;
+        EvalLimits limits;
+        std::string error;
+    };
+    std::optional<RejectedGameTree> rejected_game_tree_;
 };
 
 } // namespace nexus::starlark

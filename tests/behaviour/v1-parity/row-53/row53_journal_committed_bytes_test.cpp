@@ -1,7 +1,7 @@
 // v1 parity, PORTS row 53 (v1.0.72, #1841 part): a write is refused when committed journal bytes are missing, both
 // files are left as they were, and restoring the committed history lets the write be retried.
 //
-// Drives the v2 home, the A2 store (app/store/journal.cpp under S5 game/fleet/records.star), on MemFs (no real
+// Drives the v2 home, the A2 store (app/store/journal.cpp under S5 scripts/fleet/records.star), on MemFs (no real
 // files, time or network) with the cases in tests/fixtures/v1-parity/row-53/cases.tsv; see that directory's README
 // for the v1 source lines and the v1 -> v2 mapping.
 //

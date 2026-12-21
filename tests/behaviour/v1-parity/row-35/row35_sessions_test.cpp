@@ -19,7 +19,7 @@
 
 #include "../../../../app/drivers/sessions.h"
 #include "../../../../app/store/fs.h"
-#include "../../../../game/views/host/json_lite.h"
+#include "../../../../scripts/views/host/json_lite.h"
 
 #include <cstdint>
 #include <cstdio>

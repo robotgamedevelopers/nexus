@@ -184,7 +184,7 @@ pub fn resolve_load_id(importer: &str, dep: &str, known: &HashSet<&str>) -> Opti
             return Some(sibling);
         }
     }
-    let under_game = format!("game/{}", dep);
+    let under_game = format!("scripts/{}", dep);
     if known.contains(under_game.as_str()) {
         return Some(under_game);
     }

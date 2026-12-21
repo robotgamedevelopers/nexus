@@ -74,7 +74,7 @@ void verify_viewport_render(test::Desktop& desktop,
                             float scale = 1.0f) {
     std::vector<std::uint8_t> rgba;
     const auto status = desktop.window().render_surface_rgba(
-        "game/sprint/dashboard.star", "build_sprint_dashboard", "",
+        "scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
         ++frame_counter, width_px, height_px, rgba, scale, nullptr, true);
     check(status.ok(), "render_surface_rgba succeeded at viewport size");
     const std::size_t expected_rgba =

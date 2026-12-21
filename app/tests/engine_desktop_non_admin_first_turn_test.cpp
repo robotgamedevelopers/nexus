@@ -95,7 +95,7 @@ public:
     void pump() {
         for (unsigned round = 0; round < 8; ++round) {
             server_.pump_sync();
-            require(window_.render_surface_rgba("game/sprint/dashboard.star", "build_sprint_dashboard",
+            require(window_.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard",
                                                 "", ++frame_, 640, 360, rgba_, 1.0f, nullptr, true).ok(),
                     "render desktop frame");
         }
@@ -254,7 +254,7 @@ void test_non_admin_first_turn_and_refusals(const char* repo_root) {
 
         const std::string fleet_refused = server.handle_rpc(
             "alpha",
-            R"({"op":"starlark.call","module":"game/fleet/records.star","fn":"api_write",)"
+            R"({"op":"starlark.call","module":"scripts/fleet/records.star","fn":"api_write",)"
             R"("args":[{"op":"add","kind":"machine","name":"unauth-box","actor":"alpha",)"
             R"("reason":"probe","fields":{"user":"alpha","os":"linux","arch":"x86_64"}}]})");
         require(fleet_refused.find("forbidden") != std::string::npos,

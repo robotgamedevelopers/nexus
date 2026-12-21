@@ -197,6 +197,7 @@ bool take_staged(native_handle h, bool intra_only) {
 }  // namespace
 
 void Handle::reset(native_handle h) {
+    child_.reset();
     if (h_ != invalid_handle) { sweep_staged(h_); CloseHandle(as_handle(h_)); }
     h_ = h;
 }
@@ -768,9 +769,14 @@ bool absolute(const std::string& p) {
 // inheritable copies listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
 
 Status Process::spawn(const SpawnOptions& options, Process& out) {
+    return spawn_windows(options, out, nullptr);
+}
+
+Status Process::spawn_windows(const SpawnOptions& options, Process& out, void* console) {
     const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]); if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
     if (!absolute(options.argv[0])) return refuse(Code::invalid, 0, call + ": the program is not an absolute path");
-    if (options.terminal) return refuse(Code::invalid, 0, call + ": a terminal is not wired on Windows yet");
+    if (options.terminal || (console && !options.handles.empty()))
+        return refuse(Code::invalid, 0, call + ": use a pseudoconsole without inherited standard handles");
     std::wstring program, line, directory, wide;
     for (const auto& a : options.argv) {
         if (has_nul(a) || !widen(a, wide)) return refuse(Code::invalid, 0, call + ": an argument is not text");
@@ -823,24 +829,32 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     if (!SetInformationJobObject(as_handle(job.get()), JobObjectExtendedLimitInformation, &limits, sizeof limits))
         return from_last(call + ": SetInformationJobObject");
     STARTUPINFOEXW info = {};
-    info.StartupInfo.cb = sizeof info; info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    // Explicit null standard handles let ConPTY supply its own. Otherwise Windows
+    // duplicates redirected parent streams, including the daemon's lifeline.
+    info.StartupInfo.cb = sizeof info;
+    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     info.StartupInfo.hStdInput = standard[0]; info.StartupInfo.hStdOutput = standard[1]; info.StartupInfo.hStdError = standard[2];
     std::vector<unsigned char> list;
-    if (!inherit.empty()) {
+    if (console || !inherit.empty()) {
         SIZE_T size = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
         list.resize(size);
         info.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list.data());
         if (!InitializeProcThreadAttributeList(info.lpAttributeList, 1, 0, &size)) return from_last(call + ": attribute list");
-        if (!UpdateProcThreadAttribute(info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
-                                       inherit.size() * sizeof(HANDLE), nullptr, nullptr)) {
-            Status r = from_last(call + ": handle list");
+        const BOOL configured = console
+            ? UpdateProcThreadAttribute(info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console,
+                                        sizeof(HPCON), nullptr, nullptr)
+            : UpdateProcThreadAttribute(info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
+                                        inherit.size() * sizeof(HANDLE), nullptr, nullptr);
+        if (!configured) {
+            Status r = from_last(call + (console ? ": pseudoconsole" : ": handle list"));
             DeleteProcThreadAttributeList(info.lpAttributeList);
             return r;
         }
     }
     PROCESS_INFORMATION created = {};
-    DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+    DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    if (!console) flags |= CREATE_NO_WINDOW;
     // No message box from the OS for a program it cannot load (an incompatible or damaged image): with one, the
     // call would wait for a click nobody can give.
     DWORD old_mode = 0;
@@ -860,7 +874,6 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         WaitForSingleObject(created.hProcess, INFINITE);
         return r;
     }
-    /* pull-model recv_handle validates peer via GetNamedPipeClient/ServerProcessId */
     if (ResumeThread(created.hThread) == static_cast<DWORD>(-1)) {
         Status r = from_last(call + ": ResumeThread");
         TerminateJobObject(as_handle(job.get()), 1);
@@ -1107,7 +1120,22 @@ Status Listener::listen(const std::string& name, Listener& out) {
     return Status{};
 }
 
+struct Listener::PendingAccept {
+    OVERLAPPED op{};
+    Handle event;
+};
+
 Status Listener::accept(Handle& out) {
+    bool got = false;
+    return accept_pipe(out, true, got);
+}
+
+Status Listener::accept_ready(Handle& out, bool& got) {
+    return accept_pipe(out, false, got);
+}
+
+Status Listener::accept_pipe(Handle& out, bool wait, bool& got) {
+    got = false;
     if (name_.empty()) return refuse(Code::closed, 0, "accept: not listening");
     std::wstring full;
     if (Status s = pipe_name("accept", name_, full); !s.ok()) return s;
@@ -1123,23 +1151,51 @@ Status Listener::accept(Handle& out) {
         HANDLE h = make_instance(full, false);
         if (h != INVALID_HANDLE_VALUE) spare_ = Handle(as_native(h));  // else made again by the next accept
     }
-    if (!connect_instance(as_handle(handle_.get()))) {
-        // The instance is unusable now; drop it, and the next accept waits on another.
-        Status r = from_last("accept " + name_);
-        handle_.reset();
-        return r;
+    HANDLE pipe = as_handle(handle_.get());
+    if (!pending_) {
+        auto request = std::make_shared<PendingAccept>();
+        HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (event == nullptr) return from_last("accept " + name_ + ": CreateEvent");
+        request->event = Handle(as_native(event));
+        request->op.hEvent = event;
+        if (!ConnectNamedPipe(pipe, &request->op)) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                pending_ = std::move(request);
+            } else if (err != ERROR_PIPE_CONNECTED && err != ERROR_NO_DATA) {
+                handle_.reset();
+                return refuse(code_for(err), err, "accept " + name_);
+            }
+        }
+    }
+    if (pending_) {
+        DWORD transferred = 0;
+        if (!GetOverlappedResult(pipe, &pending_->op, &transferred, wait ? TRUE : FALSE)) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_INCOMPLETE) return Status{};
+            if (err != ERROR_PIPE_CONNECTED && err != ERROR_NO_DATA) {
+                pending_.reset();
+                handle_.reset();
+                return refuse(code_for(err), err, "accept " + name_);
+            }
+        }
+        pending_.reset();
     }
     out = std::move(handle_);
     handle_ = std::move(spare_);
+    got = true;
     return Status{};
 }
 
-Status Listener::accept_ready(Handle&, bool& got) {
-    got = false;
-    return Status{Code::os, 0, "accept_ready: a waiting accept on a named pipe is not wired into core yet"};
-}
-
 void Listener::close() {
+    if (pending_) {
+        HANDLE pipe = as_handle(handle_.get());
+        CancelIoEx(pipe, &pending_->op);
+        // Cancellation can race a connection. Keep the operation alive until either completes.
+        DWORD transferred = 0;
+        GetOverlappedResult(pipe, &pending_->op, &transferred, TRUE);
+        pending_.reset();
+    }
     handle_.reset();
     spare_.reset();
     lock_.release();
@@ -1316,8 +1372,41 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
     return Status{};
 }
 
+// For inherited pipes GetNamedPipeClientProcessId still identifies the process
+// that created the client end. Pin the spawned child itself for handle transfers.
+Status Process::bind_inherited_peer(Handle& server_end) const {
+    if (!running() || !server_end.valid() || server_end.child_)
+        return refuse(Code::invalid, 0, "bind inherited peer: expected a child and a fresh pipe");
+    DWORD flags = 0;
+    ULONG creator = 0;
+    HANDLE pipe = as_handle(server_end.get());
+    if (!GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr) || !(flags & PIPE_SERVER_END) ||
+        !GetNamedPipeClientProcessId(pipe, &creator) || creator != GetCurrentProcessId())
+        return refuse(Code::invalid, 0, "bind inherited peer: expected the server end of a local pair");
+    auto pinned = std::make_unique<Handle>();
+    HANDLE copy = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), as_handle(process_.get()), GetCurrentProcess(), &copy,
+                         PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0))
+        return from_last("bind inherited peer: duplicate child process");
+    pinned->reset(as_native(copy));
+    server_end.child_ = std::move(pinned);
+    return Status{};
+}
+
 namespace {
-Status peer_process(HANDLE pipe, const char* call, DWORD access, Handle& proc, ULONG& peer) {
+Status peer_process(const Handle& connection, const char* call, DWORD access, Handle& proc, ULONG& peer) {
+    HANDLE pipe = as_handle(connection.get());
+    if (connection.inherited_peer() != invalid_handle) {
+        HANDLE child = as_handle(connection.inherited_peer());
+        peer = GetProcessId(child);
+        if (!peer || WaitForSingleObject(child, 0) != WAIT_TIMEOUT)
+            return refuse(Code::closed, 0, std::string(call) + ": inherited peer has ended");
+        HANDLE copy = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), child, GetCurrentProcess(), &copy, access | SYNCHRONIZE, FALSE, 0))
+            return from_last(std::string(call) + ": inherited peer");
+        proc.reset(as_native(copy));
+        return Status{};
+    }
     DWORD flags = 0; if (!GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr)) return from_last(std::string(call) + ": pipe info");
     BOOL ok = (flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer) : GetNamedPipeServerProcessId(pipe, &peer);
     if (!ok) return from_last(std::string(call) + ": the other end's process");
@@ -1335,7 +1424,7 @@ Status send_handle(const Handle& connection, native_handle handle) {
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) return refuse(Code::invalid, 0, "send_handle: not an open handle");
     HANDLE pipe = as_handle(connection.get()); Handle peer_proc; ULONG peer = 0;
-    if (Status ps = peer_process(pipe, "send_handle", 0, peer_proc, peer); !ps.ok()) return ps;
+    if (Status ps = peer_process(connection, "send_handle", 0, peer_proc, peer); !ps.ok()) return ps;
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) { Status ps = from_last("send_handle: the other end"); if (ps.code == Code::closed) sweep_staged(connection.get()); return ps; }
     sweep_staged(invalid_handle); HANDLE staged = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &staged, 0, FALSE, DUPLICATE_SAME_ACCESS)) return from_last("send_handle: DuplicateHandle");
@@ -1386,7 +1475,7 @@ Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms
     HANDLE wire = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
     if (value == 0 || wire == INVALID_HANDLE_VALUE || static_cast<std::intptr_t>(value) <= 0) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     Handle source; ULONG peer = 0;
-    if (Status ps = peer_process(as_handle(connection.get()), "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
+    if (Status ps = peer_process(connection, "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
     if (peer == GetCurrentProcessId()) {
         if (!take_staged(as_native(wire), true)) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
         out = Handle(as_native(wire)); return Status{};
@@ -1434,17 +1523,70 @@ Status free_space(const std::string& path, std::uint64_t& bytes) {
     return Status{};
 }
 
-Status open_terminal(Handle&, Handle&, std::uint16_t, std::uint16_t) {
-    return Status{Code::os, 0, "open_terminal: the Windows pseudoconsole is not wired into core yet"};
+Status system_command_processor(std::string& path) {
+    std::wstring directory(32768, L'\0');
+    const UINT len = GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size()));
+    if (!len || len >= directory.size()) return from_last("GetSystemDirectoryW");
+    directory.resize(len);
+    path = narrow(directory) + "\\cmd.exe";
+    return Status{};
 }
 
-Status resize_terminal(const Handle&, std::uint16_t, std::uint16_t) {
-    return Status{Code::os, 0, "resize_terminal: the Windows pseudoconsole is not wired into core yet"};
+namespace {
+// Older Windows builds can still run the daemon and accept recovery commands.
+template <typename T>
+T console_function(const char* name) {
+    const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    const FARPROC entry = kernel ? GetProcAddress(kernel, name) : nullptr;
+    T function = nullptr;
+    static_assert(sizeof entry == sizeof function);
+    if (entry) std::memcpy(&function, &entry, sizeof entry);
+    return function;
+}
+const auto create_console = console_function<decltype(&CreatePseudoConsole)>("CreatePseudoConsole");
+const auto close_console = console_function<decltype(&ClosePseudoConsole)>("ClosePseudoConsole");
+}  // namespace
+
+PseudoConsole::~PseudoConsole() { close(); }
+
+void PseudoConsole::close() {
+    // The console can write a final frame while closing. Release its reader before
+    // ClosePseudoConsole so that shutdown cannot wait for this same thread to drain it.
+    output_.reset();
+    input_.reset();
+    if (console_) close_console(static_cast<HPCON>(console_));
+    console_ = nullptr;
 }
 
-Status read_terminal(const Handle&, void*, std::size_t, std::size_t& got) {
-    got = 0;
-    return Status{Code::os, 0, "read_terminal: the Windows pseudoconsole is not wired into core yet"};
+Status PseudoConsole::start(std::uint16_t cols, std::uint16_t rows, const SpawnOptions& options, Process& child) {
+    if (!create_console || !close_console) return refuse(Code::os, 0, "ConPTY unavailable on this Windows version");
+    if (console_ || child.running()) return refuse(Code::busy, 0, "terminal already running");
+    if (!cols || !rows || cols > 32767 || rows > 32767)
+        return refuse(Code::invalid, 0, "invalid terminal dimensions");
+    // ConPTY requires synchronous pipe ends. Keep the overlapped ends for the daemon loop.
+    Handle in, out, reader, writer;
+    if (Status s = local_pair(in, reader); !s.ok()) return s;
+    if (Status s = local_pair(out, writer); !s.ok()) return s;
+    HPCON console = nullptr;
+    const COORD size{static_cast<SHORT>(cols), static_cast<SHORT>(rows)};
+    const HRESULT hr = create_console(size, as_handle(reader.get()), as_handle(writer.get()), 0, &console);
+    if (FAILED(hr)) return refuse(Code::os, static_cast<DWORD>(hr), "CreatePseudoConsole");
+    console_ = console;
+    input_ = std::move(in);
+    output_ = std::move(out);
+    reader.reset();
+    writer.reset();
+    Status s = Process::spawn_windows(options, child, console_);
+    if (!s.ok()) close();
+    return s;
+}
+
+Status PseudoConsole::read(void* data, std::size_t capacity, std::size_t& got) {
+    return read_some_timeout(output_, data, capacity, 0, got);
+}
+
+Status PseudoConsole::write(const void* data, std::size_t size) {
+    return write_all_timeout(input_, data, size, 50);
 }
 
 }  // namespace nexus::core::platform

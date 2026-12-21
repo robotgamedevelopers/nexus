@@ -2,7 +2,7 @@
 
 PORTS.md row 32 (v1 1.0.21, 1.0.24; #998, #1041): "A refused live client-policy edit is said back to whoever applied
 it, draws nothing on screen, and names the setting". Done check: "A refused edit returns 'setting X: reason' to the
-caller and the frame is unchanged". v2 home: A13 `app/starlark/` live reload, S3 `game/views/` (theme.star's validator).
+caller and the frame is unchanged". v2 home: A13 `app/starlark/` live reload, S3 `scripts/views/` (theme.star's validator).
 
 Every case comes from main at `01058c7a` (v1.0.73), read with `git show 01058c7a:<path>`; line numbers are at that
 commit. Data is synthetic (invented AI names `aria`, `bea`; no hosts, ids or secrets).
@@ -32,12 +32,12 @@ Source lines (01058c7a): `src/window_app.cpp:750-756` (readSurface names the set
 | --- | --- | --- |
 | `refused-edits.tsv` | 4 | A live edit of one setting that v1 refuses: the caller gets an error that contains `names` and never `never`; nothing changes (layer, theme, generation). |
 | `taken-edits.tsv` | 1 | A good edit after the refusals is taken at once, no restart. |
-| `refused-bundles.tsv` | 1 | A refused edit of the live bundle itself (v2: a game/views module): last good kept, reason names the setting, nothing drawn, the frame unchanged, and the reason goes to no other AI. |
+| `refused-bundles.tsv` | 1 | A refused edit of the live bundle itself (v2: a scripts/views module): last good kept, reason names the setting, nothing drawn, the frame unchanged, and the reason goes to no other AI. |
 | `v1-only-wording.tsv` | 8 | Exact v1 strings for surfaces v2 has no counterpart to yet (client log line, `nexus-policy apply client` answers, `nexus_ui` error prefix, verdict file and stamps). Data only. |
 
 Case wording: `v1_reason` is v1's exact reason text; the check is v1's own (`has(reason, named)` and not the generic
 list), so v2 may word the reason its own way as long as it names the setting.
 
-Mapping to v2: v1's "client bundle" is v2's game tree (`game/views/*.star`, A13 live reload); v1's person layer and
+Mapping to v2: v1's "client bundle" is v2's game tree (`scripts/views/*.star`, A13 live reload); v1's person layer and
 `nexus_ui` is v2's `ViewsHost::apply_ui_layer_op` (theme.star `apply_layer_op`); v1's on-screen problem line is v2's
 `WindowShell` diagnostic banner; v1's "only to whoever applied it" is checked as "never in another AI's RPC reply".

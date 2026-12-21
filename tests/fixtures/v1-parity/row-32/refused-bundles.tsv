@@ -1,4 +1,4 @@
-# A refused edit of the live bundle (v2: the game tree, game/views/theme.star) keeps the last good one, draws nothing,
+# A refused edit of the live bundle (v2: the game tree, scripts/views/theme.star) keeps the last good one, draws nothing,
 # and its reason names the setting. The edit is the one textual replacement find -> replace in module (first match).
 # id	module	find	replace	names	never	v1_reason	v1_source
-bundle-tab-style-opacity	game/views/theme.star	"opacity": 1.0,	"opacity": 7,	tab_style	key chord, tab_style, prompt_style	tab_style has a value the window cannot take	tests/window/live_policy_test.cpp:177-185; tests/window/test_session_menu.cpp:2264-2284; src/window_app.cpp:1579-1591
+bundle-tab-style-opacity	scripts/views/theme.star	"opacity": 1.0,	"opacity": 7,	tab_style	key chord, tab_style, prompt_style	tab_style has a value the window cannot take	tests/window/live_policy_test.cpp:177-185; tests/window/test_session_menu.cpp:2264-2284; src/window_app.cpp:1579-1591

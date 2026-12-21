@@ -89,6 +89,8 @@ void test_desktop_repeating_wake_reopen(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("open server #1: " + opening.what);
         Desktop desktop(server, cfg);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         const auto alpha = desktop.tab("alpha");
         alpha_id = alpha.session_id;
@@ -159,6 +161,8 @@ void test_desktop_repeating_wake_reopen(const char* repo_root) {
         const auto opening = server.open();
         if (!opening.ok()) throw std::runtime_error("open server #2: " + opening.what);
         Desktop desktop(server, cfg);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
 
         require(desktop.tab("alpha").session_id == alpha_id,
                 "server #2 preserved alpha session identity");
@@ -230,6 +234,8 @@ void test_desktop_repeating_wake_reopen(const char* repo_root) {
         require(server.bus().scheduled("alpha") == "No timed messages pending.",
                 "cancelled timer stayed absent from the reopened schedule");
         Desktop desktop(server, cfg);
+        desktop.shell().set_hide_mode(false); // Inspect the complete bus envelope.
+        desktop.pump();
         (void)server.tick_bus();
         desktop.pump();
         desktop.verify_render_clean();

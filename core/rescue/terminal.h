@@ -35,8 +35,8 @@ platform::SpawnOptions build_shell_spawn_options(const std::string& root, const 
                                                  platform::native_handle terminal_handle);
 
 // The person's shell ($SHELL, else /bin/sh), interactive, in the root, with TERM=xterm, NEXUS_CORE_ROOT set and this
-// core build's directory first on PATH, so `core status "$NEXUS_CORE_ROOT"` runs this core. POSIX; on Windows start
-// refuses (the pseudoconsole is not wired yet) and the rescue view says so.
+// core build's directory first on PATH, so `core status "$NEXUS_CORE_ROOT"` runs this core. Windows uses the system
+// command processor with AutoRun disabled and a private pseudoconsole.
 class ShellTerminal final : public RescueTerminal {
 public:
     ShellTerminal(std::string root, std::string core_id);
@@ -47,7 +47,11 @@ public:
 
 private:
     std::string root_, core_id_;
+#if defined(_WIN32)
+    platform::PseudoConsole console_;
+#else
     platform::Handle controller_;
+#endif
     platform::Process shell_;
 };
 

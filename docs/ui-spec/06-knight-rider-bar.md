@@ -153,7 +153,7 @@ or an out-of-credits lookup is reported, a session with only passive waits shows
 bubble and no cursor (`None`, R257). Only a real turn or a running child agent hides the bubble and pulses blue.
 Passive waits also never block an `/account` switch's credit lookup, never open a credit-check or attention turn, and
 never make `nexus_bus_status who` call an out-of-credits AI working. Covered in v2 code: `app/sync/session_cursor.cpp`
-(passive waits vs `credits_out`), `app/drivers/sessions.cpp` (held wakes never report Busy), `game/views/ui_dsl.star`;
+(passive waits vs `credits_out`), `app/drivers/sessions.cpp` (held wakes never report Busy), `scripts/views/ui_dsl.star`;
 `app/sync/models/AppSyncCursor.tla` `PassiveWaitYieldsToOutOfCredits` (its witness `WAppSyncCursorPassiveOutStaysBlue`
 plants the blue bug).
 

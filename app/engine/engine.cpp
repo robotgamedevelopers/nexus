@@ -1,8 +1,12 @@
 #include "app/engine/engine.h"
+#include "app/broker/bus_timer_port.h"
+#include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/ui_layer_store.h"
 #include "app/application/surface_bridge.h"
+#include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
 #include "app/window/prompt_clipboard.h"
 
@@ -14,6 +18,7 @@
 #include "core/crypto/pq_sign.h"
 #include "app/window/transcript_glyph.h"
 #include "core/window/window.h"
+#include "core/link/fallback.h"
 
 #include <algorithm>
 #include <charconv>
@@ -72,6 +77,15 @@ public:
             return out;
         }
         const drivers::SessionSnapshot* snap = drivers_.session(sid);
+        // A waiting person goes first at the next turn boundary. A peer can still steer a
+        // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
+        if (snap && (snap->stopped_by_person ||
+                     (snap->open_turn == 0 && !snap->queue.empty() &&
+                      !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "waiting for the person's prompt: " + sid;
+            return out;
+        }
         if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
             out.detail = "driver session offline: " + sid;
@@ -344,7 +358,7 @@ void blend_pixel(std::uint8_t* dst, std::uint32_t rgba) noexcept {
     dst[0] = static_cast<std::uint8_t>((sr * sa + dst[0] * inv) / 255u);
     dst[1] = static_cast<std::uint8_t>((sg * sa + dst[1] * inv) / 255u);
     dst[2] = static_cast<std::uint8_t>((sb * sa + dst[2] * inv) / 255u);
-    dst[3] = 255;
+    dst[3] = static_cast<std::uint8_t>(sa + dst[3] * inv / 255u);
 }
 
 void fill_rect_clamped(
@@ -811,20 +825,11 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (list == nullptr || !list->is_array() || list->arr.size() != reg.ais.size()) {
         return Status{Code::invalid, 0, "roster: ais.json admin flags do not match the parsed AI list"};
     }
-    auto ascii_lower = [](std::string_view sv) {
-        std::string low;
-        low.reserve(sv.size());
-        for (char ch : sv) {
-            const unsigned char c = static_cast<unsigned char>(ch);
-            low.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : ch);
-        }
-        return low;
-    };
-    auto is_harness_name = [&](std::string_view sv) {
-        const std::string low = ascii_lower(sv);
+    auto is_harness_name = [](std::string_view low) {
         return low == "claude" || low == "codex" || low == "gemini" || low == "antigravity" || low == "opencode";
     };
-    const std::string owner_low = ascii_lower(owner);
+    const std::string owner_low = users::fold_seat_name(owner);
+    std::map<std::string, std::string> seen_ai_names;
     std::vector<int> explicit_admin(reg.ais.size(), -1);
     bool any_admin = false;
     bool has_harness_ai = false;
@@ -834,16 +839,26 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         if (!item.is_object()) {
             return Status{Code::invalid, 0, "roster: AI entry must be an object"};
         }
-        if (roster_name_unsafe(reg.ais[i].name)) {
-            return Status{Code::invalid, 0, "roster: refused AI name \"" + reg.ais[i].name + "\""};
+        const std::string& ai = reg.ais[i].name;
+        std::string why;
+        if (roster_name_unsafe(ai) || !bus::valid_ai_name(ai, &why)) {
+            return Status{Code::invalid, 0, "roster: refused AI name \"" + ai + "\"" +
+                                              (why.empty() ? "" : ": " + why)};
         }
-        const std::string ai_low = ascii_lower(reg.ais[i].name);
+        const std::string ai_low = bus::ascii_lower(ai);
         if (ai_low == owner_low) {
             return Status{Code::invalid, 0,
-                          "roster: AI name \"" + reg.ais[i].name + "\" collides with owner \"" + owner + "\""};
+                          "roster: AI name \"" + ai + "\" collides with owner \"" + owner + "\""};
         }
         if (ai_low == "server") {
             return Status{Code::invalid, 0, "roster: AI name \"server\" is reserved"};
+        }
+        // The live roster provisions durable identities by name. Selecting a winner here could
+        // reuse a different seat's existing bus endpoint or filesystem paths.
+        const auto [prior, inserted] = seen_ai_names.emplace(ai_low, ai);
+        if (!inserted) {
+            return Status{Code::invalid, 0, "roster: AI names \"" + prior->second + "\" and \"" + ai +
+                                              "\" collide without case; rename one seat"};
         }
         if (is_harness_name(ai_low)) has_harness_ai = true;
         else has_named_ai = true;
@@ -1021,15 +1036,15 @@ void rasterize_rendered_frame(
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba,
-    float scale) {
+    float scale,
+    std::uint32_t canvas_rgba) {
     const std::size_t total = static_cast<std::size_t>(width_px) * height_px * 4u;
     out_rgba.assign(total, 0);
-    // Base dark canvas (#13161B)
-    for (std::size_t i = 0; i < total; i += 4u) {
-        out_rgba[i + 0] = 0x13;
-        out_rgba[i + 1] = 0x16;
-        out_rgba[i + 2] = 0x1B;
-        out_rgba[i + 3] = 0xFF;
+    if (total != 0) {
+        blend_pixel(out_rgba.data(), canvas_rgba);
+        for (std::size_t i = 4; i < total; i += 4u) {
+            std::copy_n(out_rgba.data(), 4, out_rgba.data() + i);
+        }
     }
 
     const auto point = [scale](float coordinate) {
@@ -1206,7 +1221,21 @@ UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
-Status UnifiedServerEngine::open(bool is_restart_recovery) {
+Status UnifiedServerEngine::open(
+    bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
+    if (open_) return Status{};
+    // Drop the closed manager before replacing anything it references.
+    drivers_.reset();
+    owned_driver_proc_host_.reset();
+    store_.reset();
+    fs_.reset();
+    const Status status = open_components(is_restart_recovery, live_drivers);
+    if (!status.ok()) close();
+    return status;
+}
+
+Status UnifiedServerEngine::open_components(
+    bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
 #if !defined(_WIN32)
     // nexus-engine installs SIG_IGN in main() before any threads start. A library embedder that calls
     // UnifiedServerEngine::open() after threads already exist has a race window until this runs and must
@@ -1221,7 +1250,6 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
     }
 #endif
-    if (open_) return Status{};
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
     }
@@ -1441,19 +1469,23 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         owned_driver_proc_host_ = drivers::make_os_process_host();
         driver_proc_host_ = owned_driver_proc_host_.get();
     }
-    const auto drv_st = drivers::DriverSessionManager::open(
-        *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
-    if (!drv_st.is_ok()) {
-        return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
-    }
-    // Admin is the vault seat registry's answer (SeatRecord::is_admin, seeded from ais.json's "admin" on migration),
-    // asked by ai_name at every driver start; never the session's config or stored record. The server's own seat
-    // ("server") is not an AI and never makes a driver admin.
-    drivers_->set_admin_authority([v = vault_.get()](const std::string& ai_name) {
+    // Adoption and new launches use the current vault seat, never a session's stored admin flag.
+    // The server seat is not an AI and cannot authorize a driver as admin.
+    const auto admin_authority = [v = vault_.get()](const std::string& ai_name) {
         if (ai_name == "server") return false;
         const vault::SeatRecord* rec = v->find_seat(ai_name);
         return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
-    });
+    };
+    const auto drv_st = live_drivers != nullptr
+        ? drivers::DriverSessionManager::open_for_swap(
+            *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir,
+            *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
+        : drivers::DriverSessionManager::open(
+            *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
+    if (!drv_st.is_ok()) {
+        return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
+    }
+    if (live_drivers == nullptr) drivers_->set_admin_authority(admin_authority);
     drivers_->set_wall_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
@@ -1498,7 +1530,6 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
     } else if (is_restart_recovery) {
         if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
-            close_components();
             return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
         }
     }
@@ -1579,17 +1610,17 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
-    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds game/*.star, which the
-    // engine reloads and runs before every game call, and the human's checkout.
+    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
+    // engine reloads and runs before every script call, and the human's checkout.
     bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
     // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
     // whatever a root is named: checked by canonical path in the broker.
     if (!cfg_.repo_root.empty()) {
-        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/game");
+        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/scripts");
         bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/policy");
     }
     if (!cfg_.game_dir.empty() && cfg_.game_dir != cfg_.repo_root) {
-        bcfg.directory.protected_trees.push_back(cfg_.game_dir + "/game");
+        bcfg.directory.protected_trees.push_back(cfg_.game_dir + "/scripts");
         bcfg.directory.protected_trees.push_back(cfg_.game_dir + "/policy");
     }
     bcfg.directory.protected_trees.push_back(cfg_.state_dir);
@@ -1606,7 +1637,33 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         bcfg.directory.known_hosts_path = broker_dir + "/known_hosts";
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
     }
+    if (cfg_.local_roster_window && !s_root.empty()) {
+        std::string host = "this server's machine";
+#if !defined(_WIN32)
+        char hostname[256] = {};
+        if (::gethostname(hostname, sizeof hostname - 1) == 0 && hostname[0]) host = hostname;
+#endif
+        ui_layer_host_ = std::make_unique<broker::ThemeStarUiLayer>(
+            broker::UiPlace{std::move(host), cfg_.state_dir + "/store (client.ui_layer)"},
+            [this](const std::string& fn, const std::string& args, std::string& out, std::string& error) {
+                (void)reload_starlark_if_changed();
+                return starlark_->call_into("scripts/views/theme.star", fn, args, out, error);
+            },
+            [this](std::string& doc, bool& exists, std::string& history, bool& has_history, std::string& error) {
+                return ui_layer_store::load(*store_, doc, exists, history, has_history, error);
+            },
+            [this](const std::string& doc, const std::string& history, std::string& error) {
+                return ui_layer_store::save(*store_, doc, history, error);
+            });
+        bcfg.ui_layer_host = ui_layer_host_.get();
+    }
+    board_host_ = std::make_unique<broker::BusBoardHost>(*bus_, *store_);
+    bcfg.board_host = board_host_.get();
     bcfg.redactor_override = broker_redactor_.get();
+    broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
+    bcfg.timer_port = broker_timer_port_.get();
+    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    bcfg.duty_host = duty_host_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -1660,67 +1717,66 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
     return delivered;
 }
 
-// Callers must not run close() alongside start_driver (or anything that starts a driver: a prompt, a wake): the
-// session manager and its wall wrapper and admin authority have no lock. Called after, a start is refused.
 void UnifiedServerEngine::close() {
-    if (!open_) return;
-    close_components();
-}
-
-void UnifiedServerEngine::close_components() {
-    if (server_sync_) {
-        server_sync_->stop();
-        server_sync_.reset();
-    }
-    if (bus_) {
-        bus_->set_redactor(nullptr);
-    }
-    bus_.reset();
-    driver_polling_ = {};
-    bus_wake_sink_.reset();
-    if (drivers_) {
-        drivers_->set_wall_wrapper(nullptr);
-        drivers_->set_admin_authority(nullptr);  // before vault_ goes: with none, every AI is non-admin
-    }
+    open_ = false;
+    stop_sync_channel();
     broker_.reset();
+    ui_layer_host_.reset();
+    duty_host_.reset();
+    broker_timer_port_.reset();
     broker_redactor_.reset();
-    job_mgr_.reset();
-    wall_enforcer_.reset();
-    if (held_mgr_) {
-        (void)held_mgr_->shutdown();
-    }
-    if (drivers_) {
-        drivers_->set_turn_redactor_factory(nullptr);
-    }
-    if (bus_) {
-        bus_->set_redactor(nullptr);
-    }
-    if (starlark_caps_) {
-        starlark_caps_->set_scrubber(nullptr);
-    }
-    if (jobs_audit_) {
-        jobs_audit_->set_scrubber(nullptr);
-    }
-    if (edges_redactor_) {
-        edges_redactor_->set_scrubber(nullptr);
-    }
+    board_host_.reset();
+    starlark_.reset();
+    starlark_caps_.reset();
+    cursor_.reset();
+    bus_.reset();
+    bus_wake_sink_.reset();
+    bus_scanner_.reset();
+    bus_backend_.reset();
+    driver_polling_ = {};
+    // Reap owned children, leaving the manager available to refuse late starts.
+    // Detached drivers belong to the handover.
+    if (drivers_) drivers_->shutdown();
+    driver_proc_host_ = nullptr;
+    bus_clock_ = nullptr;
+    owned_clock_.reset();
+
     plays_runner_.reset();
     git_engine_.reset();
     edges_redactor_.reset();
-    if (vault_) {
-        vault_->set_secret_observer(nullptr);
+    job_mgr_.reset();
+    wall_enforcer_.reset();
+    reserve_pool_.reset();
+    owned_ledger_.reset();
+    timer_wheel_.reset();
+    ended_work_.reset();
+    jobs_reserve_store_.reset();
+    jobs_owned_store_.reset();
+    jobs_timer_store_.reset();
+    jobs_record_store_.reset();
+    jobs_ended_store_.reset();
+    jobs_audit_.reset();
+    jobs_audit_sink_.reset();
+    jobs_clock_.reset();
+    if (held_mgr_) {
+        if (const Status status = held_mgr_->shutdown(); !status.ok()) {
+            std::fprintf(stderr, "nexus engine: held shutdown failed: %s\n", status.what.c_str());
+        }
+        held_mgr_.reset();
     }
-    if (shared_redactor_) {
-        shared_redactor_->clear();
-        shared_redactor_.reset();
+
+    if (vault_) vault_->set_secret_observer(nullptr);
+    vault_.reset();
+    if (shared_redactor_) shared_redactor_->clear();
+    shared_redactor_.reset();
+    {
+        std::lock_guard<std::mutex> lock(driver_cred_mu_);
+        driver_credentials_.clear();
     }
+    active_reserves_.clear();
     recover_prompts_ = true;
     published_activity_.clear();
-    stop_sync_channel();
-    if (store_) {
-        (void)store_->close();
-    }
-    open_ = false;
+    if (store_) (void)store_->close();
 }
 
 namespace {
@@ -1735,7 +1791,7 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
     if (first == std::string_view::npos || text[first] != '/') return SlashRoute{"prompt", {}};
     if (!host) return std::nullopt;
     namespace jl = starlark::detail;
-    const auto result = host->call("game/views/workspace.star", "route_slash_command",
+    const auto result = host->call("scripts/views/workspace.star", "route_slash_command",
                                    "[" + jl::json_escape(text) + "]");
     jl::JsonValue value;
     std::string error;
@@ -1753,13 +1809,32 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
     return route;
 }
 
-drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers,
-                                   const std::string& sid, const std::optional<SlashRoute>& route) {
+drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus::BusEngine& message_bus,
+                                   const std::string& sid, const std::optional<SlashRoute>& route,
+                                   std::uint64_t now_ms) {
     if (route) {
         const auto& [op, args] = *route;
         if (op == "info" && args.empty()) return drivers.submit_user_command(sid, "/info");
         if (op == "usage" && args.empty()) return drivers.submit_user_command(sid, "/usage");
-        if (op == "stop" && args.empty()) return drivers.stop_and_clear_queue(sid);
+        if ((op == "stop" || op == "restart") && args.empty()) {
+            const auto ai = bus::ascii_lower(drivers.session(sid)->config.ai_name);
+            const auto stopped = message_bus.stop_by_person(ai);
+            if (!stopped.ok) return drivers::Status::failed(stopped.message);
+            if (op == "restart") {
+                std::string answer;
+                const auto restarted = drivers.restart_driver(sid, true, now_ms, &answer);
+                if (!restarted.is_ok()) return restarted;
+                return drivers.append_mid_turn_notice(sid, answer);
+            }
+            auto result = drivers::Status::ok();
+            for (const auto& id : drivers.session_ids()) {
+                if (bus::ascii_lower(drivers.session(id)->config.ai_name) != ai) continue;
+                const auto status = drivers.blank_slate(id);
+                if (!status.is_ok() && result.is_ok()) result = status;
+            }
+            return result;
+        }
+        if (op == "clear" && args.empty()) return drivers.clear_session_context(sid);
         if (op == "model") {
             return drivers.apply_model_effort_command(sid, true,
                 args.empty() ? "" : args[0], args.size() == 2 ? args[1] : "");
@@ -1842,7 +1917,7 @@ void UnifiedWindowEngine::apply_draft_submission_results() {
             if (name) {
                 std::string unnamed;
                 if (name->empty() && starlark_) {
-                    const auto label = starlark_->call("game/views/session_labels.star", "session_unnamed", "[]");
+                    const auto label = starlark_->call("scripts/views/session_labels.star", "session_unnamed", "[]");
                     starlark::detail::JsonValue value;
                     std::string why;
                     if (label.ok && starlark::detail::parse_json(label.result_json, value, why)) {
@@ -2164,13 +2239,43 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
-                : apply_slash_command(*drivers_, row.session_id, route);
+                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (!is_prompt && submitted.is_ok()) {
                 result.turn_id = drivers_->session(row.session_id)->open_turn;
+            }
+            if (route && (route->op == "stop" || route->op == "restart") && !submitted.is_ok()) {
+                std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",
+                             route->op.c_str(), row.session_id.c_str(), submitted.message().c_str());
             }
             result.ok = submitted.is_ok();
             // A failed write or persistence error may follow an actual send.
             if (submitted.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
+            if (is_prompt && submitted.is_ok()) {
+                const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
+                // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
+                if (bus_->stopped(ai)) {
+                    for (const auto& id : drivers_->session_ids()) {
+                        if (id == row.session_id || bus::ascii_lower(drivers_->session(id)->config.ai_name) != ai)
+                            continue;
+                        const auto released = drivers_->end_stop_by_person(id, now_ms);
+                        if (!released.is_ok()) {
+                            std::fprintf(stderr, "nexus engine: could not release stopped session %s: %s\n",
+                                         id.c_str(), released.message().c_str());
+                            result.ok = false;
+                            result.error_code = "dispatch_uncertain";
+                        }
+                    }
+                    if (result.ok) {
+                        const auto released = bus_->prompted_by_person(ai);
+                        if (!released.ok) {
+                            std::fprintf(stderr, "nexus engine: could not release held mail for %s: %s\n",
+                                         ai.c_str(), released.message.c_str());
+                            result.ok = false;
+                            result.error_code = "dispatch_uncertain";
+                        }
+                    }
+                }
+            }
         }
         return result;
     }, [this](const auto& row, const auto& result) { return record_prompt_result(row, &result); });
@@ -2184,6 +2289,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
     input.session_id_str = snap.config.session_id;
     input.open_turn_id = snap.open_turn;
     input.growing_text = snap.growing_text;
+    input.growing_peer = snap.open_turn_is_peer;
     input.growing_continuing = snap.growing_continuing;
     input.driver_alive = snap.driver_alive;
     input.driver_down = snap.driver_down;
@@ -2208,6 +2314,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
         entry.entry_seq = input.transcript_entries.size() + 1;
         entry.turn_id = item.turn;
         entry.text = item.text;
+        entry.peer = item.peer;
         switch (item.kind) {
         case Kind::UserPrompt: entry.kind = sync::SyncedTranscriptKind::Person; break;
         case Kind::AiText:
@@ -2254,6 +2361,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.session_id = sid;
     activity.ai = snap.config.ai_name;
     activity.open_turn = snap.open_turn != 0;
+    activity.stopped = snap.stopped_by_person;
     activity.child_agents = snap.child_count;
     const bool ready = drivers_->session_activity(input.session_id_str, bus_clock_->now_ms()) ==
                        drivers::SessionActivity::Busy && !activity.open_turn;
@@ -2267,7 +2375,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
         return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
-                        a.crashed, a.turn_errored, a.credits_out, a.account);
+                        a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
     };
     const auto prev = published_activity_.find(sid);
     if (prev != published_activity_.end() && fields(prev->second) == fields(activity)) return store::Status::ok();
@@ -2277,7 +2385,13 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
 }
 
 Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport, sync::ServerOptions options) {
+    if (!open_) return Status{Code::closed, 0, "start_sync_channel: engine not open"};
     stop_sync_channel();
+    options.expose_kind = [local = cfg_.local_roster_window, expose = std::move(options.expose_kind)](
+                              std::string_view kind) {
+        if (kind == ui_layer_store::kHistoryKind || (kind == ui_layer_store::kLayerKind && !local)) return false;
+        return !expose || expose(kind);
+    };
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport, std::move(options));
     server_sync_->set_active_connection(active_sync_conn_id_);
@@ -2908,6 +3022,7 @@ std::string first_error_line(const std::string& err) {
 } // namespace
 
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
+    if (!open_) return R"({"ok":false,"error":"engine not open"})";
     std::string reply = handle_rpc_inner(caller_ai, request_json);
     reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
@@ -2991,7 +3106,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         caller.account = seat_account(caller_ai);
         caller.workspace_org = roster_org_;
         caller.is_admin = seat_is_admin(caller_ai);
-        caller.session_id = "1";
+        caller.session_id = "0"; // This RPC authenticates the seat without an originating tab.
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -3063,6 +3178,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + "}";
         }
         return "{\"ok\":true,\"message_id\":" + scrub_escape(rcpt.message_id) +
+               ",\"status_line\":" + scrub_escape(rcpt.status_line) +
                ",\"seq\":" + std::to_string(rcpt.seq) + "}";
     }
 
@@ -3127,16 +3243,24 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
-        const std::string st = bus_->delivery_status(caller_ai, mid);
-        std::string who = bus_->who();
+        std::string st = bus_->delivery_status(caller_ai, mid);
+        if (!mid.empty() && st.empty()) st = "No message with that id was sent from this conversation's AI.";
+        const auto name = obj.find("name");
+        const std::string named = name != obj.end() && name->second.as_string() ? *name->second.as_string() : "";
+        std::map<std::uint64_t, bus::BusEngine::TabSettings> settings;
+        std::string failed;
         if (drivers_) {
             for (const auto& sid : drivers_->session_ids()) {
                 const auto* snap = drivers_->session(sid);
-                if (snap && snap->last_error_code == "driver_turn_failed") {
-                    who += "\ndriver\t" + snap->config.ai_name + "\t" + sid + "\tturn failed";
+                if (!snap || (!named.empty() && bus::ascii_lower(named) != bus::ascii_lower(snap->config.ai_name))) continue;
+                if (!named.empty()) settings.emplace(numeric_session_id(sid),
+                    bus::BusEngine::TabSettings{snap->config.model, snap->config.effort});
+                if (snap->last_error_code == "driver_turn_failed") {
+                    failed += "\ndriver\t" + snap->config.ai_name + "\t" + sid + "\tturn failed";
                 }
             }
         }
+        const std::string who = bus_->who(named, settings) + failed;
         return "{\"ok\":true,\"who\":" + scrub_escape(who) +
                ",\"delivery\":" + scrub_escape(st) +
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
@@ -3240,9 +3364,16 @@ public:
 };
 }  // namespace
 
+static sync::TranscriptView transcript_view(const window::WindowShell& shell) {
+    if (!shell.hide_mode()) return sync::TranscriptView::Full;
+    return shell.hide_mode_config().peer_talk == window::PeerTalkMode::Fold
+               ? sync::TranscriptView::FoldPeers : sync::TranscriptView::HideBus;
+}
+
 UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
+    if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
     shell_.set_authenticator(std::make_unique<AutoUnlockAuth>());
     shell_.set_viewport(
         window::FormFactor::Desktop,
@@ -3259,6 +3390,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     if (sync_transport != nullptr) {
         sync::WindowOptions wopts;
         wopts.client_id = cfg_.sync_client_id;
+        wopts.view = transcript_view(shell_);
         wopts.durable_commands = !cfg_.composer_checkpoint_path.empty();
         pending = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
     }
@@ -3556,7 +3688,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
 
     const auto* tab = shell_.tab_strip().active_tab();
     const bool show_ai = follow_active_tab && tab && tab->group == window::TabGroup::Ai && tab->session_id != 0;
-    const std::string surface_module = show_ai ? "game/views/workspace.star" : default_module;
+    const std::string surface_module = show_ai ? "scripts/views/workspace.star" : default_module;
     const std::string surface_fn = show_ai ? "render_ai_session" : default_fn;
 
     bool rules_reloaded = false;
@@ -3600,7 +3732,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
 
     if (rules_reloaded) unnamed_session_.clear();
     if (starlark_ && shell_.active_tab_menu() == window::TabMenuKind::SessionMenu && unnamed_session_.empty()) {
-        const auto label = starlark_->call("game/views/session_labels.star", "session_unnamed", "[]");
+        const auto label = starlark_->call("scripts/views/session_labels.star", "session_unnamed", "[]");
         namespace jl = nexus::starlark::detail;
         jl::JsonValue parsed;
         std::string error;
@@ -3608,10 +3740,63 @@ Status UnifiedWindowEngine::render_surface_rgba(
             unnamed_session_ = *parsed.as_string();
         }
     }
+    if (win_sync_ && starlark_) {
+        auto& selected_fill = shell_.chrome_config().tab_style.selected_fill;
+        const auto set_selected_alpha = [&](std::uint32_t alpha) {
+            selected_fill = (selected_fill & 0xffffff00u) | alpha;
+        };
+        constexpr auto default_alpha = window::TabStyleConfig{}.selected_fill & 0xffu;
+        const auto record = win_sync_->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
+        if (!record) {
+            if (ui_layer_version_) set_selected_alpha(default_alpha);
+            ui_layer_version_.reset();
+            canvas_rgba_ = ui_layer_store::kDefaultCanvas;
+        } else if (record->version != ui_layer_version_ || rules_reloaded) {
+            ui_layer_version_ = record->version;
+            const auto document = ui_layer_store::record_text(*record);
+            broker::JsonValue layer;
+            std::string error;
+            if (document && broker::parse_json(*document, layer, error)) {
+                const auto* settings = layer.find("settings");
+                if (settings && settings->is_object()) {
+                    const auto* tab_style = settings->find("tab_style");
+                    const auto* opacity = tab_style ? tab_style->find("selected_opacity") : nullptr;
+                    const bool has_canvas = settings->find("ui_palette") || settings->find("ui_colors") ||
+                        settings->find("theme_mode");
+                    if (!has_canvas && !opacity) {
+                        canvas_rgba_ = ui_layer_store::kDefaultCanvas;
+                        set_selected_alpha(default_alpha);
+                    } else {
+                        const auto result = starlark_->call(
+                            "scripts/views/theme.star", "resolve_theme", "[" + broker::ui_json(*settings) + "]");
+                        broker::JsonValue resolved;
+                        if (result.ok && broker::parse_json(result.result_json, resolved, error)) {
+                            if (const auto* theme = resolved.find("theme")) {
+                                canvas_rgba_ = has_canvas
+                                    ? ui_layer_store::canvas_rgba(*theme).value_or(canvas_rgba_)
+                                    : ui_layer_store::kDefaultCanvas;
+                                if (!opacity) {
+                                    set_selected_alpha(default_alpha);
+                                } else if (const auto* resolved_tab = theme->find("tab_style")) {
+                                    const auto* selected_opacity = resolved_tab->find("selected_opacity");
+                                    if (selected_opacity && selected_opacity->is_number()) {
+                                        const double alpha = selected_opacity->as_double();
+                                        if (alpha >= 0.0 && alpha <= 1.0) {
+                                            set_selected_alpha(static_cast<std::uint32_t>(std::lround(alpha * 255.0)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
                                                                  unnamed_session_, true);
     if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
-    rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale);
+    rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
     return Status{};
 }
 
@@ -3634,7 +3819,7 @@ const char* session_switch_key(std::uint32_t sym, bool menu_open) noexcept {
     case '\r':
     case 0xFF0Du: return menu_open ? "Enter" : nullptr;
     case 27u:
-    case 0xFF1Bu: return menu_open ? "Escape" : nullptr;
+    case 0xFF1Bu: return "Escape";
     default: return nullptr;
     }
 }
@@ -3667,9 +3852,9 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     args += menu_open ? "true," : "false,";
     args += other_overlay_open ? "true]" : "false]";
     const auto routed = starlark_->call(
-        "game/views/workspace.star", "bridge_session_switch_intent", args);
+        "scripts/views/workspace.star", "bridge_session_switch_intent", args);
     if (!routed.ok || routed.result_json == "null") return false;
-    (void)shell_.record_user_input(now_sec);
+    if (!shell_.record_user_input(now_sec)) return true;
     if (routed.result_json == "\"next_session\"") {
         (void)shell_.step_session(tab_id, 1, now_sec);
     } else if (routed.result_json == "\"previous_session\"") {
@@ -3678,6 +3863,11 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         (void)shell_.commit_session_selection(tab_id, now_sec);
     } else if (routed.result_json == "\"dismiss_session_menu\"") {
         shell_.close_tab_menu(tab_id);
+    } else if (routed.result_json == "\"stop\"" && tab->session_id != 0) {
+        const auto status = submit_session_prompt(std::to_string(tab->session_id), "/stop");
+        if (!status.is_ok()) {
+            shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);
+        }
     }
     return true;
 }
@@ -3713,6 +3903,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
     if (composer_checkpoint_) {
         win_sync_->allow_checkpointed_commands(composer_checkpoint_->persisted_commands());
     }
+    win_sync_->set_transcript_view(transcript_view(shell_));
     const auto status = win_sync_->tick();
     apply_draft_submission_results();
     checkpoint_composers();
@@ -4036,7 +4227,24 @@ public:
     L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng, L6SyncTransport& transport)
         : host_(host), conn_(conn), eng_(eng), transport_(transport) {}
 
+    Status start_server(bool recovery) {
+        if (Status st = eng_.open(recovery); !st.ok()) return st;
+        sync::ServerOptions sync_options;
+        sync_options.expose_kind = [](std::string_view kind) {
+            return kind == "roster" || kind == "sprint" || kind == ui_layer_store::kLayerKind ||
+                   kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
+                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
+                   kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
+        };
+        return eng_.start_sync_channel(transport_, std::move(sync_options));
+    }
+
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
+        // A replacement can handshake while the old writer still owns the store.
+        // Only run restart recovery once the supervisor delivers the handover.
+        if (!eng_.server_sync()) {
+            if (Status st = start_server(true); !st.ok()) return st;
+        }
         last_gen_ = generation;
         last_handover_ = payload;
         return eng_.restore_handover(payload);
@@ -4077,9 +4285,11 @@ public:
             if (!ch.payload.empty()) {
                 ho = ch.payload;
             } else {
-                (void)eng_.save_handover(ho);
+                if (Status st = eng_.save_handover(ho); !st.ok()) return st;
                 if (ho.empty()) ho = last_handover_;
             }
+            // Release the exclusive store lock before the supervisor receives the frame.
+            eng_.close();
             return host_.emit_handover(conn_, last_gen_ + 1, ho);
         }
         return Status{};
@@ -4175,7 +4385,7 @@ public:
         }
         if (ch.name == "nexus.window.render") {
             std::vector<std::uint8_t> rgba;
-            const std::string mod = surface_mod_.empty() ? "game/sprint/dashboard.star" : surface_mod_;
+            const std::string mod = surface_mod_.empty() ? "scripts/sprint/dashboard.star" : surface_mod_;
             const std::string fn = surface_fn_.empty() ? "build_sprint_dashboard" : surface_fn_;
             Status rs = win_.render_surface_rgba(mod, fn, "", ++frame_seq_, 320, 200, rgba);
             if (!rs.ok()) return rs;
@@ -4278,12 +4488,15 @@ int run_unified_l6_side(
     }
 
     EngineConfig cfg = in_cfg;
+    if (const auto* fold = std::getenv("NEXUS_FOLD_PEER_TALK"); fold && std::string_view(fold) == "1")
+        cfg.fold_peer_talk = true;
     if (cfg.repo_root.empty()) {
         const char* env_root = std::getenv("NEXUS_REPO_ROOT");
         if (env_root && env_root[0] != '\0') cfg.repo_root = env_root;
     }
     if (cfg.game_dir.empty()) {
-        const char* env_game = std::getenv("NEXUS_GAME_DIR");
+        const char* env_game = std::getenv("NEXUS_SCRIPTS_DIR");
+        if (!env_game || !*env_game) env_game = std::getenv("NEXUS_GAME_DIR");
         if (env_game && env_game[0] != '\0') cfg.game_dir = env_game;
     }
     if (cfg.nova_bin_dir.empty()) {
@@ -4316,21 +4529,13 @@ int run_unified_l6_side(
         // its own engine and leaves roster-backed window prompts disabled.
         cfg.local_roster_window = true;
         UnifiedServerEngine server_eng(cfg);
-        if (Status os = server_eng.open((options->flags & NEXUS_APP_FLAG_EXPECT_HANDOVER) != 0u); !os.ok()) {
-            write_opt_error(options, os.what);
-            return static_cast<int>(os.code);
-        }
-        sync::ServerOptions sync_options;
-        sync_options.expose_kind = [](std::string_view kind) {
-            return kind == "roster" || kind == "sprint" || kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
-                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                   kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
-        };
-        if (Status st = server_eng.start_sync_channel(transport, std::move(sync_options)); !st.ok()) {
-            write_opt_error(options, st.what);
-            return static_cast<int>(st.code);
-        }
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
+        if (!hcfg.require_handover) {
+            if (Status st = handler.start_server(false); !st.ok()) {
+                write_opt_error(options, st.what);
+                return static_cast<int>(st.code);
+            }
+        }
         if (Status s = host.handshake(borrowed.handle); !s.ok()) {
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
@@ -4375,7 +4580,7 @@ int run_unified_l6_side(
     }
     L6WindowHandler handler(host, borrowed.handle, win_eng, transport);
     if (!cfg.game_root().empty()) {
-        handler.set_default_surface("game/sprint/dashboard.star", "build_sprint_dashboard");
+        handler.set_default_surface("scripts/sprint/dashboard.star", "build_sprint_dashboard");
     }
     if (Status s = host.handshake(borrowed.handle); !s.ok()) {
         write_opt_error(options, s.what);
@@ -4421,6 +4626,7 @@ public:
     std::uint64_t connection_id() const override { return conn_id_; }
     void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
 
+    void reset() { ids_.clear(); ++conn_id_; }
     void bind_existing_channels() {
         for (core::link::ChannelId cid : session_.channels()) {
             core::link::ChannelStatus st;
@@ -4572,7 +4778,8 @@ int run_ssp_server_loop(
     std::int64_t max_ms,
     const std::string& state_dir,
     bool key_is_new,
-    bool print_connect) {
+    bool print_connect,
+    const std::string& text_session) {
     if (const auto bs = check_link_bind_address(bind_host); !bs.ok()) {
         std::fprintf(stderr, "SSP bind: %s\n", bs.what.c_str());
         return 2;
@@ -4612,19 +4819,37 @@ int run_ssp_server_loop(
 
     core::link::SessionOptions sopts;
     sopts.role = core::link::Role::server;
+    if (!text_session.empty()) sopts.max_diff_bytes = 900;
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
     sopts.epochs = &epochs;
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
     SspSyncBridge sync_bridge(session);
     bool sync_started = false;
+    std::uint64_t restarts = 0;
 
     std::map<core::link::ChannelId, std::string> rx_accum;
     const std::int64_t deadline = core::link::system_clock().now_ms() + max_ms;
     while (core::link::system_clock().now_ms() < deadline) {
         (void)session.tick();
+        if (session.peer_restarts() != restarts) {
+            restarts = session.peer_restarts();
+            engine.stop_sync_channel();
+            sync_started = false;
+            rx_accum.clear();
+            sync_bridge.reset();
+        }
         if (session.connected() && !sync_started) {
-            if (engine.start_sync_channel(sync_bridge).ok()) {
+            // Never replicate raw driver or bus records alongside the projected view.
+            sync::ServerOptions remote;
+            remote.text_session = text_session;
+            remote.expose_kind = [](std::string_view kind) {
+                return kind == "roster" || kind == "sprint" || kind == "fleet_machine" ||
+                       kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
+                       kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
+                       kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
+            };
+            if (engine.start_sync_channel(sync_bridge, std::move(remote)).ok()) {
                 sync_started = true;
             }
         } else if (!session.connected() && sync_started) {
@@ -4638,6 +4863,11 @@ int run_ssp_server_loop(
             (void)engine.tick_bus();
         }
 
+        if (!text_session.empty()) {
+            // Dedicated text listeners never serve the test control or MCP channels.
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
         bool shutdown_requested = false;
         for (core::link::ChannelId cid : session.channels()) {
             core::link::ChannelStatus st;
@@ -4672,20 +4902,74 @@ int run_ssp_server_loop(
                 (void)session.tick();
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
-            return 0;
+            break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+    engine.stop_sync_channel();
     return 0;
 }
 
-Status run_ssp_client_e2e(
+static Status text_roundtrip(core::link::Session& session, core::link::Clock& clock,
+                             const EngineConfig& cfg, const SspClientOptions& options) {
+    const auto sid = numeric_session_id(options.text_session);
+    if (!sid) return {Code::invalid, 0, "invalid text session"};
+    SspSyncBridge bridge(session);
+    UnifiedWindowEngine window(cfg);
+    if (const auto st = window.open(&bridge); !st.ok()) return st;
+    auto& syncer = *window.window_sync();
+    std::uint64_t cmd = 0, baseline = 0;
+    bool accepted = false;
+    const auto start = clock.now_ms();
+    while (clock.now_ms() - start < options.timeout_ms) {
+        if (auto st = session.tick(); !st.ok()) return {Code::os, 0, st.what};
+        if (session.peer_restarts()) return {Code::busy, 0, "server restarted, check --read-latest before resending"};
+        if (auto st = window.tick_window_sync(); !st.is_ok()) return {Code::os, 0, st.message};
+        if (syncer.ready()) {
+            std::uint64_t open = 0;
+            std::vector<sync::SyncedTranscriptEntry> entries;
+            if (!sync::read_replicated_session_transcript(syncer, sid, open, entries))
+                return {Code::invalid, 0, "text session unavailable"};
+            const auto last = entries.empty() ? 0 : entries.back().turn_id;
+            if (!cmd && !options.prompt.empty()) {
+                if (open) return {Code::busy, 0, "turn in progress, prompt not sent"};
+                baseline = last;
+                const auto st = window.submit_session_prompt(options.text_session, options.prompt, &cmd);
+                if (!st.is_ok()) return {Code::invalid, 0, st.message};
+            }
+            if (cmd && !accepted) {
+                if (const auto ack = syncer.take_command_result(cmd)) {
+                    if (!ack->accepted) return {Code::invalid, 0, "prompt refused"};
+                    accepted = true;
+                    std::fprintf(stderr, "Prompt accepted by Studio.\n");
+                }
+            }
+            if (!cmd || (accepted && last > baseline && last != open)) {
+                if (!last) return {Code::busy, 0, "no completed reply yet"};
+                for (const auto& e : entries) {
+                    if (e.turn_id != last || e.peer || !e.sealed || e.kind != sync::SyncedTranscriptKind::Ai) continue;
+                    for (unsigned char c : e.text) {
+                        if (c == '\n' || c == '\t' || (c >= 32 && c != 127)) std::putchar(c);
+                    }
+                }
+                std::putchar('\n');
+                return {};
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return {Code::busy, 0, !cmd ? "connection timeout, no prompt sent" :
+        (accepted ? "reply pending, use --read-latest" : "delivery uncertain, check before resending")};
+}
+
+Status run_ssp_client(
     const EngineConfig& client_cfg,
     const std::string& server_host,
     std::uint16_t server_port,
     const std::vector<std::uint8_t>& key,
     bool send_shutdown,
-    SspClientReport& out_report) {
+    SspClientReport& out_report,
+    const SspClientOptions& options) {
     out_report = SspClientReport{};
     if (client_cfg.state_dir.empty()) {
         return Status{Code::invalid, 0, "ssp-client: a state directory is required: the link keeps its epochs there"};
@@ -4700,7 +4984,8 @@ Status run_ssp_client_e2e(
 
     std::string resolved_ip;
     if (const auto rs = core::link::resolve_host_address(server_host, resolved_ip); !rs.ok()) {
-        return Status{Code::os, 0, "resolve_host_address failed: " + rs.what};
+        if (!options.gateway_port) return Status{Code::os, 0, "resolve_host_address failed: " + rs.what};
+        resolved_ip.clear();
     }
 
     core::link::Aes256OcbCipher cipher;
@@ -4710,7 +4995,8 @@ Status run_ssp_client_e2e(
     core::link::UdpSocket udp;
     const bool is_v6 = resolved_ip.find(':') != std::string::npos;
     if (const auto us = udp.open_client(is_v6); !us.ok()) {
-        return Status{Code::os, 0, us.what};
+        if (!options.gateway_port) return Status{Code::os, 0, us.what};
+        resolved_ip.clear();
     }
 
     core::link::SessionOptions sopts;
@@ -4719,7 +5005,23 @@ Status run_ssp_client_e2e(
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
     sopts.epochs = &epochs;
-    core::link::Session session(sopts, cipher, udp, core::link::system_clock());
+    core::link::UdpSocket local;
+    auto& clock = core::link::system_clock();
+    const core::link::Endpoint gateway{"127.0.0.1", options.gateway_port};
+    core::link::FallbackTransport routes(udp, local, clock, sopts.peer, gateway);
+    core::link::DatagramTransport* transport = &udp;
+    if (options.gateway_port) {
+        if (options.gateway_port < 1024 || options.gateway_port == 65535)
+            return Status{Code::invalid, 0, "invalid gateway port"};
+        const auto st = local.open_bound(gateway.host, options.gateway_port + 1);
+        if (!st.ok()) return Status{Code::os, 0, st.what};
+        transport = &routes;
+        sopts.max_diff_bytes = 900; // keep independent packets on separate TCP lanes
+        sopts.observer = &routes;
+        if (!sopts.peer.valid()) sopts.peer = gateway;
+    }
+    core::link::Session session(sopts, cipher, *transport, clock);
+    if (!options.text_session.empty()) return text_roundtrip(session, clock, client_cfg, options);
 
     core::link::ChannelId mcp_cid = 0;
     if (const auto os = session.open_channel("nexus.mcp", mcp_cid); !os.ok()) {
@@ -4733,7 +5035,7 @@ Status run_ssp_client_e2e(
     auto rpc_roundtrip = [&](const std::string& json_line, std::string& reply_out) -> bool {
         const std::string payload = json_line + "\n";
         if (!session.write_channel(mcp_cid, payload.data(), payload.size()).ok()) return false;
-        const std::int64_t dl = core::link::system_clock().now_ms() + 5000;
+        const std::int64_t dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
         std::string accum;
         while (core::link::system_clock().now_ms() < dl) {
             (void)session.tick();
@@ -4752,10 +5054,10 @@ Status run_ssp_client_e2e(
         return false;
     };
 
-    // 1. S2 Policy check over A7 -> A13 -> game/policy/ssh_github.star
+    // 1. S2 Policy check over A7 -> A13 -> scripts/policy/ssh_github.star
     std::string r_pol;
     if (!rpc_roundtrip(
-            "{\"op\":\"starlark.call\",\"module\":\"game/policy/ssh_github.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/policy/ssh_github.star\","
             "\"fn\":\"classify_domain\",\"args\":[\"github.com/robotgamedevelopers/nexus\"]}",
             r_pol)) {
         return Status{Code::busy, 0, "SSP S2 policy RPC timed out"};
@@ -4763,32 +5065,32 @@ Status run_ssp_client_e2e(
     out_report.connected = session.connected();
     out_report.policy_ok = r_pol.find("\"ok\":true") != std::string::npos;
 
-    // 2. S5/S6 Fleet machine add over A7 -> A13 -> game/fleet/records.star -> A2 Store
+    // 2. S5/S6 Fleet machine add over A7 -> A13 -> scripts/fleet/records.star -> A2 Store
     std::string r_fleet;
     if (!rpc_roundtrip(
-            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/fleet/records.star\","
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
             "\"actor\":\"pat\",\"reason\":\"e2e\",\"fields\":{\"user\":\"pat\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}",
             r_fleet)) {
         return Status{Code::busy, 0, "SSP S5 fleet RPC timed out"};
     }
 
-    // 3. S7/S8/S9 Sprint stream + card lifecycle over A7 -> A13 -> game/sprint/card_machine.star -> A2 Store + A9 Bus
+    // 3. S7/S8/S9 Sprint stream + card lifecycle over A7 -> A13 -> scripts/sprint/card_machine.star -> A2 Store + A9 Bus
     std::string r_init;
     if (!rpc_roundtrip(
-            "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+            "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
             "\"fn\":\"set_identity\",\"args\":[\"Pat Operator\",\"pat@example.com\"]}",
             r_init)) {
         return Status{Code::busy, 0, "SSP S7 set_identity timed out"};
     }
     std::string r_stream;
     (void)rpc_roundtrip(
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
         "\"fn\":\"add_stream\",\"args\":[\"v2-cutover\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}",
         r_stream);
     std::string r_card;
     (void)rpc_roundtrip(
-        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
         "\"fn\":\"add_card\",\"args\":[\"v2-cutover\",\"c-unified\",[\"app/\"],[\"ctest --output-on-failure\"]]}",
         r_card);
     std::string r_cursor;
@@ -4798,7 +5100,7 @@ Status run_ssp_client_e2e(
     out_report.server_reply_summary = r_card;
 
     // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
-    const std::int64_t sync_dl = core::link::system_clock().now_ms() + 5000;
+    const std::int64_t sync_dl = core::link::system_clock().now_ms() + (options.gateway_port ? 30000 : 5000);
     while (core::link::system_clock().now_ms() < sync_dl) {
         (void)session.tick();
         if (win_eng.window_sync()) {
@@ -4827,7 +5129,7 @@ Status run_ssp_client_e2e(
 
     std::vector<std::uint8_t> rgba;
     if (Status rs = win_eng.render_surface_rgba(
-            "game/sprint/dashboard.star", "build_sprint_dashboard", "",
+            "scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
             1, client_cfg.viewport_w, client_cfg.viewport_h, rgba);
         !rs.ok()) {
         return rs;
@@ -4868,9 +5170,9 @@ Status run_ssp_client_e2e(
         const fs::path c3_root = c3_base / "repo";
         std::error_code ec;
         fs::remove_all(c3_base, ec);
-        fs::create_directories(c3_root / "game" / "tools", ec);
+        fs::create_directories(c3_root / "scripts" / "tools", ec);
         {
-            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
             f << "def ping(:\n    return 1\n";
         }
         EngineConfig c3_scfg;
@@ -4888,9 +5190,9 @@ Status run_ssp_client_e2e(
             return Status{Code::invalid, 0, "C3: RPC reply missing starlark_error on broken startup: " + r_broken_start};
         }
 
-        fs::create_directories(c3_root / "game" / "views", ec);
+        fs::create_directories(c3_root / "scripts" / "views", ec);
         {
-            std::ofstream f(c3_root / "game" / "views" / "c3_panel.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "views" / "c3_panel.star", std::ios::binary);
             f << "def surface(ctx):\n"
                  "    return {\"id\":\"c3\",\"title\":\"C3\",\"watches\":[],\"root\":{\"kind\":\"column\",\"key\":\"r\",\"children\":[{\"kind\":\"text\",\"key\":\"t\",\"value\":\"ok\"}]}}\n";
         }
@@ -4904,7 +5206,7 @@ Status run_ssp_client_e2e(
         }
         // Never-good startup: window banner MUST show actual compile error, NOT "no active Starlark bundle loaded".
         std::vector<std::uint8_t> c3_rgba;
-        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 1, 320, 200, c3_rgba);
+        (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 1, 320, 200, c3_rgba);
         {
             const auto& diags = c3_win.shell().diagnostics();
             if (diags.empty() || !diags[0].active ||
@@ -4917,42 +5219,42 @@ Status run_ssp_client_e2e(
         }
         // Fix script live -> picked up automatically on next RPC & window frame without restart!
         {
-            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
             f << "def ping():\n    return \"pong-v1\"\n";
         }
         const std::string r1 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r1.find("pong-v1") == std::string::npos || r1.find("\"starlark_error\":") != std::string::npos) {
             return Status{Code::invalid, 0, "C3: live fix not picked up cleanly: " + r1};
         }
-        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);
+        (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);
         if (!c3_win.shell().diagnostics().empty() && c3_win.shell().diagnostics()[0].active) {
             return Status{Code::invalid, 0, "C3: window banner did not clear after live fix"};
         }
         // Edit script live -> picked up automatically!
         {
-            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
             f << "def ping():\n    return \"pong-v2-live\"\n";
         }
         const std::string r2 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r2.find("pong-v2-live") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
         }
         // Break script live -> last-good pong-v2-live keeps serving, RPC carries starlark_error,
         // AND window shows "script error: ... - showing the last good version" banner!
         {
-            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
             f << "def ping(: broken\n";
         }
         const std::string r3 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
         if (r3.find("pong-v2-live") == std::string::npos ||
             r3.find("\"starlark_error\":") == std::string::npos ||
             c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: broken live edit did not keep last-good + surface starlark_error: " + r3};
         }
-        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
+        (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
         {
             const auto& diags = c3_win.shell().diagnostics();
             if (diags.empty() || !diags[0].active ||

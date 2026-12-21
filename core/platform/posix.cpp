@@ -3,6 +3,7 @@
 #include "internal.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -10,11 +11,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <new>
 
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -88,7 +92,12 @@ Status from_errno(const std::string& what) {
 bool has_nul(const std::string& s) { return s.find('\0') != std::string::npos; }
 bool bad_file_path(const std::string& p) { return p.empty() || has_nul(p) || p.back() == '/'; }
 
-void set_cloexec(int fd) { ::fcntl(fd, F_SETFD, FD_CLOEXEC); }
+int set_cloexec(int fd) {
+    int result;
+    while ((result = ::fcntl(fd, F_SETFD, FD_CLOEXEC)) < 0 && errno == EINTR) {
+    }
+    return result;
+}
 
 // fsync, and on Apple F_FULLFSYNC, which asks the drive to empty its own cache (fsync there does not).
 int sync_fd(int fd) {
@@ -576,6 +585,105 @@ void close_span(int low, int high, int open_max) {
 
 }  // namespace
 
+struct Process::DeferredReap {
+    pid_t pid = 0;
+    DeferredReap* next = nullptr;
+    struct Worker;
+    static Worker& worker();
+};
+
+struct Process::DeferredReap::Worker {
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+    pthread_t thread{};
+    bool started = false, stopping = false;
+    DeferredReap* incoming = nullptr;
+
+    // A held manager or record may end while a child is pending. Join only when the program image shuts down,
+    // since the application can be loaded dynamically and the worker must finish before its code is unmapped.
+    ~Worker() {
+        ::pthread_mutex_lock(&mutex);
+        stopping = true;
+        ::pthread_cond_signal(&ready);
+        ::pthread_mutex_unlock(&mutex);
+        if (started) ::pthread_join(thread, nullptr);
+        ::pthread_cond_destroy(&ready);
+        ::pthread_mutex_destroy(&mutex);
+    }
+
+    int launch() {
+        sigset_t all, previous;
+        sigfillset(&all); // Darwin defines sigfillset as a macro.
+        int err = ::pthread_sigmask(SIG_SETMASK, &all, &previous);
+        if (err == 0) {
+            err = ::pthread_create(&thread, nullptr, run, this);
+            ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+        }
+        return err;
+    }
+
+    int start() {
+        ::pthread_mutex_lock(&mutex);
+        const int err = started ? 0 : launch();
+        started = err == 0;
+        ::pthread_mutex_unlock(&mutex);
+        return err;
+    }
+
+    void enqueue(DeferredReap* item) noexcept {
+        ::pthread_mutex_lock(&mutex);
+        item->next = incoming;
+        incoming = item;
+        ::pthread_cond_signal(&ready);
+        ::pthread_mutex_unlock(&mutex);
+    }
+
+    static void* run(void* context) noexcept {
+        auto& worker = *static_cast<Worker*>(context);
+        DeferredReap* pending = nullptr;
+        for (;;) {
+            ::pthread_mutex_lock(&worker.mutex);
+            while (!worker.stopping && pending == nullptr && worker.incoming == nullptr)
+                ::pthread_cond_wait(&worker.ready, &worker.mutex);
+            auto* batch = std::exchange(worker.incoming, nullptr);
+            const bool stopping = worker.stopping;
+            ::pthread_mutex_unlock(&worker.mutex);
+
+            while (batch != nullptr) {
+                auto* item = batch;
+                batch = item->next;
+                item->next = pending;
+                pending = item;
+            }
+            // A child that remains alive cannot delay reaping another. The queue lock is free during the scan.
+            auto** cursor = &pending;
+            while (*cursor != nullptr) {
+                auto* item = *cursor;
+                int raw = 0;
+                const pid_t result = ::waitpid(item->pid, &raw, WNOHANG);
+                const bool finished = (result > 0 && (WIFEXITED(raw) || WIFSIGNALED(raw))) ||
+                                      (result < 0 && errno == ECHILD);
+                if (finished || stopping) {
+                    *cursor = item->next;
+                    delete item;
+                } else {
+                    cursor = &item->next;
+                }
+            }
+            if (stopping) return nullptr;
+            if (pending != nullptr) {
+                const struct timespec pause{0, 10000000};
+                ::nanosleep(&pause, nullptr);
+            }
+        }
+    }
+};
+
+Process::DeferredReap::Worker& Process::DeferredReap::worker() {
+    static Worker worker;
+    return worker;
+}
+
 Status Process::spawn(const SpawnOptions& options, Process& out) {
     const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]); if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
     if (options.argv[0].empty() || options.argv[0][0] != '/') {
@@ -604,6 +712,14 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         for (std::size_t j = 0; j < i; ++j)
             if (options.handles[j].first == target) return refuse(Code::invalid, 0, call + ": descriptor " + std::to_string(target) + " given twice");
         max_target = std::max(max_target, target);
+    }
+
+    std::unique_ptr<DeferredReap> deferred_reap;
+    if (options.defer_reap) {
+        deferred_reap.reset(new (std::nothrow) DeferredReap);
+        if (!deferred_reap) return refuse(Code::os, ENOMEM, call + ": reserve deferred reap");
+        if (const int err = DeferredReap::worker().start(); err != 0)
+            return refuse(code_for(err), err, call + ": start deferred reaper");
     }
 
     // Everything the child needs is made before it exists. Each handle the child gets is first copied above every
@@ -679,6 +795,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         if (err != 0) return refuse(code_for(err), err, call);
         out = Process();
         out.pid_ = pid;
+        out.deferred_reap_ = deferred_reap.release();
         return Status{};
     }
 #endif
@@ -714,7 +831,12 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     int report[2];
 #if defined(__APPLE__)
     if (::pipe(report) != 0) return from_errno(call + ": pipe");
-    set_cloexec(report[0]);
+    if (set_cloexec(report[0]) < 0) {
+        const int err = errno;
+        ::close(report[0]);
+        ::close(report[1]);
+        return refuse(code_for(err), err, call + ": close-on-exec");
+    }
 #else
     if (::pipe2(report, O_CLOEXEC) != 0) return from_errno(call + ": pipe");
 #endif
@@ -790,26 +912,47 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     if (n > 0) { int raw; while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {} return refuse(code_for(child_err), child_err, call); }
     out = Process();
     out.pid_ = pid;
+    out.deferred_reap_ = deferred_reap.release();
     return Status{};
 #else
     return refuse(Code::invalid, 0, call);
 #endif
 }
 
-Process::Process(Process&& other) noexcept : pid_(other.pid_), reaped_(other.reaped_) { other.pid_ = 0; }
+Process::Process(Process&& other) noexcept
+    : pid_(std::exchange(other.pid_, 0)), reaped_(other.reaped_), deferred_reap_(std::exchange(other.deferred_reap_, nullptr)) {}
 
 Process& Process::operator=(Process&& other) noexcept {
-    if (this != &other) { drop(); pid_ = other.pid_; reaped_ = other.reaped_; other.pid_ = 0; }
+    if (this != &other) {
+        drop();
+        pid_ = std::exchange(other.pid_, 0);
+        reaped_ = other.reaped_;
+        deferred_reap_ = std::exchange(other.deferred_reap_, nullptr);
+    }
     return *this;
 }
 Process::~Process() { drop(); }
-void Process::abandon_unreaped() noexcept { pid_ = 0; reaped_ = false; }
+void Process::abandon_unreaped() noexcept {
+    if (running()) {
+        assert(deferred_reap_ != nullptr);
+        if (deferred_reap_ == nullptr) return;
+        auto* job = std::exchange(deferred_reap_, nullptr);
+        job->pid = static_cast<pid_t>(std::exchange(pid_, 0));
+        DeferredReap::worker().enqueue(job);
+    } else {
+        delete std::exchange(deferred_reap_, nullptr);
+        pid_ = 0;
+        reaped_ = false;
+    }
+}
 void Process::drop() {
     if (running()) {
         (void)kill_group();
         ExitStatus ignored{}; bool ended = false; const struct timespec ts{0, 1000000};
         for (int i = 0; i < 300 && running(); ++i) { if (!poll(ended, ignored).ok() || ended) break; ::nanosleep(&ts, nullptr); }
+        if (running() && deferred_reap_ != nullptr) abandon_unreaped();
     }
+    delete std::exchange(deferred_reap_, nullptr);
     pid_ = 0; reaped_ = false;
 }
 Status Process::soft_terminate() {
@@ -824,8 +967,17 @@ Status Process::poll(bool& ended, ExitStatus& status) {
     if (!running()) return refuse(Code::closed, 0, "poll process " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
     int raw = 0; pid_t r;
     while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, WNOHANG)) < 0 && errno == EINTR) {}
-    if (r < 0) return from_errno("poll process " + std::to_string(pid_));
+    if (r < 0) {
+        const int err = errno;
+        if (err == ECHILD) {
+            // Another waiter took the child. This PID is no longer safe to signal or enqueue.
+            reaped_ = true;
+            delete std::exchange(deferred_reap_, nullptr);
+        }
+        return refuse(code_for(err), err, "poll process " + std::to_string(pid_));
+    }
     if (r == 0) return Status{};
+    delete std::exchange(deferred_reap_, nullptr);
     reaped_ = ended = true; status = decode(raw); return Status{};
 }
 
@@ -833,7 +985,15 @@ Status Process::wait(ExitStatus& status) {
     if (!running()) return refuse(Code::closed, 0, "wait process " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
     int raw = 0; pid_t r;
     while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, 0)) < 0 && errno == EINTR) {}
-    if (r < 0) return from_errno("wait process " + std::to_string(pid_));
+    if (r < 0) {
+        const int err = errno;
+        if (err == ECHILD) {
+            reaped_ = true;
+            delete std::exchange(deferred_reap_, nullptr);
+        }
+        return refuse(code_for(err), err, "wait process " + std::to_string(pid_));
+    }
+    delete std::exchange(deferred_reap_, nullptr);
     reaped_ = true; status = decode(raw); return Status{};
 }
 
@@ -848,7 +1008,13 @@ Status Process::kill_group() {
         if (err == ESRCH) return Status{};
         if (err != EPERM) return refuse(code_for(err), err, "kill group " + std::to_string(pid_));
         siginfo_t si = {};
-        if (::waitid(P_PID, static_cast<id_t>(pid_), &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == static_cast<pid_t>(pid_)) {
+        const int result = ::waitid(P_PID, static_cast<id_t>(pid_), &si, WEXITED | WNOHANG | WNOWAIT);
+        if (result < 0 && errno == ECHILD) {
+            reaped_ = true;
+            delete std::exchange(deferred_reap_, nullptr);
+            return refuse(Code::os, ECHILD, "kill group " + std::to_string(pid_));
+        }
+        if (result == 0 && si.si_pid == static_cast<pid_t>(pid_)) {
             if (::kill(-static_cast<pid_t>(pid_), SIGKILL) == 0) { ::nanosleep(&pause, nullptr); continue; }
             if (errno == ESRCH || errno == EPERM) return Status{};
             return from_errno("kill group " + std::to_string(pid_));
@@ -945,7 +1111,12 @@ int make_socket(int type) {
     int fd = ::socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
 #else
     int fd = ::socket(AF_UNIX, type, 0);
-    if (fd >= 0) set_cloexec(fd);
+    if (fd >= 0 && set_cloexec(fd) < 0) {
+        const int err = errno;
+        ::close(fd);
+        errno = err;
+        return -1;
+    }
 #endif
 #if defined(SO_NOSIGPIPE)
     if (fd >= 0) { int one = 1; ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
@@ -1012,16 +1183,19 @@ Status Listener::accept(Handle& out) {
         fd = ::accept4(static_cast<int>(handle_.get()), nullptr, nullptr, SOCK_CLOEXEC);
 #else
         fd = ::accept(static_cast<int>(handle_.get()), nullptr, nullptr);
-        if (fd >= 0) set_cloexec(fd);
 #endif
         if (fd >= 0 || errno != EINTR) break;
     }
     if (fd < 0) return from_errno("accept " + name_);
+    Handle accepted(fd);
+#if !defined(__linux__) && !defined(__FreeBSD__)
+    if (set_cloexec(fd) < 0) return from_errno("accept " + name_ + ": close-on-exec");
+#endif
 #if defined(SO_NOSIGPIPE)
     int one = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-    out = Handle(fd);
+    out = std::move(accepted);
     return Status{};
 }
 
@@ -1082,16 +1256,21 @@ Status local_pair(Handle& a, Handle& b) {
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) return from_errno("local_pair: socketpair");
 #else
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return from_errno("local_pair: socketpair");
-    set_cloexec(fds[0]);
-    set_cloexec(fds[1]);
+#endif
+    Handle first(fds[0]);
+    Handle second(fds[1]);
+#if !defined(SOCK_CLOEXEC)
+    if (set_cloexec(fds[0]) < 0 || set_cloexec(fds[1]) < 0) {
+        return from_errno("local_pair: close-on-exec");
+    }
 #endif
 #if defined(SO_NOSIGPIPE)
     int one = 1;
     ::setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
     ::setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-    a = Handle(fds[0]);
-    b = Handle(fds[1]);
+    a = std::move(first);
+    b = std::move(second);
     return Status{};
 }
 
@@ -1145,7 +1324,6 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
             for (std::size_t i = 0; i < std::min(avail, claimed) / sizeof(int); ++i) {
                 int rfd = -1; std::memcpy(&rfd, data_ptr + i * sizeof(int), sizeof rfd);
                 if (rfd >= 0) {
-                    set_cloexec(rfd);
                     if (handle_count == 0 && first_handle != nullptr) first_handle->reset(rfd);
                     else Handle extra(rfd);
                     ++handle_count;
@@ -1154,6 +1332,16 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
         }
         if (overflows_buf) { truncated = true; break; }
     }
+#if !defined(MSG_CMSG_CLOEXEC)
+    // Every other descriptor has been closed, including on malformed messages.
+    if (first_handle != nullptr && first_handle->valid() &&
+        set_cloexec(static_cast<int>(first_handle->get())) < 0) {
+        Status s = from_errno(std::string(op) + ": close-on-exec");
+        first_handle->reset();
+        got = 0;
+        return s;
+    }
+#endif
     return Status{};
 }
 
@@ -1349,7 +1537,7 @@ Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, s
         return from_errno("open_terminal: posix_openpt");
     }
     Handle ctl(m);
-    set_cloexec(m);
+    if (set_cloexec(m) < 0) return from_errno("open_terminal: close-on-exec");
     if (::grantpt(m) != 0 || ::unlockpt(m) != 0) {
         return from_errno("open_terminal: grantpt");
     }
