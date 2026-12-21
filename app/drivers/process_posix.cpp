@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <mutex>
 
 #if !defined(_WIN32)
@@ -38,6 +39,15 @@ Status ignore_sigpipe_once() {
     return Status::ok();
 }
 
+int child_wait_error(pid_t pid) {
+    siginfo_t info{};
+    int result;
+    do {
+        result = ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT);
+    } while (result < 0 && errno == EINTR);
+    return result == 0 ? 0 : errno;
+}
+
 class PosixHandle final : public ProcessHandle {
 public:
     PosixHandle(pid_t pid, int in_fd, int out_fd)
@@ -46,7 +56,7 @@ public:
     ~PosixHandle() override {
         if (in_fd_ >= 0) ::close(in_fd_);
         if (out_fd_ >= 0) ::close(out_fd_);
-        if (pid_ > 0 && !reaped_) {
+        if (pid_ > 0 && !reaped_ && child_wait_error(pid_) == 0) {
             signal_group(SIGKILL);
             int st = 0;
             while (::waitpid(pid_, &st, 0) < 0 && errno == EINTR) {}
@@ -135,11 +145,16 @@ public:
         if (pid_ <= 0) return {};
         if (!reaped_) {
             int st = 0;
-            const pid_t r = ::waitpid(pid_, &st, WNOHANG);
+            pid_t r;
+            do {
+                r = ::waitpid(pid_, &st, WNOHANG);
+            } while (r < 0 && errno == EINTR);
             if (r == pid_) {
                 reaped_ = true;
                 if (WIFEXITED(st)) exit_status_ = WEXITSTATUS(st);
                 else if (WIFSIGNALED(st)) exit_signal_ = WTERMSIG(st);
+            } else if (r < 0 && errno == ECHILD) {
+                reaped_ = true;
             }
         }
         return ProcessExit{reaped_, exit_status_, exit_signal_};
@@ -147,8 +162,15 @@ public:
 
     Status terminate(bool force) override {
         if (pid_ > 0 && !reaped_) {
-            const int sig = force ? SIGKILL : SIGTERM;
-            signal_group(sig);
+            const int err = child_wait_error(pid_);
+            if (err == ECHILD) {
+                reaped_ = true;
+                return Status::ok();
+            }
+            if (err != 0) {
+                return Status::failed("waitid before terminating POSIX driver failed: errno " + std::to_string(err));
+            }
+            signal_group(force ? SIGKILL : SIGTERM);
         }
         return Status::ok();
     }
@@ -298,15 +320,31 @@ public:
             ::close(out_pipe[0]); ::close(out_pipe[1]);
             return nonblocking;
         }
+        int group_ready[2]{-1, -1};
+        if (::pipe(group_ready) != 0) {
+            ::close(in_pipe[0]); ::close(in_pipe[1]);
+            ::close(out_pipe[0]); ::close(out_pipe[1]);
+            return Status::failed("process group readiness pipe failed");
+        }
         const pid_t pid = ::fork();
         if (pid < 0) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             ::close(out_pipe[0]); ::close(out_pipe[1]);
+            ::close(group_ready[0]); ::close(group_ready[1]);
             return Status::failed("fork failed");
         }
         if (pid == 0) {
+            ::close(group_ready[0]);
+            if (::setpgid(0, 0) != 0) ::_exit(126);
+            // Acknowledge before exec so the parent can also track short-lived drivers.
+            const char ready = 1;
+            ssize_t written;
+            do {
+                written = ::write(group_ready[1], &ready, 1);
+            } while (written < 0 && errno == EINTR);
+            if (written != 1) ::_exit(126);
+            ::close(group_ready[1]);
             (void)::signal(SIGPIPE, SIG_DFL);
-            (void)::setpgid(0, 0);
             ::dup2(in_pipe[0], STDIN_FILENO);
             ::dup2(out_pipe[1], STDOUT_FILENO);
             ::close(in_pipe[0]); ::close(in_pipe[1]);
@@ -324,9 +362,24 @@ public:
             ::execve(argv[0], argv.data(), envp.data());
             ::_exit(127);
         }
-        (void)::setpgid(pid, pid);
         ::close(in_pipe[0]);
         ::close(out_pipe[1]);
+        ::close(group_ready[1]);
+        char ready = 0;
+        ssize_t received;
+        do {
+            received = ::read(group_ready[0], &ready, 1);
+        } while (received < 0 && errno == EINTR);
+        ::close(group_ready[0]);
+        if (received != 1 || ready != 1) {
+            ::close(in_pipe[1]);
+            ::close(out_pipe[0]);
+            if (child_wait_error(pid) == 0) {
+                if (::kill(-pid, SIGKILL) != 0 && errno == ESRCH) (void)::kill(pid, SIGKILL);
+            }
+            while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+            return Status::failed("POSIX driver did not establish its process group");
+        }
         (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
         (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
         out = std::make_unique<PosixHandle>(pid, in_pipe[1], out_pipe[0]);
@@ -337,6 +390,14 @@ public:
         if (!state.held_process || !*state.held_process) {
             return Status::refused("POSIX driver handover is missing or already adopted");
         }
+        // A held process can originate in a different loaded application module.
+        const auto pid = (*state.held_process)->pid();
+        if (pid <= 0 || pid > std::numeric_limits<pid_t>::max() || pid != state.pid) {
+            return Status::refused("POSIX driver handover PID does not match its held process");
+        }
+        const int err = child_wait_error(static_cast<pid_t>(pid));
+        if (err == ECHILD) return Status::refused("POSIX driver handover is no longer a child");
+        if (err != 0) return Status::failed("waitid before adopting POSIX driver failed: errno " + std::to_string(err));
         out = std::move(*state.held_process);
         return Status::ok();
     }

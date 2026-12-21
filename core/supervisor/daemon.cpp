@@ -1,10 +1,14 @@
 // nexus core: the daemon, `core run`. See daemon.h.
 #include "supervisor/daemon.h"
+#include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <thread>
 
 #include <utility>
 #include <vector>
+
+#include "record/record.h"
 
 namespace nexus::core::supervisor {
 
@@ -16,6 +20,7 @@ constexpr std::int64_t kShellRestartMs = 1000;
 // How long a control client has to send its request line, and the most clients answered in one frame.
 constexpr int kRequestMs = 200;
 constexpr int kRequestsPerFrame = 4;
+constexpr std::size_t kRequestLimit = 4096;
 
 void feed_text(rescue::DisplayRuntime& runtime, const std::string& text) {
     runtime.feed_pty(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
@@ -79,11 +84,6 @@ void Daemon::note(const char* where, const platform::Status& status) {
 void Daemon::start() {
     started_ms_ = clock_.now_ms();
     note("start", supervisor_.start());
-    std::string queued;
-    if (platform::read_file(options_.root + "/swap.next", 256, queued).ok()) {
-        queued_swap_ = queued.substr(0, queued.find('\n'));
-        note("queued swap", platform::remove_file(options_.root + "/swap.next"));
-    }
     if (observer_ != nullptr) {
         observer_->on_daemon("start");
     }
@@ -110,7 +110,7 @@ void Daemon::step() {
     }
     const std::int64_t now = clock_.now_ms();
     tend_terminal(typed, now);
-    take_queued_swap();
+    take_queued_swap(now);
     if (!marked_ && now >= started_ms_ && now - started_ms_ >= options_.mark_after_ms && now >= mark_retry_ms_) {
         mark_good(now);
     }
@@ -159,14 +159,70 @@ void Daemon::tend_terminal(const std::vector<std::uint8_t>& typed, std::int64_t 
     }
 }
 
-void Daemon::take_queued_swap() {
+void Daemon::take_queued_swap(std::int64_t now) {
     const Phase phase = supervisor_.snapshot().phase;
-    if (queued_swap_.empty() || (phase != Phase::running && phase != Phase::rescue)) {
+    if (now < queue_retry_ms_ || (phase != Phase::running && phase != Phase::rescue)) {
         return;
     }
-    const std::string id = std::move(queued_swap_);
-    queued_swap_.clear();
-    note("queued swap", supervisor_.swap(id));
+    const std::string claimed = options_.root + "/swap.inflight";
+    if (!queued_swap_dispatched_) {
+        std::string text;
+        Status s = platform::read_file(claimed, 256, text);
+        if (s.code == platform::Code::not_found) {
+            // Only the supervisor-lock owner can claim requests. A later pending
+            // request can be published independently of this claim.
+            const std::string pending = options_.root + "/swap.next";
+            std::error_code error;
+            std::filesystem::rename(std::filesystem::u8path(pending), std::filesystem::u8path(claimed), error);
+            if (error) {
+                if (error != std::errc::no_such_file_or_directory) {
+                    note("claim queued swap", {platform::Code::os, error.value(), error.message()});
+                }
+                // Avoid a file open and rename on every frame while idle.
+                queue_retry_ms_ = now + 1000;
+                return;
+            }
+            s = platform::read_file(claimed, 256, text);
+        }
+        std::string id;
+        if (s.ok()) {
+            id = text.substr(0, text.find('\n'));
+            s = supervisor_.swap(id);
+            if (s.ok()) {
+                queued_swap_dispatched_ = true;
+                return;
+            }
+        }
+        note("queued swap", s);
+        if (s.code != platform::Code::invalid && s.code != platform::Code::not_found &&
+            s.code != platform::Code::exists && s.code != platform::Code::too_long &&
+            !supervisor_.is_shunned(id)) {
+            queue_retry_ms_ = now + 1000;
+            return;
+        }
+        queued_swap_dispatched_ = true;
+    }
+    // Returning to idle after dispatch means the swap has finished. If the
+    // daemon exits before then, its successor can retry the claim.
+    // Package collection reads the record before the queue. Keep the claim
+    // until any collector with an older record snapshot finishes.
+    platform::Lock place_lock;
+    const Status locked = platform::Lock::try_acquire(options_.root + "/apps/place.lock", place_lock);
+    if (locked.code == platform::Code::busy) {
+        return;
+    }
+    if (!locked.ok() && locked.code != platform::Code::not_found) {
+        note("retire queued swap", locked);
+        queue_retry_ms_ = now + 1000;
+        return;
+    }
+    const Status removed = platform::remove_file(claimed);
+    if (removed.ok() || removed.code == platform::Code::not_found) {
+        queued_swap_dispatched_ = false;
+    } else {
+        note("retire queued swap", removed);
+        queue_retry_ms_ = now + 1000;
+    }
 }
 
 std::string Daemon::control(const std::string& request) {
@@ -216,6 +272,20 @@ std::string Daemon::control(const std::string& request) {
     if (verb == "reload" && words.size() == 1) {
         return answer(supervisor_.start(), "the record read again");
     }
+    if (verb == "reset-record" && words.size() == 1) {
+        std::vector<std::string> kept;
+        if (const Status s = record::reset_storage(options_.root, kept); !s.ok()) {
+            return answer(s, "");
+        }
+        if (const Status s = supervisor_.start(); !s.ok()) {
+            return answer(s, "");
+        }
+        std::string reply = "ok the record is reset: no last_good; place an application (core place-app)";
+        for (const std::string& path : kept) {
+            reply += "\nkept " + path;
+        }
+        return reply;
+    }
     if (verb == "rescue" && words.size() == 1) {
         return answer(supervisor_.enter_rescue("operator opened rescue"), "rescue");
     }
@@ -232,8 +302,7 @@ Status ControlChannel::open(const std::string& root) {
 
 Status ControlChannel::attach(platform::Listener&& listener) {
     listener_ = std::move(listener);
-    // A channel it cannot serve is not opened: a client would connect and wait for an answer that never comes (on
-    // Windows, where a waiting accept is not wired yet). With none, the verbs work on the record.
+    // Prime the listener and retain any client that connected during setup.
     platform::Handle first;
     bool got = false;
     if (Status s = listener_.accept_ready(first, got); !s.ok()) {
@@ -260,14 +329,19 @@ void ControlChannel::serve(Daemon& daemon) {
         }
         std::string line;
         char buf[256];
-        while (line.find('\n') == std::string::npos && line.size() < 4096) {
+        while (line.find('\n') == std::string::npos && line.size() < kRequestLimit) {
             std::size_t n = 0;
-            if (!platform::read_some_timeout(conn, buf, sizeof buf, kRequestMs, n).ok() || n == 0) {
+            const std::size_t size = std::min(sizeof buf, kRequestLimit - line.size());
+            if (!platform::read_some_timeout(conn, buf, size, kRequestMs, n).ok() || n == 0) {
                 break;
             }
             line.append(buf, n);
         }
-        line = line.substr(0, line.find('\n'));
+        const std::size_t newline = line.find('\n');
+        if (newline == std::string::npos) {
+            continue;
+        }
+        line.resize(newline);
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }

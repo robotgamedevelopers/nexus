@@ -56,6 +56,7 @@ public:
     //   last-good                 out of rescue onto last_good again
     //   shun ID [REASON] | unshun ID
     //   reload                    the record read again (after `core reset-record`)
+    //   reset-record              preserve an unreadable record and reload
     //   rescue                    rescue shown now
     std::string control(const std::string& request);
 
@@ -67,7 +68,7 @@ private:
     void note(const char* where, const platform::Status& status);
     void mark_good(std::int64_t now);
     void tend_terminal(const std::vector<std::uint8_t>& typed, std::int64_t now);
-    void take_queued_swap();
+    void take_queued_swap(std::int64_t now);
 
     DaemonOptions options_;
     Supervisor& supervisor_;
@@ -84,14 +85,15 @@ private:
     bool marked_ = false;
     std::int64_t mark_retry_ms_ = 0;
     std::string last_note_;
-    // A swap `core swap` queued in <root>/swap.next while no daemon ran: asked for once the supervisor is idle.
-    std::string queued_swap_;
+    // A claimed request stays on disk through probation.
+    bool queued_swap_dispatched_ = false;
+    std::int64_t queue_retry_ms_ = 0;
 };
 
 // The daemon's control channel (supervisor.h, control_endpoint): `core swap`, `core rollback` and the other verbs
 // reach a running daemon through it, so what they change is what the daemon does (before, they edited the record on
 // disk, which the daemon overwrote at its next save). The daemon polls it each frame: one request per connection, one
-// line each way. POSIX; on Windows open refuses for now and the verbs work on the record.
+// newline-terminated command and reply. Windows retains an overlapped accept between frames.
 class ControlChannel {
 public:
     Status open(const std::string& root);

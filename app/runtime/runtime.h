@@ -37,12 +37,11 @@ struct ChannelState {
 struct HeldProcess {
     std::uint64_t process_id = 0;
     std::int64_t os_pid = 0;
-    std::uint32_t descriptor_slot = 0;
     bool held = false;
     bool exited = false;
     bool signaled = false;
     std::int32_t exit_code = 0;
-    core::platform::Handle handle;
+    std::map<std::uint32_t, core::platform::Handle> descriptors;
 };
 
 struct HostConfig {

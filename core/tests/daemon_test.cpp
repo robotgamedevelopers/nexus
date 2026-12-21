@@ -406,16 +406,18 @@ void test_control_verbs() {
     d.root = root;
     supervisor::Daemon daemon(d, sup, peer, runtime, clock, nullptr);
     daemon.start();
-    CHECK(!fs::exists(root + "/swap.next"));
+    CHECK(fs::exists(root + "/swap.next"));
     for (int i = 0; i < 4; ++i) {
         clock.now += 100;
         daemon.step();
     }
     CHECK(sup.snapshot().phase == supervisor::Phase::probation && sup.snapshot().candidate == c);
     CHECK(sup.snapshot().last_good == a);
+    CHECK(fs::exists(root + "/swap.inflight"));
     clock.now += 2500;
     daemon.step();
     CHECK(sup.snapshot().phase == supervisor::Phase::running && sup.snapshot().last_good == c);
+    CHECK(!fs::exists(root + "/swap.next") && !fs::exists(root + "/swap.inflight"));
 
     CHECK(daemon.control("status").rfind("ok phase=running last_good=" + c, 0) == 0);
     const std::string b = place("b");
@@ -442,6 +444,89 @@ void test_control_verbs() {
     CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
     CHECK(daemon.control("last-good").rfind("ok restarting last_good " + c, 0) == 0);
     CHECK(daemon.control("bogus").rfind("error unknown request", 0) == 0);
+}
+
+void test_queued_swap_survives_restart() {
+    std::printf("-- a queued swap survives restart and leaves the next request pending\n");
+    const std::string root = fs::absolute("queued-restart").string();
+    fs::remove_all(root);
+    fs::create_directories(root);
+    FakeClock clock;
+    AcceptAll verifier;
+    NoHeld held;
+    supervisor::FileRecordStore store(root);
+    supervisor::Options options;
+    options.headless = true;
+    options.probation_ms = 2000;
+    auto place = [&](const std::string& tag) {
+        supervisor::AppPackage pkg;
+        pkg.server_bytes = "server-" + tag;
+        pkg.window_bytes = "window-" + tag;
+        std::string id;
+        CHECK_OK(supervisor::place_package(root, store, verifier, pkg, id));
+        return id;
+    };
+    auto queue = [&](const std::string& id) {
+        const std::string text = id + "\n";
+        CHECK_OK(platform::durable_replace(root + "/swap.next", text.data(), text.size()));
+    };
+    const std::string a = place("a");
+    supervisor::SupervisorRecord rec;
+    rec.last_good = a;
+    CHECK_OK(store.save(rec));
+    const std::string b = place("b");
+    queue(b);
+    std::string c;
+
+    for (const bool restart : {false, true}) {
+        HealthyPeer peer;
+        supervisor::Supervisor sup(root, store, held, peer, clock, options, verifier);
+        rescue::DisplayRuntime runtime;
+        window::WindowOptions wopts{};
+        wopts.rescue_width_px = 320;
+        wopts.rescue_height_px = 200;
+        CHECK_OK(runtime.open(wopts, 3, window::make_headless_backend_host()));
+        supervisor::DaemonOptions d;
+        d.root = root;
+        supervisor::Daemon daemon(d, sup, peer, runtime, clock, nullptr);
+        daemon.start();
+        for (int i = 0; i < 4; ++i) {
+            clock.now += 100;
+            daemon.step();
+        }
+        CHECK(sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(sup.snapshot().candidate == b && sup.snapshot().last_good == a);
+        CHECK(read_text(root + "/swap.inflight") == b + "\n");
+        if (!restart) {
+            c = place("c");
+            queue(c);
+            continue;
+        }
+
+        CHECK(read_text(root + "/swap.next") == c + "\n");
+        {
+            platform::Lock place_lock;
+            CHECK_OK(platform::Lock::try_acquire(root + "/apps/place.lock", place_lock));
+            clock.now += 2500;
+            daemon.step();
+            CHECK(sup.snapshot().last_good == b);
+            CHECK(read_text(root + "/swap.inflight") == b + "\n");
+        }
+        daemon.step();
+        CHECK(read_text(root + "/swap.next") == c + "\n");
+        CHECK(!fs::exists(root + "/swap.inflight"));
+
+        for (int i = 0; i < 4; ++i) {
+            clock.now += 100;
+            daemon.step();
+        }
+        CHECK(sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(sup.snapshot().candidate == c && sup.snapshot().last_good == b);
+        clock.now += 2500;
+        daemon.step();
+        CHECK(sup.snapshot().last_good == c);
+        CHECK(!fs::exists(root + "/swap.next") && !fs::exists(root + "/swap.inflight"));
+    }
 }
 
 // A record store on files that refuses every save while `full` (a full disk with its ballast spent).
@@ -566,7 +651,6 @@ void test_mark_good_retries_after_error() {
 
 void test_control_channel_keeps_first_client() {
     std::printf("-- M6: ControlChannel::attach preserves a client that connected during open probe\n");
-#if !defined(_WIN32)
     const std::string sock_dir = "cc-sock";
     fs::remove_all(sock_dir);
     fs::create_directories(sock_dir);
@@ -595,7 +679,28 @@ void test_control_channel_keeps_first_client() {
     const std::string reply(buf, got);
     CHECK(reply.rfind("ok ", 0) == 0);
     fs::remove_all(sock_dir);
-#endif
+}
+
+void test_control_channel_ignores_partial_command() {
+    std::printf("-- control channel skips a command without a newline\n");
+    const std::string sock_dir = "cc-partial";
+    fs::remove_all(sock_dir);
+    fs::create_directories(sock_dir);
+    supervisor::ControlChannel channel;
+    CHECK_OK(channel.open(sock_dir));
+
+    Rig rig("cc-partial-rig");
+    supervisor::Daemon daemon = rig.daemon();
+    daemon.start();
+    const int starts_before = rig.peer.starts;
+    platform::Handle client;
+    CHECK_OK(platform::connect_local(supervisor::control_endpoint(sock_dir), client));
+    const std::string request = "reload";
+    CHECK_OK(platform::write_all_timeout(client, request.data(), request.size(), 1000));
+    client.reset();
+    channel.serve(daemon);
+    CHECK(rig.peer.starts == starts_before);
+    fs::remove_all(sock_dir);
 }
 
 }  // namespace
@@ -603,8 +708,10 @@ void test_control_channel_keeps_first_client() {
 int main() {
     test_mark_good_retries_after_error();
     test_control_channel_keeps_first_client();
+    test_control_channel_ignores_partial_command();
     test_promotion_save_retried();
     test_control_verbs();
+    test_queued_swap_survives_restart();
     test_rescue_shell();
     test_bad_application_marks_good();
     test_one_failed_start_is_retried();

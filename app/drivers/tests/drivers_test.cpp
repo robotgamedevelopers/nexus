@@ -19,8 +19,10 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #else
 #ifndef WIN32_LEAN_AND_MEAN
@@ -2013,6 +2015,7 @@ void test_swap_reaps_orphaned_posix_driver() {
     std::unique_ptr<ProcessHandle> proc;
     CHECK(host->spawn(spec, {}, proc).is_ok());
     const auto pid = static_cast<pid_t>(proc->pid());
+    CHECK(::getpgid(pid) == pid);
     HandoverProcessState orphan;
     CHECK(proc->detach_for_handover(orphan).is_ok());
     proc.reset();
@@ -2054,6 +2057,10 @@ void test_posix_handover_preserves_partial_stdout() {
     HandoverProcessState held;
     CHECK(proc->detach_for_handover(held).is_ok());
     proc.reset();
+    HandoverProcessState wrong_pid = held;
+    wrong_pid.pid = current_pid();
+    CHECK(host->adopt(wrong_pid, proc).code() == Status::Code::Refused);
+    CHECK(!proc);
     CHECK(host->adopt(held, proc).is_ok());
     CHECK(proc->pid() == pid);
     const HandoverProcessState repeated_claim = held;
@@ -2075,6 +2082,39 @@ void test_posix_handover_preserves_partial_stdout() {
     CHECK(proc->detach_for_handover(closed_stdout).code() == Status::Code::Refused);
     CHECK(proc->pid() == pid);
     std::printf("  PASS test_posix_handover_preserves_partial_stdout\n");
+}
+
+void test_posix_handover_checks_child_ownership() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "exit 37"};
+
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    HandoverProcessState exited;
+    CHECK(proc->detach_for_handover(exited).is_ok());
+    siginfo_t info{};
+    int observed;
+    do {
+        observed = ::waitid(P_PID, static_cast<id_t>(exited.pid), &info, WEXITED | WNOWAIT);
+    } while (observed < 0 && errno == EINTR);
+    CHECK(observed == 0);
+    CHECK(host->adopt(exited, proc).is_ok());
+    const ProcessExit result = proc->poll_exit();
+    CHECK(result.exited && result.status == 37);
+
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    HandoverProcessState stale;
+    CHECK(proc->detach_for_handover(stale).is_ok());
+    pid_t reaped;
+    do {
+        reaped = ::waitpid(static_cast<pid_t>(stale.pid), nullptr, 0);
+    } while (reaped < 0 && errno == EINTR);
+    CHECK(reaped == stale.pid);
+    proc.reset();
+    CHECK(host->adopt(stale, proc).code() == Status::Code::Refused);
+    CHECK(!proc);
+    CHECK(stale.held_process && *stale.held_process);
 }
 
 void test_posix_spawn_no_execvp_env_leak() {
@@ -6440,6 +6480,10 @@ void test_handover_keeps_only_a_matching_decision() {
         cfg.ai_name = "was-admin";
         cfg.harness = Harness::Claude;
         cfg.binary = "/bin/claude";
+        cfg.read_dirs = {"/srv/read-first", "/srv/read-second"};
+        cfg.keep_out = {"/srv/keep-out"};
+        cfg.deny_write = {"/srv/read-only"};
+        cfg.net_tcp.emplace();
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         cfg.session_id = "h2";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
@@ -6449,6 +6493,35 @@ void test_handover_keeps_only_a_matching_decision() {
         CHECK(mgr->detach_session_for_handover("h2", held["h2"]).is_ok());
         CHECK(!held["h1"].launch_key.empty());
     }
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        const std::map<std::string, HandoverProcessState> aliases{{"h1", held["h1"]}, {"h2", held["h1"]}};
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", aliases, mgr, {}, 0, authority).code() ==
+              st::Status::Code::Conflict);
+        CHECK(!mgr);
+    }
+
+    const std::string session_kind(DriverSessionManager::kSessionKind);
+    const auto load_h1 = [&]() {
+        const auto record = store->get(session_kind, "h1");
+        CHECK(record.has_value());
+        JsonValue doc;
+        CHECK(parse_json(std::string(record->value.begin(), record->value.end()), doc).is_ok());
+        CHECK(doc.is_object());
+        return doc;
+    };
+    JsonValue stale = load_h1();
+    (*stale.as_object_mut())["durable_live"] = false;
+    (*stale.as_object_mut())["driver_down"] = true;
+    (*stale.as_object_mut())["last_exit_status"] = JsonValue(42);
+    const std::string stale_json = stale.dump();
+    const st::Bytes stale_bytes(stale_json.begin(), stale_json.end());
+    CHECK(store->transact([&](st::Transaction& tx) {
+        auto status = tx.put(session_kind, "h1", stale_bytes, st::SchemaVersion{1, 1, 1});
+        if (!status.is_ok()) return status;
+        return tx.put(session_kind, "h1-alias", stale_bytes, st::SchemaVersion{1, 1, 1});
+    }).is_ok());
+
     // Witness: the decision still holds, so the swap adopts h1.
     {
         std::unique_ptr<DriverSessionManager> mgr;
@@ -6456,6 +6529,18 @@ void test_handover_keeps_only_a_matching_decision() {
         CHECK(open_swap_test_mgr(*store, host, "g", "/srv", one, mgr, {}, 0, authority).is_ok());
         CHECK(mgr->session("h1")->driver_alive);
         CHECK(mgr->driver_pid("h1") == held["h1"].pid);
+        CHECK(!mgr->session("h1-alias"));
+        CHECK(!store->get(session_kind, "h1-alias"));
+        const JsonValue adopted = load_h1();
+        CHECK(adopted.get_bool("durable_live") == true);
+        CHECK(adopted.get_bool("driver_down") == false);
+        CHECK(adopted.get("last_exit_status") == nullptr);
+        const auto& cfg = mgr->session("h1")->config;
+        CHECK(cfg.read_dirs.size() == 2 && cfg.read_dirs.front() == "/srv/read-first");
+        CHECK(cfg.keep_out.size() == 1 && cfg.keep_out.front() == "/srv/keep-out");
+        CHECK(cfg.deny_write.size() == 1 && cfg.deny_write.front() == "/srv/read-only");
+        CHECK(cfg.net_tcp && cfg.net_tcp->empty());
+        CHECK(mgr->reattach_held_driver("h2", held["h1"], 0).code() == st::Status::Code::Conflict);
         CHECK(mgr->detach_session_for_handover("h1", held["h1"]).is_ok());
     }
     // Demoted between detach and adopt: neither the swap nor reattach keeps the unwalled process.
@@ -7199,6 +7284,7 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
         test_swap_reaps_orphaned_posix_driver();
         test_posix_handover_preserves_partial_stdout();
+        test_posix_handover_checks_child_ownership();
         test_posix_spawn_no_execvp_env_leak();
 #endif
     }

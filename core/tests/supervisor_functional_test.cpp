@@ -474,16 +474,20 @@ int main(int argc, char** argv) {
         held::HeldInfo hinfo;
         CHECK_OK(hmgr.spawn(sreq, hinfo));
         CHECK(hinfo.record.pid > 0);
-        auto check_counter = [&](const platform::Handle& channel, char expected) {
+        auto read_counter = [&](const platform::Handle& channel, char expected) {
             char response = '\0';
             std::size_t got = 0;
-            CHECK_OK(platform::write_all_timeout(channel, "?", 1, 1000));
             CHECK_OK(platform::read_some_timeout(channel, &response, 1, 1000, got));
             CHECK(got == 1 && response == expected);
+            CHECK_REFUSED(platform::read_some_timeout(channel, &response, 1, 0, got), Code::busy);
 
             held::HeldInfo current;
             CHECK_OK(hmgr.poll(hinfo.record.id, current));
             CHECK(current.record.state == held::State::running && current.record.pid == hinfo.record.pid);
+        };
+        auto check_counter = [&](const platform::Handle& channel, char expected) {
+            CHECK_OK(platform::write_all_timeout(channel, "?", 1, 1000));
+            read_counter(channel, expected);
         };
         // The active application receives the channel for the child it just spawned.
         held::LendResult initial_lend;
@@ -508,13 +512,18 @@ int main(int argc, char** argv) {
         CHECK(wait_until(hsup, supervisor::Phase::probation));
         platform::Handle cand_lent_fd;
         CHECK_OK(platform::recv_handle_timeout(cand_cli_ch, cand_lent_fd, 1000));
-        check_counter(cand_lent_fd, '2');
+        CHECK_REFUSED(platform::recv_handle_timeout(cand_cli_ch, maybe_fd, 0), Code::busy);
+        CHECK_REFUSED(platform::recv_handle_timeout(lg_cli_ch, maybe_fd, 0), Code::busy);
+        // Leave a response unread so the rollback must preserve pending output.
+        CHECK_OK(platform::write_all_timeout(cand_lent_fd, "?", 1, 1000));
         cand_lent_fd.reset();
 
         // Rollback returns the channel to the old pair with the candidate's update intact.
         CHECK(wait_until(hsup, supervisor::Phase::running));
         CHECK(hsup.is_shunned(hb_crash) && mhost.active_pair() == lg_p);
         CHECK_OK(platform::recv_handle_timeout(lg_cli_ch, lg_lent_fd, 1000));
+        CHECK_REFUSED(platform::recv_handle_timeout(lg_cli_ch, maybe_fd, 0), Code::busy);
+        read_counter(lg_lent_fd, '2');
         check_counter(lg_lent_fd, '3');
         lg_lent_fd.reset();
 
@@ -528,18 +537,55 @@ int main(int argc, char** argv) {
         mhost.bind_pair_channel(good_p, std::move(good_srv_ch));
         CHECK(wait_until(hsup, supervisor::Phase::probation));
         CHECK_OK(platform::recv_handle_timeout(good_cli_ch, good_lent_fd, 1000));
+        CHECK_REFUSED(platform::recv_handle_timeout(good_cli_ch, maybe_fd, 0), Code::busy);
         check_counter(good_lent_fd, '4');
         hclock.now += hopts.probation_ms;
         CHECK(wait_until(hsup, supervisor::Phase::running));
         CHECK(hsup.snapshot().last_good_pair == good_p && mhost.active_pair() == good_p);
         CHECK(hpeer.pairs.count(lg_p) == 0);
+        CHECK_REFUSED(platform::recv_handle_timeout(good_cli_ch, maybe_fd, 0), Code::busy);
         check_counter(good_lent_fd, '5');
+
+        // Losing the promoted window's lifeline restarts the pair and lends the same child again.
+        CHECK_OK(platform::write_all_timeout(good_lent_fd, "?", 1, 1000));
         good_lent_fd.reset();
+        hpeer.pairs[good_p].win_life.reset();
+        CHECK(wait_until(hsup, supervisor::Phase::restarting_last_good));
+        CHECK(mhost.active_pair() == 0 && !hmgr.app_connected());
+        const supervisor::PairId restarted_p = hsup.snapshot().last_good_pair;
+        CHECK(restarted_p != 0 && restarted_p != good_p);
+        platform::Handle restarted_srv_ch, restarted_cli_ch, restarted_lent_fd;
+        CHECK_OK(platform::local_pair(restarted_srv_ch, restarted_cli_ch));
+        mhost.bind_pair_channel(restarted_p, std::move(restarted_srv_ch));
+        CHECK(wait_until(hsup, supervisor::Phase::running));
+        CHECK(mhost.active_pair() == restarted_p && hsup.snapshot().last_good == hb_good);
+        CHECK_OK(platform::recv_handle_timeout(restarted_cli_ch, restarted_lent_fd, 1000));
+        read_counter(restarted_lent_fd, '6');
+        check_counter(restarted_lent_fd, '7');
+
+        // An operator can retreat to the previous build from rescue without losing held output.
+        CHECK_OK(platform::write_all_timeout(restarted_lent_fd, "?", 1, 1000));
+        restarted_lent_fd.reset();
+        CHECK_OK(hsup.enter_rescue("exercise emergency rollback"));
+        CHECK(hsup.snapshot().phase == supervisor::Phase::rescue && !hmgr.app_connected());
+        CHECK_OK(hsup.rollback_to(hb1));
+        const supervisor::PairId restored_p = hsup.snapshot().last_good_pair;
+        CHECK(restored_p != 0 && restored_p != restarted_p);
+        platform::Handle restored_srv_ch, restored_cli_ch, restored_lent_fd;
+        CHECK_OK(platform::local_pair(restored_srv_ch, restored_cli_ch));
+        mhost.bind_pair_channel(restored_p, std::move(restored_srv_ch));
+        CHECK(wait_until(hsup, supervisor::Phase::running));
+        CHECK(mhost.active_pair() == restored_p && hsup.snapshot().last_good == hb1);
+        CHECK_OK(platform::recv_handle_timeout(restored_cli_ch, restored_lent_fd, 1000));
+        CHECK_REFUSED(platform::recv_handle_timeout(restored_cli_ch, maybe_fd, 0), Code::busy);
+        read_counter(restored_lent_fd, '8');
+        check_counter(restored_lent_fd, '9');
+        restored_lent_fd.reset();
 
         platform::ExitStatus hest{};
         CHECK_OK(hmgr.stop(hinfo.record.id, hest));
         CHECK_OK(hmgr.retire(hinfo.record.id));
-        CHECK_OK(hpeer.stop_pair(good_p));
+        CHECK_OK(hpeer.stop_pair(restored_p));
     }
     return check::finish("core_supervisor_functional_test");
 }

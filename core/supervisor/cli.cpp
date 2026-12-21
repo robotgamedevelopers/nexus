@@ -44,8 +44,7 @@ Status ensure_parent_dirs(const std::string& path) { for (std::size_t i = 1; i <
         if (!platform::directory_exists(sub)) { if (Status s = platform::durable_make_directory(sub); !s.ok()) return s; } }
     return Status{}; }
 
-// Sends `request` to the daemon running on `root` and prints its answer: 0 for "ok ...", 1 for an error. -1 when no
-// daemon listens there (none runs, or its channel could not be made): the caller works on the record itself.
+// Send a request and print its answer. An unavailable endpoint (-1) says nothing about root ownership.
 int via_daemon(const std::string& root, const std::string& request, std::FILE* out, std::FILE* err) {
     std::string reply;
     const Status s = control_request(root, request, reply);
@@ -60,6 +59,20 @@ int via_daemon(const std::string& root, const std::string& request, std::FILE* o
     return ok ? 0 : 1;
 }
 
+int offline_lock_error(std::FILE* err, const char* command, const Status& s) {
+    if (s.code == Code::busy) {
+        std::fprintf(err, "%s: supervisor lock is held; control unavailable\n", command);
+        return 1;
+    }
+    return cli_err(err, command, s);
+}
+
+// Acquire the same lock as core run, before opening any record write transaction.
+int lock_offline(const std::string& root, platform::Lock& lock, const char* command, std::FILE* err) {
+    const Status s = platform::Lock::try_acquire(root + "/supervisor.lock", lock);
+    return s.ok() ? 0 : offline_lock_error(err, command, s);
+}
+
 // Queues a swap for the daemon's next start (<root>/swap.next): it goes through the check and probation then.
 int queue_swap(const std::string& root, const std::string& id, std::FILE* out, std::FILE* err) {
     const std::string text = id + "\n";
@@ -70,14 +83,16 @@ int queue_swap(const std::string& root, const std::string& id, std::FILE* out, s
     return 0;
 }
 
-// `core reset-record ROOT`: an unreadable record moved aside (its bytes kept beside it), the root starting with no
-// record; a running daemon reads it again. Refused for a record that can be read.
+// A live daemon owns both the reset and the subsequent reload. An offline reset keeps ownership through the write.
 int cmd_reset_record(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() != 2) {
         std::fprintf(err, "usage: core reset-record ROOT\n");
         return 2;
     }
     const std::string& root = args[1];
+    if (const int rc = via_daemon(root, "reset-record", out, err); rc >= 0) return rc;
+    platform::Lock lock;
+    if (const int rc = lock_offline(root, lock, "nexus core reset-record", err); rc != 0) return rc;
     std::vector<std::string> kept;
     if (Status s = record::reset_storage(root, kept); !s.ok()) {
         return cli_err(err, "nexus core reset-record", s);
@@ -86,7 +101,6 @@ int cmd_reset_record(const std::vector<std::string>& args, std::FILE* out, std::
         std::fprintf(out, "kept %s\n", k.c_str());
     }
     std::fprintf(out, "the record is reset: no last_good; place an application (core place-app)\n");
-    (void)via_daemon(root, "reload", out, err);
     return 0;
 }
 
@@ -101,8 +115,10 @@ int cmd_swap(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
         std::fprintf(err, "nexus core swap: build '%s' is not placed under %s/apps/\n", id.c_str(), root.c_str());
         return 1;
     }
-    const int rc = via_daemon(root, "swap " + id, out, err);
-    return rc >= 0 ? rc : queue_swap(root, id, out, err);
+    if (const int rc = via_daemon(root, "swap " + id, out, err); rc >= 0) return rc;
+    platform::Lock lock;
+    if (const int rc = lock_offline(root, lock, "nexus core swap", err); rc != 0) return rc;
+    return queue_swap(root, id, out, err);
 }
 
 bool parse_u64_cli(const std::string& s, std::uint64_t& out) { if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false; errno = 0; char* end = nullptr; unsigned long long v = std::strtoull(s.c_str(), &end, 10); if (errno == ERANGE || end == nullptr || *end != '\0') return false; out = static_cast<std::uint64_t>(v); return true; }
@@ -185,6 +201,8 @@ int cmd_rollback(const std::vector<std::string>& args, std::FILE* out, std::FILE
     if (const int rc = via_daemon(root, "rollback" + (req_target.empty() ? std::string() : " " + req_target), out, err); rc >= 0) {
         return rc;
     }
+    platform::Lock lock;
+    if (const int rc = lock_offline(root, lock, "nexus core rollback", err); rc != 0) return rc;
     ManifestInfo mf{};
     if (!req_target.empty()) { if (!valid_build_id(req_target) || !fs_store.is_placed(req_target)) {
             std::fprintf(err, "nexus core rollback: build '%s' not placed under %s/apps/\n", req_target.c_str(), root.c_str());
@@ -222,6 +240,8 @@ int cmd_last_good(const std::vector<std::string>& args, std::FILE* out, std::FIL
     if (const int rc = via_daemon(root, "last-good", out, err); rc >= 0) {
         return rc;
     }
+    platform::Lock lock;
+    if (const int rc = lock_offline(root, lock, "nexus core last-good", err); rc != 0) return rc;
     FileRecordStore fs_store(root);
     std::string chosen;
     Status s = update_record_locked(root, [&](record::CoreRecord& rec) -> Status { chosen.clear();
@@ -251,6 +271,8 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
         if (const int rc = via_daemon(root, "unshun " + args[3], out, err); rc >= 0) {
             return rc;
         }
+        platform::Lock lock;
+        if (const int rc = lock_offline(root, lock, "nexus core shun clear", err); rc != 0) return rc;
         Status s = update_record_locked(root, [&](record::CoreRecord& rec) { return record::unshun_build(rec, args[3]); });
         if (!s.ok()) return cli_err(err, "nexus core shun clear", s);
         std::fprintf(out, "unshunned %s\n", args[3].c_str());
@@ -261,6 +283,9 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
     if (const int rc = via_daemon(root, "shun " + id + " " + reason, out, err); rc >= 0) {
         return rc;
     }
+    if (Status s = platform::durable_make_directory(root); !s.ok()) return cli_err(err, "nexus core shun", s);
+    platform::Lock lock;
+    if (const int rc = lock_offline(root, lock, "nexus core shun", err); rc != 0) return rc;
     Status s = update_record_locked(root, [&](record::CoreRecord& rec) {
         if (rec.probation.active && rec.probation.candidate.id == id) return record::rollback_probation(rec, reason, 0);
         if (rec.last_good.id == id) return record::step_back_good_ring(rec, reason, 0);
@@ -315,29 +340,40 @@ int place_app_impl(const std::string& root, const std::string& app_lib, const st
     if (Status s = platform::read_file(app_lib, std::size_t(256) << 20, pkg.server_bytes);
     !s.ok()) return cli_err(err, "nexus core place-app: read app", s);
     pkg.window_bytes = pkg.server_bytes;
+    if (Status s = platform::durable_make_directory(root); !s.ok()) return cli_err(err, "nexus core place-app: mkdir", s);
+    platform::Lock lock;
+    const Status ownership = platform::Lock::try_acquire(root + "/supervisor.lock", lock);
+    const bool offline = ownership.ok();
+    if (!offline) {
+        // Live package placement stays available, with any activation routed through control.
+        if (ownership.code != Code::busy) return offline_lock_error(err, "nexus core place-app", ownership);
+        std::string reply;
+        if (!control_request(root, "status", reply).ok() || reply.rfind("ok ", 0) != 0) {
+            return offline_lock_error(err, "nexus core place-app", ownership);
+        }
+    }
     if (!sign_seeds.empty()) { if (Status s = sign_with_seeds(root, sign_seeds, pkg); !s.ok()) return cli_err(err, "nexus core place-app: sign app", s); }
     FileRecordStore fs_store(root);
-    if (Status s = fs_store.init_survival(); !s.ok()) return cli_err(err, "nexus core place-app: init_survival", s);
+    if (offline) {
+        if (Status s = fs_store.init_survival(); !s.ok()) return cli_err(err, "nexus core place-app: init_survival", s);
+    }
     if (Status s = place_application(root, fs_store, default_verifier(), pkg, out_id);
     !s.ok()) return cli_err(err, "nexus core place-app", s);
     SupervisorRecord srec;
     if (Status s = fs_store.load(srec); !s.ok()) return cli_err(err, "nexus core place-app: load record", s);
+    if (!offline) {
+        if (!srec.last_good.empty() && (!activate || srec.last_good == out_id)) return 0;
+        if (const int rc = via_daemon(root, "swap " + out_id, err, err); rc >= 0) return rc;
+        return offline_lock_error(err, "nexus core place-app", ownership);
+    }
     if (srec.last_good.empty()) {
-        // The first application of a root. A running daemon (in rescue, with nothing to run) swaps it in, through
-        // the check and probation; with none running there is nothing to check it against, so it is last_good.
-        if (const int rc = via_daemon(root, "swap " + out_id, err, err); rc >= 0) {
-            return rc;
-        }
         srec.last_good = out_id;
         srec.good_ring = {out_id};
         if (Status s = fs_store.save(srec); !s.ok()) return cli_err(err, "nexus core place-app: save record", s);
         return 0;
     }
     if (activate && srec.last_good != out_id) {
-        // Never straight to last_good: a swap, through the check and probation, now or at the daemon's next start.
-        std::FILE* quiet = err;
-        const int rc = via_daemon(root, "swap " + out_id, quiet, err);
-        return rc >= 0 ? rc : queue_swap(root, out_id, quiet, err);
+        return queue_swap(root, out_id, err, err);
     }
     return 0;
 }

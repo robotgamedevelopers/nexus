@@ -2,6 +2,7 @@
 // SHA-256 content addressing, hybrid ML-DSA-65 + Ed25519 manifest verification, and automatic apps/ GC.
 #include "supervisor/supervisor.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -56,23 +57,37 @@ class HybridPackageVerifier : public PackageVerifier { public: Status verify(con
 record::BuildInfo make_build_info(const std::string& root, const std::string& id) { if (id.empty()) return {};
     return {id, root + "/apps/" + id, interface::kInterfaceMajor, interface::kInterfaceMinor, 0, 0}; }
 
-record::CoreRecord to_core_record(const std::string& root, const SupervisorRecord& s, const record::CoreRecord* existing = nullptr) { record::CoreRecord r;
+bool is_held_placeholder(const record::HeldProcess& hp) {
+    return hp.kind == "held" && hp.tag.empty() && hp.pid == 0 && hp.start_token == 0 &&
+           hp.generation == 0 && hp.metadata.empty();
+}
+
+record::CoreRecord to_core_record(const std::string& root, const SupervisorRecord& s,
+                                 const record::CoreRecord& existing) { record::CoreRecord r;
     r.last_good = make_build_info(root, s.last_good);
     for (const std::string& id : s.good_ring) if (!id.empty() && r.good_ring.size() < record::max_good_ring) r.good_ring.push_back(make_build_info(root, id));
     if (!r.last_good.id.empty() && r.good_ring.empty()) r.good_ring.push_back(r.last_good);
     if (!s.probation.empty()) { r.probation.active = true; r.probation.candidate = make_build_info(root, s.probation); r.probation.previous_last_good = s.last_good; }
     for (const ShunEntry& sh : s.shun) r.shun.push_back({sh.id, sh.reason, sh.at_ms, 1});
-    auto find_hp = [&](const std::string& hid) -> const record::HeldProcess* { if (existing) for (const auto& hp : existing->held_processes) if (hp.id == hid) return &hp;
-        for (const auto& hp : s.held_processes) if (hp.id == hid) return &hp;
-        return nullptr;
-    };
-    for (const std::string& hid : s.held_ids) { if (hid.empty()) continue;
-        if (const auto* hp = find_hp(hid)) r.held_processes.push_back(*hp);
-        else r.held_processes.push_back({hid, "held", "", 0, 0, 0, {}}); }
-    if (existing) { for (const auto& hp : existing->held_processes) { if (hp.generation == 0 && hp.pid == 0 && hp.tag.empty()) continue;
-            bool present = false;
-            for (const auto& cur : r.held_processes) if (cur.id == hp.id) { present = true; break; }
-            if (!present) r.held_processes.push_back(hp); } }
+    for (const std::string& hid : s.held_ids) {
+        if (hid.empty()) continue;
+        const auto matches_id = [&](const record::HeldProcess& hp) { return hp.id == hid; };
+        const auto current = std::find_if(existing.held_processes.begin(), existing.held_processes.end(), matches_id);
+        if (current != existing.held_processes.end()) {
+            r.held_processes.push_back(*current);
+            continue;
+        }
+        const auto snapshot = std::find_if(s.held_processes.begin(), s.held_processes.end(), matches_id);
+        // The held table owns managed rows. An absent row seen in a snapshot has been removed.
+        if (snapshot != s.held_processes.end() && !is_held_placeholder(*snapshot)) continue;
+        r.held_processes.push_back({hid, "held", "", 0, 0, 0, {}});
+    }
+    for (const auto& hp : existing.held_processes) {
+        if (is_held_placeholder(hp)) continue;
+        const auto present = std::any_of(r.held_processes.begin(), r.held_processes.end(),
+                                         [&](const record::HeldProcess& row) { return row.id == hp.id; });
+        if (!present) r.held_processes.push_back(hp);
+    }
     if (!s.handover.empty()) { r.has_handover = true; r.handover = s.handover; }
     r.rescue_build = s.rescue_build; r.rescue_reason = s.rescue_reason;
     r.next_frame_seq = s.next_frame_seq == 0 ? 1 : s.next_frame_seq;
@@ -291,7 +306,7 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
     record::WriteOptions opts;
     std::set<std::string> committed_shuns;
     Status s = record::update(root_, [&](record::CoreRecord& cur) {
-        record::CoreRecord next = to_core_record(root_, record, &cur);
+        record::CoreRecord next = to_core_record(root_, record, cur);
         for (const auto& dsh : cur.shun) {
             if (known_shuns_.count(dsh.id) > 0 || dsh.id == next.last_good.id) continue;
             bool has = false;
@@ -319,20 +334,22 @@ Status gc_apps_dir_all(const std::string& root, const std::vector<SupervisorReco
     Status s = platform::list_directory(apps_root, entries);
     if (s.code == Code::not_found) return Status{};
     if (!s.ok()) return s;
-    // core.md M4: preserve any build queued in `<root>/swap.next` (placed and scheduled for swap, not yet recorded).
-    std::string queued_swap;
-    Status qs = platform::read_file(root + "/swap.next", 256, queued_swap);
-    if (qs.ok()) {
-        while (!queued_swap.empty() && (queued_swap.back() == '\n' || queued_swap.back() == '\r')) {
-            queued_swap.pop_back();
+    // Read the pending swap before the claimed swap because the daemon renames it in that direction.
+    std::set<std::string> queued_swaps;
+    for (const char* queue_file : {"/swap.next", "/swap.inflight"}) {
+        std::string queued;
+        Status qs = read_file(root + queue_file, 256, queued);
+        if (qs.code == Code::not_found) continue;
+        if (!qs.ok()) return qs;
+        while (!queued.empty() && (queued.back() == '\n' || queued.back() == '\r')) {
+            queued.pop_back();
         }
-    } else if (qs.code != Code::not_found) {
-        return qs;
+        queued_swaps.insert(std::move(queued));
     }
     auto keep = [&](const std::string& name) {
         if (name == "place.lock" || name.rfind(".tmp", 0) == 0 ||
             (!keep_extra.empty() && name == keep_extra) ||
-            (!queued_swap.empty() && name == queued_swap)) return true;
+            queued_swaps.count(name) != 0) return true;
         for (const SupervisorRecord& rec : recs) {
             if (name == rec.last_good || name == rec.probation || name == rec.rescue_build) return true;
             for (const std::string& g : rec.good_ring) if (name == g) return true;

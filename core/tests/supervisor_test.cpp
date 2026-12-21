@@ -323,8 +323,7 @@ void test_place_and_refusals() {
     CHECK(::stat((e.root + "/apps/" + out_id + "/window").c_str(), &st) == 0 && (st.st_mode & 0777) == 0700);
 #endif
 
-    // core.md M4: a placed build queued in <root>/swap.next (not yet in the core record) must survive GC
-    // when another build is placed, and be collected once swap.next is cleared.
+    // Queued and claimed builds survive GC until their swap files are cleared.
     {
         const std::string queued_line = out_id + "\n";
         CHECK_OK(platform::durable_replace(e.root + "/swap.next", queued_line.data(), queued_line.size()));
@@ -333,11 +332,22 @@ void test_place_and_refusals() {
         CHECK(other_id != out_id);
         CHECK(e.store.is_placed(out_id));
         CHECK(e.store.is_placed(other_id));
-        CHECK_OK(platform::remove_file(e.root + "/swap.next"));
+        CHECK_OK(platform::durable_replace(e.root + "/swap.inflight", queued_line.data(), queued_line.size()));
+        const std::string pending_line = other_id + "\n";
+        CHECK_OK(platform::durable_replace(e.root + "/swap.next", pending_line.data(), pending_line.size()));
         std::string third_id;
         CHECK_OK(e.sup.place(make_pkg("placed_third"), third_id));
-        CHECK(!e.store.is_placed(out_id));
+        CHECK(e.store.is_placed(out_id));
+        CHECK(e.store.is_placed(other_id));
         CHECK(e.store.is_placed(third_id));
+
+        CHECK_OK(platform::remove_file(e.root + "/swap.next"));
+        CHECK_OK(platform::remove_file(e.root + "/swap.inflight"));
+        std::string fourth_id;
+        CHECK_OK(e.sup.place(make_pkg("placed_fourth"), fourth_id));
+        CHECK(!e.store.is_placed(out_id));
+        CHECK(!e.store.is_placed(other_id));
+        CHECK(e.store.is_placed(fourth_id));
     }
 
     // Duplicate swap of current last_good & missing build refusals.
@@ -962,6 +972,8 @@ void test_candidate_handover_isolated_until_promotion() {
     const std::vector<std::uint8_t> poison_ho = {'p', 'o', 'i', 's', 'o', 'n', 99};
     const std::vector<std::uint8_t> v2_ho = {'v', '2', '-', 'g', 'o', 'o', 'd'};
     e.peer.next_handover = lg_ho;
+    const std::vector<std::uint8_t> lg_window_ho = {'d', 'r', 'a', 'f', 't'};
+    e.peer.next_window_handover = lg_window_ho;
 
     std::string b_bad;
     CHECK_OK(e.sup.place(make_pkg("bad_ho"), b_bad));
@@ -1001,6 +1013,7 @@ void test_candidate_handover_isolated_until_promotion() {
     CHECK(e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
     const supervisor::PairId restarted_lg = e.sup.snapshot().last_good_pair;
     CHECK(e.peer.live[restarted_lg].handover == lg_ho);
+    CHECK(e.peer.live[restarted_lg].window_handover == lg_window_ho);
 
     e.peer.pass_check(restarted_lg, 951);
     CHECK_OK(e.sup.step());
@@ -1147,6 +1160,67 @@ int main() {
         CHECK_REFUSED(sup.rollback_to(b_base), Code::os);
         CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
         CHECK(!sup.snapshot().rescue_reason.empty());
+    }
+
+    // A stale supervisor save keeps current managed rows and the requested placeholders.
+    {
+        const std::string root = fs::absolute("sup_stale_held_save").string();
+        fs::remove_all(root);
+        supervisor::FileRecordStore store(root);
+        supervisor::RecordHeldTable table(root);
+
+        supervisor::SupervisorRecord initial;
+        initial.held_ids = {"held-pty", "10"};
+        CHECK_OK(store.save(initial));
+
+        held::HeldRecord managed;
+        managed.id = 2;
+        managed.pid = 424242;
+        managed.core_epoch = 4;
+        managed.token = "old-token";
+        CHECK_OK(table.upsert(managed));
+        managed.id = 3;
+        CHECK_OK(table.upsert(managed));
+
+        supervisor::SupervisorRecord stale;
+        CHECK_OK(store.load(stale));
+        CHECK_OK(table.remove(2));
+        managed.pid = 12345;
+        managed.token = "new-token";
+        CHECK_OK(table.upsert(managed));
+
+        // This row carries only packed state and did not exist in the stale snapshot.
+        held::HeldRecord added;
+        added.id = 4;
+        added.state = held::State::lost;
+        CHECK_OK(table.upsert(added));
+
+        for (const std::uint64_t seq : {2, 3}) {
+            stale.next_frame_seq = seq;
+            CHECK_OK(store.save(stale));
+            supervisor::SupervisorRecord saved;
+            CHECK_OK(store.load(saved));
+            CHECK(saved.next_frame_seq == seq);
+            CHECK(saved.held_ids == std::vector<std::string>({"held-pty", "10", "3", "4"}));
+            CHECK(saved.held_processes.size() == 4);
+            if (saved.held_processes.size() == 4) {
+                CHECK(saved.held_processes[0].start_token == 0 && saved.held_processes[1].start_token == 0);
+                CHECK(saved.held_processes[2].pid == 12345 && saved.held_processes[2].tag == "new-token");
+                CHECK(saved.held_processes[3].start_token == static_cast<std::uint64_t>(held::State::lost));
+            }
+        }
+
+        FakeClock clock;
+        FakeHeldHost held_host;
+        FakePeer peer;
+        supervisor::Supervisor sup(root, store, held_host, peer, clock);
+        CHECK_OK(sup.start());
+        CHECK_OK(table.remove(3));
+        CHECK_OK(sup.shun("aaaaaaaaaaaaaaaa", "first save after retirement"));
+        CHECK_OK(sup.shun("bbbbbbbbbbbbbbbb", "second save after retirement"));
+        supervisor::SupervisorRecord saved;
+        CHECK_OK(store.load(saved));
+        CHECK(saved.held_ids == std::vector<std::string>({"held-pty", "10", "4"}));
     }
 
     // Slice 1 Aurora hardening regressions (Instruments 3a, 4, 5, 6):

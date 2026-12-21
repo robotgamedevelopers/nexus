@@ -73,6 +73,7 @@ target_link_libraries(core_local_test PRIVATE Threads::Threads)
 
 add_executable(core_all_layers_integration_test all_layers_integration_test.cpp)
 target_compile_definitions(core_all_layers_integration_test PRIVATE ${test_definitions} NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>")
+add_dependencies(core_all_layers_integration_test nexus_core)
 target_link_libraries(core_all_layers_integration_test PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue Threads::Threads)
 target_include_directories(core_all_layers_integration_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(core_all_layers_integration_test PRIVATE ${core_warnings})

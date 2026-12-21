@@ -49,6 +49,23 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s: %s\n", what, s.what.c_str());
         return 1;
     };
+    auto verify_reaped = [&](Process& process, int c, const ExitStatus& status) {
+        if (!status.signaled && status.code != 10 + c) {
+            std::fprintf(stderr, "slot %d: unexpected exit code %d\n", c + 1, status.code);
+            return false;
+        }
+        const auto pid = process.pid();
+        bool ended = true;
+        ExitStatus ignored;
+        const Status poll_result = process.poll(ended, ignored);
+        const Status wait_result = process.wait(ignored);
+        if (pid == 0 || process.pid() != pid || process.running() || ended ||
+            poll_result.code != Code::closed || wait_result.code != Code::closed) {
+            std::fprintf(stderr, "slot %d: repeated observation changed or accepted a reaped process\n", c + 1);
+            return false;
+        }
+        return true;
+    };
     emit("start", 0);
     int max_lives = 0;
     bool faulted = false;
@@ -67,6 +84,14 @@ int main(int argc, char** argv) {
                 options.handles = {{0, in_child.get()}};
                 st = Process::spawn(options, s.process);
                 if (!st.ok()) return fail("spawn", st);
+                bool ended = false;
+                ExitStatus status;
+                st = s.process.poll(ended, status);
+                if (!st.ok()) return fail("poll of child waiting for input EOF", st);
+                if (ended) {
+                    std::fprintf(stderr, "slot %d: child exited before input EOF\n", c + 1);
+                    return 1;
+                }
                 s.ended = s.killed = false;
                 max_lives = std::max(max_lives, ++s.lives);
                 emit("spawn", c + 1);
@@ -99,12 +124,13 @@ int main(int argc, char** argv) {
             if (!ended) {
                 emit("running", c + 1);
             } else {
+                if (!verify_reaped(s.process, c, status)) return 1;
                 emit("reap", c + 1, status.signaled ? "killed" : "exit");
             }
         } else if (choice == 3 && (s.ended || s.killed)) {
             Status st = s.process.wait(status);
             if (!st.ok()) return fail("wait", st);
-            if (!status.signaled && status.code != 10 + c) return fail("exit code", Status{Code::os, 0, "wrong exit code"});
+            if (!verify_reaped(s.process, c, status)) return 1;
             emit("reap", c + 1, status.signaled ? "killed" : "exit");
         } else if (choice == 4) {
             s.process = Process();

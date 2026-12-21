@@ -166,7 +166,7 @@ int run_daemon(int argc, char** argv) {
     daemon.start();
     supervisor::ControlChannel control;
     if (auto s = control.open(root); !s.ok()) {
-        std::fprintf(stderr, "nexus core run: no control channel (%s); the verbs work on the record\n", s.what.c_str());
+        std::fprintf(stderr, "nexus core run: no control channel (%s); recovery writes require stopping the daemon\n", s.what.c_str());
     }
     const platform::native_handle in_raw = platform::standard_handle(0);
     const bool has_lifeline = platform::is_lifeline_handle(in_raw);

@@ -957,7 +957,15 @@ Status Process::poll(bool& ended, ExitStatus& status) {
     if (!running()) return refuse(Code::closed, 0, "poll process " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
     int raw = 0; pid_t r;
     while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, WNOHANG)) < 0 && errno == EINTR) {}
-    if (r < 0) return from_errno("poll process " + std::to_string(pid_));
+    if (r < 0) {
+        const int err = errno;
+        if (err == ECHILD) {
+            // Another waiter took the child. This PID is no longer safe to signal or enqueue.
+            reaped_ = true;
+            delete std::exchange(deferred_reap_, nullptr);
+        }
+        return refuse(code_for(err), err, "poll process " + std::to_string(pid_));
+    }
     if (r == 0) return Status{};
     delete std::exchange(deferred_reap_, nullptr);
     reaped_ = ended = true; status = decode(raw); return Status{};
@@ -967,7 +975,14 @@ Status Process::wait(ExitStatus& status) {
     if (!running()) return refuse(Code::closed, 0, "wait process " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
     int raw = 0; pid_t r;
     while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, 0)) < 0 && errno == EINTR) {}
-    if (r < 0) return from_errno("wait process " + std::to_string(pid_));
+    if (r < 0) {
+        const int err = errno;
+        if (err == ECHILD) {
+            reaped_ = true;
+            delete std::exchange(deferred_reap_, nullptr);
+        }
+        return refuse(code_for(err), err, "wait process " + std::to_string(pid_));
+    }
     delete std::exchange(deferred_reap_, nullptr);
     reaped_ = true; status = decode(raw); return Status{};
 }
@@ -983,7 +998,13 @@ Status Process::kill_group() {
         if (err == ESRCH) return Status{};
         if (err != EPERM) return refuse(code_for(err), err, "kill group " + std::to_string(pid_));
         siginfo_t si = {};
-        if (::waitid(P_PID, static_cast<id_t>(pid_), &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == static_cast<pid_t>(pid_)) {
+        const int result = ::waitid(P_PID, static_cast<id_t>(pid_), &si, WEXITED | WNOHANG | WNOWAIT);
+        if (result < 0 && errno == ECHILD) {
+            reaped_ = true;
+            delete std::exchange(deferred_reap_, nullptr);
+            return refuse(Code::os, ECHILD, "kill group " + std::to_string(pid_));
+        }
+        if (result == 0 && si.si_pid == static_cast<pid_t>(pid_)) {
             if (::kill(-static_cast<pid_t>(pid_), SIGKILL) == 0) { ::nanosleep(&pause, nullptr); continue; }
             if (errno == ESRCH || errno == EPERM) return Status{};
             return from_errno("kill group " + std::to_string(pid_));
@@ -1074,13 +1095,25 @@ constexpr int send_flags = MSG_NOSIGNAL;
 constexpr int send_flags = 0;
 #endif
 
+[[maybe_unused]] int set_local_cloexec(int fd) {
+    int result;
+    while ((result = ::fcntl(fd, F_SETFD, FD_CLOEXEC)) < 0 && errno == EINTR) {
+    }
+    return result;
+}
+
 // A socket, close-on-exec, and on Apple one that never raises SIGPIPE (there is no MSG_NOSIGNAL there).
 int make_socket(int type) {
 #if defined(SOCK_CLOEXEC)
     int fd = ::socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
 #else
     int fd = ::socket(AF_UNIX, type, 0);
-    if (fd >= 0) set_cloexec(fd);
+    if (fd >= 0 && set_local_cloexec(fd) < 0) {
+        const int err = errno;
+        ::close(fd);
+        errno = err;
+        return -1;
+    }
 #endif
 #if defined(SO_NOSIGPIPE)
     if (fd >= 0) { int one = 1; ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
@@ -1147,16 +1180,19 @@ Status Listener::accept(Handle& out) {
         fd = ::accept4(static_cast<int>(handle_.get()), nullptr, nullptr, SOCK_CLOEXEC);
 #else
         fd = ::accept(static_cast<int>(handle_.get()), nullptr, nullptr);
-        if (fd >= 0) set_cloexec(fd);
 #endif
         if (fd >= 0 || errno != EINTR) break;
     }
     if (fd < 0) return from_errno("accept " + name_);
+    Handle accepted(fd);
+#if !defined(__linux__) && !defined(__FreeBSD__)
+    if (set_local_cloexec(fd) < 0) return from_errno("accept " + name_ + ": close-on-exec");
+#endif
 #if defined(SO_NOSIGPIPE)
     int one = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-    out = Handle(fd);
+    out = std::move(accepted);
     return Status{};
 }
 
@@ -1217,16 +1253,21 @@ Status local_pair(Handle& a, Handle& b) {
     if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) return from_errno("local_pair: socketpair");
 #else
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return from_errno("local_pair: socketpair");
-    set_cloexec(fds[0]);
-    set_cloexec(fds[1]);
+#endif
+    Handle first(fds[0]);
+    Handle second(fds[1]);
+#if !defined(SOCK_CLOEXEC)
+    if (set_local_cloexec(fds[0]) < 0 || set_local_cloexec(fds[1]) < 0) {
+        return from_errno("local_pair: close-on-exec");
+    }
 #endif
 #if defined(SO_NOSIGPIPE)
     int one = 1;
     ::setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
     ::setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-    a = Handle(fds[0]);
-    b = Handle(fds[1]);
+    a = std::move(first);
+    b = std::move(second);
     return Status{};
 }
 
@@ -1280,7 +1321,6 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
             for (std::size_t i = 0; i < std::min(avail, claimed) / sizeof(int); ++i) {
                 int rfd = -1; std::memcpy(&rfd, data_ptr + i * sizeof(int), sizeof rfd);
                 if (rfd >= 0) {
-                    set_cloexec(rfd);
                     if (handle_count == 0 && first_handle != nullptr) first_handle->reset(rfd);
                     else Handle extra(rfd);
                     ++handle_count;
@@ -1289,6 +1329,16 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
         }
         if (overflows_buf) { truncated = true; break; }
     }
+#if !defined(MSG_CMSG_CLOEXEC)
+    // Every other descriptor has been closed, including on malformed messages.
+    if (first_handle != nullptr && first_handle->valid() &&
+        set_local_cloexec(static_cast<int>(first_handle->get())) < 0) {
+        Status s = from_errno(std::string(op) + ": close-on-exec");
+        first_handle->reset();
+        got = 0;
+        return s;
+    }
+#endif
     return Status{};
 }
 

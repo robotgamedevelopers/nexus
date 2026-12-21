@@ -22,6 +22,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#if defined(_WIN32)
+#include <memory>
+#endif
 #include <string>
 #include <utility>
 #include <vector>
@@ -233,12 +236,18 @@ public: Listener() = default;
     static Status listen(const std::string& name, Listener& out);
     // Blocks until a client connects. Refusals: closed (not listening), os.
     Status accept(Handle& out);
-    // Takes a client that is waiting, without waiting: `got` false when none is. POSIX; Windows refuses with os for
-    // now (an overlapped wait on the pipe is not wired).
+    // Takes a waiting client without blocking. got is false if none has arrived.
     Status accept_ready(Handle& out, bool& got);
     void close();
 
-private: Handle handle_;
+private:
+#if defined(_WIN32)
+    // Windows keeps a pointer to the request until completion, even if the listener moves.
+    struct PendingAccept;
+    std::shared_ptr<PendingAccept> pending_;
+    Status accept_pipe(Handle& out, bool wait, bool& got);
+#endif
+    Handle handle_;
     Handle spare_;  // Windows: a second pipe instance, so a client never finds the name with none listening
     Lock lock_;     // POSIX: `<name>.lock`, held while listening, so only a dead listener's socket is ever replaced
     std::string name_;

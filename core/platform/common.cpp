@@ -23,7 +23,16 @@ Lock& Lock::operator=(Lock&& other) noexcept {
 }
 
 Listener& Listener::operator=(Listener&& other) noexcept {
-    if (this != &other) { close(); handle_ = std::move(other.handle_); spare_ = std::move(other.spare_); lock_ = std::move(other.lock_); name_ = std::move(other.name_); }
+    if (this != &other) {
+        close();
+#if defined(_WIN32)
+        pending_ = std::move(other.pending_);
+#endif
+        handle_ = std::move(other.handle_);
+        spare_ = std::move(other.spare_);
+        lock_ = std::move(other.lock_);
+        name_ = std::move(other.name_);
+    }
     return *this;
 }
 

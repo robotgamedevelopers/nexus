@@ -1223,6 +1223,19 @@ UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
 Status UnifiedServerEngine::open(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
+    if (open_) return Status{};
+    // Drop the closed manager before replacing anything it references.
+    drivers_.reset();
+    owned_driver_proc_host_.reset();
+    store_.reset();
+    fs_.reset();
+    const Status status = open_components(is_restart_recovery, live_drivers);
+    if (!status.ok()) close();
+    return status;
+}
+
+Status UnifiedServerEngine::open_components(
+    bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
 #if !defined(_WIN32)
     // nexus-engine installs SIG_IGN in main() before any threads start. A library embedder that calls
     // UnifiedServerEngine::open() after threads already exist has a race window until this runs and must
@@ -1237,7 +1250,6 @@ Status UnifiedServerEngine::open(
         }
     }
 #endif
-    if (open_) return Status{};
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
     }
@@ -1518,7 +1530,6 @@ Status UnifiedServerEngine::open(
         }
     } else if (is_restart_recovery) {
         if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
-            close_components();
             return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
         }
     }
@@ -1706,71 +1717,66 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
     return delivered;
 }
 
-// Callers must not run close() alongside start_driver (or anything that starts a driver: a prompt, a wake): the
-// session manager and its wall wrapper and admin authority have no lock. Called after, a start is refused.
 void UnifiedServerEngine::close() {
-    if (!open_) return;
-    close_components();
-}
-
-void UnifiedServerEngine::close_components() {
-    if (server_sync_) {
-        server_sync_->stop();
-        server_sync_.reset();
-    }
+    open_ = false;
+    stop_sync_channel();
     broker_.reset();
-    board_host_.reset();
-    if (bus_) {
-        bus_->set_redactor(nullptr);
-    }
+    ui_layer_host_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
-    bus_.reset();
-    driver_polling_ = {};
-    bus_wake_sink_.reset();
-    if (drivers_) {
-        drivers_->set_wall_wrapper(nullptr);
-        drivers_->set_admin_authority(nullptr);  // before vault_ goes: with none, every AI is non-admin
-    }
-    ui_layer_host_.reset();
     broker_redactor_.reset();
-    job_mgr_.reset();
-    wall_enforcer_.reset();
-    if (held_mgr_) {
-        (void)held_mgr_->shutdown();
-    }
-    if (drivers_) {
-        drivers_->set_turn_redactor_factory(nullptr);
-    }
-    if (bus_) {
-        bus_->set_redactor(nullptr);
-    }
-    if (starlark_caps_) {
-        starlark_caps_->set_scrubber(nullptr);
-    }
-    if (jobs_audit_) {
-        jobs_audit_->set_scrubber(nullptr);
-    }
-    if (edges_redactor_) {
-        edges_redactor_->set_scrubber(nullptr);
-    }
+    board_host_.reset();
+    starlark_.reset();
+    starlark_caps_.reset();
+    cursor_.reset();
+    bus_.reset();
+    bus_wake_sink_.reset();
+    bus_scanner_.reset();
+    bus_backend_.reset();
+    driver_polling_ = {};
+    // Reap owned children, leaving the manager available to refuse late starts.
+    // Detached drivers belong to the handover.
+    if (drivers_) drivers_->shutdown();
+    driver_proc_host_ = nullptr;
+    bus_clock_ = nullptr;
+    owned_clock_.reset();
+
     plays_runner_.reset();
     git_engine_.reset();
     edges_redactor_.reset();
-    if (vault_) {
-        vault_->set_secret_observer(nullptr);
+    job_mgr_.reset();
+    wall_enforcer_.reset();
+    reserve_pool_.reset();
+    owned_ledger_.reset();
+    timer_wheel_.reset();
+    ended_work_.reset();
+    jobs_reserve_store_.reset();
+    jobs_owned_store_.reset();
+    jobs_timer_store_.reset();
+    jobs_record_store_.reset();
+    jobs_ended_store_.reset();
+    jobs_audit_.reset();
+    jobs_audit_sink_.reset();
+    jobs_clock_.reset();
+    if (held_mgr_) {
+        if (const Status status = held_mgr_->shutdown(); !status.ok()) {
+            std::fprintf(stderr, "nexus engine: held shutdown failed: %s\n", status.what.c_str());
+        }
+        held_mgr_.reset();
     }
-    if (shared_redactor_) {
-        shared_redactor_->clear();
-        shared_redactor_.reset();
+
+    if (vault_) vault_->set_secret_observer(nullptr);
+    vault_.reset();
+    if (shared_redactor_) shared_redactor_->clear();
+    shared_redactor_.reset();
+    {
+        std::lock_guard<std::mutex> lock(driver_cred_mu_);
+        driver_credentials_.clear();
     }
+    active_reserves_.clear();
     recover_prompts_ = true;
     published_activity_.clear();
-    stop_sync_channel();
-    if (store_) {
-        (void)store_->close();
-    }
-    open_ = false;
+    if (store_) (void)store_->close();
 }
 
 namespace {
@@ -2379,6 +2385,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
 }
 
 Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport, sync::ServerOptions options) {
+    if (!open_) return Status{Code::closed, 0, "start_sync_channel: engine not open"};
     stop_sync_channel();
     options.expose_kind = [local = cfg_.local_roster_window, expose = std::move(options.expose_kind)](
                               std::string_view kind) {
@@ -3015,6 +3022,7 @@ std::string first_error_line(const std::string& err) {
 } // namespace
 
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
+    if (!open_) return R"({"ok":false,"error":"engine not open"})";
     std::string reply = handle_rpc_inner(caller_ai, request_json);
     reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
@@ -4260,9 +4268,11 @@ public:
             if (!ch.payload.empty()) {
                 ho = ch.payload;
             } else {
-                (void)eng_.save_handover(ho);
+                if (Status st = eng_.save_handover(ho); !st.ok()) return st;
                 if (ho.empty()) ho = last_handover_;
             }
+            // Release the exclusive store lock before the supervisor receives the frame.
+            eng_.close();
             return host_.emit_handover(conn_, last_gen_ + 1, ho);
         }
         return Status{};
@@ -4884,10 +4894,11 @@ int run_ssp_server_loop(
                 (void)session.tick();
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
-            return 0;
+            break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+    engine.stop_sync_channel();
     return 0;
 }
 

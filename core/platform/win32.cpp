@@ -1107,7 +1107,22 @@ Status Listener::listen(const std::string& name, Listener& out) {
     return Status{};
 }
 
+struct Listener::PendingAccept {
+    OVERLAPPED op{};
+    Handle event;
+};
+
 Status Listener::accept(Handle& out) {
+    bool got = false;
+    return accept_pipe(out, true, got);
+}
+
+Status Listener::accept_ready(Handle& out, bool& got) {
+    return accept_pipe(out, false, got);
+}
+
+Status Listener::accept_pipe(Handle& out, bool wait, bool& got) {
+    got = false;
     if (name_.empty()) return refuse(Code::closed, 0, "accept: not listening");
     std::wstring full;
     if (Status s = pipe_name("accept", name_, full); !s.ok()) return s;
@@ -1123,23 +1138,51 @@ Status Listener::accept(Handle& out) {
         HANDLE h = make_instance(full, false);
         if (h != INVALID_HANDLE_VALUE) spare_ = Handle(as_native(h));  // else made again by the next accept
     }
-    if (!connect_instance(as_handle(handle_.get()))) {
-        // The instance is unusable now; drop it, and the next accept waits on another.
-        Status r = from_last("accept " + name_);
-        handle_.reset();
-        return r;
+    HANDLE pipe = as_handle(handle_.get());
+    if (!pending_) {
+        auto request = std::make_shared<PendingAccept>();
+        HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (event == nullptr) return from_last("accept " + name_ + ": CreateEvent");
+        request->event = Handle(as_native(event));
+        request->op.hEvent = event;
+        if (!ConnectNamedPipe(pipe, &request->op)) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                pending_ = std::move(request);
+            } else if (err != ERROR_PIPE_CONNECTED && err != ERROR_NO_DATA) {
+                handle_.reset();
+                return refuse(code_for(err), err, "accept " + name_);
+            }
+        }
+    }
+    if (pending_) {
+        DWORD transferred = 0;
+        if (!GetOverlappedResult(pipe, &pending_->op, &transferred, wait ? TRUE : FALSE)) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_IO_INCOMPLETE) return Status{};
+            if (err != ERROR_PIPE_CONNECTED && err != ERROR_NO_DATA) {
+                pending_.reset();
+                handle_.reset();
+                return refuse(code_for(err), err, "accept " + name_);
+            }
+        }
+        pending_.reset();
     }
     out = std::move(handle_);
     handle_ = std::move(spare_);
+    got = true;
     return Status{};
 }
 
-Status Listener::accept_ready(Handle&, bool& got) {
-    got = false;
-    return Status{Code::os, 0, "accept_ready: a waiting accept on a named pipe is not wired into core yet"};
-}
-
 void Listener::close() {
+    if (pending_) {
+        HANDLE pipe = as_handle(handle_.get());
+        CancelIoEx(pipe, &pending_->op);
+        // Cancellation can race a connection. Keep the operation alive until either completes.
+        DWORD transferred = 0;
+        GetOverlappedResult(pipe, &pending_->op, &transferred, TRUE);
+        pending_.reset();
+    }
     handle_.reset();
     spare_.reset();
     lock_.release();

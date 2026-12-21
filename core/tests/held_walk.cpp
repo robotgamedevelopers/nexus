@@ -463,6 +463,22 @@ int main(int argc, char** argv) {
             ls = manager.open(&table, &obs);
             obs.in_restart = false;
             if (!ls.ok()) return fail("reopen after restart", ls);
+            held::HeldSnapshot recovered;
+            if (!(ls = table.load(recovered)).ok()) return fail("load after restart", ls);
+            if (recovered.last_core_epoch != crashed_snap.last_core_epoch + 1 ||
+                recovered.next_id != crashed_snap.next_id) {
+                std::fprintf(stderr, "held_walk: incorrect table metadata after restart\n");
+                return 1;
+            }
+            for (const held::HeldRecord& prior : crashed_snap.records) {
+                if (prior.state != held::State::running) continue;
+                const auto entry = std::find_if(recovered.records.begin(), recovered.records.end(),
+                                                [&](const held::HeldRecord& record) { return record.id == prior.id; });
+                if (entry == recovered.records.end() || entry->state != held::State::lost || entry->has_exit_status) {
+                    std::fprintf(stderr, "held_walk: table did not persist the lost child after restart\n");
+                    return 1;
+                }
+            }
             continue;
         }
 

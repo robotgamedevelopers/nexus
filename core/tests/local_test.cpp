@@ -34,6 +34,11 @@ std::string self;
 std::string endpoint(const std::string& name) { return "nexus-core-test-" + std::to_string(GetCurrentProcessId()) + "-" + name; }
 #else
 std::string endpoint(const std::string& name) { return "work/" + name + ".socket"; }
+bool close_on_exec(const Handle& handle) {
+    const int flags = ::fcntl(static_cast<int>(handle.get()), F_GETFD);
+    return flags >= 0 && (flags & FD_CLOEXEC) != 0;
+}
+
 int open_descriptors() {
     int n = 0;
     for (int fd = 0; fd < 1024; ++fd) n += ::fcntl(fd, F_GETFD) >= 0 ? 1 : 0;
@@ -56,8 +61,8 @@ void pair() {
     Handle a, b;
     CHECK_OK(local_pair(a, b));
 #if !defined(_WIN32)
-    CHECK((::fcntl(static_cast<int>(a.get()), F_GETFD) & FD_CLOEXEC) != 0);
-    CHECK((::fcntl(static_cast<int>(b.get()), F_GETFD) & FD_CLOEXEC) != 0);
+    CHECK(close_on_exec(a));
+    CHECK(close_on_exec(b));
 #endif
     CHECK_OK(write_all(a, "ping", 4));
     CHECK(receive(b, 4) == "ping");
@@ -75,6 +80,43 @@ void pair() {
     CHECK_REFUSED(write_all(b, "x", 1), Code::closed);
 }
 
+void poll_listener() {
+    const std::string name = endpoint("poll");
+    Listener first;
+    CHECK_OK(Listener::listen(name, first));
+    bool got = true;
+    Handle server;
+    CHECK_OK(first.accept_ready(server, got));
+    CHECK(!got && !server.valid());
+    Listener live;
+    live = std::move(first);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_OK(live.accept_ready(server, got));
+        CHECK(!got);
+        Handle client;
+        CHECK_OK(connect_local(name, client));
+        if (i == 1) {
+            CHECK_OK(live.accept(server));
+        } else {
+            for (int tries = 0; !got && tries < 1000; ++tries) {
+                CHECK_OK(live.accept_ready(server, got));
+                if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(got);
+        }
+        if (!server.valid()) return;
+        CHECK_OK(write_all(client, "x", 1));
+        CHECK(receive(server, 1) == "x");
+        server.reset();
+    }
+    CHECK_OK(live.accept_ready(server, got));
+    CHECK(!got);
+    live.close();
+    CHECK_REFUSED(live.accept_ready(server, got), Code::closed);
+    CHECK(!got);
+    CHECK_OK(Listener::listen(name, first));
+}
+
 void listen_accept_connect() {
     const std::string name = endpoint("one");
     Listener listener;
@@ -84,6 +126,10 @@ void listen_accept_connect() {
         Handle client, server;
         CHECK_OK(connect_local(name, client));
         CHECK_OK(listener.accept(server));
+#if !defined(_WIN32)
+        CHECK(close_on_exec(client));
+        CHECK(close_on_exec(server));
+#endif
         CHECK_OK(write_all(client, "hi", 2));
         CHECK(receive(server, 2) == "hi");
         CHECK_OK(write_all(server, "yo", 2));
@@ -225,7 +271,7 @@ void pass_within() {
     CHECK_OK(recv_handle(b, received));
     CHECK(received.valid() && received.get() != c.get());
 #if !defined(_WIN32)
-    CHECK((::fcntl(static_cast<int>(received.get()), F_GETFD) & FD_CLOEXEC) != 0);
+    CHECK(close_on_exec(received));
 #endif
     c.reset();  // the sender's own copy closed: the passed one still works
     CHECK_OK(write_all(received, "through", 7));
@@ -446,6 +492,8 @@ int main(int argc, char** argv) {
 #endif
     phase("pair");
     pair();
+    phase("poll_listener");
+    poll_listener();
     phase("listen_accept_connect");
     listen_accept_connect();
     phase("full_duplex");

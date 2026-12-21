@@ -116,6 +116,23 @@ done
     CHECK(after.drivers().driver_pid(session.session_id) == pid);
     CHECK(complete_turn(after.drivers(), "after handover", "driver reply 2"));
     CHECK(after.drivers().driver_pid(session.session_id) == pid);
+
+    after.close();
+    CHECK(!after.is_open());
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
+
+    nexus::app::engine::UnifiedServerEngine recovered(config);
+    if (!recovered.open(true).ok()) {
+        CHECK(false && "reopen released store after shutdown");
+        return;
+    }
+    const auto* stopped = recovered.drivers().session(session.session_id);
+    CHECK(stopped && !stopped->driver_alive && stopped->driver_down && stopped->return_owed == 1);
+    CHECK(recovered.drivers().driver_pid(session.session_id) == -1);
+    if (stopped) {
+        CHECK(std::count_if(stopped->transcript.begin(), stopped->transcript.end(),
+                           [](const auto& item) { return item.text == "driver reply 2"; }) == 1);
+    }
 }
 #endif
 
@@ -143,6 +160,20 @@ int main() {
             << "sleep 10\n";
     }
     ::chmod(fake_tool.c_str(), 0755);
+
+    // Failure after acquiring the store lock must release it on return.
+    {
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = (state_dir / "failed-open").string();
+        auto invalid = cfg;
+        invalid.initial_grants = {{"", "admin"}};
+        nexus::app::engine::UnifiedServerEngine failed(invalid);
+        const auto status = failed.open();
+        CHECK(!status.ok() && status.what.find("grant_capability") != std::string::npos);
+
+        nexus::app::engine::UnifiedServerEngine replacement(cfg);
+        CHECK(replacement.open().ok());
+    }
 
     // 1. Default EngineConfig (bridge_caps == nullptr): MUST fail closed without spawning!
     {

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <exception>
 #include <limits>
+#include <set>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -18,6 +19,31 @@ namespace nexus::app::drivers {
 namespace {
 
 constexpr std::uint64_t kCodexBootStepTimeoutMs = 30'000;
+
+JsonValue serialize_string_list(const std::vector<std::string>& values) {
+    JsonValue::Array array;
+    array.reserve(values.size());
+    for (const auto& value : values) array.emplace_back(value);
+    return JsonValue(std::move(array));
+}
+
+Status deserialize_string_list(const JsonValue* value, std::string_view field, std::vector<std::string>& out) {
+    if (!value) return Status::ok();
+    const auto* array = value->as_array();
+    if (!array) return Status::failed("invalid " + std::string(field));
+    out.reserve(array->size());
+    for (const auto& entry : *array) {
+        const auto* str = entry.as_string();
+        if (!str) return Status::failed("invalid entry in " + std::string(field));
+        out.push_back(*str);
+    }
+    return Status::ok();
+}
+
+std::int64_t handover_pid(const HandoverProcessState& state) {
+    if (state.held_process && *state.held_process) return (*state.held_process)->pid();
+    return state.pid;
+}
 
 Bytes serialize_session(const SessionSnapshot& s) {
     JsonValue::Object o;
@@ -35,6 +61,10 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["effort"] = s.config.effort;
     o["limited"] = s.config.limited;
     o["include_project_tools"] = s.config.include_project_tools;
+    o["read_dirs"] = serialize_string_list(s.config.read_dirs);
+    o["keep_out"] = serialize_string_list(s.config.keep_out);
+    o["deny_write"] = serialize_string_list(s.config.deny_write);
+    if (s.config.net_tcp) o["net_tcp"] = serialize_string_list(*s.config.net_tcp);
     o["native_bus_sender"] = s.config.native_bus_sender;
     o["max_subagents"] = JsonValue(static_cast<std::uint64_t>(clamp_max_subagents(s.config.max_subagents)));
     o["next_turn"] = JsonValue(s.next_turn);
@@ -148,6 +178,16 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     // A stored "admin" (records written before this field was dropped) is ignored: admin is the authority's answer.
     out.config.limited = doc.get_bool("limited").value_or(true);
     out.config.include_project_tools = doc.get_bool("include_project_tools").value_or(true);
+    Status wall = deserialize_string_list(doc.get("read_dirs"), "read_dirs", out.config.read_dirs);
+    if (!wall.is_ok()) return wall;
+    wall = deserialize_string_list(doc.get("keep_out"), "keep_out", out.config.keep_out);
+    if (!wall.is_ok()) return wall;
+    wall = deserialize_string_list(doc.get("deny_write"), "deny_write", out.config.deny_write);
+    if (!wall.is_ok()) return wall;
+    if (const auto* net_tcp = doc.get("net_tcp")) {
+        wall = deserialize_string_list(net_tcp, "net_tcp", out.config.net_tcp.emplace());
+        if (!wall.is_ok()) return wall;
+    }
     out.config.native_bus_sender = doc.get_bool("native_bus_sender").value_or(false);
     out.config.max_subagents = clamp_max_subagents(
         static_cast<unsigned>(doc.get_u64("max_subagents").value_or(kDefaultMaxSubagents)));
@@ -372,6 +412,15 @@ DriverSessionManager::~DriverSessionManager() {
     for (auto& kv : sessions_) flush_turn_redactor(kv.second);
 }
 
+void DriverSessionManager::shutdown() {
+    if (closed_) return;
+    closed_ = true;
+    set_wall_wrapper(nullptr);
+    set_admin_authority(nullptr);
+    set_turn_redactor_factory(nullptr);
+    sessions_.clear();
+}
+
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
     for (auto& kv : sessions_) flush_turn_redactor(kv.second);
     redactor_factory_ = std::move(factory);
@@ -452,6 +501,14 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
                                            DriverFaultToggles faults, std::uint64_t now_ms,
                                            AdminAuthority admin_authority) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
+    // Reject aliases before consuming handles or modifying the store.
+    std::set<std::int64_t> pids;
+    for (const auto& entry : live_handovers) {
+        const auto pid = handover_pid(entry.second);
+        if (pid > 0 && !pids.insert(pid).second) {
+            return Status::conflict("multiple sessions claim held driver pid " + std::to_string(pid));
+        }
+    }
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
     // Adoption checks each driver's launch decision against the authority's answer now, so it is set first.
@@ -528,6 +585,9 @@ Status DriverSessionManager::recover_from_store(
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
         Status ds = deserialize_session(ByteSpan(r.value), s);
+        if (ds.is_ok() && s.config.session_id != r.key) {
+            ds = Status::failed("session_id does not match its store key");
+        }
         if (!ds.is_ok()) {
             std::string qkey;
             const store::Bytes qpayload = serialize_quarantined_record(r.key, ds.message(), now_ms, ByteSpan(r.value));
@@ -559,6 +619,7 @@ Status DriverSessionManager::recover_from_store(
                         s.driver_alive = true;
                         s.durable_live = true;
                         s.driver_down = false;
+                        s.last_exit_status.reset();
                     }
                 } else {
                     adopted_proc.reset();
@@ -596,7 +657,7 @@ Status DriverSessionManager::recover_from_store(
         if (apply_credits_book_if_idle(s, now_ms)) {
             mutated = true;
         }
-        if (mutated) {
+        if (adopted_proc || mutated) {
             Status ps = persist_session(s);
             if (!ps.is_ok()) {
                 restore_handover(s.config.session_id, adopted_proc);
@@ -657,6 +718,14 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     if (rt.proc) return Status::conflict("session already owns a driver: " + session_id);
+    const auto pid = handover_pid(state);
+    if (pid > 0) {
+        for (const auto& [owner, live] : sessions_) {
+            if (live.proc && live.proc->pid() == pid) {
+                return Status::conflict("held driver is already owned by session " + owner);
+            }
+        }
+    }
     std::unique_ptr<ProcessHandle> adopted;
     Status as = host_.adopt(state, adopted);
     if (!as.is_ok()) return as;
@@ -823,6 +892,7 @@ bool DriverSessionManager::mock_harness_allowed_in_build() noexcept { return NEX
 
 Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds,
                                           std::optional<int> dial_fd) {
+    if (closed_) return Status::refused("driver manager is closed and no wall is set");
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;

@@ -70,6 +70,7 @@ using nexus::core::platform::Handle;
 using nexus::core::platform::Status;
 using nexus::core::platform::local_pair;
 using nexus::core::platform::read_some;
+using nexus::core::platform::read_some_timeout;
 using nexus::core::platform::write_all;
 
 struct TestHandler final : public AppHandler {
@@ -364,13 +365,81 @@ void test_early_ready_refusal_and_handle_adoption() {
     // Verify lent descriptor stored in host.held_processes() actually works!
     const auto it = host.held_processes().find(100);
     CHECK(it != host.held_processes().end());
-    CHECK(it->second.held && it->second.handle.valid());
+    if (it == host.held_processes().end()) return;
+    const auto descriptor = it->second.descriptors.find(1);
+    CHECK(it->second.held && descriptor != it->second.descriptors.end());
+    if (descriptor == it->second.descriptors.end()) return;
     const std::uint8_t ping[2] = {0x41, 0x5A};
-    CHECK_OK(write_all(it->second.handle, ping, 2));
+    CHECK_OK(write_all(descriptor->second, ping, 2));
     std::uint8_t pong[2] = {};
     std::size_t got = 0;
     CHECK_OK(read_some(p1_a, pong, 2, got));
     CHECK(got == 2 && pong[0] == 0x41 && pong[1] == 0x5A);
+}
+
+void test_held_process_retains_each_descriptor_slot() {
+    HostConfig cfg;
+    cfg.manifest = default_manifest();
+    cfg.expected_held = 1;
+    AppHost host(cfg);
+    Session core_sess(Role::core);
+    Handle core_conn, app_conn;
+    Hello hello;
+    CHECK_OK(connect_host(host, core_sess, core_conn, app_conn, hello));
+
+    TestHandler handler;
+    const auto send_notice = [&](ProcessNoticeOp op, std::uint32_t slot, Handle handle = Handle{}) {
+        Message notice;
+        notice.kind = MessageKind::process_notice;
+        notice.process_notice.op = op;
+        notice.process_notice.process_id = 100;
+        notice.process_notice.descriptor_slot = slot;
+        notice.handle = std::move(handle);
+        const Status sent = core_sess.send(core_conn, notice);
+        CHECK_OK(sent);
+        if (!sent.ok()) return;
+        CHECK_OK(host.recv_once(app_conn, handler));
+    };
+
+    Handle first_peer, first, second_peer, second, replacement_peer, replacement;
+    CHECK_OK(local_pair(first_peer, first));
+    CHECK_OK(local_pair(second_peer, second));
+    CHECK_OK(local_pair(replacement_peer, replacement));
+    send_notice(ProcessNoticeOp::lent, 0, std::move(first));
+    send_notice(ProcessNoticeOp::lent, 7, std::move(second));
+    send_notice(ProcessNoticeOp::held, 7);
+    send_notice(ProcessNoticeOp::lent, 0, std::move(replacement));
+    CHECK(host.held_adopted() == 1);
+
+    const auto process = host.held_processes().find(100);
+    CHECK(process != host.held_processes().end());
+    if (process == host.held_processes().end()) return;
+    const auto& descriptors = process->second.descriptors;
+    CHECK(descriptors.size() == 2);
+    const auto check_slot = [&](std::uint32_t slot, const Handle& peer, std::uint8_t expected) {
+        const auto found = descriptors.find(slot);
+        CHECK(found != descriptors.end());
+        if (found == descriptors.end()) return;
+        CHECK_OK(write_all(found->second, &expected, 1));
+        std::uint8_t byte = 0;
+        std::size_t got = 0;
+        CHECK_OK(read_some_timeout(peer, &byte, 1, 1000, got));
+        CHECK(got == 1 && byte == expected);
+    };
+    check_slot(0, replacement_peer, 0x41);
+    check_slot(7, second_peer, 0x5A);
+
+    const auto check_closed = [](const Handle& peer) {
+        std::uint8_t byte = 0;
+        std::size_t got = 1;
+        CHECK_OK(read_some_timeout(peer, &byte, 1, 1000, got));
+        CHECK(got == 0);
+    };
+    check_closed(first_peer);
+    send_notice(ProcessNoticeOp::exited, 0);
+    CHECK(process->second.exited && descriptors.empty());
+    check_closed(replacement_peer);
+    check_closed(second_peer);
 }
 
 void test_channels_processes_surfaces_and_swap_drain() {
@@ -594,6 +663,7 @@ int main() {
     test_additive_rollback_compatibility();
     test_dlopen_server_and_window_end_to_end();
     test_early_ready_refusal_and_handle_adoption();
+    test_held_process_retains_each_descriptor_slot();
     test_channels_processes_surfaces_and_swap_drain();
     test_rescue_chord_double_guard_and_zero_sleep_deadlines();
     test_a1_hardening_lent_dedup_manifest_and_adopt_deadline();

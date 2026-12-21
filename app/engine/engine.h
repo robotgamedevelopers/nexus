@@ -167,6 +167,8 @@ public:
     [[nodiscard]] core::platform::Status open(
         bool is_restart_recovery = false,
         const std::map<std::string, drivers::HandoverProcessState>* live_drivers = nullptr);
+    // Stop engine calls and release borrowed component references before closing.
+    // Close releases the store and reaps drivers still owned by this engine.
     void close();
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
@@ -265,7 +267,8 @@ private:
         std::string& out_json,
         bool& handled);
 
-    void close_components();
+    [[nodiscard]] core::platform::Status open_components(
+        bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers);
 
     EngineConfig cfg_;
     bool open_ = false;

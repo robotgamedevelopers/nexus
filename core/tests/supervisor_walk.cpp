@@ -4,6 +4,7 @@
 // promotion, post-probation last_good crashes & restarts, crash-loop -> Rescue, Rescue recovery, and PowerLoss
 // recovery. --faulty-earlygood plants premature last_good update before probation finishes, which TLC must reject.
 // The frames are the real Daemon's (core/supervisor/daemon.h), on a headless window: its good mark is in the trace.
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -363,6 +364,10 @@ public:
     WalkTerminal* terminal = nullptr;
     WalkHeldHost* held = nullptr;
     WalkPeer* peer = nullptr;
+    WalkClock* clock = nullptr;
+    std::int64_t probation_ms = 0;
+    std::int64_t promotion_due_ms = 0;
+    bool transition_failed = false;
     bool enabled = false;
     bool faulty_earlygood = false;
     bool faulted = false;
@@ -435,6 +440,25 @@ public:
 
     void on_step(supervisor::Step s, const std::string& id, bool flag, const std::string&) override {
         if (!enabled) return;
+        if (s == supervisor::Step::frame_switch) promotion_due_ms = clock->now + probation_ms;
+        if (s == supervisor::Step::probation_advance || s == supervisor::Step::promote ||
+            s == supervisor::Step::promote_retry) {
+            if (clock->now < promotion_due_ms) {
+                std::fprintf(stderr, "supervisor_walk: promotion attempted before its deadline\n");
+                transition_failed = true;
+            }
+            if (s == supervisor::Step::promote_retry) {
+                promotion_due_ms = clock->now + std::min<std::int64_t>(probation_ms, 1000);
+            }
+        }
+        if (s == supervisor::Step::lg_restart_present) {
+            const auto snap = sup->snapshot();
+            if (snap.phase != supervisor::Phase::running || snap.active_slot != supervisor::ActiveSlot::last_good ||
+                id != snap.last_good || peer->build_of_surface(snap.presented_surface) != id) {
+                std::fprintf(stderr, "supervisor_walk: restart did not present the last-good build\n");
+                transition_failed = true;
+            }
+        }
         static const char* names[] = {
             "",
             "place",
@@ -555,6 +579,8 @@ int main(int argc, char** argv) {
     recorder.store = &store;
     recorder.held = &held;
     recorder.peer = &peer;
+    recorder.clock = &clock;
+    recorder.probation_ms = opts.probation_ms;
     recorder.faulty_earlygood = args.faulty == "earlygood";
     recorder.number(first_id);
 
@@ -712,6 +738,11 @@ int main(int argc, char** argv) {
                                                           terminal.get());
             recorder.daemon = daemon.get();
             daemon->start();
+            supervisor::SupervisorRecord recovered;
+            if (!store.load(recovered).ok() || !recovered.probation.empty() || recovered.last_good != snap.last_good) {
+                std::fprintf(stderr, "supervisor_walk: power loss did not preserve the durable last-good build\n");
+                return 1;
+            }
             recorder.enabled = true;
             recorder.record("power_loss", "");
             if (!exercise_lock_and_devnull()) return 1;
@@ -746,10 +777,40 @@ int main(int argc, char** argv) {
         if (!recorder.faulty_earlygood && snap.phase == supervisor::Phase::probation && random.below(12) == 0) {
             flaky.fail_promotion = true;
         }
-        clock.now += 2000;
+        const auto next_tick = clock.now + 2000;
+        const auto deadline = recorder.promotion_due_ms;
+        if (snap.phase == supervisor::Phase::probation && peer.plans[snap.candidate] == Plan::good &&
+            clock.now < deadline && deadline <= next_tick) {
+            if (clock.now < deadline - 1) {
+                clock.now = deadline - 1;
+                daemon->step();
+            }
+            supervisor::SupervisorRecord before_deadline;
+            if (!store.load(before_deadline).ok() || before_deadline.last_good != snap.last_good ||
+                before_deadline.probation != snap.candidate || sup->snapshot().phase != supervisor::Phase::probation) {
+                std::fprintf(stderr, "supervisor_walk: durable probation changed before its deadline\n");
+                return 1;
+            }
+            const bool save_will_fail = flaky.fail_promotion;
+            clock.now = deadline;
+            daemon->step();
+            supervisor::SupervisorRecord at_deadline;
+            const auto expected_phase = save_will_fail ? supervisor::Phase::probation : supervisor::Phase::running;
+            const auto& expected_good = save_will_fail ? snap.last_good : snap.candidate;
+            const auto expected_probation = save_will_fail ? snap.candidate : std::string();
+            if (!store.load(at_deadline).ok() || at_deadline.last_good != expected_good ||
+                at_deadline.probation != expected_probation || sup->snapshot().phase != expected_phase ||
+                flaky.fail_promotion) {
+                std::fprintf(stderr, "supervisor_walk: incorrect promotion outcome at the deadline\n");
+                return 1;
+            }
+            continue;
+        }
+        clock.now = next_tick;
         daemon->step();
     }
 
+    if (recorder.transition_failed) return 1;
     if (!recorder.faulty_earlygood) {
         if (!recorder.saw_lock_retry || !recorder.saw_devnull) {
             if (!exercise_lock_and_devnull()) return 1;

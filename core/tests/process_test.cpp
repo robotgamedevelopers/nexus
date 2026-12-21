@@ -229,6 +229,82 @@ void drop_reaps() {
     CHECK(status.code == 4);
 }
 
+#if !defined(_WIN32)
+void foreground_reap_lost() {
+    SpawnOptions options;
+    options.defer_reap = true;
+    for (const bool use_poll : {false, true}) {
+        Child c;
+        CHECK_OK(start({"exit", "7"}, c, options));
+        if (!c.process.running()) continue;
+
+        const auto pid = static_cast<pid_t>(c.process.pid());
+        int raw = 0;
+        pid_t result;
+        do {
+            result = ::waitpid(pid, &raw, 0);
+        } while (result < 0 && errno == EINTR);
+        CHECK(result == pid && WIFEXITED(raw) && WEXITSTATUS(raw) == 7);
+        if (result != pid) continue;
+
+        bool ended = true;
+        ExitStatus status{true, 42};
+        const Status lost = use_poll ? c.process.poll(ended, status) : c.process.wait(status);
+        CHECK_REFUSED(lost, Code::os);
+        CHECK(lost.os_error == ECHILD);
+        CHECK(!use_poll || !ended);
+        CHECK(status.signaled && status.code == 42);
+        CHECK(!c.process.running());
+        CHECK_REFUSED(c.process.poll(ended, status), Code::closed);
+        CHECK_REFUSED(c.process.wait(status), Code::closed);
+        CHECK_REFUSED(c.process.soft_terminate(), Code::closed);
+        CHECK_REFUSED(c.process.kill_group(), Code::closed);
+    }
+}
+
+void deferred_reap_isolated() {
+    Child retained;
+    CHECK_OK(start({"exit", "17"}, retained));
+    if (!retained.process.running()) return;
+
+    // Leave an exited child available to the reaper while it handles a different PID.
+    const auto retained_pid = static_cast<pid_t>(retained.process.pid());
+    siginfo_t info{};
+    int result;
+    do {
+        result = ::waitid(P_PID, static_cast<id_t>(retained_pid), &info, WEXITED | WNOWAIT);
+    } while (result < 0 && errno == EINTR);
+    CHECK(result == 0 && info.si_pid == retained_pid);
+    if (result != 0 || info.si_pid != retained_pid) return;
+
+    SpawnOptions options;
+    options.defer_reap = true;
+    Child deferred;
+    CHECK_OK(start({"wait-exit", "0"}, deferred, options));
+    if (!deferred.process.running()) return;
+
+    const auto deferred_pid = static_cast<id_t>(deferred.process.pid());
+    CHECK_OK(deferred.process.kill_group());
+    deferred.process.abandon_unreaped();
+    CHECK(!deferred.process.running());
+    bool collected = false;
+    for (int i = 0; i < 1000; ++i) {
+        siginfo_t deferred_info{};
+        const int observed = ::waitid(P_PID, deferred_pid, &deferred_info, WEXITED | WNOHANG | WNOWAIT);
+        if (observed < 0 && errno != EINTR) {
+            collected = errno == ECHILD;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(collected);
+
+    ExitStatus status;
+    CHECK_OK(retained.process.wait(status));
+    CHECK(!status.signaled && status.code == 17);
+}
+#endif
+
 void environment_and_directory() {
     Child c;
     SpawnOptions own;
@@ -468,6 +544,12 @@ int main(int argc, char** argv) {
     left_group();
     phase("drop_reaps");
     drop_reaps();
+#if !defined(_WIN32)
+    phase("foreground_reap_lost");
+    foreground_reap_lost();
+    phase("deferred_reap_isolated");
+    deferred_reap_isolated();
+#endif
     phase("environment_and_directory");
     environment_and_directory();
 #if !defined(_WIN32)

@@ -185,6 +185,9 @@ public:
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
 
     ~DriverSessionManager();
+    // Release owned processes while the redactor and host are still valid.
+    // Late starts must remain refusals until the engine constructs a new manager.
+    void shutdown();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -402,6 +405,7 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
+    bool closed_ = false;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
     TurnRedactorFactory redactor_factory_;

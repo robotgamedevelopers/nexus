@@ -1,6 +1,8 @@
 // nexus core: a request to the running daemon's control channel (supervisor.h, control_request).
 #include "supervisor/supervisor.h"
 
+#include <utility>
+
 #include "crypto/pq_sign.h"
 
 namespace nexus::core::supervisor {
@@ -31,6 +33,7 @@ Status control_request(const std::string& root, const std::string& request, std:
     if (Status s = platform::write_all(conn, line.data(), line.size()); !s.ok()) {
         return s;
     }
+    std::string answer;
     char buf[1024];
     for (;;) {
         std::size_t got = 0;
@@ -40,14 +43,18 @@ Status control_request(const std::string& root, const std::string& request, std:
         if (got == 0) {
             break;
         }
-        reply.append(buf, got);
+        answer.append(buf, got);
     }
-    while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) {
-        reply.pop_back();
+    if (answer.empty() || answer.back() != '\n') {
+        return Status{Code::closed, 0, "control " + root + ": the daemon closed before completing its answer"};
     }
-    if (reply.empty()) {
+    while (!answer.empty() && (answer.back() == '\n' || answer.back() == '\r')) {
+        answer.pop_back();
+    }
+    if (answer.empty()) {
         return Status{Code::closed, 0, "control " + root + ": the daemon closed without an answer"};
     }
+    reply = std::move(answer);
     return Status{};
 }
 
