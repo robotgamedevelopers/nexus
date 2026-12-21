@@ -190,7 +190,7 @@ public:
                        std::unique_ptr<DriverSessionManager>& out,
                        DriverFaultToggles faults = {}, std::uint64_t now_ms = 0);
 
-    // Spot #2: Intentional Engine swap handover — reattaches held live driver processes without killing or marking down.
+    // A successful swap adopts compatible held drivers and stops any remaining held drivers.
     static Status open_for_swap(store::Store& store, ProcessHost& host, std::string server_guid,
                                 std::string server_home,
                                 const std::map<std::string, HandoverProcessState>& live_handovers,

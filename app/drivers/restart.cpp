@@ -66,6 +66,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
     }
 
     std::vector<std::string> failed;
+    bool pending = false;
     for (const std::string& sid : sids) {
         Runtime& rt = sessions_.find(sid)->second;
         std::string why;
@@ -82,6 +83,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
         // 2 and 3. A turn open waits for its end (restart_step at each poll); anything else ends and starts now.
         if (rt.snap.open_turn != 0 && rt.proc != nullptr && rt.snap.driver_alive) {
             rt.restart_pending = true;
+            pending = true;
             rt.restart_requested_by_person = rt.restart_requested_by_person || person;
             if (!rt.restart_since_ms && now != 0) rt.restart_since_ms = now;
             (void)persist_session(rt.snap);
@@ -95,7 +97,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
         if (!why.empty()) failed.push_back((sids.size() > 1 ? "in session " + sid + ", " : std::string()) + why);
     }
 
-    // The answer, v1's words (Drivers::restartAnswer).
+    // The command can return before a replacement starts or completes its harness handshake.
     std::string line = "Restarting " + name + (sids.size() > 1 ? "'s " + std::to_string(sids.size()) + " drivers"
                                                                   : std::string("'s driver"));
     if (!failed.empty()) {
@@ -103,11 +105,10 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
         for (std::size_t i = 0; i < failed.size(); ++i) line += (i ? "; " : "") + failed[i];
         line += ".";
     } else {
-        line += busy ? ": the work that ran is stopped and its driver ends with its child agents, then it starts again"
-                     : alive ? ": it ends now and starts again" : ": it starts now";
+        line += pending ? ": waiting for open turns to stop before starting replacements"
+                        : alive ? ": it ends now and starts again" : ": it starts now";
         line += " on the drivers file and its launcher's files as they are now, resuming this conversation.";
         line += " As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.";
-        line += " It is ready for your next prompt.";
     }
     if (answer_out) *answer_out = scrub_text(line);
     return Status::ok();

@@ -102,8 +102,8 @@ struct Rig {
     }
 };
 
-const JsonValue* tool_schema(const broker::McpServer& srv, const std::string& name) {
-    for (const auto& t : srv.tools()) {
+const JsonValue* tool_schema(const std::vector<broker::ToolSpec>& tools, const std::string& name) {
+    for (const auto& t : tools) {
         if (t.name == name) return &t.input_schema;
     }
     return nullptr;
@@ -116,8 +116,8 @@ void advertises_the_timed_arguments() {
     cfg.directory.enable_host_nova_bridge = false;
     cfg.timer_port = &port;
     broker::McpServer srv(cfg);
-    const JsonValue* send = tool_schema(srv, "nexus_bus_send");
-    const JsonValue* status = tool_schema(srv, "nexus_bus_status");
+    const JsonValue* send = tool_schema(srv.tools(), "nexus_bus_send");
+    const JsonValue* status = tool_schema(srv.tools(), "nexus_bus_status");
     CHECK(send != nullptr && status != nullptr);
     if (send != nullptr) {
         const JsonValue* props = send->find("properties");
@@ -131,13 +131,33 @@ void advertises_the_timed_arguments() {
     broker::BrokerConfig bare;
     bare.directory.enable_host_nova_bridge = false;
     broker::McpServer none(bare);
-    CHECK(tool_schema(none, "nexus_bus_send") == nullptr);
+    CHECK(tool_schema(none.tools(), "nexus_bus_send") == nullptr);
     // With the host bridge too, the bridged tools carry the timed arguments.
     broker::BrokerConfig both;
     both.timer_port = &port;
     broker::McpServer bridged(both);
-    const JsonValue* bsend = tool_schema(bridged, "nexus_bus_send");
+    const JsonValue* bsend = tool_schema(bridged.tools(), "nexus_bus_send");
     CHECK(bsend != nullptr && bsend->find("properties") != nullptr && bsend->find("properties")->find("every"));
+}
+
+void advertises_ids_for_the_configured_status_actions() {
+    for (const bool bridge : {false, true}) {
+        for (const bool board : {false, true}) {
+            const auto tools = broker::build_broker_tool_registry(bridge, true, board);
+            const JsonValue* status = tool_schema(tools, "nexus_bus_status");
+            const JsonValue* props = status != nullptr ? status->find("properties") : nullptr;
+            const JsonValue* id = props != nullptr ? props->find("id") : nullptr;
+            std::string value;
+            CHECK(id != nullptr && id->get_string("type", value) && value == "string");
+            if (id == nullptr) continue;
+            if (bridge || board) {
+                CHECK(id->find("pattern") == nullptr);
+            } else {
+                CHECK(id->get_string("pattern", value) &&
+                      value == R"(^(?:nx-[1-9][0-9]*-[a-f0-9]{32}|n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18})$)");
+            }
+        }
+    }
 }
 
 void timers_through_mcp_arrive_as_turns() {
@@ -228,6 +248,7 @@ void refusals_in_words() {
 
 int main() {
     advertises_the_timed_arguments();
+    advertises_ids_for_the_configured_status_actions();
     timers_through_mcp_arrive_as_turns();
     refusals_in_words();
     std::printf("app_broker_timer_test: %d checks, %d failed\n", g_checks, g_failed);

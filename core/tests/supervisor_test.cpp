@@ -1299,7 +1299,7 @@ int main() {
             platform::Status read_build_manifest_info(const std::string& r, const std::string& b, supervisor::ManifestInfo& o) const override { return inner.read_build_manifest_info(r, b, o); }
             platform::Status verify_build_placed(const std::string& r, const std::string& b, supervisor::PackageVerifier& v) const override { return inner.verify_build_placed(r, b, v); }
         };
-        {
+        for (const bool candidate_crashes : {false, true}) {
             const std::string froot = fs::absolute("sup_slice1_faulty").string();
             fs::remove_all(froot);
             test_signer().install_trusted_keys(froot);
@@ -1316,7 +1316,8 @@ int main() {
 
             supervisor::Supervisor fsup(froot, flt, fh2, fp2, fc2);
             CHECK_OK(fsup.start());
-            fp2.pass_check(fsup.snapshot().last_good_pair, 10);
+            const supervisor::PairId flg = fsup.snapshot().last_good_pair;
+            fp2.pass_check(flg, 10);
             CHECK_OK(fsup.step());
             fsup.on_frame_tick();
             CHECK(fsup.record().handover == std::vector<std::uint8_t>({'k', 'e', 'e', 'p'}));
@@ -1327,6 +1328,7 @@ int main() {
             CHECK_REFUSED(fsup.swap(fb2), Code::os);
             CHECK(fsup.record().handover == std::vector<std::uint8_t>({'k', 'e', 'e', 'p'}));
             CHECK_OK(fsup.swap(fb2));
+            const auto last_good_handover = fsup.record().handover;
             const supervisor::PairId fcp = fsup.snapshot().candidate_pair;
             fp2.pass_check(fcp, 20);
             CHECK_OK(fsup.step());
@@ -1340,6 +1342,31 @@ int main() {
             CHECK_REFUSED(fsup.step(), Code::os);
             CHECK(fsup.snapshot().phase == supervisor::Phase::probation);
             CHECK(flt.save_attempts == saves_before + 1);
+            CHECK(fh2.active == fcp && fp2.presented_pair == fcp && fp2.live.at(flg).idle);
+            CHECK_OK(flt.load(frec));
+            CHECK(frec.last_good == fb1 && frec.probation == fb2 && frec.handover == last_good_handover);
+
+            if (candidate_crashes) {
+                fp2.push(fcp, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+                CHECK_OK(fsup.step());
+                CHECK(fsup.snapshot().phase == supervisor::Phase::rollback_pending);
+                CHECK(fh2.active == 0 && fp2.live.count(fcp) == 0 && fp2.live.at(flg).idle);
+
+                fp2.push(flg, supervisor::AppRole::server, supervisor::AppEvent::Kind::handover);
+                fp2.inbox.back().bytes = {'i', 'd', 'l', 'e'};
+                CHECK_OK(fsup.step());
+                CHECK(fsup.record().handover == last_good_handover);
+                CHECK(flt.save_attempts == saves_before + 1);
+
+                fsup.on_frame_tick();
+                CHECK(fsup.snapshot().phase == supervisor::Phase::running);
+                CHECK(fsup.snapshot().last_good_pair == flg && fh2.active == flg);
+                CHECK(fp2.presented_pair == flg && !fp2.live.at(flg).idle);
+                CHECK_OK(flt.load(frec));
+                CHECK(frec.last_good == fb1 && frec.probation.empty() && frec.handover == last_good_handover);
+                CHECK(fsup.is_shunned(fb2));
+                continue;
+            }
             fc2.now += 100;
             fp2.send_heartbeats(fcp);
             CHECK_OK(fsup.step());
@@ -1349,6 +1376,7 @@ int main() {
             CHECK_OK(fsup.step());
             CHECK(fsup.snapshot().phase == supervisor::Phase::running);
             CHECK(fsup.snapshot().last_good == fb2);
+            CHECK(fh2.active == fcp && fp2.live.count(flg) == 0);
         }
     }
     return check::finish("core_supervisor_test");

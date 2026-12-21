@@ -85,24 +85,30 @@ def _result(status, task = "", host = "", slots = 0, reason = ""):
 
 def _host_snapshots(hosts, reserved, now):
     snapshots = {}
+    studio_seen = False
     for host in hosts:
         if type(host) != "dict":
-            return None
+            return (None, "invalid or duplicate host name")
         name = host.get("name")
         if type(name) != "string" or not name or name in snapshots:
-            return None
+            return (None, "invalid or duplicate host name")
+        studio = host.get("studio")
+        if type(studio) == "bool" and studio:
+            if studio_seen:
+                return (None, "multiple Studio host records")
+            studio_seen = True
         warm_repos = host.get("warm_repos", [])
         slots_after_load = capacity(host)["available"]
         snapshots[name] = {
             "name": name,
             "hands": host.get("hands"),
             "state": health(host, now),
-            "studio": host.get("studio"),
+            "studio": studio,
             "available_slots": max(0, slots_after_load - reserved.get(name, 0)),
             "slots_after_load": slots_after_load,
             "warm_repos": warm_repos if type(warm_repos) == "list" else [],
         }
-    return snapshots
+    return (snapshots, "")
 
 def _choose_host(snapshots, task, protected_host = "", before_allocations = False):
     slot_key = "slots_after_load" if before_allocations else "available_slots"
@@ -128,10 +134,10 @@ def plan_next(hosts, tasks, allocations, now, last_ai = ""):
     """Plan one placement or return an explicit-host refusal if none can run.
 
     Tasks are validated records in submission order. The caller provides an
-    authoritative host and allocation snapshot. Keep allocations whose lease
-    expired until termination is confirmed. Measured load_slots excludes
-    the listed allocations. A placement requires an atomic reservation
-    against that snapshot before starting any work.
+    authoritative host and allocation snapshot with at most one Studio record.
+    Keep allocations whose lease expired until termination is confirmed.
+    Measured load_slots excludes the listed allocations. A placement requires
+    an atomic reservation against that snapshot before starting any work.
     """
     reserved = {}
     active = {}
@@ -146,9 +152,9 @@ def plan_next(hosts, tasks, allocations, now, last_ai = ""):
         reserved[host] = reserved.get(host, 0) + slots
         active[ai] = active.get(ai, 0) + slots
 
-    snapshots = _host_snapshots(hosts, reserved, now)
-    if snapshots == None:
-        return _result("invalid", reason = "invalid or duplicate host name")
+    snapshots, snapshot_error = _host_snapshots(hosts, reserved, now)
+    if snapshot_error:
+        return _result("invalid", reason = snapshot_error)
 
     best_task = None
     best_host = None

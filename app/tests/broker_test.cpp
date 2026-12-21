@@ -831,6 +831,7 @@ void test_nexus_child_batch_is_scoped_to_the_caller() {
 
     int calls = 0;
     bool has_binding = true;
+    BrokerConfig::BatchAnswer pending_wait;
     BrokerConfig cfg;
     cfg.child_batch_visible = [&](const CallerContext& caller) {
         return caller.session_id == parent.session_id;
@@ -847,6 +848,14 @@ void test_nexus_child_batch_is_scoped_to_the_caller() {
         if (!has_binding) return std::nullopt;
         return BrokerInfraResult{true, false, "Collected batch results.", "child.batch", batch_id, action,
                                  caller.access_domain(), {}};
+    };
+    cfg.child_batch_wait = [&](const CallerContext& caller, const JsonValue& arguments,
+                               BrokerConfig::BatchAnswer answer) {
+        CHECK(caller.session_id == parent.session_id && !caller.is_child);
+        std::string action;
+        CHECK(arguments.get_string("action", action) && action == "wait");
+        pending_wait = std::move(answer);
+        return true;
     };
     McpServer srv(std::move(cfg));
 
@@ -865,6 +874,26 @@ void test_nexus_child_batch_is_scoped_to_the_caller() {
     bool is_error = true;
     const std::string reply = extract_text(call_tool_json(srv, parent, 2, tool, args), is_error);
     CHECK(!is_error && reply == "Collected batch results.");
+    CHECK(calls == 1);
+
+    const std::string wait_request = R"({"jsonrpc":"2.0","id":"wait-6","method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait"}}})";
+    std::string wait_response;
+    CHECK(srv.handle_json(parent, wait_request, [&](std::string response) {
+        wait_response = std::move(response);
+    }).empty());
+    CHECK(wait_response.empty());
+    CHECK(static_cast<bool>(pending_wait));
+    if (pending_wait) {
+        pending_wait(BrokerInfraResult{true, false, "Wait finished.", "child.batch", "", "wait",
+                                       parent.access_domain(), {}});
+        pending_wait = {};
+    }
+    CHECK(wait_response.find("\"id\":\"wait-6\"") != std::string::npos);
+    CHECK(extract_text(wait_response, is_error) == "Wait finished.");
+    CHECK(!is_error);
+    CHECK(call_tool_json(srv, parent, 7, tool, R"({"action":"wait"})")
+              .find("does not support deferred replies") != std::string::npos);
+    CHECK(!pending_wait);
     CHECK(calls == 1);
 
     has_binding = false;

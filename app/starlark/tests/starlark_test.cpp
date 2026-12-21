@@ -1504,6 +1504,13 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     const auto rep_bad_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(!rep_bad_again.ok && !changed && rep_bad_again.generation == rep2.generation);
 
+    // An unrelated load error must not replace the rejected tree's diagnostic.
+    const auto unrelated = host.load_game_tree((tmp / "missing-root").string());
+    CHECK(!unrelated.ok && unrelated.error != rep_bad.error);
+    const auto cached_rejection = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!cached_rejection.ok && !changed && cached_rejection.error == rep_bad.error);
+    CHECK(host.last_error() == rep_bad.error);
+
     // Restoring a rejected tree restores its compile diagnostic.
     fs::rename(tmp / "scripts", tmp / "away", ec);
     CHECK(!ec);
@@ -1535,6 +1542,24 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     const auto restored = host.reload_game_tree_if_changed(tmp.string(), &changed);
     CHECK(restored.ok && !changed && restored.generation == rep2.generation);
     CHECK(host.last_error().empty());
+
+    // A path that replaced a script directory must fail discovery.
+    const auto tools_path = sample.parent_path();
+    fs::rename(tools_path, tmp / "tools-away", ec);
+    CHECK(!ec);
+    {
+        std::ofstream f(tools_path, std::ios::binary);
+        f << "not a directory\n";
+    }
+    const auto bad_dir = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!bad_dir.ok && !changed && bad_dir.generation == rep2.generation);
+    CHECK(bad_dir.error.find("not a directory") != std::string::npos);
+    fs::remove(tools_path, ec);
+    CHECK(!ec);
+    fs::rename(tmp / "tools-away", tools_path, ec);
+    CHECK(!ec);
+    const auto recovered_dir = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(recovered_dir.ok && !changed && recovered_dir.generation == rep2.generation);
 
 #if !defined(_WIN32)
     // A discovery failure must preserve the previously published bundle.
@@ -1582,6 +1607,52 @@ void test_game_tree_dotfiles_and_live_reload_c3() {
     CHECK(c3.ok && c3.result_json == "\"v3\"");
     fs::remove_all(tmp, ec);
     std::printf("[PASS] test_game_tree_dotfiles_and_live_reload_c3\n");
+}
+
+void test_game_tree_reload_after_other_loaders() {
+    namespace fs = std::filesystem;
+    const ScopedUniqueTempDir tmp_guard("nexus_a13_reload_switch");
+    const auto tools = tmp_guard.path / "scripts" / "tools";
+    const auto root = tmp_guard.path.string();
+    CHECK(fs::create_directories(tools));
+    {
+        std::ofstream f(tools / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"game\"\n";
+    }
+
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    CHECK(host.load_game_tree(root).ok);
+    const auto direct = host.load_modules({{"sample.star", "def greet():\n    return \"direct\"\n"}});
+    CHECK(direct.ok);
+    bool changed = false;
+    const auto after_direct = host.reload_game_tree_if_changed(root, &changed);
+    CHECK(after_direct.ok && changed && after_direct.generation > direct.generation);
+    const auto directory = host.load_from_directory(tools.string());
+    CHECK(directory.ok);
+    changed = false;
+    const auto after_directory = host.reload_game_tree_if_changed(root, &changed);
+    CHECK(after_directory.ok && changed && after_directory.generation > directory.generation);
+    const auto result = host.call("scripts/tools/sample.star", "greet");
+    CHECK(result.ok && result.result_json == "\"game\"");
+
+    // A rejection with tiny limits is retried when the caller allows a normal compile.
+    {
+        std::ofstream f(tools / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"updated\"\n"
+          << "def test_compile_budget():\n"
+          << "    total = 0\n"
+          << "    for n in range(8):\n"
+          << "        total += n\n";
+    }
+    EvalLimits tiny{};
+    tiny.max_steps = 1;
+    const auto limited = host.reload_game_tree_if_changed(root, &changed, tiny);
+    CHECK(!limited.ok && !changed && limited.generation == after_directory.generation);
+    const auto recovered = host.reload_game_tree_if_changed(root, &changed);
+    CHECK(recovered.ok && changed && recovered.generation > limited.generation);
+    CHECK(host.last_error().empty());
+    std::printf("[PASS] test_game_tree_reload_after_other_loaders\n");
 }
 
 void test_c3_empty_dir_sentinel_and_concurrent_reload() {
@@ -1681,6 +1752,7 @@ int main() {
     test_capability_host_bounded_retention_h4();
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
+    test_game_tree_reload_after_other_loaders();
     test_c3_empty_dir_sentinel_and_concurrent_reload();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;

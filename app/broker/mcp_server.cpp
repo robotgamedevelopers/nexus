@@ -80,7 +80,7 @@ constexpr const char* kTimedSendSchema =
     R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
 #undef NEXUS_TIMED_SEND_PROPS
 // Advertise the actions with a backend under one shared status tool.
-ToolSpec bus_status_tool(bool bridge, bool timers, bool board) {
+ToolSpec bus_status_tool(bool bridge, bool timers, bool board, bool peer = false) {
     auto tool = make_tool("nexus_bus_status", "",
         R"({"type":"object","properties":{"action":{"type":"string","enum":[]},"id":{"type":"string"}},"additionalProperties":false})");
     auto& schema = tool.input_schema;
@@ -104,10 +104,14 @@ ToolSpec bus_status_tool(bool bridge, bool timers, bool board) {
         add_actions({"who", "pending", "show"});
         props.set("args", strings);
     }
+    if (peer) {
+        tool.description = "Inspect the native bus roster (who) or the delivery of your own message (delivery with id). ";
+        add_actions({"who", "delivery"});
+    }
     if (timers) {
         tool.description += kTimedStatusDesc;
         add_actions({"scheduled", "cancel"});
-        if (!bridge && !board) {
+        if (!bridge && !board && !peer) {
             props.mutable_find("id")->set("pattern", JsonValue::make_string(
                 "^(?:nx-[1-9][0-9]*-[a-f0-9]{32}|n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18})$"));
         }
@@ -125,6 +129,47 @@ ToolSpec bus_status_tool(bool bridge, bool timers, bool board) {
     return tool;
 }
 
+BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string& tool, const JsonValue& args,
+                                  const PolicyEvaluator& policy, PeerBusHost& host) {
+    const bool writes = tool == "nexus_bus_send";
+    std::string action = writes ? "send" : "";
+    std::string target, subject, body, reply_to;
+    auto answer = [&](const DutyAnswer& result, const std::string& capability) {
+        return BrokerInfraResult{result.ok, !result.ok, result.text, capability, target, action,
+                                 caller.access_domain(), {}};
+    };
+    static const std::set<std::string_view> send_keys = {"to", "subject", "body", "re"};
+    static const std::set<std::string_view> status_keys = {"action", "id"};
+    const auto& keys = writes ? send_keys : status_keys;
+    for (const auto& item : args.object_val) {
+        if (!keys.count(item.first) || !item.second.is_string()) {
+            return answer({false, tool + ": unexpected or invalid argument '" + item.first + "'."}, "bus.peer");
+        }
+    }
+    if (writes) {
+        if (!args.get_string("to", target) || target.empty() || !args.get_string("subject", subject) ||
+            !args.get_string("body", body)) {
+            return answer({false, "Give to, subject and body for the peer message."}, "bus.peer.send");
+        }
+        args.get_string("re", reply_to);
+    } else {
+        args.get_string("action", action);
+        args.get_string("id", target);
+        if (action != "who" && action != "delivery") {
+            return answer({false, "Give action as who or delivery."}, "bus.peer");
+        }
+        if ((action == "delivery" && target.empty()) || (action == "who" && args.find("id") != nullptr)) {
+            return answer({false, "Give a message id with delivery."}, "bus.peer." + action);
+        }
+    }
+    const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool, action, target, writes, args});
+    if (!decision.allowed) {
+        return BrokerInfraResult{false, true, decision.reason, decision.capability, target, action, decision.domain, {}};
+    }
+    return answer(writes ? host.peer_send(caller, target, subject, body, reply_to)
+                         : host.peer_status(caller, action, target), decision.capability);
+}
+
 bool has_caller_spoof_key(const JsonValue& params) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
@@ -137,7 +182,8 @@ bool has_caller_spoof_key(const JsonValue& params) {
 
 }  // namespace
 
-std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool include_timers, bool include_board) {
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool include_timers, bool include_board,
+                                                 bool include_peer_bus) {
     std::vector<ToolSpec> tools;
     tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter (context, tokens, cost, quota).", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_version", "Show the running nexus server and connected client build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
@@ -168,9 +214,20 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
         tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
         tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
-    } else if (include_timers || include_board) {
-        if (include_timers) tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchema));
-        tools.push_back(bus_status_tool(false, include_timers, include_board));
+    } else if (include_timers || include_board || include_peer_bus) {
+        if (include_timers || include_peer_bus) {
+            ToolSpec send = make_tool("nexus_bus_send", include_timers ? kTimedSendDesc : "", include_timers
+                                          ? kTimedSendSchema
+                                          : R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})");
+            if (include_peer_bus) {
+                send.description = "Send a peer message using this conversation's identity. " + send.description;
+                JsonValue ref = JsonValue::make_object();
+                ref.set("type", JsonValue::make_string("string"));
+                send.input_schema.mutable_find("properties")->set("re", std::move(ref));
+            }
+            tools.push_back(std::move(send));
+        }
+        tools.push_back(bus_status_tool(false, include_timers, include_board, include_peer_bus));
     }
     return tools;
 }
@@ -179,7 +236,15 @@ McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr,
-                                        config_.board_host != nullptr)) {
+                                        config_.board_host != nullptr, config_.peer_bus_host != nullptr)) {
+    if (!config_.directory.config_sidecar.empty()) {
+        const auto tool = std::find_if(tools_.begin(), tools_.end(),
+                                       [](const ToolSpec& t) { return t.name == "nexus_config"; });
+        if (tool != tools_.end()) {
+            *tool = make_tool("nexus_config", "Query the server's fleet records, history or inventory. Use machine, service, friend, harness, model, provider or rented followed by list, show, add, set or remove. Writes require an explicit config capability. Use friend watch for a bounded update, fleet targets for inventory approval digests, and fleet rented for rental costs and due dates.",
+                              R"({"type":"object","required":["action"],"additionalProperties":false,"properties":{"action":{"type":"string"},"kind":{"type":"string"},"name":{"type":"string"},"reason":{"type":"string"},"since":{"type":"string"},"fields":{"type":"object","additionalProperties":{"type":"string"}},"after":{"type":"integer","minimum":0},"waitSeconds":{"type":"integer","minimum":0,"maximum":8},"dryRun":{"type":"boolean"},"limit":{"type":"integer","minimum":0}}})");
+        }
+    }
     if (!config_.ui_layer_host) {
         tools_.erase(std::remove_if(tools_.begin(), tools_.end(),
                                     [](const ToolSpec& t) { return t.name == "nexus_ui"; }), tools_.end());
@@ -279,7 +344,7 @@ std::string McpServer::make_tool_response(const JsonValue* id, const std::string
     return dump_json(resp);
 }
 
-std::string McpServer::handle_json(const CallerContext& caller, std::string_view json_text) {
+std::string McpServer::handle_json(const CallerContext& caller, std::string_view json_text, Reply reply) {
     const std::uint64_t start_ms = config_.clock_ms ? config_.clock_ms() : steady_ms();
     auto audit_raw = [&](const std::string& tool, const std::string& action, const std::string& cap,
                          const std::string& outcome, const std::string& reason) {
@@ -381,7 +446,10 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
             arr.array_val.push_back(std::move(item));
         };
         for (const auto& t : tools_) append(t);
-        if (can_use_child_batch(caller)) append(child_batch_tool_spec());
+        if (can_use_child_batch(caller)) {
+            static const ToolSpec batch_spec = child_batch_tool_spec();
+            append(batch_spec);
+        }
         JsonValue res = JsonValue::make_object();
         res.set("tools", std::move(arr));
 
@@ -453,7 +521,16 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
 
     if (tool_name == "nexus_child_batch") {
         if (can_use_child_batch(caller)) {
-            if (auto batch_result = config_.child_batch_tool(caller, tool_args)) {
+            std::string action;
+            tool_args.get_string("action", action);
+            if (action == "wait" && config_.child_batch_wait) {
+                if (!reply) return make_error_response(id, -32603, "This transport does not support deferred replies");
+                auto answer = [this, caller, tool_name, request_id = *id, start_ms,
+                               reply = std::move(reply)](const BrokerInfraResult& result) {
+                    reply(make_tool_response(&request_id, tool_name, result, caller, start_ms));
+                };
+                if (config_.child_batch_wait(caller, tool_args, std::move(answer))) return {};
+            } else if (auto batch_result = config_.child_batch_tool(caller, tool_args)) {
                 return make_tool_response(id, tool_name, *batch_result, caller, start_ms);
             }
         }
@@ -468,6 +545,20 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_version(caller, tool_args);
     } else if (tool_name == "nexus_own") {
         result = handle_own(caller, tool_args, ledger_);
+        if (result.ok && result.action == "list" && config_.peer_bus_host != nullptr &&
+            !config_.directory.enable_host_nova_bridge && !caller.is_child) {
+            const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool_name, "list", "", false, tool_args});
+            if (!decision.allowed) {
+                result = BrokerInfraResult{false, true, decision.reason, decision.capability, "", "list",
+                                           decision.domain, {}};
+            } else {
+                const DutyAnswer native = config_.peer_bus_host->peer_ledger(caller);
+                result.ok = native.ok;
+                result.refused = !native.ok;
+                if (native.ok && !ledger_.list(caller.ai_name).empty()) result.text = native.text + "\n" + result.text;
+                else result.text = native.text;
+            }
+        }
     } else if (tool_name == "nexus_secrets") {
         result = handle_secrets(caller, tool_args, policy, config_.directory, runner, config_.inherited_env,
                                 config_.vault_prompt_host, config_.vault_store, &red);
@@ -506,6 +597,9 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (tool_name == "nexus_bus_status" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
                is_timer_status(tool_args)) {
         result = handle_timer_status(caller, tool_args, policy, config_.timer_port);
+    } else if (config_.peer_bus_host != nullptr && !config_.directory.enable_host_nova_bridge &&
+               (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
+        result = handle_peer_bus(caller, tool_name, tool_args, policy, *config_.peer_bus_host);
     } else if (config_.timer_port != nullptr && !config_.directory.enable_host_nova_bridge &&
                (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
         result = BrokerInfraResult{false, true,

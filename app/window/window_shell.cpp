@@ -1343,7 +1343,7 @@ bool WindowShell::update_transcript_drag(float px, float py, bool released, doub
         viewport = transcript->viewport(hide_mode_, rect.w, rect.h);
         transcript->set_scroll_y(viewport.scroll_y);
     }
-    transcript->extend_viewport_selection(transcript->viewport_line_at(viewport.scroll_y + inside_y), px - rect.x);
+    transcript->extend_viewport_selection(transcript->viewport_line_at(static_cast<double>(viewport.scroll_y) + inside_y), px - rect.x);
     if (released) transcript_drag_.reset();
     return true;
 }
@@ -1416,7 +1416,7 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
         if (const auto area = renderer_.transcript_viewport_at(live_tree_, px, py, &widget)) {
             const auto viewport = transcript->viewport(hide_mode_, area->w, area->h);
             if (viewport.line_count != 0 &&
-                transcript->begin_viewport_selection(transcript->viewport_line_at(viewport.scroll_y + py - area->y),
+                transcript->begin_viewport_selection(transcript->viewport_line_at(static_cast<double>(viewport.scroll_y) + py - area->y),
                                                      px - area->x)) {
                 transcript_drag_ = TranscriptDrag{painted_transcript_session_, *area};
                 renderer_.set_focused_widget_id(widget);

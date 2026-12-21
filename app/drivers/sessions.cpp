@@ -616,6 +616,17 @@ Status DriverSessionManager::recover_from_store(
         (void)id;
         (void)proc->terminate(true);
     }
+    // A successful swap owns the whole handover. Stop any drivers left in the
+    // map because their session was missing, quarantined, or could not adopt.
+    if (live_handovers != nullptr) {
+        for (const auto& [id, state] : *live_handovers) {
+            (void)id;
+            if (state.held_process && *state.held_process) {
+                (void)(*state.held_process)->terminate(true);
+                state.held_process->reset();
+            }
+        }
+    }
     return Status::ok();
 }
 

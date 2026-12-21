@@ -359,8 +359,9 @@ Status Supervisor::step() {
                 stop_and_revoke(lg_pair_); lg_idle_ = false;
                 if (active_pair_ != cand_pair_) active_pair_ = 0;
                 emit(Step::lg_idle_crash, record_.last_good);
-            } else if (ev.kind == AppEvent::Kind::heartbeat || phase_ != Phase::probation) {
-                update_peer_event(false, ev, now, phase_ != Phase::probation);
+            } else if (ev.kind == AppEvent::Kind::heartbeat || active_pair_ == lg_pair_) {
+                // Last-good stays idle through the rollback frame boundary.
+                update_peer_event(false, ev, now, active_pair_ == lg_pair_);
             }
         }
         if (lg_pair_ != 0) {
@@ -591,8 +592,9 @@ void Supervisor::perform_frame_rollback(std::int64_t now) {
     }
     if (lg_pair_ != 0) {
         Status rs = save_record_durable();
-        if (rs.ok()) { peer_.set_idle(lg_pair_, false); lg_idle_ = false; rs = held_.activate(lg_pair_); }
+        if (rs.ok()) rs = held_.activate(lg_pair_);
         if (!rs.ok()) { active_pair_ = 0; transition_rescue(failed_id, "warm rollback failed: " + rs.what); emit(Step::frame_rollback, record_.last_good); return; }
+        peer_.set_idle(lg_pair_, false);
         activate_lg(lg_surface_, now);
         emit(Step::frame_rollback, record_.last_good);
         peer_.send_frame_tick(lg_pair_, record_.next_frame_seq);

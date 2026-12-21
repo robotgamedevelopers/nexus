@@ -52,11 +52,16 @@ struct BrokerConfig {
     std::function<std::string()> utc_now;
     // The optional presence backend equips this broker to serve nexus_duty.
     DutyHost* duty_host = nullptr;
+    // Native immediate peer mail. Used only when the host nova bridge is disabled.
+    PeerBusHost* peer_bus_host = nullptr;
     // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
     BoardHost* board_host = nullptr;
     // The host must bind the caller to its own live Grok parent session. An absent result means the binding is unavailable.
     std::function<bool(const CallerContext&)> child_batch_visible;
     std::function<std::optional<BrokerInfraResult>(const CallerContext&, const JsonValue&)> child_batch_tool;
+    using BatchAnswer = std::function<void(const BrokerInfraResult&)>;
+    // True accepts a wait. Answer once on the broker's owner thread before destroying the broker.
+    std::function<bool(const CallerContext&, const JsonValue&, BatchAnswer)> child_batch_wait;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
@@ -76,8 +81,10 @@ public:
     const BrokerDirectory& directory() const { return config_.directory; }
 
     // Handles one raw JSON-RPC 2.0 request bound strictly to server-verified `caller`.
-    // Returns serialized JSON-RPC 2.0 response string (empty only for notifications without an id).
-    std::string handle_json(const CallerContext& caller, std::string_view json_text);
+    // Returns serialized JSON-RPC 2.0, or an empty string for a notification or accepted deferred reply.
+    // A transport providing `reply` keeps this server alive through the response and owns its connection state.
+    using Reply = std::function<void(std::string)>;
+    std::string handle_json(const CallerContext& caller, std::string_view json_text, Reply reply = {});
 
     // Serves newline-delimited JSON-RPC frames over a Core Layer 1 local stream handle.
     core::platform::Status serve_stream(const core::platform::Handle& stream, const CallerContext& caller);
@@ -110,6 +117,6 @@ private:
 };
 
 std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true, bool include_timers = false,
-                                                 bool include_board = false);
+                                                 bool include_board = false, bool include_peer_bus = false);
 
 }  // namespace nexus::app::broker

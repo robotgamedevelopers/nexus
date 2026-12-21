@@ -249,14 +249,20 @@ std::map<std::string, Scenario> scenarios() {
     s["working_deadline"] = [](World& w, const std::string& in, Actual& a) {
         const std::string sid = working_wren(w);
         if (sid.empty()) return false;
-        // The driver never ends the stopped turn: past v1's stop deadline (10 s), and well past it.
+        // The driver never ends the stopped turn: check both sides of v1's 10-second deadline.
+        const auto old_driver = w.pid(sid);
+        bool ends_at_deadline = false;
         restart_in(w, sid, in, a, [&] {
             w.poll();
-            w.clock().advance(11'000);
+            w.clock().advance(9'999);
             w.poll();
+            const bool still_running = w.pid(sid) == old_driver && w.eng().drivers().session(sid)->open_turn != 0;
+            w.clock().advance(1);
+            w.poll();
+            ends_at_deadline = still_running && w.pid(sid) > 0 && w.pid(sid) != old_driver;
             w.clock().advance(60'000);
         });
-        return true;
+        return ends_at_deadline;
     };
     s["working_exit"] = [](World& w, const std::string& in, Actual& a) {
         const std::string sid = working_wren(w);
@@ -346,9 +352,11 @@ std::map<std::string, Scenario> scenarios() {
         w.say(proto::encode_driver_message(kids));
         w.settle();
         restart_in(w, sid, in, a);
+        if (a.spawn_delta != 1 || a.send_after || !a.stop_written ||
+            w.eng().drivers().session(sid)->child_count != 0) return false;
         // The person's next prompt, to the fresh driver: what the AI is told comes ahead of it.
         const std::size_t from = w.writes();
-        if (!w.eng().drivers().submit_prompt(sid, "next", nullptr, false, w.clock().now_ms()).is_ok()) return true;
+        if (!w.eng().drivers().submit_prompt(sid, "next", nullptr, false, w.clock().now_ms()).is_ok()) return false;
         w.settle();
         for (std::size_t i = from; i < w.written().size() && a.next_send.empty(); ++i)
             (void)is_send(w.written()[i], &a.next_send);

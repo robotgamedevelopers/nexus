@@ -148,6 +148,9 @@ void test_restart_stops_then_starts_only_its_ai() {
     CHECK(r.stops_written() == 1);
     CHECK(r.mgr->session("ada")->queue.empty());
     CHECK(r.host.spawned_specs().size() == 2);
+    CHECK(notice == "Restarting ada's driver: waiting for open turns to stop before starting replacements "
+                    "on the drivers file and its launcher's files as they are now, resuming this conversation. "
+                    "As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.");
     CHECK(r.mgr->poll_session("ada", 0, 1000).is_ok());
     CHECK(r.host.spawned_specs().size() == 2);
     CHECK(r.mgr->poll_session("ada", 0, 10999).is_ok());
@@ -168,10 +171,6 @@ void test_restart_stops_then_starts_only_its_ai() {
     CHECK(r.ends.ended.count(ada_old) == 1);
     CHECK(r.ends.ended.count(bo_old) == 0);
     CHECK(r.mgr->driver_pid("ada") > 0);
-    CHECK(notice == "Restarting ada's driver: the work that ran is stopped and its driver ends with its child agents, "
-                    "then it starts again on the drivers file and its launcher's files as they are now, resuming this "
-                    "conversation. As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held. "
-                    "It is ready for your next prompt.");
     // bo is untouched.
     const SessionSnapshot* bo = r.mgr->session("bo");
     CHECK(r.mgr->driver_pid("bo") == bo_old);
@@ -328,7 +327,7 @@ void test_restart_reaches_every_session_of_the_ai() {
     CHECK(r.mgr->start_driver("b1").is_ok());
     const std::int64_t bo = r.mgr->driver_pid("b1");
     proto::ChildAgents kids;
-    kids.count = 1;
+    kids.count = 3;
     kids.labels = {"bench"};
     r.host.enqueue_stdout_all(proto::encode_driver_message(kids));
     CHECK(r.mgr->poll_session("a1", 0, 1000).is_ok());
@@ -336,11 +335,40 @@ void test_restart_reaches_every_session_of_the_ai() {
     CHECK(r.mgr->submit_user_command("a1", "/restart", &notice).is_ok());
     CHECK(r.host.spawned_specs().size() == 5);
     CHECK(r.mgr->driver_pid("b1") == bo);
-    CHECK(notice.rfind("Restarting ada's 2 drivers: the work that ran is stopped", 0) == 0);
+    CHECK(notice == "Restarting ada's 2 drivers: it ends now and starts again on the drivers file and its launcher's "
+                    "files as they are now, resuming this conversation. As /stop does, this clears queued person "
+                    "prompts and self-wakes. Peer mail stays held.");
+    CHECK(r.mgr->session("a1")->child_count == 0);
     CHECK(r.mgr->session("a1")->return_owed == 1);
     CHECK(r.mgr->session("a1")->last_return_notice.rfind("nexus: notice ended-work-", 0) == 0);
     CHECK(r.mgr->session("a1")->last_return_notice.find("- sub-agent or task \"bench\" of your harness: nexus ended its driver at ") != std::string::npos);
     CHECK(r.mgr->session("a2")->return_owed == 0);
+    CHECK(r.stops_written() == 1);
+    CHECK(r.mgr->session("a1")->last_return_notice.find("2 unnamed sub-agents or tasks") != std::string::npos);
+
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("a1", "first replacement prompt", &turn).is_ok());
+    CHECK(r.written.back().spawned_then == 5);
+    CHECK(r.written.back().line.find("notice ended-work-") != std::string::npos);
+    CHECK(r.written.back().line.find("first replacement prompt") != std::string::npos);
+    proto::Done done;
+    done.turn = turn;
+    done.outcome = proto::Outcome::Stopped;
+    r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+    CHECK(r.mgr->poll_session("a1", 0, 2000).is_ok());
+    CHECK(r.mgr->session("a1")->return_owed == 1);
+
+    CHECK(r.mgr->submit_prompt("a1", "second replacement prompt", &turn).is_ok());
+    CHECK(r.written.back().line.find("possibly repeated") != std::string::npos);
+    done.turn = turn;
+    done.outcome = proto::Outcome::Ok;
+    r.host.enqueue_stdout_all(proto::encode_driver_message(done));
+    CHECK(r.mgr->poll_session("a1", 0, 3000).is_ok());
+    CHECK(r.mgr->session("a1")->return_owed == 0);
+    CHECK(r.mgr->submit_prompt("a1", "third replacement prompt").is_ok());
+    CHECK(r.written.back().line.find("notice ended-work-") == std::string::npos);
+    CHECK(r.mgr->submit_prompt("a2", "sibling replacement prompt").is_ok());
+    CHECK(r.written.back().line.find("notice ended-work-") == std::string::npos);
     std::printf("  PASS test_restart_reaches_every_session_of_the_ai\n");
 }
 

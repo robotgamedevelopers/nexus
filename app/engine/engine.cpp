@@ -3167,6 +3167,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + "}";
         }
         return "{\"ok\":true,\"message_id\":" + scrub_escape(rcpt.message_id) +
+               ",\"status_line\":" + scrub_escape(rcpt.status_line) +
                ",\"seq\":" + std::to_string(rcpt.seq) + "}";
     }
 
@@ -3231,16 +3232,24 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
-        const std::string st = bus_->delivery_status(caller_ai, mid);
-        std::string who = bus_->who();
+        std::string st = bus_->delivery_status(caller_ai, mid);
+        if (!mid.empty() && st.empty()) st = "No message with that id was sent from this conversation's AI.";
+        const auto name = obj.find("name");
+        const std::string named = name != obj.end() && name->second.as_string() ? *name->second.as_string() : "";
+        std::map<std::uint64_t, bus::BusEngine::TabSettings> settings;
+        std::string failed;
         if (drivers_) {
             for (const auto& sid : drivers_->session_ids()) {
                 const auto* snap = drivers_->session(sid);
-                if (snap && snap->last_error_code == "driver_turn_failed") {
-                    who += "\ndriver\t" + snap->config.ai_name + "\t" + sid + "\tturn failed";
+                if (!snap || (!named.empty() && bus::ascii_lower(named) != bus::ascii_lower(snap->config.ai_name))) continue;
+                if (!named.empty()) settings.emplace(numeric_session_id(sid),
+                    bus::BusEngine::TabSettings{snap->config.model, snap->config.effort});
+                if (snap->last_error_code == "driver_turn_failed") {
+                    failed += "\ndriver\t" + snap->config.ai_name + "\t" + sid + "\tturn failed";
                 }
             }
         }
+        const std::string who = bus_->who(named, settings) + failed;
         return "{\"ok\":true,\"who\":" + scrub_escape(who) +
                ",\"delivery\":" + scrub_escape(st) +
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
@@ -3712,12 +3721,15 @@ Status UnifiedWindowEngine::render_surface_rgba(
             unnamed_session_ = *parsed.as_string();
         }
     }
-    const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
-                                                                 unnamed_session_, true);
-    if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     if (win_sync_ && starlark_) {
+        auto& selected_fill = shell_.chrome_config().tab_style.selected_fill;
+        const auto set_selected_alpha = [&](std::uint32_t alpha) {
+            selected_fill = (selected_fill & 0xffffff00u) | alpha;
+        };
+        constexpr auto default_alpha = window::TabStyleConfig{}.selected_fill & 0xffu;
         const auto record = win_sync_->get(ui_layer_store::kLayerKind, ui_layer_store::kLayerKey);
         if (!record) {
+            if (ui_layer_version_) set_selected_alpha(default_alpha);
             ui_layer_version_.reset();
             canvas_rgba_ = ui_layer_store::kDefaultCanvas;
         } else if (record->version != ui_layer_version_ || rules_reloaded) {
@@ -3728,16 +3740,33 @@ Status UnifiedWindowEngine::render_surface_rgba(
             if (document && broker::parse_json(*document, layer, error)) {
                 const auto* settings = layer.find("settings");
                 if (settings && settings->is_object()) {
-                    if (!settings->find("ui_palette") && !settings->find("ui_colors") &&
-                        !settings->find("theme_mode")) {
+                    const auto* tab_style = settings->find("tab_style");
+                    const auto* opacity = tab_style ? tab_style->find("selected_opacity") : nullptr;
+                    const bool has_canvas = settings->find("ui_palette") || settings->find("ui_colors") ||
+                        settings->find("theme_mode");
+                    if (!has_canvas && !opacity) {
                         canvas_rgba_ = ui_layer_store::kDefaultCanvas;
+                        set_selected_alpha(default_alpha);
                     } else {
                         const auto result = starlark_->call(
                             "scripts/views/theme.star", "resolve_theme", "[" + broker::ui_json(*settings) + "]");
                         broker::JsonValue resolved;
                         if (result.ok && broker::parse_json(result.result_json, resolved, error)) {
                             if (const auto* theme = resolved.find("theme")) {
-                                if (const auto canvas = ui_layer_store::canvas_rgba(*theme)) canvas_rgba_ = *canvas;
+                                canvas_rgba_ = has_canvas
+                                    ? ui_layer_store::canvas_rgba(*theme).value_or(canvas_rgba_)
+                                    : ui_layer_store::kDefaultCanvas;
+                                if (!opacity) {
+                                    set_selected_alpha(default_alpha);
+                                } else if (const auto* resolved_tab = theme->find("tab_style")) {
+                                    const auto* selected_opacity = resolved_tab->find("selected_opacity");
+                                    if (selected_opacity && selected_opacity->is_number()) {
+                                        const double alpha = selected_opacity->as_double();
+                                        if (alpha >= 0.0 && alpha <= 1.0) {
+                                            set_selected_alpha(static_cast<std::uint32_t>(std::lround(alpha * 255.0)));
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -3745,6 +3774,9 @@ Status UnifiedWindowEngine::render_surface_rgba(
             }
         }
     }
+    const window::RenderedFrame rf = shell_.render_active_frame(animation.step, win_sync_.get(),
+                                                                 unnamed_session_, true);
+    if (text_caret) *text_caret = composer_caret::capture(rf, width_px, height_px, scale);
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
     return Status{};
 }
@@ -3768,7 +3800,7 @@ const char* session_switch_key(std::uint32_t sym, bool menu_open) noexcept {
     case '\r':
     case 0xFF0Du: return menu_open ? "Enter" : nullptr;
     case 27u:
-    case 0xFF1Bu: return menu_open ? "Escape" : nullptr;
+    case 0xFF1Bu: return "Escape";
     default: return nullptr;
     }
 }
@@ -3803,7 +3835,7 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
     const auto routed = starlark_->call(
         "scripts/views/workspace.star", "bridge_session_switch_intent", args);
     if (!routed.ok || routed.result_json == "null") return false;
-    (void)shell_.record_user_input(now_sec);
+    if (!shell_.record_user_input(now_sec)) return true;
     if (routed.result_json == "\"next_session\"") {
         (void)shell_.step_session(tab_id, 1, now_sec);
     } else if (routed.result_json == "\"previous_session\"") {
@@ -3812,6 +3844,11 @@ bool UnifiedWindowEngine::handle_session_switch_key(const core::interface::Input
         (void)shell_.commit_session_selection(tab_id, now_sec);
     } else if (routed.result_json == "\"dismiss_session_menu\"") {
         shell_.close_tab_menu(tab_id);
+    } else if (routed.result_json == "\"stop\"" && tab->session_id != 0) {
+        const auto status = submit_session_prompt(std::to_string(tab->session_id), "/stop");
+        if (!status.is_ok()) {
+            shell_.append_session_command_notice(tab->session_id, "Could not stop: " + status.message);
+        }
     }
     return true;
 }

@@ -395,7 +395,7 @@ public:
     bool preload_reply_image(std::string path, const std::vector<std::uint8_t>& bytes);
     void set_reply_image_column_fraction(float fraction) noexcept;
     float viewport_line_top(std::size_t line) const noexcept;
-    std::size_t viewport_line_at(float content_y) const noexcept;
+    std::size_t viewport_line_at(double content_y) const noexcept;
     std::pair<float, float> viewport_poster_size(std::size_t line) const noexcept;
     // A usage card aligns balances without inserting spaces into copied text.
     struct BalanceLayout {

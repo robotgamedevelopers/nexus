@@ -1554,7 +1554,7 @@ float SessionTranscript::viewport_line_top(std::size_t line) const noexcept {
     return static_cast<float>(viewport_row_top(line));
 }
 
-std::size_t SessionTranscript::viewport_line_at(float content_y) const noexcept {
+std::size_t SessionTranscript::viewport_line_at(double content_y) const noexcept {
     if (viewport_lines_.empty() || std::isnan(content_y)) return 0;
     return std::min(viewport_row_at(content_y), viewport_lines_.size() - 1);
 }

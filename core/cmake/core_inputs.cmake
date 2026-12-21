@@ -32,6 +32,11 @@ else()
     message(FATAL_ERROR "build_unit_core_inputs: no list of allowed inputs for ${CMAKE_SYSTEM_NAME}")
 endif()
 
+if(NOT WIN32)
+    # The POSIX platform uses the OS thread library for its deferred child reaper.
+    list(APPEND core_allowed_link_libraries threads::threads)
+endif()
+
 function(core_check_link_libraries target)
     foreach(property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
         get_target_property(libraries ${target} ${property})

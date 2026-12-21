@@ -574,6 +574,7 @@ void test_reply_image_poster_viewport_geometry() {
     CHECK(poster.max_scroll_y == after_top + line_height - 60);
     CHECK(poster.end_line == 2);
     CHECK(transcript.viewport_line_at(after_top - 1) == 1);
+    CHECK(transcript.viewport_line_at(std::nextafter(static_cast<double>(after_top), 0.0)) == 1);
     CHECK(transcript.viewport_line_at(after_top) == 2);
     CHECK(transcript.begin_viewport_selection(0, 0));
     transcript.extend_viewport_selection(2, 40);

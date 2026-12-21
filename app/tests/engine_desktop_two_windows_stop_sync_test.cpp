@@ -1,12 +1,12 @@
 // Standalone behavioral acceptance test: Mock Desktop Two Simultaneous Windows
-// Where Window A Starts Turn 1 & Window B Submits /stop -> Both Windows See
+// Where Window A Starts Turn 1 & Window B Presses Stop -> Both Windows See
 // Interrupt/Settle -> Window A Submits Turn 2 & Reopen Fixture.
 // Verifies end-to-end (mock-only via EngineConfig::driver_process_host_override):
 //   1. Boot 1 UnifiedServerEngine + 2 simultaneous desktop windows (window-a, window-b)
 //      both viewing alpha via desktop_test_harness.h.
 //   2. Window A submits Turn 1 -> both windows observe live open stream
 //      (is_visible_stream_prefix, open_turn == 1, CursorLook::Pulse).
-//   3. Window B submits /stop via alpha's composer -> mock driver receives
+//   3. Window B presses Stop with an unsent draft -> mock driver receives
 //      control_request interrupt (stop_requests == 1), BOTH Window A and Window B see
 //      Turn 1 settle cleanly (open_turn == 0, CursorLook::Grey, sealed partial text,
 //      zero duplicates, verify_render_clean()).
@@ -89,17 +89,38 @@ public:
               "selected AI tab composer owns focus on window peer");
     }
 
-    void type_and_enter(const window::TabState& t, std::string_view prompt) {
+    void type(const window::TabState& t, std::string_view prompt) {
         ci::Input text;
         text.kind = ci::InputKind::text;
         text.text = std::string(prompt);
         window_.route_input(text);
         check(window_.shell().draft_for_session(t.session_id).text == prompt,
               "typed text reached window peer draft");
+    }
+
+    void type_and_enter(const window::TabState& t, std::string_view prompt) {
+        type(t, prompt);
         ci::Input enter;
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13u;
         window_.route_input(enter);
+    }
+
+    void press_stop(bool repeated = false) {
+        ci::Input key{};
+        key.kind = ci::InputKind::key_down;
+#if defined(__APPLE__)
+        key.key_sym = 27u;
+        key.modifiers = ci::mod::super;
+#elif defined(_WIN32)
+        key.key_sym = 27u;
+        key.modifiers = ci::mod::alt;
+#else
+        key.key_sym = 0xFF1Bu;
+        key.modifiers = ci::mod::alt;
+#endif
+        key.repeated = repeated;
+        window_.route_input(key);
     }
 
     const window::SessionTranscript* transcript(std::uint64_t sid) const {
@@ -195,7 +216,7 @@ void run_two_windows_stop_sync_test(const char* repo_root) {
 
     std::uint64_t alpha_sid = 0;
 
-    // --- Phase 1: Window A starts Turn 1 -> Window B submits /stop -> Window A submits Turn 2 ---
+    // --- Phase 1: Window A starts Turn 1 -> Window B presses Stop -> Window A submits Turn 2 ---
     {
         engine::UnifiedServerEngine server(server_cfg);
         check(server.open().ok(), "open UnifiedServerEngine");
@@ -281,8 +302,13 @@ void run_two_windows_stop_sync_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // 2. Window B submits /stop -> interrupt reaches driver, BOTH windows see Turn 1 settle cleanly.
-        win_b.type_and_enter(alpha_b, "/stop");
+        // 2. Window B presses Stop without submitting its draft. Both windows see the interrupted turn settle.
+        constexpr std::string_view draft = "Save this unsent draft.";
+        win_b.type(alpha_b, draft);
+        win_b.press_stop(/*repeated=*/true);
+        pump_all();
+        check(stop_requests == 0u, "an auto-repeat alone does not interrupt the driver");
+        win_b.press_stop();
         check(pump_until([&]() {
             const auto* drv = server.drivers().session(alpha_sid_str);
             const auto* ta = win_a.transcript(alpha_sid);
@@ -295,7 +321,7 @@ void run_two_windows_stop_sync_test(const char* repo_root) {
                    tb && tb->streaming_text().empty() && tb->committed_entries().size() == 2u;
         }), "both windows observed /stop interrupt settle cleanly to open_turn == 0 and CursorLook::Grey");
 
-        check(win_b.draft(alpha_sid).text.empty(), "Window B draft cleared after /stop");
+        check(win_b.draft(alpha_sid).text == draft, "Window B keeps its unsent draft after the shortcut");
         verify_turns(win_a.transcript(alpha_sid), {p1}, {r1_part});
         verify_turns(win_b.transcript(alpha_sid), {p1}, {r1_part});
         win_a.verify_render_clean();

@@ -10,12 +10,12 @@ Use a Mac with Xcode, CMake, Ninja, Cargo and the provider CLIs. From the reposi
 cmake -S . -B build-v2 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)"
 cmake --build build-v2 --target application nexus_unified_client_app \
-  app_engine_first_turn_desktop_test app_engine_desktop_two_session_switch_test
+  app_engine_first_turn_desktop_test app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_bridge_test
 ctest --test-dir build-v2 --output-on-failure \
-  -R '^(macos_nexus_app_interactive_startup|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test)$'
+  -R '^(macos_nexus_app_interactive_startup|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_bridge_test)$'
 ```
 
-The startup check runs the paired processes headlessly. The two conversation tests use mock providers. For the interactive check, use a separately enrolled v2 state directory with a Claude AI and a Codex AI. Follow [native driver launch](accounts.md#native-v2-driver-launch) for the roster and absolute executable paths. Keep credentials in the provider sign-in flow.
+The startup check runs the paired processes headlessly. The dual-provider test launches synthetic Codex and Claude subprocesses and verifies both conversations after the engine reopens. The bridge test checks that a quiescent driver keeps its PID when two engine instances share the same parent process. A full application swap still needs separate verification. For the interactive check, use a separately enrolled v2 state directory with a Claude AI and a Codex AI. Follow [native driver launch](accounts.md#native-v2-driver-launch) for the roster and absolute executable paths. Keep credentials in the provider sign-in flow.
 
 ```sh
 build-v2/Nexus.app/Contents/MacOS/Nexus --state-dir "${V2_STATE:?Set V2_STATE to the separate v2 state directory}"

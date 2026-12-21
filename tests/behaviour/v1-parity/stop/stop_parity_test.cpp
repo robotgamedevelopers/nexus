@@ -363,8 +363,7 @@ struct Rig {
     }
     // SURFACE: v1's nexus_bus_status action=who [name=<ai>].
     std::string who(const std::string& caller, const std::string& name = {}) {
-        (void)name;  // v2's bus.status has no named form; the whole who is compared
-        return field(rpc(caller, R"({"op":"bus.status"})"), "who");
+        return field(rpc(caller, R"({"op":"bus.status","name":)" + jl::json_escape(name) + "}"), "who");
     }
     // SURFACE: v1's nexus_bus_status action=delivery id=<id>.
     std::string delivery(const std::string& caller, const std::string& id) {

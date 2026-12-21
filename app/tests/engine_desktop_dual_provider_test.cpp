@@ -44,7 +44,7 @@ fs::path install_fixture(const fs::path& dir, const fs::path& repo, const std::s
     const auto name = std::string("desktop_dual_") + seat.provider + "_fixture.py";
     std::ifstream source(repo / "app/tests" / name);
     std::string shebang;
-    require(static_cast<bool>(std::getline(source, shebang)) && shebang.starts_with("#!"),
+    require(static_cast<bool>(std::getline(source, shebang)) && shebang.rfind("#!", 0) == 0,
             "read local provider fixture shebang");
     const auto fixture = dir / name;
     std::ofstream installed(fixture);

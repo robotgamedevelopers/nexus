@@ -1652,6 +1652,12 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_bus_status" && is_board_action(query.action)) {
         dec.capability = "board." + query.action;
         dec.allowed = true;
+    } else if (!dir_.enable_host_nova_bridge &&
+               ((query.tool == "nexus_bus_send" && query.action == "send") ||
+                (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery")))) {
+        dec.capability = "bus.peer." + query.action;
+        dec.allowed = !query.caller.is_child;
+        if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_cairn" && query.caller.is_child &&

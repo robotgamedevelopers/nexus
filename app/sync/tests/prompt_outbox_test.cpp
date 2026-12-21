@@ -29,6 +29,18 @@ void pump_pair(ServerSync& srv, WindowSync& win, int rounds = 8) {
     }
 }
 
+void deliver_ack_prefix_then_disconnect(MemoryChannelPair& pair, WindowSync& win) {
+    // Deliver the frame header without the body, then lose the rest of the stream.
+    std::uint8_t prefix[8];
+    std::size_t received = 0;
+    CHECK(pair.window_side().receive(kChannelCmd, prefix, sizeof(prefix), received).is_ok());
+    CHECK(received == sizeof(prefix));
+    pair.drop_channel_queues(kChannelCmd);
+    pair.inject_server_to_window(kChannelCmd, store_ns::ByteSpan(prefix, received));
+    CHECK(win.tick().is_ok());
+    CHECK(win.pending_command_count() == 1u);
+}
+
 void test_canonical_sid_and_collision_free_request_id() {
     std::uint64_t sid = 0;
     CHECK(parse_canonical_session_id("1", sid) && sid == 1u);
@@ -260,15 +272,18 @@ void test_link_drop_dedup_and_validation_and_v1_transcript() {
     auto r_nf = win.take_command_results();
     CHECK(r_nf.size() == 1u && !r_nf[0].accepted && r_nf[0].code == static_cast<std::uint32_t>(Code::NotFound));
 
-    // Valid prompt, then drop link BEFORE CommandAck reaches window!
-    CHECK(win.send_command(kCmdSessionSubmitPrompt, encode_submit_prompt_payload({"1", "once-only"})).is_ok());
-    (void)srv.tick();  // Server executes & enqueues + sends CommandAck into s2w queue.
-    pair.drop_channel_queues(kChannelCmd);  // Lose the CommandAck in flight!
+    // The prompt commits, but the link drops midway through the acknowledgement.
+    std::uint64_t seq = 0;
+    CHECK(win.send_command(kCmdSessionSubmitPrompt, encode_submit_prompt_payload({"1", "once-only"}), &seq).is_ok());
+    CHECK(srv.tick().is_ok());
+    deliver_ack_prefix_then_disconnect(pair, win);
     win.on_link_reconnected();
     pump_pair(srv, win);
 
-    auto r_dedup = win.take_command_results();
-    CHECK(r_dedup.size() == 1u && r_dedup[0].accepted);
+    const auto replay = win.take_command_result(seq);
+    const auto request_id = make_prompt_request_id(wopts.client_id, wopts.client_epoch, seq);
+    CHECK(replay && replay->accepted && replay->payload == encode_submit_prompt_ack(SubmitPromptAck{request_id}));
+    CHECK(win.pending_command_count() == 0u);
     CHECK(srv.deduped_cmds() >= 1u);
 
     // Outbox must contain ONLY 1 entry for "once-only".
@@ -356,7 +371,7 @@ void test_lost_prompt_ack_survives_dedup_cap_and_restart() {
         CHECK(srv.tick().is_ok());
         CHECK(oldest_submissions == 1u && oldest.pending_command_count() == 1u);
         CHECK(st->list(kKindPromptOutbox, "p/").size() == 1u);
-        pair.drop_channel_queues(kChannelCmd);
+        deliver_ack_prefix_then_disconnect(pair, oldest);
 
         // Disconnect each window with its acknowledgement undelivered before binding the next one.
         for (unsigned i = 0; i < 2u; ++i) {

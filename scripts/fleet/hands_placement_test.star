@@ -257,6 +257,19 @@ def test_hands_placement():
     _expect((result["status"], result["reason"]), ("invalid", "invalid allocation record"), result)
     return True
 
+def test_hands_rejects_multiple_studio_records():
+    duplicate_studio = dict(_SCHED_STUDIO, name = "studio-alias")
+    for hosts in [[_SCHED_STUDIO, duplicate_studio], [duplicate_studio, _SCHED_STUDIO]]:
+        result = plan_next(hosts + [_SCHED_REMOTE], [_SCHED_ALPHA_FIRST], [_SCHED_STUDIO_FULL], _SCHED_NOW)
+        _expect(result, {
+            "status": "invalid",
+            "task": "",
+            "host": "",
+            "slots": 0,
+            "reason": "multiple Studio host records",
+        }, hosts)
+    return True
+
 def test_hands_heavy_head_progress():
     tasks = [_SCHED_HEAVY, _SCHED_ALPHA_LATER, _SCHED_BRAVO]
     allocations = [{"ai": "charlie", "host": "remote", "slots": 3}]
