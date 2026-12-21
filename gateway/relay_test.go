@@ -76,6 +76,20 @@ func testPair(t *testing.T, deny bool, hooks ...func(http.ResponseWriter, *http.
 	return strings.TrimPrefix(srv.URL, "https://"), config, &polls
 }
 
+func TestFallbackAfterUpgrade(t *testing.T) {
+	if !shouldPoll(false, 31*time.Second, nil) {
+		t.Fatal("silent upgraded socket skipped HTTPS after the read timeout")
+	}
+	if !shouldPoll(true, time.Second, nil) || shouldPoll(true, 30*time.Second, nil) {
+		t.Fatal("unexpected fallback for a responsive socket")
+	}
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		if shouldPoll(false, time.Second, &http.Response{StatusCode: status}) {
+			t.Fatalf("unexpected fallback after HTTP %d", status)
+		}
+	}
+}
+
 func TestRelay(t *testing.T) {
 	for _, deny := range []bool{false, true} {
 		t.Run(fmt.Sprint("denyUpgrade=", deny), func(t *testing.T) {
@@ -147,12 +161,18 @@ func TestEngine(t *testing.T) {
 while IFS= read -r line; do
  case "$line" in *flight-check*)
  echo accepted >> "$0.calls"
- sleep 1
+ tries=0
+ while [ ! -f "$0.offline" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -le 10 ] || exit 1
+  sleep 1
+ done
  echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"flight"}}}'
  echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"studio-reply"}}}'
  echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}}'
  echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}}'
  echo '{"type":"result","subtype":"success","is_error":false,"result":"studio-reply"}'
+ : > "$0.done"
  esac
 done
 `)
@@ -188,9 +208,12 @@ done
 			return false
 		}
 		startOutage.Do(func() {
+			if err := os.WriteFile(config+"/claude.offline", nil, 0600); err != nil {
+				t.Errorf("signal outage: %v", err)
+			}
 			outageUntil = time.Now().Add(2500 * time.Millisecond)
 		})
-		if time.Now().Before(outageUntil) {
+		if _, err := os.Stat(config + "/claude.done"); err != nil || time.Now().Before(outageUntil) {
 			w.WriteHeader(503)
 			rejectedPolls.Add(1)
 			return true

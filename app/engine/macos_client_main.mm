@@ -2,6 +2,7 @@
 // Core Layer 9 Rescue View (DisplayRuntime), dynamic application.dylib live hot-swap
 // at frame boundaries, crash fallback to Rescue View, and Core Layer 4 SSP client E2E.
 #include "app/engine/engine.h"
+#include "app/engine/macos_travel.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/runtime/loader.h"
 #include "core/rescue/rescue.h"
@@ -466,6 +467,10 @@ int main(int argc, char** argv) {
         cfg.viewport_w = 960;
         cfg.viewport_h = 600;
         cfg.scale = 2.0f;
+        if (argc > 1 && std::strcmp(argv[1], "text-client") == 0) {
+            cfg.repo_root = bundled_game_root();
+            return run_travel_client(argc, argv, cfg);
+        }
         std::string dylib_path = default_dylib_beside_exe(argc > 0 ? argv[0] : nullptr);
         std::string server_host = "127.0.0.1";
         std::string connect_file;
@@ -500,6 +505,11 @@ int main(int argc, char** argv) {
             else if (arg == "--headless") headless = true;
             else if (arg == "--no-overlay") overlay = false;
             else if (arg == "--shutdown") send_shutdown = true;
+            else if (arg == "text-client" || arg == "--text-client" || arg == "--gateway-port" ||
+                     arg == "--text-session" || arg == "--read-latest") {
+                std::fprintf(stderr, "Nexus.app: travel options require text-client as the first argument\n");
+                return 2;
+            }
         }
 
         if (!repo_root_overridden) {

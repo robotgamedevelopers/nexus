@@ -69,7 +69,7 @@ func readBatch(r io.Reader) ([][]byte, error) {
 	return unpack(data)
 }
 
-func socket(parent context.Context, ws *websocket.Conn, send *queue, recv func([]byte)) {
+func socket(parent context.Context, ws *websocket.Conn, send *queue, recv func([]byte)) (responsive bool) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
@@ -100,7 +100,10 @@ func socket(parent context.Context, ws *websocket.Conn, send *queue, recv func([
 	defer func() { cancel(); <-done }()
 	ws.SetReadLimit(maxPacket)
 	renew := func(string) error { return ws.SetReadDeadline(time.Now().Add(30 * time.Second)) }
-	ws.SetPongHandler(renew)
+	ws.SetPongHandler(func(data string) error {
+		responsive = true
+		return renew(data)
+	})
 	var buf [maxPacket + 1]byte
 	for {
 		renew("")
@@ -112,15 +115,15 @@ func socket(parent context.Context, ws *websocket.Conn, send *queue, recv func([
 		if n == 0 {
 			return
 		}
+		responsive = true
 		recv(buf[:n])
 	}
 }
 
 // Each lane owns its own TCP connection. Workers take packets from a shared
 // bounded queue only when ready, so losing a lane needs no renegotiation.
-func poll(ctx context.Context, client *http.Client, url string, send *queue, recv func([]byte)) {
+func poll(ctx context.Context, client *http.Client, url string, send *queue, recv func([]byte)) (ready bool) {
 	// A refused extra connection must not consume a packet from the working lane.
-	ready := false
 	for ctx.Err() == nil {
 		var data []byte
 		if ready {
@@ -145,6 +148,7 @@ func poll(ctx context.Context, client *http.Client, url string, send *queue, rec
 			recv(p)
 		}
 	}
+	return
 }
 
 func striped(ctx context.Context, lanes int, host string, cfg *tls.Config, send *queue, recv func([]byte)) {
@@ -162,6 +166,13 @@ func striped(ctx context.Context, lanes int, host string, cfg *tls.Config, send 
 	workers.Wait()
 }
 
+// An upgraded socket can stay silent until its entire read deadline expires.
+// Elapsed time alone does not establish that the lane worked.
+func shouldPoll(responsive bool, elapsed time.Duration, resp *http.Response) bool {
+	return (!responsive || elapsed < 30*time.Second) &&
+		(resp == nil || resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden)
+}
+
 func connect(ctx context.Context, host string, cfg *tls.Config, send *queue, recv func([]byte)) {
 	d := websocket.Dialer{TLSClientConfig: cfg, HandshakeTimeout: 8 * time.Second}
 	c := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg, DisableCompression: true, MaxConnsPerHost: 1, MaxIdleConnsPerHost: 1},
@@ -174,15 +185,18 @@ func connect(ctx context.Context, host string, cfg *tls.Config, send *queue, rec
 		if resp != nil {
 			resp.Body.Close()
 		}
+		responsive := false
 		if err == nil {
-			socket(ctx, ws, send, recv)
+			started = time.Now()
+			responsive = socket(ctx, ws, send, recv)
 		}
 		// Both paths require the same verified server and pinned client identity.
-		if ctx.Err() == nil && (err != nil || time.Since(started) < 30*time.Second) && (resp == nil || resp.StatusCode != 401 && resp.StatusCode != 403) {
-			poll(ctx, c, "https://"+host+"/exchange", send, recv)
+		if ctx.Err() == nil && shouldPoll(responsive, time.Since(started), resp) {
+			started = time.Now()
+			responsive = poll(ctx, c, "https://"+host+"/exchange", send, recv)
 		}
 		c.CloseIdleConnections()
-		if time.Since(started) > 30*time.Second {
+		if responsive && time.Since(started) >= 30*time.Second {
 			backoff = time.Second
 		}
 		select {

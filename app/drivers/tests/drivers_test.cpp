@@ -1913,7 +1913,7 @@ void test_claude_steer_emits_stream_json() {
     }
     // Case A (timeout): boundary result with NO command_lifecycle ack must close turn after timeout,
     // requeue the untaken steer, and drain it immediately as turn 2 in that same poll_session call.
-    {
+    for (bool swap : {false, true}) {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
         CHECK(st::Store::open(mem, "/srv/claude-steer-timeout", st::OpenOptions{}, store).is_ok());
@@ -1941,6 +1941,21 @@ void test_claude_steer_emits_stream_json() {
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part1"})");
         CHECK(mgr->poll_session("s-cl-to", 0, 2000).is_ok());
         CHECK(mgr->session("s-cl-to")->open_turn == 1);
+
+        if (swap) {
+            std::map<std::string, HandoverProcessState> held;
+            CHECK(mgr->detach_session_for_handover("s-cl-to", held["s-cl-to"]).is_ok());
+            auto incomplete = held.at("s-cl-to");
+            incomplete.continuation.reset();
+            CHECK(mgr->reattach_held_driver("s-cl-to", incomplete, 3000).code() == st::Status::Code::Refused);
+            mgr.reset();
+            CHECK(open_swap_test_mgr(*store, host, "g-cl-to", "/srv/claude-steer-timeout",
+                                     held, mgr, {}, 3000).is_ok());
+            CHECK(mgr->driver_pid("s-cl-to") == held.at("s-cl-to").pid);
+            CHECK(mgr->session("s-cl-to")->open_turn == 1);
+            CHECK(mgr->adapter("s-cl-to")->in_flight_steers().size() == 1);
+            CHECK(sent.size() == sent_before_close);
+        }
 
         // Advance past steer-ack timeout (20,000 ms >= 15,000 ms) and poll -> turn 1 closes and
         // untaken-timeout-steer is immediately drained as turn 2 in the same call!

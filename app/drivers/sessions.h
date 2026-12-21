@@ -318,6 +318,7 @@ public:
     const HarnessUpdaterEngine& updater() const { return updater_; }
 
 private:
+    friend struct DriverContinuation;
     struct Runtime {
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;

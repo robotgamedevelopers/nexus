@@ -322,6 +322,7 @@ private:
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
     void emit_sync_error(Code code, const std::string& msg);
+    void clear_link_buffers_unlocked();
     Status check_and_bind_connection_unlocked(const std::string& client_id);
     void load_durable_dedup_unlocked();
     bool is_dedup_corrupt_unlocked(const std::string& client_id, std::uint64_t epoch) const;
@@ -362,6 +363,8 @@ private:
     std::size_t outbox_bytes_ = 0;
     std::uint64_t links_dropped_ = 0;
     std::uint64_t active_conn_id_ = 1;
+    std::uint64_t buffered_conn_id_ = 0;
+    std::string stream_client_;
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
     std::map<std::string, store::Bytes> blobs_;

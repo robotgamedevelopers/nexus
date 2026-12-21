@@ -32,6 +32,7 @@ struct HandoverProcessState {
     std::string launch_key;
     // Copies share a single claim on the in-process handle. Its final owner cleans up an abandoned claim.
     std::shared_ptr<std::unique_ptr<ProcessHandle>> held_process;
+    std::shared_ptr<struct DriverContinuation> continuation;
 };
 
 class ProcessHandle {

@@ -4227,7 +4227,24 @@ public:
     L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng, L6SyncTransport& transport)
         : host_(host), conn_(conn), eng_(eng), transport_(transport) {}
 
+    Status start_server(bool recovery) {
+        if (Status st = eng_.open(recovery); !st.ok()) return st;
+        sync::ServerOptions sync_options;
+        sync_options.expose_kind = [](std::string_view kind) {
+            return kind == "roster" || kind == "sprint" || kind == ui_layer_store::kLayerKind ||
+                   kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
+                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
+                   kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
+        };
+        return eng_.start_sync_channel(transport_, std::move(sync_options));
+    }
+
     Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
+        // A replacement can handshake while the old writer still owns the store.
+        // Only run restart recovery once the supervisor delivers the handover.
+        if (!eng_.server_sync()) {
+            if (Status st = start_server(true); !st.ok()) return st;
+        }
         last_gen_ = generation;
         last_handover_ = payload;
         return eng_.restore_handover(payload);
@@ -4512,22 +4529,13 @@ int run_unified_l6_side(
         // its own engine and leaves roster-backed window prompts disabled.
         cfg.local_roster_window = true;
         UnifiedServerEngine server_eng(cfg);
-        if (Status os = server_eng.open((options->flags & NEXUS_APP_FLAG_EXPECT_HANDOVER) != 0u); !os.ok()) {
-            write_opt_error(options, os.what);
-            return static_cast<int>(os.code);
-        }
-        sync::ServerOptions sync_options;
-        sync_options.expose_kind = [](std::string_view kind) {
-            return kind == "roster" || kind == "sprint" || kind == ui_layer_store::kLayerKind ||
-                   kind == sync::kKindSessionCursor || kind == sync::kKindSessionMeter ||
-                   kind == sync::kKindSessionAgents || kind == sync::kKindSessionStatus ||
-                   kind == sync::kKindSessionTranscript || kind == sync::kKindSessionPromptQueue;
-        };
-        if (Status st = server_eng.start_sync_channel(transport, std::move(sync_options)); !st.ok()) {
-            write_opt_error(options, st.what);
-            return static_cast<int>(st.code);
-        }
         L6ServerHandler handler(host, borrowed.handle, server_eng, transport);
+        if (!hcfg.require_handover) {
+            if (Status st = handler.start_server(false); !st.ok()) {
+                write_opt_error(options, st.what);
+                return static_cast<int>(st.code);
+            }
+        }
         if (Status s = host.handshake(borrowed.handle); !s.ok()) {
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);

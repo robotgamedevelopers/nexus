@@ -10,6 +10,10 @@ items of the security roadmap (mas-bandwidth/security) whose fix lives in nexus 
 Unix users and the MCP ssh tool; (d) nova-tools and nova-sprint reimplemented from scratch in nexus, as much as
 possible in Starlark.
 
+### Core progress on December 21
+
+The [core checklist](v2-core-verification.md) has **10 of 12 tasks complete (83.3%)**. Native Windows tests now cover rescue, reset, swapping and rollback. The two remaining tasks cover remote reconnection under real travel conditions and link protection after restoring a backup. Desktop readiness and v1 parity are tracked separately.
+
 ### Before switching from v1
 
 Start with the [desktop trial](v2-desktop-handoff.md) in separate state. Verify two real providers, a tab switch during streaming and a clean reopen. Then rehearse migration and rollback on disposable data. Keep v1 available until both directions work. The [v1 coverage ledger](v2-v1-coverage.md) connects the release history, [port inventory](../PORTS.md#feature-table) and current acceptance work.

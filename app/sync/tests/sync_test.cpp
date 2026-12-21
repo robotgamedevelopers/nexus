@@ -119,8 +119,18 @@ void test_peer_filter_on_wire() {
     sync_ns::ServerSync sa(*store, air), sb(*store, desk);
     CHECK(sa.start().is_ok() && sb.start().is_ok());
     sync_ns::WindowOptions opt;
+    opt.client_id = "folded-first";
     opt.view = View::FoldPeers;
     sync_ns::WindowSync wa(a.window_side(), opt), wb(b.window_side());
+    // sync.cmd can arrive before sync.state. The command creates a session,
+    // but the server has not learned this window's transcript view yet.
+    a.hold_window_to_server(sync_ns::kChannelState, true);
+    CHECK(wa.send_command("probe", bytes_of("early")).is_ok());
+    CHECK(wa.tick().is_ok());
+    CHECK(sa.tick().is_ok());
+    CHECK(sa.has_client(opt.client_id));
+    CHECK(air.captured.empty());
+    a.hold_window_to_server(sync_ns::kChannelState, false);
     pump(sa, wa);
     pump(sb, wb);
     CHECK(air.captured.find("PEER-") == std::string::npos);
@@ -155,6 +165,27 @@ void test_peer_filter_on_wire() {
     pump(sa, wa);
     CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
     CHECK(air.captured.find("PEER-PROSE") != std::string::npos);
+
+    // Reuse the server for a folded window. The disconnected Full session
+    // must never stream its own deltas down the replacement window's link.
+    sb.unbind_connection(1);
+    sb.set_active_connection(2);
+    desk.captured.clear();
+    sync_ns::WindowOptions replacement;
+    replacement.client_id = "folded-replacement";
+    replacement.view = View::FoldPeers;
+    sync_ns::WindowSync folded(b.window_side(), replacement);
+    pump(sb, folded);
+    CHECK(desk.captured.find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
+    desk.captured.clear();
+    update("PEER-AFTER-SWITCH", true);
+    pump(sb, folded);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
+    update("Still there?", true);
+    pump(sb, folded);
+    CHECK(desk.captured.find("Still there?") != std::string::npos);
+    CHECK(desk.captured.find("PEER-") == std::string::npos);
 }
 
 void test_kind_filter_snapshot_delta_and_resume() {

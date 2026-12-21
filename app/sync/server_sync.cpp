@@ -104,6 +104,7 @@ Status ServerSync::bind_connection(std::uint64_t conn_id, const std::string& cli
 
 void ServerSync::unbind_connection(std::uint64_t conn_id) {
     std::lock_guard<std::mutex> g(mu_);
+    if (conn_id && buffered_conn_id_ == conn_id) clear_link_buffers_unlocked();
     auto it = conn_to_client_.find(conn_id);
     if (it != conn_to_client_.end()) {
         auto lit = live_client_to_conn_.find(it->second);
@@ -402,6 +403,7 @@ void ServerSync::stop() {
         started_ = false;
         conn_to_client_.clear();
         live_client_to_conn_.clear();
+        clear_link_buffers_unlocked();
     }
     if (wid != 0) store_.unwatch(wid);
 }
@@ -680,7 +682,10 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     std::uint64_t visible_head = head;
     if (!need_snap && applied_seq < head && client.client_epoch != 0 &&
         std::all_of(probe_events.begin(), probe_events.end(),
-                    [this](const store::WatchEvent& ev) { return !visible_kind(ev.kind); })) {
+                    [this](const store::WatchEvent& ev) {
+                        return !visible_kind(ev.kind) ||
+                               (!opts_.text_session.empty() && ev.key != opts_.text_session);
+                    })) {
         visible_head = applied_seq;
     }
     store::Writer ws;
@@ -704,6 +709,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     // anything newer on sync.state). Commands that reached this server before it and were ahead
     // of the record run now, in the order they came, judged against the watermark.
     if (client.client_epoch == 0 || has_watermark) client.hello_seen = true;
+    stream_client_ = client_id;
     return replay_parked_unlocked(client);
 }
 
@@ -770,6 +776,7 @@ Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
         }
         conn_to_client_.erase(it);
     }
+    stream_client_.clear();
     ++links_dropped_;
     std::fprintf(stderr, "nexus sync: %s\n", why);
     transport_.drop_link(why);
@@ -805,6 +812,8 @@ Status ServerSync::handle_resync(store::ByteSpan body) {
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed ResyncRequest");
     Status bs = check_and_bind_connection_unlocked(client_id);
     if (!bs.is_ok()) return bs;
+    // Resync has no view field. Wait for the link's hello before sending history.
+    if (stream_client_ != client_id) return Status::ok();
     ClientSession& client = clients_[client_id];
     client.client_id = client_id;
     client.initialized = true;
@@ -1072,8 +1081,22 @@ Status ServerSync::pump_channel(const std::string& ch) {
     return Status::ok();
 }
 
+void ServerSync::clear_link_buffers_unlocked() {
+    stream_client_.clear();
+    outbox_.clear();
+    outbox_bytes_ = 0;
+    rx_frames_.clear();
+    stalled_cmd_.reset();
+    buffered_conn_id_ = 0;
+}
+
 Status ServerSync::tick() {
     std::lock_guard<std::mutex> g(mu_);
+    // The transport serves one link. Don't flush an old link's frames to its successor.
+    const auto link_id = transport_.connection_id();
+    const auto current_link = link_id ? link_id : active_conn_id_;
+    if (buffered_conn_id_ && buffered_conn_id_ != current_link) clear_link_buffers_unlocked();
+    buffered_conn_id_ = current_link;
     flush_outbox_unlocked();
     Status s = pump_channel(kChannelState);
     if (!s.is_ok()) return s;
@@ -1089,13 +1112,12 @@ Status ServerSync::tick() {
 
     // No new catch-up while sync.state's frames wait: the window is not reading them yet.
     if (!outbox_holds_unlocked(kChannelState)) {
-        std::uint64_t head = store_.seq();
-        for (auto& [id, client] : clients_) {
-            (void)id;
-            if (client.initialized && client.scanned_seq < head) {
-                Status ds = send_delta_range(client, client.scanned_seq);
-                if (!ds.is_ok()) return ds;
-            }
+        // A command can establish a session before its hello supplies a view.
+        // Retained sessions for disconnected windows have no stream on this link.
+        auto it = clients_.find(stream_client_);
+        if (it != clients_.end() && it->second.hello_seen && it->second.scanned_seq < store_.seq()) {
+            Status ds = send_delta_range(it->second, it->second.scanned_seq);
+            if (!ds.is_ok()) return ds;
         }
     }
     flush_outbox_unlocked();
@@ -1274,6 +1296,13 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
 
     std::lock_guard<std::mutex> g(mu_);
     clients_ = std::move(restored_clients);
+    // A server-only handover keeps its window. With multiple saved sessions
+    // the old format cannot identify the live one, so wait for its hello.
+    stream_client_.clear();
+    if (clients_.size() == 1 && clients_.begin()->second.hello_seen)
+        stream_client_ = clients_.begin()->first;
+    const auto link_id = transport_.connection_id();
+    buffered_conn_id_ = link_id ? link_id : active_conn_id_;
     blobs_ = std::move(restored_blobs);
     stalled_cmd_ = std::move(restored_stalled);
     rx_frames_ = std::move(restored_rx);

@@ -408,6 +408,66 @@ const char* terminal_error_code(proto::ErrorCode code) {
 
 } // namespace
 
+// Live protocol state travels with the process. Keep adapter buffers and
+// unresolved redaction cuts out of the durable session record.
+struct DriverContinuation {
+    using Runtime = DriverSessionManager::Runtime;
+    std::string global_id;
+    std::uint64_t open_turn;
+    std::uint64_t next_turn;
+    std::int64_t pid;
+    std::uint64_t next_req_id;
+    std::uint64_t next_steer_id;
+    std::uint64_t discard_steers_for_turn;
+    std::unique_ptr<HarnessAdapter> adapter;
+    std::unique_ptr<TurnStreamRedactor> redactor;
+    std::deque<Runtime::NoticeCut> cuts;
+    SessionSnapshot transient;
+
+    static void copy_live_fields(SessionSnapshot& dst, const SessionSnapshot& src) {
+        dst.child_count = src.child_count;
+        dst.child_labels = src.child_labels;
+        dst.child_models = src.child_models;
+        dst.child_efforts = src.child_efforts;
+        dst.loaded_from_dirty_tree = src.loaded_from_dirty_tree;
+        dst.open_turn_is_wake = src.open_turn_is_wake;
+        dst.turn_errored = src.turn_errored;
+        dst.last_steer_sent_cancel = src.last_steer_sent_cancel;
+        dst.growing_continuing = src.growing_continuing;
+        dst.pending_steers = src.pending_steers;
+        dst.in_flight_steers = src.in_flight_steers;
+        dst.delivered_steers = src.delivered_steers;
+        dst.refused_steers = src.refused_steers;
+        dst.concurrent_steer_sent = src.concurrent_steer_sent;
+        dst.meter = src.meter;
+        dst.features = src.features;
+    }
+
+    DriverContinuation(Runtime& rt, std::int64_t process_id)
+        : global_id(rt.snap.global_id), open_turn(rt.snap.open_turn), next_turn(rt.snap.next_turn),
+          pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
+          discard_steers_for_turn(rt.discard_steers_for_turn),
+          adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
+          redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
+        copy_live_fields(transient, rt.snap);
+    }
+
+    bool matches(const SessionSnapshot& s, std::int64_t process_id) const {
+        return adapter && pid == process_id && global_id == s.global_id &&
+               open_turn == s.open_turn && next_turn == s.next_turn;
+    }
+
+    // Until all recovery writes succeed the predecessor may need to reclaim this state.
+    void install(Runtime& rt) {
+        rt.next_req_id = next_req_id;
+        rt.next_steer_id = next_steer_id;
+        rt.discard_steers_for_turn = discard_steers_for_turn;
+        rt.adapter = std::move(adapter);
+        rt.turn_redactor = std::move(redactor);
+        rt.notice_cuts = std::move(cuts);
+    }
+};
+
 DriverSessionManager::~DriverSessionManager() {
     for (auto& kv : sessions_) flush_turn_redactor(kv.second);
 }
@@ -611,11 +671,13 @@ Status DriverSessionManager::recover_from_store(
             auto hit = live_handovers->find(s.config.session_id);
             if (hit != live_handovers->end()) {
                 if (host_.adopt(hit->second, adopted_proc).is_ok() && adopted_proc != nullptr) {
-                    if (hit->second.launch_key.empty() || hit->second.launch_key != launch_key(s.config)) {
-                        // Started under another decision (an admin since demoted, a changed wall input) or none
-                        // handed over: stop it rather than keep it; recovery below owes the RETURNED notice.
+                    const auto& live = hit->second.continuation;
+                    if (hit->second.launch_key.empty() || hit->second.launch_key != launch_key(s.config) ||
+                        (live ? !live->matches(s, adopted_proc->pid()) : s.open_turn != 0)) {
+                        // A stale launch decision or mismatched turn cannot safely continue.
                         rejected.emplace(s.config.session_id, std::move(adopted_proc));
                     } else {
+                        if (live) DriverContinuation::copy_live_fields(s, live->transient);
                         s.driver_alive = true;
                         s.durable_live = true;
                         s.driver_down = false;
@@ -675,6 +737,15 @@ Status DriverSessionManager::recover_from_store(
         configure_adapter_context(rt);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
+    if (live_handovers) {
+        for (auto& [id, rt] : sessions_) {
+            if (!rt.proc) continue;
+            if (const auto& live = live_handovers->at(id).continuation) {
+                live->install(rt);
+                configure_adapter_context(rt);
+            }
+        }
+    }
     for (auto& [id, proc] : rejected) {
         (void)id;
         (void)proc->terminate(true);
@@ -702,11 +773,16 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
         return Status::refused("Codex driver is starting; retry handover after its thread is ready");
     if (rt.restart_pending || rt.closing_since_ms.has_value())
         return Status::refused("cannot detach while the driver is closing or restarting");
+    // Custom streams can depend on the predecessor's lifetime. Never flush a
+    // partial word merely to make a swap possible.
+    if (rt.turn_redactor && redactor_factory_)
+        return Status::refused("cannot detach a custom redaction stream before its text block ends");
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
     Status ds = rt.proc->detach_for_handover(out);
     if (!ds.is_ok()) return ds;
     out.launch_key = rt.started_key;
+    out.continuation = std::make_shared<DriverContinuation>(rt, handover_pid(out));
     rt.proc.reset();
     rt.started_key.clear();
     return Status::ok();
@@ -726,6 +802,8 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
             }
         }
     }
+    if (state.continuation ? !state.continuation->matches(rt.snap, pid) : rt.snap.open_turn != 0)
+        return Status::refused("held driver does not match this session's turn");
     std::unique_ptr<ProcessHandle> adopted;
     Status as = host_.adopt(state, adopted);
     if (!as.is_ok()) return as;
@@ -742,6 +820,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
                                " was started under a different wall decision; stopped, not adopted");
     }
     SessionSnapshot next = rt.snap;
+    if (state.continuation) DriverContinuation::copy_live_fields(next, state.continuation->transient);
     next.driver_alive = true;
     next.last_exit_status.reset();
     next.durable_live = true;
@@ -755,6 +834,10 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.snap = std::move(next);
     rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
+    if (state.continuation) {
+        state.continuation->install(rt);
+        configure_adapter_context(rt);
+    }
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     return Status::ok();

@@ -270,6 +270,12 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
+            add_test(NAME macos_nexus_app_text_client
+                COMMAND ${CMAKE_COMMAND}
+                    "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/macos_text_client_test.cmake")
+            set_tests_properties(macos_nexus_app_text_client PROPERTIES LABELS "functional" TIMEOUT 30)
+
             add_test(NAME macos_nexus_app_client_e2e
                 COMMAND $<TARGET_FILE:nexus_unified_client_app> --verify-client
                     --dylib "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib")

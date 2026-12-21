@@ -55,6 +55,8 @@ nexus-engine text-client --state-dir "$client_state" --repo-root "$source" \
   --gateway-port 40210 --text-session 1
 ```
 
+On macOS, the bundled executable also accepts `text-client` as its first argument. Replace `nexus-engine` in the text-client command with `/Applications/Nexus.app/Contents/MacOS/Nexus` if installed there, and omit `--repo-root` when using bundled scripts. This runs in the terminal. The separate gateway process is still required for relay fallback.
+
 Run the same command with `--read-latest` to fetch the latest completed reply without submitting anything. An acceptance means the server recorded the command. If the reply is still pending, the latest finished turn can be an earlier one. A timeout before acceptance can leave delivery uncertain. Check the session before repeating a prompt. The client waits ten minutes by default, configurable with `--max-ms`.
 
 ## What crosses the link
