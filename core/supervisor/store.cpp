@@ -319,8 +319,20 @@ Status gc_apps_dir_all(const std::string& root, const std::vector<SupervisorReco
     Status s = platform::list_directory(apps_root, entries);
     if (s.code == Code::not_found) return Status{};
     if (!s.ok()) return s;
+    // core.md M4: preserve any build queued in `<root>/swap.next` (placed and scheduled for swap, not yet recorded).
+    std::string queued_swap;
+    Status qs = platform::read_file(root + "/swap.next", 256, queued_swap);
+    if (qs.ok()) {
+        while (!queued_swap.empty() && (queued_swap.back() == '\n' || queued_swap.back() == '\r')) {
+            queued_swap.pop_back();
+        }
+    } else if (qs.code != Code::not_found) {
+        return qs;
+    }
     auto keep = [&](const std::string& name) {
-        if (name == "place.lock" || name.rfind(".tmp", 0) == 0 || (!keep_extra.empty() && name == keep_extra)) return true;
+        if (name == "place.lock" || name.rfind(".tmp", 0) == 0 ||
+            (!keep_extra.empty() && name == keep_extra) ||
+            (!queued_swap.empty() && name == queued_swap)) return true;
         for (const SupervisorRecord& rec : recs) {
             if (name == rec.last_good || name == rec.probation || name == rec.rescue_build) return true;
             for (const std::string& g : rec.good_ring) if (name == g) return true;
