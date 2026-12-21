@@ -132,7 +132,7 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
     bool daemon_up = control_up;
     if (!daemon_up) {
         // Fall back to supervisor.lock when the control channel is unreachable (e.g., Unix socket path
-        // > sun_path limit or Windows where the control channel is not wired yet).
+        // > sun_path limit or a Windows named pipe that could not be opened).
         const std::string lock_path = root + "/supervisor.lock";
         std::string probe_bytes;
         if (platform::read_file(lock_path, 0, probe_bytes).code != platform::Code::not_found) {

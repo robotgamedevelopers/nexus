@@ -768,9 +768,14 @@ bool absolute(const std::string& p) {
 // inheritable copies listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
 
 Status Process::spawn(const SpawnOptions& options, Process& out) {
+    return spawn_windows(options, out, nullptr);
+}
+
+Status Process::spawn_windows(const SpawnOptions& options, Process& out, void* console) {
     const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]); if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
     if (!absolute(options.argv[0])) return refuse(Code::invalid, 0, call + ": the program is not an absolute path");
-    if (options.terminal) return refuse(Code::invalid, 0, call + ": a terminal is not wired on Windows yet");
+    if (options.terminal || (console && !options.handles.empty()))
+        return refuse(Code::invalid, 0, call + ": use a pseudoconsole without inherited standard handles");
     std::wstring program, line, directory, wide;
     for (const auto& a : options.argv) {
         if (has_nul(a) || !widen(a, wide)) return refuse(Code::invalid, 0, call + ": an argument is not text");
@@ -823,24 +828,29 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     if (!SetInformationJobObject(as_handle(job.get()), JobObjectExtendedLimitInformation, &limits, sizeof limits))
         return from_last(call + ": SetInformationJobObject");
     STARTUPINFOEXW info = {};
-    info.StartupInfo.cb = sizeof info; info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    info.StartupInfo.cb = sizeof info; info.StartupInfo.dwFlags = console ? 0 : STARTF_USESTDHANDLES;
     info.StartupInfo.hStdInput = standard[0]; info.StartupInfo.hStdOutput = standard[1]; info.StartupInfo.hStdError = standard[2];
     std::vector<unsigned char> list;
-    if (!inherit.empty()) {
+    if (console || !inherit.empty()) {
         SIZE_T size = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
         list.resize(size);
         info.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list.data());
         if (!InitializeProcThreadAttributeList(info.lpAttributeList, 1, 0, &size)) return from_last(call + ": attribute list");
-        if (!UpdateProcThreadAttribute(info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
-                                       inherit.size() * sizeof(HANDLE), nullptr, nullptr)) {
-            Status r = from_last(call + ": handle list");
+        const BOOL configured = console
+            ? UpdateProcThreadAttribute(info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console,
+                                        sizeof(HPCON), nullptr, nullptr)
+            : UpdateProcThreadAttribute(info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
+                                        inherit.size() * sizeof(HANDLE), nullptr, nullptr);
+        if (!configured) {
+            Status r = from_last(call + (console ? ": pseudoconsole" : ": handle list"));
             DeleteProcThreadAttributeList(info.lpAttributeList);
             return r;
         }
     }
     PROCESS_INFORMATION created = {};
-    DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+    DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    if (!console) flags |= CREATE_NO_WINDOW;
     // No message box from the OS for a program it cannot load (an incompatible or damaged image): with one, the
     // call would wait for a click nobody can give.
     DWORD old_mode = 0;
@@ -1477,17 +1487,70 @@ Status free_space(const std::string& path, std::uint64_t& bytes) {
     return Status{};
 }
 
-Status open_terminal(Handle&, Handle&, std::uint16_t, std::uint16_t) {
-    return Status{Code::os, 0, "open_terminal: the Windows pseudoconsole is not wired into core yet"};
+Status system_command_processor(std::string& path) {
+    std::wstring directory(32768, L'\0');
+    const UINT len = GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size()));
+    if (!len || len >= directory.size()) return from_last("GetSystemDirectoryW");
+    directory.resize(len);
+    path = narrow(directory) + "\\cmd.exe";
+    return Status{};
 }
 
-Status resize_terminal(const Handle&, std::uint16_t, std::uint16_t) {
-    return Status{Code::os, 0, "resize_terminal: the Windows pseudoconsole is not wired into core yet"};
+namespace {
+// Older Windows builds can still run the daemon and accept recovery commands.
+template <typename T>
+T console_function(const char* name) {
+    const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    const FARPROC entry = kernel ? GetProcAddress(kernel, name) : nullptr;
+    T function = nullptr;
+    static_assert(sizeof entry == sizeof function);
+    if (entry) std::memcpy(&function, &entry, sizeof entry);
+    return function;
+}
+const auto create_console = console_function<decltype(&CreatePseudoConsole)>("CreatePseudoConsole");
+const auto close_console = console_function<decltype(&ClosePseudoConsole)>("ClosePseudoConsole");
+}  // namespace
+
+PseudoConsole::~PseudoConsole() { close(); }
+
+void PseudoConsole::close() {
+    // The console can write a final frame while closing. Release its reader before
+    // ClosePseudoConsole so that shutdown cannot wait for this same thread to drain it.
+    output_.reset();
+    input_.reset();
+    if (console_) close_console(static_cast<HPCON>(console_));
+    console_ = nullptr;
 }
 
-Status read_terminal(const Handle&, void*, std::size_t, std::size_t& got) {
-    got = 0;
-    return Status{Code::os, 0, "read_terminal: the Windows pseudoconsole is not wired into core yet"};
+Status PseudoConsole::start(std::uint16_t cols, std::uint16_t rows, const SpawnOptions& options, Process& child) {
+    if (!create_console || !close_console) return refuse(Code::os, 0, "ConPTY unavailable on this Windows version");
+    if (console_ || child.running()) return refuse(Code::busy, 0, "terminal already running");
+    if (!cols || !rows || cols > 32767 || rows > 32767)
+        return refuse(Code::invalid, 0, "invalid terminal dimensions");
+    // ConPTY requires synchronous pipe ends. Keep the overlapped ends for the daemon loop.
+    Handle in, out, reader, writer;
+    if (Status s = local_pair(in, reader); !s.ok()) return s;
+    if (Status s = local_pair(out, writer); !s.ok()) return s;
+    HPCON console = nullptr;
+    const COORD size{static_cast<SHORT>(cols), static_cast<SHORT>(rows)};
+    const HRESULT hr = create_console(size, as_handle(reader.get()), as_handle(writer.get()), 0, &console);
+    if (FAILED(hr)) return refuse(Code::os, static_cast<DWORD>(hr), "CreatePseudoConsole");
+    console_ = console;
+    input_ = std::move(in);
+    output_ = std::move(out);
+    reader.reset();
+    writer.reset();
+    Status s = Process::spawn_windows(options, child, console_);
+    if (!s.ok()) close();
+    return s;
+}
+
+Status PseudoConsole::read(void* data, std::size_t capacity, std::size_t& got) {
+    return read_some_timeout(output_, data, capacity, 0, got);
+}
+
+Status PseudoConsole::write(const void* data, std::size_t size) {
+    return write_all_timeout(input_, data, size, 50);
 }
 
 }  // namespace nexus::core::platform

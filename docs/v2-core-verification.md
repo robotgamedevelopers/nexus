@@ -34,7 +34,7 @@ The candidate also passed 53 standalone core tests and 204 selected unified test
 
 1. Verify the paired travel route with Studio and a remote client on an intermittent connection. Finish the Mac client path. Confirm that hidden peer traffic stays off the wire during streaming and reconnect.
 2. Complete the restored-state link safeguard tracked in the core work set.
-3. Verify Windows named-pipe control on a native host. Complete the ConPTY rescue terminal and replace the POSIX-only held-child fixture with a Windows fixture.
+3. Verify named-pipe control, rollback and the ConPTY rescue shell on a native Windows host. The Windows shell test requires computed output, the expected working directory and a clean exit. The held-child swap fixture still needs a Windows equivalent.
 
 ## Application upgrade acceptance
 

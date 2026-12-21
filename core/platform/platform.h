@@ -192,6 +192,8 @@ public: Process() = default;
 private: std::int64_t pid_ = 0;
     bool reaped_ = false;
 #if defined(_WIN32)
+    friend class PseudoConsole;
+    static Status spawn_windows(const SpawnOptions& options, Process& out, void* console);
     Handle process_;
     Handle job_;  // kills the whole group when closed
     bool killed_ = false;
@@ -283,13 +285,33 @@ Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms
 
 // ---- A terminal ----
 
+#if defined(_WIN32)
+// ConPTY has two independent streams and a launch attribute, not an inheritable terminal fd.
+class PseudoConsole {
+public:
+    PseudoConsole() = default;
+    PseudoConsole(const PseudoConsole&) = delete;
+    PseudoConsole& operator=(const PseudoConsole&) = delete;
+    ~PseudoConsole();
+    Status start(std::uint16_t cols, std::uint16_t rows, const SpawnOptions& options, Process& child);
+    Status read(void* data, std::size_t capacity, std::size_t& got);
+    Status write(const void* data, std::size_t size);
+    void close();
+
+private:
+    Handle input_, output_;
+    void* console_ = nullptr;
+};
+Status system_command_processor(std::string& path);
+#else
 // A pseudo-terminal of `cols` by `rows`: `controller` is core's end (it never blocks: a read with nothing there is
-// refused busy), `terminal` the program's, to give a child as handles 0, 1 and 2 with SpawnOptions::terminal. POSIX;
-// Windows refuses with os (its pseudoconsole is not wired yet).
+// refused busy), `terminal` the program's, to give a child as handles 0, 1 and 2 with SpawnOptions::terminal.
 Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, std::uint16_t rows);
 Status resize_terminal(const Handle& controller, std::uint16_t cols, std::uint16_t rows);
 // Reads what the program wrote, without waiting: busy when nothing is there; ok with `got` 0 when its end is gone.
 Status read_terminal(const Handle& controller, void* data, std::size_t capacity, std::size_t& got);
+
+#endif
 
 class DynamicLibrary {
 public: DynamicLibrary() = default;

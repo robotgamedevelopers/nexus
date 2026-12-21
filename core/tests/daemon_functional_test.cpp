@@ -382,13 +382,11 @@ void test_reset_record() {
 // terminal is the shell's controlling terminal); `exit` ends it.
 void test_rescue_shell() {
     std::printf("-- the rescue shell on a real terminal\n");
-#if defined(_WIN32)
-    rescue::ShellTerminal shell(fs::absolute(".").string(), "");
-    CHECK(!shell.start(80, 24).ok());
-#else
     const std::string root = fs::absolute("shell-root").string();
     fs::create_directories(root);
+#if !defined(_WIN32)
     (void)::setenv("SHELL", "/bin/sh", 1);
+#endif
     rescue::ShellTerminal shell(root, "");
     CHECK_OK(shell.start(80, 24));
     std::string out;
@@ -403,6 +401,12 @@ void test_rescue_shell() {
             return out.find(want) != std::string::npos;
         });
     };
+#if defined(_WIN32)
+    // Require computed output so that an echoed input line cannot satisfy the check.
+    type("set /a answer=6*7\r");
+    type("if /i \"%CD%\"==\"%NEXUS_CORE_ROOT%\" echo nexus-%answer%\r");
+    CHECK(wait_out("nexus-42", 10000));
+#else
     type("echo nexus-$((6*7)) \"$NEXUS_CORE_ROOT\"\r");
     CHECK(wait_out("nexus-42 " + root, 10000));
     // Ctrl-C ends the job in front (the terminal is the shell's controlling terminal): the next command runs at
@@ -412,6 +416,7 @@ void test_rescue_shell() {
     type("\x03");
     type("echo after-$((1+1))\r");
     CHECK(wait_out("after-2", 5000));
+#endif
     // `exit` ends it (read on while it closes: a terminal's close waits for its output to drain).
     type("exit\r");
     CHECK(wait_for(5000, [&] {
@@ -419,7 +424,6 @@ void test_rescue_shell() {
         shell.read(rest);
         return !shell.running();
     }));
-#endif
 }
 
 
