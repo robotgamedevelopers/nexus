@@ -5,10 +5,7 @@
 // "" when v2 did the step, or why v2 cannot ("missing: ..."): a missing step fails its scenario with that reason, and
 // the scenario's later steps are not run (their state would be v2's, not the fixture's).
 //
-// v2_binding.cpp is today's binding: the MCP surface (app/broker McpServer::handle_json) and Grok's session/new
-// (app/drivers HarnessAdapter::encode_session_open) are real; the batch's workers, clock-driven durations and the
-// driver restart have no v2 seam yet, and say so. The port (rowan/v2w-p-child-batch) fills those in, in
-// v2_binding.cpp alone; the test and the fixture stay as they are.
+// The binding controls worker events and time while the broker, runner and ledger execute production code.
 #pragma once
 
 #include <memory>

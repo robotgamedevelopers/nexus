@@ -324,32 +324,33 @@ const std::vector<std::string>& theme_star_settable_roots() {
 
 const std::vector<std::pair<std::string, std::string>>& theme_star_locked_rules() {
     static const std::vector<std::pair<std::string, std::string>> kLocked = {
-        {"overlay_hotkey", "rescue hotkey is Command-Backquote"},
+        {"dashboards", "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md)"},
+        {"overlay_hotkey", "the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"},
+        {"ui_flags.overlay_accessory", "nexus runs as an Accessory app with no Dock icon (AGENTS.md, \"Launch and the overlay\")"},
+        {"ui_keys.dismiss", "Escape backs out one context and hides the overlay (AGENTS.md, \"Launch and the overlay\")"},
+        {"ui_keys.submit", "Enter holds the message, and an empty Enter releases (AGENTS.md, \"AI tabs\")"},
+        {"ui_keys.queue", "Command-Enter sends the held messages with the draft (AGENTS.md, \"AI tabs\")"},
+        {"hold_on_enter", "Enter holds the message in its AI tab (AGENTS.md, \"AI tabs\")"},
+        {"model_effort_keys", "Command-M and Command-E open the model and effort pickers (AGENTS.md, \"AI tabs\")"},
+        {"hide_mode_keys", "Command-H toggles hide mode (AGENTS.md, \"AI tabs\")"},
+        {"tab_groups", "the strip holds the sprint tab, then the AIs, then the terminals (AGENTS.md, \"Tabs\")"},
+        {"tab_reorder", "Command-Shift-PageUp and PageDown reorder a tab within its group (AGENTS.md, \"Tabs\")"},
+        {"reorder_tabs", "click-drag reorders a tab within its group (AGENTS.md, \"Tabs\")"},
+        {"ui_style.zoom_step", "the text scale moves in steps of 0.1 (AGENTS.md, \"Tabs\")"},
+        {"ui_style.zoom_min", "the text scale goes from 0.5 upward (AGENTS.md, \"Tabs\")"},
+        {"ui_scroll", "scrolling is like Safari on macOS, with the owner's tuning (AGENTS.md, \"Scrolling\")"},
+        // Additional v2 rules.
         {"rescue_chord", "rescue chord cannot be rebound"},
         {"ui_keys.rescue", "rescue chord cannot be rebound"},
         {"window_keys.rescue", "rescue chord cannot be rebound"},
         {"client_lock", "client_lock cannot be disabled or bypassed"},
         {"client_lock.enabled", "client_lock cannot be disabled"},
         {"ui_flags.protect_overlay_focus", "overlay focus protection is locked"},
-        {"ui_flags.overlay_accessory", "accessory policy is locked"},
         {"ui_flags.show_security_banner", "security banners cannot be hidden"},
         {"ui_flags.show_permission_banner", "permission banners cannot be hidden"},
         {"ui_flags.hide_security_banners", "security banners cannot be hidden"},
-        {"ui_keys.dismiss", "Escape dismissal is locked"},
-        {"ui_keys.submit", "Enter hold/send rule is locked"},
-        {"ui_keys.queue", "Command-Enter queue rule is locked"},
-        {"hold_on_enter", "hold_on_enter rule is locked"},
-        {"model_effort_keys", "Command-M / Command-E pickers are locked"},
-        {"hide_mode_keys", "Command-H hide mode shortcut is locked"},
-        {"tab_groups", "tab strip group order is locked"},
-        {"tab_reorder", "Command-Shift-PageUp/Down reorder is locked"},
-        {"reorder_tabs", "drag-reorder policy is locked"},
-        {"ui_style.zoom_step", "zoom_step is locked at 0.1"},
-        {"ui_style.zoom_min", "zoom_min is locked at 0.5"},
-        {"ui_scroll", "scroll physics tuning is locked"},
         {"ui_style.scanner_share_percent", "R246: knight_rider max width share is locked at 2/3 (66.666667%)"},
         {"ui_style.knight_rider_max_width_fraction", "R246: knight_rider max_width_fraction is locked at 2/3"},
-        {"dashboards", "dashboard scripts and styles belong to the trusted client profile (docs/ui-configuration.md)"},
     };
     return kLocked;
 }
@@ -517,8 +518,11 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
         args.array_val.push_back(JsonValue::make_string(key));
         JsonValue res;
         if (!star("check_locked", args, res)) return false;
-        bool free = true;
-        res.get_bool("ok", free);
+        bool free = false;
+        if (!res.get_bool("ok", free)) {
+            why = "the window's rules (theme.star check_locked) gave no lock decision";
+            return false;
+        }
         if (free) {
             out = JsonValue::make_null();
             return true;

@@ -57,6 +57,13 @@ std::string tool_grants_path(const std::string& server_dir, const std::vector<st
 // v1 capabilities.Refusal: the refusal of a capability not held, naming who grants it and how.
 std::string capability_refusal(const std::string& grants_path, const std::string& ai, const std::string& capability);
 
+// Server-owned flags in either nova-config entry point, with one or two dashes and optional =value.
+bool nova_config_server_flag(std::string_view arg);
+
+// Validate the structured local catalog request before checking its exact config.* grant.
+// No registry permissions or CLI arguments apply to these records.
+std::string validate_config_request(const JsonValue& args, std::string& action, std::string& grant);
+
 // The registry permit (v1 registryPermit.allows): "" when the caller may run nova-config args, else the refusal.
 // admin is the caller's admin mark; a child agent is never treated as the admin (v2's rule for admin acts).
 std::string registry_permit(const std::vector<std::string>& args, bool admin, const std::string& ai,

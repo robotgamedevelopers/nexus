@@ -530,10 +530,24 @@ void given_then_stopped() {
     g.person_prompt("ada", "go available");
     check(g.open_turn("ada") != 0, "ada's turn opens");
     std::string id;
-    (void)g.send("bo", "ada", "Results", "bo's results for ada", &id);
+    const std::string body = "bo's results for ada";
+    (void)g.send("bo", "ada", "Results", body, &id);
+    check(!id.empty() && !has(g.to_driver("ada"), body), "available peer mail never steers the open turn");
+    g.clock.advance(7'000);
     g.person_stop("ada");
     g.done("ada", drivers::proto::Outcome::Stopped);
-    expect("delivery-given-while-stopped", g.delivery("bo", id));
+    const std::string stopped = g.delivery("bo", id);
+    expect("delivery-given-while-stopped", stopped);
+    g.restart();
+    check(g.delivery("bo", id) == stopped, "stopped receipt survives restart");
+    g.person_prompt("ada", "resume");
+    check(!has(g.to_driver("ada"), body), "next-turn mail waits for the person's turn to end");
+    g.done("ada");
+    g.pump();
+    if (g.open_turn("ada")) g.done("ada");
+    const std::string log = g.to_driver("ada");
+    check(has(log, body) && at(log, body) == log.rfind(body) && has(g.delivery("bo", id), "DELIVERED"),
+          "next-turn mail delivered exactly once after resume");
 }
 
 }  // namespace

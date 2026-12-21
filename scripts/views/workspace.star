@@ -62,6 +62,8 @@ _SLASH_COMMANDS = {
 _PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
 _PURCHASE_NOTICE = "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."
 
+_RESTART_USAGE = "Use /restart on its own to restart this AI's driver."
+
 def route_slash_command(text):
     # Permit ordinary surrounding whitespace and normalize argument separators.
     words = text.split()
@@ -78,6 +80,8 @@ def route_slash_command(text):
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
     if op == "usage":
         return {"op": "usage", "args": []}
+    if op == "restart" and args:
+        return {"op": "notice", "args": [_RESTART_USAGE]}
     if len(args) > max_args:
         usage = {"model": "/model [model [effort]]", "effort": "/effort [effort]"}
         return {"op": "notice", "args": ["Use " + usage.get(op, verb)]}
@@ -96,6 +100,7 @@ def test_route_slash_command():
         ("  /clear  ", "clear", []),
         ("/clear extra", "notice", ["Use /clear"]),
         ("/restart", "restart", []),
+        ("/restart now", "notice", [_RESTART_USAGE]),
         ("/info", "info", []),
         ("/info extra", "notice", ["Use /info"]),
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),

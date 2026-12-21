@@ -1136,50 +1136,27 @@ BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonVal
                                       const std::vector<std::string>& inherited_env) {
     const std::string tool = "nexus_config";
     const std::string helper = "nexus-config";
-    static const std::set<std::string_view> allowed = {
-        "action", "kind", "name", "reason", "since", "fields", "after", "waitSeconds", "dryRun", "limit",
-    };
-    static const std::set<std::string_view> spoof = {
-        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
-    };
-    std::string action, why;
+    std::string action, grant;
     auto refuse = [&](const std::string& reason) {
         return make_refusal(action, helper, "bridge." + tool, caller.access_domain(), {}, reason);
     };
-    if (!check_unknown_keys(args, allowed, spoof, why)) return refuse(why);
-    if (!args.get_string("action", action) || action.empty()) return refuse("nexus_config: action is required");
     if (!caller.is_valid()) return refuse("nexus_config: missing caller binding");
+    const std::string input = dump_json(args);
+    if (input.size() > 65536) return refuse("invalid config request");
+    const std::string why = validate_config_request(args, action, grant);
+    if (!why.empty()) return refuse(why);
+    const bool writes = !grant.empty();
+    if (dir.config_sidecar.empty()) {
+        // A missing local catalog must never redirect a structured write to the fleet registry.
+        return refuse("nexus_config: local config helper is not configured");
+    }
     if (dir.server_dir.empty() || dir.server_dir.front() != '/' || has_ctrl_or_nul(dir.server_dir) ||
         dir.config_sidecar.front() != '/' || has_ctrl_or_nul(dir.config_sidecar)) {
         return refuse("nexus_config: missing server binding");
     }
-    const bool watch = action == "friend watch";
-    const JsonValue* cursor = args.find("after");
-    const JsonValue* wait = args.find("waitSeconds");
-    if ((cursor && (!watch || !cursor->is_int() || cursor->int_val < 0)) ||
-        (wait && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8 || (!watch && wait->int_val != 0)))) {
-        return refuse("invalid watch cursor");
+    if (writes && !tool_grants_allow(dir.server_dir + "/tool-grants", caller.ai_name, grant)) {
+        return refuse(capability_refusal({}, caller.ai_name, grant));
     }
-    bool writes = false;
-    if (!watch && action != "inventory" && action != "history" && action != "fleet targets" && action != "fleet rented") {
-        static const std::set<std::string_view> kinds = {"machine", "service", "friend", "harness", "provider", "model", "rented"};
-        const auto space = action.find(' ');
-        const std::string kind = action.substr(0, space);
-        const std::string op = space == std::string::npos ? std::string{} : action.substr(space + 1);
-        if (!kinds.count(kind) || (op != "list" && op != "show" && op != "add" && op != "set" && op != "remove")) {
-            action.clear();
-            return refuse("nexus_config: unsupported action");
-        }
-        writes = op == "add" || op == "set" || op == "remove";
-        if (writes) {
-            const std::string grant = "config." + kind + "." + op;
-            if (!tool_grants_allow(dir.server_dir + "/tool-grants", caller.ai_name, grant)) {
-                return refuse(capability_refusal({}, caller.ai_name, grant));
-            }
-        }
-    }
-    const std::string input = dump_json(args);
-    if (input.size() > 65536) return refuse("invalid config request");
     const PolicyQuery query{caller, tool, action, helper, writes, args};
     const PolicyDecision dec = policy.evaluate(query);
     if (!dec.allowed) return make_refusal(action, helper, dec.capability, dec.domain, dec.key_names, dec.reason);
@@ -1274,8 +1251,19 @@ BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_vi
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env) {
-    if (tool_name == "nexus_config" && !dir.config_sidecar.empty()) {
-        return handle_local_config(caller, args, policy, dir, runner, inherited_env);
+    if (tool_name == "nexus_config") {
+        // Only the legacy friend watch (also the default) uses the host bridge.
+        const auto* requested = args.find("action");
+        const bool legacy_watch = !requested || (requested->is_string() &&
+            (requested->string_val.empty() || requested->string_val == "friend watch"));
+        if (!dir.config_sidecar.empty() || !legacy_watch) {
+            return handle_local_config(caller, args, policy, dir, runner, inherited_env);
+        }
+        const auto* wait = args.find("waitSeconds");
+        if (wait && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8)) {
+            return make_refusal("friend watch", "nova-config", "bridge.nexus_config", caller.access_domain(), {},
+                                "invalid watch cursor");
+        }
     }
     if (tool_name == "nexus_registry") {
         return handle_nova_config(caller, tool_name, args, policy, dir, runner, inherited_env);
@@ -1438,14 +1426,15 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
     } else if (tool_name == "nexus_config") {
         bin_name = "nova-config";
-        if (!action.empty()) split_ws_words(action, cli_argv);
-        else cli_argv = {"friend", "watch"};
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        for (const auto& tok : cli_argv) {
-            if (tok == "add" || tok == "set" || tok == "remove") writes = true;
+        for (const auto& arg : extra_args) {
+            if (arg == "add" || arg == "set" || arg == "remove") writes = true;
+            if (nova_config_server_flag(arg)) {
+                return make_refusal("friend watch", bin_name, "bridge.nexus_config", caller.access_domain(), {},
+                                    "nova-config: --pg, --actor and --output are set by nexus, never by an AI");
+            }
         }
+        cli_argv = {"friend", "watch", "--as", caller.ai_name};
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
     } else if (tool_name == "nexus_fleet") {
         bin_name = "nova-fleet";
         split_ws_words(action.empty() ? "help" : action, cli_argv);

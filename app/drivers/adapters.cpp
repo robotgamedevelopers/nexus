@@ -1,4 +1,5 @@
 #include "adapters.h"
+#include "grok_batch.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1919,17 +1920,15 @@ std::string HarnessAdapter::encode_initialized() const {
 
 std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                                 std::string_view resume_id, bool include_mcp,
-                                                std::string_view model, std::string_view effort) const {
+                                                std::string_view model, std::string_view effort,
+                                                const grok_batch::McpCommand* project_tools) const {
     if (harness_ == Harness::Antigravity || harness_ == Harness::Grok) {
-        JsonValue::Object p;
-        p["cwd"] = std::string(cwd);
-        p["mcpServers"] = JsonValue::array();
+        auto params = grok_batch::acp_session_params(cwd, include_mcp ? project_tools : nullptr);
         if (!resume_id.empty()) {
-            p["sessionId"] = std::string(resume_id);
-            return build_jsonrpc_req(req_id, "session/load", JsonValue(std::move(p)));
+            (*params.as_object_mut())["sessionId"] = std::string(resume_id);
+            return build_jsonrpc_req(req_id, "session/load", std::move(params));
         }
-        (void)include_mcp; (void)model; (void)effort;
-        return build_jsonrpc_req(req_id, "session/new", JsonValue(std::move(p)));
+        return build_jsonrpc_req(req_id, "session/new", std::move(params));
     }
     if (harness_ == Harness::Codex) {
         JsonValue::Object p;

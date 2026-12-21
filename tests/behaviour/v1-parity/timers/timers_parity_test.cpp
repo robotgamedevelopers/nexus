@@ -37,6 +37,7 @@ namespace bus = nexus::app::bus;
 
 int g_checks = 0;
 int g_failed = 0;
+bool current_v1 = false;
 
 std::string clip(const std::string& s, std::size_t n = 600) { return s.size() <= n ? s : s.substr(0, n) + "...(cut)"; }
 
@@ -178,8 +179,8 @@ struct CallResult {
 
 class World {
 public:
-    World(const std::vector<std::string>& ais, std::uint64_t start_ms)
-        : clock_(start_ms), bus_(store_, clock_, scanner_, sink_), timer_port_(bus_), mcp_(make_config()) {
+    World(const std::vector<std::string>& ais, std::uint64_t start_ms, bool bridge)
+        : clock_(start_ms), bus_(store_, clock_, scanner_, sink_), timer_port_(bus_), mcp_(make_config(bridge)) {
         if (!bus_.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4", "000000000000000a").ok) setup_ok = false;
         for (const auto& ai : ais) {
             std::uint64_t sid = 0;
@@ -260,12 +261,13 @@ public:
     }
 
     const RecordingRunner& runner() const { return runner_; }
+    std::vector<bus::ScheduledWake> pending() const { return bus_.snapshot().wakes; }
 
 private:
-    BrokerConfig make_config() {
+    BrokerConfig make_config(bool bridge) {
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.enable_host_nova_bridge = true;
+        cfg.directory.enable_host_nova_bridge = bridge;
         cfg.clock_ms = [this] { return clock_.now_ms(); };
         cfg.process_runner = &runner_;
         cfg.timer_port = &timer_port_;
@@ -327,6 +329,26 @@ void run_call(World& world, const JsonValue& step, Vars& vars, const std::string
     std::string want, prefix;
     const bool exact = expect->get_string("text", want);
     expect->get_string("prefix", prefix);
+    // main 984a1acd4 removed the per-author count cap after 01058c7a.
+    // Keep the frozen refusal identifiable and exercise the entire successful
+    // MCP receipt and persisted queue instead. A refusal must fail this test.
+    if (current_v1 && where == "pending-limit step 4" && want_error && exact &&
+        want == "You have 50 timed messages pending, the most one AI may have; cancel one "
+                "(nexus_bus_status scheduled lists them) or wait for one to be delivered.") {
+        std::puts("   current v1 984a1acd4: the 51st timed message is accepted (01058c7a refused it)");
+        const std::string receipt =
+            "Scheduled {w51} for 2026-12-03T19:00:00Z, to yourself. It arrives as a turn then (never inside one). "
+            "nexus_bus_status scheduled lists it; cancel with id {w51} takes it back.";
+        check(!r.is_error && matches(receipt, r.text, vars), where, "expected " + receipt + ", got " + clip(r.text));
+        const auto wakes = world.pending();
+        bool saved = false;
+        for (const auto& wake : wakes) {
+            if (wake.id == vars["w51"] && wake.author_ai == "ada" && wake.subject == "One more" &&
+                wake.due_at_ms == utc_ms("2026-12-03T19:00:00Z")) saved = true;
+        }
+        check(wakes.size() == 51 && saved, where, "the 51st message must persist alongside the previous 50");
+        return;
+    }
     const bool text_ok = exact ? matches(want, r.text, vars) : matches(prefix, r.text, vars, true);
     check(r.is_error == want_error && text_ok, where,
           std::string("expected ") + (want_error ? "a refusal" : "an answer") + ":\n    " + clip(exact ? want : prefix + "...") +
@@ -397,7 +419,12 @@ void run_tools_list(World& world, const JsonValue& step, const std::string& wher
 void run_scenario(const JsonValue& sc, const std::vector<std::string>& ais, std::uint64_t start_ms) {
     const std::string id = str_of(sc.find("id"));
     std::printf("-- %s\n", id.c_str());
-    World world(ais, start_ms);
+    // The fixture describes native timer tools. The optional host bridge
+    // also accepts outside IDs for "show" (ssh_github.cpp), so its shared
+    // status tool cannot restrict every id to the native pattern. Check
+    // the exact native schema and exercise all operations with the bridge
+    // enabled so an accidental host call is still observable.
+    World world(ais, start_ms, /*bridge=*/id != "schema");
     check(world.setup_ok, id, "the v2 bus would not set up the scenario's AIs");
     Vars vars;
     const JsonValue* steps = sc.find("steps");
@@ -437,7 +464,9 @@ void run_scenario(const JsonValue& sc, const std::vector<std::string>& ais, std:
 } // namespace
 
 int main(int argc, char** argv) {
-    const std::string path = argc > 1 ? argv[1] : NEXUS_TIMERS_FIXTURE;
+    current_v1 = argc > 1 && std::string(argv[1]) == "--current-v1";
+    const int file_arg = current_v1 ? 2 : 1;
+    const std::string path = argc > file_arg ? argv[file_arg] : NEXUS_TIMERS_FIXTURE;
     std::ifstream in(path, std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
