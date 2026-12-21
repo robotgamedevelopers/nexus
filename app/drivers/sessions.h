@@ -388,6 +388,8 @@ private:
     void reset_dead_driver(Runtime& rt);
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.
     std::string launch_key(const SessionConfig& cfg) const;
+    // A spawn records the same authority decision it used to build the launch.
+    std::string launch_key(const SessionConfig& cfg, bool admin) const;
     // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);

@@ -7,15 +7,13 @@
 // v1 parity, nexus_ui: drives v2's MCP surface (app/broker McpServer, JSON-RPC tools/list and tools/call) with v1's
 // recorded behaviour (tests/fixtures/v1-parity/ui/cases.json, README.md beside it) and compares what comes back: the
 // tool's listing, each call's text and isError, and the two files a change writes in the client home
-// ($HOME/.nexus/client/ui-layer.json and ui-layer-history.jsonl). v1 answered nexus_ui on the layer of the window on
-// the server's own machine (main src/server/ui_call.cpp, policy/native/src/lib.rs ui_call), so the test gives the
-// server a fresh HOME of its own and reads the files there.
+// ($HOME/.nexus/client/ui-layer.json and ui-layer-history.jsonl). v2 stores those same texts in the layer records.
+// app_ui_tool_test separately checks intentional v2 differences. See README.md beside this test.
 //
 // Placeholders in the fixture: {AI} is the caller the server binds (never an argument), {HOST} this machine's
-// gethostname(2), {DIR} $HOME/.nexus/client, {TIME} any UTC time YYYY-MM-DDTHH:MM:SSZ.
+// gethostname(2), {DIR} the store location, {TIME} any UTC time YYYY-MM-DDTHH:MM:SSZ.
 //
 // No network, no clock read by the test, no secrets: synthetic names only (the AI "quill", the person "sam").
-// Expected to fail on v2 until nexus_ui is ported: v2's broker has no such tool today.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/ui_tool.h"
@@ -54,7 +52,7 @@ struct Places {
     std::string host, dir;
 };
 
-// The store's two records for the layer, by name: absent when the optional is empty.
+// The store's two records for the layer, by name. A missing key is an absent record.
 struct LayerRecords {
     std::map<std::string, std::string> text;  // "layer", "history"
 };

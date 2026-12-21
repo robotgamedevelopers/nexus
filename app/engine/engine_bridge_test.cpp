@@ -45,6 +45,128 @@ public:
 };
 
 #if !defined(_WIN32)
+namespace ci = nexus::core::interface;
+namespace cp = nexus::core::platform;
+namespace ae = nexus::app::engine;
+
+// Use the production app entry and wire protocol. Each side opens its own
+// store, so the same exclusive lock applies as in separate processes.
+struct L6Server {
+    cp::Handle core_end, app_end;
+    ci::Session session{ci::Role::core};
+    NexusAppRunOptions options{};
+    std::thread worker;
+    int result = -1;
+
+    ~L6Server() { finish(); }
+
+    void finish() {
+        core_end.reset();
+        if (worker.joinable()) worker.join();
+    }
+
+    bool start(const ae::EngineConfig& config, bool replacement) {
+        if (!cp::local_pair(core_end, app_end).ok()) return false;
+        options.struct_size = sizeof(options);
+        options.abi_version = NEXUS_APP_ABI_VERSION;
+        options.connection_handle = app_end.get();
+        if (replacement) options.flags |= NEXUS_APP_FLAG_EXPECT_HANDOVER;
+        worker = std::thread([this, config] {
+            result = ae::run_unified_l6_side(ci::Side::server, &options, config);
+            app_end.reset();
+        });
+        ci::Hello hello{};
+        return session.accept_hello(core_end, hello).ok() && hello.side == ci::Side::server;
+    }
+
+    bool receive(ci::MessageKind kind, ci::Message& message) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            bool got = false;
+            if (!session.poll_recv(core_end, message, got).ok()) return false;
+            if (got) return message.kind == kind;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+};
+
+bool check_l6_handover(const fs::path& state) {
+    ae::EngineConfig cfg;
+    cfg.state_dir = state.string();
+    L6Server original, replacement;
+    ci::Message reply{};
+    if (!original.start(cfg, false) || !original.receive(ci::MessageKind::ready, reply) ||
+        !replacement.start(cfg, true)) return false;
+
+    // A replacement can negotiate while the incumbent still owns the writer.
+    ae::UnifiedServerEngine probe(cfg);
+    const auto blocked = probe.open();
+    if (blocked.ok() || blocked.what.find("locked by another writer") == std::string::npos) return false;
+
+    ci::Message drain{};
+    drain.kind = ci::MessageKind::channel;
+    drain.channel = {ci::ChannelOp::data, 1, "nexus.runtime.drain", {}, {}};
+    // A refused drain must leave both the writer and the channel usable.
+    drain.channel.payload = {1};
+    if (!original.session.send(original.core_end, drain).ok() ||
+        !original.receive(ci::MessageKind::channel, reply) ||
+        reply.channel.op != ci::ChannelOp::close || reply.channel.name != drain.channel.name ||
+        reply.channel.id != drain.channel.id || reply.channel.reason.empty() || probe.open().ok()) return false;
+    ci::Message heartbeat{};
+    heartbeat.kind = ci::MessageKind::heartbeat;
+    heartbeat.heartbeat = {ci::Side::server, 42};
+    if (!original.session.send(original.core_end, heartbeat).ok() ||
+        !original.receive(ci::MessageKind::heartbeat, reply) || reply.heartbeat.round != 42) return false;
+    drain.channel.payload.clear();
+    ci::Message handover{};
+    if (!original.session.send(original.core_end, drain).ok() ||
+        !original.receive(ci::MessageKind::handover, handover) ||
+        handover.handover.payload.empty() || handover.handover.generation != 1) return false;
+
+    // Deliberately do not join the original before delivering its frame.
+    if (!replacement.session.send(replacement.core_end, handover).ok() ||
+        !replacement.receive(ci::MessageKind::ready, reply)) return false;
+    original.finish();
+    if (original.result != 0) return false;
+
+    // A stale frame cannot displace the new writer. A refused candidate
+    // must report why the transfer failed and never acknowledge readiness.
+    L6Server stale;
+    if (!stale.start(cfg, true) || !stale.session.send(stale.core_end, handover).ok() ||
+        stale.receive(ci::MessageKind::ready, reply)) return false;
+    stale.finish();
+    const std::string error = stale.options.error_buf;
+    if (stale.result == 0 || error.find("could not adopt writer") == std::string::npos ||
+        error.find("locked by another writer") == std::string::npos) return false;
+
+    ci::Message next{};
+    if (!replacement.session.send(replacement.core_end, drain).ok() ||
+        !replacement.receive(ci::MessageKind::handover, next) ||
+        next.handover.generation != 2 || next.handover.payload.empty()) return false;
+    replacement.finish();
+    if (replacement.result != 0) return false;
+
+    // Crash recovery has no predecessor snapshot. Only an explicitly empty
+    // frame allows recovery from the store. Corrupt snapshots still fail.
+    L6Server corrupt;
+    next.handover.payload = {1};
+    if (!corrupt.start(cfg, true) || !corrupt.session.send(corrupt.core_end, next).ok() ||
+        corrupt.receive(ci::MessageKind::ready, reply)) return false;
+    corrupt.finish();
+    if (corrupt.result == 0 ||
+        std::string(corrupt.options.error_buf).find("cursor handover too short") == std::string::npos) return false;
+
+    L6Server recovery;
+    next.handover.payload.clear();
+    if (!recovery.start(cfg, true) || !recovery.session.send(recovery.core_end, next).ok() ||
+        !recovery.receive(ci::MessageKind::ready, reply) || probe.open().ok() ||
+        !recovery.session.send(recovery.core_end, drain).ok() ||
+        !recovery.receive(ci::MessageKind::handover, reply) || reply.handover.payload.empty()) return false;
+    recovery.finish();
+    return recovery.result == 0 && probe.open().ok();
+}
+
 void check_driver_handover(nexus::app::engine::UnifiedServerEngine& before,
                            const nexus::app::engine::EngineConfig& config, nexus::app::bus::Clock& clock) {
     namespace drivers = nexus::app::drivers;
@@ -98,12 +220,17 @@ done
     }
     const auto pid = before.drivers().driver_pid(session.session_id);
     CHECK(pid > 0);
+    std::vector<std::uint8_t> cursor{1};
+    const auto refused = before.save_handover(cursor);
+    CHECK(refused.code == cp::Code::busy && cursor.empty());
+    CHECK(before.is_open() && before.drivers().driver_pid(session.session_id) == pid);
     std::map<std::string, drivers::HandoverProcessState> live_drivers;
     if (!before.drivers().detach_session_for_handover(session.session_id, live_drivers[session.session_id]).is_ok()) {
         CHECK(false && "detach the real driver");
         return;
     }
     CHECK(before.drivers().driver_pid(session.session_id) == -1);
+    CHECK(before.save_handover(cursor).ok() && !cursor.empty());
     before.close();
 
     nexus::app::engine::UnifiedServerEngine after(config);
@@ -129,6 +256,7 @@ done
     const auto* stopped = recovered.drivers().session(session.session_id);
     CHECK(stopped && !stopped->driver_alive && stopped->driver_down && stopped->return_owed == 1);
     CHECK(recovered.drivers().driver_pid(session.session_id) == -1);
+    CHECK(recovered.save_handover(cursor).ok() && !cursor.empty());
     if (stopped) {
         CHECK(std::count_if(stopped->transcript.begin(), stopped->transcript.end(),
                            [](const auto& item) { return item.text == "driver reply 2"; }) == 1);
@@ -160,6 +288,8 @@ int main() {
             << "sleep 10\n";
     }
     ::chmod(fake_tool.c_str(), 0755);
+
+    CHECK(check_l6_handover(state_dir / "l6-swap"));
 
     // Failure after acquiring the store lock must release it on return.
     {

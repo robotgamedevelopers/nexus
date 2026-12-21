@@ -86,6 +86,9 @@ public: virtual ~AppPeer() = default;
         window.clear();
         return request_handover(pair, server);
     }
+    // True only after a terminal server acknowledgement. Even if the window
+    // subsequently failed, the server output then belongs to last-good recovery.
+    virtual bool terminal_handover(PairId) const { return false; }
     virtual void send_frame_tick(PairId pair, std::uint64_t frame_seq) = 0;
     virtual void switch_presentation(PairId active_pair, std::uint64_t surface_handle, std::uint64_t frame_seq) = 0;
     virtual void set_idle(PairId pair, bool idle) = 0;
@@ -256,7 +259,9 @@ private: friend struct WalkFaultAccess;
     std::uint64_t presented_surface_ = 0, lg_surface_ = 0, lg_pending_surface_ = 0, cand_pending_surface_ = 0;
     std::vector<std::uint8_t> cand_handover_;
     // Live incumbent window state for cold rollback, scoped to this swap.
+    bool terminal_drain_ = false;
     std::vector<std::uint8_t> rollback_window_handover_;
+    std::vector<std::uint8_t> unsaved_server_handover_;
     std::int64_t lg_srv_hb_ms_ = 0, lg_win_hb_ms_ = 0, cand_srv_hb_ms_ = 0, cand_win_hb_ms_ = 0;
     std::int64_t probation_started_ms_ = 0, frame_wait_since_ms_ = 0, last_clock_ms_ = 0, promote_retry_at_ms_ = 0;
     CheckState check_{};

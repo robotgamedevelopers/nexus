@@ -163,7 +163,9 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     }
 
     out = SessionSnapshot{};
-    out.global_id = doc.get_str("global_id").value_or("");
+    const auto global_id = doc.get_str("global_id");
+    if (!global_id && doc.get("global_id")) return Status::failed("invalid global_id");
+    out.global_id = global_id.value_or("");
     out.config.session_id = *sid;
     out.config.ai_name = *ai;
     out.config.harness = *parsed_h;
@@ -449,12 +451,25 @@ struct DriverContinuation {
           discard_steers_for_turn(rt.discard_steers_for_turn),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
           redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
+        // These can change while running, independently of the wall decision.
+        // Resume only the thread and settings observed at detach.
+        transient.vendor_session_id = rt.snap.vendor_session_id;
+        transient.config.model = rt.snap.config.model;
+        transient.config.effort = rt.snap.config.effort;
+        transient.config.account = rt.snap.config.account;
+        transient.config.account_has_fallback = rt.snap.config.account_has_fallback;
+        transient.config.native_bus_sender = rt.snap.config.native_bus_sender;
         copy_live_fields(transient, rt.snap);
     }
 
     bool matches(const SessionSnapshot& s, std::int64_t process_id) const {
         return adapter && pid == process_id && global_id == s.global_id &&
-               open_turn == s.open_turn && next_turn == s.next_turn;
+               open_turn == s.open_turn && next_turn == s.next_turn &&
+               transient.vendor_session_id == s.vendor_session_id &&
+               transient.config.model == s.config.model && transient.config.effort == s.config.effort &&
+               transient.config.account == s.config.account &&
+               transient.config.account_has_fallback == s.config.account_has_fallback &&
+               transient.config.native_bus_sender == s.config.native_bus_sender;
     }
 
     // Until all recovery writes succeed the predecessor may need to reclaim this state.
@@ -648,6 +663,10 @@ Status DriverSessionManager::recover_from_store(
         if (ds.is_ok() && s.config.session_id != r.key) {
             ds = Status::failed("session_id does not match its store key");
         }
+        const std::string expected_id = server_guid_ + "." + r.key;
+        if (ds.is_ok() && !s.global_id.empty() && s.global_id != expected_id) {
+            ds = Status::failed("global_id does not match the server and store key");
+        }
         if (!ds.is_ok()) {
             std::string qkey;
             const store::Bytes qpayload = serialize_quarantined_record(r.key, ds.message(), now_ms, ByteSpan(r.value));
@@ -666,6 +685,9 @@ Status DriverSessionManager::recover_from_store(
             continue;
         }
 
+        // Legacy writers omitted this field or wrote an empty string.
+        bool mutated = s.global_id.empty();
+        if (mutated) s.global_id = expected_id;
         std::unique_ptr<ProcessHandle> adopted_proc;
         if (live_handovers != nullptr) {
             auto hit = live_handovers->find(s.config.session_id);
@@ -694,7 +716,7 @@ Status DriverSessionManager::recover_from_store(
         const auto empty_prompts = std::remove_if(s.queue.begin(), s.queue.end(), [](const auto& prompt) {
             return !prompt.is_peer && !prompt.is_wake && prompt.text.empty();
         });
-        bool mutated = empty_prompts != s.queue.end();
+        mutated = mutated || empty_prompts != s.queue.end();
         s.queue.erase(empty_prompts, s.queue.end());
         // EndedWork / cut-turn recovery: an un-adopted driver started before crash with no observed exit MUST emit
         // an explicit RETURNED notice and never silently drop unconfirmed notices!
@@ -702,6 +724,10 @@ Status DriverSessionManager::recover_from_store(
             s.durable_live = false;
             const bool was_open = (s.open_turn != 0);
             s.open_turn = 0;
+            s.open_turn_is_peer = false;
+            s.mcp_wait_active = false;
+            s.mcp_wait_nonce.clear();
+            s.mcp_wait_tool.clear();
             s.driver_alive = false;
             s.driver_down = true;
             if (!faults_.drop_turn_return_on_crash) {
@@ -785,6 +811,7 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     out.continuation = std::make_shared<DriverContinuation>(rt, handover_pid(out));
     rt.proc.reset();
     rt.started_key.clear();
+    rt.snap.driver_alive = false; // The durable live mark follows the held process.
     return Status::ok();
 }
 
@@ -981,8 +1008,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     Runtime& rt = it->second;
     if (!reap_failed_codex_boot(rt)) return Status::refused("Codex driver is still stopping. Retry after it exits.");
     const bool admin = seat_is_admin(rt.snap.config.ai_name);
+    const auto decision = launch_key(rt.snap.config, admin);
     if (rt.snap.driver_alive && rt.proc != nullptr) {
-        if (launch_key(rt.snap.config) == rt.started_key) return Status::ok();
+        if (decision == rt.started_key) return Status::ok();
         // Running under a decision that no longer holds (the authority demoted its AI, say): stop it, start again.
         stop_for_wall_change(rt);
     }
@@ -1073,7 +1101,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
-    rt.started_key = launch_key(rt.snap.config);
+    rt.started_key = decision;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
@@ -1838,8 +1866,11 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     // harness reports the turn's end and its children's count, as for any stop.
     Status ws = Status::ok();
     if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0) && rt.proc && rt.adapter && !rt.closing_since_ms) {
-        const std::string line =
-            rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
+        // Background children can outlive the turn. The Mock protocol requires a positive turn ID.
+        auto turn = rt.snap.open_turn;
+        if (turn == 0 && rt.snap.config.harness == Harness::Mock && rt.snap.next_turn > 1)
+            turn = rt.snap.next_turn - 1;
+        const std::string line = rt.adapter->encode_stop(rt.next_req_id++, turn, rt.snap.vendor_session_id);
         ws = rt.proc->write_line(line);
         rep.turn_stopped = ws.is_ok();
     }
@@ -2482,6 +2513,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
 }
 
 std::string DriverSessionManager::launch_key(const SessionConfig& c) const {
+    return launch_key(c, seat_is_admin(c.ai_name));
+}
+
+std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin) const {
     // Length-prefixed fields, so no value can imitate a boundary.
     std::string k;
     auto add = [&](std::string_view v) {
@@ -2493,7 +2528,10 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c) const {
         add(std::to_string(vs.size()));
         for (const auto& v : vs) add(v);
     };
-    add(seat_is_admin(c.ai_name) ? "admin" : "walled");
+    add(admin ? "admin" : "walled");
+    add(server_guid_);
+    add(c.session_id);
+    add(std::to_string(clamp_max_subagents(c.max_subagents)));
     add(c.ai_name);
     add(harness_name(c.harness));
     add(c.binary);

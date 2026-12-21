@@ -107,7 +107,8 @@ void test_listed_with_v1_schema() {
     for (const ToolSpec& t : srv.tools()) {
         if (t.name != "nexus_ui") continue;
         found = true;
-        CHECK(has(t.description, "undo"));
+        CHECK(has(t.description, "Use unset to restore a setting to its default, or undo to revert the last change."));
+        CHECK(!has(t.description, "ui-layer.json"));
         const JsonValue* props = t.input_schema.find("properties");
         CHECK(props != nullptr && props->find("action") && props->find("key") && props->find("value") &&
               props->find("who"));
@@ -230,6 +231,29 @@ void test_refusal_keeps_the_last_good() {
     CHECK(err);
 }
 
+void test_missing_lock_decision_refuses_changes() {
+    bool saved = false;
+    ThemeStarUiLayer layer(
+        {"studio", "test"},
+        [](const std::string& fn, const std::string&, std::string& result, std::string&) {
+            result = fn == "check_locked" ? "{}" : R"({"ok":true,"theme":{}})";
+            return true;
+        },
+        [](std::string&, bool& le, std::string&, bool& he, std::string&) {
+            le = he = false;
+            return true;
+        },
+        [&saved](const std::string&, const std::string&, std::string&) {
+            saved = true;
+            return true;
+        });
+    McpServer srv = make_server(&layer);
+    bool err = false;
+    const auto t = text_of(call_tool(srv, emma(), 69,
+        R"({"action":"set","key":"overlay_hotkey","value":"F1","who":"Glenn"})"), err);
+    CHECK(err && has(t, "gave no lock decision") && !saved);
+}
+
 void test_policy_rule_blocks_before_the_layer() {
     FakeLayer layer;
     DenyAll deny;
@@ -311,17 +335,35 @@ void test_theme_star_is_the_validator() {
     std::string t = text_of(
         call_tool(srv, emma(), 80, R"({"action":"set","key":"overlay_hotkey","value":"F1","who":"Glenn"})"), err);
     CHECK(err);
-    CHECK(has(t, "keeps the last good settings: overlay_hotkey is locked: rescue hotkey is Command-Backquote. Only the "
+    CHECK(has(t, "keeps the last good settings: overlay_hotkey is locked: the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\"). Only the "
                  "owner changes a locked rule."));
     t = text_of(call_tool(srv, emma(), 81, R"({"action":"set","key":"ui_keys","value":"{}","who":"Glenn"})"), err);
-    CHECK(err && has(t, "ui_keys holds ui_keys.rescue, which is locked"));
+    CHECK(err && has(t, "ui_keys holds ui_keys.dismiss, which is locked"));
     t = text_of(call_tool(srv, emma(), 181, R"({"action":"set","key":"dashboards","value":"[]","who":"Glenn"})"), err);
     CHECK(err && has(t, "dashboards is locked: dashboard scripts and styles belong to the trusted client profile "
                         "(docs/ui-configuration.md)"));
-    // A root that is not the window's lists the settable ones.
+    t = text_of(call_tool(srv, emma(), 182, R"({"action":"unset","key":"ui_keys.rescue","who":"Glenn"})"), err);
+    CHECK(err && has(t, "ui_keys.rescue is locked: rescue chord cannot be rebound"));
+    // V2 reports the actual theme.star roots. A legacy v1-only key cannot become writable by accident.
+    static const std::string v2Roots =
+        "client_lock, dashboards, hide_mode_keys, hold_on_enter, lock_idle_minutes, model_effort_keys, "
+        "overlay_hotkey, overlay_opacity, reorder_tabs, rescue_chord, tab_groups, tab_labels, tab_reorder, "
+        "tab_style, theme_mode, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, "
+        "ui_scroll, ui_style, window_keys";
+    const std::string refusal = "nexus_ui refused on studio; the window keeps the last good settings: ";
+    const std::string unknown = " is not a setting of the window. The window's settings are: " + v2Roots;
     t = text_of(call_tool(srv, emma(), 82, R"({"action":"set","key":"take_queue.join","value":"1","who":"Glenn"})"), err);
-    CHECK(err && has(t, "\"take_queue\" is not a setting of the window. The window's settings are: client_lock, "
-                        "dashboards, hide_mode_keys, hold_on_enter,"));
+    CHECK(err && t == refusal + "\"take_queue\"" + unknown);
+    t = text_of(call_tool(srv, emma(), 184, R"({"action":"show","key":"take_queue"})"), err);
+    CHECK(err && t == refusal + "\"take_queue\"" + unknown);
+    t = text_of(call_tool(srv, emma(), 185, R"({"action":"set","key":"sounds","value":"{}","who":"Glenn"})"), err);
+    CHECK(err && t == refusal + "\"sounds\"" + unknown);
+    int show_id = 186;
+    for (const std::string key : {"transcript_style.scanner_motion", "ui_colors.no_such_ink"}) {
+        t = text_of(call_tool(srv, emma(), show_id++, R"({"action":"show","key":")" + key + R"("})"), err);
+        CHECK(!err && t == pre + R"({"ok":true,"show":{"key":")" + key +
+            R"json(","locked":null,"note":"not in the config: the window's rules (scripts/views/theme.star) give its default"}})json");
+    }
     // The validator's refusal, v1's words around it.
     t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"overlay_opacity","value":"1.5","who":"Glenn"})"),
                 err);
@@ -353,10 +395,23 @@ void test_theme_star_is_the_validator() {
     CHECK(!err);
     CHECK(t == pre + R"({"ok":true,"show":{"effective":0.8,"key":"overlay_opacity","locked":null,"shipped":1,"yours":0.8}})");
     t = text_of(call_tool(srv, emma(), 87, R"({"action":"show","key":"overlay_hotkey"})"), err);
-    CHECK(!err && has(t, R"("locked":"overlay_hotkey is locked: rescue hotkey is Command-Backquote.)"));
+    CHECK(!err && has(t, R"("locked":"overlay_hotkey is locked: the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\").)"));
     t = text_of(call_tool(srv, emma(), 88, R"({"action":"show"})"), err);
     CHECK(!err && has(t, R"("yours":{"overlay_opacity":0.8,"tab_style":{"selected_opacity":0.75}})") &&
-          has(t, R"({"key":"overlay_hotkey","why":"rescue hotkey is Command-Backquote"})") && !has(t, "\"palette\""));
+          has(t, R"json({"key":"overlay_hotkey","why":"the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\")"})json") && !has(t, "\"palette\""));
+
+    // V2 keeps the fifteen v1 locks and adds eleven more. Check both visibility and enforcement.
+    CHECK(theme_star_locked_rules().size() == 26);
+    int id = 200;
+    for (const auto& [key, reason] : theme_star_locked_rules()) {
+        JsonValue rule = JsonValue::make_object();
+        rule.set("key", JsonValue::make_string(key));
+        rule.set("why", JsonValue::make_string(reason));
+        CHECK(has(t, ui_json(rule)));
+        const auto denied = text_of(call_tool(srv, emma(), ++id,
+            R"({"action":"unset","who":"Glenn","key":")" + key + R"("})"), err);
+        CHECK(err && has(denied, key + " is locked: ") && mem.saves == 2);
+    }
 
     // undo: v1's walk-back, each undo logged and never itself undone.
     t = text_of(call_tool(srv, emma(), 89, R"({"action":"undo","who":"Glenn"})"), err);
@@ -455,6 +510,7 @@ int main() {
     test_v1_argument_checks_before_the_layer();
     test_request_carries_caller_time_and_value();
     test_refusal_keeps_the_last_good();
+    test_missing_lock_decision_refuses_changes();
     test_policy_rule_blocks_before_the_layer();
 #if defined(NEXUS_UI_TOOL_STARLARK)
     test_theme_star_is_the_validator();

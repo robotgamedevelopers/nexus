@@ -46,16 +46,6 @@ std::string find_env_val(const std::vector<std::string>& env, std::string_view k
     return {};
 }
 
-// v1 serverFlag: ^--?(pg|actor|output)(=|$). Go's flag package takes one dash or two, with or without "=".
-bool server_flag(std::string_view a) {
-    if (!starts_with(a, "-")) return false;
-    a.remove_prefix(starts_with(a, "--") ? 2 : 1);
-    for (std::string_view f : {"pg", "actor", "output"}) {
-        if (starts_with(a, f) && (a.size() == f.size() || a[f.size()] == '=')) return true;
-    }
-    return false;
-}
-
 bool plain(std::string_view v) { return !v.empty() && v.front() != '-'; }
 
 // The kinds of row nova-config keeps (its manual, tools/toolkit/assets/help.json).
@@ -423,13 +413,102 @@ std::string capability_refusal(const std::string& grants_path, const std::string
            way_out("adding the line \"" + line + "\" to " + where, capability);
 }
 
+// v1 serverFlag: ^--?(pg|actor|output)(=|$). Go's flag package takes one dash or two, with or without "=".
+bool nova_config_server_flag(std::string_view a) {
+    if (!starts_with(a, "-")) return false;
+    a.remove_prefix(starts_with(a, "--") ? 2 : 1);
+    for (std::string_view f : {"pg", "actor", "output"}) {
+        if (starts_with(a, f) && (a.size() == f.size() || a[f.size()] == '=')) return true;
+    }
+    return false;
+}
+
+std::string validate_config_request(const JsonValue& args, std::string& action, std::string& grant) {
+    action.clear();
+    grant.clear();
+    static const std::set<std::string_view> allowed = {
+        "action", "kind", "name", "reason", "since", "fields", "after", "waitSeconds", "dryRun", "limit", "runId",
+    };
+    std::string why;
+    if (!check_keys(args, allowed, why)) return why;
+    std::string requested;
+    if (!args.get_string("action", requested) || requested.empty()) return "nexus_config: action is required";
+    const bool watch = requested == "friend watch";
+    const JsonValue* cursor = args.find("after");
+    const JsonValue* wait = args.find("waitSeconds");
+    if ((cursor && (!watch || !cursor->is_int() || cursor->int_val < 0)) ||
+        (wait && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8 || (!watch && wait->int_val != 0)))) {
+        return "invalid watch cursor";
+    }
+    // The local helper has no fleet session binding in this broker.
+    if (args.find("runId")) return "runId only applies to fleet jobs";
+    static const std::string invalid =
+        "invalid config arguments: action is <kind> list|show|add|set|remove (kind machine, service, "
+        "friend, harness, model, provider or rented; name the row in name, a write's fields in fields), history (kind and "
+        "name narrow it), inventory (name: one host), friend watch, or fleet targets|rented|commit-guard|apply|status|cancel; "
+        "fields, reason and dryRun go only with add, set or remove";
+    for (const char* key : {"name", "kind", "reason", "since"}) {
+        const auto* value = args.find(key);
+        if (value && (!value->is_string() || has_nul(value->string_val))) return invalid;
+    }
+    std::string name, kind;
+    args.get_string("name", name);
+    args.get_string("kind", kind);
+    if (!name.empty() && !plain(name)) return invalid;
+    const auto* limit = args.find("limit");
+    if (limit && (!limit->is_int() || limit->int_val < 0)) return invalid;
+    if (requested != "history" && (limit || args.find("since") || args.find("kind"))) return invalid;
+
+    std::string op;
+    if (requested == "history") {
+        if (kind.empty() ? !name.empty() : !registry_kinds().count(kind)) return invalid;
+    } else if (!watch && requested != "inventory" && requested != "fleet targets" && requested != "fleet rented") {
+        const auto space = requested.find(' ');
+        if (space == std::string::npos) return invalid;
+        kind = requested.substr(0, space);
+        op = requested.substr(space + 1);
+        if (!registry_kinds().count(kind) || (op != "list" && op != "show" && op != "add" &&
+                                              op != "set" && op != "remove")) return invalid;
+        if ((op == "list") != name.empty()) return invalid;
+    }
+    const auto* fields = args.find("fields");
+    const auto* dry_run = args.find("dryRun");
+    const bool writes = op == "add" || op == "set" || op == "remove";
+    if (!writes && (fields || dry_run || args.find("reason"))) return invalid;
+    if (dry_run && !dry_run->is_bool()) return invalid;
+    if (fields) {
+        if (op == "remove" || !fields->is_object()) return invalid;
+        // tools/config/rows.go, including write-only columns. The helper validates values.
+        static const std::map<std::string_view, std::set<std::string_view>> columns = {
+            {"machine", {"address", "public", "user", "os", "arch", "cores", "roles", "routes", "runners", "runner_scopes",
+                         "windows_runners", "windows_admin_runners", "runner_env", "note"}},
+            {"service", {"machine", "argv", "seat", "keys", "every", "keepalive", "enabled", "env", "log"}},
+            {"harness", {"display_name"}},
+            {"friend", {"harness", "model", "pronouns", "note", "enabled", "width", "tiers"}},
+            {"provider", {"url", "api", "key", "models_url", "balance_url", "concurrency", "note", "enabled"}},
+            {"model", {"harness", "price_in", "price_out", "price_cache_read", "machine", "note", "enabled"}},
+            {"rented", {"provider", "provider_id", "market", "spot_request", "address", "user", "price",
+                        "price_from", "purpose", "rented_by", "rented_at", "return_by"}},
+        };
+        const auto row = columns.find(kind);
+        if (row == columns.end()) return invalid;
+        for (const auto& field : fields->object_val) {
+            if (!row->second.count(field.first) || !field.second.is_string() || has_nul(field.second.string_val))
+                return invalid;
+        }
+    }
+    if (writes) grant = "config." + kind + "." + op;
+    action = requested;
+    return {};
+}
+
 std::string registry_permit(const std::vector<std::string>& args, bool admin, const std::string& ai,
                             const GrantCheck& granted, const std::string& grants_path, std::string* grant_out) {
     if (grant_out) grant_out->clear();
     if (args.size() >= 2 && args[0] == "friend" && args[1] == "watch") return kWatchStreams;
     // Set by nexus for every AI, the admin too: the actor a write is recorded under is the caller, never a word of it.
     for (const std::string& a : args) {
-        if (server_flag(a)) return "nova-config: --pg, --actor and --output are set by nexus, never by an AI";
+        if (nova_config_server_flag(a)) return "nova-config: --pg, --actor and --output are set by nexus, never by an AI";
     }
     std::string grant, why;
     const bool known = registry_grant(args, grant, why);

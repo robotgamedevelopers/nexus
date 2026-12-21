@@ -164,7 +164,9 @@ int main(int argc, char** argv) {
     if (!walk::parse(argc, argv, args) || (!args.faulty.empty() && args.faulty != "wide")) return 2;
     if (args.faulty == "wide") g_counter_bits = 16;
     (void)nexus::core::platform::remove_file("c.epochs");
+    (void)nexus::core::platform::remove_file("c.epochs.highwater");
     (void)nexus::core::platform::remove_file("s.epochs");
+    (void)nexus::core::platform::remove_file("s.epochs.highwater");
 
     walk::Random rng(args.seed);
     WalkClock clock;
@@ -237,6 +239,7 @@ int main(int argc, char** argv) {
         if (foreign) {
             link::FileEpochStore other;
             (void)nexus::core::platform::remove_file("other.epochs");
+            (void)nexus::core::platform::remove_file("other.epochs.highwater");
             if (!link::FileEpochStore::open("other.epochs", other_key, true, other).ok()) return false;
             std::string other_bytes;
             if (!nexus::core::platform::read_file("other.epochs", 256, other_bytes).ok()) return false;

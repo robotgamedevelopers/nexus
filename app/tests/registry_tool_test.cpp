@@ -280,6 +280,45 @@ void test_server_dir_grants_and_error_newline() {
 #endif
 }
 
+void test_config_validation_before_dispatch() {
+    const CallerContext emma{"emma", "glenn", "mas-bandwidth", true, "sess-config", false, {}, {}, ""};
+    Bridge legacy({});
+    Bridge local({}, "/example/server", "/opt/nexus/bin/nexus-config");
+    bool err = false;
+    for (auto* bridge : {&legacy, &local}) {
+        for (const char* invalid : {
+            R"({"action":"machine frob"})",
+            R"({"action":"history","kind":"spaceship"})",
+            R"({"action":"history","name":"alder"})",
+            R"({"action":"machine show","name":"-x"})",
+            R"({"action":"machine list","reason":"why"})",
+            R"({"action":"machine show","name":"alder","dryRun":true})",
+            R"({"action":"machine remove","name":"alder","fields":{"address":"x"}})",
+            R"({"action":"machine set","name":"alder","fields":{"colour":"red"}})",
+            R"({"action":"friend set","name":"alder","fields":{"note":123}})",
+        }) {
+            CHECK(contains(bridge->call(emma, "nexus_config", invalid, err), "invalid config arguments:") && err);
+        }
+        CHECK(contains(bridge->call(emma, "nexus_config", R"({"action":"machine list","waitSeconds":2})", err),
+                       "invalid watch cursor") && err);
+        CHECK(contains(bridge->call(emma, "nexus_config", R"({"action":"machine list","runId":"r1"})", err),
+                       "runId only applies to fleet jobs") && err);
+        CHECK(bridge->runner.specs.empty());
+    }
+    CHECK(contains(legacy.call(emma, "nexus_config", R"({"action":"machine remove","name":"alder"})", err),
+                   "local config helper is not configured") && err);
+    CHECK(contains(legacy.call(emma, "nexus_config", R"({"args":["-output=file"]})", err), "set by nexus") && err);
+    CHECK(legacy.runner.specs.empty());
+    legacy.runner.next.exit_code = 0;
+    legacy.runner.next.stdout_text = "fixture watch";
+    CHECK(legacy.call(emma, "nexus_config", "{}", err) == "fixture watch" && !err);
+    CHECK(legacy.runner.specs.size() == 1);
+    if (legacy.runner.specs.size() == 1) {
+        CHECK((legacy.runner.specs.front().argv ==
+               std::vector<std::string>{"/opt/nova/bin/nova-config", "friend", "watch", "--as", "emma"}));
+    }
+}
+
 void test_structured_local_config() {
 #if !defined(_WIN32)
     const auto dir = std::filesystem::temp_directory_path() / ("nexus-local-config-" + std::to_string(::getpid()));
@@ -322,6 +361,7 @@ int main() {
     test_inventory_shapes_and_hints();
     test_bridge_runs_nova_config_as_v1();
     test_server_dir_grants_and_error_newline();
+    test_config_validation_before_dispatch();
     test_structured_local_config();
     return check::finish("app_registry_tool_test");
 }

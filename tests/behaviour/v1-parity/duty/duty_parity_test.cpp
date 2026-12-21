@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -243,6 +244,7 @@ void run_case(const JsonValue& world, const JsonValue& c) {
     const auto server = fresh_server(&now, world);
     McpServer& srv = server->srv;
     std::map<std::string, std::string> vars;
+    std::set<std::string> sent_ids;
     int n = 0;
     for (const auto& step : c.find("steps")->array_val) {
         const std::string where = id + " step " + std::to_string(++n);
@@ -278,6 +280,19 @@ void run_case(const JsonValue& world, const JsonValue& c) {
                     vars[name] = first;
                 }
             }
+        // A receipt must identify the actual message, including in the recipient's prompt.
+        // A display-only id would leave replies and subsequent delivery queries disconnected.
+        if (ok && !want_error && tool == "nexus_bus_send") {
+            const std::string receipt_id = got.text.substr(0, got.text.find('\n'));
+            const auto state = server->engine.snapshot();
+            if (state.messages.empty() || state.messages.back().id != receipt_id ||
+                receipt_id.rfind("nx-" + std::to_string(server->sessions.at(who)) + "-", 0) != 0 ||
+                state.messages.back().prompt.find("(id " + receipt_id + ")\n") == std::string::npos ||
+                !sent_ids.insert(receipt_id).second) {
+                ok = false;
+                why = "receipt must name a distinct stored message and its prompt for this sender: " + receipt_id;
+            }
+        }
         if (std::string text; ok && expect.get_string("text", text)) {
             text = substitute(text, vars);
             if (got.text != text) {

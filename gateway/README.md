@@ -2,14 +2,16 @@
 
 Use the v2 **text-client** with a paired v2 server when you only need a prompt and the finished reply. Studio runs the driver and stores the conversation. The travelling machine can disconnect. This is a terminal path for one existing session and one paired client. It is separate from the desktop's local IPC connection. The older `ssp-client` command runs a test scenario that changes fixture data.
 
+**Upgrade both endpoints together.** Link protocol 2 adds four bytes to each packet. The relay still forwards opaque packets. An older engine cannot read the new format. Keep the epoch file and its adjacent `.highwater` record together. When one record goes back in time the other preserves the latest counters. After a full directory restore, provision a fresh pairing before reconnecting. A restored pair of records cannot establish the latest receive state.
+
 ## Routes
 
-The engine prefers direct SSP over UDP, including UDP carried by an existing tailnet. When a configured direct path fails to receive a valid packet for 1.5 seconds at startup or 8 seconds after connection, the engine tries the local gateway on the next transmission. A local send error can trigger it sooner. While relayed, the engine also tries direct delivery every 30 seconds when an address is available. A fresh authenticated response selects the working path.
+The engine prefers direct SSP over UDP, including UDP carried by an existing tailnet. When a configured direct path fails to receive a valid packet for 1.5 seconds at startup or 8 seconds after connection, the engine tries the local gateway on the next transmission. A local send error can trigger it sooner. While relayed, the engine also tries direct delivery every 30 seconds when an address is available. A fresh authenticated response selects the working path. Direct probes reuse the address resolved at startup.
 
-Each gateway endpoint dials outward to the same relay. Studio stays available. The window gateway waits for local traffic and closes after 30 seconds of local silence. No public listener is needed at home. The relay forwards opaque SSP datagrams between two pinned client certificates. It sees timing and sizes. It has no SSP key and accepts no destination from the network.
+Each gateway endpoint dials outward to the same relay. Studio stays available. The window gateway waits for local traffic and closes its relay connections after 30 seconds of local silence while continuing to listen locally. No public listener is needed at home. The relay forwards opaque SSP datagrams between two pinned client certificates. It sees timing and sizes. It has no SSP key and accepts no destination from the network.
 
 * Three independent TLS connections per endpoint are attempted by default. Use `-lanes 1` to cap an endpoint at one, or set a limit up to four. The two endpoints can have different limits.
-* Each connection tries WebSocket over TLS first. If the upgrade is unavailable, HTTPS POST exchanges carry both directions over one persistent connection. An empty poll waits up to 750 ms. A network must permit the relay and mutual TLS.
+* Each connection tries WebSocket over TLS first. If the upgrade is unavailable, HTTPS POST exchanges carry both directions over one persistent connection. An HTTP 401 or 403 stops this fallback. An empty poll waits up to 750 ms. A network must permit the relay and mutual TLS.
 * Available connections draw packets from a shared bounded queue. A stalled lane can delay packets it already took. Other lanes can continue. SSP handles loss, ordering, and retransmission. Packets expire after five seconds. A full queue accepts a new packet if its oldest packet has expired. Otherwise it drops the arrival. There is no multi-hop routing.
 
 Packet framing uses `readPacket` and `unpack` from [RocketNet's gateway](https://github.com/mas-bandwidth/rocketnet/blob/ded779ec83e02f2d5d9a9606c8fc7c4ee846918f/proxy/gateway.go) under AGPLv3. The outbound Studio endpoint replaces RocketNet's fixed UDP game destination.
@@ -67,11 +69,23 @@ On a regular matched v2 desktop and server, `--fold-peer-talk` opts into folding
 
 ## Verify locally
 
-From this directory, with a built engine in the top-level build directory, run
+Run both outage trials from this directory with Go 1.26, the gateway dependencies already cached and a matching production `nexus-engine` build. Adjust the absolute engine path if needed. Without `NEXUS_TEST_ENGINE`, Go skips both trials.
 
 ```sh
-go vet ./...
-NEXUS_TEST_ENGINE="$PWD/../build/nexus-engine" go test -race -count=1 -v .
+export NEXUS_TEST_ENGINE="$PWD/../build/nexus-engine"
+GOTOOLCHAIN=local GOPROXY=off go test -race -count=1 -v -run '^TestEngine$' .
 ```
 
-The engine test uses loopback TLS, ephemeral test certificates, isolated state and a synthetic driver. It blocks direct UDP and the window's WebSocket upgrade, interrupts HTTPS during an accepted turn, then checks the reply, reopen and submission count. Without the environment variable the engine case skips. No real account or relay is used.
+Each trial launches `ssp-server` and `text-client` from that binary with isolated state and a synthetic provider. All traffic stays on loopback. The provider finishes while the route is down.
+
+* **DirectUDP** drops traffic in both directions for at least nine seconds, then forwards the next client packet from a different UDP port. This simulates a tailnet route disappearing and returning without changing any interfaces or using the gateway.
+* **HTTPS** blocks direct UDP and denies the travelling endpoint's WebSocket upgrade. It interrupts that endpoint's single HTTPS lane for at least 2.5 seconds. The test runs the gateway and relay code in process with temporary certificates.
+
+Both trials require the original client process to print the completed reply. A second invocation retrieves it with `--read-latest`. The provider must have received exactly one prompt.
+
+For the full gateway suite, keep the engine path set and run
+
+```sh
+GOTOOLCHAIN=local GOPROXY=off go vet ./...
+GOTOOLCHAIN=local GOPROXY=off go test -race -count=1 -v .
+```

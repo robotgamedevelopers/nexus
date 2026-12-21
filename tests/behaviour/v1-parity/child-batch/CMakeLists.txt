@@ -1,7 +1,6 @@
 # v1-parity behaviour test, card child-batch: v2's nexus_child_batch for Grok against v1's recorded behaviour
 # (tests/fixtures/v1-parity/child-batch). Added from the top level in the v2 UNIFIED build, after app/:
 #   add_subdirectory(tests/behaviour/v1-parity/child-batch)
-# It is expected to fail until the port (rowan/v2w-p-child-batch) lands: label v1-parity, WILL_FAIL off on purpose.
 if(NOT TARGET nexus_app_broker OR NOT TARGET nexus_app_drivers_base)
     message(STATUS "v1-parity child-batch: no nexus_app_broker or nexus_app_drivers_base target; test not built")
     return()

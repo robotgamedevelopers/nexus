@@ -17,6 +17,8 @@
 
 namespace nexus::app::drivers {
 
+namespace grok_batch { struct McpCommand; }
+
 inline constexpr std::uint64_t kCatalogSweepIntervalMs = 24ULL * 60ULL * 60ULL * 1000ULL;
 
 struct CatalogModelEntry {
@@ -94,7 +96,8 @@ public:
     std::string encode_initialized() const;
     std::string encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                     std::string_view resume_id, bool include_mcp,
-                                    std::string_view model = {}, std::string_view effort = {}) const;
+                                    std::string_view model = {}, std::string_view effort = {},
+                                    const grok_batch::McpCommand* project_tools = nullptr) const;
     std::string encode_turn_start(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid,
                                   std::string_view prompt, std::string_view model = {},
                                   std::string_view effort = {}) const;

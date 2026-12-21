@@ -1872,6 +1872,36 @@ void test_who_pip_and_child_labels() {
     check(who.find("the health check timed out") != std::string::npos, "who: timeout why said");
 }
 
+// A running driver is not evidence of a handoff. Available mode keeps
+// the message on the bus until the recipient can start another turn.
+void test_stopped_before_driver_handoff() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    std::uint64_t sender = 0, recipient = 0;
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok &&
+          bus.add_ai("emma").ok && bus.add_ai("rowan").ok &&
+          bus.open_session("emma", sender).ok && bus.open_session("rowan", recipient).ok &&
+          bus.set_duty("rowan", Duty::Available).ok, "available stop: setup");
+    bus.on_driver_state(recipient, DriverSessionState{true, true, 0, clock.now_ms(), false, true});
+    const auto mail = bus.send(SendRequest{sender, {}, "rowan", "results", "next turn", {}, {}});
+    check(mail.status.ok && mail.stage == MessageStage::Queued &&
+          mail.status_line.find("waiting in inbox") != std::string::npos &&
+          bus.dispatch_session(recipient).attempted_messages == 0 && sink.delivered.empty(),
+          "available stop: no handoff during the open turn");
+    clock.advance(7'000);
+    check(bus.stop_by_person("rowan").ok, "available stop: person stops the turn");
+    const auto messages = bus.messages_for_session(recipient);
+    const auto status = bus.delivery_status("emma", mail.message_id);
+    check(messages.size() == 1 && messages.front().stage == MessageStage::Held &&
+          messages.front().given_at_ms == 0 && messages.front().attempt == 0 &&
+          status.rfind("QUEUED since " + utc_time(mail.sent_at_ms) + ": nexus holds it. STOPPED:", 0) == 0 &&
+          status.find("given to") == std::string::npos && sink.delivered.empty(),
+          "available stop: held from send time, never reported as given to the driver");
+}
+
 // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop holds every other AI's message
 // and wake, drops the AI's own wakes, survives a restart, and only the person's prompt ends it.
 void test_stop_and_stay_stopped(bool fault) {
@@ -2026,6 +2056,7 @@ int main() {
     }
     test_archive_is_one_way();
     test_refused_stored_ai_names_are_reported();
+    test_stopped_before_driver_handoff();
     test_stop_and_stay_stopped(false);
     test_stop_and_stay_stopped(true);
     {

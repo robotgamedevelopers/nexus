@@ -3,7 +3,9 @@
 #include "common/stop_rule.h"
 
 #include <algorithm>
+#include <exception>
 #include <optional>
+#include <random>
 #include <set>
 #include <charconv>
 
@@ -89,8 +91,40 @@ Presence find_presence_ci(const BusState& st, std::string_view ai_name) {
     return Presence{};
 }
 
-std::string build_message_id(std::uint64_t from_session, std::uint64_t seq) {
-    return "nx-" + std::to_string(from_session) + "-" + std::to_string(seq);
+// Session zero is internal traffic and retains its sequence-based namespace.
+std::string internal_message_id(std::uint64_t seq) {
+    return "nx-0-" + std::to_string(seq);
+}
+
+// Peer ids carry the sending session and a random 128-bit nonce (driver-protocol.md).
+// Allocate before commit so a receipt, its prompt and later lookups all use the stored id.
+Status build_message_id(const BusState& st, std::uint64_t from_session, std::uint64_t seq, std::string& id) {
+    if (from_session == 0) {
+        id = internal_message_id(seq);
+        return Status::Ok();
+    }
+    const std::string prefix = "nx-" + std::to_string(from_session) + "-";
+    try {
+        std::random_device random;
+        std::uniform_int_distribution<std::uint32_t> word;
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            std::string candidate = prefix;
+            for (int i = 0; i < 4; ++i) {
+                const auto bits = word(random);
+                for (int shift = 28; shift >= 0; shift -= 4) {
+                    candidate += "0123456789abcdef"[(bits >> shift) & 15u];
+                }
+            }
+            if (std::none_of(st.messages.begin(), st.messages.end(),
+                             [&](const BusMessage& m) { return m.id == candidate; })) {
+                id = std::move(candidate);
+                return Status::Ok();
+            }
+        }
+    } catch (const std::exception&) {
+        return Status::Refused("message_id_unavailable", "cannot generate a message id", "retry the send");
+    }
+    return Status::Refused("message_id_collision", "cannot allocate a unique message id", "retry the send");
 }
 
 bool default_relies_on(const BusState& st, const std::string& ai, const std::string& collaborator) {
@@ -119,7 +153,7 @@ void push_nexus_notice(BusState& st, std::string_view to_ai, std::string_view su
                        std::string_view body, std::uint64_t now_ms, bool from_timer) {
     BusMessage notice;
     notice.seq = st.next_seq++;
-    notice.id = build_message_id(0, notice.seq);
+    notice.id = internal_message_id(notice.seq);
     notice.sent_at_ms = now_ms;
     notice.from_server = st.server_guid;
     notice.from_ai = "nexus";
@@ -814,7 +848,7 @@ SendReceipt BusEngine::send(const SendRequest& req) {
                 if (!req.upstream_id.empty()) st.seen_upstream_ids.insert(req.upstream_id);
                 pending_outside_endpoint = target.bridge_endpoint;
                 pending_outside_seq = st.next_seq++;
-                return Status::Ok();
+                return build_message_id(st, req.from_session, pending_outside_seq, rc.message_id);
             } else {
                 pending_outside_endpoint.clear();
                 pending_outside_seq = 0;
@@ -824,7 +858,7 @@ SendReceipt BusEngine::send(const SendRequest& req) {
 
             BusMessage msg;
             msg.seq = st.next_seq++;
-            msg.id = build_message_id(req.from_session, msg.seq);
+            if (auto result = build_message_id(st, req.from_session, msg.seq, msg.id); !result.ok) return result;
             msg.upstream_id = req.upstream_id;
             msg.sent_at_ms = now_ms;
             msg.from_server = st.server_guid;
@@ -904,7 +938,6 @@ SendReceipt BusEngine::send(const SendRequest& req) {
         if (!rst.ok) return fail(rst);
         rc.status = Status::Ok();
         rc.seq = pending_outside_seq;
-        rc.message_id = build_message_id(req.from_session, rc.seq);
         rc.sent_at_ms = now_ms;
         rc.stage = MessageStage::Queued;
         rc.outside_bridge = true;

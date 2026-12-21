@@ -74,6 +74,7 @@ bool Supervisor::crash_loop_reached(std::int64_t) { return static_cast<int>(lg_c
 void Supervisor::transition_rescue(const std::string& build_id, const std::string& reason, bool persist_record) { stop_and_revoke(cand_pair_); stop_and_revoke(lg_pair_);
     active_pair_ = 0; lg_idle_ = false; clear_cand_state();
     rollback_window_handover_.clear();
+    unsaved_server_handover_.clear();
     lg_pending_surface_ = 0; lg_has_new_surface_ = false; restart_ready_to_present_ = false; presented_surface_ = 0; peer_.switch_presentation(0, 0, ++record_.next_frame_seq);
     record_.probation.clear(); record_.rescue_build = build_id; record_.rescue_reason = reason; if (persist_record) (void)save_record_durable();
     pending_start_fail_.clear();
@@ -81,6 +82,7 @@ void Supervisor::transition_rescue(const std::string& build_id, const std::strin
 
 void Supervisor::advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now) { ManifestInfo failing_mf{};
     rollback_window_handover_.clear();
+    unsaved_server_handover_.clear();
     const bool have_failing_mf = !failing_id.empty() && read_manifest(failing_id, failing_mf).ok();
     if (!failing_id.empty()) { erase_str(record_.good_ring, failing_id);
         if (record_.last_good == failing_id) record_.last_good.clear();
@@ -113,6 +115,7 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
     stop_and_revoke(cand_pair_); stop_and_revoke(lg_pair_);
     active_pair_ = 0; lg_idle_ = false; clear_cand_state();
     rollback_window_handover_.clear();
+    unsaved_server_handover_.clear();
     if (options_.emergency_fd_reserve > 0) (void)fd_reserve_.reserve(options_.emergency_fd_reserve);
     SupervisorRecord loaded;
     Status s = store_.load(loaded);
@@ -144,7 +147,8 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
 
 void Supervisor::begin_restart_last_good(const std::string& reason, std::int64_t now) { (void)reason; const PairId pid = next_pair_id_++;
     Status s = peer_.start_pair_with_window_handover(pid, record_.last_good, app_dir(record_.last_good),
-                                                     record_.handover, rollback_window_handover_,
+                                                     unsaved_server_handover_.empty() ? record_.handover : unsaved_server_handover_,
+                                                     rollback_window_handover_,
                                                      options_.candidate_limits);
     if (!s.ok()) {
         // A start that fails is a failed restart, judged at the next step as one is (fail_restart_last_good): tried
@@ -192,33 +196,61 @@ Status Supervisor::swap(const std::string& build_id) { if (Status vs = validate_
     const std::int64_t now = monotonic_now_ms();
     const auto prev_ho = record_.handover;
     const auto prev_held = record_.held_ids;
-    std::vector<std::uint8_t> window_handover;
-    if (lg_pair_ != 0) {
+    swap_from_running_ = lg_pair_ != 0;
+    terminal_drain_ = false;
+    rollback_window_handover_.clear();
+    auto abort_swap = [&](const Status& failure) {
+        if (terminal_drain_) begin_restart_last_good(failure.what, monotonic_now_ms());
+        else rollback_window_handover_.clear();
+        return failure;
+    };
+    if (swap_from_running_) {
         std::vector<std::uint8_t> server_handover;
-        if (peer_.request_pair_handover(lg_pair_, server_handover, window_handover).ok()) {
-            if (!server_handover.empty()) record_.handover = std::move(server_handover);
-        } else {
-            window_handover.clear();
+        s = peer_.request_pair_handover(lg_pair_, server_handover, rollback_window_handover_);
+        terminal_drain_ = peer_.terminal_handover(lg_pair_);
+        if (terminal_drain_) {
+            // A terminal drain is planned retirement, never a last-good crash.
+            // Keep both transfers available for recovery before any fallible step.
+            stop_and_revoke(lg_pair_);
+            active_pair_ = 0;
+            lg_pending_surface_ = 0;
+            lg_has_new_surface_ = false;
+            if (!s.ok()) unsaved_server_handover_ = std::move(server_handover);
         }
+        if (!s.ok()) return abort_swap(s);
+        if (!server_handover.empty()) record_.handover = std::move(server_handover);
     }
     record_.held_ids = held_.list_held();
     record_.probation = build_id;
     s = save_record_durable();
-    if (!s.ok()) { record_.probation.clear(); record_.handover = prev_ho; record_.held_ids = prev_held; return s; }
+    if (!s.ok()) {
+        if (terminal_drain_) unsaved_server_handover_ = std::move(record_.handover);
+        record_.probation.clear();
+        record_.handover = prev_ho;
+        record_.held_ids = prev_held;
+        return abort_swap(s);
+    }
 
     const PairId cid = next_pair_id_++;
     // Window drafts belong to this live transfer, outside the durable boot record.
     s = peer_.start_pair_with_window_handover(cid, build_id, app_dir(build_id), record_.handover,
-                                              window_handover, options_.candidate_limits);
-    if (!s.ok()) { add_shun(build_id, "failed to start: " + s.what, now);
-        record_.probation.clear(); (void)save_record_durable();
-        return s; } if (!(s = held_.lend_to(cid)).ok()) { PairId p = cid; stop_and_revoke(p);
+                                              rollback_window_handover_, options_.candidate_limits);
+    if (!s.ok()) {
+        add_shun(build_id, "failed to start: " + s.what, now);
+        record_.probation.clear();
+        (void)save_record_durable();
+        return abort_swap(s);
+    }
+    if (!(s = held_.lend_to(cid)).ok()) {
+        PairId p = cid;
+        stop_and_revoke(p);
         add_shun(build_id, "failed to lend held processes: " + s.what, now);
-        record_.probation.clear(); (void)save_record_durable();
-        return s; } clear_cand_state(); cand_pair_ = cid; cand_id_ = build_id;
+        record_.probation.clear();
+        (void)save_record_durable();
+        return abort_swap(s);
+    }
+    clear_cand_state(); cand_pair_ = cid; cand_id_ = build_id;
     check_ = CheckState{}; check_.started_ms = cand_srv_hb_ms_ = cand_win_hb_ms_ = now;
-    swap_from_running_ = (lg_pair_ != 0);
-    rollback_window_handover_ = std::move(window_handover);
     phase_ = Phase::checking; emit(Step::start_swap, build_id, true); return Status{}; }
 
 Status Supervisor::rollback_to(const std::string& build_id) { sync_external_shuns();
@@ -272,7 +304,7 @@ void Supervisor::fail_checking_candidate(const std::string& reason, Step obs_ste
         emit(Step::lg_idle_crash, record_.last_good);
     }
     if (lg_pair_ == 0) {
-        if (!rollback_window_handover_.empty() && !record_.last_good.empty()) {
+        if ((terminal_drain_ || !rollback_window_handover_.empty()) && !record_.last_good.empty()) {
             if (Status s = save_record_durable(); s.ok()) {
                 active_pair_ = 0;
                 begin_restart_last_good(reason, now);
@@ -617,6 +649,11 @@ void Supervisor::perform_frame_rollback(std::int64_t now) {
         activate_lg(lg_surface_, now);
         emit(Step::frame_rollback, record_.last_good);
         peer_.send_frame_tick(lg_pair_, record_.next_frame_seq);
+    } else if (terminal_drain_ && !record_.last_good.empty()) {
+        active_pair_ = 0;
+        (void)save_record_durable();
+        begin_restart_last_good(failed_why, now);
+        emit(Step::frame_rollback, record_.last_good);
     } else if (!swap_from_running_ || record_.last_good.empty()) {
         active_pair_ = 0; transition_rescue(failed_id, failed_why); emit(Step::frame_rollback, record_.last_good);
     } else {
@@ -638,6 +675,7 @@ void Supervisor::perform_restart_present(std::int64_t now) {
     if (!restart_ready_to_present_ || lg_pair_ == 0) return;
     if (Status s = held_.activate(lg_pair_); !s.ok()) { fail_restart_last_good("failed to activate held processes: " + s.what, now); return; }
     rollback_window_handover_.clear();
+    unsaved_server_handover_.clear();
     lg_surface_ = check_.surface_handle; restart_ready_to_present_ = false;
     activate_lg(lg_surface_, now);
     emit(Step::lg_restart_present, record_.last_good);

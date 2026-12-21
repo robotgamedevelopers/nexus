@@ -5526,6 +5526,7 @@ void test_terminal_projection_persists_until_next_turn() {
     reopen(); // Cold recovery rewrites records that had a live driver.
     check_failure();
     check_empty("old");
+    CHECK(mgr->session("old")->global_id == "terminal-server.old");
     check_empty("malformed");
     CHECK(mgr->session("zero")->last_exit_status == 0);
     CHECK(mgr->corrupt_sessions().empty());
@@ -6584,6 +6585,60 @@ void test_handover_keeps_only_a_matching_decision() {
     std::printf("  PASS test_handover_keeps_only_a_matching_decision\n");
 }
 
+void test_swap_validates_session_identity_and_launch_settings() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "swap-identity", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g", "/srv", mgr).is_ok());
+    const std::string kind(DriverSessionManager::kSessionKind);
+    std::map<std::string, HandoverProcessState> held;
+    SessionConfig cfg;
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    cfg.model = "first";
+    cfg.max_subagents = 7;
+    cfg.net_tcp = std::vector<std::string>{"443", "8443"};
+    for (const std::string id : {"good", "foreign", "thread", "limit", "model"}) {
+        cfg.session_id = id;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt(id, "work").is_ok());
+        CHECK(mgr->begin_mcp_wait(id, "waiting").is_ok());
+        CHECK(mgr->detach_session_for_handover(id, held[id]).is_ok());
+        CHECK(!mgr->session(id)->driver_alive && mgr->session(id)->durable_live);
+        if (id == "good") continue;
+        const auto record = store->get(kind, id);
+        CHECK(record.has_value());
+        JsonValue doc;
+        CHECK(parse_json(std::string(record->value.begin(), record->value.end()), doc).is_ok());
+        auto& obj = *doc.as_object_mut();
+        if (id == "foreign") obj["global_id"] = "another-server.foreign";
+        if (id == "thread") obj["vendor_session_id"] = "another-thread";
+        if (id == "limit") obj["max_subagents"] = JsonValue(3);
+        if (id == "model") obj["model"] = "second";
+        const auto json = doc.dump();
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(kind, id, st::Bytes(json.begin(), json.end()), st::SchemaVersion{1, 1, 1});
+        }).is_ok());
+    }
+    mgr.reset();
+    CHECK(open_swap_test_mgr(*store, host, "g", "/srv", held, mgr).is_ok());
+    const auto* good = mgr->session("good");
+    CHECK(good && good->driver_alive && good->open_turn == 1 && good->mcp_wait_active);
+    CHECK(good->config.max_subagents == 7 && good->config.net_tcp == cfg.net_tcp);
+    CHECK(mgr->driver_pid("good") == held.at("good").pid);
+    CHECK(!mgr->session("foreign") && !store->get(kind, "foreign"));
+    CHECK(mgr->corrupt_sessions().size() == 1 && mgr->corrupt_sessions().front().key == "foreign");
+    for (const std::string id : {"thread", "limit", "model"}) {
+        const auto* cut = mgr->session(id);
+        CHECK(cut && cut->driver_down && !cut->driver_alive && !cut->durable_live);
+        CHECK(mgr->driver_pid(id) == -1 && cut->open_turn == 0 && cut->return_owed == 1);
+        CHECK(!cut->mcp_wait_active && cut->mcp_wait_nonce.empty() && cut->mcp_wait_tool.empty());
+    }
+}
+
 void test_swap_recovers_lost_or_refused_driver() {
     for (bool adoption_refused : {false, true}) {
         st::MemFs mem;
@@ -7209,6 +7264,7 @@ int main(int argc, char** argv) {
             test_admin_from_authority_not_record();
             test_live_driver_restarts_when_its_wall_changes();
             test_handover_keeps_only_a_matching_decision();
+            test_swap_validates_session_identity_and_launch_settings();
             CHECK(g_checks.load() > 0);
             std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
             return 0;
@@ -7284,6 +7340,7 @@ int main(int argc, char** argv) {
         test_admin_from_authority_not_record();
         test_live_driver_restarts_when_its_wall_changes();
         test_handover_keeps_only_a_matching_decision();
+        test_swap_validates_session_identity_and_launch_settings();
         test_swap_recovers_lost_or_refused_driver();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();

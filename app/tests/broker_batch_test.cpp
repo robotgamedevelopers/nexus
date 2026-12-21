@@ -74,7 +74,23 @@ int main() {
     });
     broker::McpServer server(std::move(config));
     constexpr auto list = R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})";
-    CHECK(server.handle_json(parent, list).find("nexus_child_batch") != std::string::npos);
+    broker::JsonValue listing;
+    std::string why;
+    CHECK(broker::parse_json(server.handle_json(parent, list), listing, why));
+    const auto* result = listing.find("result");
+    const auto* tools = result ? result->find("tools") : nullptr;
+    CHECK(tools && tools->is_array());
+    bool listed = false;
+    for (const auto& tool : tools->array_val) {
+        std::string name;
+        if (!tool.get_string("name", name) || name != "nexus_child_batch") continue;
+        const auto* schema = tool.find("inputSchema");
+        const auto* properties = schema ? schema->find("properties") : nullptr;
+        const auto* tasks = properties ? properties->find("tasks") : nullptr;
+        CHECK(tasks && tasks->find("items") && !tasks->find("maxItems"));
+        listed = true;
+    }
+    CHECK(listed);
     auto child = parent;
     child.is_child = true;
     auto other = parent;
@@ -115,6 +131,19 @@ int main() {
                [&](std::string reply) { immediate = std::move(reply); }).empty());
     CHECK(result_text(immediate, 10).find("cancelled by parent") != std::string::npos);
     CHECK(!result_text(call(server, parent, 11, R"({"action":"submit","tasks":[]})"), 11, true).empty());
+
+    // Submission size and worker concurrency are independent. Exercise the MCP path as well as
+    // the direct runner test, keeping one worker live and all other jobs queued.
+    std::string many = R"({"action":"submit","tasks":[)";
+    for (int i = 0; i < 1500; ++i) {
+        if (i) many += ',';
+        many += R"({"prompt":"solve"})";
+    }
+    many += "]}";
+    CHECK(result_text(call(server, parent, 13, many), 13).find("1500 accepted, 0 refused") != std::string::npos);
+    CHECK(workers.live() == 1 && runner.state().counts().queued == 1499);
+    CHECK(result_text(call(server, parent, 14, R"({"action":"cancel"})"), 14).find("1 running stopped") != std::string::npos);
+    CHECK(workers.live() == 0 && runner.state().counts().queued == 0);
 
     live = false;
     CHECK(call(server, parent, 12, R"({"action":"status"})").find("unknown tool: nexus_child_batch") != std::string::npos);

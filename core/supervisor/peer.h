@@ -48,6 +48,7 @@ public:
     void set_idle(PairId pair, bool idle) override;
     void poll_events(std::vector<AppEvent>& out) override;
     bool pair_alive(PairId pair) const override;
+    bool terminal_handover(PairId pair) const override;
     void send_input(PairId pair, const interface::Message& message) override;
     void set_held(held::Manager& manager, const ManagerHeldHost& host) {
         held_ = &manager;
@@ -68,16 +69,20 @@ private:
         int unanswered = 0;
         std::uint64_t round = 0;
         std::vector<std::uint8_t> handover;
+        bool drain_pending = false;
         bool handed_over = false;
+        Status drain_result;
     };
     struct Pair {
         std::string build_id;
         Side sides[2];
+        bool terminal_server = false;
+        bool server_retired = false;
     };
 
     Status start_side(PairId pair, Pair& p, int r, const std::string& build_id,
                       const std::vector<std::uint8_t>& handover, const platform::ResourceLimits& limits);
-    void pump(PairId pair, Pair& p, std::int64_t now);
+    void pump(PairId pair, Pair& p, std::int64_t now, bool awaiting_drain = false);
     void ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known = nullptr);
     void push(PairId pair, int r, AppEvent::Kind kind);
     static void stop(Pair& p);

@@ -120,9 +120,14 @@ void ServerSync::set_active_connection(std::uint64_t conn_id) {
     active_conn_id_ = (conn_id == 0) ? 1ULL : conn_id;
 }
 
+std::uint64_t ServerSync::current_link_unlocked() const {
+    if (const auto id = transport_.connection_id()) return id;
+    return active_conn_id_ ? active_conn_id_ : 1;
+}
+
 Status ServerSync::check_and_bind_connection_unlocked(const std::string& client_id) {
     if (client_id.empty()) return Status::make(Code::Refused, "empty client_id");
-    const std::uint64_t conn_id = (transport_.connection_id() != 0) ? transport_.connection_id() : active_conn_id_;
+    const std::uint64_t conn_id = current_link_unlocked();
     if (auto cit = conn_to_client_.find(conn_id); cit != conn_to_client_.end()) {
         if (cit->second != client_id) {
             emit_sync_error(Code::Refused, "client_id mismatch on bound connection");
@@ -262,6 +267,7 @@ bool ServerSync::enter_epoch_unlocked(ClientSession& client, const std::string& 
         client.spillover_acks.clear();
         client.touch = 0;
         client.drained = 0;
+        if (stream_client_ == client_id) stream_client_.clear();
         client.hello_seen = false;
         client.parked.clear();
         client.parked_bytes = 0;
@@ -709,7 +715,7 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     // anything newer on sync.state). Commands that reached this server before it and were ahead
     // of the record run now, in the order they came, judged against the watermark.
     if (client.client_epoch == 0 || has_watermark) client.hello_seen = true;
-    stream_client_ = client_id;
+    if (client.hello_seen) stream_client_ = client_id;
     return replay_parked_unlocked(client);
 }
 
@@ -756,27 +762,22 @@ void ServerSync::flush_outbox_unlocked() {
 
 // The window has stopped reading: drop the link with the reason, and forget what was held for
 // it and what was half read from it (the window resends its unanswered commands and says hello
-// on the next link), and unbind its connection. Sessions, their dedup and their held commands stay. The queues and buffers
-// are emptied in place: callers up the stack may hold references to them.
+// on the next link), and unbind its connection. Keep session dedup across reconnects.
 Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
     char why[200];
     std::snprintf(why, sizeof why,
                   "sync outbox would hold %zu bytes, past max_outbox_bytes=%zu: the window is not reading; "
                   "dropping the link",
                   would_hold, opts_.max_outbox_bytes);
-    for (auto& [ch, q] : outbox_) q.clear();
-    outbox_bytes_ = 0;
-    for (auto& [ch, fb] : rx_frames_) fb.buf.clear();
-    stalled_cmd_.reset();
+    clear_link_buffers_unlocked();
     // The connection is gone with the link: the next one may bind whichever client_id it carries.
-    const std::uint64_t conn_id = (transport_.connection_id() != 0) ? transport_.connection_id() : active_conn_id_;
+    const std::uint64_t conn_id = current_link_unlocked();
     if (auto it = conn_to_client_.find(conn_id); it != conn_to_client_.end()) {
         if (auto lit = live_client_to_conn_.find(it->second); lit != live_client_to_conn_.end() && lit->second == conn_id) {
             live_client_to_conn_.erase(lit);
         }
         conn_to_client_.erase(it);
     }
-    stream_client_.clear();
     ++links_dropped_;
     std::fprintf(stderr, "nexus sync: %s\n", why);
     transport_.drop_link(why);
@@ -1083,9 +1084,18 @@ Status ServerSync::pump_channel(const std::string& ch) {
 
 void ServerSync::clear_link_buffers_unlocked() {
     stream_client_.clear();
-    outbox_.clear();
+    // A dropped link may still have references to these queues on the call stack.
+    for (auto& [ch, q] : outbox_) q.clear();
     outbox_bytes_ = 0;
-    rx_frames_.clear();
+    for (auto& [ch, fb] : rx_frames_) fb.buf.clear();
+    // The window resends unanswered commands. Never judge an old link's held
+    // commands against a later hello, even for the same client and epoch.
+    for (auto& [id, client] : clients_) {
+        client.hello_seen = false;
+        client.last_transcript.reset();
+        client.parked.clear();
+        client.parked_bytes = 0;
+    }
     stalled_cmd_.reset();
     buffered_conn_id_ = 0;
 }
@@ -1093,16 +1103,14 @@ void ServerSync::clear_link_buffers_unlocked() {
 Status ServerSync::tick() {
     std::lock_guard<std::mutex> g(mu_);
     // The transport serves one link. Don't flush an old link's frames to its successor.
-    const auto link_id = transport_.connection_id();
-    const auto current_link = link_id ? link_id : active_conn_id_;
+    const auto current_link = current_link_unlocked();
     if (buffered_conn_id_ && buffered_conn_id_ != current_link) clear_link_buffers_unlocked();
     buffered_conn_id_ = current_link;
     flush_outbox_unlocked();
     Status s = pump_channel(kChannelState);
     if (!s.is_ok()) return s;
-    for (auto& [id, client] : clients_) {
-        (void)id;
-        s = replay_parked_unlocked(client);
+    if (auto it = clients_.find(stream_client_); it != clients_.end()) {
+        s = replay_parked_unlocked(it->second);
         if (!s.is_ok()) return s;
     }
     s = pump_channel(kChannelCmd);
@@ -1181,6 +1189,11 @@ Status ServerSync::save_handover(store::Bytes& out) const {
         w.u32(static_cast<std::uint32_t>(q.size()));
         for (const auto& f : q) w.bytes(f);
     }
+    // Optional server-only tail. The binding owns all buffered bytes, even
+    // when a command has arrived ahead of the hello that selects the view.
+    w.u64(buffered_conn_id_);
+    const auto bound = conn_to_client_.find(buffered_conn_id_);
+    w.str(bound == conn_to_client_.end() ? std::string{} : bound->second);
     w.u32(store::crc32c(w.out()));
     out = w.take();
     return Status::ok();
@@ -1292,18 +1305,41 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
             for (std::uint32_t j = 0; j < n && r.ok(); ++j) q.push_back(r.bytes());
         }
     }
+    std::uint64_t saved_link = 0;
+    std::string bound;
+    const bool has_link = r.ok() && !r.done();
+    if (has_link) {
+        saved_link = r.u64();
+        bound = r.str();
+    } else if (restored_clients.size() == 1) {
+        // Older handovers had no binding. Only a single session is unambiguous.
+        bound = restored_clients.begin()->first;
+    }
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt server handover");
 
     std::lock_guard<std::mutex> g(mu_);
     clients_ = std::move(restored_clients);
-    // A server-only handover keeps its window. With multiple saved sessions
-    // the old format cannot identify the live one, so wait for its hello.
-    stream_client_.clear();
-    if (clients_.size() == 1 && clients_.begin()->second.hello_seen)
-        stream_client_ = clients_.begin()->first;
-    const auto link_id = transport_.connection_id();
-    buffered_conn_id_ = link_id ? link_id : active_conn_id_;
     blobs_ = std::move(restored_blobs);
+    stream_client_.clear();
+    if (!active_conn_id_ && !transport_.connection_id()) active_conn_id_ = saved_link;
+    const auto current = current_link_unlocked();
+    const auto existing = conn_to_client_.find(current);
+    const auto owner = live_client_to_conn_.find(bound);
+    if ((has_link && saved_link != current) || (!has_link && clients_.size() > 1) ||
+        (existing != conn_to_client_.end() && existing->second != bound) ||
+        (owner != live_client_to_conn_.end() && owner->second != current)) {
+        // Different link or ambiguous legacy handover: retain dedup, wait
+        // for a new hello, and never flush another window's queued frames.
+        clear_link_buffers_unlocked();
+        return Status::ok();
+    }
+    if (!bound.empty()) {
+        conn_to_client_[current] = bound;
+        live_client_to_conn_[bound] = current;
+        if (const auto it = clients_.find(bound); it != clients_.end() && it->second.hello_seen)
+            stream_client_ = bound;
+    }
+    buffered_conn_id_ = current;
     stalled_cmd_ = std::move(restored_stalled);
     rx_frames_ = std::move(restored_rx);
     outbox_ = std::move(restored_outbox);

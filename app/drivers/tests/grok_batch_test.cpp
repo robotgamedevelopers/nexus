@@ -3,6 +3,7 @@
 // (MockProcessHost); the ledger is written in a private temporary directory.
 
 #include "grok_batch.h"
+#include "adapters.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -507,6 +508,16 @@ void test_session_params_have_name_and_env() {
     CHECK(s->get("args")->as_array()->size() == 2);
     CHECK(s->get("env") && s->get("env")->is_array());
     CHECK(acp_session_params("/h/room", nullptr).get("mcpServers")->as_array()->empty());
+
+    const HarnessAdapter parent(Harness::Grok);
+    JsonValue request;
+    CHECK(parse_json(parent.encode_session_open(1, "/h/room", "", true, {}, {}, &mcp), request).is_ok());
+    CHECK(request.get("params") && *request.get("params") == p);
+    CHECK(parse_json(parent.encode_session_open(2, "/h/room", "existing", false, {}, {}, &mcp), request).is_ok());
+    CHECK(request.get_str("method") == "session/load");
+    JsonValue expected = acp_session_params("/h/room", nullptr);
+    (*expected.as_object_mut())["sessionId"] = "existing";
+    CHECK(request.get("params") && *request.get("params") == expected);
 }
 
 // A Grok worker as the harness answers: session/new refused unless every McpServer has name, command, args and env

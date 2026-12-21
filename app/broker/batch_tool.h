@@ -8,7 +8,8 @@
 namespace nexus::app::broker {
 
 inline ToolSpec child_batch_tool_spec() {
-    // Keep in sync with the v1 entry in drivers/rpc/nexus_rpc/tools.json.
+    // v1 #2128 removed the 256-task submission cap. Its older tools.json and the 1.0.73 fixture
+    // still advertise maxItems. Only concurrency is limited, so clients must be able to submit a queue.
     ToolSpec spec{
         "nexus_child_batch",
         "Dispatch and track a flat batch of Grok nexus-worker child sessions (depth 1) with automatic refill, "
@@ -24,7 +25,6 @@ inline ToolSpec child_batch_tool_spec() {
         },
         "tasks": {
           "type": "array",
-          "maxItems": 256,
           "items": {
             "type": "object",
             "properties": {

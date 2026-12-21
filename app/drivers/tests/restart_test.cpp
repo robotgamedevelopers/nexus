@@ -9,6 +9,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -186,7 +187,11 @@ void test_restart_queues_person_prompt_for_replacement() {
     CHECK(r.mgr->start_driver("ada").is_ok());
     CHECK(r.mgr->submit_prompt("ada", "outgoing turn").is_ok());
     const auto outgoing = r.mgr->session("ada")->open_turn;
-    CHECK(r.mgr->restart_driver("ada", true, 1000).is_ok());
+    CHECK(r.mgr->submit_prompt("ada", "held mail", nullptr, true).is_ok());
+    std::string answer;
+    CHECK(r.mgr->restart_driver("ada", true, 1000, &answer).is_ok());
+    CHECK(answer.find("Peer mail stays held.") != std::string::npos);
+    CHECK(r.mgr->session("ada")->queue.size() == 1);
     CHECK(r.mgr->submit_prompt("ada", "replacement prompt").is_ok());
     proto::Error error;
     error.cause = "Not signed in";
@@ -199,6 +204,7 @@ void test_restart_queues_person_prompt_for_replacement() {
     CHECK(r.mgr->session("ada")->open_turn > outgoing);
     bool sent = false;
     for (const auto& write : r.written) {
+        CHECK(write.line.find("held mail") == std::string::npos);
         if (write.line.find("replacement prompt") == std::string::npos) continue;
         CHECK(write.spawned_then == 2);
         CHECK(!sent);
@@ -326,6 +332,19 @@ void test_restart_reaches_every_session_of_the_ai() {
     CHECK(r.mgr->start_driver("a2").is_ok());
     CHECK(r.mgr->start_driver("b1").is_ok());
     const std::int64_t bo = r.mgr->driver_pid("b1");
+    // A background task outlives the last completed turn. An idle stop still
+    // has to be a valid protocol message and reach the outgoing driver.
+    std::uint64_t previous_turn = 0;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(r.mgr->submit_prompt("a1", "work", &previous_turn).is_ok());
+        proto::Done finished;
+        finished.turn = previous_turn;
+        finished.outcome = proto::Outcome::Ok;
+        r.host.enqueue_stdout_all(proto::encode_driver_message(finished));
+        CHECK(r.mgr->poll_session("a1", 0, 1000).is_ok());
+    }
+    CHECK(previous_turn == 2);
+    CHECK(r.mgr->session("a1")->open_turn == 0);
     proto::ChildAgents kids;
     kids.count = 3;
     kids.labels = {"bench"};
@@ -344,6 +363,14 @@ void test_restart_reaches_every_session_of_the_ai() {
     CHECK(r.mgr->session("a1")->last_return_notice.find("- sub-agent or task \"bench\" of your harness: nexus ended its driver at ") != std::string::npos);
     CHECK(r.mgr->session("a2")->return_owed == 0);
     CHECK(r.stops_written() == 1);
+    CHECK(r.stop_written_while(3));
+    for (const auto& write : r.written) {
+        if (write.line.find("\"stop\"") == std::string::npos) continue;
+        proto::ServerMessage msg;
+        CHECK(proto::decode_server_message(write.line, msg).is_ok());
+        const auto* stop = std::get_if<proto::Stop>(&msg);
+        CHECK(stop && stop->turn == previous_turn);
+    }
     CHECK(r.mgr->session("a1")->last_return_notice.find("2 unnamed sub-agents or tasks") != std::string::npos);
 
     std::uint64_t turn = 0;
