@@ -7,6 +7,7 @@
 #include "codec.h"
 #include "status.h"
 #include "store.h"
+#include "ui_bundle.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -251,6 +252,8 @@ public:
     ServerSync(const ServerSync&) = delete;
     ServerSync& operator=(const ServerSync&) = delete;
 
+    // Publish the applied policy on opted-in links. Null withdraws the bundle.
+    Status set_ui_bundle(UiBundleRef bundle);
     void set_command_handler(CommandHandler handler);
     [[nodiscard]] Status bind_connection(std::uint64_t conn_id, const std::string& client_id);
     void unbind_connection(std::uint64_t conn_id);
@@ -347,6 +350,9 @@ private:
     ChannelTransport& transport_;
     ServerOptions opts_;
     CommandHandler cmd_handler_;
+    UiBundleRef ui_bundle_;
+    UiBundleLink ui_link_;
+    std::string ui_sent_stamp_;
     mutable std::mutex mu_;
     bool started_ = false;
     store::WatcherId watcher_id_ = 0;
@@ -389,6 +395,10 @@ struct WindowOptions {
     SyncObserver* observer = nullptr;
     TranscriptView view = TranscriptView::Full;
     bool durable_commands = false; // The window advances both limits after checkpoint persistence.
+    // Supply both to opt in. The stamp is read under the window lock before Hello
+    // (no reentry). Delivery runs after unlocking on the tick thread, even hidden.
+    std::function<std::string()> ui_bundle_stamp{};
+    std::function<void(const UiBundleRef&)> ui_bundle_arrived{};
 };
 
 struct CommandCheckpointRange {
@@ -491,6 +501,7 @@ private:
 
     ChannelTransport& transport_;
     WindowOptions opts_;
+    std::vector<UiBundleRef> queued_bundles_;
     mutable std::mutex mu_;
     bool needs_hello_ = true;
     bool force_snapshot_on_hello_ = false;

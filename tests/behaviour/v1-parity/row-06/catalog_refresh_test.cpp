@@ -1,13 +1,7 @@
 // v1 parity, PORTS row 6 (v1.0.72, PR #1733): one model-catalog refresh rule for all five harnesses.
 //
-// Drives v2's catalog home (app/drivers/adapters.{h,cpp}: ModelCatalogStore save/load/needs_refresh) with v1's shared
-// corpus (tests/fixtures/v1-parity/row-06/catalog_cases.json) on claude, codex, muse, grok and antigravity, and checks
-// that each session start makes v1's decision: reuse the seeded discovery, or rediscover.
-//
-// It uses only what v2 offers today. Where v2 has no input for a v1 trigger (an account, the /update refresh
-// generation, the driver's format stamp), the case runs the same steps without it, and the line it prints names the
-// missing input. Expected on v2 at 2542e007f: 10 of 35 pass ("reuse before expiry" and "expire at one day" on every
-// harness), 25 fail.
+// Exercise ModelCatalogStore::refresh with v1's shared corpus. Discovery always reports the
+// original model, so count calls and check the persisted timestamp independently of the result.
 //
 // Usage: v1_parity_row06_test [fixture.json]. Exit 0 only when all 35 match v1.
 
@@ -40,17 +34,6 @@ struct Case {
     std::string update; // "", "before", "during"
     bool refresh = false;
 };
-
-// What the v1 rule needs from a session start that v2's ModelCatalogStore cannot be given today.
-std::string missing_inputs(const Case& c) {
-    std::string out;
-    auto add = [&](const char* s) { out += out.empty() ? s : std::string(", ") + s; };
-    if (c.other_account) add("per-account catalog (load/save keyed by harness only)");
-    if (!c.update.empty()) add("refresh generation captured before initialize (/update marker)");
-    if (c.old_format) add("driver format stamp on the catalog row");
-    if (c.age_s < 0) add("clock-moved-back counts as stale (needs_refresh returns false when now < refreshed_at)");
-    return out;
-}
 
 } // namespace
 
@@ -105,7 +88,7 @@ int main(int argc, char** argv) {
     int passed = 0, failed = 0;
     for (Harness h : harnesses) {
         for (const Case& c : cases) {
-            // Seed: account "one" discovered seed_model at seed_ms (v2: one row per harness).
+            // Each session starts with a fresh store and one prior discovery.
             st::MemFs mem;
             std::unique_ptr<st::Store> store;
             if (!st::Store::open(mem, "row06", st::OpenOptions{}, store).is_ok()) {
@@ -114,6 +97,8 @@ int main(int argc, char** argv) {
             }
             HarnessCatalog seed;
             seed.harness = h;
+            seed.account = "one";
+            if (c.old_format) seed.format = 0;
             seed.refreshed_at_ms = seed_ms;
             CatalogModelEntry m;
             m.id = seed_model;
@@ -123,29 +108,68 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "row-06: seed save failed\n");
                 return 2;
             }
-            // oldFormat: v1 strips the row's format stamp here; a v2 row has none to strip.
-            // update before/during: v1 writes the refresh-generation marker around the capture; v2 takes no generation.
-            // otherAccount: v1 starts on account "two"; v2 loads by harness alone.
-            const std::uint64_t now_ms = static_cast<std::uint64_t>(static_cast<std::int64_t>(seed_ms) + c.age_s * 1000);
-            std::optional<HarnessCatalog> current;
-            if (!ModelCatalogStore::load(*store, h, current).is_ok()) {
-                std::fprintf(stderr, "row-06: load failed\n");
+            const std::string account = c.other_account ? "two" : "one";
+            if (c.update == "before" && !ModelCatalogStore::mark_due(*store, h).is_ok()) {
+                std::fprintf(stderr, "row-06: update before start failed\n");
                 return 2;
             }
-            const bool v2_refresh = ModelCatalogStore::needs_refresh(current, now_ms);
-            // v1 returns the seeded model whether or not it refreshes (discovery returns the same list).
+            const auto captured = ModelCatalogStore::generation(*store, h);
+            if (c.update == "during" && !ModelCatalogStore::mark_due(*store, h).is_ok()) {
+                std::fprintf(stderr, "row-06: update during start failed\n");
+                return 2;
+            }
+            const std::uint64_t now_ms = static_cast<std::uint64_t>(static_cast<std::int64_t>(seed_ms) + c.age_s * 1000);
+            int calls = 0;
+            const auto discover = [&](HarnessCatalog& result) {
+                ++calls;
+                result = seed;
+                return Status::ok();
+            };
+            std::optional<HarnessCatalog> current;
+            const bool refresh_ok = ModelCatalogStore::refresh(*store, h, account, captured, now_ms,
+                                                                discover, current).is_ok();
             const bool model_ok = current && !current->models.empty() && current->models.front().id == want_model;
-            const bool ok = v2_refresh == c.refresh && model_ok;
+            std::optional<HarnessCatalog> saved;
+            const auto expected_ms = c.refresh ? now_ms : seed_ms;
+            const bool saved_ok = ModelCatalogStore::load(*store, h, account, saved).is_ok() && saved &&
+                                  saved->refreshed_at_ms == expected_ms && saved->account == account &&
+                                  saved->generation == captured && saved->format == 1 &&
+                                  !saved->models.empty() && saved->models.front().id == want_model;
+            bool isolation_ok = true;
+            if (c.other_account) {
+                std::optional<HarnessCatalog> original;
+                isolation_ok = ModelCatalogStore::load(*store, h, "one", original).is_ok() && original &&
+                               original->account == "one" && original->refreshed_at_ms == seed_ms;
+            }
+            if (c.update == "during") {
+                // A second update races with the next discovery itself. Its late result
+                // must not replace the prior success or consume the newer marker.
+                const auto next = ModelCatalogStore::generation(*store, h);
+                int races = 0;
+                const auto race = [&](HarnessCatalog& result) {
+                    ++races;
+                    result = seed;
+                    result.models.front().id = "obsolete";
+                    return ModelCatalogStore::mark_all_due(*store);
+                };
+                isolation_ok = ModelCatalogStore::refresh(*store, h, account, next, now_ms, race, current).is_ok() &&
+                               races == 1 && current && current->refreshed_at_ms == seed_ms &&
+                               ModelCatalogStore::load(*store, h, account, saved).is_ok() && saved &&
+                               saved->refreshed_at_ms == seed_ms && !saved->models.empty() &&
+                               saved->models.front().id == seed_model &&
+                               ModelCatalogStore::generation(*store, h) != next;
+            }
+            const bool ok = refresh_ok && calls == (c.refresh ? 1 : 0) && model_ok && saved_ok && isolation_ok;
             const std::string name(harness_name(h));
             if (ok) {
                 ++passed;
                 std::printf("PASS %-11s %-20s refresh=%d\n", name.c_str(), c.name.c_str(), c.refresh ? 1 : 0);
             } else {
                 ++failed;
-                const std::string why = missing_inputs(c);
-                std::printf("FAIL %-11s %-20s v1 refresh=%d, v2 refresh=%d%s%s%s\n", name.c_str(), c.name.c_str(),
-                            c.refresh ? 1 : 0, v2_refresh ? 1 : 0, model_ok ? "" : ", model differs",
-                            why.empty() ? "" : "; v2 lacks: ", why.c_str());
+                std::printf("FAIL %-11s %-20s expected calls=%d actual=%d%s%s%s\n", name.c_str(), c.name.c_str(),
+                            c.refresh ? 1 : 0, calls, refresh_ok ? "" : ", refresh failed",
+                            model_ok ? "" : ", model differs",
+                            saved_ok && isolation_ok ? "" : ", persisted catalog differs");
             }
         }
     }

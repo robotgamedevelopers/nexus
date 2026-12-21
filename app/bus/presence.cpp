@@ -594,6 +594,7 @@ void FriendNotes::returned(std::uint64_t now_ms, const std::string& sender, cons
         held.events.push_back(std::move(event));
         it = std::prev(held.events.end());
     }
+    it->immediate = true;
     ++it->returned;
     it->only = sender;
     it->line = to + " was removed from this nexus. " + std::to_string(it->returned) + " of your messages to it " +

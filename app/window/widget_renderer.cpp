@@ -614,25 +614,10 @@ void WidgetRenderer::paint_cursor(const WidgetNode& node, std::uint32_t idx, Rec
     const float lw = 17.3f * metrics.zoom_k;
     const float lh = 28.0f * metrics.zoom_k;
     const float gap = 4.0f * metrics.zoom_k;
-    auto measure_badge = [&](std::uint32_t over) noexcept -> float {
-        std::uint32_t digits = 1u;
-        for (std::uint32_t v = over; v >= 10u; v /= 10u) ++digits;
-        const float pw = std::max(28.0f * metrics.zoom_k,
-                                  static_cast<float>(1u + digits) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);
-        return pw + 2.0f * metrics.zoom_k;
-    };
-    KnightRiderLayout krl = compute_knight_rider_layout(
-        node.cursor_agents, r.w, lw, gap, metrics.scanner_share_percent, 0.0f, metrics.person_bubble_max_percent);
-    if (node.cursor_look == sync::CursorLook::Pulse && krl.clipped && krl.overflow_count > 0) {
-        for (int pass = 0; pass < 2; ++pass) {
-            const KnightRiderLayout next = compute_knight_rider_layout(
-                node.cursor_agents, r.w, lw, gap, metrics.scanner_share_percent,
-                measure_badge(krl.overflow_count), metrics.person_bubble_max_percent);
-            const bool same = (next.rendered_lamps == krl.rendered_lamps && next.above == krl.above);
-            krl = next;
-            if (same) break;
-        }
-    }
+    const auto strip = layout_activity_strip(node.cursor_agents, node.cursor_child_count, r.w,
+                                             metrics.zoom_k, metrics.scanner_share_percent,
+                                             metrics.person_bubble_max_percent);
+    const auto& krl = strip.layout;
     const std::uint32_t lamps = krl.rendered_lamps;
     const std::uint32_t active_lamp = static_cast<std::uint32_t>(anim_step % lamps);
     for (std::uint32_t l = 0; l < lamps; ++l) {
@@ -642,28 +627,15 @@ void WidgetRenderer::paint_cursor(const WidgetNode& node, std::uint32_t idx, Rec
         push_cmd(DrawCmd{DrawCmdKind::KnightRiderLamp, Rect{lx, r.y, lw, lh}, 3.36f * metrics.zoom_k, 1.0f,
                          node.style.accent_rgba, static_cast<std::uint32_t>(node.cursor_look), idx, l, glow, 0.0f, 0.0f, {}, TextAlign::Start});
     }
-    if (krl.clipped && krl.overflow_count > 0 && node.cursor_look == sync::CursorLook::Pulse) {
-        char* popup_buf = arena_.alloc_raw_array<char>(16);
-        std::string_view popup_sv;
-        if (popup_buf != nullptr) {
-            char rev[12]{};
-            std::size_t rlen = 0;
-            std::uint32_t v = krl.overflow_count;
-            do {
-                rev[rlen++] = static_cast<char>('0' + (v % 10u));
-                v /= 10u;
-            } while (v > 0 && rlen < sizeof(rev));
-            popup_buf[0] = '+';
-            for (std::size_t k = 0; k < rlen; ++k) {
-                popup_buf[1 + k] = rev[rlen - 1 - k];
-            }
-            popup_sv = std::string_view(popup_buf, 1u + rlen);
-        }
-        const float pill_w = std::max(28.0f * metrics.zoom_k,
-                                      static_cast<float>(popup_sv.size()) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);
-        const float pill_x = r.x + krl.bar_width_pt + 6.0f * metrics.zoom_k;
-        push_cmd(DrawCmd{DrawCmdKind::BadgePill, Rect{pill_x, r.y, pill_w, lh}, 6.0f * metrics.zoom_k, 0.0f,
-                         0x282A2EFFu, 0xAEB5BFFFu, idx, krl.overflow_count, 0.0f, 0.0f, 0.0f, popup_sv, TextAlign::Center});
+    if (!strip.badge.empty()) {
+        auto* buffer = arena_.alloc_raw_array<char>(strip.badge.size());
+        if (!buffer) return;
+        std::copy(strip.badge.begin(), strip.badge.end(), buffer);
+        const float x = r.x + krl.bar_width_pt + 6.0f * metrics.zoom_k;
+        const auto count = node.cursor_child_count ? node.cursor_child_count : krl.overflow_count;
+        push_cmd(DrawCmd{DrawCmdKind::BadgePill, Rect{x, r.y, strip.badge_width, lh}, 6.0f * metrics.zoom_k, 0.0f,
+                         0x282A2EFFu, 0xAEB5BFFFu, idx, count, 0.0f, 0.0f, 0.0f,
+                         std::string_view(buffer, strip.badge.size()), TextAlign::Center});
     }
 }
 
@@ -1115,7 +1087,7 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
 
     if (session_menu && !session_menu->rows.empty()) {
         constexpr std::uint32_t blue = 0x86C5FFFFu;
-        constexpr std::uint32_t grey = 0x777777FFu;
+        constexpr std::uint32_t grey = 0x999999FFu;
         constexpr std::uint32_t red = 0xEA3D38FFu;
         const WidgetStyle defaults;
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, session_menu->bounds, 10.0f, 0.0f,

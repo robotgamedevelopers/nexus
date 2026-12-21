@@ -1,6 +1,5 @@
 # v1 parity, PORTS row 6 (PR #1733): one catalog-refresh rule across the five harnesses.
-# Included from the root CMakeLists inside the UNIFIED (app/) block; see the README for the one-line hook.
-# Expected to fail on v2 today (10/35 pass); labelled v1-parity so per-commit CI can leave it out until the port lands.
+# The parity suite adds this directory when nexus_app_drivers_base is available.
 if(MSVC)
     set(v1_parity_row06_warnings /W4 /WX /permissive- /utf-8)
 else()
@@ -10,8 +9,9 @@ endif()
 add_executable(v1_parity_row06_test catalog_refresh_test.cpp)
 target_link_libraries(v1_parity_row06_test PRIVATE nexus_app_drivers_base)
 target_compile_options(v1_parity_row06_test PRIVATE ${v1_parity_row06_warnings})
-target_compile_definitions(v1_parity_row06_test PRIVATE
-    NEXUS_ROW06_FIXTURE="${PROJECT_SOURCE_DIR}/tests/fixtures/v1-parity/row-06/catalog_cases.json")
+set(row06_fixture "${PROJECT_SOURCE_DIR}/tests/fixtures/v1-parity/row-06/catalog_cases.json")
+target_compile_definitions(v1_parity_row06_test PRIVATE NEXUS_ROW06_FIXTURE="${row06_fixture}")
 
-add_test(NAME v1_parity_row06 COMMAND v1_parity_row06_test)
-set_tests_properties(v1_parity_row06 PROPERTIES LABELS "v1-parity;unit" TIMEOUT 30)
+add_test(NAME v1_parity_row06 COMMAND v1_parity_row06_test "${row06_fixture}")
+set_tests_properties(v1_parity_row06 PROPERTIES
+    REQUIRED_FILES "${row06_fixture}" LABELS "v1-parity;unit" TIMEOUT 30)

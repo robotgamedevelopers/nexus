@@ -84,7 +84,7 @@ void test_session_cursor_decoders_adversarial() {
         }
 
         // Wrong version & invalid SyncedTranscriptKind enum
-        for (std::uint8_t bad_ver : {static_cast<std::uint8_t>(0u), static_cast<std::uint8_t>(3u)}) {
+        for (std::uint8_t bad_ver : {static_cast<std::uint8_t>(0u), static_cast<std::uint8_t>(4u)}) {
             store_ns::Writer w;
             w.u8(bad_ver);
             w.u64(7u);
@@ -115,11 +115,13 @@ void test_session_cursor_decoders_adversarial() {
         rec.ai = "emma";
         rec.activity = sync_ns::Activity::Working;
         rec.active_agents = 3u;
+        rec.child_count = 2u;
         rec.credits_out = true;
         const store_ns::Bytes valid = sync_ns::encode_session_cursor_record(rec);
         sync_ns::SessionCursorRecord out{};
         CHECK(sync_ns::decode_session_cursor_record(valid, out));
         CHECK(out.session_id == 9u && out.ai == "emma" && out.credits_out);
+        CHECK(out.child_count == 2u);
 
         for (std::size_t cut = 0; cut < valid.size(); ++cut) {
             CHECK(!sync_ns::decode_session_cursor_record(store_ns::ByteSpan(valid.data(), cut), out));
@@ -150,6 +152,7 @@ void test_session_cursor_decoders_adversarial() {
             w.u8(0u);
             CHECK(sync_ns::decode_session_cursor_record(w.out(), out));
             CHECK(out.active_agents == sync_ns::kMaxActiveAgents);
+            CHECK(out.child_count == 0u);  // Legacy cursor has no child count.
         }
     }
 

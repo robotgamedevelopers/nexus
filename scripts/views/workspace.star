@@ -1,7 +1,7 @@
 """Scripting Layer S3: Tab Strip, Group Routing, Command Palette, Key Dispatcher, and Responsive Layout."""
 
 load("scripts/views/ui_dsl.star", "ui")
-load("scripts/views/theme.star", "resolve_theme")
+load("scripts/views/theme.star", "is_hex_color", "resolve_theme")
 
 GROUP_ORDER = ["dashboards", "ais", "terminals", "apps"]
 KIND_TO_GROUP = {
@@ -37,14 +37,14 @@ _SLASH_COMMANDS = {
     "/account": ("unavailable", 1),
     "/agents": ("agents", 0),
     "/clear": ("clear", 0),
-    "/close": ("unavailable", 1),
+    "/close": ("close", 1),
     "/compact": ("compact", 0),
     "/goal": ("goal", -1),
     "/help": ("help", 0),
     "/load": ("load", 0),
     "/logout": ("unavailable", 0),
     "/loud": ("loud", 0),
-    "/merge": ("unavailable", 0),
+    "/merge": ("merge", 0),
     "/name": ("name", -1),
     "/new": ("new", -1),
     "/quiet": ("quiet", 1),
@@ -82,7 +82,11 @@ def route_slash_command(text):
         return {"op": "notice", "args": ["/loud takes nothing after it: it turns sounds back on."]}
     if op == "account_hint":
         return {"op": "notice", "args": ["Use /account <email>."]}
-    if verb == "/close" and args and args != ["all"]:
+    if verb == "/merge" and args:
+        return {"op": "notice", "args": ["Use /merge on its own: it merges every session of this AI into one."]}
+    if verb == "/close" and args == ["all"]:
+        return {"op": "close_all", "args": []}
+    if verb == "/close" and args:
         return {"op": "notice", "args": ["/close takes nothing after it but all: /close all closes every session of this AI."]}
     if verb == "/logout" and args:
         return {"op": "notice", "args": ["/logout takes nothing after it: it logs out of this conversation's account."]}
@@ -147,6 +151,10 @@ def test_route_slash_command():
         ("/new", "new", []),
         ("/new two  words", "new", ["two words"]),
         ("/name clear", "name", ["clear"]),
+        ("/merge", "merge", []),
+        ("/merge all", "notice", ["Use /merge on its own: it merges every session of this AI into one."]),
+        ("/close", "close", []),
+        (" /close  all ", "close_all", []),
         ("/close confirm", "notice", ["/close takes nothing after it but all: /close all closes every session of this AI."]),
         ("/logout extra", "notice", ["/logout takes nothing after it: it logs out of this conversation's account."]),
         ("/tmp/example", "prompt", []),
@@ -538,6 +546,56 @@ def _theme_overrides(theme):
         "ui_palette.bg0": theme["palette"]["bg0"],
     }
 
+def _session_menu_dot(session, connected, theme):
+    # A lost link or an unheard session gets a solid grey menu light.
+    activity = session.get("activity")
+    look = "grey"
+    if connected and activity in ["idle", "busy", "working", "down"]:
+        look = ui.resolve_cursor_pip({
+            "open_turn": activity in ["busy", "working"],
+            "held": activity == "down",
+            "credits_out": session.get("credits_out", False),
+        })
+    tabs = theme["tab_style"]
+    ink = tabs["ink"]
+    if look == "pulse_blue":
+        scanner = theme["transcript_style"].get("scanner_ink")
+        ink = scanner if is_hex_color(scanner) else tabs["selected_fill"]
+    elif look == "red":
+        ink = "#ea3d38"
+    dot = ui.cursor_pip(look, size = "sm", key = "ws.session_menu.dot." + str(session["id"]))
+    dot["props"]["color"] = ink
+    return dot
+
+def _render_session_menu(state, active_id, theme):
+    sessions = {s["id"]: s for s in state.get("sessions", {}).get(active_id, [])}
+    connected = state.get("link") == "connected"
+    rows = []
+    for sid in sorted(sessions.keys(), reverse = True):
+        session = sessions[sid]
+        items = [
+            _session_menu_dot(session, connected, theme),
+            ui.text(session.get("label", ""), role = "label"),
+        ]
+        if session.get("shown", False):
+            items.append(ui.text("✓", role = "meta"))
+        rows.append(ui.row(items, key = "ws.session_menu.row." + str(sid)))
+    return ui.modal("Sessions", ui.column(rows), actions = [ui.action("ui.dismiss")], key = "ws.tab_menu_modal")
+
+def test_session_menu_exhaustion():
+    theme = resolve_theme()["theme"]
+    for activity, connected, expected in [
+        ("idle", True, "red"),
+        ("busy", True, "pulse_blue"),
+        ("working", True, "pulse_blue"),
+        ("down", True, "red"),
+        ("idle", False, "grey"),
+        (None, True, "grey"),
+    ]:
+        dot = _session_menu_dot({"id": 1, "activity": activity, "credits_out": True}, connected, theme)
+        if dot["props"]["look"] != expected:
+            fail("unexpected exhausted session dot for " + str(activity))
+
 def render_workspace(state, surfaces = [], palette_open = False, palette_query = "", theme_layer = {}):
     idiom = state.get("idiom", "desktop")
     if idiom not in ["desktop", "tablet", "phone"]:
@@ -618,6 +676,8 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
         children.append(ui.modal("Command Palette", pal_body, actions = [ui.action("palette.close")], open = True, key = "ws.palette_modal"))
     elif loader != None:
         children.append(_render_session_loader(loader))
+    elif active_tab_menu == "session_menu" and active_tab["kind"] == "ai":
+        children.append(_render_session_menu(state, active_id, theme))
     elif active_tab_menu:
         children.append(ui.modal(active_tab_menu, ui.text("Menu: " + active_tab_menu), actions = [ui.action("ui.dismiss")], open = True, key = "ws.tab_menu_modal"))
 

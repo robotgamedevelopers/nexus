@@ -27,6 +27,8 @@ enum class MsgType : std::uint8_t {
     // window -> server: client_id, client_epoch, acked watermark. Lets the server mark a dedup
     // record drained without waiting for a reconnect.
     CommandWatermark = 13,
+    // Opt-in extensions live outside the original contiguous message range.
+    UiBundle = 32,  // server -> window, raw bundle bytes on sync.state
 };
 
 // Also used when narrowing an existing replica while the next snapshot is in flight.

@@ -123,6 +123,19 @@ void run(const char* root) {
         require(!desk.window_sync()->get("roster", "archived:" + std::to_string(named)), "clear archive listing");
         require(desk.shell().draft_for_session(alpha.session_id).held_text == "keep while loading", "keep hold");
         require(host.spawned_specs().empty(), "loading a session starts no turn");
+
+        const auto restored = desk.tab("alpha");
+        require(restored.session_id == named, "loaded the intended session");
+        desk.type_and_submit(restored, "/close confirm");
+        require(desk.selected_session() == named &&
+                !desk.window_sync()->get("roster", "archived:" + std::to_string(named)),
+                "retired argument never archives a conversation");
+        desk.type_and_submit(restored, "/close");
+        require(desk.pump_until([&] {
+            return desk.selected_session() != named &&
+                   desk.window_sync()->get("roster", "archived:" + std::to_string(named)).has_value();
+        }), "close archives only the selected session and moves away");
+        require(host.spawned_specs().empty(), "closing an idle session starts no provider");
     }
 }
 

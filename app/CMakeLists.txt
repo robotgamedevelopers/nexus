@@ -123,6 +123,7 @@ if(NEXUS_UNIFIED_ENGINE)
     endif()
 
     add_subdirectory(store)
+    add_subdirectory(merge)
     add_subdirectory(vault)
     add_subdirectory(wall)
     add_subdirectory(users)
@@ -174,6 +175,7 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/starlark
         ${CMAKE_CURRENT_SOURCE_DIR}/ui_kit
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
+    target_link_libraries(nexus_app_engine PRIVATE nexus_app_merge)
     target_link_libraries(nexus_app_engine PUBLIC
         nexus_app_bridge
         nexus_app_runtime

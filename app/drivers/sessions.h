@@ -361,6 +361,9 @@ private:
         };
         std::deque<NoticeCut> notice_cuts;
         std::string startup_context;
+        std::uint64_t catalog_generation = 0;
+        std::uint64_t catalog_reply_id = 0;
+        bool catalog_listing = false;
         enum class CodexBoot { Ready, Initialize, OpenThread };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
@@ -406,6 +409,8 @@ private:
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
+    void request_catalog(Runtime& rt, std::uint64_t now_ms);
+    bool read_catalog_reply(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status steer_internal(const std::string& session_id, std::string text, bool person,
                           std::string* yield_notice_out, std::uint64_t now_ms, std::size_t queued_count);

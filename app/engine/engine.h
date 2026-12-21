@@ -159,6 +159,8 @@ void rasterize_rendered_frame(
     std::uint32_t canvas_rgba = 0x13161bffu);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
+class SessionMerge;
+
 class UnifiedServerEngine {
 public:
     explicit UnifiedServerEngine(EngineConfig cfg);
@@ -323,6 +325,7 @@ private:
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
+    std::unique_ptr<SessionMerge> merges_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;

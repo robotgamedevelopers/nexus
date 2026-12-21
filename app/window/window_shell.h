@@ -103,6 +103,10 @@ public:
                                                std::string brief);
     void on_ai_turn_finished(std::uint64_t session_id);
     [[nodiscard]] Status select_tab(std::uint64_t tab_id, double now_sec);
+    // Notification targets are live session IDs, independent of the active tab.
+    [[nodiscard]] bool show_notification_session(std::uint64_t session_id, double now_sec);
+    // The host supplies actual overlay visibility and keyboard ownership. Zero means no View.
+    [[nodiscard]] std::uint64_t attention_view(bool overlay_visible, bool has_keyboard) const noexcept;
     // The authoritative live sessions for one AI tab, in menu order. Empty means no active session.
     [[nodiscard]] Status set_tab_sessions(std::uint64_t tab_id, std::vector<std::uint64_t> session_ids);
     const std::vector<std::uint64_t>* tab_sessions(std::uint64_t tab_id) const noexcept;

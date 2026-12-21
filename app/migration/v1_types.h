@@ -141,6 +141,7 @@ struct V1Registry {
 struct V1Dashboard {
     std::string url;
     std::string name;
+    std::string id{}; // Empty selects the profile by tab name.
 };
 
 struct V1ServerSettings {

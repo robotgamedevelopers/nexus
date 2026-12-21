@@ -1,6 +1,8 @@
 // nexus core, layer 8: Linux Wayland (dlopen libwayland-client + libxkbcommon) & POSIX memfd/shm presenter.
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "window/internal.h"
+#include "window/hotkey_owner.h"
+#include "window/linux_portal.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -121,10 +123,17 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
                 if (!wl_surface_) close_wayland();
             } else api_.unload();
         }
+        if (register_overlay_portal(has_native_display() && reg_state_.shm, opts.overlay, opts.global_overlay_hotkey,
+                                    std::getenv("XDG_CURRENT_DESKTOP"), std::getenv("HYPRLAND_INSTANCE_SIGNATURE"),
+                                    std::getenv("SWAYSOCK"))) {
+            portal_ = std::make_unique<linux_portal::Portal>();
+        }
         return Status{};
     }
 
     void close_wayland() noexcept {
+        portal_.reset();
+        hidden_ = false;
         if (wl_buffer_) { api_.proxy_destroy(wl_buffer_); wl_buffer_ = nullptr; }
         if (wl_surface_) { api_.proxy_destroy(wl_surface_); wl_surface_ = nullptr; }
         if (reg_state_.shm) { api_.proxy_destroy(reg_state_.shm); reg_state_.shm = nullptr; }
@@ -185,20 +194,30 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
                 static_cast<std::int32_t>(b->width_px), static_cast<std::int32_t>(b->height_px), static_cast<std::int32_t>(b->stride), 0u);
             api_.proxy_destroy(pool);
             if (!next_buf) return Status{Code::os, 0, "linux present: wl_buffer creation failed"};
-            (void)api_.proxy_marshal_flags(wl_surface_, 1u, nullptr, 4u, 0u, next_buf, 0, 0);
-            (void)api_.proxy_marshal_flags(wl_surface_, 2u, nullptr, 4u, 0u, 0, 0, static_cast<std::int32_t>(b->width_px), static_cast<std::int32_t>(b->height_px));
-            (void)api_.proxy_marshal_flags(wl_surface_, 6u, nullptr, 4u, 0u);
-            (void)api_.display_flush(wl_display_);
             if (wl_buffer_) api_.proxy_destroy(wl_buffer_);
             wl_buffer_ = next_buf;
+            buffer_width_ = static_cast<std::int32_t>(b->width_px);
+            buffer_height_ = static_cast<std::int32_t>(b->height_px);
+            if (!hidden_) commit_overlay_buffer();
         }
         has_presented_ = true;
         return Status{};
     }
-    void clear_surface() noexcept override { has_presented_ = false; }
+    void clear_surface() noexcept override {
+        has_presented_ = false;
+        if (wl_buffer_) {
+            api_.proxy_destroy(wl_buffer_);
+            wl_buffer_ = nullptr;
+            commit_overlay_buffer();
+        }
+    }
 
     Status poll_events(WindowEvent*, std::size_t, std::size_t& out_count, WindowGeometry&) override {
         out_count = 0;
+        if (portal_ && portal_toggles_visibility(portal_->take())) {
+            hidden_ = !hidden_;
+            commit_overlay_buffer();
+        }
         if (wl_display_) { (void)api_.display_dispatch_pending(wl_display_); (void)api_.display_flush(wl_display_); }
         return Status{};
     }
@@ -211,7 +230,22 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
         return Status{};
     }
 
-private: WaylandApi api_{}; RegistryState reg_state_{};
+private:
+    // Detach to hide. Keep the latest frame, including replacements while
+    // hidden, so a second press can show it without waiting for a new frame.
+    void commit_overlay_buffer() {
+        wl_proxy* buffer = hidden_ ? nullptr : wl_buffer_;
+        (void)api_.proxy_marshal_flags(wl_surface_, 1u, nullptr, 4u, 0u, buffer, 0, 0);
+        if (buffer)
+            (void)api_.proxy_marshal_flags(wl_surface_, 2u, nullptr, 4u, 0u, 0, 0, buffer_width_, buffer_height_);
+        (void)api_.proxy_marshal_flags(wl_surface_, 6u, nullptr, 4u, 0u);
+        (void)api_.display_flush(wl_display_);
+    }
+
+    std::unique_ptr<linux_portal::Portal> portal_;
+    bool hidden_ = false;
+    std::int32_t buffer_width_ = 0, buffer_height_ = 0;
+    WaylandApi api_{}; RegistryState reg_state_{};
     wl_display* wl_display_ = nullptr;
     wl_proxy *wl_registry_ = nullptr, *wl_surface_ = nullptr, *wl_buffer_ = nullptr;
     void* xkb_ctx_ = nullptr; bool has_presented_ = false;

@@ -1445,12 +1445,25 @@ Status parse_v1_server_config(std::string_view text, V1ServerSettings& out) {
             else if (val == "off") out.mock_provider = false;
             else return Status::Corrupt("server/config: mock-provider must be on or off");
         } else if (key == "dashboard") {
-            const auto dsp = val.find_first_of(" \t");
+            std::string_view entry = val;
+            std::string_view id;
+            // Only a leading id= token is metadata. The label can contain id= too.
+            if (entry.substr(0, 3) == "id=") {
+                const auto end = entry.find_first_of(" \t");
+                if (end == std::string_view::npos || end == 3)
+                    return Status::Corrupt("server/config: dashboard needs id=<id> <url> <name>");
+                id = entry.substr(3, end - 3);
+                if (id.size() > 64 || id.find_first_not_of(
+                        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != std::string_view::npos)
+                    return Status::Corrupt("server/config: invalid dashboard id");
+                entry = trim_ws(entry.substr(end));
+            }
+            const auto dsp = entry.find_first_of(" \t");
             if (dsp == std::string_view::npos) return Status::Corrupt("server/config: dashboard needs <url> <name>");
-            const std::string_view url = val.substr(0, dsp);
-            const std::string_view name = trim_ws(val.substr(dsp + 1));
+            const std::string_view url = entry.substr(0, dsp);
+            const std::string_view name = trim_ws(entry.substr(dsp + 1));
             if (url.empty() || name.empty()) return Status::Corrupt("server/config: invalid dashboard entry");
-            out.dashboards.push_back({std::string(url), std::string(name)});
+            out.dashboards.push_back({std::string(url), std::string(name), std::string(id)});
         } else {
             return Status::Corrupt("server/config: unknown key \"" + std::string(key) + "\"");
         }

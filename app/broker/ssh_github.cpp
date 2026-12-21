@@ -529,7 +529,7 @@ namespace {
 constexpr char kWorkHeader[] = "nexus-owned-work 1";
 }
 
-// Only explicit declarations go to the journal. Automatic SSH tracking includes
+// Explicit declarations and ended notices share a journal. Automatic SSH tracking includes
 // command fragments and is scoped to the live broker and its job table.
 OwnedWorkLedger::OwnedWorkLedger(const std::string& dir, const house::Disk& disk) {
     if (dir.empty()) return;
@@ -546,11 +546,33 @@ OwnedWorkLedger::OwnedWorkLedger(const std::string& dir, const house::Disk& disk
     ready_ = false;
     if (lines.front() != kWorkHeader) return;
     std::vector<OwnedWorkItem> active;
+    Notices notices;
     for (std::size_t i = 1; i < lines.size(); ++i) {
         auto fields = house::parseRecord(lines[i]);
         const auto& ai = fields["ai"];
         const auto& id = fields["id"];
-        if (ai.empty() || id.rfind("own-", 0) != 0) return;
+        if (ai.empty()) return;
+        if (fields["op"] == "notice") {
+            const auto notice = own_time_detail::number(id);
+            const auto next = own_time_detail::number(fields["next"]);
+            const auto count = own_time_detail::number(fields["lines"]);
+            const auto later = own_time_detail::number(fields["later"]);
+            if (!notice || !next || !count || !later || fields["session"].empty() ||
+                *count > fields.size() || *later > fields.size()) return;
+            Ended item{*notice, {}, {}, *next};
+            for (std::uint64_t j = 0; j < *count + *later; ++j) {
+                const auto entry = fields.find("line" + std::to_string(j));
+                if (entry == fields.end()) return;
+                (j < *count ? item.lines : item.later).push_back(entry->second);
+            }
+            apply_notice(notices, ai, fields["session"], std::move(item));
+            continue;
+        }
+        if (fields["op"] == "ack") {
+            if (apply_release(notices, ai, id).empty()) return;
+            continue;
+        }
+        if (id.rfind("own-", 0) != 0) return;
         if (fields["op"] == "release") {
             const auto it = std::find_if(active.begin(), active.end(), [&](const OwnedWorkItem& item) {
                 return item.id == id && item.ai_name == ai;
@@ -568,6 +590,7 @@ OwnedWorkLedger::OwnedWorkLedger(const std::string& dir, const house::Disk& disk
         active.push_back({id, ai, fields["what"], fields["until"], fields["stop"], *at, *end, true});
     }
     items_ = std::move(active);
+    ended_ = std::move(notices);
     ready_ = true;
 }
 
@@ -717,7 +740,7 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
             id.find_first_not_of("0123456789", prefix) != std::string::npos) return invalid();
         if (ended) {
             txt = ledger.release_ended(caller.ai_name, id);
-            if (txt.rfind("No notice ", 0) == 0)
+            if (txt.rfind("Released ", 0) != 0)
                 return make_refusal(action, id, "own.release", caller.access_domain(), {}, txt);
         } else {
             if (!ledger.release(caller.ai_name, id, why, &what))

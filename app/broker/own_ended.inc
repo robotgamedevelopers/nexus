@@ -28,15 +28,29 @@ std::vector<std::string> ended_sessions(const Notices& notices) {
 
 } // namespace
 
-void OwnedWorkLedger::set_ended(const std::string& ai, const std::string& session, std::uint64_t notice,
+bool OwnedWorkLedger::set_ended(const std::string& ai, const std::string& session, std::uint64_t notice,
                                 const std::vector<std::string>& lines, const std::vector<std::string>& later,
                                 std::uint64_t next_turn) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (!lines.empty() || !later.empty()) {
-        ended_[ai][session] = Ended{notice, lines, later, next_turn};
-    } else if (auto owner = ended_.find(ai); owner != ended_.end()) {
+    if (ai.empty() || session.empty()) return false;
+    house::Fields fields{{"op", "notice"}, {"ai", ai}, {"session", session}, {"id", std::to_string(notice)},
+                         {"next", std::to_string(next_turn)}, {"lines", std::to_string(lines.size())},
+                         {"later", std::to_string(later.size())}};
+    std::size_t index = 0;
+    for (const auto* group : {&lines, &later})
+        for (const auto& line : *group) fields.emplace_back("line" + std::to_string(index++), line);
+    std::string why;
+    if (!record(fields, why)) return false;
+    apply_notice(ended_, ai, session, Ended{notice, lines, later, next_turn});
+    return true;
+}
+
+void OwnedWorkLedger::apply_notice(Notices& notices, const std::string& ai, const std::string& session, Ended item) {
+    if (!item.lines.empty() || !item.later.empty()) {
+        notices[ai][session] = std::move(item);
+    } else if (auto owner = notices.find(ai); owner != notices.end()) {
         owner->second.erase(session);
-        if (owner->second.empty()) ended_.erase(owner);
+        if (owner->second.empty()) notices.erase(owner);
     }
 }
 
@@ -55,10 +69,23 @@ std::string OwnedWorkLedger::ended_list(const std::string& ai) const {
 
 std::string OwnedWorkLedger::release_ended(const std::string& ai, const std::string& id) {
     std::lock_guard<std::mutex> lock(mu_);
-    auto owner = ended_.find(ai);
+    // All conversations matching this notice are acknowledged by one durable record.
+    Notices pending;
+    if (auto owner = ended_.find(ai); owner != ended_.end()) pending.emplace(*owner);
+    auto reply = apply_release(pending, ai, id);
+    if (reply.empty()) return "No notice " + id + " of yours waits. nexus_own list shows what does.";
+    std::string why;
+    if (!record({{"op", "ack"}, {"ai", ai}, {"id", id}}, why)) return why;
+    ended_.erase(ai);
+    ended_.merge(pending);
+    return reply;
+}
+
+std::string OwnedWorkLedger::apply_release(Notices& notices, const std::string& ai, const std::string& id) {
+    auto owner = notices.find(ai);
     std::string reply;
     constexpr std::string_view prefix = "ended-work-";
-    if (owner != ended_.end() && id.compare(0, prefix.size(), prefix) == 0 && id.size() <= prefix.size() + 19) {
+    if (owner != notices.end() && id.compare(0, prefix.size(), prefix) == 0 && id.size() <= prefix.size() + 19) {
         for (const auto& session : ended_sessions(owner->second)) {
             auto& item = owner->second.at(session);
             if (!item.notice || item.lines.empty() || id != "ended-work-" + std::to_string(item.notice)) continue;
@@ -81,8 +108,7 @@ std::string OwnedWorkLedger::release_ended(const std::string& ai, const std::str
             }
             item = Ended{item.next_turn, std::move(fresh), {}, item.next_turn};
         }
-        if (owner->second.empty()) ended_.erase(owner);
+        if (owner->second.empty()) notices.erase(owner);
     }
-    if (reply.empty()) return "No notice " + id + " of yours waits. nexus_own list shows what does.";
     return reply;
 }

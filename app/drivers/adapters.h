@@ -8,6 +8,7 @@
 #include "status.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -32,6 +33,10 @@ struct HarnessCatalog {
     Harness harness = Harness::Mock;
     std::uint64_t refreshed_at_ms = 0;
     std::vector<CatalogModelEntry> models;
+    std::string account{};
+    std::uint64_t generation = 0;
+    static constexpr std::uint64_t kFormat = 1;
+    std::uint64_t format = kFormat;
 };
 
 // Persists and sweeps 24h vendor CLI model catalogs inside Layer A2 `app/store`.
@@ -42,7 +47,17 @@ public:
     static bool needs_refresh(const std::optional<HarnessCatalog>& current, std::uint64_t now_ms,
                               std::uint64_t interval_ms = kCatalogSweepIntervalMs);
 
+    // Capture the marker before starting a driver. Updates fence both discovery and publication.
+    static std::uint64_t generation(const store::Store& st, Harness harness);
+    static Status mark_due(store::Store& st, Harness harness);
+    static Status mark_all_due(store::Store& st);
+    static Status refresh(store::Store& st, Harness harness, std::string_view account,
+                          std::uint64_t captured, std::uint64_t now_ms,
+                          const std::function<Status(HarnessCatalog&)>& discover,
+                          std::optional<HarnessCatalog>& out);
     static Status save(store::Store& st, const HarnessCatalog& cat);
+    static Status load(const store::Store& st, Harness harness, std::string_view account,
+                       std::optional<HarnessCatalog>& out);
     static Status load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out);
 };
 
@@ -189,6 +204,7 @@ public:
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
     void bind_codex_thread(const std::string& id);
+    std::vector<std::string> codex_child_refresh(std::uint64_t now_ms);
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
@@ -196,7 +212,10 @@ public:
     const std::map<std::string, std::string>& default_efforts() const { return default_efforts_; }
     std::size_t active_child_count() const { return active_children_.size(); }
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
-    std::vector<std::string> active_child_labels() const;
+    std::uint32_t background_program_count() const {
+        return static_cast<std::uint32_t>(claude_commands_.size());
+    }
+    std::vector<std::string> active_child_labels(bool agents_only = false) const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
 
 private:
@@ -234,6 +253,14 @@ private:
     Harness harness_;
     std::string vendor_sid_;
     bool codex_thread_bound_ = false;
+    struct CodexChildRead {
+        std::uint64_t due_ms;
+        std::string request;
+    };
+    std::map<std::string, CodexChildRead> codex_child_reads_;
+    std::string codex_read_cursor_;
+    std::uint64_t codex_read_sequence_ = 0;
+    std::uint64_t codex_next_batch_ms_ = 0;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;

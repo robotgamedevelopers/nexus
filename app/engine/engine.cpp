@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/session_merge.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/broker/store_session_directory.h"
@@ -67,11 +68,17 @@ public:
 
 class EngineBusWakeSink final : public bus::WakeSink {
 public:
-    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock)
-        : drivers_(drivers), clock_(clock) {}
+    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock,
+                      const std::unique_ptr<SessionMerge>& merges)
+        : drivers_(drivers), clock_(clock), merges_(merges) {}
 
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
         bus::WakeDeliveryOutcome out;
+        if (merges_ && merges_->reserved(req.session_id)) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "waiting for merge";
+            return out;
+        }
         const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
         if (sid.empty()) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
@@ -162,6 +169,7 @@ private:
 
     drivers::DriverSessionManager& drivers_;
     bus::Clock& clock_;
+    const std::unique_ptr<SessionMerge>& merges_;
 };
 
 store::Bytes str_to_bytes(std::string_view sv) {
@@ -553,7 +561,14 @@ void build_tree_recursive(
         wn.cursor_look = (wn.text == "pulse" || wn.text == "working" || wn.text == "busy")
                              ? sync::CursorLook::Pulse
                              : sync::CursorLook::Grey;
-        if (const auto* p = arena.find_prop(src_idx, "active_agents")) {
+        if (const auto* active = arena.find_prop(src_idx, "active"); active && active->as_bool().value_or(false))
+            wn.cursor_look = sync::CursorLook::Pulse;
+        if (const auto* count = arena.find_prop(src_idx, "child_count"))
+            wn.cursor_child_count = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                count->as_i64().value_or(0), 0, sync::kMaxChildAgents));
+        const auto* p = arena.find_prop(src_idx, "active_agents");
+        if (!p) p = arena.find_prop(src_idx, "requested_lamps");
+        if (p) {
             if (auto iv = p->as_i64(); iv && *iv > 0) {
                 wn.cursor_agents = static_cast<std::uint32_t>(*iv);
             }
@@ -1075,6 +1090,7 @@ void rasterize_rendered_frame(
             case window::DrawCmdKind::LockScreenOverlay:
                 fill_rect_in_points(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba, scale);
                 break;
+            case window::DrawCmdKind::BadgePill:
             case window::DrawCmdKind::RoundedRect: {
                 const auto left = static_cast<int>(std::lround(rx * scale));
                 const auto top = static_cast<int>(std::lround(ry * scale));
@@ -1093,6 +1109,12 @@ void rasterize_rendered_frame(
                     fill_rect_clamped(out_rgba, width_px, height_px, left + inset, top + height - y - 1,
                                       span, 1, cmd.rgba);
                 }
+                if (cmd.kind == window::DrawCmdKind::BadgePill && !cmd.text.empty()) {
+                    const float offset = cmd.text_align == window::TextAlign::Center
+                        ? std::max(0.0f, (rw - 8.0f * static_cast<float>(cmd.text.size())) / 2.0f) : 6.0f;
+                    draw_text_8x16(out_rgba, width_px, height_px, rx + offset, ry + text_top_offset(rh),
+                                   rx + rw, cmd.text, cmd.secondary_rgba ? cmd.secondary_rgba : 0xFFFFFFFFu, scale);
+                }
                 break;
             }
             case window::DrawCmdKind::KnightRiderLamp: {
@@ -1110,15 +1132,6 @@ void rasterize_rendered_frame(
                 fill_rect_in_points(out_rgba, width_px, height_px, rx, ry + std::max(0.0f, rh - 1.0f), rw, 1, cmd.rgba, scale);
                 fill_rect_in_points(out_rgba, width_px, height_px, rx, ry, 1, rh, cmd.rgba, scale);
                 fill_rect_in_points(out_rgba, width_px, height_px, rx + std::max(0.0f, rw - 1.0f), ry, 1, rh, cmd.rgba, scale);
-                break;
-            case window::DrawCmdKind::BadgePill:
-                fill_rect_in_points(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba, scale);
-                if (!cmd.text.empty()) {
-                    draw_text_8x16(
-                        out_rgba, width_px, height_px,
-                        rx + 6, ry + text_top_offset(rh), rx + rw,
-                        cmd.text, cmd.secondary_rgba != 0 ? cmd.secondary_rgba : 0xFFFFFFFFu, scale);
-                }
                 break;
             case window::DrawCmdKind::PromptText:
                 draw_text_8x16(out_rgba, width_px, height_px, rx, ry + text_top_offset(rh), rx + rw,
@@ -1516,7 +1529,7 @@ Status UnifiedServerEngine::open_components(
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
-    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
+    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_, merges_);
     bus::BusOptions bus_opts;
     bus_opts.auto_dispatch = true;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
@@ -1571,6 +1584,14 @@ Status UnifiedServerEngine::open_components(
     cursor_ = std::make_unique<sync::SessionCursorEngine>(*store_);
     if (const auto cs = cursor_->open(is_restart_recovery); !cs.is_ok()) {
         return Status{Code::os, 0, "A10 SessionCursorEngine::open failed: " + cs.message};
+    }
+    if (cfg_.local_roster_window) {
+        merges_ = std::make_unique<SessionMerge>(*store_, *drivers_, *bus_, *bus_clock_, *cursor_,
+            [this](const std::string& ai, const std::string& sid) {
+                return cfg_.allow_window_prompt(sid, ai) ? roster_session_template(ai, sid) : nullptr;
+            });
+        const auto resumed = merges_->coordinator.resume();
+        if (!resumed.ok) return Status{Code::os, 0, resumed.why};
     }
     if (!roster_ais_.empty()) {
         if (const auto published = publish_roster_sessions(); !published.is_ok()) {
@@ -1737,6 +1758,7 @@ void UnifiedServerEngine::close() {
     board_host_.reset();
     starlark_.reset();
     starlark_caps_.reset();
+    merges_.reset();
     cursor_.reset();
     bus_.reset();
     bus_wake_sink_.reset();
@@ -2643,6 +2665,39 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
             const auto* before = drivers_->session(row.session_id);
             if (!before) return result;
+            const auto sid = numeric_session_id(row.session_id);
+            const auto route = route_slash_command(starlark_.get(), row.prompt);
+            if (merges_ && route) {
+                auto& coordinator = merges_->coordinator;
+                const auto ai = before->config.ai_name;
+                if (route->op == "close" && route->args.empty()) {
+                    if (merges_->is_primary(sid) || coordinator.holds(sid)) {
+                        result.ok = drivers_->append_mid_turn_notice(row.session_id,
+                            "The primary conversation or a session receiving a merge cannot be closed.").is_ok();
+                    } else {
+                        const auto archived = merges_->archive(sid);
+                        result.ok = archived.ok;
+                        if (archived.ok) {
+                            coordinator.pass_closed(sid);
+                            coordinator.session_gone(sid);
+                        }
+                    }
+                    return result;
+                }
+                if (coordinator.is_pass(sid)) return result;
+                if (coordinator.holds(sid)) {
+                    if (route->op == "clear") result.ok = coordinator.clear(sid);
+                    else if (route->op == "prompt" && row.action != sync::PromptAction::Take)
+                        result.ok = coordinator.hold_prompt(sid, row.prompt);
+                    return result;
+                }
+                if ((route->op == "merge" || route->op == "close_all") && route->args.empty()) {
+                    // The coordinator puts a specific explanation on the tab for a declined command.
+                    (void)coordinator.start(ai, sid, route->op == "close_all");
+                    result.ok = true;
+                    return result;
+                }
+            }
             if (row.action == sync::PromptAction::Take) {
                 // A take never resumes a stopped session or releases held peer mail.
                 const auto taken = drivers_->take_person_queue(row.session_id, now_ms);
@@ -2651,7 +2706,6 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                 if (taken.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
                 return result;
             }
-            const auto route = route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
             // Decide on the server before enqueueing. Command-Enter on a fresh
             // draft alone is an ordinary send even if a turn is working.
@@ -2804,6 +2858,9 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     activity.open_turn = snap.open_turn != 0;
     activity.stopped = snap.stopped_by_person;
     activity.child_agents = snap.child_count;
+    if (const auto* adapter = drivers_->adapter(input.session_id_str)) {
+        activity.background_programs = std::min(snap.child_count, adapter->background_program_count());
+    }
     const bool ready = drivers_->session_activity(input.session_id_str, bus_clock_->now_ms()) ==
                        drivers::SessionActivity::Busy && !activity.open_turn;
     activity.queued_prompts = ready && !snap.queue.empty();
@@ -2831,7 +2888,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
     }
     // Child and queue activity can change without a transcript or status update.
     const auto fields = [](const sync::SessionActivityInputs& a) {
-        return std::tie(a.ai, a.open_turn, a.child_agents, a.queued_prompts, a.queued_wakeable_bus, a.held,
+        return std::tie(a.ai, a.open_turn, a.child_agents, a.background_programs, a.queued_prompts, a.queued_wakeable_bus, a.held,
                         a.crashed, a.turn_errored, a.credits_out, a.account, a.stopped);
     };
     const auto prev = published_activity_.find(sid);
@@ -2848,7 +2905,8 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
                               std::string_view kind) {
         // Even a host without a kind filter must not duplicate the unfiltered
         // transcript via the server's private driver recovery record.
-        if (kind == drivers::DriverSessionManager::kSessionKind) return false;
+        if (kind == drivers::DriverSessionManager::kSessionKind ||
+            kind == merge::kRecordKind || kind == "merge_delivery") return false;
         if (kind == ui_layer_store::kHistoryKind || (kind == ui_layer_store::kLayerKind && !local)) return false;
         return !expose || expose(kind);
     };
@@ -2900,6 +2958,10 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
+        if (merges_) {
+            merges_->coordinator.serve();
+            if (merges_->dirty() && publish_roster_sessions().is_ok()) merges_->published();
+        }
         const auto local_routes = window_prompt_routes();
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },
@@ -2930,6 +2992,10 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 if (snap == nullptr) return;
                 const auto bus_sid = numeric_session_id(sid_str);
                 if (bus_sid == 0) return;
+                if (merges_ && merges_->coordinator.is_pass(bus_sid) && (!snap->open_turn || snap->driver_down)) {
+                    merges_->polled(bus_sid, *snap);
+                    return;
+                }
                 if (window_session_allowed(sid_str, local_routes) && !project_driver(*snap, bus_sid).is_ok()) {
                     std::fprintf(stderr, "nexus engine: session projection failed\n");
                 }
@@ -3583,6 +3649,25 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         caller.workspace_org = roster_org_;
         caller.is_admin = seat_is_admin(caller_ai);
         caller.session_id = std::to_string(caller_session);
+        // handle_rpc has already checked this server-bound session against the seat.
+        if (caller_session && method == "tools/call" && obj.count("params") && obj.at("params").is_object()) {
+            const auto& params = *obj.at("params").as_object();
+            const auto name = params.find("name");
+            if (name != params.end() && name->second.as_string() && *name->second.as_string() == "nexus_health") {
+                const auto* snap = drivers_->session(caller.session_id);
+                const auto* adapter = drivers_->adapter(caller.session_id);
+                auto& health = caller.health;
+                health.harness = drivers::harness_name(snap->config.harness);
+                health.subagent_limit = drivers::clamp_max_subagents(snap->config.max_subagents);
+                if (snap->config.harness == drivers::Harness::Antigravity) health.subagent_limit = -1;
+                if (snap->config.harness == drivers::Harness::Muse)
+                    health.subagent_limit = drivers::muse_execution_capacity(snap->config.max_subagents) - 1;
+                health.background_programs = adapter ? std::min(adapter->background_program_count(), snap->child_count) : 0;
+                health.subagent_labels = adapter ? adapter->active_child_labels(true) : snap->child_labels;
+                health.subagent_labels.resize(std::min<std::size_t>(
+                    snap->child_count - health.background_programs, sync::kMaxChildAgents));
+            }
+        }
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }

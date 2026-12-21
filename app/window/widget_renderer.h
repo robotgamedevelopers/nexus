@@ -152,6 +152,7 @@ struct WidgetNode {
     std::vector<float> series;      // Sparkline normalized [0..1] samples
     sync::CursorLook cursor_look = sync::CursorLook::Grey;
     std::uint32_t cursor_agents = 1;
+    std::uint32_t cursor_child_count = 0;
     float transcript_cursor_height = 0.0f;
     std::uint64_t session_id = 0;
 };

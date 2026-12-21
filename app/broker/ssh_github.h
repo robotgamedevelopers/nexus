@@ -39,7 +39,7 @@ public:
                  const std::string& how_to_stop, std::string& out_id, std::string& why,
                  std::uint64_t now_ms = 0, std::uint64_t until_ms = 0, bool explicit_declaration = false);
     bool release(const std::string& ai_name, const std::string& id, std::string& why, std::string* what = nullptr);
-    void set_ended(const std::string& ai, const std::string& session, std::uint64_t notice,
+    bool set_ended(const std::string& ai, const std::string& session, std::uint64_t notice,
                    const std::vector<std::string>& lines, const std::vector<std::string>& later,
                    std::uint64_t next_turn);
     std::string ended_list(const std::string& ai) const;
@@ -58,7 +58,10 @@ private:
         std::vector<std::string> lines, later;
         std::uint64_t next_turn;
     };
-    std::map<std::string, std::map<std::string, Ended>> ended_;
+    using Notices = std::map<std::string, std::map<std::string, Ended>>;
+    Notices ended_;
+    static void apply_notice(Notices& notices, const std::string& ai, const std::string& session, Ended item);
+    static std::string apply_release(Notices& notices, const std::string& ai, const std::string& id);
     std::map<std::string, std::uint64_t> next_id_;
     house::Disk disk_;
     std::string journal_;

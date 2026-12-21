@@ -15,6 +15,10 @@
 #include "app/broker/mcp_server.h"
 #include "jobs/jobs.h"
 
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -128,7 +132,10 @@ struct Harness {
     bool plant_ended_work(const std::string& ai, const std::string& session, std::uint64_t notice,
                           const std::vector<std::string>& lines, const std::vector<std::string>& later,
                           std::uint64_t next_turn, std::string& why) {
-        server->ledger().set_ended(ai, session, notice, lines, later, next_turn);
+        if (!server->ledger().set_ended(ai, session, notice, lines, later, next_turn)) {
+            why = "notice journal append failed";
+            return false;
+        }
         why.clear();
         return true;
     }
@@ -302,11 +309,6 @@ void run_notice(const JsonValue& n) {
     n.get_int("notice", v1_id);
     n.get_int("repeat", repeat);
     const JsonValue* structured = n.find("structured");
-    if (structured == nullptr) {
-        report("own/notice/" + name, "  v2's EndedWorkLine has no form for these lines (a sub-agent or task of the "
-                                     "harness): want\n  " + quoted(block));
-        return;
-    }
     jobs::ManualClock clock(1797336000);
     jobs::MemoryAuditSink sink;
     jobs::AuditLog audit(clock, &sink);
@@ -314,7 +316,14 @@ void run_notice(const JsonValue& n) {
     const std::string session = "7";
     std::vector<jobs::EndedWorkLine> lines;
     bool crash = false;
-    for (const auto& s : structured->array_val) {
+    if (!structured && name == "sub-agent") {
+        // This v1 case gives only the output block. Supply the two driver events independently.
+        lines.push_back({"lint sweep", 0, jobs::EndedOutcome::task_driver_ended, 1797335880, 0, false, ""});
+        lines.push_back({"", 0, jobs::EndedOutcome::task_driver_exited, 1797335880, 0, false, "", 2});
+    } else if (!structured || !structured->is_array()) {
+        report("own/notice/" + name, "  missing structured events");
+        return;
+    } else for (const auto& s : structured->array_val) {
         jobs::EndedWorkLine l;
         std::string outcome;
         std::int64_t pid = 0, at = 0, verified = 0;
@@ -367,9 +376,22 @@ void run_notice(const JsonValue& n) {
     report("own/notice/" + name, problem);
 }
 
+#include "restart.inc"
+#include "mixed.inc"
+#include "clear.inc"
+#include "fault.inc"
+#include "isolation.inc"
+#include "later.inc"
+
 }  // namespace
 
 int main(int argc, char** argv) {
+    check_restart();
+    check_mixed();
+    check_clear();
+    check_fault();
+    check_isolation();
+    check_later();
     const std::string path = argc > 1 ? argv[1] : NEXUS_OWN_FIXTURE;
     std::ifstream in(path, std::ios::binary);
     if (!in) {

@@ -154,7 +154,7 @@ void test_session_menu_renders_and_selects_visible_rows() {
     CHECK(mark->rect.y == idle->rect.y);
     CHECK(has_color_in_row(menu, work->rect, 0x86C5FFFFu));
     CHECK(has_color_in_row(menu, broke->rect, 0xEA3D38FFu));
-    CHECK(has_color_in_row(menu, idle->rect, 0x777777FFu));
+    CHECK(has_color_in_row(menu, idle->rect, 0x999999FFu));
     CHECK(has_color_in_row(menu, credits->rect, 0xEA3D38FFu));
     const auto work_point = work->rect;
     const auto broken_point = broke->rect;
@@ -163,7 +163,7 @@ void test_session_menu_renders_and_selects_visible_rows() {
     const auto lost = render();
     for (const auto name : {"Working row", "Broken row", "Untitled", "Out of credits"}) {
         const auto* entry = command_by_text(lost, name);
-        CHECK(entry && has_color_in_row(lost, entry->rect, 0x777777FFu));
+        CHECK(entry && has_color_in_row(lost, entry->rect, 0x999999FFu));
     }
     shell.sync_from_engine(replica, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
     (void)render();
@@ -2542,6 +2542,28 @@ void test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp() {
     }
     CHECK(fit_lamps == 3);
     CHECK(!fit_popup);
+
+    // Child totals exclude the parent and background programs, even without clipping.
+    for (auto children : {8u, 9u, 94u, 512u, 8u}) {
+        auto& strip = tree.nodes_mut()[kr_id];
+        strip.cursor_agents = children + 3;
+        strip.cursor_child_count = children;
+        const auto frame = renderer.render_frame(tree, nullptr, 0, lock, m, 3);
+        unsigned badges = 0;
+        for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+            const auto& cmd = frame.cmds[i];
+            if (cmd.widget_id != kr_id || cmd.kind != DrawCmdKind::BadgePill) continue;
+            ++badges;
+            CHECK(cmd.text == std::to_string(children));
+            CHECK(cmd.aux_u32 == children);
+            CHECK(cmd.rect.x + cmd.rect.w - row_x <= row_w * (2.0f / 3.0f) + 0.02f);
+        }
+        CHECK(badges == (children > 8 ? 1u : 0u));
+        bar.set_row_width(1200.0f, 1.0f);
+        bar.apply_sync_cursor(sync_ns::CursorState::Working, children + 3, false, children);
+        CHECK(bar.state().overflow_popup_text == (children > 8 ? std::to_string(children) : ""));
+        CHECK(bar.state().clipped == (children > 9));
+    }
 }
 
 }  // namespace

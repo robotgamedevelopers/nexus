@@ -932,7 +932,8 @@ void SessionTranscript::append_person_message(std::string text) {
 void SessionTranscript::append_command_notice(std::string text,
                                               bool is_answer,
                                               std::string_view harness,
-                                              const sync::SessionMeter* meter) {
+                                              const sync::SessionMeter* meter,
+                                              std::uint32_t account_email_end) {
     // R243: Any visible streaming AI chunk MUST be committed above BEFORE appending command output!
     commit_shown_streaming_chunk(open_turn_id_ != 0);
 
@@ -948,6 +949,7 @@ void SessionTranscript::append_command_notice(std::string text,
     n.closed = true;
     n.continues = false;
     n.answer = is_answer;
+    if (account_email_end <= text.size()) n.account_email_end = account_email_end;
     n.from_person = false;
     n.text = std::move(text);
     entries_.push_back(std::move(n));
@@ -970,7 +972,16 @@ PeerShown peer_shown(const std::vector<TranscriptEntry>& transcript,
     return (busy || growing_peer) ? PeerShown::Undecided : PeerShown::Ask;
 }
 
+static bool switch_notice(const TranscriptEntry& e) {
+    constexpr std::string_view prefix = "Switched to ";
+    const auto end = e.account_email_end;
+    return e.kind == TranscriptEntryKind::Notice && e.text.rfind(prefix, 0) == 0 &&
+           end >= prefix.size() && end <= e.text.size() &&
+           (end == e.text.size() || (static_cast<unsigned char>(e.text[end]) & 0xc0u) != 0x80u);
+}
+
 bool HideModeConfig::hides_entry(const TranscriptEntry& e) const {
+    if (switch_notice(e)) return false;
     if (e.kind == TranscriptEntryKind::Tool) {
         if (!show_tools) return true;
         for (const std::string& pfx : hidden_tool_prefixes) {
@@ -2036,7 +2047,7 @@ std::vector<TranscriptBlock> SessionTranscript::rendered_blocks() const {
         }
         for (TranscriptBlock& b : parsed) {
             if (e.kind == TranscriptEntryKind::Notice && b.kind == TranscriptBlockKind::Paragraph) {
-                b.kind = TranscriptBlockKind::Notice;
+                b.kind = switch_notice(e) ? TranscriptBlockKind::SwitchBubble : TranscriptBlockKind::Notice;
             }
             b.block_index = idx++;
             out.push_back(std::move(b));
@@ -2069,18 +2080,9 @@ KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
         const float beside = std::clamp(100.0f - person_max_percent, 0.0f, 100.0f) / 100.0f;
         lay.max_bar_width_pt = row_width_pt * share;
         const float beside_room = row_width_pt * beside;
-        const std::uint32_t unclipped = fits_in(lay.max_bar_width_pt);
-        if (lay.requested_agents <= unclipped) {
-            lay.rendered_lamps = lay.requested_agents;
-            lay.bar_width_pt = static_cast<float>(lay.rendered_lamps) * cw +
-                               static_cast<float>(lay.rendered_lamps - 1u) * gp;
-            lay.drawn_width_pt = lay.bar_width_pt;
-            lay.above = lay.drawn_width_pt > beside_room + 0.01f;
-            return lay;
-        }
         const float badge_room = badge_width_pt > 0.0f ? (badge_width_pt + gp) : 0.0f;
         lay.rendered_lamps = fits_in(std::max(0.0f, lay.max_bar_width_pt - badge_room));
-        lay.clipped = true;
+        lay.clipped = lay.rendered_lamps < lay.requested_agents;
         lay.overflow_count = lay.requested_agents - lay.rendered_lamps;
         lay.bar_width_pt = static_cast<float>(lay.rendered_lamps) * cw +
                            static_cast<float>(lay.rendered_lamps - 1u) * gp;
@@ -2120,43 +2122,43 @@ void KnightRiderBar::recompute_layout() {
         state_.overflow_popup_text.clear();
         return;
     }
-    const float cw = 17.3f * zoom_k_;
-    const float gp = 4.0f * zoom_k_;
-    auto measure_badge = [&](std::uint32_t over) noexcept -> float {
-        std::uint32_t digits = 1u;
-        for (std::uint32_t v = over; v >= 10u; v /= 10u) ++digits;
-        const float pw = std::max(28.0f * zoom_k_,
-                                  static_cast<float>(1u + digits) * 9.0f * zoom_k_ + 12.0f * zoom_k_);
-        return pw + 2.0f * zoom_k_;
-    };
-    KnightRiderLayout lay = compute_knight_rider_layout(
-        req, row_width_pt_, cw, gp, scanner_share_percent_, 0.0f, person_bubble_max_percent_);
-    if (lay.clipped && lay.overflow_count > 0) {
-        for (int pass = 0; pass < 2; ++pass) {
-            const KnightRiderLayout next = compute_knight_rider_layout(
-                req, row_width_pt_, cw, gp, scanner_share_percent_,
-                measure_badge(lay.overflow_count), person_bubble_max_percent_);
-            const bool same = (next.rendered_lamps == lay.rendered_lamps && next.above == lay.above);
-            lay = next;
-            if (same) break;
-        }
-    }
+    auto strip = layout_activity_strip(req, state_.child_count, row_width_pt_, zoom_k_,
+                                       scanner_share_percent_, person_bubble_max_percent_);
+    const auto& lay = strip.layout;
     state_.requested_agents = lay.requested_agents;
     state_.lamp_count = lay.rendered_lamps;
     state_.overflow_count = lay.overflow_count;
     state_.clipped = lay.clipped;
     state_.person_bubbles_above = lay.above;
     state_.bar_width_pt = lay.bar_width_pt;
-    if (lay.clipped && lay.overflow_count > 0) {
-        state_.overflow_popup_text = "+" + std::to_string(lay.overflow_count);
-    } else {
-        state_.overflow_popup_text.clear();
+    state_.overflow_popup_text = std::move(strip.badge);
+}
+
+ActivityStrip layout_activity_strip(std::uint32_t agents, std::uint32_t children, float width,
+                                    float zoom, float share, float person_max) {
+    ActivityStrip strip;
+    const auto measure = [&](float badge) {
+        return compute_knight_rider_layout(agents, width, 17.3f * zoom, 4.0f * zoom, share,
+                                           badge, person_max);
+    };
+    strip.layout = measure(0);
+    if (children <= 8 && !strip.layout.clipped) return strip;
+    // Combined activity from older peers can only give an overflow count.
+    for (;;) {
+        strip.badge = children ? std::to_string(children) : "+" + std::to_string(strip.layout.overflow_count);
+        const float digits = static_cast<float>(strip.badge.size());
+        strip.badge_width = std::max(28.0f * zoom, digits * std::max(8.0f, 9.0f * zoom) + 12.0f * zoom);
+        const auto previous = strip.layout.overflow_count;
+        strip.layout = measure(strip.badge_width + 2.0f * zoom);
+        if (children || previous == strip.layout.overflow_count) return strip;
     }
 }
 
 void KnightRiderBar::apply_sync_cursor(sync::CursorState state,
                                        std::uint32_t active_agents,
-                                       bool suppressed_reset) noexcept {
+                                       bool suppressed_reset,
+                                       std::uint32_t child_count) noexcept {
+    state_.child_count = clamp_active_child_agents(child_count);
     raw_state_ = state;
     agents_ = std::min(active_agents, kMaxActiveAgents);
     const bool at_rest = state == sync::CursorState::Idle || state == sync::CursorState::None ||
@@ -2177,9 +2179,9 @@ void KnightRiderBar::apply_window_sync(const sync::WindowSync& win,
                                        std::uint64_t session_id,
                                        sync::LinkPhase phase,
                                        std::uint64_t heard_ms_ago) noexcept {
-    std::uint32_t agents = 0;
-    const sync::CursorState cs = sync::replicated_cursor_of(win, session_id, phase, heard_ms_ago, &agents);
-    apply_sync_cursor(cs, agents);
+    std::uint32_t agents = 0, children = 0;
+    const sync::CursorState cs = sync::replicated_cursor_of(win, session_id, phase, heard_ms_ago, &agents, &children);
+    apply_sync_cursor(cs, agents, false, children);
 }
 
 void KnightRiderBar::on_optimistic_prompt_send() noexcept {

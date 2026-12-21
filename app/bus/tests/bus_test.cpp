@@ -688,6 +688,74 @@ void test_archive_during_delivery() {
           "original sender sees delivery");
 }
 
+void test_cut_turn_restart() {
+    for (bool removed : {false, true}) {
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        std::uint64_t from = 0, to = 0;
+        std::string done, cut;
+        {
+            BusEngine bus(store, clock, scanner, sink);
+            check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok &&
+                  bus.add_ai("ada").ok && bus.add_ai("bo").ok &&
+                  bus.open_session("ada", from, {}, "local", true).ok &&
+                  bus.open_session("bo", to, {}, "local", true).ok, "cut turn: open authoritative sessions");
+            const auto first = bus.send(SendRequest{from, {}, "bo", "first", "already done", {}, {}});
+            done = first.message_id;
+            check(first.status.ok && bus.dispatch_session(to).delivered_messages == 1, "cut turn: finish first");
+            bus.on_driver_state(to, DriverSessionState{});
+            sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+            const auto second = bus.send(SendRequest{from, {}, "bo", "second", "check before acting", {}, {}});
+            cut = second.message_id;
+            check(second.status.ok && bus.dispatch_session(to).attempted_messages == 1 &&
+                  sink.delivered.size() == 2 && sink.delivered.back().message_ids == std::vector<std::string>{cut},
+                  "cut turn: only the second message is pending");
+            sink.probe_result = WakeSink::ReconcileProbe::StillPending;
+            check(bus.reconcile_pending(to).ok && bus.dispatch_session(to).attempted_messages == 0 &&
+                  sink.delivered.size() == 2, "cut turn: a driver exit alone cannot replay pending mail");
+        }
+        sink.delivered.clear();
+        sink.probe_result = WakeSink::ReconcileProbe::StillPending;
+        sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+        {
+            BusEngine bus(store, clock, scanner, sink);
+            if (removed) check(bus.remove_ai("bo").ok, "cut turn: recipient removed while down");
+            store.inject_conflict_once();
+            check(bus.simulate_restart_recovery().ok, "cut turn: recover through commit retry");
+            check(bus.delivery_status("ada", done).rfind("DELIVERED", 0) == 0,
+                  "cut turn: earlier delivery stands");
+            if (removed) {
+                check(bus.delivery_status("ada", cut).rfind("RETURNED: ", 0) == 0 &&
+                      bus.snapshot().messages.size() == 2, "cut turn: return without an extra message");
+                const auto notes = bus.take_ready_friend_notes("ada");
+                check(std::count_if(notes.begin(), notes.end(), [](const auto& note) {
+                    return note.find("1 of your messages to it was returned") != std::string::npos;
+                }) == 1, "cut turn: report one return after retry");
+            } else {
+                check(bus.dispatch_session(to).delivered_messages == 1 && sink.delivered.size() == 1 &&
+                      sink.delivered.front().message_ids == std::vector<std::string>{cut} &&
+                      sink.delivered.front().prompt.find("Check what you did before you act on it again") !=
+                          std::string::npos, "cut turn: immediate replay warns about prior action");
+            }
+        }
+        sink.delivered.clear();
+        clock.advance(BusOptions{}.pending_lease_ms + 1000);
+        BusEngine again(store, clock, scanner, sink);
+        check(again.simulate_restart_recovery().ok, "cut turn: restart past lease");
+        if (removed) {
+            check(again.delivery_status("ada", cut).rfind("RETURNED: ", 0) == 0,
+                  "cut turn: return persists");
+            for (const auto& note : again.take_ready_friend_notes("ada"))
+                check(note.find("was returned") == std::string::npos, "cut turn: no duplicate return note");
+        } else {
+            check(again.dispatch_session(to).attempted_messages == 0 && sink.delivered.empty(),
+                  "cut turn: completed replay stays complete");
+        }
+    }
+}
+
 void test_copied_bus_restart() {
     MemoryStoreBackend source;
     ManualClock clock(10000);
@@ -2150,6 +2218,7 @@ int main() {
     test_delayed_friend_note_uses_current_child_count();
     test_ack_identity_after_commit_retry();
     test_archive_during_delivery();
+    test_cut_turn_restart();
     test_copied_bus_restart();
     test_concurrent_queued_fifo();
     test_reconcile_and_wake_failures();

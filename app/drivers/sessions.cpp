@@ -11,9 +11,11 @@
 #include "json.h"
 
 #include <algorithm>
+#include <cctype>
 #include <exception>
 #include <limits>
 #include <set>
+#include <stdexcept>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -21,6 +23,38 @@ namespace nexus::app::drivers {
 namespace {
 
 constexpr std::uint64_t kCodexBootStepTimeoutMs = 30'000;
+
+std::string toolbox_notice(std::string name, const std::string& cause) {
+    if (name.empty()) name = "AI";
+    if (name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
+    return name + "'s tools are unavailable. " + cause;
+}
+
+std::string driver_exception(std::string_view type, std::string_view what, int line) {
+    std::string message;
+    bool space = false;
+    std::size_t count = 0, cut = 0;
+    for (const auto ch : what) {
+        if (std::isspace(static_cast<unsigned char>(ch))) {
+            space = !message.empty();
+            continue;
+        }
+        if (space) {
+            if (++count == 300) cut = message.size();
+            message += ' ';
+            space = false;
+        }
+        if ((static_cast<unsigned char>(ch) & 0xc0) != 0x80 && ++count == 300) cut = message.size();
+        if (count > 300) {
+            message.resize(cut);
+            message += "\xe2\x80\xa6";
+            break;
+        }
+        message += ch;
+    }
+    return "The driver failed the turn: " + std::string(type) + (message.empty() ? "" : ": " + message) +
+           " (at sessions.cpp:" + std::to_string(line) + " in open_turn_internal)";
+}
 
 bool native_goal(Harness harness) {
     return harness == Harness::Claude || harness == Harness::Grok || harness == Harness::Codex;
@@ -1238,6 +1272,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (!ps.is_ok()) return ps;
 
     std::unique_ptr<ProcessHandle> proc;
+    rt.catalog_generation = ModelCatalogStore::generation(store_, rt.snap.config.harness);
+    rt.catalog_reply_id = 0;
+    rt.catalog_listing = false;
     Status sp = host_.spawn(spec, preserve_fds, proc);
     if (!sp.is_ok()) {
         rt.snap.durable_live = false;
@@ -1263,6 +1300,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
     if (rt.snap.config.harness != Harness::Mock) {
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
+        if (rt.snap.config.harness == Harness::Claude) rt.catalog_reply_id = rt.next_req_id - 1;
         if (!init_msg.empty()) {
             Status ws = rt.proc->write_line(init_msg);
             if (!ws.is_ok()) return ws;
@@ -1275,6 +1313,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
             rt.next_req_id++, rt.snap.config.project_dir, rt.snap.vendor_session_id,
             rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort);
         if (!open_msg.empty()) {
+            if (rt.snap.config.harness == Harness::Antigravity || rt.snap.config.harness == Harness::Grok)
+                rt.catalog_reply_id = rt.next_req_id - 1;
             Status ws = rt.proc->write_line(open_msg);
             if (!ws.is_ok()) return ws;
         }
@@ -1304,13 +1344,76 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     return ps.is_ok() ? Status::failed(std::move(reason)) : ps;
 }
 
+void DriverSessionManager::request_catalog(Runtime& rt, std::uint64_t now_ms) {
+    const auto& cfg = rt.snap.config;
+    // Only named accounts have a stable owner for a separate model/list request.
+    if (cfg.account.empty() || !rt.proc || rt.closing_since_ms) return;
+    std::optional<HarnessCatalog> cached;
+    if (!ModelCatalogStore::load(store_, cfg.harness, cfg.account, cached).is_ok()) return;
+    if (cached) rt.adapter->apply_catalog_for_agents(*cached);
+    if (ModelCatalogStore::generation(store_, cfg.harness) != rt.catalog_generation ||
+        (!ModelCatalogStore::needs_refresh(cached, now_ms) && cached->generation == rt.catalog_generation)) return;
+    const auto id = rt.next_req_id++;
+    try {
+        if (rt.proc->write_line(rt.adapter->encode_catalog_query(id)).is_ok()) {
+            rt.catalog_reply_id = id;
+            rt.catalog_listing = true;
+        }
+    } catch (...) {
+        // Optional discovery must never prevent a queued prompt from opening.
+    }
+}
+
+bool DriverSessionManager::read_catalog_reply(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
+    if (!rt.catalog_reply_id) return false;
+    const auto& cfg = rt.snap.config;
+    JsonValue doc;
+    if (!parse_json(line, doc, 64u << 20).is_ok() || doc.get("method")) return false;
+    const auto* result = doc.get("result");
+    if (cfg.harness == Harness::Claude) {
+        const auto* response = doc.get("response");
+        if (doc.get_str("type") != "control_response" || !response ||
+            response->get_str("request_id") != "init-" + std::to_string(rt.catalog_reply_id)) return false;
+        result = response->get("response");
+    } else if (doc.get_u64("id") != rt.catalog_reply_id) {
+        return false;
+    }
+    rt.catalog_reply_id = 0;
+    const bool listing = std::exchange(rt.catalog_listing, false);
+    if (!result || doc.get("error")) return listing;
+    if (cfg.harness == Harness::Muse && !listing && !result->get("models")) {
+        request_catalog(rt, now_ms);
+        return false;
+    }
+    const auto discover = [&](HarnessCatalog& cat) {
+        if (cfg.harness == Harness::Claude) return parse_claude_catalog(*result, now_ms, cat);
+        if (cfg.harness == Harness::Codex) return parse_codex_catalog(*result, now_ms, cat);
+        if (cfg.harness == Harness::Muse) return parse_muse_catalog(*result, now_ms, cat);
+        return parse_acp_catalog(cfg.harness, *result, now_ms, cat);
+    };
+    std::optional<HarnessCatalog> catalog;
+    (void)ModelCatalogStore::refresh(store_, cfg.harness, cfg.account, rt.catalog_generation,
+                                     now_ms, discover, catalog);
+    if (catalog) rt.adapter->apply_catalog_for_agents(*catalog);
+    return listing; // regular session replies still belong to the adapter
+}
+
 Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
     if (rt.closing_since_ms) return Status::ok();
     JsonValue doc;
-    if (!parse_json(line, doc, 64u << 20).is_ok() || doc.get("method") ||
-        doc.get_u64("id") != rt.codex_boot_req_id) {
-        return Status::ok();
+    if (!parse_json(line, doc, 64u << 20).is_ok()) return Status::ok();
+    if (doc.get_str("method") == "mcpServer/startupStatus/updated") {
+        std::vector<proto::DriverMessage> events;
+        (void)rt.adapter->feed_vendor_line(line, 0, events, now_ms);
+        for (const auto& event : events) {
+            if (const auto* error = std::get_if<proto::Error>(&event)) {
+                auto notice = scrub_text(toolbox_notice(rt.snap.config.ai_name, error->cause));
+                rt.snap.transcript.push_back({SessionSnapshot::TranscriptItem::Kind::Notice, 0, notice});
+                return fail_codex_boot(rt, std::move(notice));
+            }
+        }
     }
+    if (doc.get("method") || doc.get_u64("id") != rt.codex_boot_req_id) return Status::ok();
     const auto* result = doc.get("result");
     const bool initializing = rt.codex_boot == Runtime::CodexBoot::Initialize;
     if (doc.get("error") || !result || !result->is_object()) {
@@ -1344,6 +1447,7 @@ Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view li
     }
     rt.adapter->bind_codex_thread(rt.snap.vendor_session_id);
     rt.codex_boot = Runtime::CodexBoot::Ready;
+    request_catalog(rt, now_ms);
     return Status::ok();
 }
 
@@ -1527,16 +1631,21 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     //   (start_driver() already durably committed durable_live=true for EndedWork recovery on restart).
     Status ws = Status::ok();
     std::string uncertain_write;
+    int write_site = __LINE__;
     try {
         if (rt.snap.config.harness == Harness::Grok) {
             const auto query = rt.adapter->encode_grok_billing();
+            write_site = __LINE__ + 1;
             if (!query.empty()) (void)rt.proc->write_line(query);
         }
+        write_site = __LINE__ + 1;
         ws = rt.proc->write_line(line);
+    } catch (const std::runtime_error& error) {
+        uncertain_write = driver_exception("std::runtime_error", scrub_text(error.what()), write_site);
     } catch (const std::exception& error) {
-        uncertain_write = std::string("The driver threw while submitting this turn: ") + error.what();
+        uncertain_write = driver_exception("std::exception", scrub_text(error.what()), write_site);
     } catch (...) {
-        uncertain_write = "The driver threw while submitting this turn.";
+        uncertain_write = driver_exception("unknown", {}, write_site);
     }
     if (!uncertain_write.empty()) {
         // The frame may have reached the process. Consume the turn and stop that process so
@@ -1549,7 +1658,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         proto::Error error;
         error.code = proto::ErrorCode::Harness;
         error.turn = turn;
-        error.cause = "Delivery could not be confirmed. Check the transcript before retrying. " + uncertain_write;
+        error.cause = uncertain_write;
+        error.fix = "Delivery could not be confirmed. Check the transcript before retrying.";
         if (turn_out) *turn_out = turn;
         Status failed = apply_driver_message(rt, error, now_ms);
         if (!failed.is_ok()) failed = persist_session(rt.snap);
@@ -2831,6 +2941,11 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = terminal_error_code(er->code);
             rt.snap.last_error_message = scrub_text(er->cause.empty() ? "Driver reported a failed turn." : er->cause);
+            if (er->cause.rfind("Codex could not load the nexus toolbox", 0) == 0 ||
+                er->cause.rfind("Antigravity failed the turn: it refused the nexus tool ", 0) == 0 ||
+                er->cause.rfind("Antigravity failed the turn: its agent could not start: agent executor error: building toolbox:", 0) == 0 ||
+                er->cause.rfind("The harness refused session/new: building toolbox:", 0) == 0)
+                rt.snap.last_error_message = toolbox_notice(rt.snap.config.ai_name, rt.snap.last_error_message);
             constexpr std::size_t max_error_bytes = 512;
             if (rt.snap.last_error_message.size() > max_error_bytes) {
                 std::size_t end = max_error_bytes;
@@ -2840,8 +2955,16 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             for (char& c : rt.snap.last_error_message) {
                 if (c == '\n' || c == '\r' || c == '\t') c = ' ';
             }
+            if (rt.snap.last_error_message.rfind("The driver failed the turn: ", 0) == 0) {
+                const auto name = harness_name(rt.snap.config.harness);
+                std::fprintf(stderr, "nexus-rpc-driver: %.*s turn %llu: %s\n", static_cast<int>(name.size()),
+                             name.data(), static_cast<unsigned long long>(failed_turn), rt.snap.last_error_message.c_str());
+            }
+            auto notice = rt.snap.last_error_message;
+            if (rt.snap.driver_down && !er->fix.empty() && er->cause.rfind("The driver failed the turn: ", 0) == 0)
+                notice = scrub_text(er->fix) + " " + notice;
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-                SessionSnapshot::TranscriptItem::Kind::Notice, failed_turn, rt.snap.last_error_message});
+                SessionSnapshot::TranscriptItem::Kind::Notice, failed_turn, std::move(notice)});
         }
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
@@ -2955,6 +3078,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             continue;
         }
         bool consumed;
+        if (read_catalog_reply(rt, ln, now_ms)) continue;
         auto goal = read_goal_report(rt, ln, consumed);
         if (!goal.is_ok()) return goal;
         if (consumed) continue;
@@ -2987,6 +3111,14 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
     }
     if (!rt.proc) return Status::ok();
+    if (rt.snap.config.harness == Harness::Codex && !rt.closing_since_ms &&
+        rt.codex_boot == Runtime::CodexBoot::Ready) {
+        // Children can outlive their parent's turn. A failed status read leaves
+        // ownership unchanged and expires independently of the prompt.
+        for (const auto& query : rt.adapter->codex_child_refresh(now_ms)) {
+            if (!rt.proc->write_line(query).is_ok()) break;
+        }
+    }
     if (rt.snap.config.harness == Harness::Grok && rt.snap.open_turn) {
         if (auto error = rt.adapter->grok_finish_refusal(now_ms, rt.closing_since_ms.has_value())) {
             Status as = apply_driver_message(rt, *error, now_ms);
@@ -3015,7 +3147,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
                         id, rt.snap.config.project_dir, rt.snap.vendor_session_id,
                         rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort);
                     sent = rt.proc->write_line(open);
-                    if (sent.is_ok()) rt.adapter->muse_written(HarnessAdapter::MuseCall::Session, id, open);
+                    if (sent.is_ok()) {
+                        rt.catalog_reply_id = id;
+                        rt.adapter->muse_written(HarnessAdapter::MuseCall::Session, id, open);
+                    }
                 }
             } else {
                 std::string retry;
@@ -3427,7 +3562,7 @@ static std::string agents_report(const SessionSnapshot& snap, const HarnessAdapt
     }
     // Only use local catalog data. A missing catalog must never block the command.
     std::optional<HarnessCatalog> catalog;
-    if ((parents || count) && ModelCatalogStore::load(store, harness, catalog).is_ok() && catalog) {
+    if ((parents || count) && ModelCatalogStore::load(store, harness, snap.config.account, catalog).is_ok() && catalog) {
         const bool use_order = order.empty();
         for (const auto& entry : catalog->models) {
             if (use_order) order.push_back(entry.id);
@@ -3484,6 +3619,10 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
         lower_verb == "/top-up" || lower_verb == "/topup") {
         notice = "nexus never buys usage, changes a plan or turns extra usage on. "
                  "Do that in the provider's own settings, outside nexus.";
+    } else if (verb == "/update" && command_text.find_first_not_of(" \t\r\n\f\v", end) == std::string::npos) {
+        auto status = ModelCatalogStore::mark_all_due(store_);
+        if (!status.is_ok()) return status;
+        notice = "Model catalogs will refresh when each driver next starts.";
     } else if (verb == "/agents") {
         notice = agents_report(rt.snap, rt.adapter.get(), store_);
     } else if (verb == "/usage") {
@@ -3551,6 +3690,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         }
         evs.clear();
         bool consumed;
+        if (read_catalog_reply(rt, line, now_ms)) return Status::ok();
         auto goal = read_goal_report(rt, line, consumed);
         if (!goal.is_ok()) cb_err = goal;
         if (!goal.is_ok() || consumed) return goal;

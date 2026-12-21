@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::bus {
@@ -158,7 +159,9 @@ private:
     Status load_checked_unlocked(BusState& out) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
-    Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
+    using CutReturns = std::vector<std::pair<std::string, std::string>>;
+    Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms,
+                                  CutReturns* restart_returns = nullptr);
     void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
     ScanResult scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const;
 

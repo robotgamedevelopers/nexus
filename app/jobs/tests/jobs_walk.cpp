@@ -51,11 +51,15 @@ bool get_str(std::istream& i, std::string& s) {
 void put_line(std::ostream& o, const EndedWorkLine& l) {
     put_str(o, l.label); put_i64(o, l.pid); put_i64(o, static_cast<std::int64_t>(l.outcome));
     put_i64(o, l.at_unix); put_i64(o, l.verified_at_unix); put_bool(o, l.is_update); put_str(o, l.detail);
+    put_u64(o, l.unnamed_tasks);
 }
 bool get_line(std::istream& i, EndedWorkLine& l) {
     std::int64_t oc = 1;
     if (!get_str(i, l.label) || !get_i64(i, l.pid) || !get_i64(i, oc) || !get_i64(i, l.at_unix) ||
         !get_i64(i, l.verified_at_unix) || !get_bool(i, l.is_update) || !get_str(i, l.detail)) return false;
+    std::uint64_t unnamed = 0;
+    if (!get_u64(i, unnamed)) return false;
+    l.unnamed_tasks = static_cast<std::size_t>(unnamed);
     l.outcome = static_cast<EndedOutcome>(oc);
     return true;
 }
@@ -76,6 +80,8 @@ public:
                 !get_u64(in, st.active_notice_id) || !get_u64(in, st.carried_notice_id) ||
                 !get_bool(in, st.arrived) || !get_bool(in, st.repeated) || !get_u64(in, ov)) break;
             st.overflow_count = static_cast<std::size_t>(ov);
+            if (!get_bool(in, st.repeated_after_driver_end) || !get_u64(in, ov)) break;
+            st.later_overflow = static_cast<std::size_t>(ov);
             if (!get_u64(in, np)) break;
             st.pending_lines.resize(static_cast<std::size_t>(np));
             for (auto& l : st.pending_lines) if (!get_line(in, l)) return Status{Code::os, 0, "disk ended read"};
@@ -104,6 +110,7 @@ public:
             put_str(out, st.session_id); put_bool(out, st.live); put_u64(out, st.next_notice_seq);
             put_u64(out, st.active_notice_id); put_u64(out, st.carried_notice_id);
             put_bool(out, st.arrived); put_bool(out, st.repeated); put_u64(out, static_cast<std::uint64_t>(st.overflow_count));
+            put_bool(out, st.repeated_after_driver_end); put_u64(out, st.later_overflow);
             put_u64(out, static_cast<std::uint64_t>(st.pending_lines.size()));
             for (const auto& l : st.pending_lines) put_line(out, l);
             put_u64(out, static_cast<std::uint64_t>(st.updates.size()));

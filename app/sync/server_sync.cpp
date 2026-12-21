@@ -88,6 +88,16 @@ ServerSync::ServerSync(store::Store& store, ChannelTransport& transport, ServerO
 
 ServerSync::~ServerSync() { stop(); }
 
+Status ServerSync::set_ui_bundle(UiBundleRef bundle) {
+    if (bundle && (bundle->bytes.size() > kMaxFrameBytes - 19u ||
+                   bundle->stamp != ui_bundle_stamp(bundle->bytes)))
+        return Status::make(Code::Refused, "invalid UI bundle size or stamp");
+    std::lock_guard<std::mutex> g(mu_);
+    ui_bundle_ = std::move(bundle);
+    if (!ui_bundle_ || ui_bundle_->stamp.empty()) ui_sent_stamp_.clear();
+    return Status::ok();
+}
+
 void ServerSync::set_command_handler(CommandHandler handler) {
     std::lock_guard<std::mutex> g(mu_);
     cmd_handler_ = std::move(handler);
@@ -683,6 +693,14 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     std::uint64_t client_epoch = 0;
     if (r.ok() && !r.done()) client_epoch = r.u64();
     const auto view = r.ok() && !r.done() ? static_cast<TranscriptView>(r.u8()) : TranscriptView::Full;
+    UiBundleLink link;
+    if (r.ok() && !r.done()) {
+        if (!client_epoch || r.remaining() > 20)
+            return Status::make(Code::Refused, "invalid UI bundle Hello");
+        link.takes = true;
+        link.hello = r.str();
+        if (link.hello.size() > 16) return Status::make(Code::Refused, "invalid UI stamp");
+    }
     if (view > TranscriptView::FoldPeers)
         return Status::make(Code::Refused, "unsupported transcript view");
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed WindowHello");
@@ -781,7 +799,11 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     // anything newer on sync.state). Commands that reached this server before it and were ahead
     // of the record run now, in the order they came, judged against the watermark.
     if (client.client_epoch == 0 || has_watermark) client.hello_seen = true;
-    if (client.hello_seen) stream_client_ = client_id;
+    if (client.hello_seen) {
+        stream_client_ = client_id;
+        ui_link_ = std::move(link);
+        ui_sent_stamp_.clear();
+    }
     return replay_parked_unlocked(client);
 }
 
@@ -1147,6 +1169,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
             case wire::MsgType::ResyncRequest: hs = handle_resync(body); break;
             case wire::MsgType::BlobRequest: hs = handle_blob_request(body); break;
             case wire::MsgType::CommandWatermark: hs = handle_watermark(body); break;
+            case wire::MsgType::UiBundle:
             case wire::MsgType::ServerHello:
             case wire::MsgType::SnapshotBegin:
             case wire::MsgType::SnapshotChunk:
@@ -1164,6 +1187,8 @@ Status ServerSync::pump_channel(const std::string& ch) {
 }
 
 void ServerSync::clear_link_buffers_unlocked() {
+    ui_link_ = {};
+    ui_sent_stamp_.clear();
     stream_client_.clear();
     // A dropped link may still have references to these queues on the call stack.
     for (auto& [ch, q] : outbox_) q.clear();
@@ -1198,6 +1223,18 @@ Status ServerSync::tick() {
     if (!s.is_ok()) return s;
     s = pump_channel(kChannelBlob);
     if (!s.is_ok()) return s;
+
+    // The reliable state outbox owns retries. Hello negotiates a fresh baseline.
+    if (!stream_client_.empty() && opts_.text_session.empty() && ui_bundle_ &&
+        !outbox_holds_unlocked(kChannelState) && ui_link_.carries(ui_bundle_->stamp) &&
+        ui_sent_stamp_ != ui_bundle_->stamp) {
+        const auto& bytes = ui_bundle_->bytes;
+        auto frame = wire::encode_frame(opts_.version, wire::MsgType::UiBundle,
+            {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
+        s = send_frame_unlocked(kChannelState, std::move(frame));
+        if (!s.is_ok()) return s;
+        ui_sent_stamp_ = ui_bundle_->stamp;
+    }
 
     // No new catch-up while sync.state's frames wait: the window is not reading them yet.
     if (!outbox_holds_unlocked(kChannelState)) {
@@ -1275,6 +1312,13 @@ Status ServerSync::save_handover(store::Bytes& out) const {
     w.u64(buffered_conn_id_);
     const auto bound = conn_to_client_.find(buffered_conn_id_);
     w.str(bound == conn_to_client_.end() ? std::string{} : bound->second);
+    // Only the opted-in stream has this tail. A replacement engine publishes
+    // its own applied policy, retaining the window's negotiated baseline.
+    if (ui_link_.takes && bound != conn_to_client_.end() && bound->second == stream_client_) {
+        w.str(ui_link_.hello);
+        w.u8(ui_link_.sent ? 1 : 0);
+        w.str(ui_sent_stamp_);
+    }
     w.u32(store::crc32c(w.out()));
     out = w.take();
     return Status::ok();
@@ -1396,10 +1440,23 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
         // Older handovers had no binding. Only a single session is unambiguous.
         bound = restored_clients.begin()->first;
     }
+    UiBundleLink restored_ui;
+    std::string restored_stamp;
+    if (has_link && r.ok() && !r.done()) {
+        restored_ui.takes = true;
+        restored_ui.hello = r.str();
+        const auto sent = r.u8();
+        restored_ui.sent = sent != 0;
+        restored_stamp = r.str();
+        if (sent > 1 || restored_ui.hello.size() > 16 || restored_stamp.size() > 16 || bound.empty())
+            return Status::make(Code::Failed, "invalid UI bundle handover");
+    }
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt server handover");
 
     std::lock_guard<std::mutex> g(mu_);
     clients_ = std::move(restored_clients);
+    ui_link_ = std::move(restored_ui);
+    ui_sent_stamp_ = std::move(restored_stamp);
     blobs_ = std::move(restored_blobs);
     projection_owner_ = {};
     clear_projection_cache();

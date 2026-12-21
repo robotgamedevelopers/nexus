@@ -71,8 +71,8 @@ BrokerInfraResult from_port(const TimerAnswer& a, std::string action, std::strin
 bool is_timer_send(const JsonValue& args) {
     if (!args.is_object()) return false;
     for (const char* k : kTimerSendKeys) {
-        const JsonValue* v = args.find(k);
-        if (v != nullptr && !v->is_null() && !(v->is_string() && v->string_val.empty())) return true;
+        // Invalid scheduling fields must never turn a delayed send into an immediate one.
+        if (args.find(k) != nullptr) return true;
     }
     return false;
 }
@@ -88,6 +88,12 @@ BrokerInfraResult handle_timer_send(const CallerContext& caller, const JsonValue
     std::string why;
     if (!only_keys(args, {"to", "subject", "body", "at", "in", "every", "key", "re", "reply_to"}, why)) {
         return refuse("schedule", cap, caller, why);
+    }
+    for (const char* key : kTimerSendKeys) {
+        const JsonValue* value = args.find(key);
+        if (value && (!value->is_string() || value->string_val.empty())) {
+            return refuse("schedule", cap, caller, std::string(key) + " must be a non-empty string");
+        }
     }
     // v1 Drivers::postWake: a timed message is not a reply, and goes to one AI.
     if (args.find("re") != nullptr || args.find("reply_to") != nullptr) {
@@ -114,6 +120,11 @@ BrokerInfraResult handle_timer_send(const CallerContext& caller, const JsonValue
     for (const std::string* s : {&call.to, &call.subject, &call.body, &call.at, &call.in, &call.every, &call.key}) {
         if (has_nul(*s)) return refuse("schedule", cap, caller, "arguments must not contain NUL");
     }
+    // The v1 MCP driver catches Unicode line and paragraph separators before dispatch.
+    if (call.subject.find("\xe2\x80\xa8") != std::string::npos ||
+        call.subject.find("\xe2\x80\xa9") != std::string::npos) {
+        return refuse("schedule", cap, caller, "A subject is one line, with no control characters.");
+    }
     if (call.subject.empty() || call.subject.find('\n') != std::string::npos ||
         call.subject.find('\r') != std::string::npos) {
         return refuse("schedule", cap, caller, "Give a single-line subject.");
@@ -135,6 +146,9 @@ BrokerInfraResult handle_timer_status(const CallerContext& caller, const JsonVal
     std::string action;
     args.get_string("action", action);
     const std::string cap = "bus.timer." + action;
+    if (action != "scheduled" && action != "cancel") {
+        return refuse(action, cap, caller, "Expected scheduled or cancel.");
+    }
     if (!only_keys(args, {"action", "id"}, why)) return refuse(action, cap, caller, why);
     std::string id;
     if (!optional_string(args, "id", id, why)) return refuse(action, cap, caller, why);

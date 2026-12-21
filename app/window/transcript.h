@@ -246,6 +246,7 @@ struct TranscriptEntry {
     bool peer = false;
     bool compaction = false;
     std::string text;
+    std::uint32_t account_email_end = 0;
 };
 
 // R254 (v1.0.42 8e89e925): Command-H hide mode and peer-talk visibility (`PeerShown`).
@@ -399,7 +400,8 @@ public:
     void append_command_notice(std::string text,
                                bool is_answer = true,
                                std::string_view harness = {},
-                               const sync::SessionMeter* meter = nullptr);
+                               const sync::SessionMeter* meter = nullptr,
+                               std::uint32_t account_email_end = 0);
     void finish_ai_turn(std::uint64_t turn_id);
     void clear();
 
@@ -571,7 +573,7 @@ private:
 
 // Aurora's ceiling + R246 (v1.0.39 3e38ba32):
 // Cap child agents at kMaxChildAgents (4096) -> kMaxActiveAgents (4097), cap bar at 2/3 row width
-// (`scanner_share_percent = 66.666667`, matching AI reply text) reserving grey `+N` pill width, and
+// (`scanner_share_percent = 66.666667`, matching AI reply text) reserving the grey count pill, and
 // report `above = true` once drawn strip passes `100 - person_max_percent` (50% desktop).
 inline constexpr std::uint32_t kMaxChildAgents = sync::kMaxChildAgents;
 inline constexpr std::uint32_t kMaxActiveAgents = sync::kMaxActiveAgents;
@@ -599,7 +601,16 @@ KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
                                               float badge_width_pt = 0.0f,
                                               float person_max_percent = 50.0f) noexcept;
 
+struct ActivityStrip {
+    KnightRiderLayout layout;
+    std::string badge;
+    float badge_width = 0;
+};
+ActivityStrip layout_activity_strip(std::uint32_t agents, std::uint32_t children, float width,
+                                    float zoom, float share, float person_max);
+
 struct KnightRiderRenderState {
+    std::uint32_t child_count = 0;
     sync::CursorState cursor_state = sync::CursorState::None;
     sync::CursorLook look = sync::CursorLook::None;
     std::uint32_t requested_agents = 1;
@@ -620,7 +631,8 @@ class KnightRiderBar {
 public:
     void set_layout_policy(float scanner_share_percent, float person_bubble_max_percent) noexcept;
     void set_row_width(float row_width_pt, float zoom_k = 1.0f) noexcept;
-    void apply_sync_cursor(sync::CursorState state, std::uint32_t active_agents, bool suppressed_reset = false) noexcept;
+    void apply_sync_cursor(sync::CursorState state, std::uint32_t active_agents, bool suppressed_reset = false,
+                           std::uint32_t child_count = 0) noexcept;
     void apply_window_sync(const sync::WindowSync& win,
                            std::uint64_t session_id,
                            sync::LinkPhase phase,

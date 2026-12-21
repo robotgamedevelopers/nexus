@@ -2416,6 +2416,64 @@ void test_muse_admission_keeps_turn_and_children() {
     CHECK(mgr->session(cfg.session_id)->queue.empty());
 }
 
+void test_codex_child_refresh() {
+    HarnessAdapter codex(Harness::Codex);
+    codex.bind_codex_thread("root");
+    std::vector<proto::DriverMessage> events;
+    const auto feed = [&](std::string line, std::uint64_t turn, std::uint64_t now) {
+        CHECK(codex.feed_vendor_line(line, turn, events, now).is_ok());
+    };
+    feed(R"({"method":"item/completed","params":{"threadId":"root","item":{"type":"collabAgentToolCall","agentsStates":{"a":{"status":"running","agentPath":"worker","model":"sol"},"b":{"status":"pendingInit"},"c":{"status":"running"},"d":{"status":"running"},"e":{"status":"running"}}}}})", 1, 10);
+    CHECK(events.size() == 1 && codex.active_child_count() == 5);
+    feed(R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"first","status":"completed"}}})", 1, 20);
+    CHECK(codex.active_child_count() == 5);
+    const std::string partial = R"({"method":"item/completed","params":{"threadId":"root","item":{"type":"collabAgentToolCall","agentsStates":{"a":{"status":"unknown"},"b":{"status":"completed"},"c":{"status":"errored"},"d":{"status":"not_found"}}}}})";
+    feed(partial, 0, 30);
+    CHECK(events.size() == 1 && codex.active_child_count() == 2);
+    feed(partial, 0, 31);
+    CHECK(events.empty());
+    CHECK(codex.codex_child_refresh(1000).empty());
+    const auto reads = codex.codex_child_refresh(11000);
+    CHECK(reads.size() == 2);
+    JsonValue first, second;
+    CHECK(parse_json(reads.front(), first).is_ok() && parse_json(reads.back(), second).is_ok());
+    CHECK(first.get_str("method") == "thread/read" && first.get("params")->get_str("threadId") == "a");
+    CHECK(first.get("params")->get_bool("includeTurns") == false);
+    feed(R"({"method":"item/completed","params":{"threadId":"root","item":{"type":"subAgentActivity","kind":"interacted","agentThreadId":"a"}}})", 2, 11001);
+    CHECK(events.empty() && codex.active_child_labels().front() == "worker");
+    CHECK(codex.active_child_runs().front().first == "sol");
+    const auto reply = [](const JsonValue& query, const std::string& tail) {
+        return std::string(R"({"id":)") + query.get("id")->dump() + "," + tail;
+    };
+    feed(reply(first, R"("result":{"thread":{"id":"a","status":{"type":"idle"}}}})"), 2, 11002);
+    CHECK(events.empty() && codex.active_child_count() == 2);
+    feed(reply(second, R"("error":{"code":-1,"message":"temporarily unavailable"}})"), 2, 11003);
+    CHECK(events.empty() && codex.active_child_count() == 2);
+    const auto again = codex.codex_child_refresh(22000);
+    CHECK(again.size() == 2);
+    CHECK(parse_json(again.front(), first).is_ok() && parse_json(again.back(), second).is_ok());
+    feed(reply(first, R"("result":{"thread":{"id":"a","status":{"type":"idle"}}}})"), 2, 22001);
+    CHECK(events.size() == 1 && codex.active_child_count() == 1);
+    const auto missing = reply(second, R"("error":{"code":"not_found"}})");
+    feed(missing, 0, 22002);
+    CHECK(events.size() == 1 && std::get<proto::ChildAgents>(events.front()).wake_required);
+    feed(missing, 0, 22003);
+    CHECK(events.empty() && codex.active_child_count() == 0);
+    CHECK(codex.vendor_session_id() == "root");
+
+    for (int i = 0; i < 512; ++i) {
+        feed(std::string(R"({"method":"item/completed","params":{"threadId":"root","item":{"type":"subAgentActivity","kind":"started","agentThreadId":")") +
+             std::to_string(i) + R"("}}})", 3, 23000);
+    }
+    for (int i = 0; i < 4; ++i) {
+        CHECK(codex.codex_child_refresh(33000 + 250 * i).size() == 8);
+        CHECK(codex.codex_child_refresh(33001 + 250 * i).empty());
+    }
+    CHECK(codex.codex_child_refresh(34000).empty());
+    CHECK(codex.codex_child_refresh(43000).size() == 8);
+    CHECK(codex.active_child_count() == 512);
+}
+
 void test_codex_failed_turn_keeps_driver_and_child() {
     const TempDir tmp("codex-turn-refusal");
     st::MemFs mem;
@@ -7658,6 +7716,7 @@ int main(int argc, char** argv) {
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
         test_muse_admission_keeps_turn_and_children();
+        test_codex_child_refresh();
         test_codex_failed_turn_keeps_driver_and_child();
         test_codex_boot_waits_for_thread_before_first_prompt();
         test_codex_boot_timeout_preserves_queued_prompt();

@@ -32,6 +32,7 @@ endif()
 
 add_library(nexus_app_sync STATIC
     sync.h
+    ui_bundle.h
     prompt_outbox.h
     prompt_outbox.cpp
     session_cursor.h

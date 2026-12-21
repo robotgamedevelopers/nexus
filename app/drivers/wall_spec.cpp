@@ -777,6 +777,8 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
     }
     if (with_project_tools) {
         out.push_back("-c");
+        out.push_back("mcp_servers.nexus.startup_timeout_sec=15");
+        out.push_back("-c");
         out.push_back("features.multi_agent=true");
     }
     out.push_back("-c");

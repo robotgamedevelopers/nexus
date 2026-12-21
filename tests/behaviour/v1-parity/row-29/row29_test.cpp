@@ -3,11 +3,9 @@
 //      one; a wake from another AI goes to the continuing session (wake-routing.tsv);
 //   2. `scheduled` marks the AI's own wakes set in another of its sessions (scheduled-marks.tsv);
 //   3. a notification's click shows the session it is about (notification-click.tsv).
-// Drives v2's A9 bus (app/bus BusEngine: schedule, tick, scheduled), the layer the broker's nexus_bus_send and
-// nexus_bus_status scheduled call. Expected on v2 at 2542e007f: (1) fails for self-wakes set in a non-continuing
-// session (BusEngine::tick sends a bare self-wake to the continuing session, ignoring author_session); (2) passes;
-// (3) fails: v2 has no notification-click surface. Fixture: tests/fixtures/v1-parity/row-29/README.md.
+// Drives BusEngine scheduling and the WindowShell notification callback.
 #include "bus.h"
+#include "window_shell.h"
 
 #include <cstdio>
 #include <fstream>
@@ -96,7 +94,9 @@ struct Nexus {
 };
 
 void wakeRouting(const std::string& dir) {
-    for (const Row& r : load(dir + "/wake-routing.tsv")) {
+    const auto cases = load(dir + "/wake-routing.tsv");
+    if (cases.empty()) result("wake-routing", "fixture", false, "no cases");
+    for (const Row& r : cases) {
         const std::string name = r.at("case");
         Nexus n;
         if (!n.ok) {
@@ -129,7 +129,9 @@ void wakeRouting(const std::string& dir) {
 }
 
 void scheduledMarks(const std::string& dir) {
-    for (const Row& r : load(dir + "/scheduled-marks.tsv")) {
+    const auto cases = load(dir + "/scheduled-marks.tsv");
+    if (cases.empty()) result("scheduled-marks", "fixture", false, "no cases");
+    for (const Row& r : cases) {
         const std::string name = r.at("case");
         Nexus n;
         const ScheduleReceipt rc = n.bus.schedule(
@@ -152,11 +154,45 @@ void scheduledMarks(const std::string& dir) {
 }
 
 void notificationClick(const std::string& dir) {
-    // v2 at 2542e007f has no window notification-click surface (no FrameHost::showSession counterpart, no attention
-    // marks or notices in app/window or app/application). Each case fails until A11 carries one; this is where the
-    // driver of that surface goes (see the fixture's columns for what to assert).
-    for (const Row& r : load(dir + "/notification-click.tsv"))
-        result("notification-click", r.at("case"), false, "MISSING in v2: no notification-click surface (A11)");
+    namespace window = nexus::app::window;
+    const std::map<std::string, std::uint64_t> ids{{"A1", 11}, {"A2", 12}, {"B1", 21}, {"S99", 99}};
+    const auto cases = load(dir + "/notification-click.tsv");
+    if (cases.empty()) result("notification-click", "fixture", false, "no cases");
+    for (const Row& r : cases) {
+        window::WindowShell shell({}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+        window::TabState ada;
+        ada.tab_id = 1;
+        ada.title = "ada";
+        ada.session_id = ids.at("A1");
+        window::TabState bo;
+        bo.tab_id = 2;
+        bo.title = "bo";
+        bo.session_id = ids.at("B1");
+        if (!shell.open_tab(ada).is_ok() || !shell.open_tab(bo).is_ok() ||
+            !shell.set_tab_sessions(1, {ids.at("A1"), ids.at("A2")}).is_ok() ||
+            !shell.set_tab_sessions(2, {ids.at("B1")}).is_ok() || !shell.select_tab(2, 1.0).is_ok() ||
+            shell.attention_view(true, true) != bo.session_id) {
+            result("notification-click", r.at("case"), false, "window setup refused");
+            continue;
+        }
+        // Inject the session payload at the native callback boundary, including stale clicks.
+        const auto posted = ids.at(r.at("posted_for"));
+        const auto clicked = ids.at(r.at("click"));
+        const bool landed = shell.show_notification_session(clicked, 2.0);
+        const auto* active = shell.tab_strip().active_tab();
+        const auto* shown = shell.tab_strip().find_tab(ada.tab_id);
+        const auto view = shell.attention_view(true, true);
+        const bool expected = r.at("lands") == "yes";
+        const bool ok = landed == expected && active && shown &&
+            active->title == (r.at("active_tab") == "-" ? bo.title : r.at("active_tab")) &&
+            shown->session_id == (r.at("ada_tab_shows") == "-" ? ada.session_id : ids.at(r.at("ada_tab_shows"))) &&
+            view == (r.at("view") == "-" ? bo.session_id : ids.at(r.at("view"))) &&
+            (!expected || view == posted) &&
+            shell.attention_view(false, true) == 0 && shell.attention_view(true, false) == 0;
+        result("notification-click", r.at("case"), ok, ok ? "" :
+               std::string(landed ? "landed" : "rejected") + ", active=" + (active ? active->title : "none") +
+               ", ada=" + std::to_string(shown ? shown->session_id : 0) + ", view=" + std::to_string(view));
+    }
 }
 
 } // namespace

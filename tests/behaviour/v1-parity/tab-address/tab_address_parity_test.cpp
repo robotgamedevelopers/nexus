@@ -17,7 +17,9 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <algorithm>
 #include <regex>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -94,6 +96,20 @@ std::string template_regex(const std::string& text, const World& w, std::vector<
         literal.clear();
     };
     for (std::size_t i = 0; i < text.size();) {
+        // A reply can repeat the very ID it just introduced. Require an exact
+        // backreference now, before the successful match is saved to the world.
+        if (text.compare(i, 2, "${") == 0) {
+            const auto end = text.find('}', i);
+            if (end == std::string::npos) throw std::runtime_error("unterminated ID reference");
+            const auto key = text.substr(i + 2, end - i - 2);
+            const auto prior = std::find(captures.begin(), captures.end(), key);
+            if (prior != captures.end()) {
+                flush();
+                re += "(?:\\" + std::to_string(1 + (prior - captures.begin())) + ")";
+                i = end + 1;
+                continue;
+            }
+        }
         const bool id = text.compare(i, 4, "{id:") == 0;
         const bool wake = text.compare(i, 6, "{wake:") == 0;
         if (id || wake) {
@@ -192,6 +208,12 @@ int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <cases.json>\n", argv[0]);
         return 2;
+    }
+    std::vector<std::string> references;
+    const auto repeat = std::regex(template_regex("{wake:w} cancel ${w}", World{}, references));
+    if (!std::regex_match("nw-1 cancel nw-1", repeat) || std::regex_match("nw-1 cancel nw-2", repeat)) {
+        std::fprintf(stderr, "wake ID backreference check failed\n");
+        return 1;
     }
     JsonValue fixture;
     std::string why;

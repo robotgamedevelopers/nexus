@@ -147,7 +147,7 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
         p_inp = _worker_pip_inputs(r, consumers)
         pip = ui.cursor_pip(p_inp, label = r.get("name", ""), key = "sprint.pip." + r.get("name", ""))
         lamps = max(1, p_inp["child_agents"] + (1 if r.get("open_turn", False) else 0))
-        kr = ui.knight_rider(lamps = lamps, active = pip["props"]["look"] == "pulse_blue", label = r.get("role", "none"), max_width_fraction = 2.0 / 3.0, row_width = presence_row_width, key = "sprint.kr." + r.get("name", ""))
+        kr = ui.knight_rider(lamps = lamps, child_count = p_inp["child_agents"], active = pip["props"]["look"] == "pulse_blue", label = r.get("role", "none"), max_width_fraction = 2.0 / 3.0, row_width = presence_row_width, key = "sprint.kr." + r.get("name", ""))
         presence_nodes.append(ui.row([pip, kr, ui.badge(r.get("role", "none"), "accent" if r.get("role") == "coordinator" else "neutral")], gap = 6, key = "sprint.worker." + r.get("name", "")))
         if coord_name and r.get("name") == coord_name:
             coord_row = r
@@ -425,8 +425,8 @@ def test_sprint_dashboard_r246_knight_rider_and_clamp():
     kr_wide = rows_ui[1]["children"][1]
     if abs(kr_wide["props"]["max_width_fraction"] - (2.0 / 3.0)) > 1e-6 or kr_wide["props"]["wrap"] or not kr_wide["props"]["above"]:
         fail("R246 violated on sprint dashboard knight_rider: " + str(kr_wide["props"]))
-    if kr_wide["props"]["lamps"] != 4 or kr_wide["props"]["overflow_count"] != 17 or kr_wide["children"][0]["props"]["label"] != "+17":
-        fail("R246 expected 4 visible lamps and +17 overflow at row_width=200, got " + str(kr_wide))
+    if kr_wide["props"]["lamps"] != 4 or kr_wide["props"]["overflow_count"] != 17 or kr_wide["children"][0]["props"]["label"] != "20":
+        fail("R246 expected 4 visible lamps and 20 children at row_width=200, got " + str(kr_wide))
     if kr_max["props"]["requested_lamps"] != 4097 or kr_max["props"]["lamps"] + kr_max["props"]["overflow_count"] != 4097:
         fail("Aurora 4096 child_agents clamp violated on dashboard: " + str(kr_max["props"]))
 
@@ -452,8 +452,8 @@ def test_sprint_dashboard_v1043_out_of_credits_trying():
     krs = {wn["children"][0]["props"]["label"]: wn["children"][1]["props"]["active"] for wn in rows_ui}
     if pips.get("w_try") != "pulse_blue" or not krs.get("w_try", False):
         fail("v1.0.43 TryingIsBlue failed for w_try: " + str(pips) + " " + str(krs))
-    if pips.get("w_rest") != "none" or krs.get("w_rest", True):
-        fail("v1.0.43 expected none/inactive for w_rest: " + str(pips) + " " + str(krs))
+    if pips.get("w_rest") != "red" or krs.get("w_rest", True):
+        fail("expected red/inactive for w_rest: " + str(pips) + " " + str(krs))
 
 
 def test_sprint_dashboard_v1044_passive_waits_and_1025_fleet():
@@ -466,8 +466,8 @@ def test_sprint_dashboard_v1044_passive_waits_and_1025_fleet():
     rows_ui = surf["root"]["children"][2]["children"][0]["children"]
     pips = {wn["children"][0]["props"]["label"]: wn["children"][0]["props"]["look"] for wn in rows_ui}
     krs = {wn["children"][0]["props"]["label"]: wn["children"][1]["props"] for wn in rows_ui}
-    if pips.get("w_passive_out") != "none" or krs["w_passive_out"]["active"]:
-        fail("v1.0.44 passive wait must yield to Out of credits (none/inactive): " + str(pips) + " " + str(krs))
+    if pips.get("w_passive_out") != "red" or krs["w_passive_out"]["active"]:
+        fail("v1.0.44 passive wait must yield to Out of credits (red/inactive): " + str(pips) + " " + str(krs))
     if pips.get("w_try_out") != "pulse_blue" or not krs["w_try_out"]["active"]:
         fail("v1.0.44 TryingIsBlue failed for w_try_out: " + str(pips))
     if krs["w_try_out"]["requested_lamps"] != 1025 or krs["w_try_out"]["overflow_count"] <= 0 or krs["w_try_out"]["lamps"] + krs["w_try_out"]["overflow_count"] != 1025:

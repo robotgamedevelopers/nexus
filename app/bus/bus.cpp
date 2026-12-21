@@ -16,6 +16,10 @@ namespace {
 
 constexpr int kMaxCasRetries = 16;
 
+// Pending turns have no vendor id yet. Persist a synthetic reconciliation marker
+// until acceptance replaces it, so retries can render the warning exactly once.
+constexpr char kCutTurn[] = "restart-replay";
+
 // The native tool reports the tab's durable next-turn queue. The underlying
 // bus also supports unbound inboxes and Available mode, which may defer handoff.
 std::string queued_line(const BusState& st, const BusMessage& msg, bool peer_tool) {
@@ -97,6 +101,11 @@ void append_delivery_prompt(std::string& out, const BusMessage& msg, std::uint64
         }
     }
     out.append(prompt);
+    if (msg.vendor_turn == kCutTurn) {
+        out += "\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first "
+               "given in, so you may already have read it and acted on it. Check what you did before you act on it "
+               "again, above all before anything that goes outside nexus.)";
+    }
 }
 
 bool ascii_iequals_local(std::string_view a, std::string_view b) noexcept {
@@ -1168,8 +1177,15 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
                 return "DELIVERED " + time_of(m.delivered_at_ms) + ": " + m.to_ai + " was given it in a turn.";
             case MessageStage::Held:
                 return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason;
-            case MessageStage::Queued:
-                return queued_line(st, m, peer_tool);
+            case MessageStage::Queued: {
+                auto line = queued_line(st, m, peer_tool);
+                if (m.vendor_turn == kCutTurn) {
+                    if (line.back() != '.') line += '.';
+                    line += " A restart of nexus cut the turn it was written in, so " + m.to_ai +
+                            " may not have read it; nexus gives it again.";
+                }
+                return line;
+            }
             case MessageStage::TakenPending:
             case MessageStage::WakeFailed: {
                 std::string line = "QUEUED " + time_of(m.given_at_ms) + ": given to " + m.to_ai +
@@ -2111,7 +2127,7 @@ Status BusEngine::confirm_vendor_turn(std::uint64_t session_id, std::uint64_t at
 }
 
 Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited,
-                                         std::uint64_t now_ms) {
+                                         std::uint64_t now_ms, CutReturns* restart_returns) {
     if (!driver_exited) return Status::Ok();
     const auto* origin = find_session(st, session_id);
     if (!origin) return Status::Ok();
@@ -2129,21 +2145,36 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
             continue;
         }
         const auto probe = sink_.probe_attempt(session_id, m.attempt, m.id);
+        // Only restart recovery knows the original turn was cut. A live driver
+        // exit or an elapsed lease alone cannot authorize replay.
+        const bool cut = restart_returns && probe == WakeSink::ReconcileProbe::StillPending &&
+                         m.from_session != 0 && !m.from_timer && !cancelled_take(m);
         if (probe == WakeSink::ReconcileProbe::ConfirmedAccepted) {
             if (cancelled_take(m)) m.hold_reason.clear();
             m.stage = MessageStage::Delivered;
             m.delivered_at_ms = now_ms;
             advance_delivered_timer(st, m, now_ms);
             m.vendor_turn = "reconciled-positive";
-        } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
+        } else if (cut || probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
             if (cancelled_take(m)) {
                 m.stage = MessageStage::Returned;
                 continue;
             }
             const auto* ai = find_ai(st, m.to_ai);
+            if (cut) m.vendor_turn = kCutTurn;
             if (!ai || ai->removed) {
                 m.stage = MessageStage::Returned;
                 m.hold_reason = "reconciled negative after recipient AI removed";
+                if (cut) {
+                    m.hold_reason = m.to_ai + " is no longer an AI of this nexus, and a restart of nexus cut the "
+                                    "turn this message was given in, so it may never have been read. It will not "
+                                    "be given again; send it to another AI if it is still wanted.";
+                    const auto* sender = find_ai(st, m.from_ai);
+                    if (sender && !sender->removed &&
+                        !(effective_kinds_off(st, avail_, m.from_ai) & bit(NoteKind::AiRemoved))) {
+                        restart_returns->emplace_back(m.from_ai, m.to_ai);
+                    }
+                }
             } else if (!origin->archived) {
                 m.stage = MessageStage::Queued;
                 m.attempt = 0;
@@ -2191,16 +2222,21 @@ Status BusEngine::simulate_restart_recovery() {
         drv.turn_open = false;
         drv.restarted_since_last_turn = true;
     }
-    return mutate_writable([&](BusState& st) {
+    CutReturns returned;
+    const auto saved = mutate_writable([&](BusState& st) {
+        returned.clear();
         for (const auto& s : st.sessions) {
-            if (!s.archived) {
-                st.interrupted_turns[s.id] = 1;
-                if (const Status rs = reconcile_state_locked(st, s.id, true, now_ms); !rs.ok) return rs;
-            }
+            if (!s.archived) st.interrupted_turns[s.id] = 1;
+            if (const Status rs = reconcile_state_locked(st, s.id, true, now_ms, &returned); !rs.ok) return rs;
         }
         release_held_if_ready_locked(st, now_ms);
         return Status::Ok();
     });
+    // Publish only the successful CAS attempt's notes.
+    if (saved.ok) {
+        for (const auto& [sender, recipient] : returned) friend_notes_.returned(now_ms, sender, recipient);
+    }
+    return saved;
 }
 
 ScheduleReceipt BusEngine::schedule(const ScheduleRequest& req) {

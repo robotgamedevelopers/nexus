@@ -6,9 +6,7 @@
 //   NEXUS_ROW65_V1: against v1's src/linux_hotkey.h, carried in v2's legacy tree. The positive control: the fixture
 //                   is v1's behaviour. setup's step text is file-local in v1 (setup.cpp anonymous namespace), so
 //                   steps.tsv is checked only in the v2 build.
-//   default (v2):   against core/window/hotkey_owner.h, the one decision the port is to add for core/window/linux.cpp
-//                   and setup. Its contract is the adapter below; if the port names things differently, change only
-//                   the adapter. On v2 today the header does not exist and CMake registers a failing test instead.
+//   default (v2): the Linux window registration gate and the setup decision, including steps.tsv.
 #include <cstdio>
 #include <fstream>
 #include <optional>
@@ -53,7 +51,7 @@ inline std::string cls(const std::string& d) {
     }
     return "?";
 }
-inline bool portal(const std::string& d) { return w::window_asks_portal(d); }
+inline bool portal(const std::string& d) { return w::register_overlay_portal(true, true, true, d.c_str(), nullptr, nullptr); }
 inline std::string setup(const std::string& d, bool gsettings) {
     switch (w::setup_hotkey(w::hotkey_desktop(d), gsettings)) {
     case w::SetupHotkey::bind_gnome: return "bind-gnome";
@@ -108,7 +106,21 @@ int main(int argc, char** argv) {
     const std::string dir = argv[1];
     const std::string toggle = "/home/ada/.nexus/server/current/bin/nexus --toggle";
 
+#ifndef NEXUS_ROW65_V1
+    for (unsigned presses = 0; presses < 4; ++presses)
+        expect("presses between polls " + std::to_string(presses),
+               adapter::w::portal_toggles_visibility(presses) ? "toggle" : "stay",
+               presses == 1 || presses == 3 ? "toggle" : "stay");
+    for (int flags = 0; flags < 8; ++flags) {
+        const bool ask = adapter::w::register_overlay_portal(flags & 1, flags & 2, flags & 4, "sway", nullptr, nullptr);
+        expect("registration flags " + std::to_string(flags), ask ? "yes" : "no", flags == 7 ? "yes" : "no");
+    }
+#endif
     for (const auto& r : rows(dir + "/session.tsv")) {
+#ifndef NEXUS_ROW65_V1
+        const bool ask = adapter::w::register_overlay_portal(true, true, true, env(r[0]), env(r[1]), env(r[2]));
+        expect("registration for session " + r[0], ask ? "yes" : "no", adapter::portal(text(r[3])) ? "yes" : "no");
+#endif
         ++cases;
         expect("session " + r[0] + " " + r[1] + " " + r[2], adapter::session(env(r[0]), env(r[1]), env(r[2])), text(r[3]));
     }

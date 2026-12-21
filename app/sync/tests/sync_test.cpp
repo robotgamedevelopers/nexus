@@ -1277,6 +1277,34 @@ void test_r243_seal_before_command_and_r245_knight_rider_cap() {
     CHECK(cap.rendered_lamps + cap.overflow_agents == 20u);
     CHECK(cap.bar_width_pt <= 100.0f);
 
+    // Equal lamp totals can represent different child counts. A sibling's running job never counts.
+    CHECK(cur.register_session("emma", 8, false).is_ok());
+    CHECK(cur.start_ssh_job({"sibling-job", 8, false, false}).is_ok());
+    pump(srv, win);
+    std::uint32_t children = 0;
+    const auto connected = sync_ns::LinkPhase::Connected;
+    CHECK(sync_ns::replicated_cursor_of(win, 7, connected, 0, nullptr, &children) == sync_ns::CursorState::Busy);
+    CHECK(children == 19u);
+    CHECK(sync_ns::replicated_cursor_of(win, 8, connected, 0, nullptr, &children) == sync_ns::CursorState::Working);
+    CHECK(children == 0u);
+    in.open_turn = false;
+    in.child_agents = 20;
+    CHECK(cur.set_session_state(in).is_ok());
+    pump(srv, win);
+    const auto background = sync_ns::read_replicated_session_cursor(win, 7);
+    CHECK(background && background->active_agents == 20u && background->child_count == 20u);
+    CHECK(sync_ns::replicated_cursor_of(win, 7, connected, 0, nullptr, &children) == sync_ns::CursorState::Working);
+    CHECK(children == 20u);
+    CHECK(sync_ns::replicated_cursor_of(win, 7, connected, sync_ns::kQuietMs, nullptr, &children) ==
+          sync_ns::CursorState::Lost);
+    CHECK(children == 0u);
+    in.open_turn = true;
+    in.child_agents = 0;
+    CHECK(cur.set_session_state(in).is_ok());
+    pump(srv, win);
+    CHECK(sync_ns::replicated_cursor_of(win, 7, connected, 0, nullptr, &children) == sync_ns::CursorState::Busy);
+    CHECK(children == 0u);
+
     // Protocol ceiling: child_agents = UINT32_MAX must clamp to kMaxChildAgents (no u32 wrap to 0!).
     in.child_agents = UINT32_MAX;
     in.open_turn = true;
@@ -1284,6 +1312,7 @@ void test_r243_seal_before_command_and_r245_knight_rider_cap() {
     const auto rec_max = cur.record_for(7);
     CHECK(rec_max.has_value());
     CHECK(rec_max->active_agents == sync_ns::kMaxChildAgents + 1u);
+    CHECK(rec_max->child_count == sync_ns::kMaxChildAgents);
     pump(srv, win);
     std::uint32_t rep_active = 0;
     CHECK(sync_ns::replicated_cursor_of(win, 7, sync_ns::LinkPhase::Connected, 0, &rep_active) ==
@@ -3404,6 +3433,9 @@ void test_stop_grey_pip() {
     std::filesystem::remove_all(dir);
 }
 
+#include "ui_bundle_test.inc"
+#include "ui_bundle_two_test.inc"
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -3412,6 +3444,8 @@ int main(int argc, char** argv) {
         else if (a == "--functional") do_unit = false;
     }
     if (do_unit) {
+        test_ui_bundle_change();
+        test_ui_bundle_two_links();
         test_initial_snapshot_chunking_and_live_deltas();
         test_peer_filter_on_wire();
         test_kind_filter_snapshot_delta_and_resume();

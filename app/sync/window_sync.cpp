@@ -190,7 +190,9 @@ Status WindowSync::send_hello_unlocked(bool force_resync) {
     w.u64(client_epoch_ != 0 ? watermark : next_cmd_seq_);
     w.u8(force_resync ? 1 : 0);
     if (client_epoch_ != 0 || opts_.view != TranscriptView::Full) w.u64(client_epoch_);
-    if (opts_.view != TranscriptView::Full) w.u8(static_cast<std::uint8_t>(opts_.view));
+    const bool takes_ui = client_epoch_ != 0 && opts_.ui_bundle_stamp && opts_.ui_bundle_arrived;
+    if (opts_.view != TranscriptView::Full || takes_ui) w.u8(static_cast<std::uint8_t>(opts_.view));
+    if (takes_ui) w.str(opts_.ui_bundle_stamp());
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
@@ -559,7 +561,11 @@ Status WindowSync::pump_channel(const std::string& ch) {
     auto& buf = rx_frames_[ch];
     for (int iter = 0; iter < 64; ++iter) {
         std::size_t got = 0;
-        Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
+        // A nearly full bundle frame can be followed immediately by a delta.
+        // Decode the former before pulling more than one frame buffer can hold.
+        const auto room = kMaxFrameBytes + 64u - buf.size();
+        if (room == 0) break;
+        Status rs = transport_.receive(ch, scratch, std::min(room, sizeof(scratch)), got);
         if (!rs.is_ok()) return rs;
         if (got == 0) break;
         buf.insert(buf.end(), scratch, scratch + got);
@@ -593,6 +599,13 @@ Status WindowSync::pump_channel(const std::string& ch) {
              hdr.type == wire::MsgType::SnapshotEnd || hdr.type == wire::MsgType::DeltaBatch)) continue;
         Status hs;
         switch (hdr.type) {
+            case wire::MsgType::UiBundle:
+                if (ch != kChannelState || !opts_.ui_bundle_stamp || !opts_.ui_bundle_arrived || body.empty())
+                    return Status::make(Code::Refused, "unexpected UI bundle");
+                queued_bundles_.push_back(make_ui_bundle(
+                    std::string(reinterpret_cast<const char*>(body.data()), body.size())));
+                hs = Status::ok();
+                break;
             case wire::MsgType::ServerHello: hs = handle_server_hello(body); break;
             case wire::MsgType::SnapshotBegin: hs = handle_snapshot_begin(body); break;
             case wire::MsgType::SnapshotChunk: hs = handle_snapshot_chunk(body); break;
@@ -618,6 +631,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
 }
 
 Status WindowSync::tick() {
+    std::vector<UiBundleRef> bundles;
     std::vector<PendingWatch> to_dispatch;
     std::vector<Watcher> watchers_copy;
     Status final_status = Status::ok();
@@ -635,12 +649,14 @@ Status WindowSync::tick() {
         if (final_status.is_ok()) final_status = pump_channel(ch_cmd_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_blob_str());
         if (final_status.is_ok()) (void)send_watermark_unlocked();
+        bundles.swap(queued_bundles_);
         if (!queued_watches_.empty()) {
             to_dispatch = std::move(queued_watches_);
             queued_watches_.clear();
             watchers_copy = watchers_;
         }
     }
+    for (const auto& bundle : bundles) opts_.ui_bundle_arrived(bundle);
     for (const auto& pw : to_dispatch) {
         for (const auto& w : watchers_copy) {
             store::WatchBatch batch;

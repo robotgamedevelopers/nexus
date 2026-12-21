@@ -375,6 +375,18 @@ void test_all_five_replicated_kinds_in_one_cycle() {
     const auto* ws = shell.session_status_for(1u);
     CHECK(ws != nullptr && ws->driver_alive && ws->open_turn_id == 1u && !ws->has_terminal_error);
 
+    // Only the cursor changes. Neither the previous /agents record nor the
+    // extra lamp for the parent turn should contribute to the child total.
+    for (auto children : {8u, 9u, 512u, 8u}) {
+        act.child_agents = children;
+        CHECK(cursor_eng.set_session_state(act).is_ok());
+        pump(srv, win, shell);
+        const auto& state = shell.cursor_for_session(1u).state();
+        CHECK(state.child_count == children);
+        CHECK(state.requested_agents == children + 1);
+        CHECK(state.overflow_popup_text == (children > 8 ? std::to_string(children) : ""));
+    }
+
     // Finish turn & seal streaming text -> cursor returns to Grey/Idle, transcript sealed, status open_turn_id == 0.
     act.open_turn = false;
     act.child_agents = 0u;

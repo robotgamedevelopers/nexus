@@ -817,6 +817,29 @@ Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
     return Status::ok();
 }
 
+bool WindowShell::show_notification_session(std::uint64_t session_id, double now_sec) {
+    if (session_id == 0) return false;
+    // Prefer an already displayed session, including a secondary tab, before
+    // switching another tab whose roster happens to include the same session.
+    for (const auto& tab : tabs_.tabs()) {
+        if (tab.group == TabGroup::Ai && tab.session_id == session_id)
+            return select_tab(tab.tab_id, now_sec).is_ok();
+    }
+    for (const auto& tab : tabs_.tabs()) {
+        if (tab.group != TabGroup::Ai) continue;
+        const auto id = tab.tab_id;
+        if (select_session(id, session_id, now_sec).is_ok())
+            return select_tab(id, now_sec).is_ok();
+    }
+    return false;
+}
+
+std::uint64_t WindowShell::attention_view(bool overlay_visible, bool has_keyboard) const noexcept {
+    if (!overlay_visible || !has_keyboard || !lock_.draws_content()) return 0;
+    const auto* tab = tabs_.active_tab();
+    return tab && tab->group == TabGroup::Ai ? tab->session_id : 0;
+}
+
 Status WindowShell::set_tab_sessions(std::uint64_t tab_id, std::vector<std::uint64_t> session_ids) {
     TabState* tab = tabs_.find_tab_mut(tab_id);
     if (tab == nullptr) return Status::not_found("unknown tab_id for session roster");
@@ -1174,7 +1197,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                     break;
                                 case sync::SyncedTranscriptKind::CommandNotice:
                                     if (e.tool) dst.append_tool_line(e.text, e.peer);
-                                    else dst.append_command_notice(e.text, false);
+                                    else dst.append_command_notice(e.text, false, {}, nullptr, e.account_email_end);
                                     break;
                             }
                         }
@@ -1518,6 +1541,7 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
             const auto cursor = cursors_.find(node.session_id);
             node.cursor_look = cursor == cursors_.end() ? sync::CursorLook::None : cursor->second.state().look;
             node.cursor_agents = cursor == cursors_.end() ? 0u : cursor->second.state().requested_agents;
+            node.cursor_child_count = cursor == cursors_.end() ? 0u : cursor->second.state().child_count;
             node.transcript_cursor_height = node.cursor_look == sync::CursorLook::None ? 0.0f : 28.0f * m.zoom_k;
             const auto draft = drafts_.find(node.session_id);
             node.held_preview.clear();
