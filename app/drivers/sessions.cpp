@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <ctime>
 #include "sessions.h"
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -20,6 +21,71 @@ namespace nexus::app::drivers {
 namespace {
 
 constexpr std::uint64_t kCodexBootStepTimeoutMs = 30'000;
+
+// v1 sync::summaryLines. Indent every continuation line, including Unicode separators,
+// so transcript text cannot introduce another speaker at the left margin.
+std::string summary_lines(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + text.size() / 16);
+    const auto at = [&text](std::size_t i) { return i < text.size() ? static_cast<unsigned char>(text[i]) : 0u; };
+    while (!text.empty()) {
+        std::size_t n = 0;
+        if (at(0) == '\r') n = at(1) == '\n' ? 2 : 1;
+        else if (at(0) == '\n' || at(0) == '\v' || at(0) == '\f') n = 1;
+        else if (at(0) == 0xc2 && at(1) == 0x85) n = 2;
+        else if (at(0) == 0xe2 && at(1) == 0x80 && (at(2) == 0xa8 || at(2) == 0xa9)) n = 3;
+        if (n != 0) {
+            out += "\n  ";
+            text.remove_prefix(n);
+        } else {
+            out.push_back(text.front());
+            text.remove_prefix(1);
+        }
+    }
+    return out;
+}
+
+// Match v1 Drivers::summaryOf. This runs before appending the new prompt, so even
+// a prompt equal to the previous one cannot hide part of the conversation.
+std::string compact_history(const SessionSnapshot& s, bool peer) {
+    if (!s.compacted_at_ms) return {};
+    const auto secs = static_cast<std::time_t>(*s.compacted_at_ms / 1000);
+    std::tm tm{};
+#if defined(_WIN32)
+    gmtime_s(&tm, &secs);
+#else
+    gmtime_r(&secs, &tm);
+#endif
+    char stamp[64]{};
+    std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    std::string text = std::string("[nexus: The person compacted this conversation at ") + stamp + ".]\n\n";
+    text += "[nexus: this conversation with " + s.config.ai_name +
+            " continues in a fresh harness session. Its newest entries so far, oldest first:]\n";
+    std::size_t left = 16 * 1024;
+    std::vector<std::string> parts;
+    using Kind = SessionSnapshot::TranscriptItem::Kind;
+    for (auto it = s.transcript.rbegin(); it != s.transcript.rend() && left; ++it) {
+        std::string part;
+        switch (it->kind) {
+            case Kind::UserPrompt: part = it->peer ? "Message bus: " : "The person: "; break;
+            case Kind::AiText: part = "You: "; break;
+            case Kind::Tool: part = "Tool activity: "; break;
+            case Kind::Notice: part = "nexus: "; break;
+        }
+        if (left <= part.size() + 1) break;
+        const auto room = left - part.size() - 1;
+        const auto body = summary_lines(it->text);
+        std::size_t start = body.size() > room ? body.size() - room : 0;
+        while (start < body.size() && (static_cast<unsigned char>(body[start]) & 0xc0) == 0x80) ++start;
+        part.append(body, start, std::string::npos);
+        part += '\n';
+        left -= part.size();
+        parts.push_back(std::move(part));
+    }
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) text += *it;
+    text += peer ? "[nexus: the bus message follows.]\n\n" : "[nexus: the person's prompt follows.]\n\n";
+    return text;
+}
 
 JsonValue serialize_string_list(const std::vector<std::string>& values) {
     JsonValue::Array array;
@@ -82,6 +148,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["sign_in_held"] = s.sign_in_held;
     o["stopped_by_person"] = s.stopped_by_person;
     o["wake_pending"] = s.wake_pending;
+    if (s.compacted_at_ms) o["compacted_at_ms"] = JsonValue(*s.compacted_at_ms);
     o["return_owed"] = JsonValue(static_cast<std::uint64_t>(s.return_owed));
     o["return_carried"] = s.return_carried;
     o["return_sent_count"] = JsonValue(static_cast<std::uint64_t>(s.return_sent_count));
@@ -213,6 +280,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.sign_in_held = doc.get_bool("sign_in_held").value_or(false);
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
+    out.compacted_at_ms = doc.get_u64("compacted_at_ms");
     out.return_owed = static_cast<std::uint32_t>(doc.get_u64("return_owed").value_or(0));
     out.return_carried = doc.get_bool("return_carried").value_or(false);
     out.return_sent_count = static_cast<std::uint32_t>(doc.get_u64("return_sent_count").value_or(0));
@@ -495,6 +563,7 @@ void DriverSessionManager::shutdown() {
     closed_ = true;
     set_wall_wrapper(nullptr);
     set_admin_authority(nullptr);
+    set_account_switch_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
 }
@@ -934,6 +1003,33 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     return Status::ok();
 }
 
+Status DriverSessionManager::switch_account_by_person(const std::string& session_id, const std::string& account,
+                                                      std::uint64_t now_ms) {
+    if (closed_) return Status::refused("driver manager is closed");
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    const auto& s = rt.snap;
+    if (account.empty() || !account_switch_authority_) return Status::refused("account switch unavailable");
+    const auto binding = account_switch_authority_(s.config, account);
+    if (!binding) return Status::refused("account unavailable for this session");
+    if (s.config.account == account) return Status::ok();
+    if (rt.closing_since_ms || rt.restart_pending) return Status::refused("driver is stopping");
+
+    // v1 Drivers::accountSwitched skips a session that has never had a supervisor. An existing
+    // turn, queue or continuation already gives the AI work, even if a new driver needs to start.
+    const bool resume = binding->present && (s.driver_alive || s.next_turn > 1) && !s.stopped_by_person &&
+                        s.open_turn == 0 && s.queue.empty() && !s.wake_pending && !s.growing_continuing;
+    SessionConfig cfg = s.config;
+    cfg.account = account;
+    cfg.account_home = binding->account_home;
+    cfg.account_has_fallback = binding->account_has_fallback;
+    Status updated = create_or_update_session(cfg);
+    if (!updated.is_ok() || !resume || s.driver_down || s.sign_in_held) return updated;
+    if (apply_credits_book_if_idle(rt.snap, now_ms)) return persist_session(s);
+    return send_automated_wake(session_id, "Switched to another account. Please continue", now_ms);
+}
+
 const SessionSnapshot* DriverSessionManager::session(const std::string& session_id) const {
     auto it = sessions_.find(session_id);
     return it == sessions_.end() ? nullptr : &it->second.snap;
@@ -1217,11 +1313,12 @@ std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_vie
 
 std::string DriverSessionManager::turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                                             std::uint64_t p0_req_id, bool is_wake, bool is_peer) const {
+    const std::string history = compact_history(rt.snap, is_peer);
     if (rt.snap.config.harness == Harness::Mock) {
-        return proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
+        return proto::encode_server_message(proto::Send{turn, history + full_prompt, is_wake, false, is_peer});
     }
     return rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id, full_prompt,
-                                         rt.snap.config.model, rt.snap.config.effort);
+                                         rt.snap.config.model, rt.snap.config.effort, history);
 }
 
 bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const {
@@ -1272,6 +1369,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
 
     // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
+    const auto compacted_at = rt.snap.compacted_at_ms;
     const bool prev_return_carried = rt.snap.return_carried;
     const auto prev_return_sent_count = rt.snap.return_sent_count;
     const std::uint64_t prev_next_turn = rt.snap.next_turn;
@@ -1301,6 +1399,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     std::string prev_last_error_message = std::move(rt.snap.last_error_message);
 
     auto restore_in_memory = [&]() {
+        rt.snap.compacted_at_ms = compacted_at;
         rt.snap.return_carried = prev_return_carried;
         rt.snap.return_sent_count = prev_return_sent_count;
         rt.snap.next_turn = prev_next_turn;
@@ -1332,6 +1431,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.return_carried = true;
         ++rt.snap.return_sent_count;
     }
+    rt.snap.compacted_at_ms.reset();
     ++rt.snap.next_turn;
     if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
     rt.snap.open_turn = turn;
@@ -1994,6 +2094,43 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
     if (rt.snap.open_turn == 0 && rt.snap.wake_pending && !rt.snap.driver_down && !rt.snap.sign_in_held) {
         return send_automated_wake(session_id, "Automated wake: the person prompted; resuming held work.", now_ms);
     }
+    return Status::ok();
+}
+
+Status DriverSessionManager::compact_session_context(const std::string& session_id, std::uint64_t now_ms) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("This session is gone.");
+    Runtime& current = it->second;
+    const auto& s = current.snap;
+    if (s.open_turn || !s.queue.empty() || !s.pending_steers.empty() || current.restart_pending ||
+        current.closing_since_ms || s.mcp_wait_active) {
+        return Status::refused("Finish or stop the current work before changing its context.");
+    }
+
+    Runtime fresh;
+    fresh.snap.global_id = s.global_id;
+    fresh.snap.config = s.config;
+    fresh.snap.next_turn = s.next_turn;
+    fresh.snap.sign_in_held = s.sign_in_held;
+    fresh.snap.stopped_by_person = s.stopped_by_person;
+    fresh.snap.credits = s.credits;
+    fresh.snap.wake_pending = s.wake_pending;
+    fresh.snap.transcript = s.transcript;
+    fresh.snap.meter = s.meter;
+    fresh.snap.instructions_commit_sha = s.instructions_commit_sha;
+    fresh.snap.instructions_sha256 = s.instructions_sha256;
+    fresh.snap.loaded_from_dirty_tree = s.loaded_from_dirty_tree;
+    fresh.startup_context = current.startup_context;
+    fresh.snap.compacted_at_ms = now_ms;
+    fresh.adapter = std::make_unique<HarnessAdapter>(s.config.harness);
+    configure_adapter_context(fresh);
+
+    // Retire the old vendor session only after the transcript and the pending
+    // handoff are durable. No driver request or transcript entry for /compact.
+    const auto saved = persist_session(fresh.snap);
+    if (!saved.is_ok()) return saved;
+    if (current.proc) (void)current.proc->terminate(true);
+    current = std::move(fresh);
     return Status::ok();
 }
 

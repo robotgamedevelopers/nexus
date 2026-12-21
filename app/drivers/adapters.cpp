@@ -2063,12 +2063,17 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
 
 std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid,
                                               std::string_view prompt, std::string_view model,
-                                              std::string_view effort) const {
+                                              std::string_view effort, std::string_view history) const {
+    // A transcript handoff is plain text. Only the new request can attach images.
+    const auto with_history = [history](std::string body) {
+        if (!history.empty()) body.insert(0, history);
+        return body;
+    };
     switch (harness_) {
         case Harness::Claude: {
             JsonValue::Object msg;
             msg["role"] = "user";
-            msg["content"] = std::string(prompt);
+            msg["content"] = with_history(std::string(prompt));
             JsonValue::Object root;
             root["type"] = "user";
             root["message"] = JsonValue(std::move(msg));
@@ -2077,12 +2082,12 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         case Harness::Antigravity:
         case Harness::Grok: {
             std::vector<PastedImagePart> imgs;
-            const std::string body = collect_prompt_with_images(prompt, image_scope_.cwd,
+            std::string body = collect_prompt_with_images(prompt, image_scope_.cwd,
                                                                 harness_ == Harness::Antigravity, imgs);
             JsonValue::Array parts;
             JsonValue::Object block;
             block["type"] = "text";
-            block["text"] = body;
+            block["text"] = with_history(std::move(body));
             parts.push_back(JsonValue(std::move(block)));
             for (const auto& im : imgs) {
                 JsonValue::Object ib;
@@ -2099,11 +2104,11 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         case Harness::Codex:
         case Harness::Muse: {
             std::vector<PastedImagePart> imgs;
-            const std::string body = collect_prompt_with_images(prompt, image_scope_.cwd, true, imgs);
+            std::string body = collect_prompt_with_images(prompt, image_scope_.cwd, true, imgs);
             JsonValue::Array parts;
             JsonValue::Object item;
             item["type"] = "text";
-            item["text"] = body;
+            item["text"] = with_history(std::move(body));
             parts.push_back(JsonValue(std::move(item)));
             for (const auto& im : imgs) {
                 JsonValue::Object ib;
@@ -2127,7 +2132,7 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
             return build_jsonrpc_req(req_id, "turn/start", JsonValue(std::move(p)));
         }
         case Harness::Mock:
-            return proto::encode_server_message(proto::Send{turn, std::string(prompt), false, false});
+            return proto::encode_server_message(proto::Send{turn, with_history(std::string(prompt)), false, false});
     }
     return {};
 }

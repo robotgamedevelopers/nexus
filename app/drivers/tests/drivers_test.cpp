@@ -1126,6 +1126,48 @@ void test_session_meter_and_nexus_health() {
     std::printf("  PASS test_session_meter_and_nexus_health\n");
 }
 
+void test_person_account_switch_wake_gates() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "switch-gates", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "switch", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.account = "first";
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(!mgr->switch_account_by_person("s", "second", 1000).is_ok());
+    mgr->set_account_switch_authority([](const SessionConfig& current, const std::string& account)
+        -> std::optional<DriverSessionManager::AccountBinding> {
+        if (current.ai_name != "emma" || (account != "first" && account != "second" && account != "absent"))
+            return std::nullopt;
+        return DriverSessionManager::AccountBinding{current.account_home, false, account != "absent"};
+    });
+    CHECK(!mgr->switch_account_by_person("s", "unlisted", 1000).is_ok());
+    CHECK(mgr->session("s")->config.account == "first");
+    // A session with no supervisor yet has no prior work to continue.
+    CHECK(mgr->switch_account_by_person("s", "second", 1001).is_ok());
+    CHECK(!mgr->session("s")->driver_alive && mgr->session("s")->next_turn == 1);
+    CHECK(mgr->start_driver("s").is_ok());
+    CHECK(mgr->create_or_update_session(cfg).is_ok()); // server rotation back to first
+    CHECK(mgr->session("s")->open_turn == 0 && mgr->session("s")->config.account == "first");
+    CHECK(mgr->switch_account_by_person("s", "absent", 1002).is_ok());
+    CHECK(mgr->session("s")->open_turn == 0 && !mgr->session("s")->wake_pending);
+    CHECK(CreditsBook::record_out(*store, "second", 3000).is_ok());
+    CHECK(mgr->switch_account_by_person("s", "second", 1003).is_ok());
+    CHECK(mgr->session("s")->credits.out() && mgr->session("s")->open_turn == 0);
+    CHECK(mgr->blank_slate("s", nullptr).is_ok());
+    CHECK(mgr->switch_account_by_person("s", "first", 1004).is_ok());
+    CHECK(mgr->session("s")->stopped_by_person && !mgr->session("s")->wake_pending);
+    CHECK(mgr->session("s")->open_turn == 0 && mgr->session("s")->queue.empty());
+    mgr->shutdown();
+    CHECK(!mgr->switch_account_by_person("s", "second", 1005).is_ok());
+}
+
 void test_credits_reset_at_hold_and_auto_wake() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -7481,6 +7523,7 @@ int main(int argc, char** argv) {
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();
+        test_person_account_switch_wake_gates();
         test_credits_reset_at_hold_and_auto_wake();
         test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();
         test_exit_zero_only_owes_return_for_open_work();

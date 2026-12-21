@@ -100,7 +100,7 @@ public:
                                     const grok_batch::McpCommand* project_tools = nullptr) const;
     std::string encode_turn_start(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid,
                                   std::string_view prompt, std::string_view model = {},
-                                  std::string_view effort = {}) const;
+                                  std::string_view effort = {}, std::string_view history = {}) const;
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;

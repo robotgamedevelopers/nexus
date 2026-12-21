@@ -34,9 +34,11 @@ public:
     std::string fail_detail = "mock driver launch failed";
     std::vector<WakeDeliveryRequest> delivered;
     MemoryStoreBackend* conflict_on_finish = nullptr;
+    std::function<void()> during_delivery;
 
     WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
         delivered.push_back(req);
+        if (during_delivery) during_delivery();
         if (conflict_on_finish) conflict_on_finish->inject_conflict_once();
         if (next_kind == WakeDeliveryOutcome::Kind::FailedStart) {
             return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::FailedStart, {}, fail_detail};
@@ -1913,6 +1915,61 @@ void test_stopped_before_driver_handoff() {
           "available stop: held from send time, never reported as given to the driver");
 }
 
+void test_stop_during_peer_handoff() {
+    using Kind = WakeDeliveryOutcome::Kind;
+    for (Kind kind : {Kind::BusyRetryLater, Kind::FailedStart, Kind::DispatchedPendingConfirm, Kind::AcceptedInTurn}) {
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        std::uint64_t peer = 0, recipient = 0, sibling = 0;
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok &&
+              bus.add_ai("emma").ok && bus.add_ai("rowan").ok &&
+              bus.open_session("emma", peer).ok &&
+              bus.open_session("rowan", recipient, "one", "local", true).ok &&
+              bus.open_session("rowan", sibling, "two").ok, "stop race: setup");
+        const auto to = "rowan." + std::to_string(recipient);
+        const auto before = bus.send(SendRequest{peer, {}, to, "before", "peer before", {}, {}});
+        const auto own = bus.send(SendRequest{sibling, {}, to, "self", "from sibling", {}, {}});
+        check(before.status.ok && own.status.ok, "stop race: queue peer and own mail");
+        sink.next_kind = kind;
+        sink.conflict_on_finish = &store;
+        sink.during_delivery = [&] {
+            check(bus.stop_by_person("rowan").ok, "stop race: stop between claim and settlement");
+        };
+        const auto report = bus.dispatch_session(recipient);
+        sink.during_delivery = {};
+        sink.conflict_on_finish = nullptr;
+        check(report.attempted_messages == 2, "stop race: both messages claimed");
+        if (kind == Kind::DispatchedPendingConfirm) {
+            check(bus.delivery_status("emma", before.message_id).find("awaiting confirmation") != std::string::npos,
+                  "stop race: no premature decision during asynchronous handoff");
+            sink.probe_result = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
+            check(bus.on_driver_exit(recipient).ok, "stop race: reconcile definitive rejection");
+        }
+        const bool accepted = kind == Kind::AcceptedInTurn;
+        const auto status = bus.delivery_status("emma", before.message_id);
+        check(accepted ? status.rfind("DELIVERED", 0) == 0 :
+              status.rfind("QUEUED since " + utc_time(before.sent_at_ms) + ": nexus holds it. STOPPED:", 0) == 0,
+              "stop race: only accepted mail reports delivery, rejected mail is held immediately");
+        check(bus.delivery_status("rowan", own.message_id).rfind(accepted ? "DELIVERED" : "RETURNED", 0) == 0,
+              "stop race: a rejected sibling message cannot be revived");
+        const auto after = bus.send(SendRequest{peer, {}, to, "after", "peer after", {}, {}});
+        check(after.status.ok && bus.dispatch_session(recipient).attempted_messages == 0,
+              "stop race: later peer mail waits");
+        sink.next_kind = Kind::AcceptedInTurn;
+        std::vector<std::string> expected;
+        if (!accepted) expected.push_back(before.message_id);
+        expected.push_back(after.message_id);
+        check(bus.prompted_by_person("rowan").ok &&
+              bus.dispatch_session(recipient).delivered_messages == expected.size() &&
+              sink.delivered.size() == 2 && sink.delivered.back().message_ids == expected &&
+              bus.dispatch_session(recipient).attempted_messages == 0,
+              "stop race: resume gives the driver remaining peer mail once in send order");
+    }
+}
+
 // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop holds every other AI's message
 // and wake, drops the AI's own wakes, survives a restart, and only the person's prompt ends it.
 void test_stop_and_stay_stopped(bool fault) {
@@ -2068,6 +2125,7 @@ int main() {
     test_archive_is_one_way();
     test_refused_stored_ai_names_are_reported();
     test_stopped_before_driver_handoff();
+    test_stop_during_peer_handoff();
     test_stop_and_stay_stopped(false);
     test_stop_and_stay_stopped(true);
     {

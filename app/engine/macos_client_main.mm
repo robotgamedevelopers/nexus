@@ -191,6 +191,8 @@ public:
         return client_.open(cfg, host_, info.port, info.key, gateway_port_);
     }
 
+    bool quit_requested() { return client_.window().quit_requested(); }
+
     bool exchanged_sync(std::uint64_t presented_frame) const {
         return synced_frame_ != 0 && synced_frame_ == presented_frame;
     }
@@ -199,10 +201,11 @@ public:
         if (auto st = client_.pump(); !st.ok()) return st;
         auto& window = client_.window();
         if (auto st = route_window_input(display, [&window](const ci::Message& input) {
-                window.route_input(input.input);
+                if (!window.quit_requested()) window.route_input(input.input);
                 return cp::Status{};
             }); !st.ok()) return st;
 
+        if (window.quit_requested()) return {};
         cw::SurfaceDesc desc{tick.frame_number, tick.width_px, tick.height_px, tick.scale,
                              ci::SurfaceKind::iosurface, tick.width_px * 4u, cw::PixelFormat::rgba8, {}};
         if (auto st = window.render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "",
@@ -514,7 +517,12 @@ int run_live_window(const EngineConfig& cfg, std::unique_ptr<Session> session, b
                 std::printf("Nexus.app interactive startup ok: bidirectional local sync and child IOSurface %ux%u\n", w, h);
                 return 0;
             }
-            if (session) status = session->step(display, tick);
+            if (session) {
+                status = session->step(display, tick);
+                if constexpr (Session::remote) {
+                    if (status.ok() && session->quit_requested()) return 0;
+                }
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
@@ -577,6 +585,9 @@ int run_remote_window(int argc, char** argv, EngineConfig cfg) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 2;
     }
+    // RemoteWindowClient closes its channels without requesting server
+    // shutdown. The local pair still owns a server child for its lifetime.
+    cfg.allow_window_quit = true;
     cfg.hold_on_enter = true;
     cfg.composer_checkpoint_path = cfg.state_dir + "/remote-composers.bin";
     cfg.roster_selection_path = cfg.state_dir + "/remote-roster-selection.bin";

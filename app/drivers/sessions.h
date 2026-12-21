@@ -126,6 +126,8 @@ struct SessionSnapshot {
         bool peer = false;
     };
     std::vector<TranscriptItem> transcript;
+    // Owed only until the first send into a fresh harness after /compact.
+    std::optional<std::uint64_t> compacted_at_ms;
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
@@ -209,6 +211,20 @@ public:
     std::int64_t driver_pid(const std::string& session_id) const;
 
     Status create_or_update_session(const SessionConfig& cfg);
+
+    // The host resolves a person's choice against the current seat and provider. No client-supplied
+    // paths, presence or wall options enter this operation. Roster refresh and server rotation use
+    // create_or_update_session directly and never request a continuation.
+    struct AccountBinding {
+        std::string account_home;
+        bool account_has_fallback = false;
+        bool present = false;
+    };
+    using AccountSwitchAuthority = std::function<std::optional<AccountBinding>(
+        const SessionConfig& current, const std::string& requested)>;
+    void set_account_switch_authority(AccountSwitchAuthority fn) { account_switch_authority_ = std::move(fn); }
+    Status switch_account_by_person(const std::string& session_id, const std::string& account,
+                                    std::uint64_t now_ms);
     const SessionSnapshot* session(const std::string& session_id) const;
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
@@ -245,6 +261,7 @@ public:
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
     Status clear_session_context(const std::string& session_id);
+    Status compact_session_context(const std::string& session_id, std::uint64_t now_ms);
 
     // Interrupt only, preserving the queue.
     Status stop_open_turn(const std::string& session_id);
@@ -418,6 +435,7 @@ private:
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
+    AccountSwitchAuthority account_switch_authority_;
     TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;

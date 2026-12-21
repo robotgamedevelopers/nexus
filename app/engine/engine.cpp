@@ -1782,17 +1782,20 @@ void UnifiedServerEngine::close() {
 
 namespace {
 
-enum class WindowRestart { Other, Restart, Invalid };
+enum class WindowCommand { Other, Restart, InvalidRestart, Quit, InvalidQuit };
 
-WindowRestart window_restart_command(std::string_view text) {
+WindowCommand local_window_command(std::string_view text) {
     constexpr std::string_view whitespace = " \t\n\r\f\v";
     const auto first = text.find_first_not_of(whitespace);
-    if (first == std::string_view::npos || text[first] != '/') return WindowRestart::Other;
+    if (first == std::string_view::npos || text[first] != '/') return WindowCommand::Other;
     text.remove_prefix(first);
     const auto end = text.find_first_of(whitespace);
-    if (text.substr(0, end) != "/restart") return WindowRestart::Other;
-    return end == std::string_view::npos || text.find_first_not_of(whitespace, end) == std::string_view::npos
-        ? WindowRestart::Restart : WindowRestart::Invalid;
+    const auto verb = text.substr(0, end);
+    const bool extra = end != std::string_view::npos &&
+        text.find_first_not_of(whitespace, end) != std::string_view::npos;
+    if (verb == "/restart") return extra ? WindowCommand::InvalidRestart : WindowCommand::Restart;
+    if (verb == "/quit") return extra ? WindowCommand::InvalidQuit : WindowCommand::Quit;
+    return WindowCommand::Other;
 }
 
 struct SlashRoute {
@@ -1824,7 +1827,7 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
 }
 
 drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus::BusEngine& message_bus,
-                                   const std::string& sid, const std::optional<SlashRoute>& route) {
+                                   const std::string& sid, const std::optional<SlashRoute>& route, std::uint64_t now_ms) {
     if (route) {
         const auto& [op, args] = *route;
         if (op == "agents" && args.empty()) return drivers.submit_user_command(sid, "/agents");
@@ -1845,6 +1848,7 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
             }
             return result;
         }
+        if (op == "compact" && args.empty()) return drivers.compact_session_context(sid, now_ms);
         if (op == "clear" && args.empty()) return drivers.clear_session_context(sid);
         if (op == "model") {
             return drivers.apply_model_effort_command(sid, true,
@@ -1864,7 +1868,7 @@ bool UnifiedWindowEngine::active_draft_is_slash_command() {
     const auto* tab = shell_.tab_strip().active_tab();
     if (!tab || tab->group != window::TabGroup::Ai || tab->session_id == 0) return false;
     const auto& draft = shell_.draft_for_session(tab->session_id);
-    if (window_restart_command(draft.text) != WindowRestart::Other) return true;
+    if (local_window_command(draft.text) != WindowCommand::Other) return true;
     const auto route = route_slash_command(starlark_.get(), draft.text);
     return route && route->op != "prompt";
 }
@@ -1938,13 +1942,31 @@ void UnifiedWindowEngine::submit_active_draft(bool plain_enter, bool force) {
         checkpoint_composers();
         return;
     }
-    const auto restart = window_restart_command(draft.text);
-    if (restart == WindowRestart::Invalid) {
+    const auto local = local_window_command(draft.text);
+    if (local == WindowCommand::InvalidQuit) {
+        shell_.append_session_command_notice(sid, "/quit takes nothing after it: type /quit alone to quit this window.");
+        return;
+    }
+    if (local == WindowCommand::Quit) {
+        shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
+        draft.text.clear();
+        draft.caret = draft.selection_anchor = 0;
+        if (!cfg_.allow_window_quit) {
+            checkpoint_composers();
+            shell_.append_session_command_notice(sid, "This window cannot quit itself.");
+        } else if (const auto saved = flush_composer_checkpoint(); !saved.ok()) {
+            shell_.append_session_command_notice(sid, "Cannot quit while drafts are unsaved: " + saved.what);
+        } else {
+            quit_requested_ = true;
+        }
+        return;
+    }
+    if (local == WindowCommand::InvalidRestart) {
         shell_.append_session_command_notice(sid,
             "/restart takes nothing after it. It restarts this window only, never the server or any AI's session.");
         return;
     }
-    if (restart == WindowRestart::Restart) {
+    if (local == WindowCommand::Restart) {
         shell_.remember_slash_submission(sid, shell_.prompt_history_position(sid), draft.text);
         draft.text.clear();
         draft.caret = draft.selection_anchor = 0;
@@ -1997,7 +2019,7 @@ void UnifiedWindowEngine::submit_active_draft(bool plain_enter, bool force) {
     };
     if (pending != draft_submissions_.end()) {
         // Until the ack the submitted draft remains visible. Never submit it twice.
-        if (!pending->second.creates_session && !pending->second.slash_position) {
+        if (cfg_.hold_on_enter && !pending->second.creates_session && !pending->second.slash_position) {
             std::string visible = draft.held_text;
             if (draft.text.find_first_not_of(" \t\n\r\f\v") != std::string::npos) {
                 if (!visible.empty()) visible += "\n\n";
@@ -2540,7 +2562,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
                               [](const auto& q) { return !q.is_peer && !q.is_wake; })));
             auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
-                : apply_slash_command(*drivers_, *bus_, row.session_id, route);
+                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
             if (take && submitted.is_ok()) {
                 submitted = drivers_->take_person_queue(row.session_id, now_ms);
             }
@@ -2713,7 +2735,10 @@ Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport
                 return sync::Status::make(sync::Code::NotFound, "unknown session");
             if (!window_session_allowed(req.session_id, window_prompt_routes(&tx)))
                 return sync::Status::make(sync::Code::Refused, "window cannot submit to this session");
-            if (window_restart_command(req.prompt) != WindowRestart::Other)
+            const auto local = local_window_command(req.prompt);
+            if (local == WindowCommand::Quit || local == WindowCommand::InvalidQuit)
+                return sync::Status::make(sync::Code::Refused, "/quit is a window command.");
+            if (local != WindowCommand::Other)
                 return sync::Status::make(sync::Code::Refused, "/restart is a window command.");
             return sync::Status::ok();
         }, {}, [this](const auto& cmd, auto& tx, auto& res) {

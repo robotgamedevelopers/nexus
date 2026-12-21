@@ -38,7 +38,7 @@ _SLASH_COMMANDS = {
     "/agents": ("agents", 0),
     "/clear": ("clear", 0),
     "/close": ("unavailable", 1),
-    "/compact": ("unavailable", 0),
+    "/compact": ("compact", 0),
     "/goal": ("unavailable", -1),
     "/help": ("help", 0),
     "/load": ("unavailable", 0),
@@ -48,7 +48,7 @@ _SLASH_COMMANDS = {
     "/name": ("name", -1),
     "/new": ("new", -1),
     "/quiet": ("quiet", 1),
-    "/quit": ("unavailable", 0),
+    "/quit": ("quit", 0),
     "/restart": ("restart", 0),
     "/secrets": ("unavailable", 2),
     "/terminal": ("unavailable", 0),
@@ -93,6 +93,10 @@ def route_slash_command(text):
     # The v1 server applies a person's stop to the sessions of this AI.
     if op in ["usage", "agents", "stop", "help"]:
         return {"op": op, "args": []}
+    if op == "quit" and args:
+        return {"op": "notice", "args": ["/quit takes nothing after it: type /quit alone to quit this window."]}
+    if op in ["clear", "compact"] and args:
+        return {"op": "notice", "args": ["Use " + verb + " on its own."]}
     if op == "restart" and args:
         return {"op": "notice", "args": [_RESTART_USAGE]}
     if len(args) > max_args:
@@ -118,7 +122,10 @@ def test_route_slash_command():
         ("/buyout", "prompt", []),
         ("/stop", "stop", []),
         ("  /clear  ", "clear", []),
-        ("/clear extra", "notice", ["Use /clear"]),
+        ("/clear extra", "notice", ["Use /clear on its own."]),
+        ("/compact", "compact", []),
+        ("/compact now", "notice", ["Use /compact on its own."]),
+        ("/quit", "quit", []),
         ("/restart", "restart", []),
         ("/restart now", "notice", [_RESTART_USAGE]),
         ("/info", "info", []),

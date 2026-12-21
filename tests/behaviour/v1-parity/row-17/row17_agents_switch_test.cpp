@@ -194,6 +194,12 @@ void switch_case(const JsonValue& c, const std::string& prompt) {
     const std::string id = "s-switch";
     SessionConfig cfg = mock_session(id);
     cfg.model = "model-a";
+    rig.mgr->set_account_switch_authority([](const SessionConfig& current, const std::string& account)
+        -> std::optional<DriverSessionManager::AccountBinding> {
+        if (current.ai_name != "ada" || (account != "first" && account != "second" && account != "third"))
+            return std::nullopt;
+        return DriverSessionManager::AccountBinding{current.account_home, false, true};
+    });
     if (!rig.mgr->create_or_update_session(cfg).is_ok()) return report(false, "switch", name, "session refused");
     // The AI has a driver and has worked: idle (its turn done) or still in its turn.
     Status ps = rig.mgr->submit_prompt(id, "build it", nullptr, false, rig.now);
@@ -211,7 +217,11 @@ void switch_case(const JsonValue& c, const std::string& prompt) {
             // The person's switch: only the session's account changes (its home is kept, so no wall input changes
             // and no restart is forced; a port may restart, the test reads what is written either way).
             cfg.account = str_of(*sw, "to");
-            rig.mgr->create_or_update_session(cfg);   // a refusal (an open turn) is v2's to make: what is sent counts
+            const Status change = str_of(*sw, "by") == "person"
+                ? rig.mgr->switch_account_by_person(id, cfg.account, rig.now)
+                : rig.mgr->create_or_update_session(cfg);
+            if (!change.is_ok() && rig.mgr->session(id)->open_turn == 0)
+                return report(false, "switch", name, "account switch failed: " + change.message());
         } else if (const JsonValue* m = step.get("model")) {
             cfg.model = *m->as_string();
             rig.mgr->create_or_update_session(cfg);

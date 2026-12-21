@@ -15,8 +15,23 @@ namespace {
 
 constexpr int kMaxCasRetries = 16;
 
+constexpr char kStoppedOwnMail[] = "the person's stop cancelled this AI's own message during delivery";
+
 bool cancelled_take(const BusMessage& m) {
-    return m.from_timer && m.stage == MessageStage::TakenPending && m.hold_reason == kCancelledDuringDelivery;
+    return m.stage == MessageStage::TakenPending &&
+           (m.from_timer ? m.hold_reason == kCancelledDuringDelivery : m.hold_reason == kStoppedOwnMail);
+}
+
+// A stop can commit while deliver() runs outside the bus lock. Only a definite
+// rejection gives the bus back ownership. Use the current stop state on each CAS
+// attempt so a concurrent resume cannot strand the peer's mail.
+bool hold_rejected_if_stopped(const BusState& st, BusMessage& m) {
+    if (!st.stopped.count(ascii_lower(m.to_ai))) return false;
+    m.stage = MessageStage::Held;
+    m.hold_reason = stopped_hold_reason(m.to_ai);
+    m.attempt = 0;
+    m.given_at_ms = 0;
+    return true;
 }
 
 // A delivery can cross another cadence boundary after the occurrence is claimed.
@@ -1285,8 +1300,10 @@ Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
         // already given to its driver (pending) is the stopped turn's, and is reconciled as that turn ends.
         for (auto& m : st.messages) {
             if (ascii_lower(m.to_ai) != ai_low) continue;
-            if (m.stage == MessageStage::TakenPending && m.from_timer && ascii_lower(m.from_ai) == ai_low)
-                m.hold_reason = kCancelledDuringDelivery;
+            // Even a prompt that resumes the AI before a negative acknowledgement
+            // arrives must never revive its own previous work (including mail to a sibling tab).
+            if (m.stage == MessageStage::TakenPending && ascii_lower(m.from_ai) == ai_low)
+                m.hold_reason = m.from_timer ? kCancelledDuringDelivery : kStoppedOwnMail;
             if (m.stage != MessageStage::Queued && m.stage != MessageStage::Held &&
                 m.stage != MessageStage::WakeFailed) {
                 continue;
@@ -1766,8 +1783,9 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         rep.wake_failed_messages = 0;
         // A refused steer or failed start never showed the recipient these notices.
         // Keep the earlier messages Unknown, and restore only their warning flags.
-        if (included_unknown && (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater ||
-                                          outcome.kind == WakeDeliveryOutcome::Kind::FailedStart)) {
+        const bool rejected = outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater ||
+                              outcome.kind == WakeDeliveryOutcome::Kind::FailedStart;
+        if (included_unknown && rejected) {
             for (auto& m : st.messages) {
                 if (m.to_session == session_id && m.stage == MessageStage::Unknown && included_unknown->count(m.seq)) {
                     m.unknown_told_to_ai = false;
@@ -1787,9 +1805,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 it->vendor_turn = outcome.vendor_turn_id;
                 ++rep.delivered_messages;
                 ++it;
-            } else if (cancelled_take(*it) && (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater ||
-                                               outcome.kind == WakeDeliveryOutcome::Kind::FailedStart)) {
+            } else if (rejected && cancelled_take(*it)) {
                 it->stage = MessageStage::Returned;
+                ++it;
+            } else if (rejected && hold_rejected_if_stopped(st, *it)) {
                 ++it;
             } else if (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater) {
                 it->stage = MessageStage::Queued;
@@ -1941,6 +1960,7 @@ Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id,
                 m.hold_reason = "held, no session after reconcile";
                 m.attempt = 0;
             }
+            if (m.stage == MessageStage::Queued) hold_rejected_if_stopped(st, m);
         }
     }
     return Status::Ok();

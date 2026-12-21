@@ -318,9 +318,12 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                           return drv && drv->open_turn == 1 &&
                                  win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
                                  ta && ta->streaming_text().empty() &&
-                                 ta->committed_entries().size() == 2u &&
+                                 ta->committed_entries().size() == 3u &&
                                  ta->committed_entries()[0].text == kTurn1Prompt &&
-                                 ta->committed_entries()[1].text == kPreToolText;
+                                 ta->committed_entries()[1].text == kPreToolText &&
+                                 ta->committed_entries()[1].closed &&
+                                 ta->committed_entries()[2].kind == window::TranscriptEntryKind::Tool &&
+                                 ta->committed_entries()[2].text == "Bash: git status";
                       }),
                       "ToolCall sealed pre-tool text while holding open_turn == 1");
         win_a.verify_render_clean();
@@ -348,7 +351,7 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                               alpha_peer2_sends == 0u && beta_sends == 0u &&
                               host.spawned_specs().size() == 1u &&
                               mid_ta && mid_ta->streaming_text().empty() &&
-                              mid_ta->committed_entries().size() == 2u &&
+                              mid_ta->committed_entries().size() == 3u &&
                               (!mid_sa || (!mid_sa->has_terminal_error && !mid_sa->driver_down)),
                           "mid-tool-call peer steer did not interrupt, corrupt, or respawn alpha");
         }
@@ -381,8 +384,8 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                           return drv && drv->open_turn == 1 &&
                                  win_a.cursor_look(alpha_id) == sync::CursorLook::Pulse &&
                                  ta && ta->streaming_text().empty() &&
-                                 ta->committed_entries().size() == 3u &&
-                                 ta->committed_entries()[2].text == kPostToolFull;
+                                 ta->committed_entries().size() == 4u &&
+                                 ta->committed_entries()[3].text == kPostToolFull;
                       }),
                       "tool-call leg settled while turn stayed open for steered peer reply");
         win_a.verify_render_clean();
@@ -417,12 +420,15 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  ta && ta->streaming_text().empty() &&
                                  tb && tb->streaming_text().empty() &&
-                                 ta->committed_entries().size() == 4u &&
+                                 ta->committed_entries().size() == 5u &&
                                  ta->committed_entries()[0].text == kTurn1Prompt &&
                                  ta->committed_entries()[1].text == kPreToolText &&
-                                 ta->committed_entries()[2].text == kPostToolFull &&
-                                 ta->committed_entries()[3].text == kPeer1ReplyFull &&
-                                 tb->committed_entries().size() == 4u;
+                                 ta->committed_entries()[1].closed &&
+                                 ta->committed_entries()[2].kind == window::TranscriptEntryKind::Tool &&
+                                 ta->committed_entries()[2].text == "Bash: git status" &&
+                                 ta->committed_entries()[3].text == kPostToolFull &&
+                                 ta->committed_entries()[4].text == kPeer1ReplyFull &&
+                                 tb->committed_entries().size() == 5u;
                       }),
                       "Turn 1 settled cleanly on BOTH windows after tool call + steered peer reply");
 
@@ -454,9 +460,9 @@ void test_two_windows_peer_during_tool_call(const char* repo_root) {
                                  win_b.cursor_look(alpha_id) == sync::CursorLook::Grey &&
                                  ta && ta->streaming_text().empty() &&
                                  tb && tb->streaming_text().empty() &&
-                                 ta->committed_entries().size() == 6u &&
-                                 ta->committed_entries()[5].text == kPeer2Full &&
-                                 tb->committed_entries().size() == 6u;
+                                 ta->committed_entries().size() == 7u &&
+                                 ta->committed_entries()[6].text == kPeer2Full &&
+                                 tb->committed_entries().size() == 7u;
                       }),
                       "Turn 2 settled cleanly on BOTH windows");
 

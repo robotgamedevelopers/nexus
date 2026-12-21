@@ -98,6 +98,8 @@ struct EngineConfig {
     std::string composer_checkpoint_path;
     // Shipped desktop profile holds on Enter. Embedded hosts may send immediately.
     bool hold_on_enter = false;
+    // Only a window with an independent server may request process exit.
+    bool allow_window_quit = false;
     // Installed by the host for a trusted window. Never infer authority from a client id.
     // Called inside the command transaction, so this policy must not access the store.
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
@@ -359,6 +361,7 @@ class UnifiedWindowEngine {
 public:
     explicit UnifiedWindowEngine(EngineConfig cfg);
     ~UnifiedWindowEngine();
+    [[nodiscard]] bool quit_requested() const { return quit_requested_; }
 
     UnifiedWindowEngine(const UnifiedWindowEngine&) = delete;
     UnifiedWindowEngine& operator=(const UnifiedWindowEngine&) = delete;
@@ -402,6 +405,7 @@ private:
     // Retain sync, pending commands and the session model when replacing
     // the presentation runtime at the next frame boundary.
     void restart_window_runtime(std::uint64_t session_id);
+    bool quit_requested_ = false;
     std::uint64_t restart_window_session_ = 0;
     void checkpoint_roster_selection();
     void checkpoint_composers();
