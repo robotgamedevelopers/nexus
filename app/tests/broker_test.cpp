@@ -2608,8 +2608,7 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 // tests/driver/health_cases.json and tests/driver/slots_cases.json (every v1 driver answers them too); the version
 // cases are v1's tests/link/link_unit.cpp formatVersionReply checks.
 JsonValue load_driver_cases(const char* name) {
-    const std::filesystem::path p =
-        std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "tests" / "driver" / name;
+    const std::filesystem::path p = std::filesystem::path(NEXUS_DRIVER_CASES_DIR) / name;
     std::ifstream f(p, std::ios::binary);
     const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     JsonValue doc;

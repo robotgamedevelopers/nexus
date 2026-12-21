@@ -50,7 +50,8 @@ add_dependencies(app_runtime_test
 add_test(NAME app_runtime_test COMMAND app_runtime_test)
 
 add_executable(app_broker_test broker_test.cpp)
-target_compile_definitions(app_broker_test PRIVATE ${test_definitions})
+target_compile_definitions(app_broker_test PRIVATE ${test_definitions}
+    NEXUS_DRIVER_CASES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/driver")
 target_link_libraries(app_broker_test PRIVATE nexus_app_broker)
 target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
