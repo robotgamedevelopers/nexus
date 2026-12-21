@@ -873,7 +873,7 @@ struct View {
     std::function<bool(std::uint64_t)> sessionLooksClean;
     // Command-W on a new session's page the server has not made yet: closed at once (FrameHost); false for none.
     std::function<bool()> closeNewSession;
-    std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
+    std::function<void()> closeSession;         // /close on an AI's tab with multiple live sessions,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
     // (sync/mirror.h Mirror::open), shown after the transcript as it grows; null or empty for none. Unset: none.

@@ -32,9 +32,7 @@ std::string take(char* text) {
     std::unique_ptr<char, decltype(&nexus_star_free_v1)> owned(text, nexus_star_free_v1);
     return text ? std::string(text) : std::string();
 }
-// One of the prompt's three send keys (view.cpp submitPromptKey). A slash command runs the same on each (window.star
-// _slash_command), so the window's own command ops that once needed Enter itself (sign_out on /logout, close_session
-// on its confirming words) take any of them.
+// A slash command runs on any of the three send keys (window.star _slash_command).
 bool sendKey(const char* intent) {
     const std::string_view key(intent);
     return key == "Enter" || key == "Command+Enter" || key == "Command+Shift+Enter";
@@ -347,8 +345,6 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = Delivery::Close;        // /close: Command-W's close, never asking (view.cpp closeShownSession)
         } else if (client && !text.data && name == "quit") {
             plan.delivery = Delivery::Quit;
-        } else if (client && !text.data && name == "close_session" && sendKey(intent)) {
-            plan.delivery = Delivery::CloseSession;
         } else if (client && !text.data && (name == "hold" || name == "release")) {
             plan.delivery = name == "hold" ? Delivery::Hold : Delivery::Release;
         } else if (name == "send" || name == "queue") {
