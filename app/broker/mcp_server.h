@@ -4,16 +4,19 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/broker/duty_tool.h"
 #include "app/broker/board_tools.h"
 #include "app/broker/json.h"
+#include "app/broker/house.h"
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
 #include "app/broker/ssh_github.h"
@@ -66,7 +69,13 @@ struct BrokerConfig {
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
     std::string presented_auth_token;
+    // The server binds these actions to the authenticated live session.
+    std::function<std::pair<bool, std::string>(const CallerContext&, const JsonValue&)> session_directory;
     bool enforce_peer_uid = true;
+    // The server owns these records across broker restarts. Empty path disables the house.
+    std::string house_dir;
+    house::Disk house_disk = house::posixDisk();
+    house::Source house_source;
 };
 
 class McpServer {
@@ -75,6 +84,8 @@ public:
 
     const std::vector<ToolSpec>& tools() const { return tools_; }
     OwnedWorkLedger& ledger() { return ledger_; }
+    // Only access from the owner thread when no broker request is running.
+    house::House* home() { return home_.get(); }
     const MemoryAuditSink& default_audit() const { return default_audit_; }
     const SecretRedactor& redactor() const;
     // The directory this server was built with (read-only): what its tools check callers against.
@@ -111,6 +122,8 @@ private:
     DefaultSecretRedactor default_redactor_;
     MemoryAuditSink default_audit_;
     OwnedWorkLedger ledger_;
+    std::unique_ptr<house::House> home_;
+    std::mutex house_mu_;
     std::vector<ToolSpec> tools_;
     std::mutex id_mu_;
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;

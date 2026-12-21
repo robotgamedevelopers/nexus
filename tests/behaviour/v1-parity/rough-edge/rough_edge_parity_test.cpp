@@ -3,12 +3,8 @@
 // (tests/fixtures/v1-parity/rough-edge: tool.json, driver.jsonl, server.jsonl; README there cites main's lines) and
 // compares what the AI is answered, byte for byte: the text and isError.
 //
-// Expected to FAIL on v2 at e7a726da4: v2 has no nexus_rough_edge (tools/list lacks it; tools/call answers
-// "unknown tool"). It passes only when every case matches and every scenario is driven.
-//
-// A server scenario whose `needs` this test cannot set up through the MCP surface yet (running-build, fixed-list,
-// restart, pass, disk-fail, no-house) is NOT DRIVEN, and counts against the result: parity is not shown for it.
-// When v2 grows the hook a scenario needs, add it to drive() and to kCanSetUp.
+// A scenario owns the in-memory disk across server restarts. Passes and acknowledgements use the same
+// house as the MCP calls. Unknown setup requirements count against the result.
 //
 //   rough_edge_parity_test [fixture-dir]     (default: NEXUS_V1_PARITY_ROUGH_EDGE_DIR, set by CMakeLists.txt)
 //
@@ -17,6 +13,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -90,14 +88,54 @@ bool same(const JsonValue& a, const JsonValue& b) {
 
 struct Server {
     std::uint64_t now = 0;
-    McpServer mcp;
+    std::map<std::string, std::string> files;
+    std::string failNext;
+    std::string harness = "claude";
+    std::optional<McpServer> mcp;
     int id = 1;
-    explicit Server() : mcp(config(this)) {}
-    static BrokerConfig config(Server* self) {
+    explicit Server(const JsonValue* running = nullptr, bool enabled = true) { start(running, enabled); }
+    void start(const JsonValue* running, bool enabled = true) {
+        now = 0;
         BrokerConfig cfg;
         cfg.directory.owner = "olive";
-        cfg.clock_ms = [self]() { return self->now; };
-        return cfg;
+        cfg.clock_ms = [this]() { return now; };
+        cfg.house_dir = enabled ? "/srv/house" : "";
+        if (running) {
+            auto& source = cfg.house_source;
+            running->get_string("version", source.version);
+            running->get_string("build", source.build);
+            if (!source.build.empty()) source.dir = "/srv/builds/" + source.build + "/source";
+            if (const auto* fixed = running->find("fixed"))
+                for (const auto& [edge, line] : fixed->object_val) source.fixed[edge] = line.string_val;
+        }
+        cfg.house_disk.append = [this](const std::string& path, const std::string& header,
+                                       const std::string& text, std::string* why) {
+            if (!failNext.empty()) {
+                if (why) *why = failNext;
+                failNext.clear();
+                return false;
+            }
+            auto& file = files[path];
+            if (file.empty()) file = header + "\n";
+            file += text;
+            return true;
+        };
+        cfg.house_disk.read = [this](const std::string& path, std::string* text) {
+            const auto it = files.find(path);
+            if (it == files.end()) return false;
+            *text = it->second;
+            return true;
+        };
+        cfg.house_disk.list = [this](const std::string& dir) {
+            std::vector<std::string> names;
+            for (const auto& [path, text] : files)
+                if (path.rfind(dir + "/", 0) == 0 && path.find('/', dir.size() + 1) == std::string::npos)
+                    names.push_back(path.substr(dir.size() + 1));
+            return names;
+        };
+        mcp.emplace(std::move(cfg));
+        if ((mcp->home() != nullptr) != enabled)
+            fail("house setup", enabled ? "loaded" : "disabled", enabled ? "missing" : "enabled");
     }
     static CallerContext caller(const std::string& ai) {
         CallerContext c;
@@ -119,7 +157,9 @@ struct Server {
         req.set("id", JsonValue::make_int(id++));
         req.set("method", JsonValue::make_string("tools/call"));
         req.set("params", std::move(params));
-        raw = mcp.handle_json(caller(ai), dump_json(req));
+        auto context = caller(ai);
+        context.health.harness = harness;
+        raw = mcp->handle_json(context, dump_json(req));
         JsonValue doc;
         std::string why;
         if (!parse_json(raw, doc, why)) return false;
@@ -159,7 +199,7 @@ void listing(const std::string& dir) {
         return;
     }
     Server s;
-    const std::string raw = s.mcp.handle_json(Server::caller("ada"), R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
+    const std::string raw = s.mcp->handle_json(Server::caller("ada"), R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})");
     JsonValue doc;
     const JsonValue* tools = nullptr;
     if (parse_json(raw, doc, why) && doc.find("result") != nullptr) tools = doc.find("result")->find("tools");
@@ -211,23 +251,26 @@ void driverCases(const std::string& dir, const std::string& mineNone) {
     }
 }
 
-// What this test can set up beyond an MCP call with a caller and a clock (none on v2 at e7a726da4).
-const std::set<std::string> kCanSetUp = {};
+const std::set<std::string> kCanSetUp = {"running-build", "fixed-list", "restart", "pass", "disk-fail", "no-house"};
 
 void serverCases(const std::vector<JsonValue>& scenarios) {
     for (const JsonValue& sc : scenarios) {
         std::string id;
         sc.get_string("id", id);
         std::string missing;
+        bool enabled = true;
         if (const JsonValue* needs = sc.find("needs"); needs != nullptr && needs->is_array())
-            for (const JsonValue& n : needs->array_val)
+            for (const JsonValue& n : needs->array_val) {
+                if (n.string_val == "no-house") enabled = false;
                 if (!kCanSetUp.count(n.string_val)) missing += (missing.empty() ? "" : ", ") + n.string_val;
+            }
         if (!missing.empty()) {
             ++undriven;
             std::fprintf(stderr, "NOT DRIVEN server/%s (needs: %s)\n", id.c_str(), missing.c_str());
             continue;
         }
-        Server s;
+        Server s(sc.find("running"), enabled);
+        std::vector<house::Message> owed;
         const JsonValue* steps = sc.find("steps");
         int n = 0;
         for (const JsonValue& st : steps->array_val) {
@@ -236,17 +279,66 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
             std::int64_t at = 0;
             bool isError = false;
             st.get_string("kind", kind);
-            if (kind != "call") {   // a step needing a hook; kCanSetUp would have named it
-                fail("server/" + id + " step " + std::to_string(n), "a call", kind);
-                continue;
+            const auto what = "server/" + id + " step " + std::to_string(n);
+            if (kind == "restart") {
+                owed.clear();
+                s.start(st.find("running"), enabled);
+            } else if (kind == "disk_fail") {
+                if (!st.get_string("problem", s.failNext) || s.failNext.empty())
+                    fail(what, "disk error", dump_json(st));
+            } else if (!st.get_int("at_ms", at) || at < 0) {
+                fail(what, "timed step", dump_json(st));
+            } else if (kind == "call") {
+                if (!st.get_string("ai", ai) || !st.get_string("harness", s.harness) ||
+                    !st.get_string("text", text) || !st.get_bool("is_error", isError) || !st.find("args")) {
+                    fail(what, "complete call", dump_json(st));
+                    continue;
+                }
+                expectCall(s, what, ai, static_cast<std::uint64_t>(at), *st.find("args"), text, isError);
+            } else if (!s.mcp->home()) {
+                fail(what, "loaded house", "missing");
+            } else if (kind == "pass") {
+                const auto* names = st.find("ais");
+                const auto* want = st.find("messages");
+                if (!names || !names->is_array() || !want || !want->is_array()) {
+                    fail(what, "ais and messages", dump_json(st));
+                    continue;
+                }
+                std::vector<std::string> ais;
+                for (const auto& name : names->array_val) ais.push_back(name.string_val);
+                s.now = static_cast<std::uint64_t>(at);
+                owed = s.mcp->home()->pass(s.now, 0, ais);
+                auto got = JsonValue::make_array();
+                for (const auto& message : owed) {
+                    if (message.kind != house::Message::Kind::Tell) continue;
+                    auto tell = JsonValue::make_object();
+                    tell.set("to", JsonValue::make_string(message.to));
+                    tell.set("id", JsonValue::make_string(message.id));
+                    tell.set("from", JsonValue::make_string(house::kSender));
+                    tell.set("body", JsonValue::make_string(message.body));
+                    got.array_val.push_back(std::move(tell));
+                }
+                if (!same(*want, got)) fail(what, dump_json(*want), dump_json(got));
+                else pass(what);
+            } else if (kind == "delivered") {
+                std::string to, edge, why;
+                st.get_string("to", to);
+                st.get_string("edge", edge);
+                s.now = static_cast<std::uint64_t>(at);
+                auto it = owed.begin();
+                while (it != owed.end() && (it->kind != house::Message::Kind::Tell || it->to != to || it->edge != edge))
+                    ++it;
+                if (it == owed.end()) fail(what, "owed tell for " + to + " " + edge, "missing");
+                else if (!s.mcp->home()->delivered(*it, s.now, &why)) fail(what, "delivered", why);
+                else {
+                    owed.erase(it);
+                    pass(what);
+                }
+            } else {
+                fail(what, "known step", kind);
             }
-            st.get_string("ai", ai);
-            st.get_int("at_ms", at);
-            st.get_string("text", text);
-            st.get_bool("is_error", isError);
-            expectCall(s, "server/" + id + " step " + std::to_string(n), ai, static_cast<std::uint64_t>(at), *st.find("args"),
-                       text, isError);
         }
+        if (!s.failNext.empty()) fail("server/" + id, "write attempted", "unused disk failure");
     }
 }
 

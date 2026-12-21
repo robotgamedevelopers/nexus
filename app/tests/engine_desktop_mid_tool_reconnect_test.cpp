@@ -107,15 +107,16 @@ void test_mid_tool_disconnect_reconnect_and_reopen(const char* repo_root) {
             server.pump_sync();
             (void)server.tick_bus();
             const auto* snap = server.drivers().session(alpha_sid);
-            if (snap && snap->open_turn == 0 && snap->transcript.size() == 3) break;
+            if (snap && snap->open_turn == 0 && snap->transcript.size() == 4) break;
         }
         const auto* settled_disconnected = server.drivers().session(alpha_sid);
         require(settled_disconnected && settled_disconnected->open_turn == 0 &&
                     settled_disconnected->next_turn == 2 &&
-                    settled_disconnected->transcript.size() == 3 &&
+                    settled_disconnected->transcript.size() == 4 &&
                     settled_disconnected->transcript[0].text == kTurn1Prompt &&
                     settled_disconnected->transcript[1].text == kPreToolText &&
-                    settled_disconnected->transcript[2].text == kPostToolText,
+                    settled_disconnected->transcript[2].text == "Bash: make test" &&
+                    settled_disconnected->transcript[3].text == kPostToolText,
                 "server completed ToolResult + post-tool text + Done while window was disconnected");
         require(sends == 1u, "disconnected server polling did not replay Turn 1");
 

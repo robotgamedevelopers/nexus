@@ -236,6 +236,31 @@ void test_child_agents_lifecycle_reconnect_and_reopen(const char* repo_root) {
                         test::is_visible_stream_prefix(stream2->streaming_text(), kTurn2Partial),
                     "turn 2 displayed visible streaming prefix on alpha");
 
+            // Native driver events, with no direct cursor or /agents record writes.
+            for (unsigned i = 0; i < 11; ++i) {
+                host.enqueue_stdout("alpha", std::string(R"({"type":"system","subtype":"task_started","is_backgrounded":true,"task_type":")") +
+                    (i < 9 ? "local_agent" : "local_bash") + R"(","task_id":"task-)" + std::to_string(i) + R"("})");
+            }
+            require(desktop.pump_until([&] {
+                const auto& bar = desktop.shell().cursor_for_session(alpha_id).state();
+                return bar.requested_agents == 12 && bar.overflow_popup_text == "9";
+            }), "only the nine child agents count toward the badge");
+            const auto health = server.handle_rpc("alpha",
+                R"({"jsonrpc":"2.0","id":952,"method":"tools/call","params":{"name":"nexus_health","arguments":{}}})",
+                alpha_id);
+            require(health.find("9 running, and 2 background programs") != std::string::npos,
+                    "session-bound health separates children and programs");
+            require(desktop.shell().cursor_for_session(beta_id).state().child_count == 0,
+                    "no child count on the other tab");
+            for (unsigned i = 0; i < 11; ++i) {
+                host.enqueue_stdout("alpha", std::string(R"({"type":"system","subtype":"task_notification","status":"completed","task_id":"task-)") +
+                    std::to_string(i) + R"("})");
+            }
+            require(desktop.pump_until([&] {
+                const auto& bar = desktop.shell().cursor_for_session(alpha_id).state();
+                return bar.requested_agents == 1 && bar.overflow_popup_text.empty();
+            }), "parent turn remains after workers leave");
+
             host.enqueue_stdout("alpha", std::string(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")") + kTurn2Suffix + R"("}}})");
             host.enqueue_stdout("alpha", R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})");
             host.enqueue_stdout("alpha", R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})");

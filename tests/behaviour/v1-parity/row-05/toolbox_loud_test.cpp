@@ -306,8 +306,34 @@ struct TempDir {
 void held_turn(const JsonValue& fx) {
     const auto* cases = fx.get("held_turn") ? fx.get("held_turn")->as_array() : nullptr;
     if (!cases) return report("held_turn", "fixture", "section missing");
+    // v2 sends these calls serially. Exercise the original unanswered initialize
+    // and each later wait with only the preceding handshake replies supplied.
+    auto scenarios = *cases;
+    for (const auto& c : *cases) {
+        if (str_or(c.get("harness")) != "codex") continue;
+        for (const std::string wait : {"thread/start", "turn/start"}) {
+            JsonValue variant = c;
+            auto& fields = *variant.as_object_mut();
+            fields["name"] = "codex: toolbox failure while waiting for " + wait;
+            fields["wait"] = wait;
+            auto& replies = *fields["reply_to"].as_object_mut();
+            JsonValue init = JsonValue::object();
+            (*init.as_object_mut())["result"] = JsonValue::object();
+            replies["initialize"] = std::move(init);
+            if (wait == "turn/start") {
+                JsonValue thread = JsonValue::object();
+                (*thread.as_object_mut())["id"] = "thr-root";
+                JsonValue result = JsonValue::object();
+                (*result.as_object_mut())["thread"] = std::move(thread);
+                JsonValue answer = JsonValue::object();
+                (*answer.as_object_mut())["result"] = std::move(result);
+                replies["thread/start"] = std::move(answer);
+            }
+            scenarios.push_back(std::move(variant));
+        }
+    }
     int n = 0;
-    for (const JsonValue& c : *cases) {
+    for (const JsonValue& c : scenarios) {
         const std::string name = str_or(c.get("name"));
         const auto h = harness_from(str_or(c.get("harness")));
         if (!h) {
@@ -322,14 +348,18 @@ void held_turn(const JsonValue& fx) {
             continue;
         }
         const JsonValue* reply_to = c.get("reply_to");
-        // The harness answers only what the case says (session/new, say); initialize, thread/start, turn/start
-        // and session/prompt are never answered, so the harness call stays held.
-        MockProcessHost host([reply_to](std::string_view line) -> std::vector<std::string> {
+        const bool codex = *h == Harness::Codex;
+        const std::string wait = str_or(c.get("wait"), "initialize");
+        const bool booting = codex && wait != "turn/start";
+        std::string last_request;
+        MockProcessHost host([reply_to, &last_request](std::string_view line) -> std::vector<std::string> {
             JsonValue req;
             if (!parse_json(line, req).is_ok()) return {};
             const auto method = req.get_str("method");
             const JsonValue* id = req.get("id");
-            if (!method || !id || !reply_to || !reply_to->get(*method)) return {};
+            if (!method || !id) return {};
+            last_request = *method;
+            if (!reply_to || !reply_to->get(*method)) return {};
             JsonValue answer = *reply_to->get(*method);
             (*answer.as_object_mut())["jsonrpc"] = "2.0";
             (*answer.as_object_mut())["id"] = *id;
@@ -351,19 +381,28 @@ void held_turn(const JsonValue& fx) {
         cfg.include_project_tools = false;
         std::uint64_t turn = 0;
         if (!mgr->create_or_update_session(cfg).is_ok() ||
-            !mgr->submit_prompt(cfg.session_id, "hello", &turn, false, 1000).is_ok() || turn == 0) {
-            report("held_turn", name, "turn did not open");
+            !mgr->submit_prompt(cfg.session_id, "hello", &turn, false, 1000).is_ok() || (turn == 0) != codex) {
+            report("held_turn", name, codex ? "prompt was not queued for startup" : "turn did not open");
             continue;
         }
         (void)mgr->poll_session(cfg.session_id, 0, 1001); // the answers the case gives, if any
+        if (codex) {
+            if (!booting) (void)mgr->poll_session(cfg.session_id, 0, 1002);
+            const auto* before = mgr->session(cfg.session_id);
+            if (!before || last_request != wait || (before->open_turn == 0) != booting ||
+                (booting && (before->queue.size() != 1 || before->queue.front().text != "hello"))) {
+                report("held_turn", name, "did not reach the expected pending call " + wait);
+                continue;
+            }
+        }
         if (const auto* inject = c.get("inject") ? c.get("inject")->as_array() : nullptr) {
             for (const JsonValue& line : *inject) host.enqueue_stdout_all(line.dump());
         }
         if (const auto* chunks = c.get("inject_chunks") ? c.get("inject_chunks")->as_array() : nullptr) {
             for (const JsonValue& ch : *chunks) host.enqueue_stdout_all(agy_chunk_line(str_or(&ch)));
         }
-        (void)mgr->poll_session(cfg.session_id, 0, 1002);
         (void)mgr->poll_session(cfg.session_id, 0, 1003);
+        (void)mgr->poll_session(cfg.session_id, 0, 1004);
 
         const SessionSnapshot* s = mgr->session(cfg.session_id);
         const std::string want = str_or(c.get("notice"));
@@ -382,7 +421,10 @@ void held_turn(const JsonValue& fx) {
                 }
             }
             ai_text += s->growing_text;
-            if (s->open_turn == turn) problem += "turn still held open; ";
+            if (s->open_turn != 0) problem += "turn still held open; ";
+            if (!s->last_turn_errored) problem += "failure was not recorded; ";
+            if (booting && (!s->driver_down || s->queue.size() != 1 || s->queue.front().text != "hello"))
+                problem += "startup failure did not stop the driver and preserve the queued prompt; ";
             if (!notice) problem += "no tab notice \"" + want + "\" (notices: " + (notices.empty() ? "none" : notices) + "); ";
             if (!ai_text.empty()) problem += "shown as the AI's words: \"" + ai_text + "\"; ";
         }

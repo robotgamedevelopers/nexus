@@ -12,7 +12,8 @@ add_executable(v1_parity_child_batch_test
     child_batch_parity_test.cpp)
 target_include_directories(v1_parity_child_batch_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_compile_definitions(v1_parity_child_batch_test PRIVATE
-    NEXUS_V1_PARITY_CHILD_BATCH_CASES="${PROJECT_SOURCE_DIR}/tests/fixtures/v1-parity/child-batch/cases.json")
+    NEXUS_V1_PARITY_CHILD_BATCH_CASES="${PROJECT_SOURCE_DIR}/tests/fixtures/v1-parity/child-batch/cases.json"
+    NEXUS_CURRENT_CHILD_BATCH_CASES="${PROJECT_SOURCE_DIR}/tests/fixtures/v1-parity/child-batch/current.json")
 target_link_libraries(v1_parity_child_batch_test PRIVATE nexus_app_broker nexus_app_drivers_base)
 if(MSVC)
     target_compile_options(v1_parity_child_batch_test PRIVATE /W4 /WX /permissive- /utf-8)
@@ -21,3 +22,5 @@ else()
 endif()
 add_test(NAME v1_parity_child_batch COMMAND v1_parity_child_batch_test)
 set_tests_properties(v1_parity_child_batch PROPERTIES LABELS "v1-parity")
+add_test(NAME child_batch_current_v1 COMMAND v1_parity_child_batch_test --current-v1)
+set_tests_properties(child_batch_current_v1 PROPERTIES LABELS "behaviour")

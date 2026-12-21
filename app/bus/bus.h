@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::bus {
@@ -70,20 +71,22 @@ public:
                         const SessionCommit& commit = {});
     Status set_session_slug(std::uint64_t session_id, std::string slug);
     Status mark_session_replied(std::uint64_t session_id);
-    // Archiving is one way: no BusEngine call sets archived back to false. A restore, if one is ever
-    // wanted, is its own named call outside every close/archive path (AppBus.tla ArchivedStaysArchived).
+    // Close/archive paths never restore a session (AppBus.tla ArchivedStaysArchived).
     Status archive_session(std::uint64_t session_id);
+    // Explicitly reopen a local endpoint without replaying or reclaiming messages.
+    Status restore_session(std::uint64_t session_id, std::string_view ai_name);
 
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
     SendReceipt send(const SendRequest& req);
     SendReceipt receive_bridge(const BridgeReceiveRequest& req);
-    std::string delivery_status(std::string_view caller_ai, std::string_view message_id) const;
+    std::string delivery_status(std::string_view caller_ai, std::string_view message_id, bool peer_tool = false) const;
     struct TabSettings {
         std::string model;
         std::string effort;
     };
     std::string who(std::string_view name = {},
                     const std::map<std::uint64_t, TabSettings>& settings = {}) const;
+    std::string set_status(std::string_view ai, std::string_view taking, std::string_view text);
 
     // Duty, availability & FriendNotes (v1.0.35 parity)
     Status set_duty(std::string_view ai_name, Duty duty, std::string_view until_text = {},
@@ -99,6 +102,8 @@ public:
     Status prompted_by_person(std::string_view ai_name);
     // Whether the person stopped the AI (an unreadable store answers true: no turn opens on a guess).
     bool stopped(std::string_view ai_name) const;
+    bool set_kinds_off(std::string_view ai, KindsOff mask);
+    KindsOff kinds_off(std::string_view ai) const;
     void set_availability(std::string ai_name, RuntimeAvailability avail);
     // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
     // Bus-side only; the engine-side checker that calls this is wired separately.
@@ -154,7 +159,9 @@ private:
     Status load_checked_unlocked(BusState& out) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
-    Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
+    using CutReturns = std::vector<std::pair<std::string, std::string>>;
+    Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms,
+                                  CutReturns* restart_returns = nullptr);
     void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
     ScanResult scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const;
 
@@ -166,6 +173,12 @@ private:
 
     mutable std::mutex mu_;
     std::map<std::string, RuntimeAvailability> avail_;
+    // Voluntary status lasts only for this engine's lifetime, independently of duty.
+    struct Said {
+        std::string note;
+        std::string taking;
+    };
+    std::map<std::string, Said> said_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     // #1919: per-session pip (colour, since it last changed, why), observed in who().
     struct PipState {

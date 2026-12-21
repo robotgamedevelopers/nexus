@@ -5,26 +5,6 @@
 //       window's decision, and one link with a HIDDEN window (only the link is ticked: no frame, no view poll).
 //   A13 scripts/views (ViewsHost): a refused bundle keeps the last good live; policy checked while hidden (#1707).
 //
-// Each case prints PASS, FAIL (with what differed) or MISSING (v2 has no surface to drive yet, and why). Exit 0 only
-// when every case passes. Expected on v2 at 2542e007f: V passes; S, L, W, P are MISSING; H1, H2, H6, H7 FAIL (the
-// link carries no bundle) while H3, H4, H5 pass (they expect nothing carried).
-//
-// The port contract. When the A10 port lands it adds app/sync/ui_bundle.h, v1's src/sync/ui_bundle.h in v2's
-// namespace and style, which this test then binds to (the #if below):
-//   std::string ui_bundle_stamp(std::string_view bytes);
-//   struct UiBundle { std::string stamp; std::string bytes; };  using UiBundleRef = std::shared_ptr<const UiBundle>;
-//   UiBundleRef make_ui_bundle(std::string bytes);
-//   struct UiBundleLink { bool takes; std::string hello; bool sent; bool carries(const std::string& server); };
-//   class UiBundleWindow { enum class Step { InSync, Refused, Kept, Check };
-//       void connected(const std::string&); Step got(const std::string& server, const std::string& local);
-//       void checked(const std::string& server, bool taken); base(); refused(); };
-//   const char* step_name(UiBundleWindow::Step);           // "in-sync" "refused" "kept" "check"
-// and the link's seams (v1's ClientLink::Options::uiBundleStamp / uiBundleArrived, Sessions::setUiBundle):
-//   ServerSync::set_ui_bundle(UiBundleRef);                 // the server's applied bundle (null: none)
-//   WindowOptions::ui_bundle_stamp  : std::function<std::string()>   // asked before each hello
-//   WindowOptions::ui_bundle_arrived: std::function<void(const UiBundleRef&)>  // on the link's thread (tick)
-// If the port names them otherwise, change only the bindings in this file; the fixture is v1's behaviour.
-//
 // Usage: v1_parity_row30 <fixture dir>. No clock, no socket, no network; files only under the fixture dir (read).
 
 #include "sync.h"
@@ -32,12 +12,7 @@
 #include "fs.h"
 #include "views_host.h"
 
-#if __has_include("ui_bundle.h")
 #include "ui_bundle.h"
-#define ROW30_HAVE_A10_BUNDLE 1
-#else
-#define ROW30_HAVE_A10_BUNDLE 0
-#endif
 
 #include <cstdio>
 #include <fstream>
@@ -57,11 +32,10 @@ namespace views = nexus::views;
 namespace {
 
 std::string g_dir;
-int g_pass = 0, g_fail = 0, g_missing = 0;
+int g_pass = 0, g_fail = 0;
 
 void pass(const std::string& c) { ++g_pass; std::printf("PASS %s\n", c.c_str()); }
 void fail(const std::string& c, const std::string& why) { ++g_fail; std::printf("FAIL %s: %s\n", c.c_str(), why.c_str()); }
-void missing(const std::string& c, const std::string& why) { ++g_missing; std::printf("MISSING %s: %s\n", c.c_str(), why.c_str()); }
 
 std::string read_file(const std::string& path, bool* ok = nullptr) {
     std::ifstream in(path, std::ios::binary);
@@ -111,28 +85,22 @@ std::vector<std::pair<std::string, std::vector<std::vector<std::string>>>> walks
     return out;
 }
 
-const char* kNoA10 = "v2 has no UI bundle in A10 (no app/sync/ui_bundle.h: no stamp, no Hello field, no per-link carry)";
 
 // ---- S: the stamp --------------------------------------------------------------------------------------------------
 void stamps() {
     for (const auto& r : rows("stamps.tsv", 3)) {
-#if ROW30_HAVE_A10_BUNDLE
         bool ok = false;
         const std::string bytes = read_file(g_dir + "/" + r[1], &ok);
         const std::string got = sync_ns::ui_bundle_stamp(bytes);
         if (!ok) fail(r[0], "bundle file missing");
         else if (got != dash(r[2])) fail(r[0], "stamp " + got + ", want " + r[2]);
         else pass(r[0]);
-#else
-        missing(r[0], kNoA10);
-#endif
     }
 }
 
 // ---- L: the server's carry per link --------------------------------------------------------------------------------
 void link_carries() {
     for (const auto& r : rows("link_carries.tsv", 5)) {
-#if ROW30_HAVE_A10_BUNDLE
         sync_ns::UiBundleLink link;
         link.takes = r[1] == "1";
         link.hello = dash(r[2]);
@@ -141,16 +109,12 @@ void link_carries() {
         for (std::size_t i = 0; i < servers.size(); ++i) got += (i ? "," : "") + std::string(link.carries(dash(servers[i])) ? "1" : "0");
         if (got != r[4] || want.size() != servers.size()) fail(r[0], "carries " + got + ", want " + r[4]);
         else pass(r[0]);
-#else
-        missing(r[0], kNoA10);
-#endif
     }
 }
 
 // ---- W: the window's decision --------------------------------------------------------------------------------------
 void window_steps() {
     for (const auto& w : walks(rows("window_steps.tsv", 7))) {
-#if ROW30_HAVE_A10_BUNDLE
         sync_ns::UiBundleWindow win;
         std::string why;
         int n = 0;
@@ -168,9 +132,6 @@ void window_steps() {
             }
         }
         if (why.empty()) pass(w.first); else fail(w.first, why);
-#else
-        missing(w.first, kNoA10);
-#endif
     }
 }
 
@@ -220,7 +181,6 @@ struct HiddenRun {
 };
 
 // The window's taker, v1's takeServerBundle with v2's validator (ViewsHost): decide, check, write or refuse, log.
-#if ROW30_HAVE_A10_BUNDLE
 struct Taker {
     std::string file;   // the window's applied bundle (its policy.bundle.json)
     sync_ns::UiBundleWindow decision;
@@ -228,25 +188,23 @@ struct Taker {
     void take(const sync_ns::UiBundleRef& b) {
         using Step = sync_ns::UiBundleWindow::Step;
         const Step step = decision.got(b->stamp, sync_ns::ui_bundle_stamp(file));
+        if (step == Step::Kept) log->push_back(sync_ns::ui_bundle_kept(b->stamp, "policy.bundle.json"));
         if (step != Step::Check) return;
         views::ViewsHost check;
         const auto rep = check.load_from_sources({views::ModuleSource{kModule, b->bytes}}, views::EvalLimits{}, false);
         decision.checked(b->stamp, rep.ok);
         if (rep.ok) {
             file = b->bytes;
-            log->push_back("nexus: client policy: took the server's UI bundle " + b->stamp);
+            log->push_back(sync_ns::ui_bundle_taken(b->stamp));
         } else {
-            log->push_back("nexus: client policy: the server's UI bundle " + b->stamp + " was not taken: " + rep.error +
-                           ". This window keeps its own rules.");
+            log->push_back(sync_ns::ui_bundle_refused(b->stamp, rep.error));
         }
     }
 };
-#endif
 
 HiddenRun run_hidden(bool takes, const std::string& window_file, const std::vector<std::string>& server_bundles) {
     HiddenRun out;
     out.window_file = window_file;
-    (void)takes;
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     if (!store_ns::Store::open(fs, "row30", store_ns::OpenOptions{}, store).is_ok()) {
@@ -262,7 +220,6 @@ HiddenRun run_hidden(bool takes, const std::string& window_file, const std::vect
     if (!srv.start().is_ok()) { out.error = "server did not start"; return out; }
     sync_ns::WindowOptions wopt;
     wopt.client_id = "win-row30";
-#if ROW30_HAVE_A10_BUNDLE
     Taker taker;
     taker.file = window_file;
     taker.log = &out.log;
@@ -275,14 +232,15 @@ HiddenRun run_hidden(bool takes, const std::string& window_file, const std::vect
         };
         wopt.ui_bundle_arrived = [&](const sync_ns::UiBundleRef& b) { ++arrivals; taker.take(b); };
     }
-#endif
     sync_ns::WindowSync win(channels.window_side(), wopt);
     int tick = 0;
     for (const auto& name : server_bundles) {
-#if ROW30_HAVE_A10_BUNDLE
-        srv.set_ui_bundle(name == "none" ? sync_ns::UiBundleRef() : sync_ns::make_ui_bundle(bundle_bytes(name)));
+        if (!srv.set_ui_bundle(name == "none" ? sync_ns::UiBundleRef() :
+                               sync_ns::make_ui_bundle(bundle_bytes(name))).is_ok()) {
+            out.error = "server refused the bundle";
+            return out;
+        }
         const int before = arrivals;
-#endif
         // A deploy also commits something, so the link has a state change to carry it on.
         if (!store->transact([&](store_ns::Transaction& tx) {
                 return tx.put("row30", "deploy", bytes_of(std::to_string(++tick)));
@@ -297,15 +255,9 @@ HiddenRun run_hidden(bool takes, const std::string& window_file, const std::vect
                 return out;
             }
         }
-#if ROW30_HAVE_A10_BUNDLE
         out.carried.push_back(arrivals > before ? 1 : 0);
-#else
-        out.carried.push_back(0);   // v2 today: ServerSync has no bundle and the window's state carries none
-#endif
     }
-#if ROW30_HAVE_A10_BUNDLE
     out.window_file = taker.file;
-#endif
     if (!win.ready()) out.error = "the link never became ready";
     return out;
 }
@@ -338,7 +290,6 @@ void hidden_link() {
         else if (file != r[5]) why = "window file " + file + ", want " + r[5];
         else if (!log_matches(run.log, r[6])) why = "client log differs (" + std::to_string(run.log.size()) + " lines)";
         if (why.empty()) pass(r[0]);
-        else if (!ROW30_HAVE_A10_BUNDLE) fail(r[0], why + " [" + kNoA10 + "]");
         else fail(r[0], why);
     }
 }
@@ -346,22 +297,52 @@ void hidden_link() {
 // ---- P: policy checked while hidden (#1707) ------------------------------------------------------------------------
 void hidden_verdict() {
     for (const auto& w : walks(rows("hidden_verdict.tsv", 7))) {
-        // ViewsHost reloads and refuses (V) but has no verdict per loaded generation, no desktop policy timer apart from
-        // a frame, and no record of which events wrote a verdict: nothing to drive for #1707 until the port adds them.
-        missing(w.first, "v2 scripts/views has no per-generation policy verdict or hidden policy tick (#1707); "
-                         "ViewsHost only reloads and refuses");
+        views::ViewsHost host;
+        sync_ns::UiBundlePolicy policy;
+        std::string why;
+        int n = 0;
+        for (const auto& r : w.second) {
+            ++n;
+            bool wrote = false;
+            if (r[1] == "load") {
+                policy.load(sync_ns::make_ui_bundle(bundle_bytes(r[2])));
+            } else if (r[1] == "tick" || r[1] == "frame") {
+                wrote = policy.tick([&](const std::string& bytes) {
+                    return host.load_from_sources({views::ModuleSource{kModule, bytes}}, views::EvalLimits{}, false).ok;
+                });
+            } else {
+                why = "unknown event " + r[1];
+                break;
+            }
+            const auto& v = policy.verdict();
+            const bool verdict_ok = r[3] == "-" ? (!v && r[4] == "-") :
+                v && v->stamp == sync_ns::ui_bundle_stamp(bundle_bytes(r[3])) && v->applied == (r[4] == "true");
+            bool live_ok = host.live_generation() == 0;
+            if (r[5] != "-") {
+                const auto answer = host.call(kModule, "answer");
+                live_ok = answer.ok && answer.result_json.find(r[5] == "good-view" ? "row30-good" : "row30-deployed")
+                          != std::string::npos;
+            }
+            if (!verdict_ok || !live_ok || wrote != (r[6] == "1")) {
+                why = "event " + std::to_string(n) + " " + r[1] + ": " +
+                      (!verdict_ok ? "verdict" : !live_ok ? "live answer" : "new verdict") + " differs";
+                break;
+            }
+        }
+        if (why.empty()) pass(w.first); else fail(w.first, why);
     }
 }
 
-// ---- client log formats: checked through H; listed so a port reading this sees all three -----------------------------
 void log_formats() {
     const auto rs = rows("client_log.tsv", 2);
     if (rs.size() != 3) fail("client_log.tsv", "want 3 formats");
     for (const auto& r : rs) {
-        if (r[0] == "kept") missing("log-" + r[0], "no H case reaches Kept (a local apply on the window's machine during a link); "
-                                                   "covered by W1 step 8 once A10 has the decision");
-        else if (ROW30_HAVE_A10_BUNDLE) pass("log-" + r[0] + " (checked in H)");
-        else missing("log-" + r[0], kNoA10);
+        std::string got;
+        if (r[0] == "taken") got = sync_ns::ui_bundle_taken("{stamp}");
+        if (r[0] == "not-taken") got = sync_ns::ui_bundle_refused("{stamp}", "{why}");
+        if (r[0] == "kept") got = sync_ns::ui_bundle_kept("{stamp}", "{file}");
+        if (got == r[1]) pass("log-" + r[0]);
+        else fail("log-" + r[0], got);
     }
 }
 
@@ -380,6 +361,6 @@ int main(int argc, char** argv) {
     hidden_link();
     hidden_verdict();
     log_formats();
-    std::printf("v1_parity_row30: %d passed, %d failed, %d missing\n", g_pass, g_fail, g_missing);
-    return g_fail == 0 && g_missing == 0 ? 0 : 1;
+    std::printf("v1_parity_row30: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
 }

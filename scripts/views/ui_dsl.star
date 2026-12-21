@@ -101,10 +101,8 @@ def resolve_cursor_pip(state_or_inputs):
                     break
     if trying or passive:
         return "pulse_blue"
-    if inp.get("held", False) or inp.get("broken_config", False) or inp.get("crashed", False) or inp.get("turn_errored", False):
+    if credits_out or inp.get("held", False) or inp.get("broken_config", False) or inp.get("crashed", False) or inp.get("turn_errored", False):
         return "red"
-    if credits_out:
-        return "none"
     return "grey"
 
 def shows_out_of_credits(state_or_inputs):
@@ -313,40 +311,43 @@ def cursor_pip(state_or_inputs, label = "", size = "md", key = None):
     look = resolve_cursor_pip(state_or_inputs)
     return _node("cursor_pip", {"look": look, "label": label, "size": size}, [], key)
 
-def resolve_knight_rider(lamps = 1, row_width = 0.0, cell_width = 17.3, gap = 4.2, max_width_fraction = MAX_KNIGHT_RIDER_FRACTION, person_max_percent = 50.0, badge_width = 0.0):
+def resolve_knight_rider(lamps = 1, row_width = 0.0, cell_width = 17.3, gap = 4.2, max_width_fraction = MAX_KNIGHT_RIDER_FRACTION, person_max_percent = 50.0, badge_width = 0.0, child_count = 0):
     """R246 + Aurora ceiling: cap active agents at 4097 (4096 children + parent), bar at <= 2/3 width + +N pill room."""
     requested = max(1, min(MAX_ACTIVE_AGENTS, int(lamps)))
     frac = MAX_KNIGHT_RIDER_FRACTION if max_width_fraction == None else min(MAX_KNIGHT_RIDER_FRACTION, max(0.05, float(max_width_fraction)))
     visible, above, rw = requested, False, (0.0 if row_width == None else float(row_width))
+    child_count = clamp_child_agents(child_count)
     if rw > 0.0:
         budget, beside = rw * frac, rw * max(0.0, min(100.0, 100.0 - float(person_max_percent))) / 100.0
         cw, gp = float(cell_width), float(gap)
         pitch = cw + gp
         plain = max(1, min(requested, int((max(0.0, budget) + gp + 0.01) / pitch) if pitch > 0.0 else requested))
-        if requested <= plain:
+        if requested <= plain and child_count <= 8:
             visible = requested
             above = (visible * cw + (visible - 1) * gp) > beside + 0.01
         else:
             visible = plain
             for _ in range(2):
                 ov = max(1, requested - visible)
-                bw = float(badge_width) if badge_width > 0.0 else max(28.0, len("+" + str(ov)) * 9.0 + 12.0)
+                bw = float(badge_width) if badge_width > 0.0 else max(28.0, len(str(child_count) if child_count else "+" + str(ov)) * 9.0 + 12.0)
                 visible = max(1, min(requested, int((max(0.0, budget - bw - gp) + gp + 0.01) / pitch) if pitch > 0.0 else requested))
             ov = requested - visible
-            bw = float(badge_width) if badge_width > 0.0 else max(28.0, len("+" + str(ov)) * 9.0 + 12.0)
+            bw = float(badge_width) if badge_width > 0.0 else max(28.0, len(str(child_count) if child_count else "+" + str(ov)) * 9.0 + 12.0)
             above = (visible * cw + (visible - 1) * gp + bw + gp) > beside + 0.01
     overflow = max(0, requested - visible)
     pill = {"label": "+" + str(overflow), "tone": "muted", "count": overflow} if overflow > 0 else None
+    if child_count > 8 or (overflow and child_count):
+        pill = {"label": str(child_count), "tone": "muted", "count": child_count}
     return {"requested_lamps": requested, "visible_lamps": visible, "max_width_fraction": frac, "overflow_count": overflow, "overflow_pill": pill, "above": above}
 
-def knight_rider(lamps = 1, active = False, sweep_hz = 1.0, glow = True, label = "", max_width_fraction = MAX_KNIGHT_RIDER_FRACTION, row_width = 0.0, cell_width = 17.3, gap = 4.2, key = None):
-    fit = resolve_knight_rider(lamps, row_width = row_width, cell_width = cell_width, gap = gap, max_width_fraction = max_width_fraction)
+def knight_rider(lamps = 1, active = False, sweep_hz = 1.0, glow = True, label = "", max_width_fraction = MAX_KNIGHT_RIDER_FRACTION, row_width = 0.0, cell_width = 17.3, gap = 4.2, key = None, child_count = 0):
+    fit = resolve_knight_rider(lamps, child_count = child_count, row_width = row_width, cell_width = cell_width, gap = gap, max_width_fraction = max_width_fraction)
     props = {
-        "lamps": fit["visible_lamps"], "requested_lamps": fit["requested_lamps"], "active": bool(active), "sweep_hz": sweep_hz,
+        "child_count": clamp_child_agents(child_count), "lamps": fit["visible_lamps"], "requested_lamps": fit["requested_lamps"], "active": bool(active), "sweep_hz": sweep_hz,
         "glow": bool(glow), "label": label, "wrap": False, "above": fit["above"], "max_width_fraction": fit["max_width_fraction"],
         "overflow_count": fit["overflow_count"], "overflow_tone": "muted", "overflow_pill": fit["overflow_pill"],
     }
-    children = [badge("+" + str(fit["overflow_count"]), "muted")] if fit["overflow_count"] > 0 else []
+    children = [badge(fit["overflow_pill"]["label"], "muted")] if fit["overflow_pill"] else []
     return _node("knight_rider", props, children, key)
 
 def meter(value, max_value = 100, label = "", tone = "accent", show_percent = True, key = None):
@@ -772,8 +773,8 @@ def test_all_widget_builders_and_r239():
         fail("v1.0.43 TryingIsBlue: expected pulse_blue and hidden bubble when trying from out of credits")
     if ui.resolve_cursor_pip({"credits_out": True, "optimistic_sending": True}) != "pulse_blue" or ui.shows_out_of_credits({"credits_out": True, "optimistic_sending": True}):
         fail("v1.0.43 Frame-1 send: expected pulse_blue and hidden bubble on prompt press")
-    if ui.resolve_cursor_pip({"credits_out": True}) != "none" or not ui.shows_out_of_credits({"credits_out": True}):
-        fail("expected none and bubble shown when idle out of credits")
+    if ui.resolve_cursor_pip({"credits_out": True}) != "red" or not ui.shows_out_of_credits({"credits_out": True}):
+        fail("expected red and bubble shown when idle out of credits")
     if ui.resolve_cursor_pip({"credits_out": True, "crashed": True}) != "red" or not ui.shows_out_of_credits({"credits_out": True, "crashed": True}):
         fail("expected red and bubble shown when broken while out of credits")
     if ui.resolve_cursor_pip({}) != "grey":
@@ -890,17 +891,17 @@ def test_v1043_cmd_h_adjacent_ai_spacing_and_height_backfill():
 def test_v1044_passive_waits_1024_defaults_and_agents_table():
     if ui.DEFAULT_MAX_SUBAGENTS != 1024 or ui.MOST_MAX_SUBAGENTS != 1024 or ui.MUSE_MOST_CAPACITY != 64 or ui.MAX_CHILD_LABELS != 1024:
         fail("v1.0.44 constants mismatch")
-    # Passive waits pulse blue when credits healthy, yield to none + bubble when credits_out=True
+    # Passive waits pulse blue when credits healthy, yield to red + bubble when credits_out=True
     for sig in ui.PASSIVE_WAIT_FIELDS:
         if ui.resolve_cursor_pip({sig: True}) != "pulse_blue":
             fail("expected pulse_blue when credits healthy for " + sig)
-        if ui.resolve_cursor_pip({sig: True, "credits_out": True}) != "none":
-            fail("expected passive wait to yield to none when credits_out=True for " + sig)
+        if ui.resolve_cursor_pip({sig: True, "credits_out": True}) != "red":
+            fail("expected passive wait to yield to red when credits_out=True for " + sig)
         if not ui.shows_out_of_credits({sig: True, "credits_out": True}):
             fail("expected Out-of-credits bubble when passive wait yields for " + sig)
         if ui.resolve_cursor_pip({sig: True, "credits_out": True, "open_turn": True}) != "pulse_blue" or ui.shows_out_of_credits({sig: True, "credits_out": True, "open_turn": True}):
             fail("expected TryingIsBlue during active open_turn alongside passive wait " + sig)
-    if ui.resolve_cursor_pip({"goal": "soak", "credits_out": True}) != "none" or not ui.shows_out_of_credits({"goal": "soak", "credits_out": True}):
+    if ui.resolve_cursor_pip({"goal": "soak", "credits_out": True}) != "red" or not ui.shows_out_of_credits({"goal": "soak", "credits_out": True}):
         fail("expected /goal passive wait to yield to Out of credits")
 
     # 100 and 1025 (1024 default subagents + 1 root) scanner layout fits within 2/3 row width

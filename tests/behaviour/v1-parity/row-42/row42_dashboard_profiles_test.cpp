@@ -42,21 +42,21 @@ struct Entry {
     const char* fn;
 };
 // (path, lines) -> {"dashboards": [{name, url, id, profile_id}], "errors": [string]}
-constexpr Entry kParseLines{"scripts/views/workspace.star", "parse_dashboard_lines"};
+constexpr Entry kParseLines{"scripts/views/dashboard_parse.star", "parse_dashboard_lines"};
 // (dashboards [{name, url, id}]) -> [{name, url, profile_id}], the tabs a window admits, in order
-constexpr Entry kTabs{"scripts/views/workspace.star", "dashboard_tabs"};
+constexpr Entry kTabs{"scripts/views/dashboard_tabs.star", "dashboard_tabs"};
 // (profiles, profile_id) -> {style, script, fit_selector, origin}; an unlisted id: all empty
-constexpr Entry kLook{"scripts/views/workspace.star", "dashboard_look"};
+constexpr Entry kLook{"scripts/views/dashboard_tabs.star", "dashboard_look"};
 // () -> the shipped client profile's dashboards map
-constexpr Entry kShipped{"scripts/views/workspace.star", "shipped_dashboard_profiles"};
+constexpr Entry kShipped{"scripts/views/dashboard_tabs.star", "shipped_dashboard_profiles"};
 // (dashboards) -> {url, profile_id}: the first showable dashboard, both empty for none
-constexpr Entry kBoardAddress{"scripts/views/workspace.star", "board_address"};
+constexpr Entry kBoardAddress{"scripts/views/dashboard_tabs.star", "board_address"};
 // (profile JSON text) -> {"ok": true, "dashboards": {name: look}} or {"ok": false, "error": string}
-constexpr Entry kReadProfiles{"scripts/views/workspace.star", "read_dashboard_profiles"};
+constexpr Entry kReadProfiles{"scripts/views/dashboard_validate.star", "read_dashboard_profiles"};
 // (look, fit {top, gap, below}) -> the style sheet text
-constexpr Entry kPageStyle{"scripts/views/workspace.star", "dashboard_page_style"};
+constexpr Entry kPageStyle{"scripts/views/dashboard_style.star", "dashboard_page_style"};
 // (look, configured_url, document_url) -> bool
-constexpr Entry kApplies{"scripts/views/workspace.star", "dashboard_look_applies"};
+constexpr Entry kApplies{"scripts/views/dashboard_applies.star", "dashboard_look_applies"};
 
 int g_pass = 0;
 int g_fail = 0;
@@ -205,6 +205,14 @@ void profiles(const views::ViewsHost& host, const JsonValue& fx) {
 // ---- client-profile validation (src/window_app.cpp readSurface, policy/native/src/lib.rs) ----
 
 void profileValidation(const views::ViewsHost& host, const JsonValue& fx) {
+    {
+        JsonValue got;
+        std::string why;
+        const JsonValue escaped(R"({"dashboards":{"Orders":{},"\u004frders":{}}})");
+        const bool ok = call(host, kReadProfiles, array({escaped}), got, why) &&
+                        !at(got, "ok").as_bool_or(true) && str(got, "error") == "dashboards needs unique names";
+        report(ok, "profile_validation", "escaped-repeated-name", why.empty() ? dump(got) : why);
+    }
     for (const JsonValue& c : arr(fx, "cases")) {
         JsonValue got;
         std::string why;
@@ -265,6 +273,14 @@ void lookApplies(const views::ViewsHost& host, const JsonValue& fx) {
 // ---- nexus_ui cannot touch dashboards (policy/native/src/ui_layer.rs) ----
 
 void uiLock(views::ViewsHost& host, const JsonValue& fx) {
+    const auto& edited = at(fx, "hand_edited_layer");
+    JsonValue result;
+    std::string error;
+    const bool refused = call(host, {"scripts/views/theme.star", "resolve_theme"},
+                              array({at(edited, "settings")}), result, error) &&
+                         !at(result, "ok").as_bool_or(true) && str(result, "error") == str(edited, "error");
+    report(refused, "ui_lock", "hand-edited-layer", error.empty() ? dump(result) : error);
+
     for (const JsonValue& c : arr(fx, "cases")) {
         const std::string op = str(c, "op");
         const std::string key = str(c, "key");

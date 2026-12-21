@@ -96,6 +96,10 @@ struct EngineConfig {
     std::string sync_client_id;
     // Scoped to one local L6 installation and configured by the window runner.
     std::string composer_checkpoint_path;
+    // Shipped desktop profile holds on Enter. Embedded hosts may send immediately.
+    bool hold_on_enter = false;
+    // Only a window with an independent server may request process exit.
+    bool allow_window_quit = false;
     // Installed by the host for a trusted window. Never infer authority from a client id.
     // Called inside the command transaction, so this policy must not access the store.
     std::function<bool(const std::string&, const std::string&)> allow_window_prompt;
@@ -155,6 +159,8 @@ void rasterize_rendered_frame(
     std::uint32_t canvas_rgba = 0x13161bffu);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
+class SessionMerge;
+
 class UnifiedServerEngine {
 public:
     explicit UnifiedServerEngine(EngineConfig cfg);
@@ -219,7 +225,7 @@ public:
     // Dispatches unified Engine + A7 MCP + A13/Starlark S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
     // structured Engine/Starlark commands.
-    [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json, std::uint64_t caller_session = 0);
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
     // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
@@ -258,7 +264,8 @@ private:
     store::Status publish_roster_sessions();
     const drivers::SessionConfig* roster_session_template(const std::string& ai, const std::string& sid) const;
     store::Status finish_session_create(const store::Record& request, std::uint64_t sid,
-                                       const std::string& ai, const std::string& failure);
+                                       const std::string& ai, const std::string& failure,
+                                       const std::string& name = {});
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
@@ -273,7 +280,7 @@ private:
 
     EngineConfig cfg_;
     bool open_ = false;
-    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json, std::uint64_t caller_session);
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -318,6 +325,7 @@ private:
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
+    std::unique_ptr<SessionMerge> merges_;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
@@ -349,12 +357,14 @@ private:
 
 class ComposerCheckpoint;
 class RosterSelection;
+class ConversationQuiet;
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
 class UnifiedWindowEngine {
 public:
     explicit UnifiedWindowEngine(EngineConfig cfg);
     ~UnifiedWindowEngine();
+    [[nodiscard]] bool quit_requested() const { return quit_requested_; }
 
     UnifiedWindowEngine(const UnifiedWindowEngine&) = delete;
     UnifiedWindowEngine& operator=(const UnifiedWindowEngine&) = delete;
@@ -367,10 +377,11 @@ public:
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
     [[nodiscard]] bool active_draft_is_slash_command();
-    void submit_active_draft();
+    void submit_active_draft(bool plain_enter = false, bool force = false);
     void apply_draft_submission_results();
     [[nodiscard]] sync::Status submit_session_prompt(const std::string& sid, const std::string& prompt,
-                                                     std::uint64_t* out_cmd_seq = nullptr);
+                                                     std::uint64_t* out_cmd_seq = nullptr,
+                                                     sync::PromptAction action = sync::PromptAction::Send);
     [[nodiscard]] sync::Status create_session_for_ai(const std::string& ai, std::uint64_t* out_cmd_seq = nullptr);
     sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
 
@@ -394,12 +405,20 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    // Retain sync, pending commands and the session model when replacing
+    // the presentation runtime at the next frame boundary.
+    void restart_window_runtime(std::uint64_t session_id);
+    bool quit_requested_ = false;
+    std::uint64_t restart_window_session_ = 0;
     void checkpoint_roster_selection();
     void checkpoint_composers();
     core::platform::Status flush_composer_checkpoint();
     core::platform::Status save_command_recovery(sync::WindowSync& synchronizer, store::Bytes& out) const;
     core::platform::Status restore_command_recovery(sync::WindowSync& synchronizer, store::Reader& reader);
     bool handle_session_switch_key(const core::interface::Input& input, double now_sec);
+    bool handle_new_session_draft(std::uint64_t sid, const window::DraftState& draft);
+    void start_new_session(const window::TabState& tab, std::string_view typed, std::string_view name);
+    void select_created_session(std::uint64_t previous, std::uint64_t created);
     void sync_roster_tabs();
     bool dispatch_view_capability(
         const std::string& cap,
@@ -420,12 +439,17 @@ private:
         std::uint64_t command_seq;
         std::string text;
         std::optional<std::size_t> slash_position;
+        bool creates_session = false;
     };
     std::map<std::uint64_t, DraftSubmission> draft_submissions_;
+    std::map<std::uint64_t, std::uint64_t> pending_takes_;
+    std::map<std::uint64_t, std::uint64_t> pending_goal_clears_;  // session -> command sequence
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::optional<std::pair<std::uint64_t, std::uint64_t>> roster_revision_;
     std::size_t roster_visible_tab_count_ = 0;
     std::unique_ptr<RosterSelection> roster_selection_;
+    std::unique_ptr<ConversationQuiet> quiet_;
+    std::string conversation_sound_key() const;
     bool restore_roster_selection_ = true;
     bool roster_selection_ready_ = false;
     bool reported_roster_selection_write_error_ = false;

@@ -98,6 +98,7 @@ struct BatchTask {
     std::string prompt;
     std::string placement = "local";
     std::string model;
+    std::string effort;  // Empty keeps the worker profile default (medium).
     TaskState state = TaskState::Queued;
     std::string reason;
     std::string next_step;
@@ -235,14 +236,14 @@ JsonValue grok_permission_outcome(const JsonValue& params, std::string_view sess
 
 class GrokWorkerSession {
 public:
-    enum class Phase { Init, SessionNew, Model, Prompt, Done };
+    enum class Phase { Init, SessionNew, Model, Effort, Prompt, Done };
     struct Event {
         enum class Kind { None, Waiting, Finished, Failed } kind = Kind::None;
         std::string text;  // Waiting: why; Finished: the output; Failed: the cause
     };
 
     GrokWorkerSession(std::string room, std::optional<McpCommand> mcp, std::set<std::string> served_tools,
-                      std::string model, std::string prompt);
+                      std::string model, std::string prompt, std::string effort = {});
 
     std::string begin();  // the initialize line
     // One stdout line from the worker: the lines to write back, and what it meant for the task.
@@ -259,6 +260,7 @@ private:
     std::set<std::string> served_tools_;
     std::string model_;
     std::string prompt_;
+    std::string effort_;
     std::string sid_;
     std::uint64_t next_id_ = 0;
     std::uint64_t awaiting_ = 0;

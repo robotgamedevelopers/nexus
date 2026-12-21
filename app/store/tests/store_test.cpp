@@ -717,6 +717,24 @@ void test_legacy_floor_enrollment() {
     CHECK(s->close().is_ok());
 }
 
+void test_journal_rejects_unreadable_headers() {
+    MemFs mem;
+    CHECK(mem.make_dir("headers").is_ok());
+    Journal journal(mem, "headers");
+    Journal::Recovery recovery;
+    CHECK(journal.open(1, false, recovery).is_ok());
+    const auto payload = bytes_of("first");
+    CHECK(journal.commit_batch(1, 1, 1, payload).is_ok());
+    CHECK(journal.compact(1, 0, payload).code() == Status::Code::Refused);
+    CHECK(journal.commit_batch(2, 0, 1, payload).code() == Status::Code::Refused);
+    journal.close();
+    mem.clean_reboot();
+    CHECK(journal.open(1, false, recovery).is_ok());
+    CHECK(recovery.snapshot_seq == 0 && recovery.batches.size() == 1);
+    CHECK(recovery.batches[0].seq == 1 && recovery.batches[0].payload == payload);
+    journal.close();
+}
+
 void test_committed_log_floor_and_restore() {
     MemFs mem;
     OpenOptions opts;
@@ -2111,6 +2129,7 @@ int main(int argc, char** argv) {
         test_torn_tail_with_embedded_valid_frame_h4();
         test_mid_log_corruption_fails_loudly();
         test_legacy_floor_enrollment();
+        test_journal_rejects_unreadable_headers();
         test_committed_log_floor_and_restore();
         test_floor_publish_failures();
         test_crash_after_parallel_floor_staging();

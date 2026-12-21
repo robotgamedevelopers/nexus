@@ -31,3 +31,8 @@ endif()
 enable_testing()
 add_test(NAME v1_parity_row_36 COMMAND v1_parity_row_36_test)
 set_tests_properties(v1_parity_row_36 PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 60)
+
+add_executable(v1_parity_held_render_test held_render_test.cpp)
+target_link_libraries(v1_parity_held_render_test PRIVATE nexus_app_window)
+add_test(NAME v1_parity_held_render COMMAND v1_parity_held_render_test)
+set_tests_properties(v1_parity_held_render PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 60)

@@ -106,6 +106,9 @@ sync::SessionProjectionInput build_projection(const drivers::SessionSnapshot& sn
             case drivers::SessionSnapshot::TranscriptItem::Kind::AiText:
                 e.kind = sync::SyncedTranscriptKind::Ai;
                 break;
+            case drivers::SessionSnapshot::TranscriptItem::Kind::Tool:
+                e.tool = true;
+                [[fallthrough]];
             case drivers::SessionSnapshot::TranscriptItem::Kind::Notice:
                 e.kind = sync::SyncedTranscriptKind::CommandNotice;
                 break;

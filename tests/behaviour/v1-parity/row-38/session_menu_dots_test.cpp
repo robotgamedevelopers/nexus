@@ -1,18 +1,17 @@
 // v1 parity, PORTS row 38 (v1 1.0.67, PR #1322): each session-menu dot is drawn in its session's cursor colour:
-// the scanner's blue at work (busy or in its tools), the cursor's red when down, grey otherwise (stopped, link lost, no
+// the scanner's blue at work (busy or in its tools), the cursor's red when down or idle and exhausted, grey otherwise (stopped, link lost, no
 // state held). Fixture: tests/fixtures/v1-parity/row-38/cases.json (README cites main 01058c7a's source lines).
 //
 // Drives v2's home for the row, scripts/views/workspace.star render_workspace, through the views host, with the session
 // menu open on an AI tab, and reads each row's dot colour from the rendered tree.
 //
-// The v2 contract this test assumes (v2 has no session-menu rows yet; the port settles it, and this test follows):
+// The v2 session-menu contract:
 //   state.tabs        [{"id": <ai>, "kind": "ai", "name": <Ai>, "surface_id": ""}], state.active_tab = <ai>
 //   state.tab_menus   {<ai>: "session_menu"}
 //   state.link        "connected" | "lost"
 //   state.sessions    {<ai>: [{"id", "label", "activity" (idle|busy|working|down|null), "credits_out", "shown"}]}
 //   output            a node keyed "ws.session_menu.dot.<id>" (key at the node or in its props) with its colour in
 //                     color | fill | background | ink, as "#rrggbb[aa]" or "oklch(L C H)".
-// Expected to FAIL on v2 today (2542e007f): the session menu is a stub modal ("Menu: session_menu"), no rows, no dots.
 
 #include "views_host.h"
 
@@ -124,7 +123,21 @@ bool same(const Rgb& a, const Rgb& b, double tol) {
     return std::fabs(a.r - b.r) < tol && std::fabs(a.g - b.g) < tol && std::fabs(a.b - b.b) < tol;
 }
 
-// The node keyed `key` anywhere in the rendered tree (its own "key" or its props' "key").
+// Count each dot once, whether its key lives on the node or in props.
+void collectDotOrder(const JsonValue& v, std::vector<std::string>& order) {
+    static const std::string prefix = "ws.session_menu.dot.";
+    if (const auto* o = v.as_object()) {
+        std::string key = str(v, "key");
+        if (const auto* props = field(v, "props"); props && key.rfind(prefix, 0) != 0)
+            key = str(*props, "key");
+        if (key.rfind(prefix, 0) == 0) order.push_back(key.substr(prefix.size()));
+        for (const auto& [k, x] : *o)
+            if (k != "props") collectDotOrder(x, order);
+    } else if (const auto* a = v.as_array()) {
+        for (const auto& x : *a) collectDotOrder(x, order);
+    }
+}
+
 const JsonValue* findKeyed(const JsonValue& v, const std::string& key) {
     if (const auto* o = v.as_object()) {
         if (str(v, "key") == key) return &v;
@@ -192,6 +205,15 @@ void runCase(const ViewsHost& host, const JsonValue& fixture, const JsonValue& c
         fail(name + ": render_workspace result is not JSON: " + err);
         return;
     }
+    std::vector<std::string> actualOrder, expectedOrder;
+    collectDotOrder(tree, actualOrder);
+    for (const auto& id : *field(c, "expect_order")->as_array())
+        expectedOrder.push_back(std::to_string(id.as_int_or(0)));
+    if (actualOrder != expectedOrder) {
+        std::string got;
+        for (const auto& id : actualOrder) got += (got.empty() ? "" : ",") + id;
+        fail(name + ": expected dot order " + dump(*field(c, "expect_order")) + ", got [" + got + "]");
+    }
     for (const auto& [id, want] : *field(c, "expect")->as_object()) {
         const std::string key = "ws.session_menu.dot." + id;
         const std::string what = name + " row " + id + " (" + str(want, "cursor") + ")";
@@ -206,7 +228,21 @@ void runCase(const ViewsHost& host, const JsonValue& fixture, const JsonValue& c
             fail(what + ": dot colour unreadable: '" + text + "'");
             continue;
         }
-        const std::string kind = str(want, "dot");
+        // Keep the v1.0.67 archive intact. The current exhaustion rule supersedes
+        // only its connected idle light. test_session_menu_exhaustion covers precedence.
+        std::string kind = str(want, "dot");
+        for (const auto& row : *field(c, "rows")->as_array()) {
+            if (std::to_string(field(row, "id")->as_int_or(0)) == id &&
+                str(c, "link") == "connected" && str(row, "activity") == "idle" &&
+                field(row, "credits_out")->as_bool_or(false)) {
+                if (kind != "grey") fail(what + ": recheck the archived idle-exhausted rule");
+                kind = "red";
+            }
+        }
+        const auto* props = field(*dot, "props");
+        const auto look = kind == "blue" ? "pulse_blue" : kind;
+        if (str(*dot, "type") != "cursor_pip" || !props || str(*props, "look") != look)
+            fail(what + ": expected a cursor pip with look " + look);
         if (kind == "blue" && !same(got, blue, tol)) fail(what + ": want the scanner blue, got " + text);
         if (kind == "grey" && !same(got, grey, tol)) fail(what + ": want tab_style.ink grey, got " + text);
         if (kind == "red") {

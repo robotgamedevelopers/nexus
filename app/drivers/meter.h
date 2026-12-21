@@ -50,7 +50,8 @@ std::string bus_line(const HealthBusStatus& bus);
 std::string health_text(const std::vector<std::pair<std::string, std::string>>& drops, const HealthBusStatus& bus,
                         std::string_view capacity, const std::optional<SessionMeter>& meter);
 
-// Return an empty string when no percentage is known, so /usage emits no notice.
+// /usage needs a real window, or the weekly window for Claude. Only the
+// optional Fable reading may accompany Weekly. An empty result means silence.
 std::string format_usage_report(Harness harness, const std::optional<SessionMeter>& meter);
 
 // True when `harness` is Antigravity (`useG1Credits`) or `account_has_fallback` (e.g., Codex extra credits).

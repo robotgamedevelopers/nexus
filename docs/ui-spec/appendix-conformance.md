@@ -2,6 +2,22 @@
 
 How to check each section of the body: an existing test by name, or a manual step. Keyed by section number.
 
+## December 21 baseline
+
+Use the [v1 comparisons](../ui-spec.md#which-version-to-follow) for the current target and unresolved choices.
+Versioned sections below record the original test context. In particular, the current Muse Wonder default is
+medium, with an explicit higher effort preserved. R265's earlier delivery notice was retired in 75fd56592.
+
+- Hold A, then B with Enter. The client should keep a single bubble with a blank line between the paragraphs
+  through a session switch and a restart. No prompt reaches the AI until release. Empty Enter releases once.
+  Command-Enter includes any draft last. Compare all idle, busy and in-flight rows of 5.7 separately.
+- Run a recognized command while holding a message. It must bypass the AI and leave the held message intact.
+  Try an unrecognized slash-prefixed path too. It should follow the ordinary hold rules.
+- Run `/restart` during a reply. Only the window restarts. Check the same AI process, one uninterrupted turn,
+  restored drafts, tab and focus. Test provider restart separately.
+- Send two corrections as a Codex or Muse turn finishes. Verify the ordering across reconnect and the absence
+  of a prefix or delivery notice on the late reply.
+
 ## 00 Principles
 
 ## Conformance for 00-principles.md
@@ -40,7 +56,7 @@ How to check each section of the body: an existing test by name, or a manual ste
 - `popups_unit` (every kind in `kPopupKinds` at three window sizes); `modal_escape_unit`.
 - `popups_unit` `roundedEverywhere`, `modals_policy_unit` (main).
 - By hand: open `/help` with the transcript scrolled up and the window narrow; the card's centre is the window's
-  centre. Escape plays `sounds.cancel` once. On `/logout`, Enter signs out and Escape does not.
+  centre. Escape plays `sounds.cancel` once. On `/logout`, Enter logs out and Escape keeps the account.
 
 ### 0.2.6
 - `popups_unit` `roundedEverywhere`, `session_menu_unit` `theMenuIsRounded`. Cover every shape across modals, selectors, and joined menus.
@@ -65,7 +81,7 @@ How to check each section of the body: an existing test by name, or a manual ste
 ### 0.2.10
 - `window_input` (tests/window/test_input.cpp:1028-1031 holds a key and counts the runs).
 - `session_menu_unit` `heldCommandNMakesOne` (main).
-- By hand: hold the new-terminal key; one terminal opens. Hold the next-tab key; the selection steps on repeat.
+- By hand: hold the new-terminal key; one terminal opens. Hold the next-tab key. One press steps once, wrapping from last to first. Check the reverse too.
 
 ### 0.2.11
 - For each binding that creates (window.star `_WINDOW_KEYS`), find the binding that reaches, leaves and closes what it
@@ -89,7 +105,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 | Command-Q (hides the overlay only) | Command-Q | Alt-F4 / window close | platform_mac.mm; main.cpp | |
 | Quit nexus | `/quit` (no key) | `/quit` | window.star:1277; main.cpp | |
 | Go to tab 1 to 10 | Command-1 … Command-9, Command-0 | Alt-1 … Alt-0 | window.star:767 (`window_keys`), :1256 (`repeating_keys`) | |
-| Previous / next tab (stops at ends, repeats) | Command-Left / Command-Right | Alt-Left / Alt-Right | window.star:940-944 (`tab_navigation`, `tab_navigation_wrap`) | |
+| Previous / next tab (wraps once per press) | Command-Left / Command-Right | Alt-Left / Alt-Right | window.star (`tab_navigation`, `tab_navigation_wrap`), 5bb2185d4 | |
 | Move tab left / right | Command-Shift-PageUp / PageDown | Alt-Shift-PageUp / PageDown | window.star:945-949 (`tab_reorder`) | |
 | Bigger text | Command-= , Command-Shift-+ | Alt-= (Alt-Shift-+ on Windows only) | window.star:768-769 (`window_keys`) | Alt-Shift-= arrives as `=` on Linux |
 | Smaller text | Command-- | Alt-- | window.star:770 (`window_keys`) | |
@@ -222,7 +238,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 2.1
 - `window_functional_ui_config` (tests/policy/ui_config.cmake): a changed `ui_text` key (server_title) reaches the window.
-- Mechanical: every `ui_text.*`, `driver_messages.*`, `clock.*`, `tab_labels.*`, `close_session.*`, `transcript_style.compaction.*` and `transcript_style.tool_previews.*` row's words equal config.json; every `window.star:*`, `help.*` and `command_help[...]` row equals the shipped Starlark; every `(fixed)` row equals the literal at 02-fixed.tsv's line.
+- Mechanical: every `ui_text.*`, `driver_messages.*`, `clock.*`, `tab_labels.*`, `transcript_style.compaction.*` and `transcript_style.tool_previews.*` row's words equal config.json; every `window.star:*`, `help.*` and `command_help[...]` row equals the shipped Starlark; every `(fixed)` row equals the literal at 02-fixed.tsv's line.
 - Report (not a gate): list config.json word values over one sentence or 12 words for the owner's review (R028; S12).
 
 ### 2.2
@@ -234,11 +250,15 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 ### 2.4
 - `account_menu_unit`, `window_ios_account_dialog`: dialog rows and refusals.
 - Manual: `/logout`, Enter: one card reading "Log out of <account>?" with no buttons; Enter logs out, Escape keeps the account. `/select x` answers "Use /account <email>.".
+- Type `/logout x` and compare the complete error in 2.20, including “logs out”. Keep the draft and the account.
 
 ### 2.5
 - Manual: `/model` with a harness that reports nothing shows "No choices reported yet"; a model change prints nothing.
 
 ### 2.6
+- With each send key, try `/close confirm`. Require the ordinary invalid-argument response.
+  Keep the session and draft, with no command sent to the AI and no close sound.
+  Exercise `/close`, `/close all` and Command-W independently on the last session and with other sessions open.
 - Manual: Command-N shows a session at once with no line and sends "Let's begin" invisibly (`Action.opening`, session still unnamed and clean on Command-W, R230); Command-W on a dirty session asks "Archive session?"; bare `/name` answers the name in one bubble; `/name x` and `/name clear` print nothing.
 
 ### 2.7
@@ -332,7 +352,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - Manual: raise `ui_style.line_pitch`; the phone list and back bar grow with it.
 
 ### 3.13
-- `chat_links_unit` (only http and https links click); `help_overlay_unit` `everyCharacterDraws`. Manual: render a Markdown sample with a quote, thematic-break rule (`src/chat_markdown.cpp:75-78`), inline/display math (`src/chat_markdown.cpp:175-188`), bullets, numbered and task lists, and a remote image.
+- `chat_links_unit` (only http and https links click); `help_overlay_unit` `everyCharacterDraws`. Manual: render a Markdown sample with a quote, thematic-break rule (`src/chat_markdown.cpp:75-78`), single-symbol math (`src/chat_markdown.cpp`), bullets, numbered and task lists, and a remote image.
 
 ## 04 Transcript
 
@@ -388,6 +408,10 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - `activeGoalOverlay`, `goalShowsOnThePress`.
 
 ### 4.4
+- Render each of the 17 aliases in 4.4.10. Check `$\to$` becomes `→` in prose and stays literal inside code.
+  Compare unsupported `$\alpha$`, fractions and ordinary currency with v1.
+- Render `---`, `***` and `___` between paragraphs at two different message widths. Each rule should span
+  the available content width with rounded ends. It should contribute no searchable box characters.
 - `markdownHeadingsHoldTheirContent`, `markdownListsAndLinks`, `listItemSelectionLeavesOutTheMarker`, `longInlineCommandWrapsInTheReply`.
 - Quotes: `transcriptQuoteIsABarNotABox`, `transcriptQuoteLooksLikeThePrompts`, `quotes` (reading_test.cpp).
 - Tables: `markdownTablesKeepColumns`, `markdownTableRowsMeetAndWrap`, `markdownTablesSizeColumnsToContent`, `markdownTablesKeepFormattingAndCopy`, `markdownTablesFitANarrowWindow`, `bigTable` (test_frames.cpp). Manual: a table's outer corners are rounded.
@@ -397,12 +421,21 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 4.5
 - `usageReportBubble`, `sessionInfoRows` (reading_test.cpp), `commandAnswersShowInHideMode`.
-- Manual (R243, R244, R245, R246): running `/model` or `/usage` while `growing` text is on screen seals/commits the visible text first so the command renders below it; Antigravity `/usage` shows real Cloud Code / G1 quota (where available) + live `SessionMeter` context & token counts; `/agents` answers one bubble matching the total active count while the Knight Rider bar caps at `2/3` (`66.666667%`, matching AI text) width + `+N` grey `CaptionBubble` pill; `nexus_session_open(name, brief)` opens a visible background secondary session with a short lowercase name without stealing focus and never auto-closes on finish (R242, `app/window/tests/window_tests.cpp`).
+- Run `/model` or `/usage` during a streaming reply. Commit the visible reply above the command answer.
+  Check the percentages in 4.5.2, silence when unknown and the absence of extra token and context rows.
+  Compare the `/agents` table total with the lamps and overflow badge at two-thirds width.
+  Confirm only the person can create a visible session. The old session-open event is ignored (R267).
 
 ### 4.6
+- Use two windows with opposite hide preferences. Put distinct markers in a hidden bus message, tool detail,
+  folded peer turn and visible answer. Inspect the server's outgoing transcript records for each window on initial
+  sync, stream, toggle, reconnect and reopen. Only visible content should reach the window with hide mode on.
+  Toggle off and verify the previously hidden entries can load from server history. Keep the other window unchanged.
 - `hideModeTranscript`, `hideModeKeepsOnlyProseKinds`, `hideModeClassificationIsPolicy`, `commandHTogglesHideMode`, `hideModeDoesNotShuffleWhenNothingVisibleChanges` (`0.00 px` delta across `Cmd+H` at foot with/without live growing text and scrolled up, R258), `hideModeKeepsTheTopEntryInPlace`, `hideModeChangesWithoutFlicker`, `heldHideKeyNeverFlickers`, `peerTalkStockShowsProseAndHidesBusAndTools` (stock `peer_talk: "show"`, R254), `peerTalkHiddenShowsNothing` (explicit `"peer_talk": "fold"`), `peerShownDecides`.
 
 ### 4.7
+- Show a compact tool label and search for a string that occurs only in its hidden arguments. Expect zero results.
+  The label itself should match. Toggle hide mode and verify the match count and highlights change with the view.
 - `findInTranscript`, `finds`, `findKeepsUnits`, `findMakesUnitsOverFrames` (reading_test.cpp), `findInALongTranscript` (test_frames.cpp).
 - Manual: in stock hide mode (`peer_talk: "show"`) AI prose in peer turns shows and matches find while bus/tool lines stay hidden; under explicit `"fold"`, search for a word only in folded peer talk: no match; search a tool line's shown label: it lights.
 
@@ -480,9 +513,9 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - Manual: with the bar pinned, the first lamp's glow is not clipped on the left.
 
 ### 6.3
-- tests/server/supervisor_test.cpp `testActivity` (states from the server), `testCreditsCursor`, `testOutOfCredits`, `testCreditsSwitch` (no cursor out of credits; back immediately on switch or live `Text`/`Tool`/`ChildAgents` turn progress, R247; `models/OutOfCredits.tla`, `tests/server/credits_walk.cpp`).
+- tests/server/supervisor_test.cpp `testActivity` (states from the server), `testCreditsCursor`, `testOutOfCredits`, `testCreditsSwitch` (steady red at rest out of credits, blue on retry, clear the bubble on switch or live `Text`/`Tool`/`ChildAgents` turn progress, R247; `models/OutOfCredits.tla`, `tests/server/credits_walk.cpp`).
 - tests/server/grey_cursor_walk.cpp, models/GreyCursor.tla (grey only when stopped).
-- app/sync/tests/sync_test.cpp `test_session_cursor_pending_waits`, `test_functional_session_cursor_restart_handover_and_sync`; app/sync/models/AppSyncCursor.tla (`GreyMeansStopped`, `WaitingNeverGrey`, `BrokenRedWhenNotRunning`, `LostAlwaysOutline`, `CreditsHidesNonBroken`), 6 witnesses (`WAppSyncCursor*.cfg`), and `AppSyncCursorTrace.tla` (`app_sync_walk --cursor`) enforcing R239 across restarts and swaps.
+- app/sync/tests/sync_test.cpp `test_session_cursor_pending_waits`, `test_functional_session_cursor_restart_handover_and_sync`; app/sync/models/AppSyncCursor.tla (`GreyMeansStopped`, `WaitingNeverGrey`, `BrokenRedWhenNotRunning`, `LostAlwaysOutline`, the historical `CreditsHidesNonBroken` check to revise for idle red), 6 witnesses (`WAppSyncCursor*.cfg`), and `AppSyncCursorTrace.tla` (`app_sync_walk --cursor`) enforcing R239 across restarts and swaps.
 - tests/window/pressed_look_walk.cpp, models/PressedLook.tla `PressedIsNeverGrey` (pressed look); on main also `PendingIsActive` (Command-N).
 - tests/window/test_input.cpp `busyStartsOnThePress`, `stopShowsNoGreyAheadOfTheServer`.
 - tests/sync/disconnected_test.cpp `lostShowsAfterTheGrace`, `shownNeverBlinks` (Lost, then the card).
@@ -491,7 +524,9 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 6.4
 - tests/window/scanner_glow_test.cpp `decaySettingDrivesTheGlow`, `noGlowBeforeTheSweep`, `sameTimeSameFrame`, `sweepNeverFlickers`, `aPipComesAndGoesWhole`, `caretIsTheOppositePip`, `motionIsTheSetting`, `aCountThatComesAndGoesDrawsNothing`, `aChangeThatHoldsShowsOnceWhole`.
-- Manual (R245, R246): with more agents than fit in `2/3` of the row (`66.666667%`, matching AI text), the lamps plus little grey `+N` `CaptionBubble` overflow pill stay capped within `<= 2/3` width without wrapping; `/agents` answers with the per-model/effort breakdown.
+- Check the active strip with 8, 9, 94 and 512 children, then return to 8. In a wide window expect no badge,
+  `9`, `94`, `512` and no badge. Narrow the window and verify the total stays readable and the lamps leave
+  room for it. A parent turn and two background programs must leave the child count unchanged.
 - Manual: leave a working tab and return; the head is where its clock puts it, not on the left.
 
 ### 6.5
@@ -517,7 +552,10 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - Manual: narrow the window until one lamp remains; zoom in and out and watch the lamp count follow.
 
 ### 6.11
-- Manual: open the session menu with sessions working (tools and child agents), stopped, down and lost; working rows (including a session trying from out of credits) are light blue, stopped grey, down red, lost a hollow ring; no light breathes; an out-of-credits session at rest has no light (`CreditsCheck` retired in v1.0.43, R257).
+- Open the session menu. Healthy idle rows show grey. Working or retrying rows show blue.
+  A broken or idle out-of-credits session shows red. Verify steady lights for the shown and background rows.
+- Disconnect the window's shared link. Session-menu dots stay solid grey. Check the hollow cursor and
+  Disconnected card on the window, then reconnect and verify the individual states return.
 
 ### 6.11 How the values reach the window
 
@@ -576,9 +614,11 @@ Test names are v1.0.35's (`tests/window/*` at `ac4191e3`). Remaining gaps where 
 ### 7.10
 - Manual: Command-W on a dirty session of an AI with two live sessions: "Archive session?" with `sounds.modal_open`;
   Enter archives with `sounds.session_close` only; Escape keeps it with `sounds.cancel`. A clean session archives with
-  no question. `/logout`: the question alone; Enter signs out with `sounds.confirm`.
+  no question. `/logout`: the question alone; Enter logs out with `sounds.confirm`.
 
 ### 7.11
+- Record the active account and native focus. Step through accounts with the arrow keys. Only the highlight
+  moves. Escape keeps the original account. Reopen and verify Enter commits the highlighted row once.
 - test_account_menu `accountCommandOpensTheSelector`, `arrowsSwitchNoAccount`, `selectWithAnAccountStartsItsSignIn`,
   `rowsFromTheRoster`, `helpOpensOverTheSignInCard`; test_input `accountPickerIsAnExplicitChoice`,
   `enterInThePromptLeavesSignInToTheAccountMenu`; test_frames `modelAndAccountPickers`.
@@ -591,15 +631,19 @@ Test names are v1.0.35's (`tests/window/*` at `ac4191e3`). Remaining gaps where 
 - Manual: with a limit offer up, Command-Shift-A switches and the card goes in the same frame.
 
 ### 7.14
+- With a draft saved, open Help and type `/help` again. The sheet stays open and no text reaches the draft.
+  Press Escape to dismiss. Verify the equivalent touch close control without a hardware keyboard.
 - test_help_overlay (all), test_frames `helpSheet`.
 
 ### 7.15
 - Manual: open the session menu; tab and menu are one shape, every inner and outer join rounded; lit end rows rounded.
 
 ### 7.16
+- Open a session menu, step to two other AI tabs, then press Escape. Check the original tab, shown session
+  and draft. Repeat with Command-Escape, then repeat with Enter and verify it accepts the highlighted session.
 - test_session_menu `clickOnTheSelectedTabOpensTheMenu`, `clickOnARowShowsIt`, `keysPickAndEscapeCloses`,
   `aClickOffTheMenuCloses`, `aSidewaysDragMovesTheTab`, `theMenuFitsANarrowWindow`, `oneSessionNoMenuNoName`.
-- Manual: Command-Down opens with the shown session lit and `sounds.session_menu_open`; Command-Up/Down wrap at ends (`session_menu_wrap_sessions`); Enter and Command-Enter pick with `sounds.select`; Escape and Command-Escape close silently (R232, PR #1049); Command-N runs over the open menu; typing does nothing; holding Command, Command-Right moves the menu to the next AI tab; switching sessions updates in the answering frame with no empty/lost flash (R231, PR #1047); `afterTranscript` keeps notices/pending replies clear of the knight rider bar (R233, PR #1055).
+- Manual: Command-Down opens with the shown session lit and `sounds.session_menu_open`; Command-Up/Down wrap at ends (`session_menu_wrap_sessions`); Enter and Command-Enter pick with `sounds.confirm`; Escape and Command-Escape close silently (R232, PR #1049); Command-N runs over the open menu; typing does nothing; holding Command, Command-Right moves the menu to the next AI tab; switching sessions updates in the answering frame with no empty/lost flash (R231, PR #1047); `afterTranscript` keeps notices/pending replies clear of the knight rider bar (R233, PR #1055).
 
 ### 7.17
 - Manual: Command-L and `/load` open the unified `accountSelector` titled "Load Session" (`ui_text.load_title`), windowing `message_card.visible_rows` (10) rows, wrapping when the full list is loaded (`ui_flags.selector_wrap`), bringing an archived session back on Enter (PR #1045, #1052).
@@ -797,7 +841,7 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
 - test_modal_escape `help`, `secretAndServer`, `accountDialogs`, `choicePickers`, `accountSelector`, `noCancelNoCue`,
   `everyKindWalked`; test_input `escapeWhileComposingDoesNotHide`, `enterWhileComposingCommitsOnly`,
   `problemStaysWithItsTab`, `lockedWindowDrawsOnlyTheLockScreen`.
-- Manual: Escape in the open session menu closes it with no sound.
+- Manual: Escape in the open session menu restores its starting tab and session silently.
 
 ### 10.12
 - test_input `arrowsFollowTheActiveTab`, `eachTabKeepsItsDraft`; test_keyboard_frames `openOnPrompt`.
@@ -815,7 +859,7 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
 - tests/policy/window_commands.cpp, close_command.cpp, quit_command.cpp; test_input
   `logoutRequiresAnExplicitEnterAndNeverBecomesChat`, `typedStopTargetsActiveTurn`, `quitCommandQuitsTheClientOnly`,
   `slashRestartRestartsTheWindowOnly`, `commandAnswersShowInHideMode`, `usageReportBubble`.
-- Manual: `/agents` answers one bubble with the count; `/update` triggers server `update_harness` refresh (R235, PR #1061/#1062); `/name` alone answers the name; `/name x` and `/name clear` print nothing; `/select a@b` answers "Use /account <email>.".
+- Manual: `/agents` answers one bubble with the table and total, or the idle line; `/update` triggers server `update_harness` refresh (R235, PR #1061/#1062); `/name` alone answers the name; `/name x` and `/name clear` print nothing; `/select a@b` answers "Use /account <email>.".
 
 ### 10.16
 - tests/policy/window_commands.cpp (each command's operations); test_input `enterInThePromptLeavesSignInToTheAccount`.
@@ -866,5 +910,5 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
 - R265: `drivers/rpc/test_preempt.py`, `drivers/rpc/test_codex_goal.py`, `tests/server/supervisor_test.cpp`, `tests/server/drivers_functional.cpp` (stale reply through the store and a reconnected client; delayed reply after a tab switch), `tests/server/take_queue_walk.cpp`, `tests/server/steer_place_walk.cpp`. v2: none yet (`t-v2-turn-boundary-order`).
 - R266: `tests/window/test_frames.cpp` (padded paste into `API_KEY`, `X_API_KEY` and a passphrase). v2: none yet (`t-v2-api-key-trim`).
 - R267: `drivers/claude/test/unit/prefix.test.ts`, `drivers/rpc/test_prefix.py`, `tests/driver/protocol_test.cpp` (legacy `session-open` decodes as unknown). v2: none yet (`t-v2-retire-session-open`).
-- Manual: put an Antigravity account under its low-balance notice; the red account bubble shows and no reply bubble holds the sentence. Send two corrections while a Codex or Muse turn finishes; one delivery notice precedes the late text and the next turn takes both corrections in order. Paste " sk-test " into `/secrets set OPENAI_API_KEY`; the stored value has no spaces.
+- Manual: put an Antigravity account under its low-balance notice; the red account bubble shows and no reply bubble holds the sentence. Send two corrections while a Codex or Muse turn finishes; the late text has no delivery prefix and the next turn takes both corrections in order. Paste " sk-test " into `/secrets set OPENAI_API_KEY`; the stored value has no spaces.
 

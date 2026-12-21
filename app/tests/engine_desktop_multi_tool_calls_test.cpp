@@ -177,6 +177,28 @@ void test_chained_multi_tool_calls_and_reopen(const char* repo_root) {
                     view->committed_entries()[3].text == kSeg3 &&
                     view->committed_entries()[4].text == kSeg4Full,
                 "reopened desktop window preserved all 4 text segments in exact order");
+        const auto has_tool = [&](const std::string& text) {
+            const auto raw = desktop.window_sync()->get(sync::kKindSessionTranscript, std::to_string(alpha_id));
+            return raw && std::string(raw->value.begin(), raw->value.end()).find(text) != std::string::npos;
+        };
+        require(!has_tool("Bash:"), "hidden window received a tool line after reopen");
+        desktop.shell().set_hide_mode(false);
+        require(desktop.pump_until([&] {
+                    const auto* expanded = desktop.transcript(alpha_id);
+                    if (!expanded || expanded->committed_entries().size() != 8) return false;
+                    const auto& entries = expanded->committed_entries();
+                    return entries[2].kind == window::TranscriptEntryKind::Tool &&
+                           entries[2].text == "Bash: git status" && entries[4].text == "Bash: cmake --build" &&
+                           entries[6].text == "Bash: ctest" && entries[7].text == kSeg4Full;
+                }),
+                "show restored three persisted tools between the four replies");
+        require(has_tool("Bash: git status"), "full view is missing tool summaries");
+        desktop.shell().set_hide_mode(true);
+        require(desktop.pump_until([&] {
+                    const auto* visible = desktop.transcript(alpha_id);
+                    return visible && visible->committed_entries().size() == 5 && !has_tool("Bash:");
+                }),
+                "hide must remove tools from the replica while retaining the prose");
         desktop.verify_render_clean();
         require(sends == 1u && host.spawned_specs().size() == 1u,
                 "reopen did not replay Turn 1");

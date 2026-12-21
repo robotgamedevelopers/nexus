@@ -6,8 +6,8 @@ The goal (R018): "The goal for nexus to be a starting point for people to custom
 how they like it."
 
 This specification describes vanilla nexus, the window as the repository ships it, completely enough to rebuild it and
-then change it (R206). A fork or a person's customization may change any of it (R209). The target is the newest ruling
-where one speaks, else live v1.0.35 (R207, R208). Workflow counts as much as look: keys, queues, notifications,
+then change it (R206). A fork or a person's customization may change any of it (R209). The newest owner ruling governs (R207, R208). Otherwise follow v1 at `73f5e722b`.
+Workflow counts as much as look. Keys, queues, notifications,
 sessions and sounds are all a person's to shape.
 
 This part owns no values. It states the rules that hold across the window and names keys; each value is written once,
@@ -57,12 +57,14 @@ Example: hide mode (see 4.6).
 ### 0.2.4 Grey means stopped
 
 A solid grey cell under an AI tab's last text means one thing: the AI is stopped and waiting for the person (R032).
-Light blue is at work, up to two thirds of the row width matching AI reply text (`66.666667%`) with a grey `+N` overflow pill when clipped (R245, R246, refining R092); steady red is broken (R033); a hollow grey outline is a lost
-link (R032, R034). Out of credits shows no cursor at rest (`None`); as soon as the person sends a prompt (Frame 1 ahead of the server) or a turn tries to run (`Busy`/`Working`), the red bubble hides and the pulsing blue working strip returns immediately (`TryingIsBlue`), returning to the bubble if the turn reaches the usage limit again, while passive session waits (`Hub::setWaiting`: one-shot self-wakes, unreleased `nexus_own` declarations, file/`nexus_ssh` jobs, and wakes held behind `credits_.out()`) yield at once to `Idle` (`None`) and the red bubble when out of credits instead of keeping the cursor blue, `CreditsBook` carries across hot-swap `adopt` and `/clear` cold restarts, and an answered turn or `Available` usage lookup clears out-of-credits state across every sibling session on that account (R103, R247, R257, R261, R263). Nothing pressed shows grey ahead
-of the server. A session's light in a menu follows the same scheme (R035).
+Light blue means work, up to two thirds of the row width with a grey `+N` overflow pill (R245, R246).
+Steady red means a broken session or an idle session out of credits. The credit bubble explains the latter.
+Sending a prompt turns the light blue immediately and hides the bubble. A further limit restores the red light
+and bubble. A successful turn or available credit reading clears the exhausted state across sibling sessions
+on that account. Passive waits alone do not turn an exhausted session blue. See 6.3.
 
-Build this: the session menu's light is light blue while the harness waits on tools or tries to run, a hollow outline when the link is
-lost, the state cursor's own stopped grey when stopped, and absent while idle out of credits (`CursorState::CreditsCheck` retired in v1.0.43, R257).
+A hollow grey cursor and the Disconnected card report loss of the window’s shared link (R034).
+The session menu keeps a solid grey dot in that case. See 6.11. No session has its own connection indicator.
 
 Example: the state cursor's states (part 06).
 
@@ -74,12 +76,11 @@ It and everything painted in it are rounded (R112). A confirm modal is a Starlar
 caret's orange (R115). Escape backs out of any modal with `sounds.cancel`, once, on the key (R177, R179). A card with no
 cancel holds its tab and, like a menu, is not a modal (glossary).
 
-Build this: every modal is one of two things (R229). A list is the selection dialog, the model picker's card: it scrolls,
+Every modal is one of two things (R229). A list uses the model picker’s selection card. It scrolls,
 wraps, Up and Down move the light, Enter picks, Escape cancels, and it sounds as the picker does. A question, or a
 request for a value, is the one rounded modal, with a field where it needs one. No toolkit dialog (a title bar, a close
-box, buttons) is drawn, and a guard test refuses any modal that is not one of the two (in v1.0.35, Load and `/account`
-already use the selection dialog/modal layer, while the vault, accounts list and server dialogs and the limit offer
-still use toolkit dialogs or buttons and no guard test exists yet).
+box, buttons) is drawn. [The guard](../../tests/window/dialog_guard_scan.cmake) rejects toolkit dialogs and
+requires the sole toolkit modal call to stay inside `modalLayer`. Its planted test checks both failures.
 
 Example: what every modal shares, the selection dialog and the rounded modal (part 07); the toolkit's modal layer
 nexus draws them in (see 11.5).
@@ -128,10 +129,12 @@ Example: which event plays which cue (part 09).
 
 ### 0.2.10 A held key that creates never repeats
 
-A binding runs once, on the physical press (R165). Only chords in `repeating_keys` (part 10) run on repeats; by default
-the tab-selecting chords (R166). Two more step on the OS's repeat, each by its flag: Up and Down in an empty prompt (the
-history, `ui_flags.prompt_history_repeat`; off, a repeat is taken while browsing, else the field's) and Up, Down,
-Command-Up and Command-Down in the open session menu (`ui_flags.session_menu_repeats`; off, taken). A held key that
+A binding runs once, on the physical press (R165). Only chords in `repeating_keys` (part 10) run on repeats. The shipped list is empty.
+Glenn’s 17 December 2026 instruction supersedes R166. Each tab change takes a fresh press, including numbered tabs
+and Command-Left or Command-Right. Two flags govern OS repeats. In an empty prompt, `ui_flags.prompt_history_repeat` lets
+Up and Down step through history. With it off, browsing consumes repeats and the field handles them otherwise.
+In the open session menu, `ui_flags.session_menu_repeats` lets Up, Down, Command-Up and Command-Down step through
+rows. With it off the menu consumes repeats. A held key that
 makes something makes one (R146).
 
 Example: one press, one act (part 10).
@@ -173,7 +176,7 @@ Example: every key in the prompt (see 5.7).
 
 ### 0.2.13 Escape backs out one context
 
-Escape leaves the innermost open thing; a terminal tab gets it (R161); only with nothing open does it hide the overlay
+Escape undoes provisional changes and leaves the innermost open thing; a terminal tab gets it (R161); only with nothing open does it hide the overlay
 (R160). The one order is 10.11. Only the stop key stops the AI, and the window never filters a stop (R158).
 
 Example: focus and dismissal (part 10).
@@ -225,7 +228,7 @@ Colour says whose a thing is and what state it is in (R030):
 - **Light blue is the AI**: at work, its work lines, messages between AIs, account switches, compactions (R036, R038,
   R039).
 - **Orange is the person**: the caret, the held bubble's outline, a modal taking input, the goal (R031, R110, R115).
-- **Grey is stopped** (0.2.4). **Red is broken**: a down cursor, the out-of-credits bubble (R033, R102).
+- **Grey is stopped** (0.2.4). **Red needs attention** when broken or idle out of credits (R033, R102).
 - **Neutral** otherwise: dark fills and bubbles, white and light grey text (R040). The app icon is a blue N on an
   orange wave.
 
@@ -242,10 +245,10 @@ being the account picker (R122), takes the cards' fill, its email in the AI's li
 | `prompt_style.caret_ink` | Person: caret, held outline, modal outline, goal outline | 05 |
 | `transcript_style.person_ink` | Person: text in their sent bubble | 04 |
 | `prompt_style.fill` | Stopped: the idle cell and every stopped light; the lost outline's stroke | 05 |
-| `ui_style.cursor_down_*`; `ui_colors.credits_*` | Broken: the red cursor; the out-of-credits bubble | 06, 03 |
+| `ui_style.cursor_down_*`; `ui_colors.credits_*` | Red when down or idle out of credits, with the bubble for credits | 06, 03 |
 | `ui_colors.background`, `.control_*`, `.clock_ink`, `.connecting_ink`, `.table_highlight_ink`; `transcript_style.panel_fill`, `.fill`, `.ink`, `.notice_ink`, `.status_ink`, `.code_fill`; `message_card.fill`, `.ink`; `tab_style.fill` | Neutral | 03, 04, 07 |
 | `ui_colors.find_match`, `.find_current` | Outside the scheme: find matches | 03 |
-| `ui_style.cursor_working_*`, `cursor_lost_*` | Session menu lights in v1.0.35 (orange working, solid grey lost); unused once 0.2.4's target aligns them with the state cursor | 06 |
+| `ui_style.cursor_working_*`, `cursor_lost_*` | Legacy values. The session menu uses scanner blue for work and tab ink for lost (0.2.4) | 06 |
 | `ui_style.cursor_idle_*`, `cursor_busy_dim_*` | Unused by vanilla | 06 |
 
 The stopped grey has no key of its own: it is shared with `prompt_style.fill`.
@@ -310,7 +313,6 @@ Example: what is locked (see 1.8).
 Each kind of thing (modal, menu, bubble, bar, indicator, cue) has one generic C++ builder; Starlark declares each
 instance's words, rows, order, colours, keys and sounds (R189, R113, R198). Adding a confirm, a menu or a bubble is a
 Starlark edit. The help sheet's groups, the command table and the bindings are Starlark already; every modal is the
-selection dialog or the rounded modal, the ones with a field included (R229, superseding R202's wait for v2; Build
-this: finish migrating the remaining toolkit dialogs off `prKitDialog` per 0.2.5).
+selection dialog or the rounded modal, the ones with a field included (R229, superseding R202’s wait for v2, see 0.2.5).
 
 Example: the modal declared in `window.star` (part 07).

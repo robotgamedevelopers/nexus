@@ -146,11 +146,14 @@ struct WidgetNode {
     SessionTranscript* transcript = nullptr;
     TranscriptFindBar* transcript_find = nullptr;
     const HideModeConfig* transcript_hide_mode = nullptr;
+    std::string held_preview{};
     float meter_value = 0.0f;       // [0..1]
     std::uint32_t active_index = 0; // Tabs / Segmented / Select
     std::vector<float> series;      // Sparkline normalized [0..1] samples
     sync::CursorLook cursor_look = sync::CursorLook::Grey;
     std::uint32_t cursor_agents = 1;
+    std::uint32_t cursor_child_count = 0;
+    float transcript_cursor_height = 0.0f;
     std::uint64_t session_id = 0;
 };
 
@@ -288,6 +291,7 @@ struct LayoutBox {
     bool visible = false;
     std::uint32_t first_virtual_row = 0;
     std::uint32_t last_virtual_row = 0;
+    Rect transcript_content{}; // Exact selectable area after Find, held text and cursor.
 };
 
 struct RenderedFrame {
@@ -378,6 +382,19 @@ struct SessionMenuRow {
     bool highlighted = false;
 };
 
+struct HelpRow {
+    std::string key;  // empty for a group heading
+    std::string label;
+};
+
+struct HelpSheet {
+    std::vector<HelpRow> rows;
+    float scroll = 0;
+    float limit = 0;
+    float page = 0;
+    float line = 26;
+};
+
 struct SessionMenuOverlay {
     Rect bounds;
     std::vector<SessionMenuRow> rows;
@@ -411,7 +428,8 @@ public:
                                const SessionMenuOverlay* session_menu = nullptr,
                                const NativeTabStrip* tab_strip = nullptr,
                                std::string_view session_status = {},
-                               bool session_status_error = false);
+                               bool session_status_error = false,
+                               HelpSheet* help = nullptr);
 
     // O(1) spatial grid hit test over last rendered frame.
     const HitEntry* hit_test(float px, float py) const noexcept;
@@ -431,6 +449,7 @@ public:
     void set_prompt_widget_id(std::uint32_t id) noexcept { prompt_widget_id_ = id; }
     void set_active_modal_id(std::uint32_t id) noexcept { active_modal_id_ = id; }
     std::uint32_t active_modal_id() const noexcept { return active_modal_id_; }
+    void set_prompt_motion(bool enabled) noexcept { prompt_motion_ = enabled; }
     void set_active_menu_open(bool open) noexcept { active_menu_open_ = open; }
     bool active_menu_open() const noexcept { return active_menu_open_; }
     bool has_open_menu_or_popup(const WidgetTree& tree) const noexcept;
@@ -445,12 +464,19 @@ private:
                     std::size_t diagnostic_count,
                     const ResponsiveMetrics& metrics,
                     std::uint64_t anim_step);
-    void paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect bounds);
+    void paint_cursor(const WidgetNode& node, std::uint32_t idx, Rect bounds,
+                      const ResponsiveMetrics& metrics, std::uint64_t anim_step);
+    void paint_transcript(const WidgetNode& node, std::uint32_t idx, Rect bounds,
+                          const ResponsiveMetrics& metrics, std::uint64_t anim_step);
+    void paint_held(const WidgetNode& node, std::uint32_t idx, Rect& content,
+                    const ResponsiveMetrics& metrics, std::uint64_t anim_step);
     void push_cmd(const DrawCmd& cmd) noexcept;
+    void paint_help(HelpSheet& help);
     void push_hit(const HitEntry& hit) noexcept;
     void push_focus(std::uint32_t wid) noexcept;
 
     FrameArena arena_;
+    bool prompt_motion_ = true;
     float composer_zoom_ = 1.0f;
     float last_vp_w_ = 1000.0f;
     float last_vp_h_ = 780.0f;

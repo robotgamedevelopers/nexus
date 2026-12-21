@@ -72,6 +72,9 @@ struct SessionSnapshot {
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
     bool wake_pending = false;
+    std::string goal; // Confirmed native objective, or text scheduled for reminders.
+    std::uint64_t goal_next_ms = 0; // Zero for native goals.
+    bool pending_goal_clear = false; // Stop defers a native clear to the person's next send.
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
@@ -80,6 +83,7 @@ struct SessionSnapshot {
         std::string text;
         bool is_peer = false;
         bool is_wake = false;
+        bool is_goal = false;
     };
     std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
@@ -110,6 +114,8 @@ struct SessionSnapshot {
         std::uint64_t steer_id = 0;
         std::string text;
         bool person = true;
+        // Original prompts remain in the durable queue until this steer can be written.
+        std::size_t queued_count = 0;
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<std::uint64_t> in_flight_steers;
@@ -117,13 +123,15 @@ struct SessionSnapshot {
     std::vector<std::uint64_t> refused_steers;
     bool concurrent_steer_sent = false;
     struct TranscriptItem {
-        enum class Kind { UserPrompt, AiText, Notice };
+        enum class Kind { UserPrompt, AiText, Notice, Tool };
         Kind kind = Kind::Notice;
         std::uint64_t turn = 0;
         std::string text;
         bool peer = false;
     };
     std::vector<TranscriptItem> transcript;
+    // Owed only until the first send into a fresh harness after /compact.
+    std::optional<std::uint64_t> compacted_at_ms;
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
@@ -207,6 +215,20 @@ public:
     std::int64_t driver_pid(const std::string& session_id) const;
 
     Status create_or_update_session(const SessionConfig& cfg);
+
+    // The host resolves a person's choice against the current seat and provider. No client-supplied
+    // paths, presence or wall options enter this operation. Roster refresh and server rotation use
+    // create_or_update_session directly and never request a continuation.
+    struct AccountBinding {
+        std::string account_home;
+        bool account_has_fallback = false;
+        bool present = false;
+    };
+    using AccountSwitchAuthority = std::function<std::optional<AccountBinding>(
+        const SessionConfig& current, const std::string& requested)>;
+    void set_account_switch_authority(AccountSwitchAuthority fn) { account_switch_authority_ = std::move(fn); }
+    Status switch_account_by_person(const std::string& session_id, const std::string& account,
+                                    std::uint64_t now_ms);
     const SessionSnapshot* session(const std::string& session_id) const;
     const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
@@ -228,6 +250,12 @@ public:
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
                          bool is_peer = false, std::uint64_t now_ms = 0);
 
+    Status goal_command(const std::string& session_id, std::string_view args, std::uint64_t now_ms);
+    Status check_goal_reminder(const std::string& session_id, std::uint64_t now_ms);
+
+    // Deliver unread person prompts together into the current turn. Does not cancel work.
+    Status take_person_queue(const std::string& session_id, std::uint64_t now_ms);
+
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
     Status finish_mcp_wait(const std::string& session_id, std::string_view call_id);
@@ -240,6 +268,7 @@ public:
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
     Status clear_session_context(const std::string& session_id);
+    Status compact_session_context(const std::string& session_id, std::uint64_t now_ms);
 
     // Interrupt only, preserving the queue.
     Status stop_open_turn(const std::string& session_id);
@@ -332,12 +361,20 @@ private:
         };
         std::deque<NoticeCut> notice_cuts;
         std::string startup_context;
+        std::uint64_t catalog_generation = 0;
+        std::uint64_t catalog_reply_id = 0;
+        bool catalog_listing = false;
         enum class CodexBoot { Ready, Initialize, OpenThread };
         CodexBoot codex_boot = CodexBoot::Ready;
         std::uint64_t codex_boot_req_id = 0;
         std::optional<std::uint64_t> codex_boot_started_ms;
         bool codex_boot_reaping = false;
         std::uint64_t next_req_id = 1;
+        CodexGoalTracker codex_goal;
+        std::uint64_t goal_request = 0;
+        std::uint64_t goal_revision = 0;
+        std::string goal_method;
+        std::uint64_t native_goal_turn = 0;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
@@ -364,12 +401,19 @@ private:
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
-                              std::uint64_t* turn_out, bool is_peer = false);
+                              std::uint64_t* turn_out, bool is_peer = false, bool is_goal = false);
+    Status queue_goal(Runtime& rt, std::string text, std::uint64_t now_ms, bool reminder);
+    Status write_codex_goal(Runtime& rt, std::string_view command);
+    Status read_goal_report(Runtime& rt, std::string_view line, bool& consumed);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     bool reap_failed_codex_boot(Runtime& rt);
     Status fail_codex_boot(Runtime& rt, std::string reason);
     Status advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms);
+    void request_catalog(Runtime& rt, std::uint64_t now_ms);
+    bool read_catalog_reply(Runtime& rt, std::string_view line, std::uint64_t now_ms);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
+    Status steer_internal(const std::string& session_id, std::string text, bool person,
+                          std::string* yield_notice_out, std::uint64_t now_ms, std::size_t queued_count);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
@@ -411,6 +455,7 @@ private:
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
+    AccountSwitchAuthority account_switch_authority_;
     TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;

@@ -4,6 +4,10 @@ The comparison starts at v1.0.0 and ends at main 73f5e722b, including changes af
 
 Use the [milestone](ROADMAP.md#milestone-v2-nexus-20) for status. A reference here assigns work for review. Close parity work with a passing scenario on the integrated build or a documented replacement decision. Keep historical release tags, test infrastructure and unmerged proposals distinct from shipped features.
 
+For the December 21 follow-up see the [parity roadmap](v2-parity-roadmap.md) and [assigned inventory](parity/coverage.md).
+The earlier comparisons below retain their original v2 baselines. In particular, P49 describes a driver operation.
+The current typed `/restart` restarts only the window.
+
 ## What would let us switch?
 
 1. Try the [Mac desktop](v2-desktop-handoff.md) beside v1 with separate data. Prove the roster, two live providers, switching, stop, held messages, restart, usage and reopen. Test a live customization, refusal and undo.
@@ -48,6 +52,53 @@ To repeat the comparison, configure with `-DNEXUS_V1_PARITY_TESTS=ON`, build the
 ```sh
 ctest --no-tests=error -V -R '^v1_parity_(board|health_test|registry|timers|stop_test|restart|child_batch|duty_test|ui)$'
 ```
+
+### December 21 parity branch
+
+On Vision, 211 selected Linux regression checks passed against the application at `c6a29560c`.
+The nine original comparisons now pass in two suites. The change from the earlier three is confined to
+the two board posts for which #2128 removed the refusal. Preserve both comparison points.
+
+| Suite | Result against the frozen behavior | Current interpretation |
+|---|---|---|
+| Board | 286/288 | Both the shared and private posts above 50 now succeed. `board_current_v1` checks the new replies and distinct IDs, 288/288. |
+| Timers | Old pending limit differs | `timers_current_v1` accepts the 51st, 170/170. |
+| Child batches | 14/16 | The 256-task limit is obsolete. Keep checking task admission separately from running capacity. |
+| Health and duty | Both pass | Controlled callers. Verify production handoff. |
+| Stop, provider restart, registry and UI | All four have differences | Use A3, C2 and D1 in the [roadmap](v2-parity-roadmap.md). Window-only restart needs its own path. |
+
+The new bus and jobs regressions failed before the change and passed after it. They exercise more than
+50 open notes without losing the short view and 33 work declarations across a ledger reload.
+Run `ctest --test-dir build --no-tests=error -R '^(board_current_v1|timers_current_v1|app_bus_test|app_jobs_test)$'`
+after building the respective targets with v1 parity enabled.
+
+### Parity implementation on December 21
+
+Vision tested the Linux application at `a612c54e4` on [PR #2138](https://github.com/robotgamedevelopers/nexus/pull/2138).
+The [test-by-test ledger](parity/2026-12-21-results.tsv) records the following runs. A dash means the test
+was outside that group. Four tests belong to both current groups, so the totals overlap.
+
+| Column | Run | Passed | Failed |
+|---|---|---:|---:|
+| `selected` | Core, desktop, engine, drivers, sync, broker and related regressions | 224/224 | 0 |
+| `v1-parity` | Current CTest group with the exact label `v1-parity` | 43/83 | 40 |
+| `previous-v1-parity` | Same label at `7e9aa93c8` | 12/74 | 62 |
+
+Among the original 74 tests, 34 now pass. Nine additional tests also pass. The intermediate 83-test run
+before the final changes passed 34. Keep the older expectations visible when comparing results.
+
+- The board, timer and child batch comparisons still expect limits removed in v1 #2128.
+  All three corresponding `current_v1` tests pass. Row 47 changed from passing to failing. Three cases
+  expect substitutions inside formulas, whereas the [agreed text rule](ui-spec/04-transcript.md)
+  recognizes single symbols and leaves those formulas literal.
+- The [desktop child test](../app/tests/engine_desktop_child_agents_test.cpp) exercises nine agents,
+  two background programs and the active turn. Health separates the two counts, the badge reads nine,
+  and another session stays at zero. Scripted Codex tests cover missing terminal events and delayed replies.
+  A live Codex session and physical Mac presentation remain unverified.
+- The [command inventory](parity/keys.md#typed-command-inventory) has routes for 19 of 24 commands.
+  Finish the remaining five and verify partial routes. In particular, check for duplicate dispatch if
+  the process stops during a merge. Stop, restart, registry, UI and provider differences remain open.
+  Follow the [application roadmap](v2-parity-roadmap.md) before switching the working desktop.
 
 ### Separate work
 

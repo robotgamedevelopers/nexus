@@ -9,10 +9,8 @@
 //     "Switched to another account. Please continue" exactly as often as v1 sends it (src/server/supervisor.cpp
 //     Supervisor::accountSwitched on main 01058c7a), and never as the person's own transcript entry.
 //
-// Expected on v2 today (2542e007f): FAILS. submit_user_command answers "/agents" with "Executed `/agents`", and
-// create_or_update_session with a new account sends nothing. Cases that v2 already meets by doing nothing (a switch
-// into an open turn, the same account, a model change) pass; they are the negative controls for a port that sends
-// the prompt too often.
+// A switch into an open turn, staying on the same account and changing the model are negative controls:
+// none may produce an extra prompt.
 //
 // No real time, sockets or network: a MockProcessHost, an in-memory store, Mock-harness protocol lines.
 
@@ -97,11 +95,6 @@ std::string json_strings(const std::vector<std::string>& v) {
     return out + "]";
 }
 
-Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
-                         std::vector<int>&) {
-    return Status::ok();
-}
-
 // One coordinator over an in-memory store, its driver a MockProcessHost whose written lines are kept.
 struct Rig {
     st::MemFs fs;
@@ -122,7 +115,9 @@ struct Rig {
             std::fprintf(stderr, "cannot open the coordinator for %s\n", tag.c_str());
             std::exit(2);
         }
-        mgr->set_wall_wrapper(pass_through_wall);
+        // This fixture links the shipped driver library. Its Mock gate checks
+        // the seat authority before launch, independently of the wall wrapper.
+        mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
     }
 
     Status feed(const std::string& session, const std::string& line) {
@@ -199,6 +194,12 @@ void switch_case(const JsonValue& c, const std::string& prompt) {
     const std::string id = "s-switch";
     SessionConfig cfg = mock_session(id);
     cfg.model = "model-a";
+    rig.mgr->set_account_switch_authority([](const SessionConfig& current, const std::string& account)
+        -> std::optional<DriverSessionManager::AccountBinding> {
+        if (current.ai_name != "ada" || (account != "first" && account != "second" && account != "third"))
+            return std::nullopt;
+        return DriverSessionManager::AccountBinding{current.account_home, false, true};
+    });
     if (!rig.mgr->create_or_update_session(cfg).is_ok()) return report(false, "switch", name, "session refused");
     // The AI has a driver and has worked: idle (its turn done) or still in its turn.
     Status ps = rig.mgr->submit_prompt(id, "build it", nullptr, false, rig.now);
@@ -216,7 +217,11 @@ void switch_case(const JsonValue& c, const std::string& prompt) {
             // The person's switch: only the session's account changes (its home is kept, so no wall input changes
             // and no restart is forced; a port may restart, the test reads what is written either way).
             cfg.account = str_of(*sw, "to");
-            rig.mgr->create_or_update_session(cfg);   // a refusal (an open turn) is v2's to make: what is sent counts
+            const Status change = str_of(*sw, "by") == "person"
+                ? rig.mgr->switch_account_by_person(id, cfg.account, rig.now)
+                : rig.mgr->create_or_update_session(cfg);
+            if (!change.is_ok() && rig.mgr->session(id)->open_turn == 0)
+                return report(false, "switch", name, "account switch failed: " + change.message());
         } else if (const JsonValue* m = step.get("model")) {
             cfg.model = *m->as_string();
             rig.mgr->create_or_update_session(cfg);

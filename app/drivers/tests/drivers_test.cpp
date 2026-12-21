@@ -750,6 +750,10 @@ void test_json_parser_and_protocol() {
     CHECK(ca.labels.size() == 2);
     CHECK(ca.labels[0] == "child line1");
     CHECK(ca.labels[1].size() == proto::kMaxChildLabel);
+    const std::string prefix(proto::kMaxChildLabel - 1, 'x');
+    CHECK(proto::sanitize_child_label(prefix + "\xe2\x82\xac") == prefix);
+    CHECK(proto::sanitize_child_label(prefix.substr(2) + "\xe2\x82\xac!") ==
+          prefix.substr(2) + "\xe2\x82\xac");
     CHECK(proto::kMaxChildLabels == 1024);
     CHECK(proto::kMaxChildModel == 128);
 
@@ -1120,6 +1124,48 @@ void test_session_meter_and_nexus_health() {
     CHECK(can_admin_start(in).is_ok());
 
     std::printf("  PASS test_session_meter_and_nexus_health\n");
+}
+
+void test_person_account_switch_wake_gates() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "switch-gates", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "switch", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "s";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.account = "first";
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(!mgr->switch_account_by_person("s", "second", 1000).is_ok());
+    mgr->set_account_switch_authority([](const SessionConfig& current, const std::string& account)
+        -> std::optional<DriverSessionManager::AccountBinding> {
+        if (current.ai_name != "emma" || (account != "first" && account != "second" && account != "absent"))
+            return std::nullopt;
+        return DriverSessionManager::AccountBinding{current.account_home, false, account != "absent"};
+    });
+    CHECK(!mgr->switch_account_by_person("s", "unlisted", 1000).is_ok());
+    CHECK(mgr->session("s")->config.account == "first");
+    // A session with no supervisor yet has no prior work to continue.
+    CHECK(mgr->switch_account_by_person("s", "second", 1001).is_ok());
+    CHECK(!mgr->session("s")->driver_alive && mgr->session("s")->next_turn == 1);
+    CHECK(mgr->start_driver("s").is_ok());
+    CHECK(mgr->create_or_update_session(cfg).is_ok()); // server rotation back to first
+    CHECK(mgr->session("s")->open_turn == 0 && mgr->session("s")->config.account == "first");
+    CHECK(mgr->switch_account_by_person("s", "absent", 1002).is_ok());
+    CHECK(mgr->session("s")->open_turn == 0 && !mgr->session("s")->wake_pending);
+    CHECK(CreditsBook::record_out(*store, "second", 3000).is_ok());
+    CHECK(mgr->switch_account_by_person("s", "second", 1003).is_ok());
+    CHECK(mgr->session("s")->credits.out() && mgr->session("s")->open_turn == 0);
+    CHECK(mgr->blank_slate("s", nullptr).is_ok());
+    CHECK(mgr->switch_account_by_person("s", "first", 1004).is_ok());
+    CHECK(mgr->session("s")->stopped_by_person && !mgr->session("s")->wake_pending);
+    CHECK(mgr->session("s")->open_turn == 0 && mgr->session("s")->queue.empty());
+    mgr->shutdown();
+    CHECK(!mgr->switch_account_by_person("s", "second", 1005).is_ok());
 }
 
 void test_credits_reset_at_hold_and_auto_wake() {
@@ -2271,6 +2317,163 @@ std::vector<std::uint8_t> make_png(std::uint32_t w, std::uint32_t h) {
     return out;
 }
 
+void test_muse_admission_keeps_turn_and_children() {
+    const TempDir tmp("muse-admission");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "admission", st::OpenOptions{}, store).is_ok());
+    std::vector<JsonValue> requests;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue req;
+        CHECK(parse_json(line, req).is_ok());
+        if (req.get("id")) requests.push_back(std::move(req));
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-muse", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "muse";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Muse;
+    cfg.binary = "/bin/muse";
+    cfg.project_dir = tmp.path.string();
+    cfg.account_home = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt(cfg.session_id, "run once").is_ok());
+    const auto poll = [&](std::uint64_t now) { CHECK(mgr->poll_session(cfg.session_id, 0, now).is_ok()); };
+    const auto reply = [&](unsigned id, const std::string& body) {
+        host.enqueue_stdout_all("{\"id\":" + std::to_string(id) + "," + body + "}");
+    };
+    const std::string busy = R"("error":{"code":-32001,"message":"host command admission capacity 4 is exhausted"})";
+    CHECK(requests.size() == 1 && mgr->session(cfg.session_id)->open_turn == 0);
+    reply(1, R"("result":{})");
+    poll(50);
+    reply(2, R"("result":{"session":{"sessionId":"s"}})");
+    poll(100);
+    CHECK(requests.size() == 3 && mgr->session(cfg.session_id)->open_turn == 1);
+    const auto pid = mgr->driver_pid(cfg.session_id);
+    reply(3, busy);
+    poll(200);
+    host.enqueue_stdout_all(
+        R"({"method":"item/started","params":{"item":{"kind":"subagent","itemId":"s1","agentPath":"main/general-purpose/1","role":"general-purpose","status":"inProgress","controlStatus":"running"}}})");
+    reply(3, busy); // repeated response cannot extend the backoff
+    reply(999, busy);
+    poll(449);
+    CHECK(requests.size() == 3);
+    CHECK(mgr->session(cfg.session_id)->child_count == 1);
+    poll(450);
+    CHECK(requests.size() == 4);
+    if (requests.size() != 4) return;
+    const auto* first = requests[2].get("params");
+    const auto* retry = requests[3].get("params");
+    CHECK(first && retry && retry->get_str("sessionId") == "s");
+    if (!first || !retry) return;
+    CHECK(first->get_str("commandId") && first->get_str("commandId") != retry->get_str("commandId"));
+    CHECK(first->get("input") && retry->get("input") && *first->get("input") == *retry->get("input"));
+    reply(3, busy);
+    reply(4, R"("result":{"turnId":"active"})");
+    poll(500);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "first", true, nullptr, 510).is_ok());
+    reply(5, R"("error":{"data":{"kind":"backpressured"}})");
+    poll(520);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "second", true, nullptr, 525).is_ok());
+    poll(769);
+    CHECK(requests.size() == 5);
+    poll(770);
+    CHECK(requests.size() == 6);
+    if (requests.size() != 6) return;
+    CHECK(requests[5].get_str("method") == "turn/steer");
+    CHECK(requests[5].dump().find("first") != std::string::npos);
+    CHECK(requests[5].get("params") && requests[5].get("params")->get_str("expectedTurnId") == "active");
+    reply(6, R"("result":{})");
+    poll(800);
+    CHECK(requests.size() == 7 && requests.back().dump().find("second") != std::string::npos);
+    reply(7, R"("result":{})");
+    reply(6, busy);
+    poll(9000);
+    CHECK(requests.size() == 7);
+    const auto* session = mgr->session(cfg.session_id);
+    CHECK(session->open_turn == 1 && !session->last_turn_errored && session->child_count == 1);
+    CHECK(session->delivered_steers.size() == 2);
+    CHECK(mgr->driver_pid(cfg.session_id) == pid);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "third", true, nullptr, 9001).is_ok());
+    reply(8, busy);
+    poll(9002);
+    CHECK(mgr->steer_open_turn(cfg.session_id, "fourth", true, nullptr, 9003).is_ok());
+    host.enqueue_stdout_all(R"({"method":"turn/completed","params":{"sessionId":"s","turnId":"active","terminal":"completed"}})");
+    poll(9010);
+    CHECK(requests.size() == 9 && requests.back().get_str("method") == "turn/start");
+    CHECK(requests.back().dump().find("third") != std::string::npos);
+    session = mgr->session(cfg.session_id);
+    CHECK(session->open_turn == 2 && session->queue.size() == 1 && session->queue.front().text == "fourth");
+    reply(9, busy);
+    poll(9020);
+    CHECK(mgr->blank_slate(cfg.session_id).is_ok());
+    poll(9900);
+    CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+    CHECK(requests.size() == 10 && requests.back().get_str("method") == "turn/interrupt");
+    CHECK(mgr->session(cfg.session_id)->queue.empty());
+}
+
+void test_codex_child_refresh() {
+    HarnessAdapter codex(Harness::Codex);
+    codex.bind_codex_thread("root");
+    std::vector<proto::DriverMessage> events;
+    const auto feed = [&](std::string line, std::uint64_t turn, std::uint64_t now) {
+        CHECK(codex.feed_vendor_line(line, turn, events, now).is_ok());
+    };
+    feed(R"({"method":"item/completed","params":{"threadId":"root","item":{"type":"collabAgentToolCall","agentsStates":{"a":{"status":"running","agentPath":"worker","model":"sol"},"b":{"status":"pendingInit"},"c":{"status":"running"},"d":{"status":"running"},"e":{"status":"running"}}}}})", 1, 10);
+    CHECK(events.size() == 1 && codex.active_child_count() == 5);
+    feed(R"({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"first","status":"completed"}}})", 1, 20);
+    CHECK(codex.active_child_count() == 5);
+    const std::string partial = R"({"method":"item/completed","params":{"threadId":"root","item":{"type":"collabAgentToolCall","agentsStates":{"a":{"status":"unknown"},"b":{"status":"completed"},"c":{"status":"errored"},"d":{"status":"not_found"}}}}})";
+    feed(partial, 0, 30);
+    CHECK(events.size() == 1 && codex.active_child_count() == 2);
+    feed(partial, 0, 31);
+    CHECK(events.empty());
+    CHECK(codex.codex_child_refresh(1000).empty());
+    const auto reads = codex.codex_child_refresh(11000);
+    CHECK(reads.size() == 2);
+    JsonValue first, second;
+    CHECK(parse_json(reads.front(), first).is_ok() && parse_json(reads.back(), second).is_ok());
+    CHECK(first.get_str("method") == "thread/read" && first.get("params")->get_str("threadId") == "a");
+    CHECK(first.get("params")->get_bool("includeTurns") == false);
+    feed(R"({"method":"item/completed","params":{"threadId":"root","item":{"type":"subAgentActivity","kind":"interacted","agentThreadId":"a"}}})", 2, 11001);
+    CHECK(events.empty() && codex.active_child_labels().front() == "worker");
+    CHECK(codex.active_child_runs().front().first == "sol");
+    const auto reply = [](const JsonValue& query, const std::string& tail) {
+        return std::string(R"({"id":)") + query.get("id")->dump() + "," + tail;
+    };
+    feed(reply(first, R"("result":{"thread":{"id":"a","status":{"type":"idle"}}}})"), 2, 11002);
+    CHECK(events.empty() && codex.active_child_count() == 2);
+    feed(reply(second, R"("error":{"code":-1,"message":"temporarily unavailable"}})"), 2, 11003);
+    CHECK(events.empty() && codex.active_child_count() == 2);
+    const auto again = codex.codex_child_refresh(22000);
+    CHECK(again.size() == 2);
+    CHECK(parse_json(again.front(), first).is_ok() && parse_json(again.back(), second).is_ok());
+    feed(reply(first, R"("result":{"thread":{"id":"a","status":{"type":"idle"}}}})"), 2, 22001);
+    CHECK(events.size() == 1 && codex.active_child_count() == 1);
+    const auto missing = reply(second, R"("error":{"code":"not_found"}})");
+    feed(missing, 0, 22002);
+    CHECK(events.size() == 1 && std::get<proto::ChildAgents>(events.front()).wake_required);
+    feed(missing, 0, 22003);
+    CHECK(events.empty() && codex.active_child_count() == 0);
+    CHECK(codex.vendor_session_id() == "root");
+
+    for (int i = 0; i < 512; ++i) {
+        feed(std::string(R"({"method":"item/completed","params":{"threadId":"root","item":{"type":"subAgentActivity","kind":"started","agentThreadId":")") +
+             std::to_string(i) + R"("}}})", 3, 23000);
+    }
+    for (int i = 0; i < 4; ++i) {
+        CHECK(codex.codex_child_refresh(33000 + 250 * i).size() == 8);
+        CHECK(codex.codex_child_refresh(33001 + 250 * i).empty());
+    }
+    CHECK(codex.codex_child_refresh(34000).empty());
+    CHECK(codex.codex_child_refresh(43000).size() == 8);
+    CHECK(codex.active_child_count() == 512);
+}
+
 void test_codex_failed_turn_keeps_driver_and_child() {
     const TempDir tmp("codex-turn-refusal");
     st::MemFs mem;
@@ -3037,6 +3240,66 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     std::printf("  PASS test_r244_antigravity_quota_usage_update_and_usage_report\n");
 }
 
+void test_agents_report_follows_active_turn_and_background_children() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "agents-report", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "agents-report", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "agents";
+    cfg.ai_name = "ada";
+    cfg.harness = Harness::Mock;
+    cfg.account_home = "/srv/fixture-account";
+    cfg.binary = "/bin/fixture";
+    cfg.model = "default";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    auto report = [&]() {
+        std::string text;
+        CHECK(mgr->submit_user_command(cfg.session_id, "/agents", &text).is_ok());
+        const auto& transcript = mgr->session(cfg.session_id)->transcript;
+        CHECK(!transcript.empty() && transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+              transcript.back().text == text);
+        return text;
+    };
+    CHECK(report() == "No agents at work");
+    CHECK(host.spawned_specs().empty());
+
+    HarnessCatalog catalog;
+    catalog.harness = Harness::Mock;
+    catalog.models.push_back({"claude-opus-5-5[1m]", {"medium"}, "medium", true});
+    CHECK(ModelCatalogStore::save(*store, catalog).is_ok());
+    std::uint64_t turn = 0;
+    CHECK(mgr->submit_prompt(cfg.session_id, "work", &turn, false).is_ok());
+    CHECK(turn != 0);
+    // Two runs with metadata plus one unlabelled worker. The open parent also counts.
+    host.enqueue_stdout_all(proto::encode_driver_message(
+        proto::ChildAgents{3, {}, false, {"my_model", "my_model"}, {"high", "high"}}));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 1000).is_ok());
+    CHECK(report() ==
+          "| Model | Agents | medium | high | — |\n"
+          "|:--|:-:|:-:|:-:|:-:|\n"
+          "| my\\_model | 2 |  | 2 |  |\n"
+          "| Opus 5.5 | 1 | 1 |  |  |\n"
+          "| — | 1 |  |  | 1 |\n"
+          "| **Total** | ==**4**== | **1** | **2** | **1** |");
+    CHECK(mgr->session(cfg.session_id)->open_turn == turn);
+    proto::Done done;
+    done.turn = turn;
+    done.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all(proto::encode_driver_message(done));
+    CHECK(mgr->poll_session(cfg.session_id, 0, 2000).is_ok());
+    CHECK(report() ==
+          "| Model | Agents | high | — |\n"
+          "|:--|:-:|:-:|:-:|\n"
+          "| my\\_model | 2 | 2 |  |\n"
+          "| — | 1 |  | 1 |\n"
+          "| **Total** | ==**3**== | **2** | **1** |");
+    CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+    CHECK(host.spawned_specs().size() == 1u);
+}
+
 void test_r243_seal_growing_text_before_mid_turn_commands() {
     const TempDir tmp("r243");
     st::MemFs fs;
@@ -3159,8 +3422,11 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->poll_session("agy-silent", 0, 4000).is_ok());
     CHECK(mgr->session("agy-silent")->open_turn == 0);
     CHECK(!mgr->session("agy-silent")->driver_down);
-    CHECK(mgr->session("agy-silent")->transcript.size() == tr_before + 1);
-    CHECK(mgr->session("agy-silent")->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
+    const auto& tool_turn = mgr->session("agy-silent")->transcript;
+    CHECK(tool_turn.size() == tr_before + 2);
+    CHECK(tool_turn[tr_before].kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
+    CHECK(tool_turn.back().kind == SessionSnapshot::TranscriptItem::Kind::Tool);
+    CHECK(tool_turn.back().text == "nexus_bus_send");
 
     // 5. Whitespace on a CONTINUED chunk (after mid-turn command cut) MUST be preserved verbatim!
     CHECK(mgr->submit_prompt("agy-silent", "Stream with cut", nullptr, false).is_ok());
@@ -3753,6 +4019,14 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(gptxt.find("model: muse-spark-1.3") != std::string::npos);
         CHECK(gptxt.find("effort: medium") != std::string::npos);
         CHECK(muse_subagent_instructions().find("muse-spark-1.3, medium effort") != std::string::npos);
+        CHECK(muse_subagent_instructions().find("wonder: muse-wonder-1.0, medium") != std::string::npos);
+        {
+            std::ifstream wonder(mtmp.path / "room" / ".agents" / "agents" / "wonder.md");
+            const std::string text{std::istreambuf_iterator<char>(wonder), std::istreambuf_iterator<char>()};
+            CHECK(text.find("model: muse-wonder-1.0") != std::string::npos);
+            CHECK(text.find("effort: medium") != std::string::npos);
+            CHECK(text.find("muse-wonder-1.0 at medium effort") != std::string::npos);
+        }
         // Chat-only mode removes staged agent files:
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
@@ -4039,6 +4313,16 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         CHECK(muse.effective_parent_effort() == "high");
         CHECK(muse.feed_vendor_line(
             R"({"jsonrpc":"2.0","method":"item/started","params":{"item":{"kind":"reminderChild","itemId":"r2","agentPath":"main/custom/5","status":"inProgress"}}})",
+            2, evs).is_ok());
+        CHECK(muse.active_child_runs().back() == std::make_pair(std::string("muse-wonder-1.0"), std::string("high")));
+
+        // P18: wonder defaults to medium even with a high-effort parent.
+        CHECK(muse.feed_vendor_line(
+            R"({"method":"item/started","params":{"item":{"kind":"subagent","itemId":"w1","agentPath":"main/wonder/1","status":"inProgress"}}})",
+            2, evs).is_ok());
+        CHECK(muse.active_child_runs().back() == std::make_pair(std::string("muse-wonder-1.0"), std::string("medium")));
+        CHECK(muse.feed_vendor_line(
+            R"({"method":"item/updated","params":{"item":{"kind":"subagent","itemId":"w1","agentPath":"main/wonder/1","reasoningEffort":"high","status":"inProgress"}}})",
             2, evs).is_ok());
         CHECK(muse.active_child_runs().back() == std::make_pair(std::string("muse-wonder-1.0"), std::string("high")));
 
@@ -7139,6 +7423,131 @@ void test_terminal_notice_order_and_no_prompt_replay() {
     }
 }
 
+void test_codex_goal_command_and_deferred_clear() {
+    const TempDir tmp("codex-goal");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "native-goal", st::OpenOptions{}, store).is_ok());
+    std::vector<std::string> methods;
+    std::uint64_t set_id = 0;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        JsonValue frame;
+        CHECK(parse_json(line, frame).is_ok());
+        const auto method = frame.get_str("method").value_or("");
+        methods.push_back(method);
+        const auto id = frame.get_u64("id").value_or(0);
+        const auto reply = "{\"id\":" + std::to_string(id);
+        if (method == "initialize") return {reply + R"(,"result":{}})"};
+        if (method == "thread/start") return {reply + R"(,"result":{"thread":{"id":"root"}}})"};
+        if (method == "thread/goal/set") {
+            const auto* params = frame.get("params");
+            CHECK(params && params->get_str("threadId") == "root" && params->get_str("objective") == "ship");
+            set_id = id;
+        }
+        if (method == "thread/goal/clear") return {reply + R"(,"result":{"cleared":true}})"};
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-goal", tmp.path.string(), mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "goal";
+    cfg.ai_name = "fixture";
+    cfg.harness = Harness::Codex;
+    cfg.binary = "/bin/codex";
+    cfg.project_dir = cfg.account_home = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    const auto& sid = cfg.session_id;
+    auto poll = [&](std::uint64_t now) { CHECK(mgr->poll_session(sid, 0, now).is_ok()); };
+    CHECK(mgr->goal_command(sid, "ship", 1000).is_ok());
+    poll(1001);
+    poll(1002);
+    CHECK(set_id && methods.back() == "thread/goal/set");
+    CHECK(mgr->session(sid)->open_turn == 0 && mgr->session(sid)->goal.empty());
+    host.enqueue_stdout_all(R"({"method":"thread/goal/updated","params":{"threadId":"root","goal":{"status":"active","objective":"ship"}}})");
+    host.enqueue_stdout_all("{\"id\":" + std::to_string(set_id) + R"(,"result":{"goal":{"status":"paused","objective":"old"}}})");
+    poll(1003);
+    CHECK(mgr->session(sid)->goal == "ship" && !mgr->session(sid)->goal_next_ms);
+    const auto count = methods.size();
+    CHECK(mgr->blank_slate(sid).is_ok());
+    CHECK(mgr->session(sid)->goal.empty() && mgr->session(sid)->pending_goal_clear);
+    CHECK(mgr->submit_prompt(sid, "held", nullptr, true, 1004).is_ok());
+    poll(1005);
+    CHECK(methods.size() == count);
+    CHECK(mgr->submit_prompt(sid, "resume", nullptr, false, 1006).is_ok());
+    CHECK(methods.back() == "thread/goal/clear");
+    poll(1007);
+    CHECK(methods.back() == "turn/start" && mgr->session(sid)->open_turn == 1);
+    CHECK(mgr->session(sid)->queue.size() == 1 && mgr->session(sid)->queue.front().text == "held");
+}
+
+void test_goal_reminder_lifecycle() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "goals", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "g-goal", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "goal";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    const auto& sid = cfg.session_id;
+    constexpr std::uint64_t interval = 5 * 60 * 1000;
+    auto snap = [&] { return mgr->session(sid); };
+
+    CHECK(mgr->goal_command(sid, "", 500).is_ok());
+    CHECK(snap()->goal.empty() && snap()->goal_next_ms == 0 && snap()->open_turn == 0);
+    CHECK(!snap()->transcript.empty() && snap()->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+    CHECK(mgr->goal_command(sid, "first objective", 1000).is_ok());
+    CHECK(snap()->open_turn != 0 && snap()->goal_next_ms == 1000 + interval);
+    CHECK(mgr->goal_command(sid, "obsolete", 2000).is_ok());
+    CHECK(mgr->goal_command(sid, "finish the report", 3000).is_ok());
+    CHECK(snap()->queue.size() == 1 && snap()->queue.front().text.find("finish the report") != std::string::npos);
+    CHECK(mgr->goal_command(sid, "", 4000).is_ok());
+    CHECK(snap()->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+    CHECK(snap()->transcript.back().text.find("finish the report") != std::string::npos);
+    constexpr auto due = 3000 + interval;
+    CHECK(snap()->goal_next_ms == due);
+
+    // Finish the original turn and its queued replacement before reopening the manager.
+    for (std::uint64_t now : {5000ULL, 6000ULL}) {
+        proto::Done done;
+        done.turn = snap()->open_turn;
+        CHECK(done.turn != 0);
+        done.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(done));
+        CHECK(mgr->poll_session(sid, 0, now).is_ok());
+    }
+    CHECK(snap()->open_turn == 0 && snap()->queue.empty());
+    mgr.reset();
+    CHECK(open_test_mgr(*store, host, "g-goal", "/srv", mgr).is_ok());
+    CHECK(snap() && snap()->goal == "finish the report" && snap()->goal_next_ms == due);
+    CHECK(snap()->driver_down);
+    CHECK(mgr->admin_start(sid, true, due - 2).is_ok());
+    CHECK(mgr->check_goal_reminder(sid, due - 1).is_ok());
+    CHECK(snap()->open_turn == 0 && snap()->queue.empty());
+    CHECK(mgr->check_goal_reminder(sid, due).is_ok());
+    const auto reminder = snap()->open_turn;
+    CHECK(reminder != 0 && snap()->goal_next_ms == due + interval);
+    CHECK(mgr->check_goal_reminder(sid, due).is_ok());
+    CHECK(snap()->open_turn == reminder && snap()->queue.empty());
+    CHECK(mgr->check_goal_reminder(sid, due + interval).is_ok());
+    CHECK(snap()->queue.size() == 1 && snap()->queue.front().text.find("finish the report") != std::string::npos);
+    CHECK(mgr->check_goal_reminder(sid, due + 5 * interval).is_ok());
+    CHECK(snap()->queue.size() == 1 && snap()->goal_next_ms == due + 6 * interval);
+    CHECK(mgr->goal_command(sid, "clear", due + 5 * interval + 1).is_ok());
+    CHECK(snap()->goal.empty() && snap()->goal_next_ms == 0 && snap()->queue.empty());
+    CHECK(mgr->check_goal_reminder(sid, due + 6 * interval).is_ok());
+    CHECK(snap()->queue.empty() && snap()->open_turn == reminder);
+
+    CHECK(mgr->goal_command(sid, "another objective", due + 6 * interval + 1).is_ok());
+    CHECK(mgr->blank_slate(sid).is_ok());
+    CHECK(snap()->goal.empty() && snap()->goal_next_ms == 0 && snap()->queue.empty());
+}
+
 // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop interrupts the open turn, drops
 // the person's queue and steers, keeps another AI's prompt; nothing but the person opens a turn after it, also across a
 // restart of the manager; the person's prompt goes first, then what was held.
@@ -7297,6 +7706,7 @@ int main(int argc, char** argv) {
         test_all_five_harness_wall_and_launch_specs();
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();
+        test_person_account_switch_wake_gates();
         test_credits_reset_at_hold_and_auto_wake();
         test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();
         test_exit_zero_only_owes_return_for_open_work();
@@ -7305,12 +7715,15 @@ int main(int argc, char** argv) {
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
+        test_muse_admission_keeps_turn_and_children();
+        test_codex_child_refresh();
         test_codex_failed_turn_keeps_driver_and_child();
         test_codex_boot_waits_for_thread_before_first_prompt();
         test_codex_boot_timeout_preserves_queued_prompt();
         test_codex_generated_image_staging_and_adapter();
         test_person_steer_preempts_antigravity_mcp_without_cancel();
         test_r244_antigravity_quota_usage_update_and_usage_report();
+        test_agents_report_follows_active_turn_and_background_children();
         test_r243_seal_growing_text_before_mid_turn_commands();
         test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
@@ -7327,6 +7740,8 @@ int main(int argc, char** argv) {
         test_clear_retires_busy_driver_and_keeps_queued_peer_work();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
         test_stop_blank_slate_and_stay_stopped();
+        test_codex_goal_command_and_deferred_clear();
+        test_goal_reminder_lifecycle();
         test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
         test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();

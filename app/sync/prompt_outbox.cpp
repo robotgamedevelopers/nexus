@@ -160,6 +160,10 @@ std::string make_prompt_request_id(std::string_view client_id,
     return out;
 }
 
+std::string normalize_session_name(std::string_view text) {
+    return short_session_name(text);
+}
+
 std::optional<std::string> decode_session_name_answer(store::ByteSpan data) {
     store::Reader reader(data);
     if (reader.u16() != kSessionNameAnswerFormat) return std::nullopt;
@@ -175,9 +179,22 @@ std::string read_replicated_session_name(const WindowSync& win, std::uint64_t se
     return effective_session_name(own, win.get(kKindSessionTranscript, key), session_id);
 }
 
+static constexpr std::uint8_t kActionFormat = 2u;
+
+static bool valid_action(PromptAction action, const std::string& prompt) {
+    switch (action) {
+    case PromptAction::Take: return prompt.empty();
+    case PromptAction::Send:
+    case PromptAction::SendAndTake:
+    case PromptAction::SendAndTakeIfQueued: return !prompt.empty();
+    }
+    return false;
+}
+
 store::Bytes encode_submit_prompt_payload(const SubmitPromptRequest& req) {
     store::Writer w;
-    w.u16(kSubmitPromptFormatVersion);
+    w.u16(req.action == PromptAction::Send ? kSubmitPromptFormatVersion : kActionFormat);
+    if (req.action != PromptAction::Send) w.u8(static_cast<std::uint8_t>(req.action));
     w.str(req.session_id);
     w.str(req.prompt);
     return w.take();
@@ -188,12 +205,15 @@ bool decode_submit_prompt_payload(store::ByteSpan data,
                                   const PromptValidationLimits& limits) {
     store::Reader r(data);
     const std::uint16_t ver = r.u16();
-    if (!r.ok() || ver != kSubmitPromptFormatVersion) return false;
+    if (!r.ok() || (ver != kSubmitPromptFormatVersion && ver != kActionFormat)) return false;
+    const auto action = ver == kActionFormat ? static_cast<PromptAction>(r.u8()) : PromptAction::Send;
+    if (ver == kActionFormat && action == PromptAction::Send) return false;
     std::string sid = r.str();
     std::string prompt = r.str();
     if (!r.ok() || !r.done()) return false;
     if (!valid_session_id(sid, limits.max_session_id_bytes)) return false;
-    if (prompt.empty() || prompt.size() > limits.max_prompt_bytes) return false;
+    if (!valid_action(action, prompt) || prompt.size() > limits.max_prompt_bytes) return false;
+    out.action = action;
     out.session_id = std::move(sid);
     out.prompt = std::move(prompt);
     return true;
@@ -311,7 +331,8 @@ bool read_replicated_session_transcript(const WindowSync& win,
 
 store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec) {
     store::Writer w;
-    w.u8(kPromptOutboxFormatVersion);
+    w.u8(rec.action == PromptAction::Send ? kPromptOutboxFormatVersion : kActionFormat);
+    if (rec.action != PromptAction::Send) w.u8(static_cast<std::uint8_t>(rec.action));
     w.u64(rec.enqueue_seq);
     w.u8(static_cast<std::uint8_t>(rec.state));
     w.str(rec.request_id);
@@ -326,8 +347,12 @@ store::Bytes encode_prompt_outbox_record(const PromptOutboxRecord& rec) {
 bool decode_prompt_outbox_record(store::ByteSpan data, PromptOutboxRecord& out) {
     store::Reader r(data);
     const std::uint8_t ver = r.u8();
-    if (!r.ok() || ver != kPromptOutboxFormatVersion) return false;
+    if (!r.ok() || (ver != kPromptOutboxFormatVersion && ver != kActionFormat)) return false;
     PromptOutboxRecord tmp;
+    if (ver == kActionFormat) {
+        tmp.action = static_cast<PromptAction>(r.u8());
+        if (tmp.action == PromptAction::Send) return false;
+    }
     tmp.enqueue_seq = r.u64();
     const std::uint8_t st = r.u8();
     if (st > static_cast<std::uint8_t>(PromptOutboxState::Dispatching)) return false;
@@ -340,7 +365,7 @@ bool decode_prompt_outbox_record(store::ByteSpan data, PromptOutboxRecord& out) 
     tmp.prompt = r.str();
     if (!r.ok() || !r.done()) return false;
     if (tmp.request_id.empty() || tmp.client_id.empty() || tmp.cmd_seq == 0 ||
-        !valid_session_id(tmp.session_id, kMaxPromptSessionIdBytes) || tmp.prompt.empty()) {
+        !valid_session_id(tmp.session_id, kMaxPromptSessionIdBytes) || !valid_action(tmp.action, tmp.prompt)) {
         return false;
     }
     out = std::move(tmp);
@@ -354,7 +379,7 @@ store::Status enqueue_prompt_in_tx(store::Transaction& tx,
     if (cmd.client_id.empty() || cmd.cmd_seq == 0) {
         return store::Status::refused("enqueue_prompt_in_tx: missing client_id or cmd_seq");
     }
-    if (!valid_session_id(req.session_id, kMaxPromptSessionIdBytes) || req.prompt.empty()) {
+    if (!valid_session_id(req.session_id, kMaxPromptSessionIdBytes) || !valid_action(req.action, req.prompt)) {
         return store::Status::refused("enqueue_prompt_in_tx: invalid session_id or prompt");
     }
     std::uint64_t next_seq = 1u;
@@ -378,6 +403,7 @@ store::Status enqueue_prompt_in_tx(store::Transaction& tx,
     rec.cmd_seq = cmd.cmd_seq;
     rec.session_id = req.session_id;
     rec.prompt = req.prompt;
+    rec.action = req.action;
     rec.store_key = make_outbox_store_key(next_seq, out_request_id);
     return tx.put(kKindPromptOutbox, rec.store_key, encode_prompt_outbox_record(rec));
 }

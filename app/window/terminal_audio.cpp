@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace nexus::app::window {
@@ -388,13 +389,19 @@ CueSpec unpack_cue(PackedCue packed) noexcept {
 
 SynthesizedCue synthesize_cue(const CueSpec& spec, std::uint32_t sample_rate) {
     SynthesizedCue out;
-    out.sample_rate = std::max<std::uint32_t>(8000, sample_rate);
+    out.sample_rate = std::clamp<std::uint32_t>(sample_rate, 8000, 384000);
+    if (!std::isfinite(spec.from_hz) || !std::isfinite(spec.to_hz) || !std::isfinite(spec.duration_ms) ||
+        !std::isfinite(spec.gain) || !std::isfinite(spec.gap_ms)) return out;
     const PackedCue p = pack_cue(spec);
     if (p.word == 0) return out;
     const CueSpec u = unpack_cue(p);
-    const std::uint32_t len =
-        std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::llround(u.duration_ms * out.sample_rate / 1000.0)));
-    out.samples.resize(len);
+    // v1 rounds milliseconds before converting to whole frames. The leading
+    // gap consumes no phase and is outside the note envelope.
+    const auto frames = [&](std::uint32_t ms) { return ms * out.sample_rate / 1000u; };
+    const auto len = std::max(1u, frames(static_cast<std::uint32_t>(u.duration_ms)));
+    const auto gap = frames(static_cast<std::uint32_t>(std::lround(std::clamp(spec.gap_ms, 0.0f, 1023.0f))));
+    const double gain = static_cast<double>(p.word >> 48) / 65535.0;
+    out.samples.resize(gap + len);
     constexpr double kPi = 3.14159265358979323846;
     double phase = 0.0;
     const double notes_d = static_cast<double>(u.notes);
@@ -419,8 +426,8 @@ SynthesizedCue synthesize_cue(const CueSpec& spec, std::uint32_t sample_rate) {
             }
         }
         phase += 2.0 * kPi * hz / static_cast<double>(out.sample_rate);
-        const float v = static_cast<float>(wave * amp * static_cast<double>(u.gain));
-        out.samples[i] = v;
+        const float v = static_cast<float>(wave * amp * gain);
+        out.samples[gap + i] = v;
         out.peak_abs = std::max(out.peak_abs, std::abs(v));
     }
     return out;
@@ -428,47 +435,83 @@ SynthesizedCue synthesize_cue(const CueSpec& spec, std::uint32_t sample_rate) {
 
 CueSpec default_cue_for(CueSlot slot) noexcept {
     switch (slot) {
-    case CueSlot::Tab: return CueSpec{392.0f, 330.0f, 45.0f, 0.045f, 1, false, 0.0f};
-    case CueSlot::Select: return CueSpec{523.25f, 659.25f, 55.0f, 0.055f, 1, true, 0.0f};
-    case CueSlot::Send: return CueSpec{440.0f, 659.25f, 70.0f, 0.065f, 1, true, 0.0f};
-    case CueSlot::Open: return CueSpec{330.0f, 523.25f, 90.0f, 0.050f, 1, true, 0.0f};
-    case CueSlot::Close: return CueSpec{587.33f, 293.66f, 110.0f, 0.055f, 2, true, 0.0f};
-    case CueSlot::Copy: return CueSpec{880.0f, 660.0f, 50.0f, 0.045f, 1, false, 0.0f};
-    case CueSlot::Step: return CueSpec{300.0f, 260.0f, 24.0f, 0.012f, 1, false, 0.0f};
-    case CueSlot::Nudge: return CueSpec{523.25f, 783.99f, 95.0f, 0.070f, 2, true, 0.0f};
-    case CueSlot::Discard: return CueSpec{311.13f, 220.0f, 80.0f, 0.045f, 1, false, 0.0f};
-    case CueSlot::Confirm: return CueSpec{440.0f, 587.33f, 80.0f, 0.060f, 1, true, 0.0f};
-    case CueSlot::Startup: return CueSpec{220.0f, 440.0f, 320.0f, 0.080f, 1, true, 0.0f};
-    case CueSlot::SignIn: return CueSpec{392.0f, 783.99f, 220.0f, 0.120f, 3, true, 0.0f};
+    case CueSlot::Tab: return CueSpec{710.0f, 510.0f, 42.0f, 0.070f, 1, false, 0.0f};
+    case CueSlot::Select: return CueSpec{710.0f, 510.0f, 42.0f, 0.070f, 1, false, 0.0f};
+    case CueSlot::Send: return CueSpec{520.0f, 690.0f, 65.0f, 0.045f, 1, false, 0.0f};
+    case CueSlot::Open: return CueSpec{310.0f, 820.0f, 145.0f, 0.110f, 1, false, 0.0f};
+    case CueSlot::Close: return CueSpec{680.0f, 245.0f, 165.0f, 0.090f, 1, false, 0.0f};
+    case CueSlot::Copy: return CueSpec{1600.0f, 480.0f, 32.0f, 0.040f, 1, false, 0.0f};
+    case CueSlot::Step: return CueSpec{1660.0f, 1440.0f, 24.0f, 0.012f, 1, false, 0.0f};
+    case CueSlot::Nudge: return CueSpec{660.0f, 990.0f, 220.0f, 0.053f, 2, false, 0.0f};
+    case CueSlot::Discard: return CueSpec{750.0f, 250.0f, 24.0f, 0.045f, 1, false, 0.0f};
+    case CueSlot::Confirm: return CueSpec{580.0f, 920.0f, 80.0f, 0.090f, 1, false, 0.0f};
+    case CueSlot::Startup: return CueSpec{185.0f, 555.0f, 850.0f, 0.110f, 1, true, 0.0f};
+    case CueSlot::SignIn: return CueSpec{285.0f, 1140.0f, 320.0f, 0.120f, 1, false, 0.0f};
     }
     return CueSpec{};
 }
 
-void UiAudioEngine::set_slot(CueSlot slot, CueSpec spec) {
-    slot_specs_[static_cast<std::size_t>(slot)] = spec;
+void CueMixer::submit(SynthesizedCue pcm) {
+    if (pcm.samples.empty()) return;
+    next_ = std::move(pcm);
+    pending_ = true;
 }
 
-bool UiAudioEngine::play(CueSlot slot, bool draws_content, double now_sec, std::uint32_t sample_rate) {
-    // Locked window invariant (client_lock.h): ZERO audio leaks while locked!
-    if (!draws_content || muted_) {
+void CueMixer::clear() noexcept {
+    pending_ = false;
+    discard_playing();
+}
+
+void CueMixer::discard_playing() noexcept {
+    cursor_ = current_.samples.size();
+    fade_left_ = 0;
+}
+
+void CueMixer::render(float* stereo, std::size_t frames) noexcept {
+    constexpr std::size_t fade_frames = 48000 / 200;
+    if (pending_ && frames) {
+        const bool overlap = cursor_ < current_.samples.size();
+        if (overlap) {
+            std::swap(fading_, current_);
+            fading_cursor_ = cursor_;
+            fading_gain_ = gain_;
+            fade_left_ = fade_frames;
+        }
+        gain_ = overlap ? std::max(0.35f, 0.7f * gain_) : 1.f;
+        std::swap(current_, next_);
+        cursor_ = 0;
+        pending_ = false;
+    }
+    for (std::size_t i = 0; i < frames; ++i) {
+        float value = cursor_ < current_.samples.size() ? current_.samples[cursor_++] * gain_ : 0.f;
+        if (fade_left_) {
+            value += fading_.samples[fading_cursor_++] * fading_gain_ *
+                     (static_cast<float>(fade_left_) / fade_frames);
+            --fade_left_;
+            if (fading_cursor_ == fading_.samples.size()) fade_left_ = 0;
+        }
+        stereo[2 * i] = stereo[2 * i + 1] = std::clamp(value, -1.f, 1.f);
+    }
+}
+
+void UiAudioEngine::set_slot(CueSlot slot, CueSpec spec) {
+    const auto index = static_cast<std::size_t>(slot);
+    if (index < std::size(slot_specs_)) slot_specs_[index] = spec;
+}
+
+bool UiAudioEngine::play(CueSlot slot, bool draws_content, double /*now_sec*/, std::uint32_t sample_rate) {
+    const auto index = static_cast<std::size_t>(slot);
+    if (!draws_content || muted_ || index >= std::size(slot_specs_) || conversation_quiet()) {
         ++suppressed_count_;
         return false;
     }
-    CueSpec spec = slot_specs_[static_cast<std::size_t>(slot)];
-    if (spec.gain <= 0.0f || spec.duration_ms <= 0.0f) return false;
-    // Gentle ducking on rapid bursts (< 60 ms since previous cue) + 5 ms tail crossfade.
-    if (now_sec - last_play_sec_ < 0.060) {
-        spec.gain *= 0.65f;
+    auto pcm = synthesize_cue(slot_specs_[index], sample_rate);
+    if (pcm.samples.empty()) {
+        ++suppressed_count_;
+        return false;
     }
-    SynthesizedCue pcm = synthesize_cue(spec, sample_rate);
-    const std::size_t fade_samples = std::min<std::size_t>(pcm.samples.size(), (sample_rate * 5u) / 1000u);
-    for (std::size_t i = 0; i < fade_samples; ++i) {
-        const float ramp = static_cast<float>(i) / static_cast<float>(std::max<std::size_t>(1, fade_samples));
-        pcm.samples[i] *= ramp;
-    }
-    last_play_sec_ = now_sec;
     ++played_count_;
-    if (sink_) sink_(slot, pcm);
+    if (sink_) sink_(slot, std::move(pcm));
     return true;
 }
 

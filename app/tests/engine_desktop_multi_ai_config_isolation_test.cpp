@@ -47,17 +47,17 @@ void require_config_and_transcript(engine::UnifiedServerEngine& server,
     require(drv != nullptr && drv->config.model == expected_model &&
                 drv->config.effort == expected_effort,
             context);
+    const auto* settings = desktop.shell().agents_for_session(sid);
+    require(settings && settings->parent_model == expected_model && settings->parent_effort == expected_effort,
+            context);
     const auto* view = desktop.transcript(sid);
     require(view != nullptr && view->streaming_text().empty(), context);
     const auto& entries = view->committed_entries();
-    // 1 notice from /model <m> <e> + 1 Person prompt + 1 closed Ai answer = 3 entries.
-    require(entries.size() == 3 &&
-                entries[0].kind == window::TranscriptEntryKind::Notice &&
-                entries[0].text.find(expected_model) != std::string::npos &&
-                entries[1].kind == window::TranscriptEntryKind::Person &&
-                entries[1].text == expected_prompt &&
-                entries[2].kind == window::TranscriptEntryKind::Ai &&
-                entries[2].closed && entries[2].text == expected_answer,
+    require(entries.size() == 2 &&
+                entries[0].kind == window::TranscriptEntryKind::Person &&
+                entries[0].text == expected_prompt &&
+                entries[1].kind == window::TranscriptEntryKind::Ai &&
+                entries[1].closed && entries[1].text == expected_answer,
             context);
 }
 
@@ -136,8 +136,10 @@ void test_desktop_multi_ai_config_isolation(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* d = server.drivers().session(std::to_string(alpha_id));
                     const auto* v = desktop.transcript(alpha_id);
+                    const auto* row = desktop.shell().agents_for_session(alpha_id);
                     return d && d->config.model == "m-alpha" && d->config.effort == "low" &&
-                           v && v->committed_entries().size() == 1;
+                           row && row->parent_model == "m-alpha" && row->parent_effort == "low" &&
+                           d->transcript.empty() && v && v->committed_entries().empty() && v->streaming_text().empty();
                 }),
                 "alpha /model m-alpha low applied cleanly");
 
@@ -145,8 +147,10 @@ void test_desktop_multi_ai_config_isolation(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* d = server.drivers().session(std::to_string(beta_id));
                     const auto* v = desktop.transcript(beta_id);
+                    const auto* row = desktop.shell().agents_for_session(beta_id);
                     return d && d->config.model == "m-beta" && d->config.effort == "high" &&
-                           v && v->committed_entries().size() == 1;
+                           row && row->parent_model == "m-beta" && row->parent_effort == "high" &&
+                           d->transcript.empty() && v && v->committed_entries().empty() && v->streaming_text().empty();
                 }),
                 "beta /model m-beta high applied cleanly");
 
@@ -154,8 +158,10 @@ void test_desktop_multi_ai_config_isolation(const char* repo_root) {
         require(desktop.pump_until([&] {
                     const auto* d = server.drivers().session(std::to_string(gamma_id));
                     const auto* v = desktop.transcript(gamma_id);
+                    const auto* row = desktop.shell().agents_for_session(gamma_id);
                     return d && d->config.model == "m-gamma" && d->config.effort == "max" &&
-                           v && v->committed_entries().size() == 1;
+                           row && row->parent_model == "m-gamma" && row->parent_effort == "max" &&
+                           d->transcript.empty() && v && v->committed_entries().empty() && v->streaming_text().empty();
                 }),
                 "gamma /model m-gamma max applied cleanly");
 
@@ -163,9 +169,8 @@ void test_desktop_multi_ai_config_isolation(const char* repo_root) {
         const auto* alpha_drv = server.drivers().session(std::to_string(alpha_id));
         const auto* alpha_tx = desktop.transcript(alpha_id);
         require(alpha_drv && alpha_drv->config.model == "m-alpha" && alpha_drv->config.effort == "low" &&
-                    alpha_tx && alpha_tx->committed_entries().size() == 1 &&
-                    alpha_tx->committed_entries()[0].text.find("m-beta") == std::string::npos &&
-                    alpha_tx->committed_entries()[0].text.find("m-gamma") == std::string::npos,
+                    alpha_drv->transcript.empty() &&
+                    alpha_tx && alpha_tx->committed_entries().empty() && alpha_tx->streaming_text().empty(),
                 "alpha config and transcript completely isolated from beta and gamma changes");
         require(alpha_sends == 0 && beta_sends == 0 && gamma_sends == 0 &&
                     host.spawned_specs().empty(),

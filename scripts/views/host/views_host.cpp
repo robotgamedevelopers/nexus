@@ -632,6 +632,11 @@ std::vector<std::string> ViewsHost::default_module_paths(
     std::vector<std::string> mods = {
         "scripts/views/ui_dsl.star",
         "scripts/views/theme.star",
+        "scripts/views/dashboard_parse.star",
+        "scripts/views/dashboard_tabs.star",
+        "scripts/views/dashboard_validate.star",
+        "scripts/views/dashboard_applies.star",
+        "scripts/views/dashboard_style.star",
         "scripts/views/workspace.star",
         "scripts/views/fleet_app.star",
         "scripts/views/mail_app.star",

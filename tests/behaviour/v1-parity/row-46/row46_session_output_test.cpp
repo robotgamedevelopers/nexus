@@ -5,10 +5,8 @@
 // tab show that session; each "expect" reads what the window holds for the tab now, for the session the tab shows
 // (TabState::session_id, v2's own notion of the shown session).
 //
-// Where v2 has no surface for a piece of the behaviour (the find bar's open state per session, open details, the
-// hide-mode anchor, following at the end), the step fails with "v2 lacks: ...", which is the point of the test: it is
-// expected to fail on v2 until the row is ported. It never aborts on the first failure: every case runs and the
-// summary names each failing step. Exit 0 only when every case passes.
+// Session changes use the live roster. Find runs through the keyboard and committed-text paths.
+// Every case runs and the summary names each failing step. Exit 0 only when every case passes.
 //
 // Usage: v1parity_row46 [path/to/cases.txt]   (default: NEXUS_ROW46_FIXTURE, set by CMake)
 
@@ -22,7 +20,6 @@
 #include <string>
 #include <vector>
 
-namespace store_ns = nexus::app::store;
 using namespace nexus::app::window;
 
 namespace {
@@ -54,7 +51,9 @@ public:
         t.session_id = kFirstSession;
         t.group = TabGroup::Ai;
         t.title = "Wren";
-        ok_ = shell_.open_tab(std::move(t)).is_ok() && shell_.select_tab(kTab, 0.0).is_ok();
+        ok_ = shell_.open_tab(std::move(t)).is_ok() &&
+              shell_.set_tab_sessions(kTab, {kFirstSession, 102}).is_ok() &&
+              shell_.select_tab(kTab, 0.0).is_ok();
         (void)shell_.render_active_frame();
     }
 
@@ -65,47 +64,73 @@ public:
         return t ? t->session_id : 0;
     }
 
-    // The session menu's pick: v2 has no verb for it, so the tab's session is set and a frame is drawn, which is
-    // where v1 follows the switch (Builder::followSession runs in the frame's build).
     Got show(std::uint64_t sid) {
-        TabState* t = shell_.tab_strip().find_tab_mut(kTab);
-        if (t == nullptr) return lacks("the AI tab is gone");
-        t->session_id = sid;
+        if (!shell_.select_session(kTab, sid, 0.0).is_ok()) return lacks("a selectable live session");
         (void)shell_.render_active_frame();
         return ok();
     }
 
     Got scroll_to(float px) {
-        shell_.transcript_for_session(shown()).set_scroll_y(px);
+        transcript().set_scroll_y(px);
         return ok();
     }
 
     Got scroll_to_end() {
-        return lacks("a following (at-end) scroll state; SessionTranscript::scroll_y is only a top offset clamped >= 0");
+        transcript().jump_to_latest();
+        return ok();
     }
 
-    Got scroll() const {
-        const SessionTranscript* tx = shell_.find_transcript_for_session(shown());
-        const float y = tx ? tx->scroll_y() : 0.0f;
-        // v2 cannot say "at its end, following"; report the offset it holds, so an at_end expectation fails with it.
-        return Got{fmt_px(y), "a following (at-end) scroll state"};
+    Got scroll() {
+        const auto& tx = transcript();
+        return ok(tx.following_latest() ? "at_end" : fmt_px(tx.scroll_y()));
     }
 
-    // The find bar: v2 holds one window-wide query (WindowShell::find_query_), reachable only through the handover
-    // state, and no open/closed flag. Read most generously: open iff the query is non-empty.
-    Got open_find(const std::string& query) { return set_find(query); }
-    Got close_find() { return set_find(std::string()); }
+    Got open_find(const std::string& query) {
+        KeyEvent event{};
+        event.key = KeyCode::CharF;
+        event.mac_mode = true;
+        event.super_or_cmd = true;
+        (void)shell_.key_press(event, 0.0);
+        if (!shell_.active_transcript_find() || !shell_.insert_committed_text(query, 0.0))
+            return lacks("a Find field accepting text");
+        return ok();
+    }
+
+    Got close_find() {
+        KeyEvent event{};
+        event.key = KeyCode::Escape;
+        (void)shell_.key_press(event, 0.0);
+        return ok();
+    }
+
     Got find() const {
-        WindowHandoverState st;
-        if (!handover(st)) return lacks("a readable handover state");
-        return ok(st.find_query.empty() ? "closed" : st.find_query);
+        const auto* bar = shell_.active_transcript_find();
+        return ok(bar ? bar->search.query() : "closed");
     }
 
-    Got open_details(std::size_t) { return lacks("open details of transcript entries (v1 View::openDetails)"); }
-    Got details() const { return lacks("open details of transcript entries (v1 View::openDetails)"); }
+    Got open_details(std::size_t entry) {
+        transcript().set_details_open(entry, true);
+        return ok();
+    }
 
-    Got set_anchor(std::size_t) { return lacks("a per-session hide-mode anchor (v1 View::hideAnchors / SessionOutput::anchor)"); }
-    Got anchor() const { return lacks("a per-session hide-mode anchor (v1 View::hideAnchors / SessionOutput::anchor)"); }
+    Got details() {
+        std::string entries;
+        for (auto entry : transcript().open_details()) {
+            if (!entries.empty()) entries += ',';
+            entries += std::to_string(entry);
+        }
+        return ok(entries.empty() ? "none" : entries);
+    }
+
+    Got set_anchor(std::size_t entry) {
+        transcript().set_hide_anchor(entry);
+        return ok();
+    }
+
+    Got anchor() {
+        const auto entry = transcript().hide_anchor();
+        return ok(entry ? std::to_string(*entry) : "none");
+    }
 
     Got type_draft(const std::string& text) {
         DraftState& d = shell_.draft_for_session(shown());
@@ -113,9 +138,8 @@ public:
         d.caret = d.selection_anchor = text.size();
         return ok();
     }
-    Got draft() const {
-        // draft_for_session is non-const; the shell's map is keyed by session as v1's draft swap is.
-        DraftState& d = const_cast<WindowShell&>(shell_).draft_for_session(shown());
+    Got draft() {
+        DraftState& d = shell_.draft_for_session(shown());
         return ok(d.text.empty() ? "empty" : d.text);
     }
 
@@ -128,26 +152,14 @@ public:
         s.end_char = 0;
         return ok();
     }
-    Got selection() const {
-        const TranscriptSelection& s = const_cast<WindowShell&>(shell_).selection_for_session(shown());
+    Got selection() {
+        const TranscriptSelection& s = shell_.selection_for_session(shown());
         if (!s.active) return ok("none");
         return ok(std::to_string(s.start_block) + "-" + std::to_string(s.end_block));
     }
 
 private:
-    bool handover(WindowHandoverState& st) const {
-        const store_ns::Bytes blob = shell_.save_handover();
-        return decode_window_handover(store_ns::ByteSpan(blob), st).is_ok();
-    }
-
-    Got set_find(const std::string& query) {
-        WindowHandoverState st;
-        if (!handover(st)) return lacks("a readable handover state");
-        st.find_query = query;
-        const store_ns::Bytes blob = encode_window_handover(st);
-        if (!shell_.restore_handover(store_ns::ByteSpan(blob)).is_ok()) return lacks("a writable find query");
-        return ok();
-    }
+    SessionTranscript& transcript() { return shell_.transcript_for_session(shown()); }
 
     WindowShell shell_;
     bool ok_ = false;

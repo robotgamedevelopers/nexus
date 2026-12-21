@@ -89,6 +89,22 @@ int main() {
         std::printf("%s %s [%s, %s] got \"%s\"%s%s%s\n", pass ? "PASS" : "FAIL", id.c_str(), f[2].c_str(), f[3].c_str(),
                     got.c_str(), pass ? "" : " want \"", pass ? "" : want.c_str(), pass ? "" : "\"");
     }
+    // Section 4.4.10. Exercise delimiter scanning independently of the historical fixture table.
+    const auto check = [&](const char* name, const char* input, const char* want,
+                           bool person = false, const char* mode = "exact") {
+        ++cases;
+        const auto got = drawn(input, person);
+        if (matches(mode, got, want)) return;
+        ++failures;
+        std::fprintf(stderr, "FAIL %s [%s] got \"%s\" want \"%s\"\n", name, mode, got.c_str(), want);
+    };
+    check("adjacent aliases", R"(a$\le$$\leq$b$\geq$$\ge$c$\ne$$\neq$d)", "a≤≤b≥≥c≠≠d");
+    check("case sensitive arrows", R"($\rightarrow$ $\Rightarrow$ $\RIGHTARROW$ $\gets$)", R"(→ ⇒ $\RIGHTARROW$ ←)");
+    check("whole commands only", R"($\leqq$ $ \geq$ $\neq $ $\getsX$ $\gets)", R"($\leqq$ $ \geq$ $\neq $ $\getsX$ $\gets)");
+    check("currency interleaved", R"($2.50$\leq$$5 and $12 $\geq$ $9.99)", "$2.50≤$5 and $12 ≥ $9.99");
+    check("person aliases", R"($\gets$ $\neq$ $\leq$)", R"($\gets$ $\neq$ $\leq$)", true);
+    check("code between symbols", R"($\leq$ `$\gets$` $\neq$)", "≤\n$\\gets$\n!←\n≠", false, "contains");
+    check("after fence", "```\n$\\geq$\n```\n$\\gets$", "$\\geq$\n!≥\n←", false, "contains");
     std::printf("row 47 inline math: %d of %d cases pass; %d differ from the fixture's v2_today column\n",
                 cases - failures, cases, surprises);
     return cases > 0 && failures == 0 ? 0 : 1;

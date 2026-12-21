@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_version and nexus_health, in v1's words (see status_tools.h).
 #include "app/broker/status_tools.h"
+#include "app/broker/duty_tool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -24,6 +25,66 @@ std::string strip_trailing_dots(std::string s) {
 }
 
 }  // namespace
+
+BrokerInfraResult handle_presence_status(const CallerContext& caller, const JsonValue& args,
+                                         const PolicyEvaluator& policy, PeerBusHost& host,
+                                         const SecretRedactor& redactor) {
+    std::string action, name, taking, text, kinds;
+    args.get_string("action", action);
+    const auto refuse = [&](std::string why) {
+        return BrokerInfraResult{false, true, std::move(why), "bus.peer", "", action, caller.access_domain(), {}};
+    };
+    const bool on = args.find("on") != nullptr, off = args.find("off") != nullptr;
+    if ((on || off) && (action != "notify" || (on && off))) {
+        return refuse("Give the notify action one of on or off, or neither to see your settings.");
+    }
+    for (const auto& item : args.object_val) {
+        const auto& key = item.first;
+        if (!item.second.is_string() ||
+            !(key == "action" || (action == "who" && key == "name") ||
+              (action == "status" && (key == "text" || key == "taking")) ||
+              (action == "notify" && (key == "on" || key == "off")))) {
+            return refuse("nexus_bus_status: unexpected or invalid argument '" + key + "'.");
+        }
+    }
+    if (on || off) {
+        args.get_string(on ? "on" : "off", kinds);
+        if (kinds.empty() || kinds.size() > 256 || kinds.front() == ',' || kinds.back() == ',' ||
+            kinds.find(",,") != std::string::npos ||
+            kinds.find_first_not_of("abcdefghijklmnopqrstuvwxyz-,") != std::string::npos) {
+            return refuse("Give comma-separated note kinds, at most 256 characters.");
+        }
+    }
+    if (args.get_string("name", name)) {
+        constexpr auto letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        if (name.empty() || name.size() > 128 || name.find_first_of(letters) != 0 ||
+            name.find_first_not_of(std::string(letters) + "._-") != std::string::npos) {
+            return refuse("Give a name with the who or start action, and only with it.");
+        }
+    }
+    if (action == "status") {
+        if (!args.find("text") && !args.find("taking")) {
+            return refuse("Give the status action text (what you work on: any words, punctuation included; friends "
+                          "read its first 200 bytes as one line), taking (open, busy or clear), or both, and nothing else.");
+        }
+        if (args.get_string("taking", taking) && taking != "clear" && taking != "open" && taking != "busy") {
+            return refuse("Give taking as open, busy or clear.");
+        }
+        if (args.get_string("text", text) &&
+            (text.find_first_not_of(" \t\r\n\f\v") == std::string::npos ||
+             std::count_if(text.begin(), text.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; }) > 65536)) {
+            return refuse("A status text is some words, at most 65536 characters.");
+        }
+    }
+    const bool writes = on || off || action == "status";
+    const auto decision = policy.evaluate(PolicyQuery{caller, "nexus_bus_status", action, name, writes, args});
+    if (!decision.allowed) {
+        return {false, true, decision.reason, decision.capability, name, action, decision.domain, {}};
+    }
+    const auto answer = action == "status" ? host.set_peer_status(caller, taking, redactor.redact(text))
+        : host.peer_status(caller, on ? "notify on" : off ? "notify off" : action, on || off ? kinds : name);
+    return {answer.ok, !answer.ok, answer.text, decision.capability, name, action, caller.access_domain(), {}};
+}
 
 std::string format_tokens(std::uint64_t n) {
     if (n < 1000) return std::to_string(n);

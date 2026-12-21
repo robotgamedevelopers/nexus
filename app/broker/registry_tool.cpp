@@ -181,6 +181,7 @@ struct InventoryDoc {
 };
 
 bool parse_inventory(const std::string& full, InventoryDoc& d, std::string& why) {
+    why.clear();
     auto bad = [&](const std::string& w) {
         why = "nexus_registry: nova-config's inventory is not the JSON nexus expects (" + w +
               "); ask for the whole of it with args [\"inventory\", \"--list\"]";
@@ -192,9 +193,11 @@ bool parse_inventory(const std::string& full, InventoryDoc& d, std::string& why)
     while (!t.empty() && (t.front() == ' ' || t.front() == '\n' || t.front() == '\t' || t.front() == '\r')) t.remove_prefix(1);
     while (!t.empty() && (t.back() == ' ' || t.back() == '\n' || t.back() == '\t' || t.back() == '\r')) t.remove_suffix(1);
     if (!parse_json(t, raw, perr, false, 64u * 1024u * 1024u)) return bad("invalid JSON");
+    if (raw.is_null()) return true;
     if (!raw.is_object()) return bad("not an object");
     for (const auto& kv : raw.object_val) {
         if (kv.first == "_meta") {
+            if (kv.second.is_null()) continue;
             if (!kv.second.is_object()) return bad("_meta: not an object");
             if (const JsonValue* hv = kv.second.find("hostvars")) {
                 if (!hv->is_object() && !hv->is_null()) return bad("_meta: hostvars is not an object");
@@ -202,13 +205,13 @@ bool parse_inventory(const std::string& full, InventoryDoc& d, std::string& why)
             }
             continue;
         }
-        if (!kv.second.is_object() && !kv.second.is_null()) return bad("group: not an object");
+        if (!kv.second.is_object() && !kv.second.is_null()) return bad("group " + kv.first + ": not an object");
         std::vector<std::string> hosts;
         if (kv.second.is_object()) {
             if (const JsonValue* hs = kv.second.find("hosts")) {
-                if (!hs->is_array() && !hs->is_null()) return bad("group: hosts is not an array");
+                if (!hs->is_array() && !hs->is_null()) return bad("group " + kv.first + ": hosts is not an array");
                 for (const JsonValue& h : hs->array_val) {
-                    if (!h.is_string()) return bad("group: a host is not a string");
+                    if (!h.is_string() && !h.is_null()) return bad("group " + kv.first + ": a host is not a string");
                     hosts.push_back(h.string_val);
                 }
             }
@@ -440,14 +443,15 @@ std::string validate_config_request(const JsonValue& args, std::string& action, 
         (wait && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8 || (!watch && wait->int_val != 0)))) {
         return "invalid watch cursor";
     }
-    // The local helper has no fleet session binding in this broker.
-    if (args.find("runId")) return "runId only applies to fleet jobs";
+    // These require server-owned bindings beyond the actor and local store. Never infer them from AI input.
+    const bool fleet_job = requested == "fleet apply" || requested == "fleet status" || requested == "fleet cancel";
+    const bool guard = requested == "fleet commit-guard";
     static const std::string invalid =
         "invalid config arguments: action is <kind> list|show|add|set|remove (kind machine, service, "
         "friend, harness, model, provider or rented; name the row in name, a write's fields in fields), history (kind and "
         "name narrow it), inventory (name: one host), friend watch, or fleet targets|rented|commit-guard|apply|status|cancel; "
         "fields, reason and dryRun go only with add, set or remove";
-    for (const char* key : {"name", "kind", "reason", "since"}) {
+    for (const char* key : {"name", "kind", "reason", "since", "runId"}) {
         const auto* value = args.find(key);
         if (value && (!value->is_string() || has_nul(value->string_val))) return invalid;
     }
@@ -462,7 +466,8 @@ std::string validate_config_request(const JsonValue& args, std::string& action, 
     std::string op;
     if (requested == "history") {
         if (kind.empty() ? !name.empty() : !registry_kinds().count(kind)) return invalid;
-    } else if (!watch && requested != "inventory" && requested != "fleet targets" && requested != "fleet rented") {
+    } else if (!watch && !guard && !fleet_job && requested != "inventory" && requested != "fleet targets" &&
+               requested != "fleet rented") {
         const auto space = requested.find(' ');
         if (space == std::string::npos) return invalid;
         kind = requested.substr(0, space);
@@ -474,10 +479,13 @@ std::string validate_config_request(const JsonValue& args, std::string& action, 
     const auto* fields = args.find("fields");
     const auto* dry_run = args.find("dryRun");
     const bool writes = op == "add" || op == "set" || op == "remove";
-    if (!writes && (fields || dry_run || args.find("reason"))) return invalid;
     if (dry_run && !dry_run->is_bool()) return invalid;
-    if (fields) {
-        if (op == "remove" || !fields->is_object()) return invalid;
+    // Go's request struct treats explicit zero values like omitted options.
+    const auto* reason = args.find("reason");
+    if (!writes && ((dry_run && dry_run->bool_val) || (reason && !reason->string_val.empty()))) return invalid;
+    if (fields && !fields->is_object()) return invalid;
+    if (fields && !fields->object_val.empty()) {
+        if (!writes || op == "remove") return invalid;
         // tools/config/rows.go, including write-only columns. The helper validates values.
         static const std::map<std::string_view, std::set<std::string_view>> columns = {
             {"machine", {"address", "public", "user", "os", "arch", "cores", "roles", "routes", "runners", "runner_scopes",
@@ -497,6 +505,9 @@ std::string validate_config_request(const JsonValue& args, std::string& action, 
                 return invalid;
         }
     }
+    if (fleet_job) return "missing fleet session binding";
+    if (const auto* id = args.find("runId"); id && !id->string_val.empty()) return "runId only applies to fleet jobs";
+    if (guard) return "missing project binding";
     if (writes) grant = "config." + kind + "." + op;
     action = requested;
     return {};

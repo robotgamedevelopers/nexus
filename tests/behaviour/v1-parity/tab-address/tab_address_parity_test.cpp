@@ -7,9 +7,6 @@
 // v1's, exactly but for the placeholders the fixture names (session ids, message ids, wake ids). Steps with an
 // "event" change the world between calls (the clock, a turn that takes in what waits, an AI going off duty).
 //
-// Expected to fail on v2 at e7a726da4 / 2542e007f: its nexus_bus_send is the Day-1 nova-bus bridge (to/subject/body/re,
-// app/broker/mcp_server.cpp), with no reply_to, at, in, every or key, no tab addresses and no v1 receipt lines.
-//
 // Usage: tab_address_parity_test <cases.json>   (CMake passes the fixture's path)
 // No real time, sockets or network: a ManualClock, a temporary state directory, and nova bridging switched off.
 #include "app/broker/json.h"
@@ -20,7 +17,9 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <algorithm>
 #include <regex>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -28,6 +27,7 @@
 namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
 namespace bus = nexus::app::bus;
+namespace drivers = nexus::app::drivers;
 using nexus::app::broker::JsonValue;
 
 namespace {
@@ -96,6 +96,20 @@ std::string template_regex(const std::string& text, const World& w, std::vector<
         literal.clear();
     };
     for (std::size_t i = 0; i < text.size();) {
+        // A reply can repeat the very ID it just introduced. Require an exact
+        // backreference now, before the successful match is saved to the world.
+        if (text.compare(i, 2, "${") == 0) {
+            const auto end = text.find('}', i);
+            if (end == std::string::npos) throw std::runtime_error("unterminated ID reference");
+            const auto key = text.substr(i + 2, end - i - 2);
+            const auto prior = std::find(captures.begin(), captures.end(), key);
+            if (prior != captures.end()) {
+                flush();
+                re += "(?:\\" + std::to_string(1 + (prior - captures.begin())) + ")";
+                i = end + 1;
+                continue;
+            }
+        }
         const bool id = text.compare(i, 4, "{id:") == 0;
         const bool wake = text.compare(i, 6, "{wake:") == 0;
         if (id || wake) {
@@ -113,21 +127,19 @@ std::string template_regex(const std::string& text, const World& w, std::vector<
     return re;
 }
 
-// The one place the test reaches the MCP surface. v1 bound the caller to its tab at the transport (the driver of that
-// tab); v2's handle_rpc takes the AI alone today, so `session` is not yet passed: the port gives the engine a
-// session-bound entry and changes this function to use it (see the card's report, "for Stella").
+// Supply the caller's tab at the transport boundary, as the driver does.
 Answer call_tool(engine::UnifiedServerEngine& eng, const std::string& ai, std::uint64_t session,
                  const std::string& tool, const JsonValue& args) {
-    (void)session;
     JsonValue params = JsonValue::make_object();
     params.set("name", JsonValue::make_string(tool));
     params.set("arguments", args);
     JsonValue req = JsonValue::make_object();
     req.set("jsonrpc", JsonValue::make_string("2.0"));
-    req.set("id", JsonValue::make_int(1));
+    static std::int64_t request_id = 0;
+    req.set("id", JsonValue::make_int(++request_id));
     req.set("method", JsonValue::make_string("tools/call"));
     req.set("params", std::move(params));
-    const std::string raw = eng.handle_rpc(ai, nexus::app::broker::dump_json(req));
+    const std::string raw = eng.handle_rpc(ai, nexus::app::broker::dump_json(req), session);
 
     Answer a;
     JsonValue resp;
@@ -197,6 +209,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s <cases.json>\n", argv[0]);
         return 2;
     }
+    std::vector<std::string> references;
+    const auto repeat = std::regex(template_regex("{wake:w} cancel ${w}", World{}, references));
+    if (!std::regex_match("nw-1 cancel nw-1", repeat) || std::regex_match("nw-1 cancel nw-2", repeat)) {
+        std::fprintf(stderr, "wake ID backreference check failed\n");
+        return 1;
+    }
     JsonValue fixture;
     std::string why;
     if (!nexus::app::broker::parse_json(read_file(argv[1]), fixture, why) || !fixture.is_object()) {
@@ -210,8 +228,28 @@ int main(int argc, char** argv) {
     const fs::path base = fs::temp_directory_path() / "nexus_v1_parity_tab_address";
     std::error_code ec;
     fs::remove_all(base, ec);
-    fs::create_directories(base, ec);
+    fs::create_directories(base / "nexus-config", ec);
+    // A configured roster gives the transport its owner and bound account.
+    // Mock drivers require admin seats, all confined to this temporary home.
+    const JsonValue* world = fixture.find("world");
+    {
+        std::ofstream accounts(base / "nexus-config" / "accounts.json");
+        accounts << R"({"version":3,"owner":"pat","accounts":[{"name":"pat-work","provider":"claude","billing":"subscription"}]})";
+        std::ofstream seats(base / "nexus-config" / "ais.json");
+        seats << R"({"version":2,"ais":[)";
+        bool first = true;
+        for (const auto& ai : world->find("ais")->array_val) {
+            if (!first) seats << ',';
+            first = false;
+            seats << R"({"name":)" << nexus::app::broker::dump_json(ai)
+                  << R"(,"accounts":["pat-work"],"admin":true})";
+        }
+        seats << "]}";
+        if (!accounts || !seats) return 2;
+    }
+    drivers::MockProcessHost host;
     engine::EngineConfig cfg;
+    cfg.driver_process_host_override = &host;
     cfg.state_dir = base.string();
     cfg.clock_override = &clock;
     cfg.day1_bridge_nova_clis = false;   // no host nova CLIs: the native bus or nothing
@@ -223,13 +261,15 @@ int main(int argc, char** argv) {
 
     // The world (fixture "world"): AIs, the message bus roster, and the open tabs in v1's order.
     World w;
-    const JsonValue* world = fixture.find("world");
     int setup_fails = 0;
-    for (const JsonValue& ai : world->find("ais")->array_val)
-        if (const auto st = eng.bus().add_ai(ai.string_val); !st.ok) {
-            std::fprintf(stderr, "SETUP add_ai %s: %s\n", ai.string_val.c_str(), st.message.c_str());
+    // Replace the engine's automatic primary tabs with precisely the fixture tabs.
+    const auto initial = eng.bus().snapshot();
+    for (const auto& session : initial.sessions) {
+        if (const auto st = eng.bus().archive_session(session.id); !st.ok) {
+            std::fprintf(stderr, "SETUP archive %s: %s\n", session.ai_name.c_str(), st.message.c_str());
             ++setup_fails;
         }
+    }
     for (const auto& [ai, names] : world->find("roster")->object_val)
         for (const JsonValue& name : names.array_val)
             if (const auto st = eng.bus().add_outside_endpoint(ai, name.string_val); !st.ok) {
@@ -242,14 +282,32 @@ int main(int argc, char** argv) {
         (void)t.get_int("tab", tab);
         const std::string ai = str(t, "ai");
         std::uint64_t id = 0;
-        if (const auto st = eng.bus().open_session(ai, id); !st.ok) {
+        if (const auto st = eng.bus().open_session(ai, id, {}, "local", true); !st.ok) {
             std::fprintf(stderr, "SETUP open_session %s: %s\n", ai.c_str(), st.message.c_str());
+            ++setup_fails;
+            continue;
+        }
+        drivers::SessionConfig driver;
+        driver.session_id = std::to_string(id);
+        driver.ai_name = ai;
+        driver.harness = drivers::Harness::Mock;
+        driver.binary = "/bin/mock";
+        driver.project_dir = base.string();
+        auto started = eng.drivers().create_or_update_session(driver);
+        if (started.is_ok()) started = eng.drivers().start_driver(driver.session_id);
+        if (!started.is_ok()) {
+            std::fprintf(stderr, "SETUP driver %s: %s\n", driver.session_id.c_str(), started.message().c_str());
             ++setup_fails;
         }
         w.tabs[static_cast<int>(tab)] = id;
         w.tab_ai[static_cast<int>(tab)] = ai;
     }
 
+    if (setup_fails != 0) {
+        eng.close();
+        fs::remove_all(base, ec);
+        return 2;
+    }
     int passed = 0, failed = 0;
     for (const JsonValue& step : fixture.find("steps")->array_val) {
         const std::string id = str(step, "id");
@@ -259,7 +317,12 @@ int main(int argc, char** argv) {
             if (const JsonValue* turn = event->find("turn_started")) {
                 std::int64_t tab = 0;
                 (void)turn->get_int("tab", tab);
-                (void)eng.bus().dispatch_session(w.tabs[static_cast<int>(tab)]);
+                const auto report = eng.bus().dispatch_session(w.tabs.at(static_cast<int>(tab)));
+                if (!report.status.ok || report.delivered_messages == 0) {
+                    std::fprintf(stderr, "EVENT %s: no delivery: %s %s\n", id.c_str(),
+                                 report.status.message.c_str(), report.failure_detail.c_str());
+                    ++failed;
+                }
             }
             if (const JsonValue* duty = event->find("duty")) {
                 const std::string state = str(*duty, "state");

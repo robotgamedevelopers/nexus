@@ -4,7 +4,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <map>
 
 namespace nexus::app::drivers {
 
@@ -45,7 +44,7 @@ std::string fmt_tokens(std::uint64_t n) {
     std::uint64_t tenths = 0;
     char unit = 'k';
     if (n >= 999950u) {
-        tenths = (n + 50000u) / 100000u;
+        tenths = n / 100000u + (n % 100000u >= 50000u);
         unit = 'M';
     } else {
         tenths = (n + 50u) / 100u;
@@ -61,12 +60,17 @@ std::string fmt_cost(double usd) {
     if (!std::isfinite(usd) || usd < 0.0) return "$0.00";
     if (usd == 0.0) return "$0.00";
     if (usd >= 0.01) {
-        const auto cents = static_cast<std::uint64_t>(std::floor(usd * 100.0 + 0.5));
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "$%llu.%02llu",
-                      static_cast<unsigned long long>(cents / 100u),
-                      static_cast<unsigned long long>(cents % 100u));
-        return buf;
+        // Keep v1's rounded cents even when they exceed uint64_t.
+        const double cents = std::floor(usd * 100.0 + 0.5);
+        char buf[320]; // Up to 309 decimal digits for a finite double.
+        if (!std::isfinite(cents)) {
+            std::snprintf(buf, sizeof(buf), "$%.0f.00", usd);
+            return buf;
+        }
+        std::snprintf(buf, sizeof(buf), "$%03.0f", cents);
+        std::string cost(buf);
+        cost.insert(cost.size() - 2, ".");
+        return cost;
     }
     const auto ten_k = static_cast<std::uint64_t>(std::floor(usd * 10000.0 + 0.5));
     if (ten_k == 0) return "<$0.0001";
@@ -81,8 +85,10 @@ std::string fmt_cost(double usd) {
 }
 
 std::string quota_text(unsigned minutes, std::string_view model, double used_percent) {
+    if (minutes == 0) return "at its usage limit";
+    if (!std::isfinite(used_percent) || used_percent < 0.0) return {};
     const std::string span = span_label(minutes);
-    const int pct = std::max(0, std::min(100, static_cast<int>(std::floor(used_percent + 0.5))));
+    const int pct = static_cast<int>(std::round(std::min(100.0, used_percent)));
     std::string label = model.empty() ? span : (span + " " + std::string(model));
     return label + " " + std::to_string(100 - pct) + "% left";
 }
@@ -125,7 +131,7 @@ std::string meter_line(const std::optional<SessionMeter>& meter) {
         }
     }
     if (!rows.empty()) {
-        std::sort(rows.begin(), rows.end(), [](const MeterQuota& a, const MeterQuota& b) {
+        std::stable_sort(rows.begin(), rows.end(), [](const MeterQuota& a, const MeterQuota& b) {
             return a.minutes != b.minutes ? a.minutes < b.minutes : a.model < b.model;
         });
         std::string qs = "quota ";
@@ -184,45 +190,25 @@ bool account_has_fallback_credits(Harness harness, bool account_has_fallback) {
     return harness == Harness::Antigravity || account_has_fallback;
 }
 
-// Match v1 conversation.star. Show the most-used quota window. Claude
-// requires a weekly reading and may also supply per-model percentages.
+// A zero-minute limit marker isn't a reading. Preserve genuine zero values
+// and keep arbitrary provider text off the card.
 std::string format_usage_report(Harness harness, const std::optional<SessionMeter>& meter) {
-    if (!meter.has_value()) return {};
-    std::vector<MeterQuota> shown;
+    if (!meter) return {};
+    int primary = -1;
+    int fable = -1;
     for (const auto& q : meter->quota) {
-        if (std::isfinite(q.used_percent) && q.used_percent >= 0.0) shown.push_back(q);
-    }
-    if (shown.empty()) return {};
-    const auto used = [](const MeterQuota& q) { return static_cast<int>(std::min(100.0, q.used_percent)); };
-    std::vector<std::string> lines;
-    if (harness == Harness::Claude) {
-        int weekly = -1;
-        std::map<std::string, int> models;
-        for (const auto& q : shown) {
-            if (q.model.empty()) {
-                if (q.minutes == 10080u) weekly = std::max(weekly, used(q));
-            } else {
-                auto [it, fresh] = models.emplace(q.model, used(q));
-                if (!fresh) it->second = std::max(it->second, used(q));
-            }
+        if (!q.minutes || !std::isfinite(q.used_percent) || q.used_percent < 0.0) continue;
+        const int used = static_cast<int>(std::min(100.0, q.used_percent));
+        if (harness != Harness::Claude || (q.minutes == 10080u && q.model.empty())) {
+            primary = std::max(primary, used);
+        } else if (q.model == "Fable") {
+            fable = std::max(fable, used);
         }
-        if (weekly < 0) return {};
-        lines.push_back("Weekly " + std::to_string(weekly) + "% used");
-        for (const auto& [model, pct] : models) {
-            std::string label;
-            for (const char c : model) {
-                if (std::string_view(R"(\`*_[]<>)").find(c) != std::string_view::npos) label.push_back('\\');
-                label.push_back(c);
-            }
-            lines.push_back(label + " " + std::to_string(pct) + "% used");
-        }
-    } else {
-        int most = 0;
-        for (const auto& q : shown) most = std::max(most, used(q));
-        lines.push_back("Usage " + std::to_string(most) + "% used");
     }
-    std::string out = "**Usage**";
-    for (const auto& line : lines) out += "\n" + line;
+    if (primary < 0) return {};
+    std::string out = harness == Harness::Claude ? "**Usage**\nWeekly " : "**Usage**\nUsage ";
+    out += std::to_string(primary) + "% used";
+    if (fable >= 0) out += "\nFable " + std::to_string(fable) + "% used";
     return out;
 }
 
@@ -234,7 +220,7 @@ std::string zero_quota_window(Harness harness, bool account_has_fallback, const 
         return a.minutes != b.minutes ? a.minutes < b.minutes : a.model < b.model;
     });
     for (const auto& q : rows) {
-        if (q.used_percent < 100.0) continue;
+        if (!std::isfinite(q.used_percent) || q.used_percent < 100.0) continue;
         if (!q.model.empty() && (model.empty() || !contains_insensitive(model, q.model))) continue;
         return quota_text(q.minutes, q.model, q.used_percent);
     }

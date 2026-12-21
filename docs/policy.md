@@ -273,7 +273,7 @@ cmd-enter, cmd-shift-enter"): a command is local, with no queue to send nor AI t
 `prompt_key` treats Command-Enter and Command-Shift-Enter on one as Enter, once at its top (`_slash_command`: a Nexus
 command, a window command or a removed one), and a command added later gets all three with nothing more. The bindings a
 typed command makes (`/account`, `/model` and `/effort` alone) take the three chords (`ui_keys` `submit`, `queue` and
-`force_send`), and the window's own ops that needed Enter itself (`sign_out`, `close_session`) take any of the three
+`force_send`), and the window's `sign_out` operation accepts any of the three
 (`policy_unit_slash_send_keys`). A `/` line that is no command is a prompt and keeps every row of the LOCKED table.
 The prompt handler receives `signed_out` and can return `clear_local` to clear the active
 AI's visible history and draft. The window can bind a key to `["replace_draft", text]`.
@@ -1422,9 +1422,8 @@ handler answers `/close` with the client-only operation `close`. With two live s
 plays the close cue and sends the server a `Close` action naming the session, then an ensure for the tab's AI; on the
 AI's last live session it does what `/clear` typed does instead. The server decides: it closes an idle session (none
 while the AI works in it or prompts wait in it, nor the primary conversation), keeps its transcript, never reuses its
-id, and frees its place under the limit on sessions. Enter on `/close confirm` (client `config.json`'s
-`close_session` `confirm` rewords it) returns the client-only operation `close_session`, the same close with no
-last-session rule.
+id, and frees its place under the limit on sessions. The only argument accepted by `/close` is
+`all`. Any other argument leaves the draft in place and shows the usage hint. Nothing goes to the AI.
 
 `/new` and `/terminal` are Command-N and Command-T typed (Glenn, 2026-12-08). The stock prompt handler answers
 `/new` with the client-only operation `new_session`, its `text` the words after it when there are any (at most 1024

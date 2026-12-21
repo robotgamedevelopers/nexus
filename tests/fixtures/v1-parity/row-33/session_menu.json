@@ -2,7 +2,7 @@
   "row": 33,
   "what": "The session menu under the AI's tab, from the keyboard. Rows are the AI's live sessions newest first; `shown` is the row of the session the tab shows; `lit` the row with the light. Command-Up/Down open it lit one step from the shown row (Down the next, Up the previous), each press after moves the light, wrapping at both ends (session_menu_wrap_sessions, shipped true). Enter or Command-Enter shows the lit session and closes it; Escape or Command-Escape closes it with nothing changed; any other key is taken and does nothing; Command-N and Command-W pass (the menu closes and the binding runs, Command-W on the lit row).",
   "drive": {
-    "module": "scripts/views/workspace.star",
+    "module": "scripts/views/sessions.star",
     "fn": "session_menu_key",
     "args": "[menu {open, lit}, key, row_count, shown_row (null: none), wrap]",
     "result": "{open, lit, chosen (row picked, else null), passed (window intent that runs after the menu closed, else null), archive_lit (row Command-W archives, else null)}"

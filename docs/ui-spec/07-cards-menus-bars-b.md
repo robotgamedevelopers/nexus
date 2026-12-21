@@ -44,11 +44,11 @@ of row 0 and bottom of the last row at `account_menu.radius` (inner edges and mi
 | `account_menu.hover_fill` / `hover_opacity` | "#86c5ff" / 0.5 |
 | `account_menu.mark` / `mark_ink` | "✓" / "#86c5ff" |
 | `account_menu.tab_move_threshold` | 12 |
-| `account_menu.dialog_text_em` | 16 (used by v1.0.35's toolkit `accountDialog` Accounts list to truncate labels; unused once migrated to the selection dialog in v2, 7.12) |
+| `account_menu.dialog_text_em` | 16. Accounts list labels including the current mark fit this cap and the card interior (7.12) |
 
 ## 7.16 Session menu
 
-While the session menu (or the touch account menu 7.15, or the compact phone menu 7.18) is open on the active tab, zero
+While the session menu (or the touch account menu 7.18, or the compact phone menu 7.20) is open on the active tab, zero
 caret and zero selection highlight are drawn in the prompt window; dismissing the menu on the same tab restores prompt
 focus, caret, and prior selection (R248).
 
@@ -65,9 +65,9 @@ On a desktop, one click (not the second press of a double-click) on the already-
 has two live sessions or more, nothing lit. A touch screen with a hardware keyboard opens it by the keys (R017); there
 any finger press closes it. It does not open over a modal (a selection dialog, a rounded modal, the help sheet).
 
-**Rows.** A round light, half a tab-label em across, in a column one em wide (fixed); its colour is 06's (6.11:
-steady at `kBreathLevels - 1`; Build this: align Working/Idle/Lost and out-of-credits trying/at-rest with the state cursor, R035, R257 (`CreditsCheck` retired in v1.0.43)). Then
-the session's `/name`, harness name, first prompt name, or the first non-empty line of its **first** non-slash,
+**Rows.** A round light, half a tab-label em across, in a column one em wide (fixed). Its colour follows the cursor
+look (6.11, #1322). Use scanner ink with selected fill as fallback for a pulse, cursor red for red and tab ink
+otherwise. Then the session's `/name`, harness name, first prompt name, or the first non-empty line of its **first** non-slash,
 non-opening prompt, at most 48 characters (fixed), cut with "…", or "new session" (02). The mark on the shown
 session. Picking a row calls `FrameHost::switchSession` (`#1047`) so `mirror.show` and `mirror.apply` populate the
 new session completely on its first frame with no empty/Lost flash.
@@ -78,10 +78,12 @@ new session completely on its first frame with no empty/Lost flash.
 |---|---|
 | Up / Down, Command-Up / Command-Down | move the light one row; past the last row it goes to the first and back (R227, superseding R131); a held key steps on repeat (R133) |
 | Enter, Command-Enter | show the lit session and close (even while `Command` stays held, `#1049`) |
-| Escape, Command-Escape | close, nothing changes (even while `Command` stays held, `#1049`); Build this: return to `menu.homeTab` after following across tabs (`followSessionMenu` at `view.cpp:10106` currently overwrites `homeTab`) |
+| Escape, Command-Escape | dismiss the menu and restore the tab and session shown when it opened, even while Command stays held (#1049) |
 | Command-N, Command-W, tab keys (`session_menu_passes`) | close the menu and act on its tab; Command-W asks about the lit session (7.10) (R136) |
 | plain Left / Right, typing, paste, every other key | nothing (R134) |
 
+Remember the original tab and session once, when the menu opens. Following the menu across several tabs
+leaves that starting point unchanged. Enter commits the highlighted choice. Escape cancels the preview.
 While Command stays held after the menu was open, a tab key selects its tab as always and the menu opens under the
 next AI tab selected, its shown session lit (R135); releasing Command (the key left of the space bar: Alt on a PC, R162) ends the following.
 
@@ -227,15 +229,14 @@ launch and after the back chevron, and a back bar at the top of each tab.
  back bar:  | <      Rowan       |
 ```
 
-**List.** A column clipped to the screen, left aligned, rows 0.25 line pitch apart, padded 0.5 line pitch top and
-bottom and 1 at the sides (fixed), centred while it fits and scrolled by the finger when not. Rows: the tabs ordered by
-`phone.menu_kinds` (each kind in strip order, unlisted kinds last), each 1.9 line pitches tall (fixed); then "New
-terminal" while terminals can open, then "Hide mode" (marked `account_menu.mark` in `mark_ink` while on). No tabs: one
-line saying the server sends them once reached. Line pitch here is the C++ `style::kLinePitch` (fixed).
+**List.** Rows follow `phone.menu_kinds` in strip order within each kind, unlisted kinds last.
+The column is clipped, left aligned and centred while it fits. Drag to scroll a longer list. Show tabs,
+then "New terminal" while terminals can open, then "Hide mode" (marked `account_menu.mark` in `mark_ink` while on).
+With no tabs, show one line saying the server sends them once reached.
 
-**Back bar.** A back chevron (icon only) at the left, inset 0.5 line pitch; the tab's title centred on the window in the
-Heading role, clear of the chevron by 0.5 + 2.2 line pitches on both sides (fixed), cut with "…". The title anchors the
-touch account menu.
+**Back bar.** The chevron sits on the left. Centre the Heading title on the window, reserving
+`phone_back_edge` plus `phone_back_size` on each side. Cut overflow with “…” and anchor the touch account
+menu to the title. Multiply each geometry value below by the current text zoom (`src/phone_layout.h`).
 
 **Keys inside.** Tab and Shift-Tab move through the rows and the chevron; Enter or Space activates (11.3). A tap: a tab
 row selects it and leaves the list; "New terminal" opens one and leaves; "Hide mode" toggles and stays; a tap that
@@ -246,10 +247,13 @@ tab is chosen.
 |---|---|
 | `phone.menu_kinds` | ["dashboard", "ai", "terminal"] |
 | `phone.voice` | True |
+| `ui_style.phone_menu_gap` / `phone_menu_side` / `phone_menu_vertical` | 9.94 / 39.76 / 19.88 |
+| `ui_style.phone_menu_row_height` / `phone_talk_bottom` | 75.544 / 49.699997 |
+| `ui_style.phone_back_edge` / `phone_bar_top` / `phone_back_size` | 19.88 / 9.94 / 87.472 |
 
 ## 7.21 Find bar
 
-A row over an AI tab's transcript for finding text: a field, a count and two step buttons. Not a modal. A `find_keys`
+A row over an AI tab’s transcript for finding visible text (4.7): a field, a count and two step buttons. Not a modal. A `find_keys`
 open chord on an AI tab with the prompt open shows it, focused, its text selected; another tab coming in front closes
 it.
 
@@ -286,12 +290,16 @@ keyboard is attached), the keys a phone keyboard lacks.
 A wrapping row, gap 4, padding 6 (fixed), of large buttons in that order (fixed), a spacer, then close. Key caps are
 disabled while the terminal is not running, while `close` stays enabled (Build this: swallow non-text `KeyDown` such as
 arrows and Escape while waiting or ended, instead of leaking them to focus navigation). esc, tab and the arrows send their key; ctrl latches Control for the next
-key (from the row or the keyboard), shown selected while latched; close ends the shell and closes the tab, as
-Command-W. **Keys inside.** Each cap is a key a hardware keyboard has. **Closes.** With the tab. **Sounds.** None.
+key (from the row or the keyboard), shown selected while latched. Close takes the same path as Command-W and plays the close cue once.
+Command-Shift-T restores a retained shell in its group position. Keep up to `terminal_undo_close_kept` (16)
+for `terminal_undo_close_seconds` (600), ending the oldest on overflow. End a shell immediately if either
+limit is zero or the terminal cannot be reopened. **Keys inside.** Each cap is a key a hardware keyboard has. **Closes.** With the tab. **Sounds.** Only the close cue.
 
 ## 7.23 Attachment tray
 
-Files and images waiting above the prompt to go with the next message (pasting them is 05's).
+Files and images wait above the prompt for the next message (05). Commands leave ready files staged (#1750).
+Bare queries can pass an upload. Changes wait in submission order. A nonempty `/goal` prompt and an
+unrecognized slash line carry attachments like other prompts.
 
 ```
  [img] [img] [doc] [⋯]  +2 more
@@ -317,8 +325,9 @@ None.
 
 ## 7.24 Voice and microphones (iOS)
 
-While `phone.voice`, the talk area at the bottom of the phone list (centred, padded 0.25, 1, 1.25, 1 line pitches,
-fixed) and a microphone at the right end of the prompt (hidden while the list shows or a picker has the input).
+While `phone.voice`, the talk area at the bottom of the phone list (centred, with
+`phone_menu_gap` above and between rows, `phone_menu_side` on both sides and `phone_talk_bottom` below,
+all scaled as in 7.20) and a microphone at the right end of the prompt (hidden while the list shows or a picker has the input).
 
 ```
    what was heard / the reply's last words

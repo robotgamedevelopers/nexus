@@ -265,6 +265,15 @@ Status GrokBatchState::submit(const JsonValue& raw_tasks, const JsonValue* limit
             out.submitted.push_back(add(std::move(t)).id);
             continue;
         }
+        const std::string effort = strip(str_field(item, "effort"));
+        if (effort.size() > 16 || effort.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos) {
+            BatchTask t = refused(tid, label, "effort " + py_repr(first_chars(effort, 16, cut)) + " is not an effort level",
+                                  "give an effort the model offers (low, medium, high, ...), or none for medium");
+            t.placement = placement;
+            t.model = model;
+            out.submitted.push_back(add(std::move(t)).id);
+            continue;
+        }
         const JsonValue* prompt = item.get("prompt");
         const std::string prompt_s = (prompt && prompt->is_string()) ? strip(*prompt->as_string()) : std::string();
         if (prompt_s.empty()) {
@@ -281,6 +290,7 @@ Status GrokBatchState::submit(const JsonValue& raw_tasks, const JsonValue* limit
         t.prompt = prompt_s;
         t.placement = placement;
         t.model = model;
+        t.effort = effort;
         t.state = TaskState::Queued;
         t.reason = "queued for dispatch";
         t.next_step = "automatic refill will start it when a slot opens";
@@ -412,6 +422,7 @@ JsonValue GrokBatchState::to_record(std::string_view conversation) const {
         o["label"] = t.label;
         o["placement"] = t.placement;
         o["model"] = t.model;
+        o["effort"] = t.effort;
         o["state"] = std::string(state_name(t.state));
         o["reason"] = t.reason;
         o["next_step"] = t.next_step;
@@ -459,6 +470,7 @@ std::vector<std::string> GrokBatchState::restore(const JsonValue& record) {
         t.label = str_field(item, "label");
         t.placement = str_field(item, "placement");
         t.model = str_field(item, "model");
+        t.effort = str_field(item, "effort");  // Absent in older ledgers.
         t.state = parse_state(str_field(item, "state")).value_or(TaskState::Cancelled);
         t.reason = str_field(item, "reason");
         t.next_step = str_field(item, "next_step");
@@ -950,9 +962,10 @@ JsonValue grok_permission_outcome(const JsonValue& params, std::string_view sess
 }
 
 GrokWorkerSession::GrokWorkerSession(std::string room, std::optional<McpCommand> mcp,
-                                     std::set<std::string> served_tools, std::string model, std::string prompt)
+                                     std::set<std::string> served_tools, std::string model, std::string prompt,
+                                     std::string effort)
     : room_(std::move(room)), mcp_(std::move(mcp)), served_tools_(std::move(served_tools)),
-      model_(std::move(model)), prompt_(std::move(prompt)) {}
+      model_(std::move(model)), prompt_(std::move(prompt)), effort_(std::move(effort)) {}
 
 std::string GrokWorkerSession::request(std::string_view method, JsonValue params) {
     awaiting_ = ++next_id_;
@@ -981,20 +994,9 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
     const auto method = msg.get_str("method");
     if (id && !id->is_null() && !method) {
         if (id->as_u64() != std::optional<std::uint64_t>(awaiting_)) return none;
-        if (const JsonValue* err = msg.get("error")) {
-            if (phase_ == Phase::Model) {  // a model the worker does not take: it runs on its own (v1 ignored it too)
-                JsonValue::Array parts;
-                JsonValue::Object text;
-                text["type"] = "text";
-                text["text"] = prompt_;
-                parts.emplace_back(std::move(text));
-                JsonValue::Object p;
-                p["sessionId"] = sid_;
-                p["prompt"] = JsonValue(std::move(parts));
-                phase_ = Phase::Prompt;
-                write_out.push_back(request("session/prompt", JsonValue(std::move(p))));
-                return none;
-            }
+        // Model and effort are independent best-effort settings in v1. A declined option
+        // leaves that profile default intact. Continue to the next option or the one prompt.
+        if (const JsonValue* err = msg.get("error"); err && phase_ != Phase::Model && phase_ != Phase::Effort) {
             phase_ = Phase::Done;
             return {Event::Kind::Failed, err->dump()};
         }
@@ -1025,7 +1027,18 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
                 }
                 [[fallthrough]];
             }
-            case Phase::Model: {
+            case Phase::Model:
+                if (!effort_.empty()) {
+                    JsonValue::Object p;
+                    p["sessionId"] = sid_;
+                    p["configId"] = "reasoning_effort";
+                    p["value"] = effort_;
+                    phase_ = Phase::Effort;
+                    write_out.push_back(request("session/set_config_option", JsonValue(std::move(p))));
+                    return none;
+                }
+                [[fallthrough]];
+            case Phase::Effort: {
                 JsonValue::Array parts;
                 JsonValue::Object text;
                 text["type"] = "text";
@@ -1383,7 +1396,7 @@ ProcessGrokWorkerHost::ProcessGrokWorkerHost(ProcessHost& host, HarnessLaunchSpe
 
 void ProcessGrokWorkerHost::start(const BatchTask& task) {
     Worker w;
-    w.session = std::make_unique<GrokWorkerSession>(room_, mcp_, served_tools_, task.model, task.prompt);
+    w.session = std::make_unique<GrokWorkerSession>(room_, mcp_, served_tools_, task.model, task.prompt, task.effort);
     HarnessLaunchSpec spec = spec_;
     spec.cwd = room_;
     const Status s = host_.spawn(spec, mcp_ ? preserve_fds_ : std::vector<int>{}, w.proc);

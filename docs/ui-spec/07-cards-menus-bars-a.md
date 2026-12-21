@@ -8,16 +8,14 @@ part names the slot), toolkit behaviour 11's.
 
 Every card is centred across and down the whole window, the tab strip included, at any size and whatever is scrolled
 (R116, R117). One function places them all: a layer over the whole window with its one child centred. The layer takes
-no pointer itself, so the strip under it still works where the card lets it (7.3). On iOS and Android, with `ui_flags.mobile_top_dialogs` on, `typedDialogStyle` places top-mounted modals (`modalCard`,
-`accountDialog` and `dialogCard`—fieldless modals as well as text-field cards) at the window's top (`dialog_inset` down),
-centred across, above the on-screen keyboard (`src/view.cpp:2023-2029`).
+no pointer itself, so the strip under it still works where the card lets it (7.3). On iOS and Android, with `ui_flags.mobile_top_dialogs` on, `modalStyle` selects
+top placement for the shared modal layer, including selection cards, above the on-screen keyboard.
+The top inset is `ui_style.dialog_inset` scaled by the current text zoom.
 
-Build this: every modal is one of two rounded cards nexus draws (R112, R113, R229): a list is the selection dialog
+Nexus draws two shared rounded cards (R112, R113, R229). A list uses the selection dialog
 (7.11, the model picker's card and keys), and a question or value request is the rounded modal (7.10), with a field
 where needed. No toolkit dialog (`prKitDialog`: title bar, close box, buttons; 11.5) is drawn, and a guard test
-refuses any modal that is not one of the two. In v1.0.35, `Load` (`#1045`) and `/account` (`account_modal`) are already
-migrated, while `secretDialog` (Vault), `accountDialog` (Accounts list) and `serverDialog` (Server) still use
-`dialogCard` (`prKitDialog`) and `limitPanel` still uses `prKitButton`s, with no guard test in `tests/` yet. A card
+refuses any modal that is not one of the two. The v1 guard is `noToolkitDialogs` in `tests/window/test_popups.cpp`. A card
 records its kind when drawn; the kinds Escape backs out of are the modals (`openModal()` returns `"archived"` for Load
 while `Load` registers `"account_selector"` in `View::popups`).
 
@@ -25,7 +23,7 @@ while `Load` registers `"account_selector"` in `View::popups`).
 |---|---|
 | `ui_flags.mobile_top_dialogs` | true |
 | (fixed) popup kinds | disconnected, refusal, account_selector, sign_in, account_dialog, account_modal, secret, server, lock, dashboard_failed, connecting, terminal_problem, no_tabs, help, modal |
-| (fixed) modal kinds | help, secret, server, account_dialog, account_modal, account_selector, modal, archived (`openModal()` kind for Load, 7.17) |
+| (fixed) modal kinds | help, secret, server, account_dialog, account_modal, account_selector, limit, modal, archived (`openModal()` kind for Load, 7.17) |
 
 ## 7.2 Look, dim and outline
 
@@ -36,8 +34,7 @@ wrapped; later lines are Body or BodySmall in the same ink.
 
 Every registered popup card and its painted controls are rounded (`roundPopups()`, `roundCard()`, `roundControls()` at
 `src/view.cpp:7958-8002, 10633`): the card at `message_card.radius`, and painted rows, fields and key pills at
-`message_card.selected_radius` (R020, R112). (`limitPanel`, rendered inside `Part::Footer` as `Part::CaptionBubble`,
-is not registered via `popupShown`.)
+`message_card.selected_radius` (R020, R112). The limit picker registers as `limit`. Its fallback caption stays in the footer.
 
 **Dim.** Under a card that dims, black at `message_card.backdrop_opacity` covers the window from the strip's bottom
 down; the strip stays clear and clickable. The help sheet dims the whole window at `help.dim`. The lock card has no
@@ -46,8 +43,7 @@ dim.
 **Outline.** A card that takes the person's input carries a solid ring inside its edge, the caret's orange lamp (06),
 breathing `transcript_style.modal_pulse_slowdown` times slower than the caret, held lit under reduced motion or with
 `transcript_style.idle_animations` false (R031, R115). It is `transcript_style.modal_outline_width` wide (0 draws none),
-copies the card's corners, sits over everything in the card and takes no pointer. Every card here has it except the
-limit offer.
+copies the card's corners, sits over everything in the card and takes no pointer. The limit picker shares this ring. Its footer caption has none.
 
 ```
  [ tab ][ tab ]                      strip: clear
@@ -66,7 +62,7 @@ Escape backs out one context at a time, the overlay last (R160); the one order i
 | card | keys that reach it | pointer |
 |---|---|---|
 | account selector family (`accountSelector`, including Load, 7.17) | `select_tab`, `account_action`, `account_picker`, `account_menu` and `Help` (`WindowCommand::Help`); Build this: swallow unbound shortcuts ahead of `route()` and check ahead of `disconnectedHolds` | the card and the strip; Build this: wheel scrolling over `accountSelector` (ignored in v1.0.35); the rest swallowed |
-| the selection dialogs not yet migrated off `prKitDialog` (accounts list 7.12, vault names 7.8) | Build this: the dialog's own (7.11); only `select_tab` (as pickers) | the card; wheel on the card; the rest swallowed (R229) |
+| selection dialogs for accounts (7.12), vault names (7.8) and limit offers (7.13) | Up and Down wrap, Enter chooses and Escape backs out | a row chooses and a press outside backs out |
 | rounded modals: ask card, the vault's other pages, server, policy modal | the card's own; no window binding | the card; a press outside backs out |
 | help sheet | its scroll keys and Escape | none, except tapping the header close pill (`[esc] Close`) on a touch screen with no keyboard (taps elsewhere do nothing, `#1046`) |
 | Disconnected card | plain Escape, `select_tab`, `open_terminal`, `close_terminal`, `close_tab`, `stop` | the strip only |
@@ -182,12 +178,14 @@ masked, focused, full width, one Body line plus `ui_style.bubble_padding_y` tall
 bar, close box or reveal.
 
 **Keys inside (R240).** Typing and pasting go into the centred masked field; **paste populates the pill without
-auto-closing** (unlike v1.0.35's immediate-submit paste). Pressing `Enter` (`ui_keys.confirm`) trims surrounding spaces
-and matched quote pairs ("…", '…', \`…\`, “…”, ‘…’; fixed) repeatedly and submits/saves if non-empty (empty does
-nothing). On save success, the ask card **closes immediately with no follow-up confirmation dialog** (no
+auto-closing**. Enter ignores a value that is empty after repeatedly stripping surrounding spaces, tabs,
+CR, LF and matching pairs of straight quotes, curly quotes or backticks (`askValue`). The sign-in code uses
+that stripped value. For a vault write the emptiness check leaves the original input intact for 7.8.
+A separate server secret prompt strips only the outer spaces, tabs, CR and LF (`SecretPrompt::submit`).
+On save success, the ask card **closes immediately with no follow-up confirmation dialog** (no
 `VaultPage::Message` / `"Stored..."` card), wipes secret bytes, and **returns keyboard focus directly to the active chat
-prompt** (`Composer`). On save failure (or a code the server refuses), the ask card **stays open with the error line**
-(scrubbing any echoed secret bytes) so the person can edit or retry. For AI-initiated `nexus_secrets(action="set", name=...)`,
+prompt** (`Composer`). On vault save failure the ask card **stays open with the error line**
+(scrubbing any echoed secret bytes) so the person can edit or retry. A sign-in code closes the field on submission and a refusal asks again. For AI-initiated `nexus_secrets(action="set", name=...)`,
 only `stored` or `cancelled`/`refused` returns to the caller — never raw secret bytes (R241).
 The ask card is the rounded modal (7.10) with a field: the pattern every modal that asks for a value follows (R229).
 **Closes.** Save success; Escape; a press outside. **Sounds.** `sounds.dialog` on show; `sounds.confirm` on save;
@@ -199,23 +197,18 @@ The account's stored secrets, opened by `/secrets` (not listed in help). `/secre
 one; `/secrets set NAME` is the ask card with `ui_text.vault_enter_value`. A bad form says `ui_text.secrets_usage`; no
 vault, `ui_text.secrets_needs_account`.
 
-Build this (R229): migrate all Vault pages off `prKitDialog` (`dialogCard` in `src/view.cpp:7203-7242`) so no title
-bar, close box or toolkit buttons are drawn:
+Vault uses the shared cards (R229).
 
-- **Names** becomes the selection dialog (7.11): heading vault-title ("account: what", `what` being `ui_text.vault_title`),
-  then a row per name in the server's order, the first lit at opening; none, `ui_text.vault_empty` as its one line.
-  It scrolls and wraps as every selection dialog does, with `sounds.dialog`/`step`/`confirm`/`cancel` (in v1.0.35,
-  Names uses `prKitButton`s inside `dialogCard`, prints `asking->why`, and omits `sounds.step` and outside-close
-  `sounds.cancel`).
-- **Read** and **Waiting** become the rounded modal (7.10): the heading vault-title with the name (Read)
-  or `ui_text.vault_title`, then on Read the value as "••••••••" (fixed) with `ui_text.secret_reveal` under it as a
-  line, not a button: holding a press on the card shows the value while held (Rowan, 2026-12-05, under R229; in
-  v1.0.35 Read uses a `prKitButton` inside `dialogCard`). Waiting has the heading alone. Under **R240**, secret saves
+- **Names** uses the selection dialog (7.11) under the account and vault title. Show the names in server
+  order with the first lit. Up and Down wrap. Without names the rounded modal shows `ui_text.vault_empty`.
+- **Read** uses the rounded modal (7.10) with the account and entry name above a pill showing "••••••••".
+  Press and hold the pill to reveal the value. Release to mask it again. Waiting shows the vault heading.
+  Under **R240**, secret saves
   have **no** follow-up `Message` confirmation card: save success closes AskCard directly back to the chat prompt, while
   save failure keeps AskCard open inline with `ui_text.vault_save_failed` / error text so the user can retry (read
   errors still surface `vault_failed` / `vault_unavailable`).
 - **Set** trims clipboard padding from API keys only: a name `API_KEY` or ending in `_API_KEY` is saved without leading
-  or trailing ASCII whitespace, from a paste or typing alike; any other name is saved byte for byte (R266, v1.0.48, PR
+  or trailing spaces, tabs, CR or LF. Other names preserve every byte (R266, v1.0.48, PR
   #1132; v1 `src/frame_host.cpp`, test `tests/window/test_frames.cpp` through the native paste event). Not yet in v2
   code (`app/window/secret_dialog.cpp`): roadmap `t-v2-api-key-trim`.
 
@@ -236,15 +229,12 @@ dialog's on Names (7.11: `sounds.dialog` on show, `sounds.step` on a move, `soun
 ## 7.9 Server dialog (iOS, Android)
 
 Asks which server to connect to, at launch when no `--server`, client config or kept server names one, and from the
-`ui_text.change_server` control under the status line while a server is kept. Desktops never show it. Build this (R229): migrate the Server dialog off `prKitDialog` (`dialogCard` in `src/view.cpp:8084-8126`) onto the
-rounded modal (7.10) with a pill field, matching the ask card's pattern (7.7) at the window's top
-(`ui_flags.mobile_top_dialogs`), with no title bar, close box or buttons, and playing `sounds.cancel` on back out
-(in v1.0.35 it still uses `dialogCard` with width `ui_style.dialog_width`, a `PrKitControlSize_Sm` `prKitTextField`,
-and no `sounds.cancel` on outside/close dismissal).
+`ui_text.change_server` control under the status line while a server is kept. Desktops never show it. Server uses the
+rounded modal (7.10) with a pill field at the top of the window when `ui_flags.mobile_top_dialogs` is set.
+It follows the ask card pattern (7.7) without a title bar, close box or buttons. Backing out plays `sounds.cancel`.
 
 ```
  +====================================+   top of the window on a phone
- ||             Server               ||   ui_text.server_title, Display, centred
  ||  Your login on the machine ...   ||   ui_text.server_description, Body
  ||  ( you@your-mac.tailnet.ts.net ) ||   pill field, email kind
  ||  (problem, BodySmall, notice)    ||
@@ -260,7 +250,7 @@ reason. `ui_text.change_server` has no key (R210, R211; 10.10).
 **Closes.** Backing out (Escape, press outside) closes only when a server is kept; with none it opens again
 next frame. **Sounds.** `sounds.confirm` on Enter; `sounds.cancel` on back out.
 
-## 7.10 Policy modals: archive_session and logout
+## 7.10 Policy modals for archive, clear and logout
 
 Every question the window asks is one card declared in Starlark (`modals` in window.star, each declaration over the
 defaults) and drawn by one piece of code (R113). This card is the rounded modal: every question in the window, and
@@ -283,7 +273,8 @@ Every other key does nothing; a press on the card does nothing. **Closes.** Ente
 its own cue (`own_cue`) plays only that (R179, R217). Backing out plays `sounds.cancel` (`cancel_cue`; Build this: honour `cancel_cue: false` on Escape too, which
 `dismissModal` at `view.cpp:10509` ignores in v1.0.35); `open_cue` plays `sounds.modal_open` on show.
 
-Shipped declarations:
+The shipped `_modals` in `policy/rules/client/window.star` includes the field and display cards
+`server`, `secret`, `vault` and `vault_entry` (7.7–7.9). The confirmation cards follow.
 
 - `archive_session`: "Archive {session}?", `{session}` the session's label as the session menu shows it, else
   `ui_text.session_unnamed` (02), and nothing else (R221). Command-W on an AI tab whose AI has two live sessions or
@@ -291,13 +282,16 @@ Shipped declarations:
   `sounds.session_close` (R148, R149, R180). With the session menu open it asks about the lit session (R136). Enter
   archives; Escape cancels. It plays `sounds.modal_open` on show, and Enter plays `sounds.select` alone, its
   `accept_cue`, with no close cue beside it (R217).
+- `clear_session` asks "Clear {session}?" on Command-W when the only live session is dirty. Enter runs
+  `/clear` and preserves the draft. Escape cancels. Typed `/close` on the last session clears without asking. A clean last session clears immediately. The cues match archive
+  (`tests/window/test_session_menu.cpp`).
 - `logout`: `ui_text.sign_out_title` + " of {account}?". Enter on a draft of `/logout` with a server asks it and clears
   the draft; without a server the line `ui_text.connect_sign_out` shows. Enter logs the AI out; a failure shows
   `ui_text.logout_failed` under the transcript.
 
 | key | value |
 |---|---|
-| `modals` | by id, over the shipped two |
+| `modals` | by id, over the seven shipped declarations |
 | (defaults) `lines`, `fields` | [] each |
 | (defaults) `own_cue`, `cancel_cue`, `open_cue`, `accept_cue`, `title_align` | False, True, False, "confirm", "center" |
 | `modals.archive_session` | `action` "archive_session", `accept_cue` "select", `open_cue` True |
@@ -308,7 +302,7 @@ Shipped declarations:
 One centred list of the AI's accounts, used three ways: the signed-out card, the `/account` card, and the model and
 effort pickers (7.19). This card, with the model picker's keys, is the selection dialog: every list the window offers in
 a modal is drawn and keyed as it (R229): the pickers here and in 7.19, Load (7.17), the accounts list (7.12) and the
-vault's names (7.8). Each names its rows, its heading and what Enter does; the look, the scrolling, the wrapping, the
+vault's names (7.8) and limit offers (7.13). Each defines its rows, heading and Enter action. The look, scrolling, wrapping,
 keys, the pointer and the sounds are this section's. Sign-in is this picker (R122): Enter on an account switches to it, signing it in first if needed
 (R124). The card is dark: `message_card.fill` with `message_card.ink`. A switch, by the card or typed, changes only the
 session it is made in, the one the tab shows; the AI's other sessions, every other tab and the AI's default account
@@ -343,8 +337,9 @@ in a scroll container so mouse-wheel scrolling works over `accountSelector`, R22
 it wraps. Unlit rows: Caption at `unselected_weight`, inverse tone, one line, never cut (11.10). No accounts: the
 signed-out card does not show; the `/account` card shows `ui_text.no_linked_accounts`.
 
-**Keys inside** (`account_picker_keys`): ArrowUp / ArrowDown light the previous / next account, wrapping; Enter picks the
-lit one; Escape backs out (the signed-out card is then dismissed for that account and tab). The wheel scrolls the
+**Keys inside** (`account_picker_keys`): ArrowUp / ArrowDown move only the highlight, wrapping at the ends.
+Keep native keyboard focus and the selected account unchanged during preview. Enter picks the lit row.
+Escape discards the preview (the signed-out card is then dismissed for that account and tab). The wheel scrolls the
 rows. No other key switches the account (R080). Typing does nothing in a selection dialog. With `sign_in_on_select`, every pick signs in first if needed, then switches; off, a pick only switches.
 A click or tap on a row picks it; a press elsewhere below the strip is swallowed and does not close the card.
 **Closes.** A pick, Escape, the tab leaving the front, a secret ask. **Sounds.** `sounds.dialog` on show;
@@ -367,18 +362,16 @@ opens sign-in, keeping the draft; no Escape, no sound.
 
 ## 7.12 Accounts list
 
-Build this (R229): migrate the Accounts list off `prKitDialog` (`accountDialog` `!slotPicker()` at `src/view.cpp:7742,
-7774-7804`) onto the selection dialog (7.11), listing the AI's signed-in accounts (current marked `account_menu.mark`
+The Accounts list uses the selection dialog (7.11), listing the AI's signed-in accounts (current marked `account_menu.mark`
 and lit at opening), then `ui_text.sign_in_another`, headed `ui_text.account_title`, with no title bar, no close box
 and no `prKitMenu` rows. It opens from the touch account menu's rows (7.18), and is refused off an AI's tab
-(`ui_text.open_ai_account`) or with no roster (`ui_text.account_switch_pending`, `ui_text.connect_choose_account`). In
-v1.0.35 it still renders inside `dialogCard` (`prKitMenu` / `prKitMenuItem`), truncates labels with
-`account_menu.dialog_text_em`, omits `sounds.dialog`/`step`/`cancel`, and closes silently on the current row.
+(`ui_text.open_ai_account`) or with no roster (`ui_text.account_switch_pending`, `ui_text.connect_choose_account`).
+Labels fit the card interior and `account_menu.dialog_text_em`, including the current mark. Truncate with “…” when needed.
 
 ```
   .  +============================+  .
   .  ||         Account          ||  .   heading (Display)
-  .  ||  ( glenn@example.com ✓ ) ||  .   lit at opening: the current account
+  .  ||  ( ✓ glenn@example.com ) ||  .   lit at opening: the current account
   .  ||  Log in to a new account…||  .
   .  +============================+  .
 ```
@@ -393,12 +386,12 @@ A pick, Escape, the tab changing, a secret ask. **Sounds.** The selection dialog
 ## 7.13 Limit offer
 
 The choice when the subscription runs out mid-request: switch to another account, or drop to a lower model, on an AI tab
-while the server offers a choice for the shown session. Build this: the offer is a selection dialog (7.11) with two rows,
-the account first, then the model, and no buttons (Rowan, 2026-12-05, under R229; in v1.0.35 `limitPanel` still draws
-`prKitButton`s inside `Part::Footer` / `Part::CaptionBubble`). Up / Down move the light, wrapping; Enter takes the lit
-choice and the dialog goes that frame (R121); Escape closes it with the offer left open.
-`limit_choice_keys.account` and `.model` still take a choice directly. With no connection, or while a choice waits, it
-shows no rows. **Sounds.** The selection dialog's (7.11).
+while the server offers a choice for the shown session. The selection dialog (7.11) lists only choices with both a
+target and a label, account before model. A new offer starts on the first row. Up and Down wrap. Enter takes
+the lit choice and the dialog goes that frame (R121). Escape or an outside press leaves the offer pending.
+`limit_choice_keys.account` and `.model` still take a choice directly. The footer shows the offer text alone
+when disconnected, waiting for a choice to complete, lacking usable options, showing an ask or account picker,
+or after dismissal of that offer. **Sounds.** The selection dialog's (7.11).
 
 ```
  +==================================+
@@ -464,9 +457,10 @@ the sheet (R228), so Essentials lists `/help` (the one way to open help) and AI 
 **Keys inside.** `ui_keys.dismiss` (Escape) closes. ArrowUp/Down scroll one line (a row line
 plus `row_gap`); PageUp/PageDown and Space/Shift-Space a page (the viewport less a line); Home/End and
 Command-Up/Down the top / bottom; the wheel scrolls; anything else does nothing (all fixed). A mouse click does nothing (Build this: guard `helpInput` with `!keyboard.repeat`, omitted at `view.cpp:10579-10581`).
-`/help` typed while the sheet shows closes it too (Rowan, 2026-12-05, under R229); on a touch screen with no hardware
+While the sheet is open, it consumes typing, including `/help`. The draft stays unchanged.
+On a touch screen with no hardware
 keyboard, tapping inside the header close pill (`[esc] Close`, `view.help.closeKey`) acts as Escape while taps
-outside or elsewhere do nothing (`view.cpp:10598-10621`). **Closes.** Escape or `/help`. **Sounds.** None on open; `sounds.cancel` on close.
+outside or elsewhere do nothing (`view.cpp:10598-10621`). **Closes.** Escape or its touch equivalent. **Sounds.** None on open; `sounds.cancel` on close.
 
 | key | value |
 |---|---|

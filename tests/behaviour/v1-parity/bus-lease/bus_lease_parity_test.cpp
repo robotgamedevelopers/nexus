@@ -3,8 +3,8 @@
 // Drives tests/fixtures/v1-parity/bus-lease/timeline.tsv (its README says each action and the v1 source lines each
 // expectation comes from) against v2 with a fake clock: case 01 through the engine's RPC surface (bus.send,
 // bus.status) with a live mock driver, cases 02 and 03 through the bus's driver contract (a driver that takes a
-// message and confirms its turn later). v1 never gives a message again because time passed; v2's
-// BusOptions::pending_lease_ms (600000 ms) does (state.md H3), so case 02 is expected to fail on v2 until the port.
+// message and confirms its turn later). Case 02 crosses the old ten-minute lease boundary and confirms
+// the original attempt an hour after dispatch. Elapsed time alone must never cause redelivery.
 //
 // No real time, sockets or network: ManualClock, MemoryStoreBackend, MockProcessHost. Synthetic names only.
 // Usage: bus_lease_parity_test [fixture-dir]   (default: NEXUS_V1_PARITY_BUS_LEASE_DIR from the build)
@@ -220,7 +220,7 @@ void run_contract_case(const std::vector<Step>& steps) {
     bus::ManualClock clock(kT0);
     bus::BuiltinSecretScanner scanner;
     ScriptedSink sink;
-    bus::BusEngine b(store, clock, scanner, sink);   // default BusOptions: pending_lease_ms 600000
+    bus::BusEngine b(store, clock, scanner, sink);
     std::uint64_t alpha_sid = 0, beta_sid = 0;
     if (!b.init_home(kGuid).ok || !b.add_ai("alpha").ok || !b.add_ai("beta").ok ||
         !b.open_session("alpha", alpha_sid, "main").ok || !b.open_session("beta", beta_sid, "main", "local", true).ok) {
@@ -244,7 +244,12 @@ void run_contract_case(const std::vector<Step>& steps) {
         } else if (s.action == "dispatch") {
             const std::size_t before = sink.taken.size();
             const bus::DispatchReport rep = b.dispatch_session(beta_sid);
-            (void)rep;
+            // A failed dispatch must not satisfy a zero-delivery assertion by accident.
+            const bool expect_failure = sink.next == bus::WakeDeliveryOutcome::Kind::FailedStart;
+            if (expect_failure ? (rep.status.ok || rep.status.code != "wake_failed") : !rep.status.ok) {
+                verdict(s, rep.status.ok ? "expected wake_failed" : rep.status.code + ": " + rep.status.message);
+                continue;
+            }
             verdict(s, "given=" + std::to_string(sink.taken.size() - before));
         } else if (s.action == "confirm") {
             const bus::Status st = b.confirm_vendor_turn(beta_sid, sink.first_attempt(ids[s.arg]), "vt-confirmed");

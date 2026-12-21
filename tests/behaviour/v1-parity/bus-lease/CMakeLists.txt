@@ -1,6 +1,5 @@
 # v1 parity, bus-lease: at-most-once bus delivery across the delivery lease (state.md H3).
-# Fixture: tests/fixtures/v1-parity/bus-lease. Expected to FAIL on v2 until the lease port lands (label v1parity).
-# Added from the top-level CMakeLists.txt's UNIFIED branch: add_subdirectory(tests/behaviour/v1-parity/bus-lease)
+# Fixture: tests/fixtures/v1-parity/bus-lease. Registered by the v1-parity suite under NEXUS_V1_PARITY_TESTS.
 add_executable(v1parity_bus_lease_test bus_lease_parity_test.cpp)
 target_link_libraries(v1parity_bus_lease_test PRIVATE nexus_app_engine)
 target_compile_definitions(v1parity_bus_lease_test PRIVATE

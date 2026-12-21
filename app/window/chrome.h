@@ -74,7 +74,12 @@ struct ChromeConfig {
     bool mobile_full_width_replies = true;
     bool is_ipados = false;
     bool can_open_terminal = true;
-    bool show_overlay_clock = true;
+    bool show_overlay_clock = true;  // desktop only
+    // An absent override uses the local desktop calendar. An empty string hides it.
+    std::optional<std::string> clock_text;
+    float clock_margin_left = 16.0f;
+    float clock_margin_right = 22.4f;
+    std::string account_caption;  // selected tab only
 };
 
 struct TabState {
@@ -114,6 +119,17 @@ struct TabRect {
     std::uint32_t unread_count = 0;
 };
 
+struct ClockBudget {
+    float margin_left;
+    float margin_right;
+    float width;
+    float lane_after;
+};
+
+ClockBudget budget_clock(float lane, float selected_width, float advance,
+                         float margin_left, float margin_right) noexcept;
+float reveal_offset(float previous, float left, float right, float lane_width) noexcept;
+
 struct StripLayout {
     bool visible = false;
     float header_height = 0.0f;
@@ -129,7 +145,19 @@ struct StripLayout {
     float plus_w = 0.0f;
     bool show_drop_marker = false;
     float drop_marker_x = 0.0f;
+    // Full pill bounds in window coordinates, including offscreen siblings.
     std::vector<TabRect> tabs;
+    float lane_x = 0.0f;
+    float lane_width = 0.0f;
+    float scroll_offset = 0.0f;
+    float scroll_range = 0.0f;
+    float clock_width = 0.0f;
+    std::string clock_text;
+    float account_x = 0.0f;
+    float account_width = 0.0f;
+    std::string account_caption;
+
+    TabRect clipped_tab(const TabRect& tab) const noexcept;
 };
 
 enum class VoiceBarPhase : std::uint8_t {
@@ -216,6 +244,7 @@ public:
     const TabState* find_tab(std::uint64_t tab_id) const noexcept;
     const DragReorderState& drag_state() const noexcept { return drag_; }
 
+    void scroll_by(float delta) noexcept;
     StripLayout compute_layout(const ChromeConfig& cfg, float viewport_w, SafeInsets safe, FormFactor ff) const;
 
 private:
@@ -231,6 +260,13 @@ private:
     std::vector<ClosedEntry> undo_stack_;
     std::uint64_t active_tab_id_ = 0;
     DragReorderState drag_;
+    struct LaneState {
+        float offset = 0.0f;
+        float width = 0.0f;
+        float selected_right = 0.0f;
+        std::uint64_t selected_id = 0;
+    };
+    mutable LaneState lane_;  // last displayed strip, independent of tab/session content
 };
 
 ResponsiveMetrics compute_responsive_metrics(const ChromeConfig& cfg,

@@ -24,10 +24,9 @@ What the window draws comes from four layers, each over the one below (glossary,
 - Merge: an object in the layer merges into the object below key by key, recursively; anything else (string, number,
   boolean, list) replaces the value below whole. The AI directory (`nova-friends.json` beside the bundle) goes into
   `config.nova_ais` before the merge.
-- An applied bundle replaces the packaged rules whole and stays in force across new builds, so its owner gets no new
-  release's rule or default changes until they apply again. The layer sits over whatever rules are current, so a
-  person who changes only values stays on vanilla.
-- All of it is per machine, in that machine's client home (`~/.nexus/client`; `%USERPROFILE%` on Windows;
+- An applied bundle replaces packaged rules whole and survives upgrades until replaced or removed. A linked server
+  shares its applied client bundle with compatible windows (1.6). It never distributes its packaged fallback.
+- Each window keeps its files in its own client home (`~/.nexus/client`; `%USERPROFILE%` on Windows;
   `$HOME/Library/Application Support/.nexus/client` on iOS and iPadOS; `<app files dir>/.nexus/client` on Android). The
   layer is not kept in git or shared across machines; `nexus_ui` reaches only the layer on the server's own machine
   (1.3).
@@ -37,7 +36,7 @@ What the window draws comes from four layers, each over the one below (glossary,
 1. **The person's own change**: into their layer, by their AI with the `nexus_ui` tool (1.3, R222). It touches no
    repository and no one else.
 2. **A change to vanilla** (the owner's requests while nexus is built): an edit of `policy/rules/` or the code,
-   landed by pull request the same day, never left on one machine; applying it locally only previews it (R199).
+   landed by pull request the same day, never left on one machine; a local preview on the server’s machine can reach linked windows (1.6, R199).
 3. **A change the layer cannot hold**: a new rule (a binding no setting offers, a different decision in
    `window.star`) is a Starlark edit, in vanilla by pull request or in the person's own rules applied as a bundle. A
    behaviour the C++ lacks (a window command that does not exist) is a code change and a new build.
@@ -135,12 +134,12 @@ The first part of a key is one of the window's top-level config keys: exactly th
 `process_wall`, `credits` and the rest) are refused: "\"<part>\" is not a setting of the window. The window's
 settings are: ...". Server behaviour is server policy, applied on the server's machine.
 
-**The whole-map trap.** 25 window keys are not in `config.json`; their default is the second argument of
+**The whole-map trap.** 27 window keys are not in `config.json`; their default is the second argument of
 `config.get` in `window.star`: `account_auto_label`, `account_picker_keys`, `account_shortcuts`, `clear_draft_keys`,
 `command_help`, `help`, `hide_mode_keys`, `limit_choice_keys`, `lock_idle_minutes`, `modals`, `phone`,
 `prompt_commands`, `prompt_selection_shortcuts`, `reload_dashboard_keys`, `reorder_tabs`, `repeating_keys`,
 `session_menu_passes`, `show_tabs`, `tab_groups`, `tab_navigation`, `tab_navigation_wrap`, `tab_reorder`, `tab_types`,
-`transcript_scroll_keys`, `window_keys`. Setting one sub-key of these replaces the whole default with a one-entry map,
+`terminal_undo_close_kept`, `terminal_undo_close_seconds`, `transcript_scroll_keys`, `window_keys`. Setting one sub-key of a map here replaces the whole default with a one-entry map,
 and every other entry stops working; the validator does not catch it. Set the whole value: the default (from the
 part that owns the key) with the change in it. Object-valued keys in `config.json` merge field by field and are safe to set one field at a time; list-valued keys
 in `config.json` (such as `hide_when_apps_open`, `notification_quiet_ais`, `hidden_notice_fragments`,
@@ -182,7 +181,14 @@ not validated before the window reads them.
 
 ## 1.6 Going live, and refusals
 
-A change is live within a quarter second plus one compile: the window's policy reader checks the bundle, the AI
+**Linked windows.** The window advertises `ui-bundle` and its applied stamp at connection. The server reads its
+client bundle at startup and within a second of changes. It sends differing rules over the authenticated link.
+The window checks them off the frame thread with its own layer and validator. Success replaces the applied file
+by rename and the policy reader adopts it live. A concurrent local edit wins. Failure keeps the old file and rules,
+records the refused stamp and reason in the verdict and client log, and draws nothing. Removing the server’s
+bundle stops distribution and leaves each window’s last accepted copy in place. See [the protocol](../../src/sync/ui_bundle.h).
+
+**Local files.** Changes take a quarter second at most plus one compile. The policy reader checks the bundle, the AI
 directory and the layer every 250 ms (fixed), compiles a change off the frame thread, and the next frame drawn after
 that uses it whole, never half old and half new. With nothing animating, that is the next frame anything asks for.
 Unchanged bytes are not compiled again; a set refused once is not retried until its files change.
@@ -232,7 +238,7 @@ In the person's layer, `nexus_ui` refuses a change to the locked keys below (R22
 rule in `locked`. A `set`, `unset` or `undo` of a locked key, or of a key under one, is refused with "<key> is locked:
 <rule>. Only the owner changes a locked rule."; one of a parent holding a locked key (`ui_keys`, `ui_style`,
 `ui_flags`) is refused with "<key> holds <locked key>, which is locked: <rule>. Set <key>'s other fields one at a time,
-as <key>.<field>." The lock is the tool's: a hand edit of `ui-layer.json` or an applied bundle is not checked for it.
+as <key>.<field>." These tool checks do not apply to bundles. Hand edits have the dashboard restriction below.
 
 | locked key | the rule `show` names |
 |---|---|
@@ -250,8 +256,10 @@ as <key>.<field>." The lock is the tool's: a hand edit of `ui-layer.json` or an 
 | `ui_style.zoom_step` | the text scale moves in steps of 0.1 |
 | `ui_style.zoom_min` | the text scale goes from 0.5 upward |
 | `ui_scroll` | scrolling is like Safari on macOS, with the owner's tuning |
+| `dashboards` | dashboard scripts and styles belong to the trusted client profile |
 
-Each rule's text ends with the AGENTS.md section it comes from, in parentheses. The rest of the owner's rules (the
+Each rule names its AGENTS.md section in parentheses except `dashboards`, which cites `docs/ui-configuration.md`.
+The layer reader also refuses `dashboards` in hand-edited settings. The rest of the owner's rules (the
 "Prompts and sending" table's `ui_keys.force_send`, `sounds.hold`, `sounds.send`, `sounds.nudge`,
 `transcript_style.scanner_*`, Command-Escape in `window_keys`) bind vanilla and are not locked in the layer.
 
@@ -288,12 +296,12 @@ settings: the window refuses it: <the generic reason, 1.5>. Nothing changed; the
 edit `fill` in `config.json`.
 
 **"Command-K should open a terminal."** `window_keys` (part 10) maps chords to `tab_1`..`tab_10`, `zoom_in`,
-`zoom_out`, `open_terminal`, `new_session`, `previous_session`, `next_session`, `close_tab`, `archived_sessions`,
+`zoom_out`, `open_terminal`, `reopen_terminal`, `new_session`, `previous_session`, `next_session`, `close_tab`, `archived_sessions`,
 `stop`; it is a whole-map key (1.4), so set it whole: the shipped map with Command-K added. The value is the map as
 JSON text:
 
 ```
-nexus_ui {"action": "set", "key": "window_keys", "who": "sam", "value": "{\"Command+1\":\"tab_1\",\"Command+2\":\"tab_2\",\"Command+3\":\"tab_3\",\"Command+4\":\"tab_4\",\"Command+5\":\"tab_5\",\"Command+6\":\"tab_6\",\"Command+7\":\"tab_7\",\"Command+8\":\"tab_8\",\"Command+9\":\"tab_9\",\"Command+0\":\"tab_10\",\"Command+=\":\"zoom_in\",\"Command+Shift++\":\"zoom_in\",\"Command+-\":\"zoom_out\",\"Command+T\":\"open_terminal\",\"Command+N\":\"new_session\",\"Command+ArrowUp\":\"previous_session\",\"Command+ArrowDown\":\"next_session\",\"Command+W\":\"close_tab\",\"Command+L\":\"archived_sessions\",\"Command+Escape\":\"stop\",\"Command+K\":\"open_terminal\"}"}
+nexus_ui {"action": "set", "key": "window_keys", "who": "sam", "value": "{\"Command+1\":\"tab_1\",\"Command+2\":\"tab_2\",\"Command+3\":\"tab_3\",\"Command+4\":\"tab_4\",\"Command+5\":\"tab_5\",\"Command+6\":\"tab_6\",\"Command+7\":\"tab_7\",\"Command+8\":\"tab_8\",\"Command+9\":\"tab_9\",\"Command+0\":\"tab_10\",\"Command+=\":\"zoom_in\",\"Command+Shift++\":\"zoom_in\",\"Command+-\":\"zoom_out\",\"Command+T\":\"open_terminal\",\"Command+Shift+T\":\"reopen_terminal\",\"Command+N\":\"new_session\",\"Command+ArrowUp\":\"previous_session\",\"Command+ArrowDown\":\"next_session\",\"Command+W\":\"close_tab\",\"Command+L\":\"archived_sessions\",\"Command+Escape\":\"stop\",\"Command+K\":\"open_terminal\"}"}
 -> The window on <machine> (<home>): {"entry":{...,"key":"window_keys",...},"ok":true,"text":"window_keys: the shipped default -> {\"Command+-\":\"zoom_out\",...,\"Command+W\":\"close_tab\"}."}
 ```
 

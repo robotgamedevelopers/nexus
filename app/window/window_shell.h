@@ -53,6 +53,11 @@ enum class TabMenuKind : std::uint8_t {
     AccountServerDialog,
 };
 
+struct ArchivedSession {
+    std::uint64_t id = 0;
+    std::string label;
+};
+
 struct SessionArchiveTarget {
     std::uint64_t session_id = 0;
     std::string label;
@@ -98,12 +103,35 @@ public:
                                                std::string brief);
     void on_ai_turn_finished(std::uint64_t session_id);
     [[nodiscard]] Status select_tab(std::uint64_t tab_id, double now_sec);
+    // Notification targets are live session IDs, independent of the active tab.
+    [[nodiscard]] bool show_notification_session(std::uint64_t session_id, double now_sec);
+    // The host supplies actual overlay visibility and keyboard ownership. Zero means no View.
+    [[nodiscard]] std::uint64_t attention_view(bool overlay_visible, bool has_keyboard) const noexcept;
     // The authoritative live sessions for one AI tab, in menu order. Empty means no active session.
     [[nodiscard]] Status set_tab_sessions(std::uint64_t tab_id, std::vector<std::uint64_t> session_ids);
     const std::vector<std::uint64_t>* tab_sessions(std::uint64_t tab_id) const noexcept;
     [[nodiscard]] Status select_session(std::uint64_t tab_id, std::uint64_t session_id, double now_sec);
     [[nodiscard]] Status step_session(std::uint64_t tab_id, int direction, double now_sec = 0.0, bool wrap = true);
     std::uint64_t pending_session(std::uint64_t tab_id) const noexcept;
+    void cancel_session_selection();
+
+    // Listing returns a complete snapshot. The host selects the restored
+    // session only after authoritative confirmation.
+    using LoaderListFn = std::function<Status(std::uint64_t, std::vector<ArchivedSession>&)>;
+    using LoaderRestoreFn = std::function<Status(std::uint64_t, std::uint64_t)>;
+    void set_session_loader_handlers(LoaderListFn list, LoaderRestoreFn restore);
+    [[nodiscard]] Status open_session_loader(std::uint64_t tab_id, bool clear_draft = false);
+    bool session_loader_open() const noexcept;
+
+    // Only the host can authorize the switch. Preview never changes keyboard
+    // focus, the selected account, or the conversation.
+    struct AccountChoice {
+        std::string id;
+        std::string label;
+    };
+    using AccountSubmitFn = std::function<bool(std::uint64_t session_id, const std::string& account_id)>;
+    [[nodiscard]] Status open_account_menu(std::vector<AccountChoice> choices,
+                                           std::string_view selected, AccountSubmitFn submit);
     [[nodiscard]] Status commit_session_selection(std::uint64_t tab_id, double now_sec);
     [[nodiscard]] Status close_tab(std::uint64_t tab_id, double now_sec);
     [[nodiscard]] Status undo_close_tab(double now_sec, std::uint64_t* out_id = nullptr);
@@ -139,6 +167,11 @@ public:
     using ArchiveSubmitFn = std::function<bool(std::uint64_t, std::uint64_t)>;
     void set_session_archive_handlers(ArchiveTargetFn target, ArchiveSubmitFn submit);
     bool archive_question_open() const noexcept;
+
+    void show_help(std::vector<HelpRow> rows);
+    bool help_open() const noexcept { return help_.has_value(); }
+    float help_scroll() const noexcept { return help_ ? help_->scroll : 0; }
+    void scroll_help(float delta) noexcept;
 
     // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
     [[nodiscard]] Status open_tab_menu(std::uint64_t tab_id, TabMenuKind kind);
@@ -184,6 +217,7 @@ public:
     void update_composing_text(std::string_view text, std::size_t offset, std::size_t caret);
     void clear_composing_text() noexcept;
     bool transcript_find_open() const noexcept;
+    const TranscriptFindBar* active_transcript_find() const noexcept;
     bool insert_transcript_find_text(std::string_view text);
     UiAction key_press(const KeyEvent& ev, double now_sec);
 
@@ -244,6 +278,10 @@ public:
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionAgentsRecord* agents_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionStatusRecord* session_status_for(std::uint64_t session_id) const noexcept;
+    bool has_unread_prompts(std::uint64_t session_id) const noexcept {
+        const auto it = prompt_queues_.find(session_id);
+        return it != prompt_queues_.end() && !it->second.prompts.empty();
+    }
     [[nodiscard]] std::optional<SessionStatusBanner> session_status_banner_for(std::uint64_t session_id) const;
     [[nodiscard]] std::optional<SessionStatusBanner> active_session_status_banner() const;
     [[nodiscard]] bool tab_has_error(std::uint64_t tab_id) const noexcept;
@@ -277,6 +315,7 @@ private:
     ReplyImageCache images_;
     UiAudioEngine audio_;
     WidgetRenderer renderer_;
+    std::optional<HelpSheet> help_;
     std::uint64_t rendered_tab_id_ = 0;
     std::uint64_t prompt_drag_tab_ = 0;
     std::uint64_t prompt_drag_session_ = 0;
@@ -295,6 +334,15 @@ private:
     };
     std::optional<TranscriptDrag> transcript_drag_;
     SessionTranscript* active_viewport_transcript() noexcept;
+    void sync_transcript_find();
+    struct SavedFind {
+        std::string query;
+        std::size_t selection_anchor = 0;
+        std::size_t caret = 0;
+        bool focused = false;
+        bool open = false;
+    };
+    std::map<std::uint64_t, SavedFind> session_find_;
     std::optional<TranscriptFindBar> transcript_find_;
     std::uint64_t transcript_find_tab_ = 0;
     std::uint64_t transcript_find_session_ = 0;
@@ -322,6 +370,16 @@ private:
         std::string title;
     };
 
+    struct SessionLoader {
+        std::uint64_t tab_id;
+        std::vector<ArchivedSession> rows;
+        std::size_t highlighted = 0;
+        std::size_t first_visible = 0;
+    };
+    std::optional<SessionLoader> session_loader_;
+    LoaderListFn loader_list_;
+    LoaderRestoreFn loader_restore_;
+    UiAction commit_session_load(std::uint64_t id, double now_sec);
     ArchiveTargetFn archive_target_;
     ArchiveSubmitFn archive_submit_;
     std::optional<PendingArchive> pending_archive_;
@@ -371,6 +429,23 @@ private:
     std::map<std::uint64_t, TabMenuKind> tab_menus_;
     std::map<std::uint64_t, std::vector<std::uint64_t>> tab_sessions_;
     std::map<std::uint64_t, std::uint64_t> pending_sessions_;
+    struct SessionMenuOrigin {
+        std::uint64_t tab_id;
+        std::uint64_t session_id;
+    };
+    std::optional<SessionMenuOrigin> session_menu_origin_;
+    void follow_session_menu(bool forward, double now_sec);
+    struct AccountMenuState {
+        std::uint64_t tab_id;
+        std::uint64_t session_id;
+        std::vector<AccountChoice> choices;
+        std::size_t selected;
+        std::size_t highlighted;
+        AccountSubmitFn submit;
+    };
+    std::optional<AccountMenuState> account_menu_;
+    bool account_menu_active() const noexcept;
+    UiAction commit_account_choice(double now_sec);
 
     WidgetTree live_tree_;
     WidgetTree overlay_tree_;

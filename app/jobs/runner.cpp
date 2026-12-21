@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstdlib>
 #include <thread>
 #if defined(_WIN32)
@@ -31,6 +32,8 @@ const char* ended_outcome_name(EndedOutcome outcome) {
         case EndedOutcome::asked_unknown: return "asked, outcome unknown";
         case EndedOutcome::left_running: return "still running, left by nexus";
         case EndedOutcome::driver_unknown: return "unknown";
+        case EndedOutcome::task_driver_ended: return "task driver ended";
+        case EndedOutcome::task_driver_exited: return "task driver exited";
     }
     return "unknown";
 }
@@ -266,32 +269,71 @@ void promote_later(EndedSessionState& st) {
         push_capped(st.updates, st.overflow_count, l);
     }
     st.later_updates.clear();
+    st.overflow_count += st.later_overflow;
+    st.later_overflow = 0;
+}
+
+std::string notice_time(std::int64_t seconds) {
+    const auto t = static_cast<std::time_t>(seconds);
+    std::tm utc{};
+#if defined(_WIN32)
+    if (gmtime_s(&utc, &t) != 0) return "unknown time";
+#else
+    if (!gmtime_r(&t, &utc)) return "unknown time";
+#endif
+    char text[32];
+    if (!std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &utc)) return "unknown time";
+    return text;
 }
 
 std::string format_line(const EndedWorkLine& l) {
     std::ostringstream o;
-    o << "- " << l.label;
-    if (l.pid > 0) o << " (pid " << l.pid << ")";
-    o << ": ";
+    const auto at = notice_time(l.at_unix);
+    if (l.outcome != EndedOutcome::driver_unknown && l.outcome != EndedOutcome::task_driver_ended &&
+        l.outcome != EndedOutcome::task_driver_exited) {
+        o << l.label;
+        if (l.pid > 0) o << " (pid " << l.pid << ")";
+        o << ": ";
+    }
     switch (l.outcome) {
         case EndedOutcome::ended:
-            o << "nexus asked it to stop at " << l.at_unix << ", and it was gone";
-            if (l.verified_at_unix > 0) o << " at " << l.verified_at_unix;
+            o << "ended: nexus asked it to stop at " << at << ", and it was gone";
+            if (l.verified_at_unix > 0) o << " at " << notice_time(l.verified_at_unix);
             break;
         case EndedOutcome::finished_on_own:
-            o << "finished on its own before " << l.at_unix;
+            o << "finished on its own before " << at;
             break;
         case EndedOutcome::asked_unknown:
-            o << "nexus asked it to stop at " << l.at_unix << "; outcome unknown";
+            o << "nexus asked it to stop at " << at << " (" << (l.detail.empty() ? "SIGTERM" : l.detail)
+              << "); outcome unknown";
             break;
         case EndedOutcome::left_running:
-            o << "still running at " << l.at_unix << ", left running by nexus";
+            o << "unknown: still running at " << at << ", left running by nexus (it left its job's group, "
+                 "or is nexus's own); check it before starting it again";
             break;
         case EndedOutcome::driver_unknown:
-            o << "your previous driver, and the background programs and sub-agents it ran: unknown";
+            if (l.pid > 0 || (!l.label.empty() && l.label != "previous driver")) {
+                o << l.label;
+                if (l.pid > 0) o << " (pid " << l.pid << ")";
+                o << ": lost when nexus restarted at " << at << "; outcome unknown";
+                break;
+            }
+            o << "your previous driver, and the background programs and sub-agents it ran: unknown. nexus did "
+                 "not see that driver end (the server ended without ending it: a crash, a kill, a power loss "
+                 "or a failed swap), so it cannot say whether any of it still runs, or how it ended; check "
+                 "before starting anything again";
+            break;
+        case EndedOutcome::task_driver_ended:
+        case EndedOutcome::task_driver_exited:
+            if (l.unnamed_tasks)
+                o << l.unnamed_tasks << (l.unnamed_tasks == 1 ? " unnamed sub-agent or task" : " unnamed sub-agents or tasks");
+            else o << "sub-agent or task \"" << l.label << "\"";
+            o << " of your harness: "
+              << (l.outcome == EndedOutcome::task_driver_ended ? "nexus ended its driver" : "its driver exited by itself")
+              << " at " << at << "; outcome unknown";
             break;
     }
-    if (!l.detail.empty()) o << " (" << l.detail << ")";
+    if (!l.detail.empty() && l.outcome != EndedOutcome::asked_unknown) o << " (" << l.detail << ")";
     if (l.is_update) o << " (an update: newer evidence than an earlier notice gave)";
     return o.str();
 }
@@ -313,6 +355,7 @@ Status EndedWorkTracker::note_session_ended(const std::string& session_id, const
     for (const EndedWorkLine& l : lines) push_capped(st.pending_lines, st.overflow_count, l);
     if (st.carried_notice_id != 0) {
         st.repeated = true;
+        st.repeated_after_driver_end = true;
         st.carried_notice_id = 0;
     }
     st.arrived = false;
@@ -347,6 +390,7 @@ Status EndedWorkTracker::adopt_across_swap(const std::set<std::string>& adopted_
         }
         if (st.carried_notice_id != 0) {
             st.repeated = true;
+            st.repeated_after_driver_end = false;
             st.carried_notice_id = 0;
             changed = true;
         }
@@ -371,7 +415,7 @@ Status EndedWorkTracker::record_newer_evidence(const std::string& session_id, En
     EndedSessionState& st = get_or_create(session_id);
     update.is_update = true;
     if (st.carried_notice_id != 0) {
-        push_capped(st.later_updates, st.overflow_count, update);
+        push_capped(st.later_updates, st.later_overflow, update);
     } else {
         push_capped(st.updates, st.overflow_count, update);
     }
@@ -394,15 +438,30 @@ Status EndedWorkTracker::write_notice(const std::string& session_id, std::uint64
 
     std::ostringstream oss;
     oss << "[nexus: notice ended-work-" << out_notice_id
-        << ", what became of your previous driver's background work. nexus started none of it again for you, and "
-           "reading this starts nothing";
-    if (st->repeated) oss << "; possibly repeated (nexus restarted before it was confirmed)";
-    oss << "]\n";
-    for (const EndedWorkLine& l : st->pending_lines) oss << format_line(l) << "\n";
-    for (const EndedWorkLine& u : st->updates) oss << format_line(u) << "\n";
-    if (st->overflow_count > 0) {
-        oss << "(" << st->overflow_count << " older ended-work lines omitted; see server audit log)\n";
+        << ", what became of your previous driver's background work";
+    if (st->repeated) {
+        oss << "; possibly repeated ("
+            << (st->repeated_after_driver_end ? "its driver ended" : "nexus restarted")
+            << " before it was confirmed)";
     }
+    oss << ". nexus started none of it again for you, and reading this starts nothing; start again only what "
+           "you still need, after checking that it is not still running:";
+    auto visible = st->pending_lines;
+    for (const auto& update : st->updates) {
+        auto prior = std::find_if(visible.begin(), visible.end(), [&](const auto& line) {
+            return update.pid > 0 && line.pid == update.pid && line.label == update.label;
+        });
+        if (prior != visible.end()) *prior = update;
+        else visible.push_back(update);
+    }
+    // The omission summary itself occupies one of the sixteen visible lines.
+    std::size_t skip = 0;
+    if (st->overflow_count || visible.size() > kMaxEndedWorkLines) {
+        if (visible.size() >= kMaxEndedWorkLines) skip = visible.size() - kMaxEndedWorkLines + 1;
+        oss << "\n- " << st->overflow_count + skip << " more, earlier: in nexus-server's log";
+    }
+    for (; skip < visible.size(); ++skip) oss << "\n- " << format_line(visible[skip]);
+    oss << "]\n\n";
     out_block = oss.str();
 
     Status s = persist(*st);
@@ -434,6 +493,7 @@ Status EndedWorkTracker::confirm_notice(const std::string& session_id, std::uint
     st->active_notice_id = 0;
     st->arrived = false;
     st->repeated = false;
+    st->repeated_after_driver_end = false;
     promote_later(*st);
     Status s = persist(*st);
     if (!s.ok()) return s;

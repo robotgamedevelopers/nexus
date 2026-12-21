@@ -177,20 +177,23 @@ void put_v1_entry(V1BinWriter& w, const V1Entry& e) {
     frame.u8(e.kind);
     frame.u8(e.closed ? 1u : 0u);
     frame.str(e.text);
-    if (e.kind == 2 && (e.account_email_end != 0 || e.detail_start != 0 || e.answer || e.compaction)) {
+    // A v1 timestamp follows all earlier fields of that kind, including defaults.
+    const bool timed = e.at_ms != 0 && (e.kind <= 3 || e.kind == 5);
+    if (e.kind == 2 && (e.account_email_end != 0 || e.detail_start != 0 || e.answer || e.compaction || timed)) {
         frame.u32(e.account_email_end);
-        if (e.detail_start != 0 || e.answer || e.compaction) frame.u32(e.detail_start);
-        if (e.answer || e.compaction) frame.u8(e.answer ? 1u : 0u);
-        if (e.compaction) frame.u8(1u);
-    } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer)) {
+        if (e.detail_start != 0 || e.answer || e.compaction || timed) frame.u32(e.detail_start);
+        if (e.answer || e.compaction || timed) frame.u8(e.answer ? 1u : 0u);
+        if (e.compaction || timed) frame.u8(e.compaction ? 1u : 0u);
+    } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer || timed)) {
         frame.str(e.bus_prompt);
-        if (e.peer) frame.u8(1u);
-    } else if (e.kind == 1 && (e.continues || e.peer)) {
+        if (e.peer || timed) frame.u8(e.peer ? 1u : 0u);
+    } else if (e.kind == 1 && (e.continues || e.peer || timed)) {
         frame.u8(e.continues ? 1u : 0u);
-        if (e.peer) frame.u8(1u);
-    } else if (e.kind == 3 && e.peer) {
-        frame.u8(1u);
+        if (e.peer || timed) frame.u8(e.peer ? 1u : 0u);
+    } else if (e.kind == 3 && (e.peer || timed)) {
+        frame.u8(e.peer ? 1u : 0u);
     }
+    if (timed) frame.u64(e.at_ms);
     w.bytes(frame.out());
 }
 
@@ -223,6 +226,7 @@ bool get_v1_entry(V1BinReader& r, bool framed, V1Entry& e) {
     } else if (e.kind == 3 && in.ok() && !in.done()) {
         e.peer = (in.u8() == 1u);
     }
+    if ((e.kind <= 3 || e.kind == 5) && in.ok() && !in.done()) e.at_ms = in.u64();
     return in.ok() && cl <= 1u;
 }
 
@@ -1441,12 +1445,25 @@ Status parse_v1_server_config(std::string_view text, V1ServerSettings& out) {
             else if (val == "off") out.mock_provider = false;
             else return Status::Corrupt("server/config: mock-provider must be on or off");
         } else if (key == "dashboard") {
-            const auto dsp = val.find_first_of(" \t");
+            std::string_view entry = val;
+            std::string_view id;
+            // Only a leading id= token is metadata. The label can contain id= too.
+            if (entry.substr(0, 3) == "id=") {
+                const auto end = entry.find_first_of(" \t");
+                if (end == std::string_view::npos || end == 3)
+                    return Status::Corrupt("server/config: dashboard needs id=<id> <url> <name>");
+                id = entry.substr(3, end - 3);
+                if (id.size() > 64 || id.find_first_not_of(
+                        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != std::string_view::npos)
+                    return Status::Corrupt("server/config: invalid dashboard id");
+                entry = trim_ws(entry.substr(end));
+            }
+            const auto dsp = entry.find_first_of(" \t");
             if (dsp == std::string_view::npos) return Status::Corrupt("server/config: dashboard needs <url> <name>");
-            const std::string_view url = val.substr(0, dsp);
-            const std::string_view name = trim_ws(val.substr(dsp + 1));
+            const std::string_view url = entry.substr(0, dsp);
+            const std::string_view name = trim_ws(entry.substr(dsp + 1));
             if (url.empty() || name.empty()) return Status::Corrupt("server/config: invalid dashboard entry");
-            out.dashboards.push_back({std::string(url), std::string(name)});
+            out.dashboards.push_back({std::string(url), std::string(name), std::string(id)});
         } else {
             return Status::Corrupt("server/config: unknown key \"" + std::string(key) + "\"");
         }

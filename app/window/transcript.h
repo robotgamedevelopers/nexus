@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -126,6 +127,7 @@ struct DraftState {
     std::size_t selection_anchor = 0;
     std::vector<QuotedImageRef> quoted_images;
     std::vector<std::string> quoted_text_blocks;
+    std::string held_text{};
 
     bool has_selection() const noexcept { return selection_anchor != caret; }
 };
@@ -164,6 +166,7 @@ enum class TranscriptBlockKind : std::uint8_t {
     CompactionBubble,
     OutOfCreditsBubble,
     ImageFallback,
+    ThematicBreak,
 };
 
 struct TranscriptBlock {
@@ -243,6 +246,7 @@ struct TranscriptEntry {
     bool peer = false;
     bool compaction = false;
     std::string text;
+    std::uint32_t account_email_end = 0;
 };
 
 // R254 (v1.0.42 8e89e925): Command-H hide mode and peer-talk visibility (`PeerShown`).
@@ -266,6 +270,32 @@ struct HideModeConfig {
         "Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"};
     bool show_tools = true;
     bool show_notices = true;
+    // Stock v1 transcript_style. Project tools once for paint, Find and copy.
+    std::map<std::string, std::string> tool_previews{
+        {"Read", "Read {filename}"},
+        {"read_file", "Read {filename}"},
+        {"Write", "Write {filename}"},
+        {"write_file", "Write {filename}"},
+        {"Edit", "Edit {filename}"},
+        {"MultiEdit", "Edit {filename}"},
+        {"NotebookEdit", "Edit {filename}"},
+        {"edit_file", "Edit {filename}"},
+        {"delete_file", "Delete {filename}"},
+        {"create_directory", "Create {filename}"},
+        {"ToolSearch", "Find tool {selection}"},
+        {"TaskStop", "Stop task"},
+        {"TaskGet", "Get task"},
+        {"TaskList", "List tasks"},
+        {"TaskOutput", "Read task output"},
+        {"TaskUpdate", "Update task"},
+        {"TaskCreate", "Create task"},
+        {"Monitor", "Monitor {tail_file}"},
+    };
+    std::map<std::string, std::string> tool_prompts{
+        {"Bash", "$ "},
+        {"Read", ""},
+    };
+    std::size_t work_lines = 3;
 
     bool hides_entry(const TranscriptEntry& e) const;
 };
@@ -370,13 +400,21 @@ public:
     void append_command_notice(std::string text,
                                bool is_answer = true,
                                std::string_view harness = {},
-                               const sync::SessionMeter* meter = nullptr);
+                               const sync::SessionMeter* meter = nullptr,
+                               std::uint32_t account_email_end = 0);
     void finish_ai_turn(std::uint64_t turn_id);
     void clear();
 
     void set_scroll_y(float y) noexcept;
     void scroll_to(float y, float max_y) noexcept;
     void jump_to_latest() noexcept;
+    bool following_latest() const noexcept { return following_latest_; }
+
+    // Session-local UI state. Entry indices refer to the unfiltered transcript.
+    void set_details_open(std::size_t index, bool open);
+    const std::set<std::size_t>& open_details() const noexcept { return open_details_; }
+    void set_hide_anchor(std::optional<std::size_t> index) noexcept { hide_anchor_ = index; }
+    std::optional<std::size_t> hide_anchor() const noexcept { return hide_anchor_; }
     bool has_unread_tail() const noexcept { return unread_tail_; }
     float scroll_y() const noexcept { return scroll_y_; }
 
@@ -525,6 +563,8 @@ private:
     std::uint64_t streaming_entry_id_ = 0;
     bool next_chunk_continues_ = false;
     std::string streaming_text_;
+    std::set<std::size_t> open_details_;
+    mutable std::optional<std::size_t> hide_anchor_;
     mutable float scroll_y_ = 0.0f;
     bool following_latest_ = true;
     bool unread_tail_ = false;
@@ -533,7 +573,7 @@ private:
 
 // Aurora's ceiling + R246 (v1.0.39 3e38ba32):
 // Cap child agents at kMaxChildAgents (4096) -> kMaxActiveAgents (4097), cap bar at 2/3 row width
-// (`scanner_share_percent = 66.666667`, matching AI reply text) reserving grey `+N` pill width, and
+// (`scanner_share_percent = 66.666667`, matching AI reply text) reserving the grey count pill, and
 // report `above = true` once drawn strip passes `100 - person_max_percent` (50% desktop).
 inline constexpr std::uint32_t kMaxChildAgents = sync::kMaxChildAgents;
 inline constexpr std::uint32_t kMaxActiveAgents = sync::kMaxActiveAgents;
@@ -561,7 +601,16 @@ KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
                                               float badge_width_pt = 0.0f,
                                               float person_max_percent = 50.0f) noexcept;
 
+struct ActivityStrip {
+    KnightRiderLayout layout;
+    std::string badge;
+    float badge_width = 0;
+};
+ActivityStrip layout_activity_strip(std::uint32_t agents, std::uint32_t children, float width,
+                                    float zoom, float share, float person_max);
+
 struct KnightRiderRenderState {
+    std::uint32_t child_count = 0;
     sync::CursorState cursor_state = sync::CursorState::None;
     sync::CursorLook look = sync::CursorLook::None;
     std::uint32_t requested_agents = 1;
@@ -582,7 +631,8 @@ class KnightRiderBar {
 public:
     void set_layout_policy(float scanner_share_percent, float person_bubble_max_percent) noexcept;
     void set_row_width(float row_width_pt, float zoom_k = 1.0f) noexcept;
-    void apply_sync_cursor(sync::CursorState state, std::uint32_t active_agents, bool suppressed_reset = false) noexcept;
+    void apply_sync_cursor(sync::CursorState state, std::uint32_t active_agents, bool suppressed_reset = false,
+                           std::uint32_t child_count = 0) noexcept;
     void apply_window_sync(const sync::WindowSync& win,
                            std::uint64_t session_id,
                            sync::LinkPhase phase,

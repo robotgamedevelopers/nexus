@@ -223,10 +223,11 @@ after 80 ms.
 On a phone (iPhone, Android at phone size) the window opens on a list of AIs (part 07). When the rows do not fit it
 scrolls under the finger as an iPhone list:
 
-- A press moving less than 10 px (fixed slop) is a tap on its row; past that it is a drag, the row's press is
-  cancelled, and the list follows the finger, rubber-banded past an end.
-- Let go faster than 50 px/s (fixed), it flings, keeping 0.998 of its speed a millisecond (fixed, the iPhone's normal
-  deceleration), and stops below 50 px/s. Speed is measured over the moves in the last 0.1 s (fixed).
+- A vertical movement below `ui_scroll.touch_slop` (10 px by default) leaves the row pressed. At the threshold
+  the drag cancels the press and the list follows the finger, rubber-banded past either end.
+- Release at or above `ui_scroll.fling_min_speed` (50 px/s by default) to fling. Speed decays by a fixed factor
+  of 0.998 per millisecond until below that threshold. The list samples recent moves over
+  `ui_scroll.velocity_window_seconds` (0.1 s by default). Holding still longer than that before lifting cancels the fling.
 - A fling reaching an end, or a release past one, springs back. A finger on a moving list catches it, and is no tap.
   When rows come and go the list stays in its new range.
 
@@ -242,19 +243,21 @@ back as `PanPhase::Coast` and `FingerScroll` do).
 Android gives a finger only as pointer events; nexus turns them into the same scroll events iOS makes, so one path
 scrolls the transcript, Dashboard, pickers and help under a finger:
 
-- **Track**: a finger moved less than the 10 px slop passes as it came, so a tap is a tap and a double tap quotes.
-- **Pan**: past the slop its pointer is cancelled and the content follows 1:1.
-- **Coast**: lifted at 50 px/s or faster, it coasts with 0.998 a millisecond until below 50 px/s (the 8.12 values).
+- **Track** forwards pointer events while vertical travel stays below `ui_scroll.touch_slop`.
+- **Pan** cancels the pointer at that threshold and follows the finger one for one.
+- **Coast** uses the live speed threshold and sampling window from 8.12 and the same fixed decay.
 - A finger on a coast stops it and is no press.
 
 It pans everywhere except over the phone's list (8.12). It knows nothing of ends; what scrolls bands at its own.
 
 ## 8.14 Tap slop
 
-How far a press may move and still be a tap: 10 px (fixed) everywhere. On a touch screen with no hardware keyboard,
-a tap outside the prompt's box ends editing and lowers the software keyboard; a move past the slop, a cancel, a scroll
-or a gesture is no tap, and a tap on a tab does not end editing. A tap on the prompt that raises the keyboard, the
-phone list and `TouchPan` use the same 10 px.
+`ui_scroll.touch_slop` defaults to 10 px. It applies to keyboard taps, the phone list and Android `TouchPan`.
+On a touch screen with no hardware keyboard, tapping outside the prompt ends editing and lowers the keyboard.
+Moving past the slop, cancelling, scrolling or gesturing prevents dismissal. Tapping a tab keeps editing active.
+
+Transcript links have a separate `ui_scroll.link_slop` (3 px by default). Moving farther than that on either
+axis cancels the pending link, even if the pointer returns before release.
 
 ## 8.15 Selection highlight
 

@@ -14,75 +14,77 @@ and effort of the session it is made from. `/name`, `/goal`, `/usage`, `/agents`
 or ask about the current session; `/load` opens Load for its AI. None changes nexus's configuration, which is
 done by talking with the person's AI (R213; part 01). This is a rule for vanilla nexus (R215): a fork or a person's customization may change it, and may add settings screens or configuring commands; nothing here is a rule a customization keeps.
 
-The person types a command as plain text (5.7) and presses Enter or Command-Enter. A nexus command never goes to the
+The person types a command as plain text (5.7). Enter, Command-Enter and Command-Shift-Enter all run it once.
+The command leaves held text and staged uploads alone. A nexus command never goes to the
 AI and runs in every state: out of credits, signed out, mid-turn (R154). When any slash command (`/model`, `/usage`,
 `/info`, `/agents`, etc.) executes while streaming `growing` AI text is already visible on screen, the visible `growing`
 text MUST be sealed/committed first so the command's output/notice always renders **below** text already shown (R243).
 A **window command** acts at once in the window; a **server command** goes up as the person's text and the server
-answers it in the transcript (R155). A `/` line that
-is not in `prompt_commands` (or `/help`) goes to the AI as a prompt, following `hold_on_enter` and every row of 5.7
+answers it in the transcript (R155). Unknown slash words follow the ordinary prompt and hold rules of 5.7
 with no notice (`#1023`). Words after a window command that make no sense give
 one short line under the transcript, and the draft stays.
 
 | Command | By | Does |
 |---|---|---|
 | `/help` | window | the help sheet (7.14); words after it ignored; the draft clears |
-| `/info`, `/usage` | server | the info card, the usage card (4.5); for Antigravity, `/usage` reports real Cloud Code / G1 quota (where available) plus live `SessionMeter` context and token counts instead of `"Antigravity does not report usage"` (R244) |
+| `/info` | server | the info card (4.5) |
+| `/usage` | server | Only `Usage x% used` for the highest reported percentage. Claude shows `Weekly x% used` and, when available, `Fable y% used`. Without a percentage draw nothing. No context, token counts or lookup diagnostics (supersedes R244) |
 | `/update` | server | updates all harnesses on the server (listed in help's AI group, `#1061`, `#1062`) |
-| `/agents` | server | one bubble holding one table, no heading line: the agents at work in the session now (matching the knight rider bar's total active count — shown up to `2/3` row width matching AI text + `+N` grey `CaptionBubble` overflow pill when clipped, R245, R246), a row per model, most agents first then by name; an Agents column, centred; a column per effort level present, low to high, each cell that model's agents at that level, blank for none; a bold Total row whose count sits on a working-blue chip. What a harness does not report shows "—"; nothing is looked up over the network (on Muse `subagent_spawn`, default `general-purpose` and `spark` sub-agents run `muse-spark-1.3` at `medium` effort and `wonder` runs `muse-wonder-1.0` at `high` effort; Antigravity resolves child `Model`/`TypeName` against effective session/catalog `default_efforts` and `<brain>/<cid>/.system_generated/logs/transcript.jsonl` via `O_NOFOLLOW`, preserved across turns by `AntigravityAgents.park()`; child `(label, model, effort)` metadata caps at `kMaxChildLabels = 1024` with excess children shown on `—` while active lamp layout clamps at `kMaxChildAgents = 4096` and default per-session `max_subagents` is `1024` with Muse `-c agents.execution_capacity = min(limit + 1, 64)`, R256, R260, R262, R263). None at work: one line. Words: 02 (R093, R223, R245, R246, R260, R262, R263) |
+| `/agents` | server | one bubble holding one table, no heading line: the agents at work in the session now (matching the knight rider bar's total active count — shown up to `2/3` row width matching AI text + `+N` grey `CaptionBubble` overflow pill when clipped, R245, R246), a row per model, most agents first then by name; an Agents column, centred; a column per effort level present, low to high, each cell that model's agents at that level, blank for none; a bold Total row whose count sits on a working-blue chip. What a harness does not report shows "—"; nothing is looked up over the network (on Muse `subagent_spawn`, default `general-purpose` and `spark` sub-agents run `muse-spark-1.3` at `medium` effort and `wonder` runs `muse-wonder-1.0` at `medium` effort; Antigravity resolves child `Model`/`TypeName` against effective session/catalog `default_efforts` and `<brain>/<cid>/.system_generated/logs/transcript.jsonl` via `O_NOFOLLOW`, preserved across turns by `AntigravityAgents.park()`; child `(label, model, effort)` metadata caps at `kMaxChildLabels = 1024` with excess children shown on `—` while the lamp overflow uses the reported count. The default per-session `max_subagents` is `1024` with Muse `-c agents.execution_capacity = min(limit + 1, 64)`, R256, R260, R262, R263). None at work: one line. Words: 02 (R093, R223, R245, R246, R260, R262, R263) |
 | `/account` | window | alone: the account card (7.11); `/account <email or name>` switches, signing in first if needed (R153) |
-| `/logout` | window | exactly `/logout` with Enter asks the `logout` modal (7.10); with another key, a line |
-| `/model`, `/effort` | server | alone with Enter: the picker (10.3); with Command-Enter the server lists them; `/model <model> [<effort>]`, `/effort <effort>` set them, printing nothing (R155) |
-| `/name` | server | Build this: alone, one bubble with the session's current name, changing nothing; `/name <text>` sets it silently; `/name clear` clears it silently (R144, R143) |
+| `/logout` | window | exactly `/logout` asks the `logout` modal (7.10) |
+| `/model`, `/effort` | window and server | Alone they open the picker on any send key. `/model <model> [<effort>]` and `/effort <effort>` set the choice silently |
+| `/name` | server | Alone shows the current name. `/name <text>` sets it silently and `/name clear` clears it silently (R144, R143) |
 | `/goal` | server | `/goal <text>` sets the goal and sends its text as a prompt, with the send cue; alone shows it; `/goal clear` clears it |
 | `/compact` | server | the next turn starts from nexus's own handoff; asks the model nothing |
-| `/clear` | server | clears the session's context; signed out, Enter (Build this: also `Command-Enter`, omitted at `window.star:1286`) clears the window's copy of the transcript and the draft, and dismisses the sign-in card |
+| `/clear` | server | clears the session context even when signed out |
 | `/quiet`, `/loud` | window | mute, unmute nexus's sounds (`/quiet on`, `/quiet off` too; 9.7) |
 | `/secrets` | window | the vault: `/secrets`, `/secrets NAME`, `/secrets set NAME` (7.8) |
-| `/stop` | window | a stop, as Command-Escape; words after it ignored |
+| `/stop`, `/stop all` | window | request the AI stop in 10.17. Other words after `/stop` still mean stop |
+| `/new [name]` | window | Command-N, optionally naming the new session |
+| `/terminal` | window | Command-T |
 | `/load` | window | opens Load exactly as Command-L does, by the same path (R219; 7.17); the draft clears when it opens; words after it: one line, the draft stays |
-| `/close` | window | asks first: the draft becomes `close_session.confirm` and `close_session.ask` shows; Enter on it asks the server to close the session, which decides (R157) |
-| `/close all` | window | stops busy sessions immediately and never waits, closing them by the same path as `/close` (v1 #1293 `74e09c8b`, R268) |
+| `/close` | window | close the shown session immediately without asking. On the last session run `/clear` (supersedes R157) |
+| `/close all` | window | stop busy sessions, archive every session of this AI and show one fresh session without asking (R268) |
 | `/merge` | window | stops busy source sessions immediately and never waits; durably records its `dropped` and `stopped` lists in the store across server restarts (v1 #1293 `74e09c8b`, R268) |
 | `/restart` | window | restarts this window only; the server and sessions go on |
 | `/quit` | window | quits this window (10.20) |
 
 `/select`, `/switch` and `/login` answer "Use /account <email>." (R153); nothing is sent and the draft stays. The
 purchase words (`/upgrade`, `/extra-usage`, `/buy`, `/billing`, `/subscribe`, `/purchase`, `/top-up`, `/topup`) are
-answered that nexus never buys usage, and never reach the AI (fixed). `/account` and `/secrets` work typed but the help
-sheet leaves them out. A `/secrets` NAME is 1 to 128 letters, digits and underscores, not starting with a digit; else
-`ui_text.secrets_usage`. Not determined: whether `/close` becomes an archive, since archiving is the only close for
-Command-W (R149).
+answered that nexus never buys usage, and never reach the AI (fixed). Help includes `/account` and omits
+`/secrets`, `/restart`, `/close` and `/quit`. A `/secrets` NAME is 1 to 128 letters, digits and underscores,
+not starting with a digit. Otherwise show `ui_text.secrets_usage`.
 
 | key | value |
 |---|---|
 | (fixed) command table | the commands above and who answers each |
 | `prompt_commands` | the commands the window treats as nexus's own (default: all of the table) |
-| `close_session.confirm` | words: 02 |
 
 ## 10.16 How a typed line is tested
 
-On Enter or Command-Enter the client policy's `prompt_key` tests, in order, and stops at the first match (fixed):
-`/help`; exactly `/restart` (with words: a line); `/quiet`, `/loud`; `/stop`; exactly `/load`; exactly `/quit`; exactly
-`close_session.confirm` with Enter; exactly `/close` (with words: a line); `/clear` signed out; exactly `/logout`; a
-removed command; any other window command with words that did not match (one line saying what is wrong; for
-`/account` it asks to close the open picker first); then the prompting and sending of 5.7. Ahead of the policy the
-window itself takes `/secrets`, never sends `/logout` as a message, keeps `/restart` its own, and refuses a plan over
-the prompt limit with `ui_text.prompt_failure` (5.3).
+The window handles dedicated bindings such as the pickers and `/secrets`. In `prompt_key` the client policy
+treats all three send keys as Enter for recognized commands. First match wins. Check `/help`, `/restart`,
+quiet or loud, `/stop all` before plain stop, `/load`, `/quit`, `/new`, `/merge`, `/terminal`, `/close`,
+`/close all`, then `/logout`. Reject any other argument to `/close`. Redirect removed commands and explain
+invalid window commands locally. Then apply 5.7 to the remaining text, including the ordinary hold and queue
+rules for unknown slash words. Refuse oversized plans with `ui_text.prompt_failure` (5.3).
 
 ## 10.17 Window actions
 
 - **select_tab** selects the tab at an index; a number with no tab does nothing. The sprint tab is prepared as it was
   left, then taken home (R169). **move_tab** moves the selected tab one place if the group there accepts it.
 - **zoom** changes every tab's text scale by one step, clamped between `ui_style.zoom_min` and `zoom_max` (3.10).
-- **stop** sends a stop for the session the AI tab shows, whatever the window shows and whether the link is up (it
-  waits in order); the server decides what stops (R158). No cue; the draft and held bubble stay. Off an AI tab the key
-  does nothing and a typed `/stop` shows `ui_text.stop_needs_ai`.
+- **stop** on an AI tab sends an ordered request even offline. No cue. Preserve context, draft and held bubble.
+  Stop the AI's work, clear queued person prompts, self-wakes and timers, and hold peer mail and peer wakes
+  across restarts. Only the person resumes it. Their next prompt goes first. Empty Enter with nothing held
+  ends the stop without sending or starting a turn. Pending mail alone keeps the pip grey. Off an AI tab
+  Command-Escape does nothing and typed `/stop` shows `ui_text.stop_needs_ai`.
 - **close_tab** does nothing on the sprint tab or a tab whose group is not closable; in vanilla only terminals close
   (archiving an AI's session is 10.3). The tab before it in its group shows, else the one after, else the tab selected
-  before; the shell ends. A close plays `sounds.session_close` once on the press (R180).
+  before. Desktop undo close follows 10.6. A close plays `sounds.session_close` once on the press (R180).
 - **new_session**, **archive**, **Load**: 10.3.
-- **nexus_session_open** is retired (R267, superseding R242; v1.0.52, PR #1136): only the person creates a session, with **new_session** (Command-N).
+- **nexus_session_open** is retired (R267, superseding R242; v1.0.52, PR #1136): only the person creates a session, with **new_session** (Command-N) or `/new [name]`.
 - **nexus_secrets(action="set", name=...)** (R241): opens the masked AskCard dialog in the calling AI's tab bound to `vault/<ai>/<account>` (R240 UX), returning only `stored` or `cancelled`/`refused`.
 - **open_terminal** adds a terminal at the end of the terminals and shows it; a generic POSIX `openIn` failure takes its
   tab away having said why (Windows WSL2 probe/measure failures keep the tab showing `problems_[id]`; `RemoteTerminals`
@@ -128,8 +130,8 @@ window posts a system notification:
   in `notification_quiet_ais`;
 - title and body `ui_text.notification_*_title` and `_body` for question, finished or failed, `{ai}` the AI's name with
   a lowercase ASCII first letter capitalised (fixed); the server's excerpt replaces the body;
-- a click shows nexus on that session's AI tab. Build this: on a session the tab does not show, the click shows that
-  session in the tab (R141). A mark cleared anywhere withdraws it;
+- a click shows the exact session, switching its AI tab to it if needed (R141, `FrameHost::showSession`).
+  Clearing the mark anywhere withdraws the notification.
 - while nexus is active with `notification_when_active` off: no banner or sound, the list only; otherwise a banner,
   with the system sound when `notification_sound` is on.
 

@@ -49,6 +49,7 @@ enum class CursorState : std::uint8_t {
     Idle,
     Down,
     Lost,
+    OutOfCredits,  // Derived from idle activity and the account flag, never serialized as activity.
 };
 
 enum class CursorLook : std::uint8_t {
@@ -105,6 +106,7 @@ struct SessionActivityInputs {
     bool recovery_owed = false;
     bool harness_busy = false;
     std::uint32_t child_agents = 0;
+    std::uint32_t background_programs = 0;  // Subset of child_agents, retained for lamps only.
 
     // 2. Queued prompts, saved continuations, deliverable wakeable bus messages.
     bool queued_prompts = false;
@@ -146,6 +148,7 @@ struct SessionCursorRecord {
     Activity activity = Activity::Idle;
     std::uint32_t active_agents = 0;
     bool credits_out = false;
+    std::uint32_t child_count = 0;  // Live driver children only, independent of parent and wait lamps.
 };
 
 struct QuotaWindow {
@@ -249,7 +252,8 @@ CursorState replicated_cursor_of(const WindowSync& win,
                                  std::uint64_t session_id,
                                  LinkPhase phase,
                                  std::uint64_t heard_ms_ago,
-                                 std::uint32_t* out_active_agents = nullptr);
+                                 std::uint32_t* out_active_agents = nullptr,
+                                 std::uint32_t* out_child_count = nullptr);
 
 // Server-side durable wait & cursor coordinator backed by A2 Store.
 // Eagerly loads durable wakes, ownerships, ssh jobs, and session states at open() before any tool call,
@@ -370,6 +374,16 @@ struct SyncedTranscriptEntry {
     bool continues = false;
     std::string text;
     bool peer = false;
+    // Tool summaries use a flag on CommandNotice so old readers keep the existing kind range.
+    bool tool = false;
+    std::uint64_t at_ms = 0;  // Unix milliseconds at first storage, zero when unknown.
+    std::uint32_t account_email_end = 0;  // Exclusive byte offset in a switch notice, zero otherwise.
+
+    bool operator==(const SyncedTranscriptEntry& o) const noexcept {
+        return entry_seq == o.entry_seq && turn_id == o.turn_id && kind == o.kind && sealed == o.sealed &&
+               continues == o.continues && text == o.text && peer == o.peer && tool == o.tool &&
+               at_ms == o.at_ms && account_email_end == o.account_email_end;
+    }
 };
 
 [[nodiscard]] store::Bytes encode_synced_transcript(std::uint64_t session_id,
@@ -395,7 +409,8 @@ public:
                                              std::string_view delta);
     // R243: Atomically seals any growing unsealed AI text chunk BEFORE committing the command notice.
     [[nodiscard]] Status seal_growing_text_before_command(std::uint64_t session_id,
-                                                          std::string_view command_notice);
+                                                          std::string_view command_notice,
+                                                          std::uint32_t account_email_end = 0);
     [[nodiscard]] Status finish_turn(std::uint64_t session_id, std::uint64_t turn_id);
     [[nodiscard]] std::vector<SyncedTranscriptEntry> entries_for(std::uint64_t session_id) const;
 

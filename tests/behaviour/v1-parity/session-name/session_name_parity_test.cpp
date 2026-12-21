@@ -3,10 +3,6 @@
 // through v2's MCP surface with the fixture tests/fixtures/v1-parity/session-name/cases.json, whose README cites the
 // v1 source of each case (main 01058c7a). Every answer is compared exactly: its isError and its whole text.
 //
-// Expected to fail on v2 until the port lands: v2's nexus_bus_status takes who, pending and show only, bridged to
-// nova-bus, and has no session directory. The port supplies make_surface() (v2_session_seam.h); until then the default
-// below is v2's McpServer as built, which holds no sessions.
-//
 // Usage: v1_parity_session_name_test [cases.json]. Exit 0 when every check passes, 1 otherwise, 2 if the fixture
 // cannot be read.
 #include "tests/behaviour/v1-parity/session-name/v2_session_seam.h"
@@ -20,33 +16,6 @@
 #include <string>
 #include <vector>
 
-namespace nexus::v1parity {
-
-#if !defined(NEXUS_V1_PARITY_SESSION_SEAM)
-namespace {
-// v2 as it is: the MCP broker with its bridged tools, a synthetic owner, nothing seeded (it has nowhere to put it).
-class BrokerAsBuilt final : public Surface {
-public:
-    BrokerAsBuilt() : server_(config()) {}
-    std::string handle_json(const app::broker::CallerContext& caller, std::string_view request) override {
-        return server_.handle_json(caller, request);
-    }
-
-private:
-    static app::broker::BrokerConfig config() {
-        app::broker::BrokerConfig cfg;
-        cfg.directory.owner = "owner-x";
-        cfg.enforce_peer_uid = false;
-        return cfg;
-    }
-    app::broker::McpServer server_;
-};
-}  // namespace
-
-std::unique_ptr<Surface> make_surface(const Seed&) { return std::make_unique<BrokerAsBuilt>(); }
-#endif
-
-}  // namespace nexus::v1parity
 
 namespace {
 

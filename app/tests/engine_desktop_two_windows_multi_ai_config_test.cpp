@@ -27,7 +27,7 @@ constexpr char kBetaFull[] = "Beta opus reply completed cleanly.";
 sync::ServerOptions make_server_options() {
     sync::ServerOptions options;
     options.expose_kind = [](std::string_view kind) {
-        return kind == "roster" || kind == sync::kKindSessionCursor ||
+        return kind == "roster" || kind == sync::kKindSessionCursor || kind == sync::kKindSessionAgents ||
                kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
                kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName;
     };
@@ -112,6 +112,16 @@ public:
                       "accepted command cleared draft on window peer");
     }
 
+    bool has_settings(std::uint64_t sid, std::string_view model, std::string_view effort) const {
+        const auto* row = window_.shell().agents_for_session(sid);
+        return row && row->parent_model == model && row->parent_effort == effort;
+    }
+
+    bool silent(std::uint64_t sid) const {
+        const auto* view = transcript(sid);
+        return view && view->streaming_text().empty() && view->committed_entries().empty();
+    }
+
     const window::SessionTranscript* transcript(std::uint64_t sid) const {
         return window_.shell().find_transcript_for_session(sid);
     }
@@ -138,17 +148,15 @@ void require_config_and_transcript(engine::UnifiedServerEngine& server,
     test::require(drv != nullptr && drv->config.model == expected_model &&
                       drv->config.effort == expected_effort,
                   context);
+    test::require(peer.has_settings(sid, expected_model, expected_effort), context);
     const auto* view = peer.transcript(sid);
     test::require(view != nullptr && view->streaming_text().empty(), context);
     const auto& entries = view->committed_entries();
-    test::require(entries.size() == 3u &&
-                      entries[0].kind == window::TranscriptEntryKind::Notice &&
-                      entries[0].text.find(expected_model) != std::string::npos &&
-                      entries[0].text.find(expected_effort) != std::string::npos &&
-                      entries[1].kind == window::TranscriptEntryKind::Person &&
-                      entries[1].text == expected_prompt &&
-                      entries[2].kind == window::TranscriptEntryKind::Ai &&
-                      entries[2].closed && entries[2].text == expected_reply,
+    test::require(entries.size() == 2u &&
+                      entries[0].kind == window::TranscriptEntryKind::Person &&
+                      entries[0].text == expected_prompt &&
+                      entries[1].kind == window::TranscriptEntryKind::Ai &&
+                      entries[1].closed && entries[1].text == expected_reply,
                   context);
 }
 
@@ -265,6 +273,10 @@ void test_desktop_two_windows_multi_ai_config(const char* repo_root) {
             const auto* da = server.drivers().session(alpha_sid);
             const auto* db = server.drivers().session(beta_sid);
             test::require(da && da->config.model == "sonnet" && da->config.effort == "high" &&
+                              win_a.has_settings(alpha_id, "sonnet", "high") &&
+                              win_b.has_settings(alpha_id, "sonnet", "high") &&
+                              win_a.silent(alpha_id) && win_b.silent(alpha_id) &&
+                              da->transcript.empty() &&
                               db && db->config.model == init_beta_model && db->config.effort == init_beta_effort &&
                               alpha_sends == 0u && beta_sends == 0u && host.spawned_specs().empty(),
                           "Phase 2: /model sonnet high updated ONLY alpha with zero driver spawn");
@@ -283,7 +295,7 @@ void test_desktop_two_windows_multi_ai_config(const char* repo_root) {
 
         require_config_and_transcript(server, win_a, alpha_id, "sonnet", "high", kAlphaPrompt, kAlphaFull,
                                       "Phase 2: Window A reflects alpha sonnet/high + Turn 1");
-        // Switch Window B to alpha to verify replicated notice + Turn 1, then back to beta.
+        // Switch Window B to alpha to verify replicated settings and Turn 1, then back to beta.
         win_b.select(win_b.tab("alpha"), [&] { pump_all(4); });
         require_config_and_transcript(server, win_b, alpha_id, "sonnet", "high", kAlphaPrompt, kAlphaFull,
                                       "Phase 2: Window B reflects alpha sonnet/high + Turn 1 identically");
@@ -305,6 +317,10 @@ void test_desktop_two_windows_multi_ai_config(const char* repo_root) {
             const auto* da = server.drivers().session(alpha_sid);
             const auto* db = server.drivers().session(beta_sid);
             test::require(db && db->config.model == "opus" && db->config.effort == "low" &&
+                              win_a.has_settings(beta_id, "opus", "low") &&
+                              win_b.has_settings(beta_id, "opus", "low") &&
+                              win_a.silent(beta_id) && win_b.silent(beta_id) &&
+                              db->transcript.empty() &&
                               da && da->config.model == "sonnet" && da->config.effort == "high" &&
                               beta_sends == 0u && host.spawned_specs().size() == 1u,
                           "Phase 3: /model opus low updated ONLY beta while alpha stayed sonnet/high");

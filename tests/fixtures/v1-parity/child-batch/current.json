@@ -1,0 +1,96 @@
+{
+  "commit": "73f5e722be593105b259122f5c041f9faf5f77de",
+  "tool": {
+    "name": "nexus_child_batch",
+    "description": "Run independent Grok workers in parallel with automatic refill, results and cancel.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "submit",
+            "status",
+            "wait",
+            "results",
+            "cancel"
+          ]
+        },
+        "tasks": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "prompt": {
+                "type": "string",
+                "maxLength": 64000
+              },
+              "host": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "model": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "effort": {
+                "type": "string",
+                "maxLength": 16
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "batch_id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "task_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "timeoutSeconds": {
+          "type": "number",
+          "minimum": 1
+        },
+        "all": {
+          "type": "boolean"
+        },
+        "includeResults": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "boundary": {
+    "text": "Submitted batch b1: 257 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 16/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=241 working=16 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- b1-t1 [working] batch=b1 placement=local label='b1-t1'\n- b1-t2 [working] batch=b1 placement=local label='b1-t2'\n- b1-t3 [working] batch=b1 placement=local label='b1-t3'\n- b1-t4 [working] batch=b1 placement=local label='b1-t4'\n- b1-t5 [working] batch=b1 placement=local label='b1-t5'\n- b1-t6 [working] batch=b1 placement=local label='b1-t6'\n- b1-t7 [working] batch=b1 placement=local label='b1-t7'\n- b1-t8 [working] batch=b1 placement=local label='b1-t8'\n- b1-t9 [working] batch=b1 placement=local label='b1-t9'\n- b1-t10 [working] batch=b1 placement=local label='b1-t10'\n- b1-t11 [working] batch=b1 placement=local label='b1-t11'\n- b1-t12 [working] batch=b1 placement=local label='b1-t12'\n- b1-t13 [working] batch=b1 placement=local label='b1-t13'\n- b1-t14 [working] batch=b1 placement=local label='b1-t14'\n- b1-t15 [working] batch=b1 placement=local label='b1-t15'\n- b1-t16 [working] batch=b1 placement=local label='b1-t16'\n- b1-t17 [queued] batch=b1 placement=local label='b1-t17' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t18 [queued] batch=b1 placement=local label='b1-t18' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t19 [queued] batch=b1 placement=local label='b1-t19' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t20 [queued] batch=b1 placement=local label='b1-t20' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t21 [queued] batch=b1 placement=local label='b1-t21' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t22 [queued] batch=b1 placement=local label='b1-t22' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t23 [queued] batch=b1 placement=local label='b1-t23' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t24 [queued] batch=b1 placement=local label='b1-t24' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t25 [queued] batch=b1 placement=local label='b1-t25' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t26 [queued] batch=b1 placement=local label='b1-t26' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t27 [queued] batch=b1 placement=local label='b1-t27' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t28 [queued] batch=b1 placement=local label='b1-t28' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t29 [queued] batch=b1 placement=local label='b1-t29' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t30 [queued] batch=b1 placement=local label='b1-t30' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t31 [queued] batch=b1 placement=local label='b1-t31' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t32 [queued] batch=b1 placement=local label='b1-t32' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t33 [queued] batch=b1 placement=local label='b1-t33' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t34 [queued] batch=b1 placement=local label='b1-t34' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t35 [queued] batch=b1 placement=local label='b1-t35' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t36 [queued] batch=b1 placement=local label='b1-t36' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t37 [queued] batch=b1 placement=local label='b1-t37' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t38 [queued] batch=b1 placement=local label='b1-t38' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t39 [queued] batch=b1 placement=local label='b1-t39' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t40 [queued] batch=b1 placement=local label='b1-t40' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t41 [queued] batch=b1 placement=local label='b1-t41' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t42 [queued] batch=b1 placement=local label='b1-t42' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t43 [queued] batch=b1 placement=local label='b1-t43' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t44 [queued] batch=b1 placement=local label='b1-t44' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t45 [queued] batch=b1 placement=local label='b1-t45' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t46 [queued] batch=b1 placement=local label='b1-t46' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t47 [queued] batch=b1 placement=local label='b1-t47' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t48 [queued] batch=b1 placement=local label='b1-t48' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t49 [queued] batch=b1 placement=local label='b1-t49' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t50 [queued] batch=b1 placement=local label='b1-t50' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t51 [queued] batch=b1 placement=local label='b1-t51' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t52 [queued] batch=b1 placement=local label='b1-t52' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t53 [queued] batch=b1 placement=local label='b1-t53' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t54 [queued] batch=b1 placement=local label='b1-t54' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t55 [queued] batch=b1 placement=local label='b1-t55' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t56 [queued] batch=b1 placement=local label='b1-t56' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t57 [queued] batch=b1 placement=local label='b1-t57' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t58 [queued] batch=b1 placement=local label='b1-t58' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t59 [queued] batch=b1 placement=local label='b1-t59' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t60 [queued] batch=b1 placement=local label='b1-t60' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t61 [queued] batch=b1 placement=local label='b1-t61' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t62 [queued] batch=b1 placement=local label='b1-t62' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t63 [queued] batch=b1 placement=local label='b1-t63' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t64 [queued] batch=b1 placement=local label='b1-t64' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t65 [queued] batch=b1 placement=local label='b1-t65' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t66 [queued] batch=b1 placement=local label='b1-t66' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t67 [queued] batch=b1 placement=local label='b1-t67' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t68 [queued] batch=b1 placement=local label='b1-t68' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t69 [queued] batch=b1 placement=local label='b1-t69' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t70 [queued] batch=b1 placement=local label='b1-t70' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t71 [queued] batch=b1 placement=local label='b1-t71' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t72 [queued] batch=b1 placement=local label='b1-t72' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t73 [queued] batch=b1 placement=local label='b1-t73' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t74 [queued] batch=b1 placement=local label='b1-t74' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t75 [queued] batch=b1 placement=local label='b1-t75' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t76 [queued] batch=b1 placement=local label='b1-t76' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t77 [queued] batch=b1 placement=local label='b1-t77' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t78 [queued] batch=b1 placement=local label='b1-t78' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t79 [queued] batch=b1 placement=local label='b1-t79' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t80 [queued] batch=b1 placement=local label='b1-t80' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n... (177 more tasks omitted; filter by batch_id or task_id)",
+    "health": "Grok batch: depth 1; batch 16/16 active (queued 241, finished 0, refused 0); remote shell jobs 0.",
+    "refilled": "Grok batch: depth 1; batch 16/16 active (queued 240, finished 1, refused 0); remote shell jobs 0."
+  },
+  "large": {
+    "text": "Submitted batch b1: 1500 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1024/1024 batch active (configured ceiling 1024, native 0, batch limit 1024)\nCounts: queued=476 working=1024 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- t1 [working] batch=b1 placement=local label='t1'\n- t2 [working] batch=b1 placement=local label='t2'\n- t3 [working] batch=b1 placement=local label='t3'\n- t4 [working] batch=b1 placement=local label='t4'\n- t5 [working] batch=b1 placement=local label='t5'\n- t6 [working] batch=b1 placement=local label='t6'\n- t7 [working] batch=b1 placement=local label='t7'\n- t8 [working] batch=b1 placement=local label='t8'\n- t9 [working] batch=b1 placement=local label='t9'\n- t10 [working] batch=b1 placement=local label='t10'\n- t11 [working] batch=b1 placement=local label='t11'\n- t12 [working] batch=b1 placement=local label='t12'\n- t13 [working] batch=b1 placement=local label='t13'\n- t14 [working] batch=b1 placement=local label='t14'\n- t15 [working] batch=b1 placement=local label='t15'\n- t16 [working] batch=b1 placement=local label='t16'\n- t17 [working] batch=b1 placement=local label='t17'\n- t18 [working] batch=b1 placement=local label='t18'\n- t19 [working] batch=b1 placement=local label='t19'\n- t20 [working] batch=b1 placement=local label='t20'\n- t21 [working] batch=b1 placement=local label='t21'\n- t22 [working] batch=b1 placement=local label='t22'\n- t23 [working] batch=b1 placement=local label='t23'\n- t24 [working] batch=b1 placement=local label='t24'\n- t25 [working] batch=b1 placement=local label='t25'\n- t26 [working] batch=b1 placement=local label='t26'\n- t27 [working] batch=b1 placement=local label='t27'\n- t28 [working] batch=b1 placement=local label='t28'\n- t29 [working] batch=b1 placement=local label='t29'\n- t30 [working] batch=b1 placement=local label='t30'\n- t31 [working] batch=b1 placement=local label='t31'\n- t32 [working] batch=b1 placement=local label='t32'\n- t33 [working] batch=b1 placement=local label='t33'\n- t34 [working] batch=b1 placement=local label='t34'\n- t35 [working] batch=b1 placement=local label='t35'\n- t36 [working] batch=b1 placement=local label='t36'\n- t37 [working] batch=b1 placement=local label='t37'\n- t38 [working] batch=b1 placement=local label='t38'\n- t39 [working] batch=b1 placement=local label='t39'\n- t40 [working] batch=b1 placement=local label='t40'\n- t41 [working] batch=b1 placement=local label='t41'\n- t42 [working] batch=b1 placement=local label='t42'\n- t43 [working] batch=b1 placement=local label='t43'\n- t44 [working] batch=b1 placement=local label='t44'\n- t45 [working] batch=b1 placement=local label='t45'\n- t46 [working] batch=b1 placement=local label='t46'\n- t47 [working] batch=b1 placement=local label='t47'\n- t48 [working] batch=b1 placement=local label='t48'\n- t49 [working] batch=b1 placement=local label='t49'\n- t50 [working] batch=b1 placement=local label='t50'\n- t51 [working] batch=b1 placement=local label='t51'\n- t52 [working] batch=b1 placement=local label='t52'\n- t53 [working] batch=b1 placement=local label='t53'\n- t54 [working] batch=b1 placement=local label='t54'\n- t55 [working] batch=b1 placement=local label='t55'\n- t56 [working] batch=b1 placement=local label='t56'\n- t57 [working] batch=b1 placement=local label='t57'\n- t58 [working] batch=b1 placement=local label='t58'\n- t59 [working] batch=b1 placement=local label='t59'\n- t60 [working] batch=b1 placement=local label='t60'\n- t61 [working] batch=b1 placement=local label='t61'\n- t62 [working] batch=b1 placement=local label='t62'\n- t63 [working] batch=b1 placement=local label='t63'\n- t64 [working] batch=b1 placement=local label='t64'\n- t65 [working] batch=b1 placement=local label='t65'\n- t66 [working] batch=b1 placement=local label='t66'\n- t67 [working] batch=b1 placement=local label='t67'\n- t68 [working] batch=b1 placement=local label='t68'\n- t69 [working] batch=b1 placement=local label='t69'\n- t70 [working] batch=b1 placement=local label='t70'\n- t71 [working] batch=b1 placement=local label='t71'\n- t72 [working] batch=b1 placement=local label='t72'\n- t73 [working] batch=b1 placement=local label='t73'\n- t74 [working] batch=b1 placement=local label='t74'\n- t75 [working] batch=b1 placement=local label='t75'\n- t76 [working] batch=b1 placement=local label='t76'\n- t77 [working] batch=b1 placement=local label='t77'\n- t78 [working] batch=b1 placement=local label='t78'\n- t79 [working] batch=b1 placement=local label='t79'\n- t80 [working] batch=b1 placement=local label='t80'\n... (1420 more tasks omitted; filter by batch_id or task_id)",
+    "health": "Grok batch: depth 1; batch 1024/1024 active (queued 476, finished 0, refused 0); remote shell jobs 0.",
+    "refilled": "Grok batch: depth 1; batch 1024/1024 active (queued 475, finished 1, refused 0); remote shell jobs 0."
+  }
+}

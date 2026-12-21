@@ -8,9 +8,8 @@
 // compares the turn's error event (code and resets_at) with v1's. Each case runs twice on one adapter, as v1's test
 // answers a second refused turn the same way.
 //
-// Expected on v2 at 2542e007f: the 'harness' cases pass (v2 already leaves an untyped refusal as a harness error),
-// and the 7 'usage-limit' cases fail, because v2 reads no Grok billing and maps -32603 "Internal error" to
-// ErrorCode::Harness (adapters.cpp, the JSON-RPC error branch of feed_vendor_line).
+// After a used-up reading, also try the same refusal without billing on a fresh turn. In v1 credits_out
+// belongs to the turn, so the previous period must not carry across.
 //
 // Usage: v1_parity_row11_test [fixture-dir]  (default: V1_PARITY_ROW11_FIXTURE_DIR from the build)
 
@@ -50,16 +49,45 @@ const char* code_name(proto::ErrorCode c) {
     return "?";
 }
 
-std::string line(std::uint64_t id, const char* member, const drv::JsonValue& body) {
+std::string line(const drv::JsonValue& id, const char* member, const drv::JsonValue& body) {
     drv::JsonValue::Object o;
     o["jsonrpc"] = drv::JsonValue("2.0");
-    o["id"] = drv::JsonValue(id);
+    o["id"] = id;
     o[member] = body;
     return drv::JsonValue(std::move(o)).dump();
 }
 
 std::string show(const std::optional<std::uint64_t>& v) {
     return v ? std::to_string(*v) : std::string("null");
+}
+
+bool check_billing_recheck(bool timeout) {
+    drv::HarnessAdapter grok(drv::Harness::Grok);
+    std::vector<proto::DriverMessage> events;
+    grok.begin_turn_context(10, "hello", false, false, 1000);
+    drv::JsonValue query;
+    if (!drv::parse_json(grok.encode_grok_billing(), query).is_ok()) return false;
+    const auto first = query.get_str("id").value_or("");
+    if (!grok.feed_vendor_line(line(first, "result", drv::JsonValue::object()), 1, events, 1100).is_ok())
+        return false;
+    if (!grok.feed_vendor_line(R"({"id":10,"error":{"code":-32603,"message":"Internal error"}})",
+                               1, events, 1200).is_ok() || events.size() != 1) return false;
+    const auto* refusal = std::get_if<proto::Error>(&events.front());
+    std::string request;
+    if (!refusal || !grok.grok_defer_refusal(*refusal, 1200, request) ||
+        !drv::parse_json(request, query).is_ok() || query.get_str("method") != "_x.ai/billing") return false;
+    const auto second = query.get_str("id").value_or("");
+    if (second.empty() || second == first || grok.grok_finish_refusal(6199)) return false;
+    if (!timeout) {
+        drv::JsonValue body;
+        if (!drv::parse_json(R"({"config":{"creditUsagePercent":100,"currentPeriod":{"start":1,"end":7890}}})",
+                             body).is_ok()) return false;
+        if (!grok.feed_vendor_line(line(second, "result", body), 1, events, 6199).is_ok()) return false;
+    }
+    const auto closed = grok.grok_finish_refusal(6200);
+    if (!closed || closed->turn != 1 || grok.grok_finish_refusal(6201)) return false;
+    if (timeout) return closed->code == proto::ErrorCode::Harness && closed->cause == "Internal error";
+    return closed->code == proto::ErrorCode::UsageLimit && closed->resets_at == 7890;
 }
 
 }  // namespace
@@ -74,12 +102,17 @@ int main(int argc, char** argv) {
     std::stringstream ss;
     ss << in.rdbuf();
     drv::JsonValue doc;
-    if (!drv::parse_json(ss.str(), doc).is_ok() || !doc.get("cases") || !doc.get("cases")->as_array()) {
+    if (!drv::parse_json(ss.str(), doc).is_ok() || !doc.get("cases") || !doc.get("cases")->as_array() ||
+        doc.get("cases")->as_array()->empty()) {
         std::fprintf(stderr, "cases.json does not parse\n");
         return 2;
     }
 
     int failed = 0, passed = 0;
+    if (!check_billing_recheck(false) || !check_billing_recheck(true)) {
+        std::fprintf(stderr, "FAIL Grok billing recheck or deadline\n");
+        ++failed;
+    }
     for (const drv::JsonValue& c : *doc.get("cases")->as_array()) {
         const std::string name = c.get_str("name").value_or("?");
         const drv::JsonValue* billing = c.get("billing");
@@ -90,19 +123,47 @@ int main(int argc, char** argv) {
         const std::optional<std::uint64_t> want_reset = expect ? expect->get_u64("resets_at") : std::nullopt;
 
         drv::HarnessAdapter grok(drv::Harness::Grok);
+        std::string previous_id;
         bool ok = true;
         std::string why;
-        for (std::uint64_t turn = 1; turn <= 2 && ok; ++turn) {
+        const std::uint64_t turns = want_code == "usage-limit" ? 3 : 2;
+        for (std::uint64_t turn = 1; turn <= turns && ok; ++turn) {
+            const bool missing_read = turn == 3;
+            const std::string expected_code = missing_read ? "harness" : want_code;
+            const auto expected_reset = missing_read ? std::nullopt : want_reset;
             const std::uint64_t p0 = 100 * turn + 1;  // the turn's session/prompt request
             const std::uint64_t now = 1796000000000ULL + turn * 1000;
             grok.begin_turn_context(p0, "hello", false, false, now);
             std::vector<proto::DriverMessage> evs;
             // The turn's start read of Grok's billing (v1: the `_x.ai/billing` answer grok_quota reads).
-            if (billing && !billing->is_null()) {
-                if (!grok.feed_vendor_line(line(p0 - 1, "result", *billing), turn, evs, now).is_ok()) {
+            drv::JsonValue query;
+            if (!drv::parse_json(grok.encode_grok_billing(), query).is_ok() ||
+                query.get_str("method") != "_x.ai/billing") {
+                ok = false, why = "expected a Grok billing query";
+                break;
+            }
+            const auto id = query.get_str("id").value_or("");
+            if (id.empty() || id == previous_id) {
+                ok = false, why = "missing or reused billing request id";
+                break;
+            }
+            if (turn == 3 && billing &&
+                !grok.feed_vendor_line(line(previous_id, "result", *billing), turn, evs, now).is_ok()) {
+                ok = false, why = "late billing reply failed";
+                break;
+            }
+            previous_id = id;
+            if (!missing_read && billing && !billing->is_null()) {
+                if (!grok.feed_vendor_line(line(id, "result", *billing), turn, evs, now).is_ok()) {
                     ok = false, why = "billing line refused by the adapter";
                     break;
                 }
+            }
+            drv::JsonValue request;
+            if (!drv::parse_json(grok.encode_turn_start(p0, turn, "test-session", "hello"), request).is_ok() ||
+                request.get_str("method") != "session/prompt" || request.get_u64("id") != p0) {
+                ok = false, why = "wrong Grok prompt request or id";
+                break;
             }
             // The refusal: of the prompt itself (its id is p0), or of another request.
             const std::uint64_t refused_id = of_prompt ? p0 : p0 - 2;
@@ -112,14 +173,25 @@ int main(int argc, char** argv) {
             }
             const proto::Error* err = nullptr;
             for (const auto& e : evs) {
-                if (const auto* p = std::get_if<proto::Error>(&e)) err = p;
+                if (std::holds_alternative<proto::Done>(e) || std::holds_alternative<proto::Text>(e)) {
+                    ok = false, why = "refusal produced completion or transcript text";
+                    break;
+                }
+                if (const auto* p = std::get_if<proto::Error>(&e)) {
+                    if (err || p->turn != turn) {
+                        ok = false, why = "duplicate or misattributed error";
+                        break;
+                    }
+                    err = p;
+                }
             }
+            if (!ok) break;
             if (!err) {
                 ok = false, why = "turn " + std::to_string(turn) + ": no error event";
-            } else if (code_name(err->code) != want_code || err->resets_at != want_reset) {
+            } else if (code_name(err->code) != expected_code || err->resets_at != expected_reset) {
                 ok = false;
                 why = "turn " + std::to_string(turn) + ": got code " + code_name(err->code) + " resets_at " +
-                      show(err->resets_at) + ", want code " + want_code + " resets_at " + show(want_reset);
+                      show(err->resets_at) + ", want code " + expected_code + " resets_at " + show(expected_reset);
             }
         }
         if (ok) {

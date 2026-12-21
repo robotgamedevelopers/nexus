@@ -777,6 +777,8 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
     }
     if (with_project_tools) {
         out.push_back("-c");
+        out.push_back("mcp_servers.nexus.startup_timeout_sec=15");
+        out.push_back("-c");
         out.push_back("features.multi_agent=true");
     }
     out.push_back("-c");
@@ -878,7 +880,7 @@ std::string render_muse_subagent_md(std::string_view name, std::string_view mode
 
 std::string muse_subagent_instructions() {
     return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
-           " effort; wonder: muse-wonder-1.0, high): each has your nexus tools and no others. "
+           " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. "
            "They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
            "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
            "begin every subagent_spawn objective with this note, word for word, then the task:\n" +
@@ -893,8 +895,8 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
          "General-purpose sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
         {"spark", "muse-spark-1.3", "medium",
          "Sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
-        {"wonder", "muse-wonder-1.0", "high",
-         "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at high effort."},
+        {"wonder", "muse-wonder-1.0", "medium",
+         "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at medium effort."},
     };
 #if !defined(_WIN32)
     int room_fd = -1;

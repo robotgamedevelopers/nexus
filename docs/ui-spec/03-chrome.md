@@ -14,6 +14,11 @@ AIs, terminals), each its own strip. The **idiom** is `"desktop"`, `"pad"` or `"
 
 ## 3.1 How a value reaches the window
 
+A linked window takes the server's applied client bundle when available (#1701). The window validates it locally,
+writes an accepted bundle atomically and keeps the person's own settings on top. A refusal leaves the previous
+bundle in place. A local apply during the link takes precedence until reconnect. Older peers can continue without
+bundle exchange.
+
 1. `policy/rules/config.json` holds the shipped values. `window.star` copies `ui_style`, `ui_colors`, `ui_palette`,
    `ui_fonts`, `ui_flags`, `clock`, `tab_style`, `show_tabs`, `reorder_tabs` and `overlay_opacity` into the
    description unchanged, and adds `clock_text` (3.8) and `tab_titles` (3.7.5).
@@ -57,7 +62,7 @@ After the hotkey the whole screen, menu bar or taskbar included, is nexus; nothi
 
 - `(Sprint)` is the selected tab: a pill behind white bold text; the others have no fill and grey text. Order: the
   dashboards group, then the AIs, then the terminals.
-- Header height: `tab_style.height` × k + `ui_style.strip_border_height` + `ui_style.tab_divider_height` = 83.8.
+- Header height: `tab_style.height` × k + `ui_style.strip_border_height` + `ui_style.tab_divider_height` = 55 at k = 1.
 - The panel and the prompt are `prompt_style.width` percent wide, centred (5). The panel stands
   `ui_style.footer_padding` × k under the divider while its content fits; once it overflows, its top meets the
   divider (corners: 3.9).
@@ -85,7 +90,7 @@ The same content in an ordinary opaque window with the system's title bar ("nexu
 
 The system's status bar, with its own clock, is on top. Inside the safe area the strip starts at
 `ui_style.tablet_edge` from the left, the edge the transcript and prompt share. No clock in the header. On iPadOS a
-"+" after the last tab opens a terminal. Text starts at `default_zoom_mobile` (0.8): the header is 67.6 tall.
+"+" after the last tab opens a terminal. At `default_zoom_mobile` (0.8) the header is 44.6 tall.
 
 ```
 .--------------------------------------------------.
@@ -126,8 +131,8 @@ closes the list and shows that tab, and Escape with nothing open in a tab goes b
 
 - **No tabs yet**: no tabs, but with a clock the header still draws: a filler pushes the clock right and the divider
   draws under it. The window's middle says the link's state (2).
-- **Many tabs, no notch**: tabs keep their full width (no shortening, no ellipsis) and run past the right edge, cut by
-  the window (11.6). The clock stays at the right end. Beside a notch the tabs' lane scrolls (3.7.4).
+- **Many tabs, no notch**: tabs keep their full width and scroll together in the space left by the clock.
+  Selecting a tab or resizing the lane reveals the selection (#1911). For a notch see 3.7.4.
 - **Long names**: an AI's name is at most 64 characters of letters, digits, `-`, `_` and `.`. A terminal's title is
   its shell's, of any length; a tab title over 512 bytes refuses the whole description. An untitled terminal's tab is
   blank.
@@ -220,6 +225,8 @@ any other refuses the description. Slots nexus does not fill keep the values in 
 | `ui_colors.control_ink`, `control_muted_ink`, `control_faint_ink` | `#f3f3f3`, `#9e9e9e`, `#8c8c8c` | `text1`, `text3`, `text4` |
 | `ui_colors.clock_ink` | `#f3f3f3` | the clock |
 | `ui_colors.connecting_ink` | `#ffffff` | the connecting line (8) |
+| `ui_colors.image_copy_flash` | `#ffffff` | successful image copy (4, 9.5) |
+| `ui_colors.table_highlight_ink` | `#0c0f13` | highlighted table text (4) |
 | `ui_colors.find_match`, `find_current` | `#5c4a12`, `#c77a1a` | find fills (4, 7) |
 | `ui_colors.credits_fill`, `credits_outline`, `credits_ink` | `#831a18`, `#ea3d38`, `#ffffff` | out-of-credits bubble (4) |
 | `ui_colors.switch_fill`, `switch_outline`, `switch_ink` | `#1479b0`, `#5cb4ef`, `#ffffff` | switch bubble (4) |
@@ -258,8 +265,8 @@ one tab; the strip shows which exist and which one shows. It shows while `show_t
    `reserve_width`, the title in the wider of the two tab faces plus the toolkit's padding (11.6), so selecting never
    changes a width; else its current face. Left margin: the first tab's `leading` × k (`tablet_edge` on a tablet),
    later tabs' `gap` × k.
-5. **Flex**: with more than one group or a clock, and no notch and no "+", the last strip fills the row, pushing the
-   clock right.
+5. **Scrolling**. All groups and the optional "+" scroll together in the space left by the clock.
+   Use measured tab bounds to reveal the selection and keep the trailing drop target reachable.
 6. **The "+"** (iPadOS, while a terminal can be opened): a Ghost large button reading "+" (11.4) that opens a terminal.
 7. **The clock** (3.8).
 8. **The divider**: `tab_divider_height` of `tab_style.divider`, over the panel's top edge; with a strip row, a top rule
@@ -291,11 +298,12 @@ Every tab action has a key (R019); 10 owns the chords. Command is Alt off macOS.
 | action | key |
 |---|---|
 | Select tab 1 to 10 | `tab_1` ... `tab_10` (Command-1 ... Command-0); the shown dashboard's own number takes it home |
-| Previous, next tab | `tab_navigation` (Command-Left, Command-Right; R168), repeating while held (R166) |
-| Within a focused strip | Left, Right (11.6) |
+| Previous, next tab | `tab_navigation` (Command-Left, Command-Right, R168) moves one tab per press across groups, including with the menu open. Wrap at both ends unless `tab_navigation_wrap` is false. Holding the key leaves the selection in place after that step (2026-12-17, supersedes R166) |
+| Within a focused strip | Left, Right once per press (11.6) |
 | Move the tab | `tab_reorder` (Command-Shift-PageUp, PageDown) |
 | Open a terminal | `open_terminal` (Command-T, R170) |
-| Close | `close_tab` (Command-W): a terminal closes (R170); an AI tab with two live sessions or more closes a pending `Command-N` page or a clean session at once and asks "Archive {session}?" for a dirty session (R148, R149, R221) |
+| Close | With `close_tab` (Command-W) a terminal or pending new page closes at once. Archive a session with live siblings or clear the last session. Ask first when dirty (R148, R149, R221) |
+| Undo terminal close | `reopen_terminal` (Command-Shift-T) restores the latest running local shell in its old position. Keep up to 16 for 600 seconds by default. Remote shells close immediately |
 | New session | `new_session` (Command-N) |
 | Session menu | a click on the selected AI tab (R139), or Command-Up, Command-Down (R167); 7 owns it |
 
@@ -334,7 +342,8 @@ else the window uses the label).
   appended, prefixed or substituted (no session name, number, count, model, account or state), and switching the
   session shown changes nothing in the strip (R142). A second AI of one product shows as "Claude 2".
 - **Only the person creates sessions (R267, superseding R242)**: a new session of an AI comes from the person alone,
-  with Command-N (10.3). No AI tool or driver message opens a sibling session: `nexus_session_open` is retired (v1.0.52,
+  with Command-N or by typing `/new` with an optional name (10.3). No AI tool or driver message opens a sibling
+  session. `nexus_session_open` is retired (v1.0.52,
   PR #1136), and the server treats the old `session-open` driver message as an unknown kind and skips it.
 - **Other tabs**: `tab_labels[kind]` when present, else the label: the server's dashboard name, the shell's terminal
   title, an extension's own. `tab_labels.sprint` never applies in vanilla (no tab has kind `"sprint"`); a person's
@@ -452,7 +461,9 @@ the help sheet) uses `ui_style.bold_weight`.
 | `ui_style.output_border_width` | `1` |
 | `ui_style.dashboard_retry_seconds` | `10` (at least 1) |
 
-- The phone list and back bar are sized in fixed multiples of `line_pitch`, so a changed `line_pitch` moves them.
+- The phone list and back bar have independent `ui_style` values (#1879). The list uses `phone_menu_gap` 9.94,
+  `phone_menu_side` 39.76, `phone_menu_vertical` 19.88 and `phone_menu_row_height` 75.544. The conversation uses
+  `phone_talk_bottom` 49.699997, `phone_back_edge` 19.88, `phone_bar_top` 9.94 and `phone_back_size` 87.472.
 - `footer_padding` × k: above and below the prompt's footer, and the panel's gap under the divider at rest.
 - `action_width`: the action row, percent of the window. `output_border_width`: the panel's outline in
   `ui_colors.output_border`; 0 hides it. `dashboard_retry_seconds`: the wait before the dashboard asks again after a

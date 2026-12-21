@@ -10,14 +10,7 @@
 // same moment is the session/prompt write of a Grok turn: the mock harness's write throws a C++ exception from inside
 // DriverSessionManager::submit_prompt, which is code of the driver's own (v2 runs the adapter in-process).
 //
-// Where the cause is read: v2's SessionSnapshot keeps no cause of the error a turn ended in (apply_driver_message
-// drops proto::Error::cause), so `who` has nothing to say. The test reads `SessionSnapshot::last_cause` when the port
-// adds it (v1: Supervisor::lastCause_, shown by downWhy as "its last turn ended in an error: <cause>"); until then that
-// check fails and the stderr check (v1 writes the same sentence to stderr) stands alone. If the port names the field
-// otherwise, change has_last_cause below and nothing else.
-//
-// Expected on v2 at 2542e007f: FAIL (see the row-09 report). Exit 0 all pass, 1 a check failed, 2 the fixture
-// could not be read.
+// The durable, redacted terminal cause is SessionSnapshot::last_error_message.
 
 #include "sessions.h"
 
@@ -29,7 +22,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -64,19 +56,9 @@ void check(bool ok, const std::string& kase, const std::string& what, const std:
 
 // --- the cause, where the port keeps it ---------------------------------------------------------------------------
 
-template <typename T, typename = void>
-struct has_last_cause : std::false_type {};
-template <typename T>
-struct has_last_cause<T, std::void_t<decltype(std::declval<const T&>().last_cause)>> : std::true_type {};
-
-template <typename T>
-std::optional<std::string> last_cause_of(const T& snap) {
-    if constexpr (has_last_cause<T>::value) {
-        return std::string(snap.last_cause);
-    } else {
-        (void)snap;
-        return std::nullopt;
-    }
+std::optional<std::string> last_cause_of(const SessionSnapshot& snap) {
+    if (!snap.last_turn_errored || snap.last_error_message.empty()) return std::nullopt;
+    return snap.last_error_message;
 }
 
 // --- stderr, where v1 also says it --------------------------------------------------------------------------------
@@ -337,12 +319,13 @@ void driver_failure_case(const TurnCase& tc, const std::string& who_prefix) {
               "open_turn=" + std::to_string(b.snap().open_turn) + " queue=" + std::to_string(b.snap().queue.size()));
         const std::optional<std::string> cause = last_cause_of(b.snap());
         check(cause.has_value(), kase, turn + "keeps the cause its error was said with (who reads it)",
-              "SessionSnapshot has no last_cause: v2 drops proto::Error::cause");
+              "SessionSnapshot has no terminal error message");
         if (cause) {
             std::string why;
             check(said_as_v1(*cause, expected_message, why), kase, turn + "cause is said as v1 says it", why);
         }
-        const std::string want_on_stderr = cause ? *cause : std::string("The driver failed the turn: ");
+        const auto want_on_stderr = "nexus-rpc-driver: grok turn " + std::to_string(n) + ": " +
+                                   cause.value_or("The driver failed the turn: ");
         check(err.find(want_on_stderr) != std::string::npos &&
                   (expected_message.empty() || err.find(expected_message) != std::string::npos),
               kase, turn + "the same sentence is on stderr (the server's log)",
@@ -379,7 +362,7 @@ void not_json_case(const Fixture& fx) {
           "open_turn=" + std::to_string(b.snap().open_turn) + " (v2 skips the line and leaves the turn open)");
     const std::optional<std::string> cause = last_cause_of(b.snap());
     check(cause && *cause == fx.not_json_cause, kase, "cause is \"" + fx.not_json_cause + "\"",
-          cause ? "was: " + *cause : "SessionSnapshot has no last_cause");
+          cause ? "was: " + *cause : "SessionSnapshot has no terminal error message");
     if (b.snap().open_turn != 0) b.finish_turn(); // free the session for the next turn either way
     b.last_prompt_id.reset();
     const std::optional<std::string> escaped2 = b.submit("synthetic prompt 2", st);

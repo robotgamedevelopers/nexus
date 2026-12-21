@@ -1504,7 +1504,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     }
 
     if (query.tool == "nexus_health" || query.tool == "nexus_version" || query.tool == "nexus_own" ||
-        query.tool == "nexus_ui") {
+        query.tool == "nexus_ui" || query.tool == "nexus_asked" || query.tool == "nexus_rough_edge") {
         dec.capability = query.tool.substr(6) + (query.action.empty() ? "" : "." + query.action);
         dec.allowed = true;
     } else if (query.tool == "nexus_secrets") {
@@ -1649,12 +1649,18 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         // (app/broker/timer_tools.h), never a host CLI; who acts is the bound caller.
         dec.capability = "bus.timer." + query.action;
         dec.allowed = true;
+    } else if (query.tool == "nexus_bus_status" && (query.action == "name" || query.action == "show sessions")) {
+        dec.capability = query.action == "name" ? "bus.session.name" : "bus.session.list";
+        dec.allowed = !query.caller.is_child;
+        if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
     } else if (query.tool == "nexus_bus_status" && is_board_action(query.action)) {
         dec.capability = "board." + query.action;
         dec.allowed = true;
     } else if (!dir_.enable_host_nova_bridge &&
                ((query.tool == "nexus_bus_send" && query.action == "send") ||
-                (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery")))) {
+                (query.tool == "nexus_bus_status" && (query.action == "who" || query.action == "delivery" ||
+                                                       query.action == "status" || query.action == "notify" ||
+                                                       query.action == "pending")))) {
         dec.capability = "bus.peer." + query.action;
         dec.allowed = !query.caller.is_child;
         if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";

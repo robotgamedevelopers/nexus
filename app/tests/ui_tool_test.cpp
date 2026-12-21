@@ -302,6 +302,33 @@ ThemeStarUiLayer make_layer(nexus::starlark::StarlarkHost& star, MemStore& mem) 
         });
 }
 
+void test_show_refuses_invalid_theme_resolution() {
+    for (const char* reply : {R"({"ok":false,"why":"invalid theme","theme":{}})",
+                              R"({"theme":{}})", R"({"ok":true})", R"({"ok":true,"theme":[]})"}) {
+        bool resolved = false, saved = false;
+        ThemeStarUiLayer layer(
+            {"studio", "test"},
+            [&](const std::string& fn, const std::string&, std::string& result, std::string&) {
+                if (fn != "resolve_theme") return false;
+                resolved = true;
+                result = reply;
+                return true;
+            },
+            [](std::string&, bool& le, std::string&, bool& he, std::string&) {
+                le = he = false;
+                return true;
+            },
+            [&](const std::string&, const std::string&, std::string&) {
+                saved = true;
+                return true;
+            });
+        McpServer srv = make_server(&layer);
+        bool err = false;
+        (void)text_of(call_tool(srv, emma(), 71, R"({"action":"show"})"), err);
+        CHECK(resolved && err && !saved);
+    }
+}
+
 void test_theme_star_is_the_validator() {
     nexus::starlark::CapabilityHost caps;
     nexus::starlark::StarlarkHost star(caps);
@@ -455,6 +482,19 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 99, R"({"action":"show","key":"ui_colors.background"})"), err);
     CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":"#000000","key":"ui_colors.background",)"
                              R"("locked":null,"shipped":"#0c0f13"}})");
+    t = text_of(call_tool(srv, emma(), 300, R"({"action":"show","key":"ui_colors.control_hover"})"), err);
+    CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":"#1c1c1c","key":"ui_colors.control_hover",)"
+                             R"("locked":null,"shipped":"#303030"}})");
+    t = text_of(call_tool(srv, emma(), 301,
+        R"({"action":"set","key":"ui_colors.control_hover","value":"#123456","who":"Glenn"})"), err);
+    CHECK(!err);
+    t = text_of(call_tool(srv, emma(), 302, R"({"action":"show","key":"ui_colors.control_hover"})"), err);
+    CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":"#123456","key":"ui_colors.control_hover",)"
+                             R"("locked":null,"shipped":"#303030","yours":"#123456"}})");
+    const auto saves = mem.saves;
+    mem.layer = R"({"version":1,"settings":{"theme_mode":"retired"}})";
+    t = text_of(call_tool(srv, emma(), 303, R"({"action":"show","key":"theme_mode"})"), err);
+    CHECK(err && has(t, "theme_mode must be dark or high_contrast") && mem.saves == saves);
 }
 
 void test_large_history_is_returned_without_saving() {
@@ -513,6 +553,7 @@ int main() {
     test_missing_lock_decision_refuses_changes();
     test_policy_rule_blocks_before_the_layer();
 #if defined(NEXUS_UI_TOOL_STARLARK)
+    test_show_refuses_invalid_theme_resolution();
     test_theme_star_is_the_validator();
     test_large_history_is_returned_without_saving();
 #endif

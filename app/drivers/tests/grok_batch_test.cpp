@@ -149,6 +149,40 @@ void test_64_tasks_limit_and_refill() {
     CHECK(has(st.format_status(), "... (14 more tasks omitted; filter by batch_id or task_id)"));
 }
 
+void test_batch_effort() {
+    FakeClock c;
+    GrokBatchState st(4, c.fn());
+    SubmitResult result;
+    const auto tasks = parse(R"([{"id":"default","prompt":"a"},{"id":"custom","prompt":"b","effort":" high "},
+                                 {"id":"invalid","prompt":"c","effort":"X!"},
+                                 {"id":"long","prompt":"d","effort":"abcdefghijklmnopq"}])");
+    CHECK(st.submit(tasks, nullptr, "", result).is_ok());
+    CHECK(result.submitted.size() == 4 && result.promoted.size() == 2);
+    CHECK(st.task("default") && st.task("default")->effort.empty());
+    CHECK(st.task("custom") && st.task("custom")->effort == "high");
+    CHECK(st.task("invalid") && st.task("invalid")->state == TaskState::Refused &&
+          st.task("invalid")->reason == "effort 'X!' is not an effort level");
+    CHECK(st.task("long") && st.task("long")->state == TaskState::Refused);
+    GrokBatchState restored(4, c.fn());
+    (void)restored.restore(st.to_record("fixture"));
+    CHECK(restored.task("custom") && restored.task("custom")->effort == "high");
+
+    // An unavailable model still gets its requested effort. A refused effort falls back to the
+    // profile and leads to one prompt, even if the same response is delivered again.
+    GrokWorkerSession worker("/h/room", std::nullopt, {}, "unavailable", "work", "high");
+    std::vector<std::string> sent;
+    (void)worker.begin();
+    worker.feed(R"({"id":1,"result":{}})", sent);
+    worker.feed(R"({"id":2,"result":{"sessionId":"w"}})", sent);
+    CHECK(sent.size() == 2 && has(sent.back(), R"("configId":"model")"));
+    worker.feed(R"({"id":3,"error":{"message":"no model"}})", sent);
+    CHECK(sent.size() == 3 && has(sent.back(), R"("configId":"reasoning_effort")") &&
+          has(sent.back(), R"("value":"high")"));
+    worker.feed(R"({"id":4,"error":{"message":"no effort"}})", sent);
+    worker.feed(R"({"id":4,"result":{}})", sent);
+    CHECK(sent.size() == 4 && has(sent.back(), R"("method":"session/prompt")"));
+}
+
 void test_large_batch_queues_above_concurrency_limit() {
     FakeClock c;
     FakeHost host;
@@ -568,23 +602,30 @@ void test_worker_session_new_is_the_parents() {
         const BatchTask* t = runner.state().task("t1");
         saw_waiting = saw_waiting || (t && t->state == TaskState::Waiting);
     });
-    (void)runner.handle_tool(parse(R"({"action":"submit","tasks":[{"id":"t1","prompt":"go","model":"grok-4"}]})"));
-    for (int i = 0; i < 4 && host.live(); ++i) host.pump();
+    (void)runner.handle_tool(parse(R"({"action":"submit","tasks":[{"id":"t1","prompt":"go","model":"grok-4","effort":"low"}]})"));
+    for (int i = 0; i < 5 && host.live(); ++i) host.pump();
     CHECK(runner.state().task("t1")->state == TaskState::Finished);
     CHECK(runner.state().task("t1")->result == "the answer");
     CHECK(saw_waiting);
     CHECK(procs.spawned_specs().size() == 1 && procs.spawned_specs()[0].cwd == "/h/room");
     const JsonValue* sent_new = nullptr;
-    bool allowed = false, model_set = false;
+    bool allowed = false, model_set = false, effort_set = false;
     for (const auto& m : seen) {
         if (m.get_str("method") == std::optional<std::string>("session/new")) sent_new = m.get("params");
-        if (m.get_str("method") == std::optional<std::string>("session/set_config_option")) model_set = true;
+        if (m.get_str("method") == std::optional<std::string>("session/set_config_option")) {
+            const auto* params = m.get("params");
+            if (params && params->get_str("configId") == "model") model_set = true;
+            if (params && params->get_str("configId") == "reasoning_effort" && params->get_str("value") == "low") {
+                CHECK(model_set);
+                effort_set = true;
+            }
+        }
         if (const JsonValue* r = m.get("result")) {
             allowed = allowed || r->get("outcome")->get_str("optionId") == std::optional<std::string>("yes");
         }
     }
     CHECK(sent_new && *sent_new == acp_session_params("/h/room", &mcp));
-    CHECK(allowed && model_set);
+    CHECK(allowed && model_set && effort_set);
 }
 
 void test_malformed_session_new_is_refused_with_the_harness_cause() {
@@ -627,6 +668,7 @@ int main() {
     std::printf("Running app_drivers grok_batch tests:\n");
     test_one_child_lifecycle_and_kept_result();
     test_64_tasks_limit_and_refill();
+    test_batch_effort();
     test_large_batch_queues_above_concurrency_limit();
     test_native_release_refills_batch_without_another_tool_call();
     test_refusal_id_collision_preserves_running_worker();

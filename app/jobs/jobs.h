@@ -188,7 +188,7 @@ bool drain_outputs(const std::vector<OutputChannel>& outputs, bool final_drain, 
 
 inline constexpr std::size_t kMaxEndedWorkLines = 16;
 
-enum class EndedOutcome { ended = 1, finished_on_own, asked_unknown, left_running, driver_unknown };
+enum class EndedOutcome { ended = 1, finished_on_own, asked_unknown, left_running, driver_unknown, task_driver_ended, task_driver_exited };
 const char* ended_outcome_name(EndedOutcome outcome);
 
 struct EndedWorkLine {
@@ -199,6 +199,7 @@ struct EndedWorkLine {
     std::int64_t verified_at_unix = 0;
     bool is_update = false;
     std::string detail;
+    std::size_t unnamed_tasks = 0;
 };
 
 struct EndedSessionState {
@@ -213,6 +214,8 @@ struct EndedSessionState {
     std::vector<EndedWorkLine> updates;
     std::vector<EndedWorkLine> later_updates;
     std::size_t overflow_count = 0;
+    bool repeated_after_driver_end = false;
+    std::size_t later_overflow = 0;
 };
 
 class EndedWorkStore {
@@ -486,7 +489,6 @@ private:
 
 // ---- Owned-Work Ledger (nexus_own & SSH job hooks parity) ----
 
-inline constexpr std::size_t kMaxOwnedDeclarations = 32;
 inline constexpr std::size_t kMaxOwnedWhatBytes = 200;
 inline constexpr std::size_t kMaxOwnedHowToStopBytes = 400;
 

@@ -508,13 +508,13 @@ void test_sprint_dashboard_regressions_and_r245() {
     check(d_closed.result_json.find("sprint.act.retry") == std::string::npos,
           "card with only closed receipts must omit Retry button completely");
 
-    // 4. R246: Knight Rider <= 2/3 width + muted grey +N overflow pill + above=true when > 50%.
+    // 4. R246: Knight Rider <= 2/3 width + muted grey count pill + above=true when > 50%.
     check(d_open.result_json.find("\"max_width_fraction\":0.6666") != std::string::npos &&
               d_open.result_json.find("\"wrap\":false") != std::string::npos &&
               d_open.result_json.find("\"above\":true") != std::string::npos &&
-              d_open.result_json.find("\"+17\"") != std::string::npos &&
+              d_open.result_json.find("\"label\":\"20\"") != std::string::npos &&
               d_open.result_json.find("\"overflow_tone\":\"muted\"") != std::string::npos,
-          "R246 knight_rider must enforce <= 2/3 width, no wrap, above=true, and grey +17 overflow pill");
+          "R246 knight_rider must enforce <= 2/3 width, no wrap, above=true, and grey total of 20 children");
 }
 
 } // namespace
@@ -653,7 +653,7 @@ static void test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle() {
         "resolve_cursor_pip",
         R"([{"credits_out": true}])");
     check_str(pip_rest.ok, "resolve_cursor_pip idle out failed: " + pip_rest.error);
-    check(pip_rest.result_json == "\"none\"", "expected none at rest out of credits");
+    check(pip_rest.result_json == "\"red\"", "expected red at rest out of credits");
 
     CallOutcome bubble_rest = host.call(
         "scripts/views/ui_dsl.star",
@@ -728,7 +728,7 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
             "resolve_cursor_pip",
             std::string(R"([{"credits_out": true, ")") + sig + R"(": true}])");
         check_str(pip_out.ok, std::string("resolve_cursor_pip passive out failed for ") + sig + ": " + pip_out.error);
-        check_str(pip_out.result_json == "\"none\"", std::string("passive wait ") + sig + " must yield to none when out");
+        check_str(pip_out.result_json == "\"red\"", std::string("passive wait ") + sig + " must yield to red when out");
 
         CallOutcome bub_out = host.call(
             "scripts/views/ui_dsl.star",

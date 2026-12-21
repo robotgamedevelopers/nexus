@@ -128,9 +128,15 @@ namespace {
 
 std::string sanitize_bounded_line(std::string_view raw, std::size_t max_bytes) {
     std::string out;
-    out.reserve(std::min(raw.size(), max_bytes));
+    // Tool labels are persisted as JSON. Keep the last UTF-8 scalar intact
+    // when a name or prefix pushes a multibyte summary past the byte limit.
+    if (raw.size() > max_bytes) {
+        while (max_bytes && (static_cast<unsigned char>(raw[max_bytes]) & 0xc0u) == 0x80u)
+            --max_bytes;
+        raw = raw.substr(0, max_bytes);
+    }
+    out.reserve(raw.size());
     for (unsigned char c : raw) {
-        if (out.size() >= max_bytes) break;
         if (c == '\r' || c == '\n' || c < 0x20u || c == 0x7Fu) {
             out.push_back(' ');
         } else {

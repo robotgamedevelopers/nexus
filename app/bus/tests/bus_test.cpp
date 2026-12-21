@@ -34,9 +34,11 @@ public:
     std::string fail_detail = "mock driver launch failed";
     std::vector<WakeDeliveryRequest> delivered;
     MemoryStoreBackend* conflict_on_finish = nullptr;
+    std::function<void()> during_delivery;
 
     WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
         delivered.push_back(req);
+        if (during_delivery) during_delivery();
         if (conflict_on_finish) conflict_on_finish->inject_conflict_once();
         if (next_kind == WakeDeliveryOutcome::Kind::FailedStart) {
             return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::FailedStart, {}, fail_detail};
@@ -55,6 +57,34 @@ public:
         return probe_result;
     }
 };
+
+void test_explicit_local_restore() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "restore: initialize home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "restore: add peers");
+    std::uint64_t sender = 0, local = 0, remote = 0;
+    check(bus.open_session("emma", sender).ok && bus.open_session("rowan", local, "main").ok,
+          "restore: open sessions");
+    check(bus.send(SendRequest{sender, {}, "rowan", "Hello", "Only once", {}, {}}).status.ok &&
+              bus.dispatch_session(local).delivered_messages == 1, "restore: deliver original mail");
+    check(bus.archive_session(local).ok && !bus.restore_session(local, "emma").ok &&
+              !bus.restore_session(0, "rowan").ok, "restore: reject mismatched and missing sessions");
+    check(bus.restore_session(local, "rowan").ok &&
+              bus.restore_session(local, "rowan").code == "session_already_open",
+          "restore: reject an already open session");
+    const auto state = bus.snapshot();
+    const auto* restored = find_session(state, local);
+    check(restored && !restored->archived && restored->slug == "main" &&
+              state.continuing_sessions.at(restored->ai_uid) == local, "restore: original endpoint continues");
+    check(bus.dispatch_session(local).attempted_messages == 0 && sink.delivered.size() == 1,
+          "restore: do not replay prompt");
+    check(bus.open_session("rowan", remote, {}, "other").ok && bus.archive_session(remote).ok &&
+              !bus.restore_session(remote, "rowan").ok, "restore: reject remote endpoint");
+}
 
 void test_peer_mail_passes_held_peer_timer() {
     MemoryStoreBackend store;
@@ -209,7 +239,8 @@ void test_failed_start_finish_commit() {
     check(!report.status.ok && report.status.code == "write_failed" && report.attempted_messages == 1 &&
           report.wake_failed_messages == 0 && report.failure_detail == "driver unavailable",
           "finish failure: surface storage failure with driver detail and no committed wake failure");
-    check(bus.delivery_status("alpha", receipt.message_id).find("awaiting confirmation") != std::string::npos,
+    check(bus.delivery_status("alpha", receipt.message_id) ==
+              "QUEUED at 2026-11-30T00:53:20Z: given to beta's driver, for its next turn.",
           "finish failure: durable state still pending");
     check(bus.dispatch_session(to).attempted_messages == 0, "finish failure: no immediate duplicate");
 }
@@ -491,7 +522,9 @@ void test_duty_availability_and_friend_notes() {
     check(bus.set_duty("rowan", Duty::On, {}, {}, r1, &fresh_summary).ok, "set duty On");
     check(fresh_summary.empty(), "fresh un-replied session suppressed return summary");
     check(bus.dispatch_session(r1).status.ok, "dispatch r1"); // delivers held_rc & marks r1 replied
-    check(bus.delivery_status("emma", held_rc.message_id).rfind("DELIVERED", 0) == 0, "held message delivered after On duty");
+    check(bus.delivery_status("emma", held_rc.message_id) ==
+              "DELIVERED at " + utc_time(clock.now_ms()) + ": rowan was given it in a turn.",
+          "held message delivered after On duty");
 
     // Put rowan off duty again, seed Collaborator availability, send 2 msgs, resume -> ReturnSummary!
     bus.set_availability("emma", RuntimeAvailability{false, true, 1'796'003'600, 0, false, {}, false, 0, bit(NoteKind::Stopped)});
@@ -655,6 +688,74 @@ void test_archive_during_delivery() {
           "original sender sees delivery");
 }
 
+void test_cut_turn_restart() {
+    for (bool removed : {false, true}) {
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        std::uint64_t from = 0, to = 0;
+        std::string done, cut;
+        {
+            BusEngine bus(store, clock, scanner, sink);
+            check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok &&
+                  bus.add_ai("ada").ok && bus.add_ai("bo").ok &&
+                  bus.open_session("ada", from, {}, "local", true).ok &&
+                  bus.open_session("bo", to, {}, "local", true).ok, "cut turn: open authoritative sessions");
+            const auto first = bus.send(SendRequest{from, {}, "bo", "first", "already done", {}, {}});
+            done = first.message_id;
+            check(first.status.ok && bus.dispatch_session(to).delivered_messages == 1, "cut turn: finish first");
+            bus.on_driver_state(to, DriverSessionState{});
+            sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+            const auto second = bus.send(SendRequest{from, {}, "bo", "second", "check before acting", {}, {}});
+            cut = second.message_id;
+            check(second.status.ok && bus.dispatch_session(to).attempted_messages == 1 &&
+                  sink.delivered.size() == 2 && sink.delivered.back().message_ids == std::vector<std::string>{cut},
+                  "cut turn: only the second message is pending");
+            sink.probe_result = WakeSink::ReconcileProbe::StillPending;
+            check(bus.reconcile_pending(to).ok && bus.dispatch_session(to).attempted_messages == 0 &&
+                  sink.delivered.size() == 2, "cut turn: a driver exit alone cannot replay pending mail");
+        }
+        sink.delivered.clear();
+        sink.probe_result = WakeSink::ReconcileProbe::StillPending;
+        sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+        {
+            BusEngine bus(store, clock, scanner, sink);
+            if (removed) check(bus.remove_ai("bo").ok, "cut turn: recipient removed while down");
+            store.inject_conflict_once();
+            check(bus.simulate_restart_recovery().ok, "cut turn: recover through commit retry");
+            check(bus.delivery_status("ada", done).rfind("DELIVERED", 0) == 0,
+                  "cut turn: earlier delivery stands");
+            if (removed) {
+                check(bus.delivery_status("ada", cut).rfind("RETURNED: ", 0) == 0 &&
+                      bus.snapshot().messages.size() == 2, "cut turn: return without an extra message");
+                const auto notes = bus.take_ready_friend_notes("ada");
+                check(std::count_if(notes.begin(), notes.end(), [](const auto& note) {
+                    return note.find("1 of your messages to it was returned") != std::string::npos;
+                }) == 1, "cut turn: report one return after retry");
+            } else {
+                check(bus.dispatch_session(to).delivered_messages == 1 && sink.delivered.size() == 1 &&
+                      sink.delivered.front().message_ids == std::vector<std::string>{cut} &&
+                      sink.delivered.front().prompt.find("Check what you did before you act on it again") !=
+                          std::string::npos, "cut turn: immediate replay warns about prior action");
+            }
+        }
+        sink.delivered.clear();
+        clock.advance(BusOptions{}.pending_lease_ms + 1000);
+        BusEngine again(store, clock, scanner, sink);
+        check(again.simulate_restart_recovery().ok, "cut turn: restart past lease");
+        if (removed) {
+            check(again.delivery_status("ada", cut).rfind("RETURNED: ", 0) == 0,
+                  "cut turn: return persists");
+            for (const auto& note : again.take_ready_friend_notes("ada"))
+                check(note.find("was returned") == std::string::npos, "cut turn: no duplicate return note");
+        } else {
+            check(again.dispatch_session(to).attempted_messages == 0 && sink.delivered.empty(),
+                  "cut turn: completed replay stays complete");
+        }
+    }
+}
+
 void test_copied_bus_restart() {
     MemoryStoreBackend source;
     ManualClock clock(10000);
@@ -763,12 +864,16 @@ void test_reconcile_and_wake_failures() {
     sink.next_kind = WakeDeliveryOutcome::Kind::FailedStart;
     const DispatchReport rep1 = bus.dispatch_session(auth_s);
     check(rep1.wake_failed_messages == 1 &&
-          bus.delivery_status("emma", m1.message_id).rfind("WAKE FAILED", 0) == 0,
+          bus.delivery_status("emma", m1.message_id) ==
+              "QUEUED at 2026-11-30T00:53:20Z: given to rowan's driver, for its next turn."
+              " WAKE FAILED at 2026-11-30T00:53:20Z: rowan's driver could not be started for it;"
+              " nexus starts it again for what waits.",
           "wake_failed preserved with detail");
 
     sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
     check(bus.dispatch_session(auth_s).attempted_messages == 1, "wake_failed message retried into TakenPending");
-    check(bus.delivery_status("emma", m1.message_id).find("awaiting confirmation") != std::string::npos,
+    check(bus.delivery_status("emma", m1.message_id) ==
+              "QUEUED at 2026-11-30T00:53:20Z: given to rowan's driver, for its next turn.",
           "TakenPending reports awaiting confirmation");
 
     // Capable archive + Reconcile Negative moves message to continuing session (r2)!
@@ -1216,6 +1321,17 @@ void test_newest_open_notes() {
               "board all includes taken notes with metadata and filters by viewer");
         check(all.find("shared-10.") < all.find("shared-9.") && all.find("shared-9.") != std::string::npos,
               "equal-time notes in newest-first posting order");
+
+        // V1 #2128 removed the author's posting cap. The short view still shows 20.
+        for (int i = 21; i <= 51; ++i) {
+            check(bus.board_post({"emma", {}, "shared-" + std::to_string(i) + ".", {}}).status.ok,
+                  "open board notes can exceed fifty");
+        }
+        const auto latest = bus.board("emma");
+        check(latest.find("shared-51.") != std::string::npos &&
+              latest.find("shared-1.") == std::string::npos &&
+              bus.board("emma", true).find("shared-1.") != std::string::npos,
+              "short board limits display without dropping older notes");
     }
 }
 
@@ -1902,6 +2018,93 @@ void test_stopped_before_driver_handoff() {
           "available stop: held from send time, never reported as given to the driver");
 }
 
+void test_wildcard_peer_replies() {
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusOptions options;
+    options.auto_dispatch = true;
+    BusEngine bus(store, clock, scanner, sink, options);
+    std::uint64_t sender = 0, first = 0, second = 0;
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok &&
+          bus.add_ai("emma").ok && bus.add_ai("rowan").ok &&
+          bus.open_session("emma", sender).ok && bus.open_session("rowan", first).ok &&
+          bus.open_session("rowan", second).ok, "wildcard: setup");
+    store.inject_conflict_once();
+    const auto mail = bus.send(SendRequest{sender, "emma", "nexus-rowan-*", "review", "both tabs", {}, {}, true});
+    check(mail.status.ok && sink.delivered.empty(), "wildcard: MCP returns before the driver pump");
+    BusEngine reopened(store, clock, scanner, sink);
+    const auto a = reopened.messages_for_session(first);
+    const auto b = reopened.messages_for_session(second);
+    check(a.size() == 1 && b.size() == 1 && a.front().id == mail.message_id && b.front().id == mail.message_id &&
+          a.front().seq != b.front().seq, "wildcard: one durable record per tab after retry and reopen");
+    check(reopened.dispatch_session(second).delivered_messages == 1 &&
+          reopened.dispatch_session(first).delivered_messages == 1, "wildcard: independent turn acceptance");
+    for (auto tab : {first, second}) {
+        const auto reply = reopened.send(SendRequest{tab, "rowan", "emma", "re", "done", mail.message_id, {}, true});
+        check(reply.status.ok && reply.target_session == sender, "wildcard: both tabs may reply to the same id");
+    }
+}
+
+void test_stop_during_peer_handoff() {
+    using Kind = WakeDeliveryOutcome::Kind;
+    for (Kind kind : {Kind::BusyRetryLater, Kind::FailedStart, Kind::DispatchedPendingConfirm, Kind::AcceptedInTurn}) {
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        std::uint64_t peer = 0, recipient = 0, sibling = 0;
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok &&
+              bus.add_ai("emma").ok && bus.add_ai("rowan").ok &&
+              bus.open_session("emma", peer).ok &&
+              bus.open_session("rowan", recipient, "one", "local", true).ok &&
+              bus.open_session("rowan", sibling, "two").ok, "stop race: setup");
+        const auto to = "rowan." + std::to_string(recipient);
+        const auto before = bus.send(SendRequest{peer, {}, to, "before", "peer before", {}, {}});
+        const auto own = bus.send(SendRequest{sibling, {}, to, "self", "from sibling", {}, {}});
+        check(before.status.ok && own.status.ok, "stop race: queue peer and own mail");
+        sink.next_kind = kind;
+        sink.conflict_on_finish = &store;
+        sink.during_delivery = [&] {
+            check(bus.stop_by_person("rowan").ok, "stop race: stop between claim and settlement");
+        };
+        const auto report = bus.dispatch_session(recipient);
+        sink.during_delivery = {};
+        sink.conflict_on_finish = nullptr;
+        check(report.attempted_messages == 2, "stop race: both messages claimed");
+        if (kind == Kind::DispatchedPendingConfirm) {
+            check(bus.delivery_status("emma", before.message_id) ==
+                      "QUEUED at 2026-11-30T00:53:20Z: given to rowan's driver, for its next turn."
+                      " STOPPED: the person stopped rowan, so that turn opens only once the person prompts rowan."
+                      " There is no need to send it again.",
+                  "stop race: no premature decision during asynchronous handoff");
+            sink.probe_result = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
+            check(bus.on_driver_exit(recipient).ok, "stop race: reconcile definitive rejection");
+        }
+        const bool accepted = kind == Kind::AcceptedInTurn;
+        const auto status = bus.delivery_status("emma", before.message_id);
+        check(accepted ? status.rfind("DELIVERED", 0) == 0 :
+              status.rfind("QUEUED since " + utc_time(before.sent_at_ms) + ": nexus holds it. STOPPED:", 0) == 0,
+              "stop race: only accepted mail reports delivery, rejected mail is held immediately");
+        check(bus.delivery_status("rowan", own.message_id).rfind(accepted ? "DELIVERED" : "RETURNED", 0) == 0,
+              "stop race: a rejected sibling message cannot be revived");
+        const auto after = bus.send(SendRequest{peer, {}, to, "after", "peer after", {}, {}});
+        check(after.status.ok && bus.dispatch_session(recipient).attempted_messages == 0,
+              "stop race: later peer mail waits");
+        sink.next_kind = Kind::AcceptedInTurn;
+        std::vector<std::string> expected;
+        if (!accepted) expected.push_back(before.message_id);
+        expected.push_back(after.message_id);
+        check(bus.prompted_by_person("rowan").ok &&
+              bus.dispatch_session(recipient).delivered_messages == expected.size() &&
+              sink.delivered.size() == 2 && sink.delivered.back().message_ids == expected &&
+              bus.dispatch_session(recipient).attempted_messages == 0,
+              "stop race: resume gives the driver remaining peer mail once in send order");
+    }
+}
+
 // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the person's stop holds every other AI's message
 // and wake, drops the AI's own wakes, survives a restart, and only the person's prompt ends it.
 void test_stop_and_stay_stopped(bool fault) {
@@ -1999,6 +2202,7 @@ void test_stop_and_stay_stopped(bool fault) {
 }
 
 int main() {
+    test_explicit_local_restore();
     test_failed_start_finish_commit();
     test_peer_mail_passes_held_peer_timer();
     test_due_batch_preserves_order();
@@ -2014,6 +2218,7 @@ int main() {
     test_delayed_friend_note_uses_current_child_count();
     test_ack_identity_after_commit_retry();
     test_archive_during_delivery();
+    test_cut_turn_restart();
     test_copied_bus_restart();
     test_concurrent_queued_fifo();
     test_reconcile_and_wake_failures();
@@ -2057,6 +2262,8 @@ int main() {
     test_archive_is_one_way();
     test_refused_stored_ai_names_are_reported();
     test_stopped_before_driver_handoff();
+    test_wildcard_peer_replies();
+    test_stop_during_peer_handoff();
     test_stop_and_stay_stopped(false);
     test_stop_and_stay_stopped(true);
     {

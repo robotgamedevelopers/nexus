@@ -179,7 +179,8 @@ void test_tool_call_lifecycle(const char* repo_root) {
                 "reopened desktop window preserved both turns verbatim");
         const auto* durable = server.drivers().session(std::to_string(alpha_id));
         require(durable && durable->open_turn == 0 && durable->next_turn == 3 &&
-                    durable->transcript.size() == expected_entries,
+                    durable->transcript.size() == expected_entries + 1 &&
+                    durable->transcript[2].text == "Bash: git status",
                 "reopened driver store preserved both completed turns");
         require(sends == 2 && host.spawned_specs().size() == 1,
                 "reopen did not replay Turn 1 or Turn 2");

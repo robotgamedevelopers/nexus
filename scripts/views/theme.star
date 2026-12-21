@@ -85,6 +85,8 @@ PALETTES = {
         "creditsFill": "#831a18",
         "creditsOutline": "#ea3d38",
         "switchFill": "#1479b0",
+        "switchOutline": "#5cb4ef",
+        "switchInk": "#ffffff",
         "hudFill": "#1b1f26",
         "hudBorder": "#373737",
         "axisX": "#f3f3f3",
@@ -123,6 +125,8 @@ PALETTES = {
         "creditsFill": "#a81c19",
         "creditsOutline": "#ff6b66",
         "switchFill": "#168fd1",
+        "switchOutline": "#5cb4ef",
+        "switchInk": "#ffffff",
         "hudFill": "#0d0d0d",
         "hudBorder": "#a0a0a0",
         "axisX": "#ffffff",
@@ -223,6 +227,66 @@ def _merge_dict(base, overlay):
             out[k] = v
     return out
 
+# The named surfaces seed the kit. Explicit palette entries replace them last,
+# including the alpha byte. Keep ui_palette itself sparse for nexus_ui show.
+_PALETTE_SLOTS = [
+    "accent", "accentWeak", "textSelection", "accentText", "accentHover", "accentPress",
+    "success", "warning", "danger", "bg0", "bg1", "bg2", "bg3", "bg4", "bgViewport",
+    "line1", "line2", "line3", "text1", "text2", "text3", "text4", "textInverse",
+    "hudFill", "hudBorder", "axisX", "axisY", "axisZ", "axisW",
+]
+
+_COLOR_SLOTS = {
+    "background": "bg0",
+    "control_hover": "bg2",
+    "control_divider": "line2",
+    "control_ink": "text1",
+    "control_muted_ink": "text3",
+    "control_faint_ink": "text4",
+    "credits_fill": "creditsFill",
+    "credits_outline": "creditsOutline",
+    "switch_fill": "switchFill",
+    "switch_outline": "switchOutline",
+    "switch_ink": "switchInk",
+}
+
+def _named_colors(pal):
+    colors = {
+        "output_border": pal["line1"],
+        "clock_ink": pal["text1"],
+        "image_copy_flash": "#ffffff",
+        "connecting_ink": "#ffffff",
+        "find_match": "#5c4a12",
+        "find_current": "#c77a1a",
+        "credits_ink": "#ffffff",
+        "table_highlight_ink": pal["textInverse"],
+    }
+    for name, slot in _COLOR_SLOTS.items():
+        colors[name] = pal[slot]
+    return colors
+
+_UI_FLAGS = [
+    "image_quote", "image_copy", "image_copy_rich", "overlay_blur", "overlay_accessory",
+    "protect_overlay_focus", "dashboard_background_updates", "opaque_history_backdrop",
+    "mobile_top_dialogs", "mobile_tap_ends_editing", "mobile_full_width_replies",
+    "foreground_priority", "notch_aware", "performance_recording", "notifications",
+    "mac_mode", "notification_sound", "notification_when_active", "session_menu_wrap_sessions",
+    "session_menu_follows_tab_step", "archive_clean_session_without_asking", "session_menu_repeats",
+    "prompt_history", "prompt_history_repeat", "paste_as_quote", "paste_link_plain", "selector_wrap",
+]
+
+def _validate_ui_flags(flags):
+    if type(flags) != "dict":
+        return "ui_flags must be an object"
+    for name, value in flags.items():
+        if name == "hide_on_blur":
+            continue  # Retired setting accepted for older configurations.
+        if name not in _UI_FLAGS:
+            return "ui_flags." + str(name) + " is no setting the window knows"
+        if type(value) != "bool":
+            return "ui_flags." + name + " has a value the window cannot take"
+    return ""
+
 def _validate_merged(merged):
     mode = merged["theme_mode"]
     for key in ["tab_style", "ui_palette", "ui_colors", "transcript_style"]:
@@ -246,15 +310,24 @@ def _validate_merged(merged):
     if lock_mins != None and (type(lock_mins) != "int" or lock_mins < 1 or lock_mins > 1440):
         return {"ok": False, "error": "lock_idle_minutes must be null or integer [1, 1440]"}
     pal = dict(PALETTES[mode])
+    for field in ["fill", "ink", "selected_fill", "selected_ink", "divider"]:
+        if not is_hex_color(ts[field]) or len(ts[field]) != 7:
+            return {"ok": False, "error": "tab_style." + field + " must be #RRGGBB"}
+    pal["bg1"] = ts["fill"]
+    colors = merged["ui_colors"]
+    known_colors = _named_colors(pal)
+    for ck, cv in colors.items():
+        if ck not in known_colors:
+            return {"ok": False, "error": "ui_colors." + ck + " is no setting the window knows"}
+        if not is_hex_color(cv) or len(cv) != 7:
+            return {"ok": False, "error": "ui_colors." + ck + " has a value the window cannot take"}
+        if ck in _COLOR_SLOTS:
+            pal[_COLOR_SLOTS[ck]] = cv
     palette_overrides = merged["ui_palette"]
     for pk, pv in palette_overrides.items():
-        if pk not in pal or not is_hex_color(pv):
+        if pk not in _PALETTE_SLOTS or not is_hex_color(pv):
             return {"ok": False, "error": "invalid ui_palette entry: " + str(pk)}
         pal[pk] = pv
-    colors = merged["ui_colors"]
-    for ck, cv in colors.items():
-        if not is_hex_color(cv):
-            return {"ok": False, "error": "ui_colors." + ck + " must be hex color"}
     bg = colors["background"]
     fg = colors["control_ink"]
     palette_bg = palette_overrides.get("bg0", bg)
@@ -283,6 +356,9 @@ def resolve_theme(layer = {}, palette_name = "dark"):
         return {"ok": False, "error": "layer must be a dict"}
     if "dashboards" in layer:
         return {"ok": False, "error": "dashboards is locked to the client profile"}
+    for root in layer:
+        if root not in ALLOWED_ROOT_KEYS:
+            return {"ok": False, "error": "unknown root key: " + str(root)}
     eff_mode = layer.get("theme_mode", palette_name)
     if type(eff_mode) != "string" or eff_mode not in PALETTES:
         return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
@@ -298,15 +374,15 @@ def resolve_theme(layer = {}, palette_name = "dark"):
         "knight_rider_max_width_fraction": FIXED_CHROME["knight_rider_max_width_fraction"],
         "transcript_style": {"hide_mode": dict(FIXED_CHROME["hide_mode"])},
         "ui_palette": {},
-        "ui_colors": {
-            "background": pal_def["bg0"],
-            "control_ink": pal_def["text1"],
-        },
+        "ui_colors": _named_colors(pal_def),
         "spacing": dict(SPACING),
         "radii": dict(RADII),
         "typography": dict(TYPOGRAPHY),
     }
     merged = _merge_dict(base, layer)
+    error = _validate_ui_flags(merged.get("ui_flags", {})) or _validate_ui_style(merged.get("ui_style", {}))
+    if error:
+        return {"ok": False, "error": error}
     v = _validate_merged(merged)
     if not v["ok"]:
         return v
@@ -378,11 +454,17 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         if not hist:
             return {"ok": False, "error": "ui-layer history is empty"}
         last = hist[-1]
+        sp = _split_key(last.get("key", ""))
+        if not sp["ok"]:
+            return sp
         lk = check_locked(last["key"])
         if not lk["ok"]:
             return lk
         next_layer = _set_path(layer, last["key"].split("."), last["old_value"]) if last["had_old"] else _unset_path(layer, last["key"].split("."))
-        return {"ok": True, "layer": next_layer, "history": hist[:-1], "reverted": last}
+        rt = resolve_theme(next_layer)
+        if not rt["ok"]:
+            return rt
+        return {"ok": True, "layer": next_layer, "history": hist[:-1], "reverted": last, "theme": rt["theme"]}
 
     sp = _split_key(key)
     if not sp["ok"]:
@@ -407,6 +489,21 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
         entry = {"ts_ms": now_ms, "actor": actor, "op": "unset", "key": key, "had_old": prev["found"], "old_value": prev["value"], "new_value": None, "reason": reason}
         return {"ok": True, "layer": next_layer, "history": hist + [entry], "theme": rt["theme"]}
     return {"ok": False, "error": "unknown nexus_ui op: " + str(op)}
+
+def test_live_ui_refusals_name_the_setting():
+    layer = {"tab_style": {"selected_opacity": 0.75}}
+    history = []
+    for key, value in [
+        ("ui_flags.mac_mode", "yes"),
+        ("ui_style.no_such_size", 3),
+        ("transcript_style.scanner_motion", "wobbly"),
+    ]:
+        result = apply_layer_op(layer, history, "set", key, value)
+        error = result.get("error", "")
+        if result["ok"] or key not in error or "key chord, tab_style, prompt_style" in error:
+            fail("expected a specific refusal for " + key + ", got " + str(result))
+        if layer != {"tab_style": {"selected_opacity": 0.75}} or history:
+            fail("refusal changed the layer or history for " + key)
 
 def test_theme_tokens_and_locked_refusals():
     rt = resolve_theme()
@@ -433,6 +530,25 @@ def test_theme_tokens_and_locked_refusals():
         bad = resolve_theme(layer)
         if bad["ok"] or bad["error"] != error:
             fail("expected refusal for " + str(layer))
+
+    named = resolve_theme({"ui_colors": {"control_hover": "#111222"}, "tab_style": {"fill": "#010203"}})
+    if not named["ok"] or named["theme"]["palette"]["bg2"] != "#111222" or named["theme"]["palette"]["bg1"] != "#010203":
+        fail("named surfaces must seed the effective palette")
+    if named["theme"]["ui_palette"] != {}:
+        fail("derived colors must not become personal overrides")
+    for bad in [
+        {"unknown": {}},
+        {"ui_palette": {"cursorRed": "#ff0000"}},
+        {"ui_colors": {"no_such_ink": "#112233"}},
+        {"ui_colors": {"control_hover": "#11223300"}},
+        {"tab_style": {"fill": "bad"}},
+    ]:
+        if resolve_theme(bad)["ok"]:
+            fail("invalid surface color accepted: " + str(bad))
+    for key, value in [("unknown", True), ("overlay_opacity", 2)]:
+        old = {"key": key, "old_value": value, "had_old": True}
+        if apply_layer_op({}, [old], "undo")["ok"]:
+            fail("undo restored invalid setting " + key)
 
     # Valid live overlay set -> undo roundtrip
     r1 = apply_layer_op({}, [], "set", "tab_style.selected_opacity", 0.75, "emma", "brighter pill", 100)
@@ -468,3 +584,144 @@ def test_theme_tokens_and_locked_refusals():
         bad = apply_layer_op({}, [], "set", k, v, "emma", "bad")
         if bad["ok"]:
             fail("expected refusal for " + k + "=" + str(v))
+
+# policy/rules/config.json ui_style keys with v1 readSurface bounds.
+_UI_STYLE_RANGES = {
+    "account_anchor_extra_height": (0, 4096),
+    "account_chevron_scale": (0, 4096),
+    "account_row_extra_height": (0, 4096),
+    "action_width": (1, 100),
+    "attachment_stamp_size": (0, 4096),
+    "attachment_stamp_stack": (0, 4096),
+    "body_size": (1, 4096),
+    "bold_weight": (0, 4096),
+    "bubble_max_percent": (1, 100),
+    "bubble_padding_x": (0, 4096),
+    "bubble_padding_y": (0, 4096),
+    "caret_floor": (0, 1),
+    "clock_margin_left": (0, 4096),
+    "clock_margin_right": (0, 4096),
+    "clock_offset_y": (0, 4096),
+    "clock_size": (0, 4096),
+    "code_line_height": (0, 4096),
+    "column_inset": (0, 4096),
+    "connecting_text_size": (0, 4096),
+    "credits_outline_width": (0, 16),
+    "cursor_busy_bright_chroma": (0, 4096),
+    "cursor_busy_bright_hue": (0, 4096),
+    "cursor_busy_bright_lightness": (0, 4096),
+    "cursor_busy_dim_chroma": (0, 4096),
+    "cursor_busy_dim_hue": (0, 4096),
+    "cursor_busy_dim_lightness": (0, 4096),
+    "cursor_down_chroma": (0, 4096),
+    "cursor_down_hue": (0, 4096),
+    "cursor_down_lightness": (0, 4096),
+    "cursor_gap": (0, 4096),
+    "cursor_glow_radius": (0, 64),
+    "cursor_glow_strength": (0, 1),
+    "cursor_idle_chroma": (0, 4096),
+    "cursor_idle_hue": (0, 4096),
+    "cursor_idle_lightness": (0, 4096),
+    "cursor_lost_chroma": (0, 4096),
+    "cursor_lost_hue": (0, 4096),
+    "cursor_lost_lightness": (0, 4096),
+    "cursor_working_chroma": (0, 4096),
+    "cursor_working_hue": (0, 4096),
+    "cursor_working_lightness": (0, 4096),
+    "dashboard_retry_seconds": (1, 4096),
+    "default_zoom_desktop": (0, 4096),
+    "default_zoom_mobile": (0, 4096),
+    "dialog_inset": (0, 4096),
+    "dialog_margin": (0, 4096),
+    "dialog_width": (0, 4096),
+    "display_line_height": (0, 4096),
+    "entry_gap": (0, 4096),
+    "focused_outline_inset": (0, 4096),
+    "focused_outline_width": (0, 4096),
+    "footer_padding": (0, 4096),
+    "glyph_birth_spacing": (0, 4096),
+    "heading_scale": (0, 4096),
+    "heading_weight": (0, 4096),
+    "highlight_hdr_flash": (0, 4096),
+    "highlight_hdr_floor": (0, 4096),
+    "highlight_hdr_pulse": (0, 4096),
+    "highlight_sdr_flash": (0, 4096),
+    "highlight_sdr_pulse": (0, 4096),
+    "image_copy_flash_ms": (0, 4096),
+    "image_copy_flash_opacity": (0, 4096),
+    "image_long_press_ms": (0, 4096),
+    "insertion_caret_min_width": (0, 4096),
+    "insertion_caret_width": (0, 4096),
+    "label_size": (0, 4096),
+    "letter_spacing": (0, 4096),
+    "line_pitch": (1, 4096),
+    "list_column_em": (0, 4096),
+    "meta_line_height": (0, 4096),
+    "meta_size": (0, 4096),
+    "normal_weight": (0, 4096),
+    "notch_margin": (0, 4096),
+    "notch_min_lane_width": (0, 4096),
+    "notification_interval_seconds": (0, 4096),
+    "output_border_width": (0, 4096),
+    "overlay_hide_seconds": (0, 1),
+    "overlay_scale_from": (0.5, 1),
+    "overlay_show_seconds": (0, 1),
+    "pending_dash_gap": (0, 4096),
+    "pending_dash_length": (0, 4096),
+    "person_bubble_max_percent": (1, 100),
+    "phone_back_edge": (0, 4096),
+    "phone_back_size": (0, 4096),
+    "phone_bar_top": (0, 4096),
+    "phone_menu_gap": (0, 4096),
+    "phone_menu_row_height": (0, 4096),
+    "phone_menu_side": (0, 4096),
+    "phone_menu_vertical": (0, 4096),
+    "phone_talk_bottom": (0, 4096),
+    "prompt_border_width": (0, 4096),
+    "prompt_markup_opacity": (0, 1),
+    "quote_line_pitch": (0, 4096),
+    "scanner_core": (0, 1),
+    "scanner_decay_seconds": (0, 3),
+    "scanner_dim_gain": (0, 4096),
+    "scanner_glow_radius": (0, 64),
+    "scanner_glow_strength": (0, 1),
+    "scanner_share_percent": (1, 100),
+    "scanner_spread": (0.01, 4096),
+    "scroll_page_fraction": (0, 4096),
+    "selection_opacity": (0, 1),
+    "selection_pulse_amplitude": (0, 1),
+    "selector_padding_lines": (0, 4096),
+    "sessions_kept_per_tab": (0, 64),
+    "small_line_height": (0, 4096),
+    "strip_border_height": (0, 4096),
+    "tab_divider_height": (0, 4096),
+    "table_corner_radius": (0, 4096),
+    "table_highlight_padding": (0, 4096),
+    "table_highlight_radius": (0, 4096),
+    "tablet_edge": (0, 200),
+    "terminal_size": (0, 4096),
+    "title_scale": (0, 4096),
+    "tool_pitch": (1, 4096),
+    "tool_size": (0, 4096),
+    "transcript_selection_opacity": (0, 1),
+    "window_height": (100, 4096),
+    "window_width": (100, 4096),
+    "zoom_max": (1, 8),
+    "zoom_min": (0.1, 1),
+    "zoom_step": (0.01, 1),
+}
+
+def _validate_ui_style(style):
+    if type(style) != "dict":
+        return "ui_style must be an object"
+    for name, value in style.items():
+        if name not in _UI_STYLE_RANGES:
+            return "ui_style." + str(name) + " is no setting the window knows"
+        low, high = _UI_STYLE_RANGES[name]
+        if not _is_num(value) or not (low <= value and value <= high):
+            return "ui_style." + name + " has a value the window cannot take"
+    for name, default in [("default_zoom_desktop", 1), ("default_zoom_mobile", 0.8)]:
+        zoom = style.get(name, default)
+        if zoom < style.get("zoom_min", 0.5) or zoom > style.get("zoom_max", 2):
+            return "ui_style." + name + " is outside the zoom range"
+    return ""

@@ -8,6 +8,7 @@
 #include "status.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -32,6 +33,10 @@ struct HarnessCatalog {
     Harness harness = Harness::Mock;
     std::uint64_t refreshed_at_ms = 0;
     std::vector<CatalogModelEntry> models;
+    std::string account{};
+    std::uint64_t generation = 0;
+    static constexpr std::uint64_t kFormat = 1;
+    std::uint64_t format = kFormat;
 };
 
 // Persists and sweeps 24h vendor CLI model catalogs inside Layer A2 `app/store`.
@@ -42,7 +47,17 @@ public:
     static bool needs_refresh(const std::optional<HarnessCatalog>& current, std::uint64_t now_ms,
                               std::uint64_t interval_ms = kCatalogSweepIntervalMs);
 
+    // Capture the marker before starting a driver. Updates fence both discovery and publication.
+    static std::uint64_t generation(const store::Store& st, Harness harness);
+    static Status mark_due(store::Store& st, Harness harness);
+    static Status mark_all_due(store::Store& st);
+    static Status refresh(store::Store& st, Harness harness, std::string_view account,
+                          std::uint64_t captured, std::uint64_t now_ms,
+                          const std::function<Status(HarnessCatalog&)>& discover,
+                          std::optional<HarnessCatalog>& out);
     static Status save(store::Store& st, const HarnessCatalog& cat);
+    static Status load(const store::Store& st, Harness harness, std::string_view account,
+                       std::optional<HarnessCatalog>& out);
     static Status load(const store::Store& st, Harness harness, std::optional<HarnessCatalog>& out);
 };
 
@@ -100,13 +115,30 @@ public:
                                     const grok_batch::McpCommand* project_tools = nullptr) const;
     std::string encode_turn_start(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid,
                                   std::string_view prompt, std::string_view model = {},
-                                  std::string_view effort = {}) const;
+                                  std::string_view effort = {}, std::string_view history = {}) const;
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                              std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
+    std::string encode_grok_billing();
+    // Once per run of refused prompts, the manager can request one fresh
+    // billing reading before delivering an otherwise untyped prompt error.
+    bool grok_defer_refusal(const proto::Error& error, std::uint64_t now_ms, std::string& query);
+    std::optional<proto::Error> grok_finish_refusal(std::uint64_t now_ms, bool failed = false);
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
+
+    // Muse admits host commands independently of provider rate limits. Only track
+    // actual writes, never the speculative encodings used for size checks.
+    enum class MuseCall { Initialize, Session, Start, Steer, Interrupt };
+    void muse_written(MuseCall call, std::uint64_t id, const std::string& line,
+                      std::uint64_t steer_id = 0, std::string_view text = {}, bool person = true);
+    std::optional<std::pair<std::string, bool>> muse_unadmitted_steer() const;
+    bool muse_opening() const;
+    bool muse_needs_session() const { return muse_init_ok_; }
+    bool muse_boot_failed() const { return muse_boot_failed_; }
+    bool muse_cancel_unadmitted();
+    Status muse_retry(std::uint64_t now_ms, std::uint64_t& next_id, std::string& line);
 
     // Decodes one native line from stdout into zero or more DriverMessages.
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
@@ -172,12 +204,18 @@ public:
     void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
 
     void bind_codex_thread(const std::string& id);
+    std::vector<std::string> codex_child_refresh(std::uint64_t now_ms);
     std::string vendor_session_id() const { return vendor_sid_; }
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
+    const std::vector<std::string>& offered_models() const { return offered_models_; }
+    const std::map<std::string, std::string>& default_efforts() const { return default_efforts_; }
     std::size_t active_child_count() const { return active_children_.size(); }
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
-    std::vector<std::string> active_child_labels() const;
+    std::uint32_t background_program_count() const {
+        return static_cast<std::uint32_t>(claude_commands_.size());
+    }
+    std::vector<std::string> active_child_labels(bool agents_only = false) const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
 
 private:
@@ -215,6 +253,14 @@ private:
     Harness harness_;
     std::string vendor_sid_;
     bool codex_thread_bound_ = false;
+    struct CodexChildRead {
+        std::uint64_t due_ms;
+        std::string request;
+    };
+    std::map<std::string, CodexChildRead> codex_child_reads_;
+    std::string codex_read_cursor_;
+    std::uint64_t codex_read_sequence_ = 0;
+    std::uint64_t codex_next_batch_ms_ = 0;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
@@ -245,10 +291,36 @@ private:
     std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
     std::uint64_t reply_turn_ = 0;
+    std::uint64_t grok_billing_seq_ = 0;
+    std::string grok_billing_pending_;
+    bool grok_reading_current_ = false;
+    bool grok_credits_out_ = false;
+    std::optional<std::uint64_t> grok_reset_;
+    std::optional<std::uint64_t> grok_failed_prompt_;
+    bool grok_may_recheck_ = false;
+    bool grok_rechecked_ = false;
+    std::optional<proto::Error> grok_refusal_;
+    std::uint64_t grok_refused_ms_ = 0;
+    std::string agy_reply_prefix_;
     std::string claude_message_id_;
     std::set<std::string> claude_reported_messages_;
     std::string codex_turn_id_;
     std::string codex_last_closed_id_;
+    struct MuseRequest {
+        std::uint64_t id;
+        std::string line;
+        std::uint64_t steer_id;
+        std::optional<std::uint64_t> refused_ms;
+        std::uint64_t delay_ms = 0;
+        std::string steer_text;
+        bool person = true;
+    };
+    // At most one request per operation, tied to this process and never persisted.
+    std::map<MuseCall, MuseRequest> muse_requests_;
+    bool muse_tracking_ = false;
+    bool muse_stopping_ = false;
+    bool muse_init_ok_ = false;
+    bool muse_boot_failed_ = false;
     std::string muse_turn_id_;
     std::string muse_closed_turn_id_;
     std::optional<std::uint64_t> muse_retry_status_;

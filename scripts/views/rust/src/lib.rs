@@ -383,8 +383,62 @@ fn invoke_cap<'v>(eval: &mut Evaluator<'v, '_, '_>, cap: &str, args: JsonValue) 
     Ok(alloc_json(eval.heap(), &json_resp))
 }
 
+// The normal JSON decoder collapses repeated names. Detect them before
+// constructing the map, including names spelled with JSON escapes.
+#[derive(serde::Deserialize)]
+struct DashboardProfile {
+    #[serde(default, deserialize_with = "read_named_dashboards")]
+    dashboards: serde_json::Map<String, JsonValue>,
+}
+
+fn read_named_dashboards<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<serde_json::Map<String, JsonValue>, D::Error> {
+    struct Names;
+    impl<'de> serde::de::Visitor<'de> for Names {
+        type Value = serde_json::Map<String, JsonValue>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a dashboard object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut entries = serde_json::Map::new();
+            while let Some((key, value)) = map.next_entry::<String, JsonValue>()? {
+                if entries.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate dashboard name"));
+                }
+            }
+            Ok(entries)
+        }
+    }
+    decoder.deserialize_map(Names)
+}
+
 #[starlark_module]
 fn register_builtins(globals: &mut GlobalsBuilder) {
+    fn decode_dashboard_profile<'v>(
+        text: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
+        // Bound native parsing independently of the Starlark step budget.
+        let result = if text.len() > 1024 * 1024 || !text.trim_start().starts_with('{') {
+            json!({"ok": false, "error": "expected a client profile object up to 1 MiB"})
+        } else {
+            match serde_json::from_str::<DashboardProfile>(text) {
+                Ok(profile) => json!({"ok": true, "dashboards": profile.dashboards}),
+                Err(e) if e.to_string().starts_with("duplicate dashboard name") => {
+                    json!({"ok": false, "error": "dashboards needs unique names"})
+                }
+                Err(e) if e.is_data() => {
+                    json!({"ok": false, "error": "dashboards must map tab names to objects"})
+                }
+                Err(_) => json!({"ok": false, "error": "invalid client profile JSON"}),
+            }
+        };
+        Ok(alloc_json(eval.heap(), &result))
+    }
+
     fn assert_true(cond: bool, msg: &str) -> anyhow::Result<bool> {
         if !cond {
             bail!("assertion failed: {msg}");

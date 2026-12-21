@@ -86,13 +86,18 @@ void test_peer_filter_on_wire() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "peer-filter", store_ns::OpenOptions{}, store).is_ok());
+    unsigned tool_revision = 0;
     auto update = [&](std::string reply, bool sealed) {
+        ++tool_revision;
         std::vector<sync_ns::SyncedTranscriptEntry> entries = {
             {1, 1, Kind::Person, true, false, "PERSON-VISIBLE"},
             {2, 1, Kind::Ai, true, false, "ANSWER-VISIBLE"},
-            {3, 2, Kind::Person, true, false, "PEER-ENVELOPE", true},
-            {4, 2, Kind::CommandNotice, true, false, "PEER-NOTICE", true},
-            {5, 2, Kind::Ai, sealed, false, reply, true}};
+            {3, 1, Kind::CommandNotice, true, false, "TOOL-DETAIL-" + std::to_string(tool_revision), false, true},
+            {4, 1, Kind::CommandNotice, true, false, "COMMAND-VISIBLE"},
+            {5, 2, Kind::Person, true, false, "PEER-ENVELOPE", true},
+            {6, 2, Kind::CommandNotice, true, false, "PEER-NOTICE", true},
+            {7, 2, Kind::CommandNotice, true, false, "TOOL-PEER", true, true},
+            {8, 2, Kind::Ai, sealed, false, reply, true}};
         const auto value = sync_ns::encode_synced_transcript(42, sealed ? 0 : 2, entries);
         CHECK(store->transact([&](store_ns::Transaction& tx) {
             return tx.put(sync_ns::kKindSessionTranscript, "42", value);
@@ -113,6 +118,8 @@ void test_peer_filter_on_wire() {
     pump(text_server, text_window);
     CHECK(narrow.captured.find("ANSWER-VISIBLE") != std::string::npos);
     CHECK(narrow.captured.find("OTHER-") == std::string::npos);
+    CHECK(narrow.captured.find("TOOL-") == std::string::npos);
+    CHECK(narrow.captured.find("COMMAND-VISIBLE") == std::string::npos);
     CHECK(narrow.captured.find("PERSON-VISIBLE") == std::string::npos);
     CHECK(narrow.captured.find("PEER-") == std::string::npos);
     sync_ns::MemoryChannelPair a, b;
@@ -137,7 +144,11 @@ void test_peer_filter_on_wire() {
     CHECK(air.captured.find("PEER-") == std::string::npos);
     CHECK(air.captured.find("PERSON-VISIBLE") != std::string::npos);
     CHECK(air.captured.find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(air.captured.find("COMMAND-VISIBLE") != std::string::npos);
+    CHECK(air.captured.find("TOOL-") == std::string::npos);
     CHECK(desk.captured.find("PEER-HISTORY") != std::string::npos);
+    CHECK(desk.captured.find("TOOL-DETAIL-1") != std::string::npos);
+    CHECK(desk.captured.find("TOOL-PEER") != std::string::npos);
     update("PEER-STREAM?", false);
     pump(text_server, text_window);
     CHECK(narrow.captured.find("PEER-") == std::string::npos);
@@ -145,6 +156,8 @@ void test_peer_filter_on_wire() {
     pump(sb, wb);
     CHECK(air.captured.find("PEER-") == std::string::npos);
     CHECK(desk.captured.find("PEER-STREAM?") != std::string::npos);
+    CHECK(desk.captured.find("TOOL-DETAIL-2") != std::string::npos);
+    CHECK(air.captured.find("TOOL-") == std::string::npos);
     air.captured.clear();
     update("PEER-STREAM-MORE", false);
     pump(sa, wa);
@@ -156,8 +169,32 @@ void test_peer_filter_on_wire() {
     update("PEER-HIDDEN-AFTER-SNAPSHOT", false);
     pump(sa, wa);
     CHECK(air.captured.empty());
-    update("Question for you?", true);
+
+    // A satellite reconnect during folded streaming owes only a hello.
+    // Neither the old answer nor the growing turn should cross the link.
+    const auto before_resume = wa.applied_seq();
+    const auto before_deltas = sa.deltas_sent();
+    sa.unbind_connection(1);
+    wa.on_link_reconnected();
+    update("PEER-OFFLINE", false);
     pump(sa, wa);
+    CHECK(wa.ready() && wa.applied_seq() == before_resume);
+    CHECK(sa.deltas_sent() == before_deltas);
+    CHECK(!air.captured.empty());
+    CHECK(air.captured.find("ANSWER-VISIBLE") == std::string::npos);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    air.captured.clear();
+    // Conversely a lost visible question must be replayed, even though
+    // the server has already cached its new projection.
+    update("Question for you?", true);
+    CHECK(sa.tick().is_ok());
+    CHECK(air.captured.find("Question for you?") != std::string::npos);
+    a.drop_channel_queues(sync_ns::kChannelState);
+    sa.unbind_connection(1);
+    wa.on_link_reconnected();
+    air.captured.clear();
+    pump(sa, wa);
+    CHECK(wa.applied_seq() == store->seq());
     CHECK(air.captured.find("Question for you?") != std::string::npos);
     CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
     wa.set_transcript_view(View::Full);
@@ -170,6 +207,15 @@ void test_peer_filter_on_wire() {
     pump(sa, wa);
     CHECK(air.captured.find("PEER-ENVELOPE") == std::string::npos);
     CHECK(air.captured.find("PEER-PROSE") != std::string::npos);
+    CHECK(air.captured.find("COMMAND-VISIBLE") != std::string::npos);
+    CHECK(air.captured.find("PEER-NOTICE") == std::string::npos);
+    CHECK(air.captured.find("TOOL-") == std::string::npos);
+    air.captured.clear();
+    update("AI-PROSE-STREAM", false);
+    pump(sa, wa);
+    CHECK(air.captured.find("AI-PROSE-STREAM") != std::string::npos);
+    CHECK(air.captured.find("PEER-") == std::string::npos);
+    CHECK(air.captured.find("TOOL-") == std::string::npos);
 
     // A full-view delta is already in transit and another is waiting in the
     // outbox. Neither may enter the new replica. Only the latter can still be
@@ -193,6 +239,8 @@ void test_peer_filter_on_wire() {
     pump(sb, wb);
     CHECK(desk.captured.find("PEER-") == std::string::npos);
     CHECK(replica().find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(replica().find("TOOL-") == std::string::npos);
+    CHECK(desk.captured.find("TOOL-") == std::string::npos);
     CHECK(wb.applied_seq() == store->seq());
 
     // A change can reach the server just before the connection breaks.
@@ -205,6 +253,8 @@ void test_peer_filter_on_wire() {
     wb.on_link_reconnected();
     pump(sb, wb);
     CHECK(replica().find("PEER-WAITING") != std::string::npos);
+    CHECK(replica().find("TOOL-DETAIL-" + std::to_string(tool_revision)) != std::string::npos);
+    CHECK(replica().find("PEER-ENVELOPE") != std::string::npos);
 
     // Supersede a whole queued snapshot, including its unanswered hello.
     desk.captured.clear();
@@ -257,6 +307,7 @@ void test_peer_filter_on_wire() {
     b.hold_window_to_server(sync_ns::kChannelState, false);
     pump(sb, folded);
     CHECK(desk.captured.find("ANSWER-VISIBLE") != std::string::npos);
+    CHECK(desk.captured.find("TOOL-") == std::string::npos);
     CHECK(desk.captured.find("PEER-") == std::string::npos);
 
     desk.captured.clear();
@@ -906,7 +957,7 @@ void test_session_cursor_pending_waits() {
         CHECK(look_of(s1) == CursorLook::Grey);
     }
 
-    // Exceptions: broken -> Red, credits_out -> None/CreditsCheck, link lost -> Outline
+    // Exceptions: broken -> Red, idle credits_out -> Red, link lost -> Outline
     {
         auto s = idle_inputs(1);
         s.goal = "pending goal";
@@ -921,8 +972,8 @@ void test_session_cursor_pending_waits() {
         s.model_limit_pending = false;
         s.credits_out = true;
         const CursorState passive_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
-        CHECK(passive_out_cs == CursorState::None);
-        CHECK(look_of(s) == CursorLook::None);
+        CHECK(passive_out_cs == CursorState::OutOfCredits);
+        CHECK(look_of(s) == CursorLook::Red);
         CHECK(sync_ns::shows_out_of_credits(passive_out_cs, s.credits_out));
 
         s.open_turn = true;
@@ -934,9 +985,12 @@ void test_session_cursor_pending_waits() {
 
         s.goal.clear();
         const CursorState idle_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
-        CHECK(idle_out_cs == CursorState::None);
-        CHECK(look_of(s) == CursorLook::None);
+        CHECK(idle_out_cs == CursorState::OutOfCredits);
+        CHECK(look_of(s) == CursorLook::Red);
         CHECK(sync_ns::shows_out_of_credits(idle_out_cs, s.credits_out));
+        CHECK(look_of(s, LinkPhase::Connected, sync_ns::kQuietMs) == CursorLook::Outline);
+        CHECK(sync_ns::with_credits(CursorState::Down, true) == CursorState::Down);
+        CHECK(sync_ns::with_credits(CursorState::None, true) == CursorState::None);
 
         s.credits_out = false;
         s.goal = "pending goal";
@@ -1223,6 +1277,34 @@ void test_r243_seal_before_command_and_r245_knight_rider_cap() {
     CHECK(cap.rendered_lamps + cap.overflow_agents == 20u);
     CHECK(cap.bar_width_pt <= 100.0f);
 
+    // Equal lamp totals can represent different child counts. A sibling's running job never counts.
+    CHECK(cur.register_session("emma", 8, false).is_ok());
+    CHECK(cur.start_ssh_job({"sibling-job", 8, false, false}).is_ok());
+    pump(srv, win);
+    std::uint32_t children = 0;
+    const auto connected = sync_ns::LinkPhase::Connected;
+    CHECK(sync_ns::replicated_cursor_of(win, 7, connected, 0, nullptr, &children) == sync_ns::CursorState::Busy);
+    CHECK(children == 19u);
+    CHECK(sync_ns::replicated_cursor_of(win, 8, connected, 0, nullptr, &children) == sync_ns::CursorState::Working);
+    CHECK(children == 0u);
+    in.open_turn = false;
+    in.child_agents = 20;
+    CHECK(cur.set_session_state(in).is_ok());
+    pump(srv, win);
+    const auto background = sync_ns::read_replicated_session_cursor(win, 7);
+    CHECK(background && background->active_agents == 20u && background->child_count == 20u);
+    CHECK(sync_ns::replicated_cursor_of(win, 7, connected, 0, nullptr, &children) == sync_ns::CursorState::Working);
+    CHECK(children == 20u);
+    CHECK(sync_ns::replicated_cursor_of(win, 7, connected, sync_ns::kQuietMs, nullptr, &children) ==
+          sync_ns::CursorState::Lost);
+    CHECK(children == 0u);
+    in.open_turn = true;
+    in.child_agents = 0;
+    CHECK(cur.set_session_state(in).is_ok());
+    pump(srv, win);
+    CHECK(sync_ns::replicated_cursor_of(win, 7, connected, 0, nullptr, &children) == sync_ns::CursorState::Busy);
+    CHECK(children == 0u);
+
     // Protocol ceiling: child_agents = UINT32_MAX must clamp to kMaxChildAgents (no u32 wrap to 0!).
     in.child_agents = UINT32_MAX;
     in.open_turn = true;
@@ -1230,6 +1312,7 @@ void test_r243_seal_before_command_and_r245_knight_rider_cap() {
     const auto rec_max = cur.record_for(7);
     CHECK(rec_max.has_value());
     CHECK(rec_max->active_agents == sync_ns::kMaxChildAgents + 1u);
+    CHECK(rec_max->child_count == sync_ns::kMaxChildAgents);
     pump(srv, win);
     std::uint32_t rep_active = 0;
     CHECK(sync_ns::replicated_cursor_of(win, 7, sync_ns::LinkPhase::Connected, 0, &rep_active) ==
@@ -1277,7 +1360,7 @@ void test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear() {
     s20.account = "shared-acct";
     s20.credits_out = true;
     CHECK(cur.set_session_state(s20).is_ok());
-    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::OutOfCredits);
 
     // NeverOutWithCredits: clearing account clears BOTH sibling sessions 10 and 20!
     CHECK(cur.clear_account_credits_out("shared-acct").is_ok());
@@ -1336,7 +1419,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
           sync_ns::CursorState::Working);
     CHECK(active_n == 1u);
 
-    // 2. Out of credits via CreditsBook: ALL passive waits yield immediately to Idle + None + Out of credits bubble,
+    // 2. Out of credits via CreditsBook: ALL passive waits yield immediately to Idle + Red + Out of credits bubble,
     // with active_agents == 0 and raw friend credits true.
     constexpr std::uint64_t kReset = 1796090400ull;
     CHECK(engine->set_account_credits_out("acct-1", kReset).is_ok());
@@ -1346,7 +1429,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     CHECK(rec_out.has_value() && rec_out->activity == sync_ns::Activity::Idle && rec_out->active_agents == 0u &&
           rec_out->credits_out);
     const auto cs_out = sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0, &active_n);
-    CHECK(cs_out == sync_ns::CursorState::None && active_n == 0u);
+    CHECK(cs_out == sync_ns::CursorState::OutOfCredits && active_n == 0u);
     CHECK(sync_ns::shows_out_of_credits(cs_out, true));
     CHECK(engine->friend_raw_credits_out("alpha"));
 
@@ -1363,8 +1446,8 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     s1.credits_out = false;  // Even if /clear-like state update clears flag locally, CreditsBook preserves Out of credits!
     CHECK(engine->set_session_state(s1).is_ok());
     pump();
-    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
-    CHECK(sync_ns::shows_out_of_credits(sync_ns::CursorState::None, true));
+    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::OutOfCredits);
+    CHECK(sync_ns::shows_out_of_credits(sync_ns::CursorState::OutOfCredits, true));
 
     // 4. Child agent model/effort replication up to kMaxChildLabels=1024 and overflow past 1024 (`child_count = 1050`).
     sync_ns::SessionAgentsRecord agents;
@@ -1396,7 +1479,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
     CHECK(engine->restore_handover(eng_ho).is_ok());
     CHECK(engine->account_credits_until("acct-1") == kReset);
-    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::OutOfCredits);
     CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 1050u);
     srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
     CHECK(srv->restore_handover(srv_ho).is_ok() && srv->start().is_ok());
@@ -1415,7 +1498,7 @@ void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
     engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
     CHECK(engine->open(true).is_ok());
     CHECK(engine->account_credits_until("acct-1") == kReset);
-    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::OutOfCredits);
     CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 0u);
 
     // 7. Clearing CreditsBook via clear_account_credits_out resumes Working (Pulse) for remaining passive waits!
@@ -3350,6 +3433,9 @@ void test_stop_grey_pip() {
     std::filesystem::remove_all(dir);
 }
 
+#include "ui_bundle_test.inc"
+#include "ui_bundle_two_test.inc"
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -3358,6 +3444,8 @@ int main(int argc, char** argv) {
         else if (a == "--functional") do_unit = false;
     }
     if (do_unit) {
+        test_ui_bundle_change();
+        test_ui_bundle_two_links();
         test_initial_snapshot_chunking_and_live_deltas();
         test_peer_filter_on_wire();
         test_kind_filter_snapshot_delta_and_resume();
