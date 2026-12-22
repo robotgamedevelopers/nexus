@@ -3219,7 +3219,8 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->session("agy-silent")->open_turn == 0);
     CHECK(!mgr->session("agy-silent")->driver_down);
     CHECK(mgr->session("agy-silent")->meter.has_value());
-    CHECK(mgr->session("agy-silent")->meter->tokens->input == 3100);
+    // v1 backends.py acp_usage: the silent-steer inputTokens holds its cached reads (3100 - 2900).
+    CHECK(mgr->session("agy-silent")->meter->tokens->input == 200);
     CHECK(mgr->session("agy-silent")->meter->tokens->cached_read.value_or(0) == 2900);
 
     // 3. Peer bus envelope turn (with leading [nexus: ...] system note) translates to clean Ok completion!
