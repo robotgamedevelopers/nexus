@@ -46,7 +46,8 @@ constexpr std::uint64_t kReset = kT0 + 400;    // the reset time the harness gav
 constexpr std::uint64_t ms(std::uint64_t seconds) { return seconds * 1000; }
 
 const char* g_case = "";
-bool g_v1_failed = false;
+bool g_v1_failed = false;        // a check of v1's behaviour failed that its case does not expect to fail today
+bool g_expected_failed = false;  // the one check a marked case fails today (V1_EXPECTED) failed
 
 // A step every case depends on that is not the behaviour under test: if it fails the test is broken, whatever the
 // case's mark, so it aborts (no LIMITS line is printed, and an expected-fail mark cannot turn that green).
@@ -59,12 +60,24 @@ bool g_v1_failed = false;
         if (!(x)) setup_failed(#x, __LINE__);       \
     } while (0)
 
-// v1's behaviour: the first that does not hold ends the case.
+// v1's behaviour: the first that does not hold ends the case, and the case fails whatever its mark.
 #define V1(x)                                                                                    \
     do {                                                                                         \
         if (!(x)) {                                                                              \
             g_v1_failed = true;                                                                  \
-            std::printf("LIMITS %s v1 check failed at line %d: %s\n", g_case, __LINE__, #x);     \
+            std::printf("LIMITS %s unexpected v1 check failed at line %d: %s\n", g_case, __LINE__, #x); \
+            return;                                                                              \
+        }                                                                                        \
+    } while (0)
+
+// The one check a case marked in limits_credits.cmake fails on v2 today (the one its reason names). Only its failure
+// makes the case print `LIMITS <case> V1-NOT-MET`, the line the mark passes on; it ends the case there. A broken rig
+// helper fails an earlier V1() instead and stays red.
+#define V1_EXPECTED(x)                                                                           \
+    do {                                                                                         \
+        if (!(x)) {                                                                              \
+            g_expected_failed = true;                                                            \
+            std::printf("LIMITS %s expected check failed at line %d: %s\n", g_case, __LINE__, #x); \
             return;                                                                              \
         }                                                                                        \
     } while (0)
@@ -156,12 +169,17 @@ struct Rig {
         return !s.credits.can_auto_send(ms(now_s), s.config.harness, s.config.account_has_fallback);
     }
 
-    // Another AI's message, delivered as the engine's bus delivery does it (app/engine/engine.cpp, EngineBusWakeSink::
-    // deliver: a down driver is refused, a held one waits, else the manager's submit_prompt as peer). True when it
-    // opened a turn and reached the driver.
+    // Another AI's message, delivered as the engine's bus delivery does it. This is a copy of the gate in
+    // app/engine/engine.cpp EngineBusWakeSink::deliver, not that code: the class is private to engine.cpp, and the
+    // engine needs a whole store and bus to drive. In its order: stopped by the person, or the person's own prompt
+    // first in the queue, waits; a down driver is refused; a held one waits; else the manager's submit_prompt as peer.
+    // True when it opened a turn and reached the driver.
     bool bus_delivers(const char* id, const char* text, std::uint64_t now_s) {
         const SessionSnapshot& s = snap(id);
-        if (s.stopped_by_person || !s.driver_alive || s.driver_down || s.open_turn != 0) return false;
+        if (s.stopped_by_person ||
+            (s.open_turn == 0 && !s.queue.empty() && !s.queue.front().is_peer && !s.queue.front().is_wake))
+            return false;
+        if (!s.driver_alive || s.driver_down || s.open_turn != 0) return false;
         if (held(id, now_s)) return false;
         std::uint64_t turn = 0;
         return mgr->submit_prompt(id, text, &turn, true, ms(now_s)).is_ok() && turn != 0 && reached_driver(text);
@@ -231,6 +249,7 @@ void held_wake_waits_for_reset() {
     Rig r;
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    V1(r.held("ada", kT0 + 2));   // held by the credits, not only by the down driver
     r.say(proto::Wake{"2 sub-agents finished."});
     r.poll("ada", kT0 + 2);
     V1(!r.reached_driver("2 sub-agents finished."));
@@ -246,7 +265,7 @@ void held_person_prompt_goes() {
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
     const auto turn = r.person("ada", "check", kT0 + 2);
-    V1(turn.has_value() && *turn != 0);
+    V1_EXPECTED(turn.has_value() && *turn != 0);
     V1(r.reached_driver("check"));
     // Sent, the prompt lifts nothing: still out, still held for everyone else, until a turn answers.
     V1(r.snap("ada").credits.out());
@@ -261,7 +280,7 @@ void reset_kept_by_check_without_time() {
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
     const auto turn = r.person("ada", "check", kT0 + 2);
-    V1(turn.has_value() && *turn != 0);
+    V1_EXPECTED(turn.has_value() && *turn != 0);
     r.limit("ada", *turn, std::nullopt, kT0 + 3);
     V1(r.snap("ada").credits.out());
     V1(r.snap("ada").credits.reset_at() == kReset);
@@ -278,7 +297,7 @@ void reset_lifts_hold_bubble_stays() {
     SETUP(r.held("ada", kReset - 1));
     (void)r.mgr->check_reset_auto_wakes(ms(kReset));
     V1(!r.held("ada", kReset));
-    V1(r.snap("ada").credits.out());
+    V1_EXPECTED(r.snap("ada").credits.out());
     // A turn that answers is the check: then the credits are back.
     if (r.snap("ada").open_turn == 0) {
         const auto turn = r.person("ada", "check", kReset + 1);
@@ -300,7 +319,7 @@ void kept_wake_goes_at_reset() {
     (void)r.mgr->check_reset_auto_wakes(ms(kReset));
     r.poll("ada", kReset);
     V1(r.snap("ada").open_turn != 0);
-    V1(r.reached_driver("2 sub-agents finished."));
+    V1_EXPECTED(r.reached_driver("2 sub-agents finished."));
 }
 
 // v1: hub.cpp:2108+ (deliverHeld) and supervisor.cpp:1959-1990 (tick): what waited goes once the reset has come.
@@ -332,7 +351,7 @@ void no_reset_peer_is_the_check() {
     V1(r.snap("ada").credits.out());
     V1(r.snap("ada").credits.reset_at() == 0);
     V1(!r.held("ada", kT0 + 2));
-    V1(r.bus_delivers("ada", "from bo", kT0 + 2));
+    V1_EXPECTED(r.bus_delivers("ada", "from bo", kT0 + 2));
 }
 
 // v1: supervisor.cpp:1489-1497 (a Wake is kept only while creditsHeld()), credits.h:18.
@@ -343,7 +362,7 @@ void no_reset_wake_is_the_check() {
     r.limit("ada", r.first_turn("ada", kT0), std::nullopt, kT0 + 1);
     r.say(proto::Wake{"Sub-agents finished."});
     r.poll("ada", kT0 + 2);
-    V1(r.snap("ada").open_turn != 0);
+    V1_EXPECTED(r.snap("ada").open_turn != 0);
     V1(r.reached_driver("Sub-agents finished."));
 }
 
@@ -354,7 +373,7 @@ void no_reset_person_prompt_goes() {
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), std::nullopt, kT0 + 1);
     const auto turn = r.person("ada", "check", kT0 + 2);
-    V1(turn.has_value() && *turn != 0);
+    V1_EXPECTED(turn.has_value() && *turn != 0);
     V1(r.reached_driver("check"));
 }
 
@@ -390,7 +409,7 @@ void quota_reading_never_lifts_out() {
     q.used_percent = 30;
     r.say(q);
     r.poll("ada", kT0 + 2);
-    V1(r.snap("ada").credits.out());
+    V1_EXPECTED(r.snap("ada").credits.out());
     V1(r.snap("ada").credits.reset_at() == kReset);
     V1(r.held("ada", kT0 + 3));
 }
@@ -406,7 +425,7 @@ void quota_at_100_is_not_out() {
     q.resets_at = kReset;
     r.say(q);
     r.poll("ada", kT0 + 1);
-    V1(!r.snap("ada").credits.out());
+    V1_EXPECTED(!r.snap("ada").credits.out());
     V1(!r.held("ada", kT0 + 2));
 }
 
@@ -424,14 +443,16 @@ void codex_snapshot_one_window_out_stays_out() {
     SETUP(events.size() == 2);
     for (const auto& e : events) r.say(e);
     r.poll("ada", kT0 + 2);
-    V1(r.snap("ada").credits.out());
+    V1_EXPECTED(r.snap("ada").credits.out());
     V1(r.held("ada", kT0 + 3));
 }
 
-// v1: hub.cpp:4054 (a window used up with credits beyond is Available for Codex) and hub.cpp:4063
-// (clearAccountCredits).
-// v1 test: tests/sync/credit_checks_test.cpp hub_unknown_is_ready.
-void codex_credits_beyond_is_available() {
+// v1: a Codex rate-limit snapshot read in the turn is a quota reading, recorded and nothing more, credits beyond or not
+// (drivers/rpc/nexus_rpc/backends.py:698-711 codex_quota writes quota lines; supervisor.cpp:1299-1306 records them;
+// drivers.cpp:3336-3339 Hub::reportQuota). Only the hub's own usage lookup decides on the whole snapshot
+// (Hub::usageLooked, hub.cpp:4044-4062), and none runs here.
+// v1 test: supervisor_test.cpp testOutOfCredits (the out clears on an answered turn or a sibling's, nothing else).
+void codex_snapshot_with_credits_never_lifts_out() {
     Rig r;
     r.add("ada");
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
@@ -443,8 +464,8 @@ void codex_credits_beyond_is_available() {
     SETUP(!events.empty());
     for (const auto& e : events) r.say(e);
     r.poll("ada", kT0 + 2);
-    V1(!r.snap("ada").credits.out());
-    V1(!r.held("ada", kT0 + 3));
+    V1_EXPECTED(r.snap("ada").credits.out());
+    V1(r.snap("ada").credits.reset_at() == kReset);
 }
 
 // v1: supervisor.cpp:1064-1136 (blankSlate leaves credits_ as it was), drivers.cpp:3029-3133 (adminRestart, the
@@ -499,7 +520,7 @@ void limit_with_fallback_is_out() {
     Rig r;
     r.add("ada", "acct", /*fallback=*/true);
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
-    V1(r.snap("ada").credits.out());
+    V1_EXPECTED(r.snap("ada").credits.out());
     V1(r.snap("ada").credits.reset_at() == kReset);
     V1(r.held("ada", kT0 + 2));
 }
@@ -519,7 +540,7 @@ void down_out_fallback_person_prompt_goes() {
     SETUP(r.snap("ada").driver_down && r.snap("ada").credits.out());
     const std::size_t spawned = r.host.spawned_specs().size();
     const auto turn = r.person("ada", "hello", kT0 + 2);
-    V1(turn.has_value() && *turn != 0);
+    V1_EXPECTED(turn.has_value() && *turn != 0);
     V1(r.host.spawned_specs().size() == spawned + 1);
     V1(r.reached_driver("hello"));
 }
@@ -533,10 +554,12 @@ void admin_start_refused_while_out() {
     r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
     SETUP(r.mgr->handle_driver_crash("ada", "driver killed").is_ok());
     const std::size_t spawned = r.host.spawned_specs().size();
-    V1(!r.mgr->admin_start("ada", true, ms(kT0 + 2)).is_ok());
+    const Status first = r.mgr->admin_start("ada", true, ms(kT0 + 2));
+    V1(!first.is_ok() && first.message().find("out of credits") != std::string::npos);
     cfg.account_has_fallback = true;
     SETUP(r.mgr->create_or_update_session(cfg).is_ok());
-    V1(!r.mgr->admin_start("ada", true, ms(kT0 + 3)).is_ok());
+    const Status second = r.mgr->admin_start("ada", true, ms(kT0 + 3));
+    V1(!second.is_ok() && second.message().find("out of credits") != std::string::npos);
     V1(r.host.spawned_specs().size() == spawned);
     V1(r.snap("ada").driver_down);
     V1(r.snap("ada").open_turn == 0);
@@ -583,7 +606,7 @@ void codex_limit_reset_from_snapshot() {
     const auto read = codex_events({limits, failed}, 1);
     const proto::Error* timed = error_of(read);
     V1(timed != nullptr && timed->code == proto::ErrorCode::UsageLimit);
-    V1(timed->resets_at.has_value() && *timed->resets_at == 1796090400);
+    V1_EXPECTED(timed->resets_at.has_value() && *timed->resets_at == 1796090400);
 }
 
 // v1: drivers/claude/src/driver.ts:2263-2286 ("Only turn failures consume this observation") and 2508-2529 (the
@@ -603,7 +626,7 @@ void claude_rejected_event_alone_is_no_limit() {
         error = error || std::holds_alternative<proto::Error>(e);
         if (const auto* d = std::get_if<proto::Done>(&e)) done_ok = done_ok || d->outcome == proto::Outcome::Ok;
     }
-    V1(!error);
+    V1_EXPECTED(!error);
     V1(done_ok);
 }
 
@@ -627,7 +650,7 @@ const Case kCases[] = {
     {"quota_reading_never_lifts_out", quota_reading_never_lifts_out},
     {"quota_at_100_is_not_out", quota_at_100_is_not_out},
     {"codex_snapshot_one_window_out_stays_out", codex_snapshot_one_window_out_stays_out},
-    {"codex_credits_beyond_is_available", codex_credits_beyond_is_available},
+    {"codex_snapshot_with_credits_never_lifts_out", codex_snapshot_with_credits_never_lifts_out},
     {"restart_keeps_the_hold", restart_keeps_the_hold},
     {"throttle_holds_others_not_person", throttle_holds_others_not_person},
     {"limit_with_fallback_is_out", limit_with_fallback_is_out},
@@ -640,8 +663,9 @@ const Case kCases[] = {
 
 } // namespace
 
-// One case per run: `limits_credits_test <case>` prints, as its last line, `LIMITS <case> V1-MET` (exit 0) or
-// `LIMITS <case> V1-NOT-MET` (exit 1). `--list` prints the names.
+// One case per run: `limits_credits_test <case>` prints, as its last line, `LIMITS <case> V1-MET` (exit 0),
+// `LIMITS <case> V1-NOT-MET` (exit 1: its V1_EXPECTED check failed) or `LIMITS <case> BROKEN` (exit 1: any other check
+// failed). `--list` prints the names.
 int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "--list") == 0) {
         for (const auto& c : kCases) std::printf("%s\n", c.name);
@@ -655,9 +679,11 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[1], c.name) != 0) continue;
         g_case = c.name;
         c.run();
-        std::printf("LIMITS %s %s\n", c.name, g_v1_failed ? "V1-NOT-MET" : "V1-MET");
+        // V1-NOT-MET only when the expected check, and nothing before it, failed: the line a mark passes on.
+        const char* end = g_v1_failed ? "BROKEN" : g_expected_failed ? "V1-NOT-MET" : "V1-MET";
+        std::printf("LIMITS %s %s\n", c.name, end);
         std::fflush(stdout);
-        return g_v1_failed ? 1 : 0;
+        return (g_v1_failed || g_expected_failed) ? 1 : 0;
     }
     std::fprintf(stderr, "no case named %s\n", argv[1]);
     return 2;

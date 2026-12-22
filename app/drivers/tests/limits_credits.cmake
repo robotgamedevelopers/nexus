@@ -2,8 +2,9 @@
 # Included from this directory's CMakeLists.txt inside if(APP_DRIVERS_TESTS).
 #
 # A case v2 does not meet yet is marked expected to fail, with its reason: it passes only on the line
-# `LIMITS <case> V1-NOT-MET`, which the test prints when its setup ran and a check of v1's behaviour did not hold.
-# A setup that breaks prints no such line and stays red, and so does a case that now meets v1: take its mark off
+# `LIMITS <case> V1-NOT-MET`, which the test prints only when its setup ran, every check before the one its reason
+# names held, and that one check (V1_EXPECTED) failed. A broken setup or any other failed check prints no such line
+# and stays red; so does a sanitizer report after the line; and so does a case that now meets v1: take its mark off
 # (and its reason) in the pull request that makes it pass.
 
 add_executable(app_drivers_limits_credits_test limits_credits_test.cpp)
@@ -25,7 +26,7 @@ set(app_drivers_limits_credits_cases
     quota_reading_never_lifts_out
     quota_at_100_is_not_out
     codex_snapshot_one_window_out_stays_out
-    codex_credits_beyond_is_available
+    codex_snapshot_with_credits_never_lifts_out
     restart_keeps_the_hold
     throttle_holds_others_not_person
     limit_with_fallback_is_out
@@ -51,6 +52,7 @@ set(app_drivers_limits_credits_expected_fail
     "no_reset_wake_is_the_check|a usage limit sets driver_down (sessions.cpp:2330), so a wake only waits in the queue (sessions.cpp:2378-2400)"
     "no_reset_person_prompt_goes|the person's prompt to a down driver is refused while out, reset time or not (sessions.cpp:1605-1626, credits.cpp:186-188)"
     "quota_reading_never_lifts_out|a quota row under 100% clears the account's out (sessions.cpp:2265-2277)"
+    "codex_snapshot_with_credits_never_lifts_out|a quota row under 100% clears the account's out (sessions.cpp:2265-2277), and a row with credits beyond marks fallback credits that clear it too"
     "quota_at_100_is_not_out|a quota row at 100% marks the session out (sessions.cpp:2279-2286)"
     "codex_snapshot_one_window_out_stays_out|each Codex window is its own quota row (adapters.cpp:3505-3519) and a row under 100% clears the out (sessions.cpp:2265-2277)"
     "limit_with_fallback_is_out|with fallback credits a usage limit marks nothing (sessions.cpp:2321-2331) and the hold reads the fallback (credits.cpp:130-147)"
@@ -66,5 +68,6 @@ foreach(entry IN LISTS app_drivers_limits_credits_expected_fail)
     endif()
     set_tests_properties(app_drivers_limits_${case} PROPERTIES
         LABELS "unit;expected-fail"
-        PASS_REGULAR_EXPRESSION "LIMITS ${case} V1-NOT-MET")
+        PASS_REGULAR_EXPRESSION "LIMITS ${case} V1-NOT-MET"
+        FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 endforeach()
