@@ -2048,32 +2048,9 @@ void test_swap_reaps_orphaned_posix_driver() {
     CHECK(open_swap_test_mgr(*store, *host, "g", "/srv", held, swapped).is_ok());
     CHECK(swapped->session_ids().empty());
     CHECK(orphan.held_process && !*orphan.held_process);
-    CHECK(::kill(pid, 0) != 0);
-}
-
-void test_spawn_times_out_when_child_holds_ready() {
-    auto host = make_posix_process_host();
-    HarnessLaunchSpec spec;
-    spec.argv = {"/bin/sh", "-c", "read -r line"};
-    spec.stop_before_group_ready = true;
-    const auto started = std::chrono::steady_clock::now();
-    std::unique_ptr<ProcessHandle> proc;
-    const Status st = host->spawn(spec, {}, proc);
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - started);
-    CHECK(!st.is_ok());
-    CHECK(st.code() == Status::Code::Failed);
-    CHECK(st.message().find("deadline") != std::string::npos);
-    CHECK(!proc);
-    CHECK(elapsed.count() + 100 >= kGroupReadyDeadlineMs);
-    CHECK(elapsed.count() < kGroupReadyDeadlineMs + 5000);
+    // open_for_swap SIGKILLs and does not drain. Close does. A child left running fails here.
     host->reap_at_close();
-    int status = 0;
-    pid_t got;
-    do {
-        got = ::waitpid(-1, &status, WNOHANG);
-    } while (got < 0 && errno == EINTR);
-    CHECK(got < 0 && errno == ECHILD);
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
 }
 
 void test_killed_child_is_reaped_at_close() {
@@ -8035,7 +8012,6 @@ int main(int argc, char** argv) {
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
 #if !defined(_WIN32)
-        test_spawn_times_out_when_child_holds_ready();
         test_killed_child_is_reaped_at_close();
 #endif
         test_json_parser_and_protocol();

@@ -851,7 +851,7 @@ Status DriverSessionManager::recover_from_store(
             }
         }
     }
-    host_.reap_at_close();
+    // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.
     return Status::ok();
 }
 
