@@ -10,8 +10,8 @@
 //     reset time (the driver says so and ends), and a start that fails (the driver ends before it reads a line);
 //   * the manual clock the unit tests use. No real time, no socket, no network, nothing outside the working directory.
 //
-// Two AIs: ada, whose one session receives every message, and bo, who sends them. ada's driver is never started when
-// the walk begins. Each step picks one operation or outside event with the seeded generator, applies it, lets the
+// Two AIs: ada, whose one session receives every message, and bo, who sends them (bo has no driver session: see
+// Walk::add). ada's driver is never started when the walk begins. Each step picks one operation or outside event with the seeded generator, applies it, lets the
 // engine tick until nothing it holds changes for three ticks (its own settle: a start that fails is reaped and tried
 // again, held mail is given), then records the state the code holds, read through DriverSessionManager::session,
 // BusEngine::snapshot, BusEngine::stopped and BusEngine::retry_at, and what the host saw: the drivers it was asked
@@ -307,12 +307,16 @@ struct Walk {
         if (!dir.empty()) std::filesystem::remove_all(dir, ec);
     }
 
-    bool add(const std::string& ai, std::uint64_t& bus_id, std::string& session_id) {
+    // An AI of the bus, with a session; with a driver session too when it receives (ada). The sender has none: the
+    // engine polls every driver session in a tick only within a time budget (DriverPolling, 2 ms of real time), so
+    // with one driver session the walk's ticks poll it every time, and no record depends on the bench's speed.
+    bool add(const std::string& ai, std::uint64_t& bus_id, std::string& session_id, bool driver) {
         vault::PqIdentity id;
         if (!eng->vault().create_seat_identity(ai, ai, vault::Owner::glenn, id, true, false).ok()) return false;
         if (!eng->bus().add_ai(ai).ok) return false;
         if (!eng->bus().open_session(ai, bus_id, "main", "local", true).ok) return false;
         session_id = std::to_string(bus_id);
+        if (!driver) return true;
         dr::SessionConfig c;
         c.session_id = session_id;
         c.ai_name = ai;
@@ -348,7 +352,7 @@ struct Walk {
         if (!eng->open().ok()) return false;
         std::uint64_t bo_bus = 0;
         std::string bo_sid;
-        if (!add("ada", bus_sid, sid) || !add("bo", bo_bus, bo_sid)) return false;
+        if (!add("ada", bus_sid, sid, true) || !add("bo", bo_bus, bo_sid, false)) return false;
         settle();
         return true;
     }

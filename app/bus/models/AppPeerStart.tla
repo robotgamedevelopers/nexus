@@ -208,19 +208,21 @@ PersonClears == "PromptKeepsRetry" \notin Defects
 
 \* A turn of the driver's own that is owed (the usage limit's wake, at its reset or at a sign-in: sessions.cpp
 \* check_session_credit_reset, resume_after_sign_in): it opens if w, starting a driver that is not running unless its
-\* starts are held. A start that fails is a failed start, and the wake stays owed. It is no start for another AI's
-\* message (startsSinceMail).
+\* starts are held. A start that fails is a failed start, and the wake stays owed. The wake is a prompt, nexus's own:
+\* the starts for another AI's message are counted again from it (startsSinceMail), as from any prompt; its own start
+\* is not one of them.
 WakeTurn(w) ==
     IF ~w \/ (~running /\ startsHeld)
     THEN /\ started' = FALSE
-         /\ UNCHANGED <<running, turn, finished, wakeOwed, failedStarts, startsHeld>>
+         /\ UNCHANGED <<running, turn, finished, wakeOwed, failedStarts, startsHeld, startsSinceMail>>
     ELSE IF running
-    THEN /\ turn' = TRUE /\ wakeOwed' = FALSE /\ started' = FALSE
+    THEN /\ turn' = TRUE /\ wakeOwed' = FALSE /\ started' = FALSE /\ startsSinceMail' = 0
          /\ UNCHANGED <<running, finished, failedStarts, startsHeld>>
     ELSE IF failing
-    THEN /\ started' = TRUE /\ Count(TRUE)
+    THEN /\ started' = TRUE /\ Count(TRUE) /\ startsSinceMail' = 0
          /\ UNCHANGED <<running, turn, finished, wakeOwed>>
     ELSE /\ started' = TRUE /\ running' = TRUE /\ finished' = FALSE /\ turn' = TRUE /\ wakeOwed' = FALSE
+         /\ startsSinceMail' = 0
          /\ UNCHANGED <<failedStarts, startsHeld>>
 
 \* The person's stop drops the owed wake (blank_slate) and ends the turn: the driver reports the turn's end, which is
@@ -267,7 +269,7 @@ SignOut == /\ ~signedOut /\ Holds(stopped, TRUE, creditsUntil, TRUE) /\ running'
 \* Signed in (resume_after_sign_in): the owed wake opens unless the credits still hold or the person stopped the AI.
 SignIn == /\ signedOut /\ Holds(stopped, FALSE, creditsUntil, TRUE)
           /\ WakeTurn(wakeOwed /\ ~(creditsUntil > clock) /\ ~turn /\ ~stopped)
-          /\ UNCHANGED <<clock, failing, given, startsSinceMail>>
+          /\ UNCHANGED <<clock, failing, given>>
 CreditsOut(t) == /\ t > clock /\ creditsUntil = 0 /\ Holds(stopped, signedOut, t, TRUE) /\ running' = FALSE
                  /\ turn' = FALSE /\ wakeOwed' = TRUE /\ started' = FALSE
                  /\ IF "CreditsEndCounts" \in Defects /\ running
@@ -284,7 +286,7 @@ Tick == /\ clock < MaxTime /\ clock' = clock + 1
               /\ retryAt' = IF ends THEN 0 ELSE retryAt
               /\ WakeTurn(ends /\ wakeOwed /\ ~turn /\ ~signedOut /\ ~stopped)
         /\ UNCHANGED <<stopped, signedOut, failing, tried, given>>
-        /\ UNCHANGED hist
+        /\ UNCHANGED <<startedWhileHeld, attemptedWhileHeld, attemptedEarly>>
 Breaks == /\ failing' = ~failing /\ started' = FALSE
           /\ UNCHANGED <<clock, running, turn, finished, stopped, signedOut, creditsUntil, wakeOwed, failedStarts,
                          startsHeld, stage, tried, given, retryAt>>
@@ -302,7 +304,8 @@ NoStartWhileHeld == ~startedWhileHeld
 NoAttemptWhileHeld == ~attemptedWhileHeld
 \* Nothing is tried before the time the driver gave (no retry every pass).
 NoAttemptBeforeRetry == ~attemptedEarly
-\* At most MaxFailedStarts starts for another AI's message between one new message or prompt and the next.
+\* At most MaxFailedStarts starts for another AI's message between one new message or prompt (the person's, or a wake
+\* of nexus's own) and the next.
 StartsBounded == startsSinceMail <= MaxFailedStarts
 \* Each message is given to a turn at most once, and none is lost.
 GivenOnce == \A m \in Msgs : given[m] <= 1
