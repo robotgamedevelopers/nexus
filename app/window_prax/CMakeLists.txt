@@ -60,6 +60,14 @@ add_test(NAME app_window_prax_calls_prax
             "-DSYMBOLS=prUiFrame;prKitPanel;prKitTabStrip;prKitTab;prKitLabel;prKitSetTheme;prLayoutCompositorPlay;prDrawRendererRenderPixels"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/calls_prax_check.cmake)
 set_tests_properties(app_window_prax_calls_prax PROPERTIES LABELS "unit;check" TIMEOUT 30)
+# Its reversed witness: the same check over a Prax entry point the layer does not call must fail, or the check passes
+# whatever the archive holds.
+add_test(NAME app_window_prax_calls_prax_refuses
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DARCHIVE=$<TARGET_FILE:nexus_app_window_prax>
+            "-DSYMBOLS=prUiFrame;prKitTimeline"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/calls_prax_check.cmake)
+set_tests_properties(app_window_prax_calls_prax_refuses PROPERTIES LABELS "unit;check" TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "no longer calls Prax's prKitTimeline")
 
 if(NEXUS_APP_TESTS)
     add_executable(app_window_prax_test tests/prax_window_test.cpp)

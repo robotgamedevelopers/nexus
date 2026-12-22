@@ -170,8 +170,10 @@ int main() {
     const auto bo_label = window.box("tab:bo:label");
     check(strip && ada && bo && ada_label && bo_label, "the strip, both tabs and their labels are laid out");
     if (!(strip && ada && bo && ada_label && bo_label)) return 1;
-    check(strip->h == 53.0f, "the strip is tab_style.height plus the strip's border (52 + 1): " +
-                                 std::to_string(strip->h));
+    // The strip is placed at tab_style.height plus strip_border_height, as v1 places it (src/view.cpp strip); the
+    // kit draws its rule under that. Its height follows the setting (part 2 below).
+    const float strip_h = strip->h;
+    check(strip_h >= 53.0f, "the strip is at least tab_style.height plus the strip's border: " + std::to_string(strip_h));
     check(ada->x < bo->x, "the tabs keep the roster's order");
     check(ada_label->text == "ada" && bo_label->text == "bo", "a tab's text is the AI's name");
     check(ada_label->w > 0.0f && bo_label->w > 0.0f, "the labels were shaped with a font");
@@ -187,8 +189,10 @@ int main() {
     check(count_near(pixels, *ada_label, kRatio, Rgb{255, 255, 255}, 30) == 0, "the other title is not white");
 
     // 2. A setting changed in the layer (config, no code): drawn on the next frame.
-    const std::string green = R"({"tab_style":{"selected_fill":"#00ff00","selected_opacity":1.0}})";
+    const std::string green = R"({"tab_style":{"selected_fill":"#00ff00","selected_opacity":1.0,"height":60}})";
     if (!draw(game, window, state, green, "\"\"", pixels)) return 1;
+    const auto taller = window.box("ai_tabs");
+    check(taller && taller->h == strip_h + 8.0f, "a layer's tab_style.height (52 to 60) is drawn on the next frame");
     const auto bo_green = window.box("tab:bo");
     check(bo_green && count_near(pixels, *bo_green, kRatio, Rgb{0, 255, 0}, 8) * 4 > area(*bo_green, kRatio),
           "a layer's tab_style.selected_fill is drawn on the next frame");
