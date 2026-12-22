@@ -1045,13 +1045,19 @@ bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) 
     return true;
 }
 
-bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out_keys, std::string& why) {
+bool holds_mas_domain(const CallerContext& caller, std::string_view mas_owner) {
+    return !mas_owner.empty() && to_lower(caller.owner) == to_lower(mas_owner) &&
+           caller.access_domain() == AccessDomain::mas_bandwidth;
+}
+
+bool resolve_ssh_keys(const CallerContext& caller, std::string_view mas_owner, std::vector<std::string>& out_keys,
+                      std::string& why) {
     out_keys.clear();
     why.clear();
     if (!caller.is_valid()) { why = "CREDENTIAL REFUSED: invalid server caller identity"; return false; }
     const std::string tag = upper_secret_ai(caller.ai_name);
     out_keys.push_back("ID_" + tag);
-    if (to_lower(caller.owner) == "glenn" && caller.access_domain() == AccessDomain::mas_bandwidth) {
+    if (holds_mas_domain(caller, mas_owner)) {
         out_keys.push_back("ID_" + tag + "_MAS");
     }
     return true;
@@ -1562,7 +1568,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_ssh") {
         dec.capability = "ssh." + query.action;
         std::string why;
-        if (!resolve_ssh_keys(query.caller, dec.key_names, why)) {
+        if (!resolve_ssh_keys(query.caller, dir_.mas_owner, dec.key_names, why)) {
             dec.allowed = false;
             dec.reason = why;
             return dec;
@@ -1573,10 +1579,10 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = "SSH REFUSED: unknown fleet host '" + query.target + "'";
             return dec;
         }
-        if (it->second.domain == AccessDomain::mas_bandwidth &&
-            (dec.domain != AccessDomain::mas_bandwidth || to_lower(query.caller.owner) != "glenn")) {
+        if (it->second.domain == AccessDomain::mas_bandwidth && !holds_mas_domain(query.caller, dir_.mas_owner)) {
             dec.allowed = false;
-            dec.reason = "SSH REFUSED: host '" + query.target + "' requires owner glenn in mas-bandwidth domain "
+            dec.reason = "SSH REFUSED: host '" + query.target +
+                         "' requires the mas-bandwidth owner in mas-bandwidth domain "
                          "(current domain=" + std::string(access_domain_name(dec.domain)) + ")";
             return dec;
         }
@@ -1584,11 +1590,10 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
     } else if (query.tool == "nexus_github") {
         dec.capability = query.writes ? ("github.write." + query.action) : ("github." + query.action);
         const std::string repo_owner = extract_repo_owner(query.target);
-        if (repo_owner == "mas-bandwidth" &&
-            (dec.domain != AccessDomain::mas_bandwidth || to_lower(query.caller.owner) != "glenn")) {
+        if (repo_owner == "mas-bandwidth" && !holds_mas_domain(query.caller, dir_.mas_owner)) {
             dec.allowed = false;
             dec.reason = "SEC-02 REFUSED: repository '" + query.target +
-                         "' requires owner glenn in mas-bandwidth domain";
+                         "' requires the mas-bandwidth owner in mas-bandwidth domain";
             return dec;
         }
         if (query.writes) {

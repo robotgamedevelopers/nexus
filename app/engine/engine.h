@@ -143,6 +143,9 @@ struct ConfiguredRoster {
     bool files_present = false;
     std::string owner;
     std::string workspace_org;
+    // Config key "mas_owner": the owner who holds the mas-bandwidth domain. Empty when the config names none:
+    // then no owner holds it. Never a built-in name.
+    std::string mas_owner;
     std::vector<std::string> ais;
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
@@ -301,6 +304,7 @@ public:
     [[nodiscard]] const std::string& transport_caller() const noexcept { return roster_owner_; }
     [[nodiscard]] const std::string& roster_owner() const noexcept { return roster_owner_; }
     [[nodiscard]] const std::string& roster_org() const noexcept { return roster_org_; }
+    [[nodiscard]] const std::string& roster_mas_owner() const noexcept { return roster_mas_owner_; }
 
     // Credential issued for one seat at driver spawn. Presenting it authenticates that
     // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
@@ -418,6 +422,7 @@ private:
 
     std::string roster_owner_;
     std::string roster_org_;
+    std::string roster_mas_owner_;
     std::string roster_admin_;
     std::map<std::string, std::string> driver_credentials_;
     mutable std::mutex driver_cred_mu_;

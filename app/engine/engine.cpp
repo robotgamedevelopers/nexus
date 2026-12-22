@@ -1072,6 +1072,15 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     if (!org_found) {
         if (Status rs = optional_top_string(ais_text, "workspace_org", org_found, org); !rs.ok()) return rs;
     }
+    bool mas_owner_found = false;
+    std::string mas_owner;
+    if (Status rs = optional_top_string(accounts_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
+    if (!mas_owner_found) {
+        if (Status rs = optional_top_string(ais_text, "mas_owner", mas_owner_found, mas_owner); !rs.ok()) return rs;
+    }
+    if (mas_owner_found && !mas_owner.empty() && roster_name_unsafe(mas_owner)) {
+        return Status{Code::invalid, 0, "roster: refused mas_owner \"" + mas_owner + "\""};
+    }
 
     migration::JsonValue ais_doc;
     const migration::Status ais_json = migration::parse_json(ais_text, ais_doc, true);
@@ -1136,6 +1145,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.files_present = true;
     out.owner = std::move(owner);
     if (org_found && !org.empty()) out.workspace_org = std::move(org);
+    if (mas_owner_found) out.mas_owner = std::move(mas_owner);
     out.ais.reserve(reg.ais.size());
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
@@ -1675,6 +1685,7 @@ Status UnifiedServerEngine::open_components(
     if (Status parsed = load_driver_binaries(cfg_.state_dir, binaries); !parsed.ok()) return parsed;
     roster_owner_ = std::move(loaded.owner);
     roster_org_ = std::move(loaded.workspace_org);
+    roster_mas_owner_ = std::move(loaded.mas_owner);
     roster_admin_ = std::move(loaded.admin_name);
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
@@ -2040,6 +2051,7 @@ Status UnifiedServerEngine::open_components(
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
+    bcfg.directory.mas_owner = roster_mas_owner_;
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.

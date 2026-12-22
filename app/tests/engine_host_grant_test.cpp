@@ -137,6 +137,51 @@ int main() {
     }
 
     {
+        // t-sp-owner-config: the mas-bandwidth owner is the config's "mas_owner". Absent, no owner holds the
+        // domain: no name is built in, whoever the install's owner is.
+        const std::string mas_dir = "host-grant-mas-owner";
+        (void)platform::remove_tree(mas_dir);
+        CHECK(platform::durable_make_directory(mas_dir).ok());
+        CHECK(platform::durable_make_directory(mas_dir + "/nexus-config").ok());
+        const std::string ais =
+            "{\"version\":2,\"ais\":[{\"name\":\"wren\",\"accounts\":[\"orla-work\"],\"admin\":true}]}";
+        CHECK(platform::durable_replace(mas_dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok());
+        const auto load_with = [&](const std::string& top, engine::ConfiguredRoster& out) {
+            const std::string accounts =
+                "{\"version\":3," + top +
+                "\"accounts\":[{\"name\":\"orla-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+            CHECK(platform::durable_replace(mas_dir + "/nexus-config/accounts.json", accounts.data(), accounts.size())
+                      .ok());
+            return engine::load_configured_roster(mas_dir, out);
+        };
+        engine::ConfiguredRoster named;
+        CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"orla\",", named).ok());
+        CHECK(named.owner == "orla" && named.mas_owner == "orla");
+        engine::ConfiguredRoster other;
+        CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"ives\",", other).ok());
+        CHECK(other.owner == "orla" && other.mas_owner == "ives");
+        engine::ConfiguredRoster absent;
+        CHECK(load_with("\"owner\":\"orla\",", absent).ok());
+        CHECK(absent.owner == "orla" && absent.mas_owner.empty());
+        // The old built-in owner name gets nothing by being the owner.
+        engine::ConfiguredRoster old_name;
+        CHECK(load_with("\"owner\":\"glenn\",", old_name).ok());
+        CHECK(old_name.owner == "glenn" && old_name.mas_owner.empty());
+        engine::ConfiguredRoster bad;
+        CHECK(!load_with("\"owner\":\"orla\",\"mas_owner\":\"../ives\",", bad).ok());
+        CHECK(!load_with("\"owner\":\"orla\",\"mas_owner\":7,", bad).ok());
+
+        CHECK(load_with("\"owner\":\"orla\",\"mas_owner\":\"orla\",", named).ok());
+        engine::EngineConfig cfg;
+        cfg.state_dir = mas_dir;
+        cfg.repo_root = NEXUS_REPO_ROOT;
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        CHECK(eng.roster_owner() == "orla");
+        CHECK(eng.roster_mas_owner() == "orla");
+    }
+
+    {
         const std::string roster_dir = "host-grant-roster";
         (void)platform::remove_tree(roster_dir);
         CHECK(platform::durable_make_directory(roster_dir).ok());

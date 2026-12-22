@@ -138,6 +138,7 @@ std::filesystem::path make_unique_temp_dir(const char* prefix) {
 BrokerDirectory sample_directory() {
     BrokerDirectory d;
     d.owner = "glenn";
+    d.mas_owner = "glenn";
     d.known_hosts_path = "/var/nexus/known_hosts";
     d.broker_agent_socket = "/var/nexus/agent.sock";
     struct ScopedGhDir {
@@ -389,7 +390,7 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     // 2. patrick AI in mas-bandwidth STILL only gets ID_MUSE (never _MAS) and cannot hit mas host.
     CallerContext patrick_ai{"muse", "patrick", "mas-bandwidth", false, "s-pat", false, {}, {}, ""};
     std::vector<std::string> pkeys;
-    CHECK(resolve_ssh_keys(patrick_ai, pkeys, why));
+    CHECK(resolve_ssh_keys(patrick_ai, "glenn", pkeys, why));
     CHECK(pkeys.size() == 1 && pkeys[0] == "ID_MUSE");
     (void)extract_text(call_tool_json(srv, patrick_ai, 4, "nexus_ssh",
                                       R"({"action":"run","host":"space","command":"ls"})"),
@@ -405,6 +406,85 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     const auto recs = audit.snapshot();
     CHECK(recs.back().domain == AccessDomain::mas_bandwidth);
     CHECK(recs.back().key_names.size() == 2 && recs.back().key_names[1] == "ID_EMMA_MAS");
+}
+
+// t-sp-owner-config: the mas-bandwidth owner is the directory's configured mas_owner. No name is built in: an
+// install with other owner and AI names behaves the same, and with no mas_owner nobody holds the domain.
+void test_mas_owner_is_configured_never_built_in() {
+    struct Case {
+        const char* mas_owner;
+        const char* ai;
+        const char* owner;
+        const char* org;
+        bool want_mas;
+    };
+    const Case cases[] = {
+        {"orla", "wren", "orla", "mas-bandwidth", true},         // the configured owner, in the domain
+        {"orla", "wren", "ORLA", "mas-bandwidth", true},         // owner names compare without case
+        {"orla", "wren", "orla", "robotgamedevelopers", false},  // the configured owner, outside the domain
+        {"orla", "tarn", "ives", "mas-bandwidth", false},        // another owner, in the domain
+        {"orla", "wren", "glenn", "mas-bandwidth", false},       // the old literal is no longer special
+        {"", "wren", "orla", "mas-bandwidth", false},            // nothing configured: nobody holds it
+        {"", "wren", "glenn", "mas-bandwidth", false},           // nothing configured: no fallback name
+        {"", "wren", "", "mas-bandwidth", false},                // empty never equals empty
+    };
+    int id = 0;
+    for (const Case& c : cases) {
+        MemoryAuditSink audit;
+        RecordingProcessRunner runner;
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = "ok\n";
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.directory.owner = "orla";
+        cfg.directory.mas_owner = c.mas_owner;
+        cfg.audit_sink = &audit;
+        cfg.process_runner = &runner;
+        cfg.inherited_env = {"PATH=/usr/bin"};
+        McpServer srv(std::move(cfg));
+
+        const CallerContext caller{c.ai, c.owner, c.org, false, "s-own", false, {}, {}, ""};
+        const std::string upper_ai = std::string(c.ai) == "wren" ? "WREN" : "TARN";
+
+        std::vector<std::string> keys;
+        std::string why;
+        if (caller.is_valid()) {
+            CHECK(resolve_ssh_keys(caller, c.mas_owner, keys, why));
+            CHECK(keys.size() == (c.want_mas ? 2u : 1u));
+            CHECK(!keys.empty() && keys[0] == "ID_" + upper_ai);
+            if (c.want_mas) {
+                CHECK(keys.size() == 2u && keys[1] == "ID_" + upper_ai + "_MAS");
+            }
+        } else {
+            CHECK(!resolve_ssh_keys(caller, c.mas_owner, keys, why));
+            CHECK(keys.empty());
+        }
+        CHECK(holds_mas_domain(caller, c.mas_owner) == c.want_mas);
+        if (!caller.is_valid()) continue;  // the server refuses an invalid caller before any policy
+
+        bool is_err = false;
+        (void)extract_text(call_tool_json(srv, caller, ++id, "nexus_ssh",
+                                          R"({"action":"run","host":"space","command":"uname"})"),
+                           is_err);
+        CHECK(is_err == !c.want_mas);
+        CHECK(runner.specs.size() == (c.want_mas ? 1u : 0u));
+        for (const auto& rec : audit.snapshot()) {
+            for (const std::string& k : rec.key_names) {
+                CHECK(c.want_mas || k.find("_MAS") == std::string::npos);
+            }
+        }
+
+        const std::size_t before = runner.specs.size();
+        is_err = false;
+        const std::string gh = extract_text(
+            call_tool_json(srv, caller, ++id, "nexus_github",
+                           R"({"args":["pr","view","7","--repo","mas-bandwidth/nexus"]})"),
+            is_err);
+        CHECK(is_err == !c.want_mas);
+        CHECK(runner.specs.size() == before + (c.want_mas ? 1u : 0u));
+        // A refusal names no owner: the rule is the config's, not a person's.
+        CHECK(gh.find("glenn") == std::string::npos);
+    }
 }
 
 void test_github_sec02_and_social_pq_tls_enforcement() {
@@ -2779,6 +2859,7 @@ int main() {
     test_json_and_mcp_stringified_args_re_fc59146b();
     test_caller_spoofing_and_secrets_exec_scope();
     test_ssh_owner_domains_pq_flags_and_auto_ledger();
+    test_mas_owner_is_configured_never_built_in();
     test_github_sec02_and_social_pq_tls_enforcement();
     test_dial_fd_socket_stream_parity();
     test_r241_nexus_secrets_live_vault_prompt();
