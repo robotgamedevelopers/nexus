@@ -1,5 +1,6 @@
 // Roadmap row 3.8 (t-sp-after-commit), area store-uncertain: a commit whose outcome the store does not know is told
-// as uncertain, and once the store has failed the engine says so.
+// as uncertain, and once the store has failed the engine fails stop. Written before the fix (every check failed at
+// 225b6ce5b); all pass with it, so the suite is in the gate.
 // Sweep of row 3.8 (its pull request lists every site): ENG-4, BUS-9, JOBS-24. The fault is a store filesystem whose
 // directory sync fails, as the DirectorySync stage of app/store/tests/store_test.cpp:810-866 (and DirSyncFailFs in
 // after_commit_sync_test.cpp): the journal has synced the batch into the log, then the floor's directory sync fails
@@ -143,9 +144,11 @@ bus::SendRequest send_req(const std::string& subject) {
 //   so the sender's resend (told REFUSED, a local send has no idempotency key) is a duplicate. And nothing in the
 //   engine reads store_->failed(): every later write is refused with the same store_io, and the engine's status says
 //   nothing.
-// Right outcome: the send whose commit is uncertain answers code "store_uncertain" with stage Unknown and the message
-//   id it would have (so the sender can ask bus.status for it after the restart, rather than resend); a later write
-//   answers "store_failed"; engine.status names the store's state; after the restart the id is found.
+// Right outcome (v1's rule: the engine fails stop): the send whose commit is uncertain answers code "store_uncertain"
+//   with stage Unknown and the message id it would have (so the sender can ask bus.status for it after the restart,
+//   rather than resend), never Refused; a later write answers "store_failed"; the engine then runs no RPC and answers
+//   only the stop (ok false, store_health store_uncertain), as its hosts send nothing and exit so core restarts it;
+//   after the restart the id is found.
 // Model: app/bus/models/AppBus.tla SendUncertain; reversed witness WAppBusUncertainAsRefused (told refused while the
 //   message is durable) violates RefusedMeansAbsent. app/store/models/AppStore.tla SyncUncertain; reversed witness
 //   WAppStoreUncertainAsFailed violates FailedMeansAbsent.
@@ -188,16 +191,19 @@ void check_uncertain_send() {
                         "a write after the store failed answers code store_failed (reopen needed), not a plain store_io",
                         "code " + later.status.code);
     after_commit::check("ENG-4 app/engine (store_->failed() never read)",
-                        status.find("\"store_health\":\"store_uncertain\"") != std::string::npos,
-                        "engine.status names the store's state after the uncertain commit (store_health store_uncertain)",
+                        status.find("\"ok\":false") != std::string::npos &&
+                            status.find("\"store_health\":\"store_uncertain\"") != std::string::npos,
+                        "after the uncertain commit the engine fails stop: engine.status is not served, the answer "
+                        "is the stop (ok false, store_health store_uncertain)",
                         status);
 }
 
 // JOBS-24, app/engine/jobs_store.cpp:32-44 (the A2 jobs adapters, one transact per call): an uncertain commit under a
 //   jobs adapter is answered as a plain failure (core Code::os), the store refuses every later write, and nothing
 //   tells any caller that the engine's store has failed; the declaration can appear after the restart.
-// Right outcome: whichever component's commit hit the uncertain outcome, every engine answer from then on names the
-//   store's state (store_health store_uncertain), so a caller told "failed" knows it may have landed.
+// Right outcome: whichever component's commit hit the uncertain outcome, the engine reads its store's state and fails
+//   stop: no answer is served from then on but the stop (ok false, store_health store_uncertain), and a healthy
+//   store's answers carry no such field.
 void check_uncertain_jobs_commit() {
     World w("jobs");
     after_commit::require(w.ok(), "JOBS-24", "engine open: " + w.why());
@@ -214,9 +220,10 @@ void check_uncertain_jobs_commit() {
     const std::string after = w.rpc("cedar", R"({"op":"bus.status"})");
     after_commit::check("JOBS-24 app/engine/jobs_store.cpp:32-44",
                         before.find("store_health") == std::string::npos &&
+                            after.find("\"ok\":false") != std::string::npos &&
                             after.find("\"store_health\":\"store_uncertain\"") != std::string::npos,
-                        "after a jobs commit's outcome is uncertain, the next engine answer names the store's state "
-                        "(store_health store_uncertain), and a healthy store's answers carry no such field",
+                        "after a jobs commit's outcome is uncertain, the engine fails stop: the next RPC is not "
+                        "served (ok false, store_health store_uncertain); a healthy store's answers carry no such field",
                         "before: " + before + " / after: " + after);
 }
 

@@ -5,10 +5,13 @@
 # in ../expected-fail.tsv with its count of passing checks; the fix for a site raises that count in its own pull
 # request. The sites and why each was chosen are in the row's pull request. No real time, sockets or network.
 
+# GATE (first after the source): every check of the suite passes, so it is a gate suite (in ../gate.txt, no row in
+# expected-fail.tsv) rather than a marked one.
 function(after_commit_suite area src)
+    cmake_parse_arguments(AC "GATE" "" "" ${ARGN})
     set(exe v1_parity_after_commit_${area}_test)
     add_executable(${exe} ${src})
-    target_link_libraries(${exe} PRIVATE ${ARGN})
+    target_link_libraries(${exe} PRIVATE ${AC_UNPARSED_ARGUMENTS})
     target_include_directories(${exe} PRIVATE "${NEXUS_V1_PARITY_ROOT}")
     target_compile_features(${exe} PRIVATE cxx_std_17)
     if(MSVC)
@@ -20,8 +23,13 @@ function(after_commit_suite area src)
     add_test(NAME v1_parity_after_commit_${area} COMMAND ${exe})
     # Each run keeps any state under its own pid-named directory (../common/work_dir.h) or in memory, so the
     # suites run in parallel.
+    if(AC_GATE)
+        set(labels "v1-parity;unit")
+    else()
+        set(labels "v1-parity;unit;v1-parity-expected-fail")
+    endif()
     set_tests_properties(v1_parity_after_commit_${area} PROPERTIES
-        LABELS "v1-parity;unit;v1-parity-expected-fail"
+        LABELS "${labels}"
         TIMEOUT 60
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endfunction()
@@ -31,6 +39,6 @@ find_package(Threads REQUIRED)
 after_commit_suite(bus     after_commit_bus_test.cpp     nexus_app_engine)
 after_commit_suite(drivers after_commit_drivers_test.cpp nexus_app_drivers)
 after_commit_suite(engine  after_commit_engine_test.cpp  nexus_app_engine)
-after_commit_suite(sync    after_commit_sync_test.cpp    nexus_app_sync Threads::Threads)
+after_commit_suite(sync    after_commit_sync_test.cpp    GATE nexus_app_sync Threads::Threads)
 after_commit_suite(jobs    after_commit_jobs_test.cpp    nexus_app_jobs nexus_app_migration_cutover_on)
-after_commit_suite(store   after_commit_store_test.cpp   nexus_app_engine)
+after_commit_suite(store   after_commit_store_test.cpp   GATE nexus_app_engine)

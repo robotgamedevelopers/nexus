@@ -289,8 +289,11 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
                                                  static_cast<std::uint32_t>(staged_.size()), w.out());
         if (!jc.is_ok()) {
             store_.batch_writer_scratch_ = w.take();
-            if (jc.code() == Status::Code::Failed) {
+            if (jc.code() == Status::Code::Failed || jc.code() == Status::Code::Uncertain) {
                 store_.failed_ = true;
+            }
+            if (jc.code() == Status::Code::Uncertain) {
+                store_.uncertain_ = true;
             }
             return jc;
         }
@@ -905,6 +908,11 @@ std::uint64_t Store::log_bytes() const {
 
 const std::map<std::string, SchemaVersion>& Store::disk_kinds() const {
     return disk_kinds_;
+}
+
+bool Store::outcome_uncertain() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return uncertain_;
 }
 
 bool Store::failed() const {

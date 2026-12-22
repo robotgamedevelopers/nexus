@@ -922,6 +922,14 @@ SendReceipt BusEngine::send(const SendRequest& req) {
         });
     }
 
+    if (!mst.ok && mst.code == kStoreUncertain) {
+        // The message may be durable (BUS-9): never stage Refused, and keep the id it has if it landed, so the
+        // sender asks for it after the restart instead of sending it again.
+        rc.status = std::move(mst);
+        rc.stage = MessageStage::Unknown;
+        rc.status_line.clear();
+        return rc;
+    }
     if (!mst.ok) return fail(mst);
     if (!pending_outside_endpoint.empty()) {
         OutsideRelayFn relay_fn;

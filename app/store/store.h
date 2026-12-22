@@ -215,6 +215,9 @@ public:
     std::uint64_t log_bytes() const;
     const std::map<std::string, SchemaVersion>& disk_kinds() const;
     bool failed() const;
+    // True once a commit answered Uncertain: the store has failed and memory may lack a batch that is durable.
+    // Only a reopen (Store::open on the same directory) learns the outcome; this handle never writes again.
+    bool outcome_uncertain() const;
     int lock_descriptor() const;
 
     void set_max_payload_for_test(std::uint64_t bytes);
@@ -249,6 +252,7 @@ private:
 
     bool closed_ = false;
     bool failed_ = false;
+    bool uncertain_ = false;
     std::uint64_t seq_ = 0;
     std::uint64_t next_history_seq_ = 1;
     std::uint64_t history_floor_seq_ = 0;

@@ -848,9 +848,12 @@ void test_floor_publish_failures() {
             std::uint64_t ack = 99;
             const auto write = [](Transaction& tx) { return tx.put("t", "b", bytes_of("second")); };
             const Status result = s->transact(write, &ack);
-            CHECK(result.code() == Status::Code::Failed);
-            CHECK(s->failed() && s->seq() == 1 && ack == 99 && watches == 0);
             const bool uncertain = stage == Stage::DirectorySync;
+            // Row 3.8 (ENG-4): the directory-sync stage leaves the batch in the synced log, so it answers Uncertain
+            // (it was Failed, which callers took as "nothing written"); the other stages trim the log and stay Failed.
+            CHECK(result.code() == (uncertain ? Status::Code::Uncertain : Status::Code::Failed));
+            CHECK(s->outcome_uncertain() == uncertain);
+            CHECK(s->failed() && s->seq() == 1 && ack == 99 && watches == 0);
             CHECK((fs.durable_size("publish/log") > first_size) == uncertain);
             CHECK(s->close().is_ok());
 
@@ -892,7 +895,10 @@ void test_sync_failure_ack_and_recovery() {
             };
             ack = 99;
             const Status result = s->transact(write, &ack);
-            CHECK(result.code() == Status::Code::Failed);
+            // Row 3.8 (ENG-4): when the trim fails the whole batch may survive (below), so it answers Uncertain (it
+            // was Failed); a trimmed log is a definite failure.
+            CHECK(result.code() == (fail_trim ? Status::Code::Uncertain : Status::Code::Failed));
+            CHECK(s->outcome_uncertain() == fail_trim);
             CHECK((result.message().find("failed to trim") != std::string::npos) == fail_trim);
             CHECK(s->failed() && ack == 99 && watches == 1 && s->seq() == 1);
             CHECK(s->transact(write, &ack).code() == Status::Code::Failed);

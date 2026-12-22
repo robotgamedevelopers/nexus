@@ -168,8 +168,9 @@ Status Journal::fail_unsynced(Status cause) {
     log_.reset();
     Status cut = fs_.truncate_and_sync(path("log"), durable_bytes_);
     if (!cut.is_ok()) {
-        return Status::failed(cause.message() + "; additionally failed to trim un-synced tail (" +
-                              cut.message() + "); verify disk before restarting");
+        // The batch's bytes may still be in the log, and a reopen replays a whole batch it finds there.
+        return Status::uncertain(cause.message() + "; additionally failed to trim un-synced tail (" +
+                                 cut.message() + "); verify disk before restarting");
     }
     log_bytes_ = durable_bytes_;
     return cause;
@@ -445,7 +446,10 @@ Status Journal::protect_recovered_log() {
     if (!needs_floor_) return Status::ok();
     Status size = check_log_size();
     if (!size.is_ok()) return size;
-    return publish_floor(durable_seq_, durable_bytes_);
+    Status published = publish_floor(durable_seq_, durable_bytes_);
+    // At open no commit is in flight: the recovered batches are already in memory, so this is a plain failure.
+    if (published.code() == Status::Code::Uncertain) return Status::failed(published.message());
+    return published;
 }
 
 Status Journal::publish_floor(std::uint64_t seq, std::uint64_t bytes) {
@@ -464,7 +468,7 @@ Status Journal::publish_floor(std::uint64_t seq, std::uint64_t bytes) {
     if (!sd.is_ok()) {
         failed_ = true;
         log_.reset();
-        return Status::failed(sd.message() + "; commit outcome uncertain, reopen store before writing");
+        return Status::uncertain(sd.message() + "; commit outcome uncertain, reopen store before writing");
     }
     has_floor_ = true;
     needs_floor_ = false;

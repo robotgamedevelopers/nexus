@@ -4,6 +4,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/store_health.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
@@ -1192,13 +1193,7 @@ bus::Status A2StoreBusBackend::commit(std::uint64_t expected_version, const bus:
             str_to_bytes(next.encoded_bytes),
             expected_version);
     });
-    if (!st.is_ok()) {
-        if (st.code() == store::Status::Code::Conflict) {
-            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
-        }
-        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
-    }
-    return bus::Status::Ok();
+    return bus_status_from_store(st);
 }
 
 bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
@@ -1263,13 +1258,7 @@ bus::Status A2StoreBusBackend::commit_keyed(
         }
         return stage ? stage(tx) : store::Status::ok();
     });
-    if (!st.is_ok()) {
-        if (st.code() == store::Status::Code::Conflict) {
-            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
-        }
-        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
-    }
-    return bus::Status::Ok();
+    return bus_status_from_store(st);
 }
 
 // ---------------------------------------------------------------------------
@@ -2921,7 +2910,10 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             }
             result.ok = submitted.is_ok();
             // A failed write or persistence error may follow an actual send.
-            if (submitted.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
+            if (submitted.code() == drivers::Status::Code::Failed ||
+                submitted.code() == drivers::Status::Code::Uncertain) {
+                result.error_code = "dispatch_uncertain";
+            }
             if (is_prompt && submitted.is_ok()) {
                 const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
                 // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
@@ -4060,9 +4052,17 @@ std::string first_error_line(const std::string& err) {
 
 } // namespace
 
+Status UnifiedServerEngine::fail_stop() const {
+    const char* health = store_ ? store_health(*store_) : "ok";
+    if (std::string_view(health) == "ok") return Status{};
+    return Status{Code::os, 0, health};
+}
+
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     std::string reply = handle_rpc_inner(caller_ai, request_json, default_async_conn_, {});
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
@@ -4074,12 +4074,13 @@ std::string UnifiedServerEngine::handle_rpc_async(
     const std::string& caller_ai, std::string_view request_json,
     AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     const AsyncConnectionTag resolved =
         (conn.connection_id == 0 && conn.generation == 0) ? default_async_conn_ : conn;
     broker::McpServer::Reply wrapped;
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
-            if (!open_) return;
+            if (!open_ || !fail_stop().ok()) return;  // fail stop: a late answer is never sent
             late = attach_starlark_error(std::move(late), starlark_last_error());
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
@@ -4088,6 +4089,7 @@ std::string UnifiedServerEngine::handle_rpc_async(
         };
     }
     std::string reply = handle_rpc_inner(caller_ai, request_json, resolved, std::move(wrapped));
+    if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     if (!reply.empty()) {
         reply = attach_starlark_error(std::move(reply), starlark_last_error());
         if (shared_redactor_) {
@@ -4268,6 +4270,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         sreq.body = (obj.count("body") && obj.at("body").as_string()) ? *obj.at("body").as_string() : "";
         const auto rcpt = bus_->send(sreq);
         pump_sync();
+        if (!rcpt.status.ok && rcpt.stage == bus::MessageStage::Unknown) {
+            // BUS-9: the send may be durable. The id lets the sender ask bus.status after the restart, not resend.
+            return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + ",\"code\":" +
+                   scrub_escape(rcpt.status.code) + ",\"message_id\":" + scrub_escape(rcpt.message_id) + "}";
+        }
         if (!rcpt.status.ok) {
             return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + "}";
         }
@@ -5390,11 +5397,18 @@ public:
         return eng_.restore_handover(payload);
     }
 
+    // Fail stop (row 3.8, ENG-4): once the store has failed, nothing more is sent (no reply, ack or heartbeat) and
+    // the handler's error ends run_unified_l6_side with Code::os, so the server exits and core restarts it
+    // (Supervisor::step, Phase::running: an exited last_good is restarted) and its open recovers the store.
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
         if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
         (void)eng_.tick_bus();
-        return l6_sync_status(eng_.server_sync()->tick());
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        const Status synced = l6_sync_status(eng_.server_sync()->tick());
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+        return synced;
     }
 
     bool has_deferred_replies() const noexcept {
@@ -5404,6 +5418,7 @@ public:
     Status flush_deferred_replies() {
         (void)eng_.check_async_deadlines();
         (void)eng_.drain_async_completions();
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         while (deferred_replies_ && !deferred_replies_->empty()) {
             core::interface::Channel reply = std::move(deferred_replies_->front());
             deferred_replies_->pop_front();
@@ -5413,11 +5428,14 @@ public:
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
+        if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
         if (L6SyncTransport::handles(ch)) {
             if (Status st = transport_.accept(ch); !st.ok()) return st;
-            if (Status st = l6_sync_status(eng_.server_sync()->tick()); !st.ok()) return st;
+            const Status synced = l6_sync_status(eng_.server_sync()->tick());
+            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
+            if (!synced.ok()) return synced;
             (void)eng_.tick_bus();
-            return Status{};
+            return eng_.fail_stop();
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
@@ -5457,6 +5475,7 @@ public:
                     deferred.payload.assign(late_resp.begin(), late_resp.end());
                     outbox->push_back(std::move(deferred));
                 });
+            if (Status stop = eng_.fail_stop(); !stop.ok()) return stop;
             if (resp_str.empty()) {
                 return flush_deferred_replies();
             }
@@ -6101,6 +6120,11 @@ int run_ssp_server_loop(
             engine.pump_sync();
         } else {
             (void)engine.tick_bus();
+        }
+        if (const auto stop = engine.fail_stop(); !stop.ok()) {
+            // Fail stop (row 3.8, ENG-4): the store has failed; exit so it is reopened, sending nothing more.
+            std::fprintf(stderr, "nexus-engine ssp-server: store %s, exiting\n", stop.what.c_str());
+            return static_cast<int>(stop.code);
         }
 
         if (!text_session.empty()) {
