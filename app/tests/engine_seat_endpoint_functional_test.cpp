@@ -14,6 +14,7 @@
 #include "core/platform/platform.h"
 #include "core/tests/check.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -63,7 +65,7 @@ void setup_roster_dir(const fs::path& state_dir) {
     fs::remove_all(state_dir, ec);
     fs::create_directories(state_dir / "nexus-config", ec);
     write_file(state_dir / "nexus-config" / "accounts.json",
-               R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers",)"
+               R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
                R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
     write_file(state_dir / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"
@@ -160,7 +162,72 @@ bool write_raw_nonblocking_all(int fd, std::string_view data, engine::UnifiedSer
     return off == data.size();
 }
 
-void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
+// Raises this process's open-file limit toward `want` (macOS starts at 256), so a test can hold hundreds of
+// connections and the server ends of them; bounded by the hard limit.
+void raise_fd_limit(rlim_t want) {
+    struct rlimit rl{};
+    if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return;
+    if (rl.rlim_cur >= want) return;
+    rl.rlim_cur = (rl.rlim_max == RLIM_INFINITY || rl.rlim_max >= want) ? want : rl.rlim_max;
+    (void)::setrlimit(RLIMIT_NOFILE, &rl);
+}
+
+// Reads every whole line the peer has been sent so far (non-blocking), appending each to `out`.
+void read_available_lines(int fd, std::string& rx, std::vector<std::string>& out) {
+    char buf[65536];
+    for (;;) {
+        const ssize_t n = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+        if (n <= 0) break;
+        rx.append(buf, static_cast<std::size_t>(n));
+    }
+    std::size_t start = 0;
+    for (std::size_t nl = rx.find('\n'); nl != std::string::npos; nl = rx.find('\n', start)) {
+        out.push_back(rx.substr(start, nl - start));
+        start = nl + 1;
+    }
+    rx.erase(0, start);
+}
+
+// Pumps the engine (at most `rounds` times) until `fd` has been sent `want` lines in all.
+void pump_until_lines(engine::UnifiedServerEngine& eng, int fd, std::string& rx, std::vector<std::string>& out,
+                      std::size_t want, int rounds = 4000) {
+    for (int i = 0; i < rounds && out.size() < want; ++i) {
+        eng.pump_seat_endpoints();
+        read_available_lines(fd, rx, out);
+    }
+}
+
+const std::string* line_with(const std::vector<std::string>& lines, const std::string& needle) {
+    for (const auto& l : lines) {
+        if (l.find(needle) != std::string::npos) return &l;
+    }
+    return nullptr;
+}
+
+// One tools/list request of exactly `total` bytes (no newline), its id `id_json` at the head.
+std::string padded_request(const std::string& id_json, std::size_t total) {
+    std::string s = R"({"jsonrpc":"2.0","id":)" + id_json + R"(,"method":"tools/list","params":{"pad":")";
+    const std::string tail = "\"}}";
+    if (total > s.size() + tail.size()) s.append(total - s.size() - tail.size(), 'x');
+    s += tail;
+    return s;
+}
+
+std::string batch_call(int id) {
+    return "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
+           ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_child_batch\",\"arguments\":{\"action\":\"status\"}}}";
+}
+
+int connect_small_rcvbuf(const std::string& path) {
+    const int fd = connect_unix_stream(path);
+    if (fd >= 0) {
+        int small_buf = 32768;
+        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small_buf, sizeof(small_buf));
+    }
+    return fd;
+}
+
+void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     const unsigned long pid = static_cast<unsigned long>(::getpid());
     const fs::path root = fs::temp_directory_path() / ("nx_seat_ep_dos_" + std::to_string(pid));
     const fs::path state_dir = root / "state";
@@ -168,7 +235,7 @@ void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
     fs::remove_all(root, ec);
     fs::create_directories(state_dir / "nexus-config", ec);
     write_file(state_dir / "nexus-config" / "accounts.json",
-               R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers",)"
+               R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
                R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
     // Both seats admin=true so both receive live AF_UNIX listening sockets on Linux and macOS.
     write_file(state_dir / "nexus-config" / "ais.json",
@@ -182,6 +249,8 @@ void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
     fs::create_directories(root / "acct" / "seat_b");
     fs::create_directories(root / "acct" / "agy_a");
 
+    raise_fd_limit(2048);
+
     ManualTestClock clock(1000);
     drivers::MockProcessHost host;
     engine::EngineConfig cfg;
@@ -194,8 +263,9 @@ void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
 
+    using SEM = engine::SeatEndpointManager;
     std::size_t big_sync_calls = 0;
-    const std::string big_chunk(512u * 1024u, 'B');
+    std::size_t answer_bytes = 512u * 1024u;  // the size of each nexus_child_batch answer's text
     engine::UnifiedServerEngine::ChildBatchHooks bhooks;
     bhooks.visible = [](const broker::CallerContext&) { return true; };
     bhooks.tool = [&](const broker::CallerContext& caller,
@@ -204,7 +274,7 @@ void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
         broker::BrokerInfraResult r;
         r.ok = true;
         r.text = "batch:" + caller.ai_name + ":" + caller.session_id + ":" +
-                 (caller.is_child ? "child:" : "parent:") + big_chunk;
+                 (caller.is_child ? "child:" : "parent:") + std::string(answer_bytes, 'B');
         r.capability = "nexus_child_batch";
         return r;
     };
@@ -240,41 +310,68 @@ void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
         fs::remove_all(root, ec);
         return;
     }
+    SEM* seps = eng.seat_endpoints();
+    auto clients_a = [&]() { return seps->active_client_count("51", false); };
 
-    // ---- (a) Max 64 concurrent client streams per endpoint; excess shed cleanly; Seat B unaffected ----
+    // ---- (a) 200 connections on one endpoint (a harness and its sub-agents each open one; the only count limit is
+    //          1,024 children): every one is kept and answered, and Seat B is unaffected ----
     {
+        CHECK(SEM::kMaxClientsPerEndpoint == SEM::kMaxSeatChildren + 1u);
+        CHECK(SEM::kMaxSeatChildren == 1024u);
+        constexpr int kClients = 200;
         std::vector<int> fds;
-        for (int i = 0; i < 72; ++i) {
+        for (int i = 0; i < kClients; ++i) {
             const int cfd = connect_unix_stream(mcp_a->mcp_socket);
             if (cfd >= 0) fds.push_back(cfd);
             eng.pump_seat_endpoints();
         }
-        for (int p = 0; p < 6; ++p) eng.pump_seat_endpoints();
-        CHECK(fds.size() == 72u);
-        CHECK(eng.seat_endpoints()->active_client_count("51", false) ==
-              engine::SeatEndpointManager::kMaxClientsPerEndpoint);
+        for (int p = 0; p < 32 && clients_a() < fds.size(); ++p) eng.pump_seat_endpoints();
+        CHECK(fds.size() == static_cast<std::size_t>(kClients));
+        CHECK(clients_a() == static_cast<std::size_t>(kClients));
+        for (std::size_t i = 0; i < fds.size(); ++i) {
+            CHECK(write_line_fd(fds[i], "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(1000 + i) +
+                                            ",\"method\":\"tools/list\"}"));
+        }
+        std::vector<std::string> rx(fds.size());
+        std::vector<std::vector<std::string>> got(fds.size());
+        std::size_t answered = 0;
+        for (int round = 0; round < 2000 && answered < fds.size(); ++round) {
+            eng.pump_seat_endpoints();
+            answered = 0;
+            for (std::size_t i = 0; i < fds.size(); ++i) {
+                if (got[i].empty()) read_available_lines(fds[i], rx[i], got[i]);
+                if (!got[i].empty()) ++answered;
+            }
+        }
+        CHECK(answered == fds.size());
+        bool every_id_right = true;
+        for (std::size_t i = 0; i < fds.size(); ++i) {
+            if (got[i].empty() || got[i][0].find("\"id\":" + std::to_string(1000 + i)) == std::string::npos ||
+                got[i][0].find("\"tools\"") == std::string::npos) {
+                every_id_right = false;
+            }
+        }
+        CHECK(every_id_right);
+        CHECK(clients_a() == static_cast<std::size_t>(kClients));
 
-        // Seat B connects and round-trips normally while Seat A is at its 64-client cap!
+        // Seat B connects and round-trips normally while Seat A holds 200 connections.
         const int b_fd = connect_unix_stream(mcp_b->mcp_socket);
         CHECK(b_fd >= 0);
         if (b_fd >= 0) {
             CHECK(write_line_fd(b_fd, R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})"));
             // Follow-up A over live wire: raw {"op": ...} refused even on admin seat_b!
             CHECK(write_line_fd(b_fd, R"({"op":"engine.status"})"));
-            std::string b_rx, line1, line2;
-            for (int i = 0; i < 50 && (line1.empty() || line2.empty()); ++i) {
-                eng.pump_seat_endpoints();
-                if (line1.empty()) (void)try_read_line_nonblocking(b_fd, b_rx, line1);
-                if (!line1.empty() && line2.empty()) (void)try_read_line_nonblocking(b_fd, b_rx, line2);
-            }
-            CHECK(line1.find("\"tools\"") != std::string::npos);
-            CHECK(line2.find("REFUSED: seat MCP endpoints accept JSON-RPC 2.0 MCP requests only") !=
-                  std::string::npos);
+            std::string b_rx;
+            std::vector<std::string> b_lines;
+            pump_until_lines(eng, b_fd, b_rx, b_lines, 2, 200);
+            CHECK(b_lines.size() == 2u);
+            CHECK(line_with(b_lines, "\"tools\"") != nullptr);
+            CHECK(line_with(b_lines, "REFUSED: seat MCP endpoints accept JSON-RPC 2.0 MCP requests only") != nullptr);
             ::close(b_fd);
         }
         for (int cfd : fds) ::close(cfd);
-        for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
-        CHECK(eng.seat_endpoints()->active_client_count("51", false) == 0u);
+        for (int p = 0; p < 16 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
+        CHECK(clients_a() == 0u);
     }
 
     // ---- (b) O(N) offset line parser: 256 KiB burst of bare newlines + trailing request in < 50 ms ----
@@ -309,28 +406,22 @@ void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
 
     // ---- (c) tx_buf backpressure (>= 4 MiB pauses recv/dispatch until peer drains, then resumes) ----
     {
-        const int cfd = connect_unix_stream(mcp_a->mcp_socket);
+        const int cfd = connect_small_rcvbuf(mcp_a->mcp_socket);
         CHECK(cfd >= 0);
         if (cfd >= 0) {
-            int small_buf = 32768;
-            (void)::setsockopt(cfd, SOL_SOCKET, SO_RCVBUF, &small_buf, sizeof(small_buf));
             eng.pump_seat_endpoints();
 
             big_sync_calls = 0;
             std::string pipelined;
             constexpr int kTotalCalls = 16; // 16 * 512 KiB = 8 MiB > 4 MiB backpressure threshold
-            for (int i = 0; i < kTotalCalls; ++i) {
-                pipelined += "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(500 + i) +
-                             ",\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_child_batch\","
-                             "\"arguments\":{\"action\":\"status\"}}}\n";
-            }
+            for (int i = 0; i < kTotalCalls; ++i) pipelined += batch_call(500 + i) + "\n";
             CHECK(write_line_fd(cfd, pipelined));
 
             for (int p = 0; p < 5; ++p) eng.pump_seat_endpoints();
-            const std::size_t tx_held = eng.seat_endpoints()->pending_client_tx_bytes("51", false, 0);
+            const std::size_t tx_held = seps->pending_client_tx_bytes("51", false, 0);
             const std::size_t calls_while_paused = big_sync_calls;
-            CHECK(tx_held >= engine::SeatEndpointManager::kTxBackpressureStopReadBytes);
-            CHECK(tx_held <= engine::SeatEndpointManager::kMaxClientTxBufBytes);
+            CHECK(tx_held >= SEM::kTxBackpressureStopReadBytes);
+            CHECK(tx_held <= SEM::kMaxClientTxBufBytes);
             CHECK(calls_while_paused > 0u && calls_while_paused < static_cast<std::size_t>(kTotalCalls));
 
             // Extra pumps while client still does not read MUST keep dispatch paused!
@@ -339,29 +430,19 @@ void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
             CHECK(big_sync_calls == calls_while_paused);
 
             // Now drain client socket and pump: backpressure lifts and all 16 replies arrive!
-            const int fl = ::fcntl(cfd, F_GETFL);
-            if (fl >= 0) (void)::fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
-            std::size_t newlines_seen = 0;
-            char drain_buf[65536];
-            for (int round = 0; round < 8192 && newlines_seen < static_cast<std::size_t>(kTotalCalls); ++round) {
-                eng.pump_seat_endpoints();
-                while (true) {
-                    const ssize_t n = ::read(cfd, drain_buf, sizeof(drain_buf));
-                    if (n <= 0) break;
-                    for (ssize_t k = 0; k < n; ++k) {
-                        if (drain_buf[k] == '\n') ++newlines_seen;
-                    }
-                }
-            }
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, cfd, rx, lines, kTotalCalls, 8192);
             CHECK(big_sync_calls == static_cast<std::size_t>(kTotalCalls));
-            CHECK(newlines_seen == static_cast<std::size_t>(kTotalCalls));
-            CHECK(eng.seat_endpoints()->pending_client_tx_bytes("51", false, 0) == 0u);
+            CHECK(lines.size() == static_cast<std::size_t>(kTotalCalls));
+            CHECK(seps->pending_client_tx_bytes("51", false, 0) == 0u);
             ::close(cfd);
             eng.pump_seat_endpoints();
         }
     }
 
-    // ---- (d) Unfinished partial-line idle timeout (60,000 ms closes stalled stream) ----
+    // ---- (d) No timer on an unfinished line (v1 has none; the line limit bounds it): held across ten minutes,
+    //          then finished and answered ----
     {
         const int cfd = connect_unix_stream(mcp_a->mcp_socket);
         CHECK(cfd >= 0);
@@ -370,21 +451,238 @@ void test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout() {
             const std::string partial = R"({"jsonrpc":"2.0","id":999,"method":"tools/list")"; // NO trailing newline
             CHECK(::write(cfd, partial.data(), partial.size()) == static_cast<ssize_t>(partial.size()));
             eng.pump_seat_endpoints();
-            CHECK(eng.seat_endpoints()->active_client_count("51", false) == 1u);
+            CHECK(clients_a() == 1u);
+            for (int step = 0; step < 600; ++step) {
+                clock.advance_ms(1000);
+                eng.pump_seat_endpoints();
+            }
+            CHECK(clients_a() == 1u);
+            CHECK(write_line_fd(cfd, "}"));
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, cfd, rx, lines, 1, 200);
+            CHECK(lines.size() == 1u && lines[0].find("\"id\":999") != std::string::npos &&
+                  lines[0].find("\"tools\"") != std::string::npos);
+            ::close(cfd);
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        }
+    }
 
-            // At +30s (< 60s), stalled partial line is still kept alive.
-            clock.advance_ms(30000);
+    // ---- (f) v1's line limit (1 MiB): a longer request is passed over and answered -32600 with its id; the
+    //          connection stays up and the requests after it are answered ----
+    {
+        CHECK(SEM::kMaxSeatRpcLineBytes == (1u << 20));
+        const int cfd = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(cfd >= 0);
+        if (cfd >= 0) {
             eng.pump_seat_endpoints();
-            CHECK(eng.seat_endpoints()->active_client_count("51", false) == 1u);
+            const std::size_t lim = SEM::kMaxSeatRpcLineBytes;
+            std::string stream;
+            stream += padded_request("77", lim + 1u) + "\n";             // one byte over: refused
+            stream += R"({"jsonrpc":"2.0","id":78,"method":"tools/list"})" "\n";
+            stream += padded_request("\"big-1\"", 3u * lim) + "\n";      // passed over across many reads
+            stream += R"({"jsonrpc":"2.0","id":79,"method":"tools/list"})" "\n";
+            stream += padded_request("80", lim) + "\n";                  // exactly the limit: read and run
+            std::size_t max_held = 0;
+            {
+                const int fl = ::fcntl(cfd, F_GETFL);
+                (void)::fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+                std::size_t off = 0;
+                for (int spins = 0; off < stream.size() && spins < 20000; ++spins) {
+                    const ssize_t n = ::write(cfd, stream.data() + off, stream.size() - off);
+                    if (n > 0) off += static_cast<std::size_t>(n);
+                    eng.pump_seat_endpoints();
+                    max_held = std::max(max_held, seps->endpoint_held_bytes("51", false));
+                }
+                (void)::fcntl(cfd, F_SETFL, fl);
+                CHECK(off == stream.size());
+            }
+            // The 3 MiB line was never held whole: at most about one line's limit was held at a time.
+            CHECK(max_held < 2u * lim);
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, cfd, rx, lines, 5, 400);
+            CHECK(lines.size() == 5u);
+            const std::string* r77 = line_with(lines, "\"id\":77,");
+            const std::string* r78 = line_with(lines, "\"id\":78,");
+            const std::string* rbig = line_with(lines, "\"id\":\"big-1\"");
+            const std::string* r79 = line_with(lines, "\"id\":79,");
+            const std::string* r80 = line_with(lines, "\"id\":80,");
+            CHECK(r77 != nullptr && r77->find("-32600") != std::string::npos &&
+                  r77->find("longer than the 1048576 bytes nexus reads in one line") != std::string::npos);
+            CHECK(rbig != nullptr && rbig->find("-32600") != std::string::npos &&
+                  rbig->find("longer than the 1048576 bytes") != std::string::npos);
+            CHECK(r78 != nullptr && r78->find("\"tools\"") != std::string::npos);
+            CHECK(r79 != nullptr && r79->find("\"tools\"") != std::string::npos);
+            CHECK(r80 != nullptr && r80->find("longer than") == std::string::npos);
+            CHECK(clients_a() == 1u);
 
-            // Past +60s total idle without completing newline, stream is closed!
-            clock.advance_ms(30005);
+            // An over-long request whose stream ends before its newline is still refused (v1's next_line).
+            CHECK(write_raw_nonblocking_all(cfd, padded_request("81", 2u * lim), eng));
+            (void)::shutdown(cfd, SHUT_WR);
+            std::vector<std::string> tail;
+            pump_until_lines(eng, cfd, rx, tail, 1, 400);
+            CHECK(tail.size() == 1u && tail[0].find("\"id\":81,") != std::string::npos &&
+                  tail[0].find("-32600") != std::string::npos);
+            ::close(cfd);
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+            CHECK(clients_a() == 0u);
+        }
+    }
+
+    // ---- (g) An answer past the connection's 16 MiB is replaced by that request's error; the connection stays up
+    //          and answers the next request ----
+    {
+        const int cfd = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(cfd >= 0);
+        if (cfd >= 0) {
             eng.pump_seat_endpoints();
-            CHECK(eng.seat_endpoints()->active_client_count("51", false) == 0u);
-            char eof_ch = 0;
-            CHECK(::read(cfd, &eof_ch, 1) == 0);
+            answer_bytes = SEM::kMaxClientTxBufBytes + 1024u;
+            CHECK(write_line_fd(cfd, batch_call(600)));
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, cfd, rx, lines, 1, 400);
+            CHECK(lines.size() == 1u && lines[0].find("\"id\":600,") != std::string::npos &&
+                  lines[0].find("-32603") != std::string::npos &&
+                  lines[0].find("so it was not sent") != std::string::npos && lines[0].size() < 4096u);
+            CHECK(clients_a() == 1u);
+            answer_bytes = 1024u;
+            CHECK(write_line_fd(cfd, batch_call(601)));
+            pump_until_lines(eng, cfd, rx, lines, 2, 400);
+            CHECK(lines.size() == 2u && lines[1].find("\"id\":601,") != std::string::npos &&
+                  lines[1].find("batch:seat_a:51:parent:") != std::string::npos);
+            ::close(cfd);
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        }
+    }
+
+    // ---- (h) Only a peer that stops reading altogether is closed: answers waiting and none taken for 120 s of loop
+    //          time; a long gap between passes (a sleeping laptop) is not counted, and taking any restarts it ----
+    {
+        const int cfd = connect_small_rcvbuf(mcp_a->mcp_socket);
+        CHECK(cfd >= 0);
+        if (cfd >= 0) {
+            eng.pump_seat_endpoints();
+            answer_bytes = 2u * 1024u * 1024u;
+            CHECK(write_line_fd(cfd, batch_call(700)));
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+            CHECK(seps->pending_client_tx_bytes("51", false, 0) > 0u);
+
+            clock.advance_ms(10u * 60u * 1000u);  // one pass after a ten-minute gap counts one second
+            eng.pump_seat_endpoints();
+            for (int s = 0; s < 100; ++s) {
+                clock.advance_ms(1000);
+                eng.pump_seat_endpoints();
+            }
+            CHECK(clients_a() == 1u);  // 101 s with nothing taken
+
+            char sink[65536];
+            CHECK(::recv(cfd, sink, sizeof(sink), MSG_DONTWAIT) > 0);  // the peer takes some
+            for (int s = 0; s < 100; ++s) {
+                clock.advance_ms(1000);
+                eng.pump_seat_endpoints();
+            }
+            CHECK(clients_a() == 1u);
+            for (int s = 0; s < 25; ++s) {
+                clock.advance_ms(1000);
+                eng.pump_seat_endpoints();
+            }
+            CHECK(clients_a() == 0u);  // 125 s with nothing taken: closed
             ::close(cfd);
         }
+    }
+
+    // ---- (i) The endpoint's memory budget (made small here): at it, an unfinished request is passed over and
+    //          refused, an answer that does not fit is replaced by its error, a new request waits in the kernel,
+    //          and everything moves again once the held bytes are taken ----
+    {
+        constexpr std::size_t kBudget = 2u * 1024u * 1024u;
+        seps->set_endpoint_memory_budget_for_test(kBudget);
+        const int s_fd = connect_small_rcvbuf(mcp_a->mcp_socket);  // a peer that does not read for now
+        const int p1 = connect_unix_stream(mcp_a->mcp_socket);
+        const int p2 = connect_unix_stream(mcp_a->mcp_socket);
+        const int p4 = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(s_fd >= 0 && p1 >= 0 && p2 >= 0 && p4 >= 0);
+        if (s_fd >= 0 && p1 >= 0 && p2 >= 0 && p4 >= 0) {
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+            CHECK(clients_a() == 4u);
+
+            // S is answered 1.9 MiB it does not read: the kernel takes some, the rest is held.
+            answer_bytes = 1900u * 1024u;
+            CHECK(write_line_fd(s_fd, batch_call(900)));
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+            const std::size_t held_s = seps->endpoint_held_bytes("51", false);
+            CHECK(held_s > 0u && held_s <= kBudget);
+            const std::size_t room = kBudget - held_s;
+            CHECK(room > 200u * 1024u && room < SEM::kMaxSeatRpcLineBytes);
+
+            // P1 starts a request it has not finished, 100 bytes short of the budget.
+            const std::string p1_req = padded_request("901", room - 100u + 64u * 1024u);
+            const std::string p1_head = p1_req.substr(0, room - 100u);
+            CHECK(write_raw_nonblocking_all(p1, p1_head, eng));
+            for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
+            CHECK(seps->endpoint_held_bytes("51", false) == kBudget - 100u);
+
+            // P2's unfinished request crosses the budget: passed over (its bytes given back) and refused at its end.
+            CHECK(write_raw_nonblocking_all(p2, padded_request("902", 300u * 1024u), eng));
+            for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
+            CHECK(seps->endpoint_held_bytes("51", false) <= kBudget + 16384u);
+            CHECK(write_line_fd(p2, ""));
+            std::string p2_rx;
+            std::vector<std::string> p2_lines;
+            pump_until_lines(eng, p2, p2_rx, p2_lines, 1, 200);
+            CHECK(p2_lines.size() == 1u && p2_lines[0].find("\"id\":902,") != std::string::npos &&
+                  p2_lines[0].find("-32603") != std::string::npos &&
+                  p2_lines[0].find("The request was not run: nexus already holds") != std::string::npos);
+
+            // S asks again: no room for the answer, so its error is held for S instead, which puts the endpoint at
+            // its budget.
+            answer_bytes = 64u * 1024u;
+            CHECK(write_line_fd(s_fd, batch_call(903)));
+            for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+            CHECK(seps->endpoint_held_bytes("51", false) >= kBudget);
+            CHECK(seps->endpoint_held_bytes("51", false) <= kBudget + 4096u);
+
+            // At the budget a new request is not read: P4's waits in the kernel.
+            const std::size_t calls_before = big_sync_calls;
+            CHECK(write_line_fd(p4, batch_call(904)));
+            for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
+            std::string p4_rx;
+            std::vector<std::string> p4_lines;
+            read_available_lines(p4, p4_rx, p4_lines);
+            CHECK(p4_lines.empty());
+            CHECK(big_sync_calls == calls_before);
+            CHECK(clients_a() == 4u);
+
+            // More of P1's unfinished request comes while the endpoint is at its budget: it is passed over (its
+            // bytes given back) and refused at its end, and with the room that frees, P4's request is read and run.
+            CHECK(write_raw_nonblocking_all(p1, p1_req.substr(room - 100u) + "\n", eng));
+            std::string p1_rx;
+            std::vector<std::string> p1_lines;
+            pump_until_lines(eng, p1, p1_rx, p1_lines, 1, 400);
+            CHECK(p1_lines.size() == 1u && p1_lines[0].find("\"id\":901,") != std::string::npos &&
+                  p1_lines[0].find("The request was not run: nexus already holds") != std::string::npos);
+            pump_until_lines(eng, p4, p4_rx, p4_lines, 1, 400);
+            CHECK(p4_lines.size() == 1u && p4_lines[0].find("\"id\":904,") != std::string::npos &&
+                  p4_lines[0].find("batch:seat_a:51:parent:") != std::string::npos);
+            CHECK(seps->endpoint_held_bytes("51", false) < kBudget);
+
+            // S reads at last: its whole first answer, then the error that stood in for the second.
+            std::string s_rx;
+            std::vector<std::string> s_lines;
+            pump_until_lines(eng, s_fd, s_rx, s_lines, 2, 4000);
+            CHECK(s_lines.size() == 2u);
+            CHECK(!s_lines.empty() && s_lines[0].find("\"id\":900,") != std::string::npos &&
+                  s_lines[0].size() > 1900u * 1024u);
+            CHECK(s_lines.size() == 2u && s_lines[1].find("\"id\":903,") != std::string::npos &&
+                  s_lines[1].find("so it was not sent") != std::string::npos);
+            CHECK(clients_a() == 4u);
+        }
+        for (int fd : {s_fd, p1, p2, p4}) {
+            if (fd >= 0) ::close(fd);
+        }
+        for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
+        seps->set_endpoint_memory_budget_for_test(SEM::kEndpointMemoryBudgetBytes);
     }
 
     // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----
@@ -920,7 +1218,7 @@ int main(int argc, char** argv) {
 #endif
 #if !defined(_WIN32)
     test_live_unix_socket_roundtrip_and_eof_cancels_async_job();
-    test_per_endpoint_dos_bounds_backpressure_and_partial_line_timeout();
+    test_per_endpoint_memory_bounds_line_limit_and_stalled_reader();
 #endif
 #if defined(__linux__) || defined(__APPLE__)
     test_walled_driver_end_to_end_linux_and_macos();

@@ -1128,7 +1128,25 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
     for (const std::string& r : pspec.extra_read_dirs) {
         if (Status s = check_path(r, false, true); !s.ok()) return s;
     }
-    if (Status s = check_path(pspec.mcp_config_dir, false, true); !s.ok()) return s;
+    // The seat's own MCP configuration directory, <state_dir>/mcp/<seat>/<endpoint>, read only (row 1.3). It is held
+    // to that exact place rather than passed through wall_floor: the floor refuses all of ~/.nexus but a short list
+    // and has no seat to narrow by, so an exception there would open every seat's endpoints to any read grant.
+    if (!pspec.mcp_config_dir.empty()) {
+        if (Status s = check_path(pspec.mcp_config_dir, false, false); !s.ok()) return s;
+        const bool fold = state_case_fold_ || detect_path_case_fold(c_state);
+        const std::string f_dir = fold_wall_path(canonical_clean(pspec.mcp_config_dir), fold);
+        const std::string f_own = fold_wall_path(c_state, fold) + "/mcp/" +
+                                  (fold ? ascii_lower(pspec.seat_name) : pspec.seat_name);
+        const std::size_t slash = f_dir.rfind('/');
+        const bool own_endpoint = !c_state.empty() && is_valid_single_segment(pspec.seat_name) &&
+                                  slash != std::string::npos && f_dir.compare(0, slash, f_own) == 0 &&
+                                  slash == f_own.size() && is_valid_single_segment(f_dir.substr(slash + 1));
+        if (!own_endpoint) {
+            return Status{Code::invalid, 0,
+                          "wall refused: MCP config directory is not one of the seat's own endpoints under "
+                          "state_dir/mcp/<seat>: " + pspec.mcp_config_dir};
+        }
+    }
     return Status{};
 }
 

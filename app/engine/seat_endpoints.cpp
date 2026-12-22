@@ -1,9 +1,11 @@
 #include "app/engine/seat_endpoints.h"
 
+#include "app/broker/json.h"
 #include "app/drivers/wall_spec.h"
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -222,6 +224,115 @@ bool write_private_seat_config_portable(const fs::path& state_root,
 #endif
 }
 
+// The JSON-RPC id at the head of a request nexus could not read whole, as v1.0.80's request_id() finds it
+// (drivers/rpc/nexus_rpc/project_tools.py): the first "id" followed by a number of 1 to 18 digits or a string of at
+// most 128 characters, as JSON text; "null" when there is none or it is not valid JSON (JSON-RPC allows null for a
+// request whose id could not be read).
+std::string request_id_json(std::string_view head) {
+    const auto is_ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; };
+    const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    const std::size_t n = head.size();
+    for (std::size_t at = head.find("\"id\""); at != std::string_view::npos; at = head.find("\"id\"", at + 1)) {
+        std::size_t p = at + 4;
+        while (p < n && is_ws(head[p])) ++p;
+        if (p >= n || head[p] != ':') continue;
+        ++p;
+        while (p < n && is_ws(head[p])) ++p;
+        if (p >= n) continue;
+        std::string_view token;
+        if (head[p] == '-' || is_digit(head[p])) {
+            std::size_t q = head[p] == '-' ? p + 1 : p;
+            std::size_t digits = 0;
+            while (q < n && digits < 18u && is_digit(head[q])) {
+                ++q;
+                ++digits;
+            }
+            if (digits == 0) continue;
+            token = head.substr(p, q - p);
+        } else if (head[p] == '"') {
+            std::size_t q = p + 1;
+            std::size_t units = 0;
+            bool closed = false;
+            while (q < n) {
+                if (head[q] == '"') {
+                    closed = true;
+                    break;
+                }
+                if (units == 128u) break;
+                if (head[q] == '\\') {
+                    if (q + 1 >= n || head[q + 1] == '\n') break;
+                    q += 2;
+                } else {
+                    ++q;
+                }
+                ++units;
+            }
+            if (!closed) continue;
+            token = head.substr(p, q + 1 - p);
+        } else {
+            continue;
+        }
+        broker::JsonValue id;
+        std::string why;
+        if (!broker::parse_json(token, id, why)) return "null";
+        return broker::dump_json(id);
+    }
+    return "null";
+}
+
+std::string rpc_error_line(const std::string& id_json, int code, const std::string& message) {
+    broker::JsonValue err = broker::JsonValue::make_object();
+    err.set("code", broker::JsonValue::make_int(code));
+    err.set("message", broker::JsonValue::make_string(message));
+    return R"({"jsonrpc":"2.0","id":)" + id_json + R"(,"error":)" + broker::dump_json(err) + "}\n";
+}
+
+// The refusal of a request passed over unread: past the line limit (v1's words and code), or at the endpoint's budget.
+std::string refused_request_line(std::string_view head, bool over_budget, std::size_t line_limit,
+                                 std::size_t budget) {
+    if (over_budget) {
+        return rpc_error_line(
+            request_id_json(head), -32603,
+            "The request was not run: nexus already holds the " + std::to_string(budget) +
+                " bytes of requests and answers it keeps for this session's connections; send it again once "
+                "earlier answers have been read.");
+    }
+    return rpc_error_line(request_id_json(head), -32600,
+                          "The request is longer than the " + std::to_string(line_limit) +
+                              " bytes nexus reads in one line, so it was not run; send a smaller one (write a large "
+                              "file in parts, or from a file in your work directory).");
+}
+
+// The error that stands in for an answer nexus cannot hold for its connection.
+std::string answer_too_large_line(std::string_view answer, std::size_t conn_limit, std::size_t budget) {
+    return rpc_error_line(request_id_json(answer.substr(0, 256u)), -32603,
+                          "The answer is " + std::to_string(answer.size()) +
+                              " bytes, more than nexus can hold for this connection now (at most " +
+                              std::to_string(conn_limit) + " bytes of answers not yet read, and " +
+                              std::to_string(budget) +
+                              " for all of this session's connections), so it was not sent; ask for less at a time "
+                              "(read a large result in parts, or have it written to a file in your work directory).");
+}
+
+// Drops consumed bytes from the front of a buffer (amortized) and gives back the memory of one that emptied, so a
+// connection that once held a large answer does not keep its capacity: the budget counts bytes actually held.
+void compact_buffer(std::string& buf, std::size_t& off) {
+    if (off >= buf.size()) {
+        if (buf.capacity() > kBufCompactThresholdBytes) {
+            std::string().swap(buf);
+        } else {
+            buf.clear();
+        }
+        off = 0;
+        return;
+    }
+    if (off >= kBufCompactThresholdBytes) {
+        buf.erase(0, off);
+        off = 0;
+        if (buf.capacity() > 2u * buf.size() + kBufCompactThresholdBytes) buf.shrink_to_fit();
+    }
+}
+
 }  // namespace
 
 SeatEndpointManager::SeatEndpointManager(UnifiedServerEngine& engine,
@@ -253,6 +364,16 @@ std::size_t SeatEndpointManager::pending_client_tx_bytes(const std::string& sess
     if (it == endpoints_.end() || client_index >= it->second.clients.size()) return 0u;
     const auto& cl = it->second.clients[client_index];
     return cl.tx_buf.size() > cl.tx_off ? (cl.tx_buf.size() - cl.tx_off) : 0u;
+}
+
+std::size_t SeatEndpointManager::endpoint_held_bytes(const std::string& session_id, bool is_child) const {
+    const auto it = endpoints_.find(EndpointKey{session_id, is_child});
+    if (it == endpoints_.end()) return 0u;
+    std::size_t held = 0;
+    for (const auto& cl : it->second.clients) {
+        held += (cl.rx_buf.size() - cl.rx_off) + (cl.tx_buf.size() - cl.tx_off) + cl.skip_head.size();
+    }
+    return held;
 }
 
 std::string SeatEndpointManager::choose_socket_dir(const std::string& ai_name, std::string& out_error) const {
@@ -429,7 +550,9 @@ drivers::Status SeatEndpointManager::acquire(const drivers::SessionConfig& cfg,
                 return fail_and_cleanup("bind failed on seat MCP socket: " + rec.socket_path);
             }
             (void)::chmod(rec.socket_path.c_str(), 0600);
-            if (::listen(lfd, 64) != 0) {
+            // The backlog is derived from the one count limit (a harness and its children may all connect at once);
+            // the kernel clamps it to its own maximum.
+            if (::listen(lfd, static_cast<int>(kMaxClientsPerEndpoint)) != 0) {
                 ::close(lfd);
                 (void)::unlink(rec.socket_path.c_str());
                 return fail_and_cleanup("listen failed on seat MCP socket: " + rec.socket_path);
@@ -578,15 +701,17 @@ bool SeatEndpointManager::wait_for_io(int timeout_ms) {
         if (ep.server_dial_fd >= 0) {
             pfds.push_back(pollfd{ep.server_dial_fd, POLLIN, 0});
         }
+        const bool over_budget = ep.held_bytes >= endpoint_budget_bytes_;
         for (const auto& cl : ep.clients) {
             if (cl.fd < 0) continue;
             const std::size_t tx_pending = cl.tx_buf.size() > cl.tx_off ? (cl.tx_buf.size() - cl.tx_off) : 0u;
             const bool backpressured = tx_pending >= kTxBackpressureStopReadBytes;
-            if (!cl.peer_err && !backpressured && cl.rx_off < cl.rx_buf.size() &&
-                cl.rx_buf.find('\n', cl.rx_off) != std::string::npos) {
-                return true;
+            if (!cl.peer_err && !backpressured && cl.partial_from > cl.rx_off) {
+                return true;  // complete lines buffered, ready to dispatch
             }
-            short ev = (!cl.peer_eof && !cl.peer_err && !backpressured) ? POLLIN : 0;
+            const bool mid_line = cl.skipping || cl.rx_buf.size() > cl.partial_from;
+            const bool want_read = !cl.peer_eof && !cl.peer_err && !backpressured && (!over_budget || mid_line);
+            short ev = want_read ? POLLIN : 0;
             if (tx_pending > 0 && !cl.peer_err) ev |= POLLOUT;
             if (ev != 0) pfds.push_back(pollfd{cl.fd, ev, 0});
         }
@@ -604,58 +729,108 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
     std::size_t progressed = 0;
 
 #if !defined(_WIN32)
+    // Loop time since the last pass, counted toward a stalled reader: a long gap (a suspended process, a sleeping
+    // laptop) is the loop's, not the peer's, so it counts at most kMaxCountedPumpGapMs.
+    const std::uint64_t now_ms = engine_.engine_now_ms();
+    std::uint64_t gap_ms = 0;
+    if (pumped_once_ && now_ms > last_pump_ms_) {
+        gap_ms = std::min<std::uint64_t>(now_ms - last_pump_ms_, kMaxCountedPumpGapMs);
+    }
+    last_pump_ms_ = now_ms;
+    pumped_once_ = true;
+
     auto pending_tx = [](const ClientStream& cl) noexcept -> std::size_t {
         return cl.tx_buf.size() > cl.tx_off ? (cl.tx_buf.size() - cl.tx_off) : 0u;
     };
     auto pending_rx = [](const ClientStream& cl) noexcept -> std::size_t {
         return cl.rx_buf.size() > cl.rx_off ? (cl.rx_buf.size() - cl.rx_off) : 0u;
     };
-    auto append_tx = [&](ClientStream& cl, std::string_view payload) -> bool {
-        if (cl.tx_off >= cl.tx_buf.size()) {
-            cl.tx_buf.clear();
-            cl.tx_off = 0;
-        } else if (cl.tx_off >= kBufCompactThresholdBytes) {
-            cl.tx_buf.erase(0, cl.tx_off);
-            cl.tx_off = 0;
-        }
-        const std::size_t add_nl = (payload.empty() || payload.back() != '\n') ? 1u : 0u;
-        if (pending_tx(cl) + payload.size() + add_nl > kMaxClientTxBufBytes) {
-            cl.peer_err = true;
-            return false;
-        }
-        cl.tx_buf.append(payload.data(), payload.size());
-        if (add_nl != 0u) cl.tx_buf.push_back('\n');
-        return true;
+    auto held = [&](const ClientStream& cl) noexcept -> std::size_t {
+        return pending_rx(cl) + pending_tx(cl) + cl.skip_head.size();
     };
-
-    // 1. Route any completed deferred replies into their target ClientStream::tx_buf.
-    {
-        std::deque<std::pair<std::uint64_t, std::string>> ready;
-        {
-            std::lock_guard<std::mutex> lock(deferred_inbox_->mu);
-            ready.swap(deferred_inbox_->items);
+    auto compact_tx = [](ClientStream& cl) { compact_buffer(cl.tx_buf, cl.tx_off); };
+    auto compact_rx = [](ClientStream& cl) {
+        const std::size_t old_off = cl.rx_off;
+        compact_buffer(cl.rx_buf, cl.rx_off);
+        if (cl.rx_off == 0) {
+            cl.partial_from = cl.partial_from >= old_off ? cl.partial_from - old_off : 0u;
+            if (cl.partial_from > cl.rx_buf.size()) cl.partial_from = cl.rx_buf.size();
         }
-        for (auto& [cid, payload] : ready) {
-            for (auto& [key, ep] : endpoints_) {
-                (void)key;
-                for (auto& cl : ep.clients) {
-                    if (cl.conn_id == cid && cl.fd >= 0 && !cl.peer_err) {
-                        (void)append_tx(cl, payload);
-                        ++progressed;
-                    }
+    };
+    // An error line nexus owes the peer (a refusal, or the stand-in for an answer too large) is always queued: it is
+    // a few hundred bytes, one per request read, and reading stops while the peer is behind.
+    auto queue_owed = [&](ClientStream& cl, const std::string& line) {
+        compact_tx(cl);
+        cl.tx_buf.append(line);
+    };
+    // Queues one answer, or that request's error when the answer does not fit the connection's kMaxClientTxBufBytes
+    // or the endpoint's budget; `held_now` is the endpoint's held bytes at this moment, cl's own included.
+    auto queue_answer = [&](ClientStream& cl, std::size_t held_now, std::string_view payload) {
+        if (payload.empty()) return;
+        const std::size_t add_nl = payload.back() != '\n' ? 1u : 0u;
+        const std::size_t need = payload.size() + add_nl;
+        const std::size_t conn_room = kMaxClientTxBufBytes - std::min(pending_tx(cl), kMaxClientTxBufBytes);
+        const std::size_t ep_room = endpoint_budget_bytes_ - std::min(held_now, endpoint_budget_bytes_);
+        if (need <= conn_room && need <= ep_room) {
+            compact_tx(cl);
+            cl.tx_buf.append(payload.data(), payload.size());
+            if (add_nl != 0u) cl.tx_buf.push_back('\n');
+            return;
+        }
+        queue_owed(cl, answer_too_large_line(payload, kMaxClientTxBufBytes, endpoint_budget_bytes_));
+    };
+    // Starts passing over the unfinished line (past the line limit, or at the endpoint's budget): its head is kept
+    // for the id and the rest of it is given back at once.
+    auto begin_skip = [&](ClientStream& cl, bool over_budget) {
+        const std::size_t len = cl.rx_buf.size() - cl.partial_from;
+        cl.skip_head.assign(cl.rx_buf, cl.partial_from, std::min(len, kOversizeLineHeadBytes));
+        cl.rx_buf.resize(cl.partial_from);
+        if (cl.rx_buf.capacity() > 2u * cl.rx_buf.size() + kBufCompactThresholdBytes) cl.rx_buf.shrink_to_fit();
+        cl.skipping = true;
+        cl.skip_over_budget = over_budget;
+    };
+    auto finish_skip = [&](ClientStream& cl) {
+        queue_owed(cl, refused_request_line(cl.skip_head, cl.skip_over_budget, kMaxSeatRpcLineBytes,
+                                            endpoint_budget_bytes_));
+        cl.skipping = false;
+        cl.skip_over_budget = false;
+        std::string().swap(cl.skip_head);
+    };
+    // Takes bytes read from the peer: complete lines are buffered for dispatch; while passing over a line, bytes up
+    // to its newline are dropped and the line refused there; an unfinished line past the line limit starts a skip.
+    auto ingest = [&](ClientStream& cl, const char* p, std::size_t n) {
+        while (n > 0) {
+            if (cl.skipping) {
+                const void* nl = std::memchr(p, '\n', n);
+                if (nl == nullptr) return;
+                const std::size_t used = static_cast<std::size_t>(static_cast<const char*>(nl) - p) + 1u;
+                finish_skip(cl);
+                p += used;
+                n -= used;
+                continue;
+            }
+            const std::size_t old_size = cl.rx_buf.size();
+            cl.rx_buf.append(p, n);
+            for (std::size_t i = cl.rx_buf.size(); i > old_size; --i) {  // the last newline among the new bytes
+                if (cl.rx_buf[i - 1u] == '\n') {
+                    cl.partial_from = i;
+                    break;
                 }
             }
+            if (cl.rx_buf.size() - cl.partial_from > kMaxSeatRpcLineBytes) begin_skip(cl, /*over_budget=*/false);
+            return;
         }
-    }
+    };
 
     const int send_flags = MSG_DONTWAIT
 #if defined(MSG_NOSIGNAL)
                            | MSG_NOSIGNAL
 #endif
         ;
-    const std::uint64_t now_ms = engine_.engine_now_ms();
 
-    auto flush_tx = [&](ClientStream& cl) {
+    // Returns the bytes the peer took.
+    auto flush_tx = [&](ClientStream& cl) -> std::size_t {
+        std::size_t sent = 0;
         while (!cl.peer_err && cl.tx_off < cl.tx_buf.size()) {
             const ssize_t nw = ::send(cl.fd,
                                       cl.tx_buf.data() + cl.tx_off,
@@ -669,20 +844,45 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
             }
             if (nw == 0) break;
             cl.tx_off += static_cast<std::size_t>(nw);
+            sent += static_cast<std::size_t>(nw);
             ++progressed;
         }
-        if (cl.tx_off >= cl.tx_buf.size()) {
-            cl.tx_buf.clear();
-            cl.tx_off = 0;
-        } else if (cl.tx_off >= kBufCompactThresholdBytes) {
-            cl.tx_buf.erase(0, cl.tx_off);
-            cl.tx_off = 0;
-        }
+        compact_tx(cl);
+        return sent;
     };
+
+    // 0. Count what every endpoint holds (its budget's measure) before anything is added.
+    for (auto& [key, ep] : endpoints_) {
+        (void)key;
+        ep.held_bytes = 0;
+        for (const auto& cl : ep.clients) ep.held_bytes += held(cl);
+    }
+
+    // 1. Route any completed deferred replies into their target ClientStream::tx_buf.
+    {
+        std::deque<std::pair<std::uint64_t, std::string>> ready;
+        {
+            std::lock_guard<std::mutex> lock(deferred_inbox_->mu);
+            ready.swap(deferred_inbox_->items);
+        }
+        for (auto& [cid, payload] : ready) {
+            for (auto& [key, ep] : endpoints_) {
+                (void)key;
+                for (auto& cl : ep.clients) {
+                    if (cl.conn_id == cid && cl.fd >= 0 && !cl.peer_err) {
+                        const std::size_t before = held(cl);
+                        queue_answer(cl, ep.held_bytes, payload);
+                        ep.held_bytes += held(cl) - before;
+                        ++progressed;
+                    }
+                }
+            }
+        }
+    }
 
     for (auto& [key, ep] : endpoints_) {
         (void)key;
-        // 2a. Non-blocking accept on Unix socket listener (shedding excess connections above kMaxClientsPerEndpoint).
+        // 2a. Non-blocking accept on the Unix socket listener (shedding connections past kMaxClientsPerEndpoint).
         if (ep.listen_fd >= 0) {
             for (int budget = 0; budget < 16; ++budget) {
 #if defined(__linux__)
@@ -764,68 +964,61 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
         // 3. Non-blocking drain, bounded read, O(N) offset line dispatch, and write on each accepted client stream.
         for (std::size_t ci = 0; ci < ep.clients.size();) {
             ClientStream& cl = ep.clients[ci];
+            // While this connection is served, ep.held_bytes counts the others; ep_held() is the endpoint's total.
+            ep.held_bytes -= std::min(ep.held_bytes, held(cl));
+            auto ep_held = [&]() -> std::size_t { return ep.held_bytes + held(cl); };
 
             // Drain any pending tx_buf bytes first so a peer that drained its socket lifts backpressure immediately.
-            flush_tx(cl);
+            std::size_t taken = flush_tx(cl);
 
-            bool got_rx_bytes = false;
-            if (!cl.peer_eof && !cl.peer_err && pending_tx(cl) < kTxBackpressureStopReadBytes) {
-                if (cl.rx_off >= cl.rx_buf.size()) {
-                    cl.rx_buf.clear();
-                    cl.rx_off = 0;
-                } else if (cl.rx_off >= kBufCompactThresholdBytes) {
-                    cl.rx_buf.erase(0, cl.rx_off);
-                    cl.rx_off = 0;
+            compact_rx(cl);
+            char rbuf[16384];
+            for (int rbudget = 0; rbudget < 16 && !cl.peer_eof && !cl.peer_err; ++rbudget) {
+                if (pending_tx(cl) >= kTxBackpressureStopReadBytes) break;  // the peer is behind: read it later
+                const bool mid_line = cl.skipping || cl.rx_buf.size() > cl.partial_from;
+                if (!mid_line && cl.partial_from > cl.rx_off && pending_rx(cl) >= kMaxSeatRpcLineBytes) {
+                    // Complete lines are already buffered awaiting per-pump slicing; hold further reads in kernel.
+                    break;
                 }
-
-                char rbuf[16384];
-                for (int rbudget = 0; rbudget < 16 && !cl.peer_eof && !cl.peer_err; ++rbudget) {
-                    const std::size_t cur_rx = pending_rx(cl);
-                    if (cur_rx >= kMaxSeatRpcLineBytes &&
-                        cl.rx_buf.find('\n', cl.rx_off) != std::string::npos) {
-                        // Complete lines are already buffered awaiting per-pump slicing; hold further reads in kernel.
-                        break;
-                    }
-                    const ssize_t nr = ::recv(cl.fd, rbuf, sizeof(rbuf), MSG_DONTWAIT);
-                    if (nr < 0) {
-                        if (errno == EINTR) continue;
-                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                        cl.peer_err = true;
-                        break;
-                    }
-                    if (nr == 0) {
-                        cl.peer_eof = true;
-                        break;
-                    }
-                    cl.rx_buf.append(rbuf, static_cast<std::size_t>(nr));
-                    got_rx_bytes = true;
-                    ++progressed;
-
-                    if (pending_rx(cl) > kMaxSeatRpcLineBytes &&
-                        cl.rx_buf.find('\n', cl.rx_off) == std::string::npos) {
-                        cl.peer_err = true;
-                        break;
-                    }
+                // Backpressure at the budget: a new request waits in the kernel. An unfinished one cannot wait (its
+                // writer is blocked on it), so it is read on, and passed over and refused if more of it comes.
+                if (!mid_line && ep_held() >= endpoint_budget_bytes_) break;
+                const ssize_t nr = ::recv(cl.fd, rbuf, sizeof(rbuf), MSG_DONTWAIT);
+                if (nr < 0) {
+                    if (errno == EINTR) continue;
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                    cl.peer_err = true;
+                    break;
                 }
+                if (nr == 0) {
+                    cl.peer_eof = true;
+                    // As v1 (next_line): a last line with no newline is still a request, and one passed over is refused.
+                    if (cl.skipping) {
+                        finish_skip(cl);
+                    } else if (cl.rx_buf.size() > cl.partial_from) {
+                        cl.rx_buf.push_back('\n');
+                        cl.partial_from = cl.rx_buf.size();
+                    }
+                    break;
+                }
+                if (!cl.skipping && cl.rx_buf.size() > cl.partial_from && ep_held() >= endpoint_budget_bytes_) {
+                    begin_skip(cl, /*over_budget=*/true);
+                }
+                ingest(cl, rbuf, static_cast<std::size_t>(nr));
+                ++progressed;
             }
 
             std::size_t scan_off = cl.rx_off;
             std::size_t dispatched_lines = 0;
-            bool consumed_newline = false;
             while (!cl.peer_err && dispatched_lines < kMaxLinesPerClientPump &&
-                   pending_tx(cl) < kTxBackpressureStopReadBytes) {
+                   pending_tx(cl) < kTxBackpressureStopReadBytes && scan_off < cl.partial_from) {
                 const std::size_t nl = cl.rx_buf.find('\n', scan_off);
-                if (nl == std::string::npos) break;
-                consumed_newline = true;
+                if (nl == std::string::npos || nl >= cl.partial_from) break;
                 std::size_t line_end = nl;
                 if (line_end > scan_off && cl.rx_buf[line_end - 1] == '\r') {
                     --line_end;
                 }
                 const std::size_t line_len = line_end - scan_off;
-                if (line_len > kMaxSeatRpcLineBytes) {
-                    cl.peer_err = true;
-                    break;
-                }
                 if (line_len == 0) {
                     scan_off = nl + 1;
                     ++progressed;
@@ -834,6 +1027,13 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
                 const std::string_view line(cl.rx_buf.data() + scan_off, line_len);
                 scan_off = nl + 1;
                 ++dispatched_lines;
+                ++progressed;
+                if (line_len > kMaxSeatRpcLineBytes) {
+                    // A line finished in the same read that took it past the limit: refused as one passed over.
+                    queue_owed(cl, refused_request_line(line.substr(0, kOversizeLineHeadBytes), false,
+                                                        kMaxSeatRpcLineBytes, endpoint_budget_bytes_));
+                    continue;
+                }
 
                 const std::uint64_t target_cid = cl.conn_id;
                 auto inbox = deferred_inbox_;
@@ -845,42 +1045,22 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
                         inbox->items.emplace_back(target_cid, std::move(deferred));
                     },
                     /*mcp_only=*/true);
-                if (!immediate.empty()) {
-                    (void)append_tx(cl, immediate);
-                }
-                ++progressed;
+                queue_answer(cl, ep_held(), immediate);
             }
             cl.rx_off = scan_off;
-            if (cl.rx_off >= cl.rx_buf.size()) {
-                cl.rx_buf.clear();
-                cl.rx_off = 0;
-                cl.has_partial_line = false;
-                cl.partial_line_since_ms = 0;
+            compact_rx(cl);
+
+            taken += flush_tx(cl);
+
+            // A peer that takes none of its waiting answers for kStalledReaderMs of loop time has stopped reading.
+            if (pending_tx(cl) > 0u && taken == 0u && !cl.peer_err) {
+                cl.stall_ms += gap_ms;
+                if (cl.stall_ms >= kStalledReaderMs) cl.peer_err = true;
             } else {
-                if (cl.rx_off >= kBufCompactThresholdBytes) {
-                    cl.rx_buf.erase(0, cl.rx_off);
-                    cl.rx_off = 0;
-                }
-                if (cl.rx_buf.find('\n', cl.rx_off) == std::string::npos) {
-                    if (pending_rx(cl) > kMaxSeatRpcLineBytes) {
-                        cl.peer_err = true;
-                    } else if (got_rx_bytes || consumed_newline || !cl.has_partial_line) {
-                        cl.has_partial_line = true;
-                        cl.partial_line_since_ms = now_ms;
-                    } else if (now_ms > cl.partial_line_since_ms &&
-                               (now_ms - cl.partial_line_since_ms) > kPartialLineIdleTimeoutMs) {
-                        cl.peer_err = true;
-                    }
-                } else {
-                    cl.has_partial_line = false;
-                    cl.partial_line_since_ms = 0;
-                }
+                cl.stall_ms = 0;
             }
 
-            flush_tx(cl);
-
-            const bool no_buffered_lines =
-                cl.rx_off >= cl.rx_buf.size() || cl.rx_buf.find('\n', cl.rx_off) == std::string::npos;
+            const bool no_buffered_lines = cl.partial_from <= cl.rx_off;
             if (cl.peer_err || (cl.peer_eof && pending_tx(cl) == 0u && no_buffered_lines)) {
                 if (cl.conn_id != 0) {
                     engine_.on_async_connection_closed(cl.conn_id);
@@ -893,6 +1073,7 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
                 ep.clients.erase(ep.clients.begin() + static_cast<std::ptrdiff_t>(ci));
                 ++progressed;
             } else {
+                ep.held_bytes += held(cl);
                 ++ci;
             }
         }

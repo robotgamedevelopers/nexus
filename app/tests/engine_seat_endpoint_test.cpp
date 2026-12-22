@@ -68,7 +68,7 @@ void setup_roster_dir(const std::string& dir) {
     const fs::path cfg = fs::path(dir) / "nexus-config";
     fs::create_directories(cfg);
     write_file(cfg / "accounts.json",
-               R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers",)"
+               R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
                R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
     write_file(cfg / "ais.json",
                R"({"version":2,"ais":[)"
@@ -734,7 +734,7 @@ void test_slash_stop_cancels_only_target_seat_async_jobs() {
 
     CHECK(server.running_async_job_count() == 2);
     clock.advance_ms(3000);
-    // Drain refusal names BOTH real AI seats ("emma" and "rowan"), never the owner ("glenn")!
+    // Drain refusal names BOTH real AI seats ("emma" and "rowan"), never the owner ("pat")!
     CHECK(server.async_drain_refusal() ==
           "async jobs in flight: emma nexus_fleet 3s, rowan nexus_fleet 3s");
 
@@ -880,7 +880,7 @@ void test_removed_and_demoted_ais_json_seats_across_reopen() {
     const std::string dir = "seat-ep-stale-roster-reopen";
     (void)cp::remove_tree(dir);
     write_file(fs::path(dir) / "nexus-config" / "accounts.json",
-               R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers",)"
+               R"({"version":3,"owner":"pat","workspace_org":"robotgamedevelopers",)"
                R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
     write_file(fs::path(dir) / "nexus-config" / "ais.json",
                R"({"version":2,"ais":[)"

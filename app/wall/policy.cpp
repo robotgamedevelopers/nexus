@@ -1242,8 +1242,6 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                     under_path_casefolded(cand, nexus_dir + "/server/harness") ||
                     under_strict_child(nexus_dir + "/work") ||
                     under_strict_child(nexus_dir + "/tmp") ||
-                    under_strict_child(nexus_dir + "/mcp") ||
-                    under_strict_child(nexus_dir + "/server/mcp") ||
                     under_ais_memory(nexus_dir + "/ais") ||
                     under_ais_memory(nexus_dir + "/server/ais");
                 if (!allowed_nx) return true;
