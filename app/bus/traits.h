@@ -98,6 +98,7 @@ struct KeyedSnapshot {
     std::map<std::string, std::string> board;
     bool has_legacy = false;
     std::string legacy_bytes;
+    std::map<std::string, std::string> quarantine;
 };
 
 struct KeyedDelta {
@@ -108,6 +109,10 @@ struct KeyedDelta {
     std::vector<std::string> wake_dels;
     std::map<std::string, std::string> board_puts;
     std::vector<std::string> board_dels;
+    // Copies of set-aside records, keyed "<kind>/<key>", plus removals when a later
+    // load revives one. Nothing ever deletes from the quarantine kind otherwise.
+    std::map<std::string, std::string> quarantine_puts;
+    std::vector<std::string> quarantine_dels;
     bool delete_legacy = false;
 };
 
@@ -179,6 +184,7 @@ public:
         out.messages = messages_;
         out.wakes = wakes_;
         out.board = board_;
+        out.quarantine = quarantine_;
         out.has_legacy = has_legacy_;
         out.legacy_bytes = state_.encoded_bytes;
         return Status::Ok();
@@ -202,6 +208,8 @@ public:
         for (const auto& id : delta.wake_dels) wakes_.erase(id);
         for (const auto& kv : delta.board_puts) board_[kv.first] = kv.second;
         for (const auto& id : delta.board_dels) board_.erase(id);
+        for (const auto& kv : delta.quarantine_puts) quarantine_[kv.first] = kv.second;
+        for (const auto& id : delta.quarantine_dels) quarantine_.erase(id);
         if (delta.delete_legacy) {
             has_legacy_ = false;
             state_.encoded_bytes.clear();
@@ -265,6 +273,7 @@ private:
     std::uint64_t meta_version_ = 0;
     std::string meta_bytes_;
     std::map<std::string, std::string> messages_;
+    std::map<std::string, std::string> quarantine_;
     std::map<std::string, std::string> wakes_;
     std::map<std::string, std::string> board_;
     bool conflict_once_ = false;

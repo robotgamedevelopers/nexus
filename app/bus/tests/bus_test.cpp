@@ -56,6 +56,103 @@ public:
     }
 };
 
+
+void plant_record(MemoryStoreBackend& store, const char* kind, const std::string& key,
+                  const std::string& bytes) {
+    KeyedSnapshot snap;
+    check(store.load_keyed(snap).ok, "plant: load snapshot");
+    KeyedDelta delta;
+    delta.meta_bytes = snap.meta_bytes;
+    if (std::string(kind) == "msg") delta.msg_puts[key] = bytes;
+    if (std::string(kind) == "wake") delta.wake_puts[key] = bytes;
+    if (std::string(kind) == "board") delta.board_puts[key] = bytes;
+    if (std::string(kind) == "quarantine") delta.quarantine_puts[key] = bytes;
+    check(store.commit_keyed(snap.meta_version, delta).ok, "plant: commit");
+}
+
+void test_bus_quarantine() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "quarantine: init home");
+    check(bus.add_ai("emma").ok && bus.add_ai("aurora").ok, "quarantine: add ais");
+    std::uint64_t emma = 0, aurora = 0;
+    check(bus.open_session("emma", emma).ok && bus.open_session("aurora", aurora).ok,
+          "quarantine: sessions");
+    const auto valid = bus.send(SendRequest{emma, {}, "aurora", "Valid", "keep me", {}, {}});
+    check(valid.status.ok, "quarantine: valid send");
+
+    KeyedSnapshot snap0;
+    check(store.load_keyed(snap0).ok, "quarantine: snapshot before planting");
+    const std::string valid_bytes = snap0.messages.at(valid.message_id);
+    std::string newer_bytes = valid_bytes;
+    check(newer_bytes.rfind("NXBUS\t2\n", 0) == 0, "quarantine: record carries a version header");
+    newer_bytes.replace(6, 1, "3");
+    plant_record(store, "msg", "corrupt1", "bad");
+    plant_record(store, "msg", "newer1", newer_bytes);
+    plant_record(store, "wake", "badwake", "bad");
+    plant_record(store, "board", "badnote", "bad");
+
+    BusEngine bus2(store, clock, scanner, sink);
+    const auto loaded = bus2.snapshot();
+    check(std::any_of(loaded.messages.begin(), loaded.messages.end(),
+                      [&](const BusMessage& m) { return m.id == valid.message_id; }),
+          "quarantine: valid message still loads");
+    check(loaded.quarantined.size() == 4, "quarantine: four records set aside at load");
+    check(std::all_of(loaded.quarantined.begin(), loaded.quarantined.end(),
+                      [](const QuarantinedRecord& q) { return !q.error.empty(); }),
+          "quarantine: each set-aside record carries its decode error");
+
+    const auto second = bus2.send(SendRequest{emma, {}, "aurora", "Second", "move them", {}, {}});
+    check(second.status.ok, "quarantine: send after load commits");
+    KeyedSnapshot snap1;
+    check(store.load_keyed(snap1).ok, "quarantine: snapshot after commit");
+    check(snap1.quarantine.at("msg/corrupt1") == "bad", "quarantine: corrupt bytes kept untouched");
+    check(snap1.quarantine.at("msg/newer1") == newer_bytes,
+          "quarantine: newer-build bytes kept untouched for its own build");
+    check(snap1.quarantine.count("wake/badwake") == 1 && snap1.quarantine.count("board/badnote") == 1,
+          "quarantine: wake and board set aside under their own kind");
+    check(snap1.messages.count("corrupt1") == 0 && snap1.messages.count("newer1") == 0,
+          "quarantine: originals moved out of the message kind");
+
+    BusEngine bus3(store, clock, scanner, sink);
+    check(bus3.snapshot().quarantined.size() == 4, "quarantine: later loads still count them");
+
+    BusMessage revived;
+    revived.seq = 50;
+    revived.id = "revived1";
+    revived.from_ai = "emma";
+    revived.to_ai = "aurora";
+    revived.subject = "back";
+    revived.body = "revived";
+    plant_record(store, "quarantine", "msg/revived1", encode_message(revived));
+    BusEngine bus4(store, clock, scanner, sink);
+    const auto revived_loaded = bus4.snapshot();
+    check(std::any_of(revived_loaded.messages.begin(), revived_loaded.messages.end(),
+                      [&](const BusMessage& m) { return m.id == "revived1"; }),
+          "quarantine: a record this build can decode comes back to life");
+    const auto third = bus4.send(SendRequest{emma, {}, "aurora", "Third", "restore it", {}, {}});
+    check(third.status.ok, "quarantine: send after revival commits");
+    KeyedSnapshot snap2;
+    check(store.load_keyed(snap2).ok, "quarantine: snapshot after revival commit");
+    check(snap2.messages.count("revived1") == 1, "quarantine: revived record is home again");
+    check(snap2.quarantine.count("msg/revived1") == 0, "quarantine: revived copy removed");
+
+    // The meta record itself still refuses: everything else hangs off it.
+    MemoryStoreBackend store2;
+    BusEngine bus5(store2, clock, scanner, sink);
+    check(bus5.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "quarantine: meta home");
+    KeyedSnapshot msnap;
+    check(store2.load_keyed(msnap).ok, "quarantine: meta snapshot");
+    KeyedDelta bad_meta;
+    bad_meta.meta_bytes = "bad";
+    check(store2.commit_keyed(msnap.meta_version, bad_meta).ok, "quarantine: corrupt the meta");
+    BusEngine bus6(store2, clock, scanner, sink);
+    check(!bus6.add_ai("mallory").ok, "quarantine: unreadable meta still refuses the open");
+}
+
 void test_peer_mail_passes_held_peer_timer() {
     MemoryStoreBackend store;
     ManualClock clock(1'796'000'000'000ull);
@@ -2000,6 +2097,7 @@ void test_stop_and_stay_stopped(bool fault) {
 
 int main() {
     test_failed_start_finish_commit();
+    test_bus_quarantine();
     test_peer_mail_passes_held_peer_timer();
     test_due_batch_preserves_order();
     test_idle_dispatch_loads();

@@ -322,6 +322,16 @@ struct [[nodiscard]] BoardTakeReceipt {
     std::uint64_t already_taken_at_ms = 0;
 };
 
+// A store record the load set aside instead of delivering: corrupt, or written by a
+// newer build. The bytes live untouched under the bus.quarantine store kind until a
+// build that can decode them restores them to their own kind at load.
+struct QuarantinedRecord {
+    std::string kind;  // "msg" | "wake" | "board" (the record's own kind)
+    std::string key;
+    std::string bytes;
+    std::string error;
+};
+
 struct BusState {
     std::string server_guid;
     std::string epoch = "0000000000000001";
@@ -346,6 +356,9 @@ struct BusState {
     std::vector<ScheduledWake> wakes;
     std::set<std::string> fired_occurrences;                    // "<wake_id>@<due_ms>"
     std::vector<BoardNote> board;
+    // Runtime-only: records set aside at load. Never encoded into the meta record;
+    // the bytes themselves persist under the bus.quarantine store kind.
+    std::vector<QuarantinedRecord> quarantined;
     std::vector<std::string> session_notices;                   // human/system audit notices attached to sessions
     // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms.
     // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.

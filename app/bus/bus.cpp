@@ -214,10 +214,29 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
     if (!snap.meta_bytes.empty()) {
         if (const Status ms = decode_meta(snap.meta_bytes, out); !ms.ok) return ms;
     }
+    // Records already set aside come back listed, and are retried: one this build can
+    // now decode is live again below (a newer build revives its own records the same
+    // way, from the untouched bytes under bus.quarantine).
+    for (const auto& kv : snap.quarantine) {
+        const auto slash = kv.first.find('/');
+        if (slash == std::string::npos) continue;
+        out.quarantined.push_back(QuarantinedRecord{kv.first.substr(0, slash),
+                                                    kv.first.substr(slash + 1), kv.second,
+                                                    "set aside by an earlier load"});
+    }
+    // A record that does not decode (corrupt, or written by a newer build) is set
+    // aside, never delivered and never erased: it keeps its bytes under its own
+    // kind until a build that can decode it restores it. Such a record never entered
+    // the model's state (AppBus actions only ever write well-formed records), so
+    // setting it aside cannot lose anything the model's invariants speak about.
+    // The meta and legacy records still refuse: everything else hangs off them.
     out.messages.reserve(snap.messages.size());
     for (const auto& kv : snap.messages) {
         BusMessage m;
-        if (const Status ms = decode_message(kv.second, m); !ms.ok) return ms;
+        if (const Status ms = decode_message(kv.second, m); !ms.ok) {
+            out.quarantined.push_back(QuarantinedRecord{"msg", kv.first, kv.second, ms.message});
+            continue;
+        }
         out.messages.push_back(std::move(m));
     }
     std::sort(out.messages.begin(), out.messages.end(), [](const BusMessage& a, const BusMessage& b) {
@@ -226,7 +245,10 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
     out.wakes.reserve(snap.wakes.size());
     for (const auto& kv : snap.wakes) {
         ScheduledWake wk;
-        if (const Status ws = decode_wake(kv.second, wk); !ws.ok) return ws;
+        if (const Status ws = decode_wake(kv.second, wk); !ws.ok) {
+            out.quarantined.push_back(QuarantinedRecord{"wake", kv.first, kv.second, ws.message});
+            continue;
+        }
         out.wakes.push_back(std::move(wk));
     }
     std::sort(out.wakes.begin(), out.wakes.end(), [](const ScheduledWake& a, const ScheduledWake& b) {
@@ -242,8 +264,46 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
     out.board.reserve(snap.board.size());
     for (const auto& kv : snap.board) {
         BoardNote bn;
-        if (const Status bs = decode_board_note(kv.second, bn); !bs.ok) return bs;
+        if (const Status bs = decode_board_note(kv.second, bn); !bs.ok) {
+            out.quarantined.push_back(QuarantinedRecord{"board", kv.first, kv.second, bs.message});
+            continue;
+        }
         out.board.push_back(std::move(bn));
+    }
+    // Revival: a set-aside record this build can now decode rejoins its own kind.
+    {
+        std::vector<QuarantinedRecord> still;
+        for (const auto& q : out.quarantined) {
+            bool revived = false;
+            if (q.kind == "msg") {
+                BusMessage m;
+                if (decode_message(q.bytes, m).ok) { out.messages.push_back(std::move(m)); revived = true; }
+            } else if (q.kind == "wake") {
+                ScheduledWake wk;
+                if (decode_wake(q.bytes, wk).ok) { out.wakes.push_back(std::move(wk)); revived = true; }
+            } else if (q.kind == "board") {
+                BoardNote bn;
+                if (decode_board_note(q.bytes, bn).ok) { out.board.push_back(std::move(bn)); revived = true; }
+            }
+            if (!revived) still.push_back(q);
+        }
+        out.quarantined = std::move(still);
+        std::sort(out.messages.begin(), out.messages.end(), [](const BusMessage& a, const BusMessage& b) {
+            return a.seq != b.seq ? a.seq < b.seq : a.id < b.id;
+        });
+        std::sort(out.wakes.begin(), out.wakes.end(), [](const ScheduledWake& a, const ScheduledWake& b) {
+            if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
+            const auto suffix = [](std::string_view id) { return id.substr(id.rfind('-') + 1); };
+            const auto x = suffix(a.id);
+            const auto y = suffix(b.id);
+            if (x.size() != y.size()) return x.size() < y.size();
+            return x != y ? x < y : a.id < b.id;
+        });
+        std::sort(out.board.begin(), out.board.end(), [](const BoardNote& a, const BoardNote& b) {
+            if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
+            if (a.id.size() != b.id.size()) return a.id.size() < b.id.size();
+            return a.id < b.id;
+        });
     }
     std::sort(out.board.begin(), out.board.end(), [](const BoardNote& a, const BoardNote& b) {
         if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
@@ -296,6 +356,24 @@ KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after,
     }
     for (const auto& kv : before.board) {
         if (!seen_board.count(kv.first)) d.board_dels.push_back(kv.first);
+    }
+    // Set-aside records move to the quarantine kind in the same commit that drops
+    // them from their own kind: never pruned, never overwritten, bytes untouched.
+    for (const auto& q : after.quarantined) {
+        // The copy under bus.quarantine and the delete from the record's own kind
+        // land in the same commit, so the record is moved, never just deleted.
+        const std::string qkey = q.kind + "/" + q.key;
+        const auto it = before.quarantine.find(qkey);
+        if (it == before.quarantine.end() || it->second != q.bytes) d.quarantine_puts[qkey] = q.bytes;
+    }
+    for (const auto& kv : before.quarantine) {
+        const auto slash = kv.first.find('/');
+        if (slash == std::string::npos) continue;
+        const std::string kind = kv.first.substr(0, slash), key = kv.first.substr(slash + 1);
+        const bool live = kind == "msg"    ? seen_msgs.count(key) != 0
+                          : kind == "wake" ? seen_wakes.count(key) != 0
+                                           : seen_board.count(key) != 0;
+        if (live) d.quarantine_dels.push_back(kv.first);
     }
     return d;
 }

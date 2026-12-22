@@ -1224,6 +1224,10 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
         out.has_legacy = true;
         out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
     }
+    for (const auto& rec : store_.list("bus.quarantine")) {
+        out.quarantine[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()),
+                                       rec.value.size());
+    }
     return bus::Status::Ok();
 }
 
@@ -1257,6 +1261,12 @@ bus::Status A2StoreBusBackend::commit_keyed(
         }
         for (const auto& id : delta.board_dels) {
             if (const auto s = tx.erase("bus.board", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.quarantine_puts) {
+            if (const auto s = tx.put("bus.quarantine", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.quarantine_dels) {
+            if (const auto s = tx.erase("bus.quarantine", id); !s.is_ok()) return s;
         }
         if (delta.delete_legacy) {
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
@@ -1943,6 +1953,14 @@ Status UnifiedServerEngine::open_components(
     bus_opts.auto_dispatch = true;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
+    for (const auto& q : bus_->snapshot().quarantined) {
+        std::fprintf(stderr, "nexus engine: set aside unreadable bus %s record '%s' (%s)\n",
+                     q.kind.c_str(), q.key.c_str(), q.error.c_str());
+        if (jobs_audit_) {
+            (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                      "bus_quarantine:" + q.kind + "/" + q.key, "set aside", q.error);
+        }
+    }
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
         return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
     }
