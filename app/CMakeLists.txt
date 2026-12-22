@@ -686,6 +686,30 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
         set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
+        add_executable(app_helper_bridge_probe tests/helper_bridge_probe.cpp)
+        target_compile_options(app_helper_bridge_probe PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_helper_bridge_probe PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        add_executable(app_engine_helper_bridge_functional_test tests/helper_bridge_functional_test.cpp)
+        add_dependencies(app_engine_helper_bridge_functional_test app_helper_bridge_probe)
+        target_link_libraries(app_engine_helper_bridge_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_helper_bridge_functional_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_helper_bridge_functional_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/.."
+            NEXUS_HELPER_PROBE_BIN="$<TARGET_FILE:app_helper_bridge_probe>")
+        target_compile_options(app_engine_helper_bridge_functional_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_helper_bridge_functional_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_bridge_functional_test)
+        add_test(NAME app_engine_helper_bridge_functional_test COMMAND app_engine_helper_bridge_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_helper_bridge_functional_test)
+        set_tests_properties(app_engine_helper_bridge_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep
             COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
@@ -828,15 +852,6 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_board_mcp_test COMMAND app_engine_board_mcp_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_mcp_test)
         set_tests_properties(app_engine_board_mcp_test PROPERTIES LABELS unit TIMEOUT 60)
-
-        # Swap Gate 1.4: Engine installs ProcessRunner + helper nova_bin_dir, and plain nexus_bus_send routes natively.
-        add_executable(app_engine_broker_runner_test tests/engine_broker_runner_test.cpp)
-        target_link_libraries(app_engine_broker_runner_test PRIVATE nexus_app_engine)
-        target_compile_options(app_engine_broker_runner_test PRIVATE ${app_warnings})
-        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_runner_test)
-        add_test(NAME app_engine_broker_runner_test COMMAND app_engine_broker_runner_test
-                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_runner_test)
-        set_tests_properties(app_engine_broker_runner_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_copy_roots_test tests/engine_copy_roots_test.cpp)
         target_link_libraries(app_engine_copy_roots_test PRIVATE nexus_app_engine)

@@ -88,8 +88,6 @@ struct EngineConfig {
     std::string wall_exec_bin;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
-    // Optional ProcessRunner override for deterministic broker unit tests; nullptr installs broker::HostProcessRunner.
-    broker::ProcessRunner* broker_process_runner_override = nullptr;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;
@@ -423,7 +421,6 @@ private:
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
-    std::unique_ptr<broker::ProcessRunner> broker_process_runner_;
     std::unique_ptr<broker::McpServer> broker_;
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;

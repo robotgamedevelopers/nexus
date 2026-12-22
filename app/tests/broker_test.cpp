@@ -1268,11 +1268,11 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     bool is_err = false;
     int id = 1;
 
-    // 1. nexus_sprint -> real mock nova-sprint with server-pinned `--as emma` before positional card arg, zero env leak!
+    // 1. nexus_sprint -> real mock nova-sprint with server-pinned `--as emma` AFTER positional card arg (v1.0.80), zero env leak!
     const std::string sp_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"take","args":["c1@2"]})"), is_err);
     CHECK(!is_err);
-    CHECK(sp_out.find("BIN=nova-sprint AI=emma LEAK= ARGS=take --as emma c1@2") != std::string::npos);
+    CHECK(sp_out.find("BIN=nova-sprint AI=emma LEAK= ARGS=take c1@2 --as emma") != std::string::npos);
 
     // Spoofing `--as` or calling daemon `worker` on nexus_sprint MUST fail closed!
     (void)extract_text(
@@ -1293,38 +1293,58 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
         call_tool_json(srv, emma, id++, "nexus_bus_status", R"({"action":"pending"})"), is_err);
     CHECK(!is_err && bus_pend.find("BIN=nova-bus AI=emma LEAK= ARGS=pending --as emma") != std::string::npos);
 
-    // 3. Remaining nova-tools families: cairn, config/registry, fleet, reserve, sandbox, roadmap, go-cache-clean, secrets!
+    // 3. Remaining nova-tools families with v1.0.80 typed fields (zero --as on cairn/registry/fleet/reserve/sandbox/roadmap/go-cache-clean)!
     const std::string cairn_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_cairn", R"({"action":"search","args":["slice2"]})"), is_err);
-    CHECK(!is_err && cairn_out.find("BIN=nova-cairn AI=emma LEAK= ARGS=memory search --as emma slice2") != std::string::npos);
+        call_tool_json(srv, emma, id++, "nexus_cairn", R"({"action":"search","query":"slice2"})"), is_err);
+    CHECK(!is_err && cairn_out.find("BIN=nova-cairn AI=emma LEAK= ARGS=memory search --root ") != std::string::npos &&
+          cairn_out.find(" slice2\n") != std::string::npos);
 
     const std::string reg_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_registry", R"({"args":["machine","list"]})"), is_err);
     CHECK(!is_err && reg_out.find("BIN=nova-config AI=emma LEAK= ARGS=machine list\n") != std::string::npos);
 
     const std::string fleet_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"health"})"), is_err);
-    CHECK(!is_err && fleet_out.find("BIN=nova-fleet AI=emma LEAK= ARGS=health --as emma") != std::string::npos);
+        call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"plays"})"), is_err);
+    CHECK(!is_err && fleet_out.find("Exit 0\nBIN=nova-fleet AI=emma LEAK= ARGS=plays\n") != std::string::npos);
 
-    const std::string res_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"set","args":["space","+1h"]})"), is_err);
-    CHECK(!is_err && res_out.find("BIN=nova-reserve AI=emma LEAK= ARGS=set --as emma space +1h") != std::string::npos);
+    // Non-admin fleet play & reserve set are refused without grant; status is allowed without --as.
+    (void)extract_text(call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"up"})"), is_err);
+    CHECK(is_err);
+    const std::string res_stat = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"status"})"), is_err);
+    CHECK(!is_err && res_stat.find("BIN=nova-reserve AI=emma LEAK= ARGS=status\n") != std::string::npos);
+    (void)extract_text(
+        call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"set","slots":4})"), is_err);
+    CHECK(is_err);
 
     const std::string sb_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_sandbox", R"({"action":"probe"})"), is_err);
-    CHECK(!is_err && sb_out.find("BIN=nova-sandbox AI=emma LEAK= ARGS=probe --as emma") != std::string::npos);
+    CHECK(!is_err && sb_out.find("Exit 0\nBIN=nova-sandbox AI=emma LEAK= ARGS=probe\n") != std::string::npos);
 
     const std::string rm_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_roadmap", R"({"action":"check"})"), is_err);
-    CHECK(!is_err && rm_out.find("BIN=nova-roadmap AI=emma LEAK= ARGS=check --as emma") != std::string::npos);
+        call_tool_json(srv, emma, id++, "nexus_roadmap", R"({"action":"check","dataPath":"docs/roadmap.sexp"})"), is_err);
+    CHECK(!is_err && rm_out.find("BIN=nova-roadmap AI=emma LEAK= ARGS=check --data docs/roadmap.sexp\n") != std::string::npos);
 
+    const std::string gocache_dir = bin_dir + "/gocache";
+    ::mkdir(gocache_dir.c_str(), 0700);
+    {
+        std::ofstream readme(gocache_dir + "/README", std::ios::binary | std::ios::trunc);
+        readme << "This directory holds cached build artifacts from the Go build system.\n";
+    }
     const std::string gc_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"dry-run"})"), is_err);
-    CHECK(!is_err && gc_out.find("BIN=nova-go-cache-clean AI=emma LEAK= ARGS=--dry-run --as emma") != std::string::npos);
+        call_tool_json(srv, emma, id++, "nexus_go_cache_clean",
+                       "{\"action\":\"dry-run\",\"cache\":\"" + gocache_dir + "\",\"ageMinutes\":60}"),
+        is_err);
+    CHECK(!is_err && gc_out.find("Exit 0\nBIN=nova-go-cache-clean AI=emma LEAK= ARGS=\n") != std::string::npos);
+    ::unlink((gocache_dir + "/README").c_str());
+    ::rmdir(gocache_dir.c_str());
 
     CallerContext admin_emma = emma;
     admin_emma.is_admin = true;
     admin_emma.session_id = "sess-spot5-adm";
+    const std::string res_out = extract_text(
+        call_tool_json(srv, admin_emma, id++, "nexus_reserve", R"({"action":"set","slots":8})"), is_err);
+    CHECK(!is_err && res_out.find("BIN=nova-reserve AI=emma LEAK= ARGS=set 8\n") != std::string::npos);
     const std::string sec_out = extract_text(
         call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat list"})"), is_err);
     CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat list") != std::string::npos);

@@ -2020,6 +2020,15 @@ Status UnifiedServerEngine::open_components(
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = roster_owner_;
+    bcfg.directory.server_dir = cfg_.state_dir;
+    for (const char* env_key : {"PATH", "LANG", "NOVA_SPRINT_ADDR",
+                                "NOVA_CONFIG_DB", "NOVA_PG_DSN", "NOVA_PG_PASSWORD",
+                                "NOVA_BUS_REDIS", "NOVA_BUS_USER", "NOVA_BUS_PASSWORD"}) {
+        std::string env_val;
+        if (core::platform::environment_value(env_key, env_val) && !env_val.empty()) {
+            bcfg.inherited_env.push_back(std::string(env_key) + "=" + env_val);
+        }
+    }
     // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds scripts/*.star, which the
     // engine reloads and runs before every script call, and the human's checkout.
@@ -2068,87 +2077,15 @@ Status UnifiedServerEngine::open_components(
             });
         bcfg.ui_layer_host = ui_layer_host_.get();
     }
-    auto resolve_broker_nova_bin_dir = [](const std::string& configured) -> std::string {
-        auto trim_slash = [](std::string dir) {
-            while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
-            return dir;
-        };
-        if (!configured.empty()) return trim_slash(configured);
-        if (const char* env_dir = std::getenv("NEXUS_NOVA_BIN_DIR"); env_dir != nullptr && env_dir[0] != '\0') {
-            return trim_slash(env_dir);
-        }
-        std::string self;
-        std::string exe_helper_dir;
-        if (core::platform::self_path(self).ok() && !self.empty() && self.front() == '/') {
-            constexpr std::string_view kAppTail = "/Nexus.app/Contents/MacOS/Nexus";
-            const auto same_ci = [](char a, char b) {
-                const auto lo = [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
-                return lo(a) == lo(b);
-            };
-            if (self.size() > kAppTail.size() &&
-                std::equal(kAppTail.begin(), kAppTail.end(),
-                           self.end() - static_cast<std::ptrdiff_t>(kAppTail.size()), same_ci)) {
-                exe_helper_dir = self.substr(0, self.size() - kAppTail.size()) + "/bin";
-            } else if (const auto slash = self.rfind('/'); slash != std::string::npos && slash > 0) {
-                exe_helper_dir = self.substr(0, slash);
-            }
-            if (!exe_helper_dir.empty()) {
-                std::error_code ec;
-                for (const char* helper : {"nova-cairn", "nova-roadmap", "nova-config", "nexus-reserve"}) {
-                    const auto cand = std::filesystem::path(exe_helper_dir) / helper;
-                    if (std::filesystem::exists(cand, ec) && std::filesystem::is_regular_file(cand, ec)) {
-                        return trim_slash(exe_helper_dir);
-                    }
-                }
-            }
-        }
-#if defined(_WIN32)
-        char* up = nullptr;
-        std::size_t up_len = 0;
-        if (_dupenv_s(&up, &up_len, "USERPROFILE") == 0 && up != nullptr) {
-            std::string home(up);
-            std::free(up);
-            if (!home.empty()) return trim_slash(home) + "/.local/bin";
-        }
-#else
-        if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
-            return trim_slash(home) + "/.local/bin";
-        }
-#endif
-        if (!exe_helper_dir.empty()) return trim_slash(exe_helper_dir);
-        return "/usr/local/bin";
-    };
-    bcfg.directory.nova_bin_dir = resolve_broker_nova_bin_dir(cfg_.nova_bin_dir);
-    bcfg.directory.enable_host_nova_bus_bridge = false;
-    for (const char* key : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB", "NOVA_PG_DSN", "NOVA_PG_PASSWORD"}) {
-#if defined(_WIN32)
-        char* val = nullptr;
-        std::size_t len = 0;
-        if (_dupenv_s(&val, &len, key) == 0 && val != nullptr) {
-            if (val[0] != '\0') bcfg.inherited_env.push_back(std::string(key) + "=" + val);
-            std::free(val);
-        }
-#else
-        if (const char* val = std::getenv(key); val != nullptr && val[0] != '\0') {
-            bcfg.inherited_env.push_back(std::string(key) + "=" + val);
-        }
-#endif
-    }
-    if (cfg_.broker_process_runner_override != nullptr) {
-        bcfg.process_runner = cfg_.broker_process_runner_override;
-        broker_process_runner_.reset();
-    } else {
-        broker_process_runner_ = std::make_unique<broker::HostProcessRunner>();
-        bcfg.process_runner = broker_process_runner_.get();
-    }
     board_host_ = std::make_unique<broker::BusBoardHost>(*bus_, *store_);
     bcfg.board_host = board_host_.get();
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
-    bcfg.duty_host = duty_host_.get();
-    bcfg.peer_bus_host = duty_host_.get();
+    auto duty_host = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    bcfg.duty_host = duty_host.get();
+    bcfg.peer_bus_host = duty_host.get();
+    duty_host_ = std::move(duty_host);
 
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
     if (!cfg_.async_jobs_manual_executor) {
@@ -2170,8 +2107,8 @@ Status UnifiedServerEngine::open_components(
         wrcfg.shared_redactor = shared_redactor_.get();
         wrcfg.clock_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
         wrcfg.backend = cfg_.walled_process_backend_override;
-        wrcfg.seat_lookup = [this](std::string_view caller_ai_sv,
-                                   AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
+        auto seat_lookup_fn = [this](std::string_view caller_ai_sv,
+                                     AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
             const std::string caller_ai(caller_ai_sv);
             if (caller_ai.empty() || caller_ai == "server") return std::nullopt;
 
@@ -2256,7 +2193,21 @@ Status UnifiedServerEngine::open_components(
             }
             return out;
         };
+        wrcfg.seat_lookup = seat_lookup_fn;
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
+        if (!walled_runner_->pinned_helper_dir().empty()) {
+            bcfg.directory.nova_bin_dir = walled_runner_->pinned_helper_dir();
+        }
+        bcfg.directory.resolve_ai_project_dir = [seat_lookup_fn, this](const broker::CallerContext& caller) -> std::string {
+            if (auto seat = seat_lookup_fn(caller.ai_name, active_async_conn_);
+                seat.has_value() && !seat->rw_roots.empty()) {
+                return seat->rw_roots.front();
+            }
+            if (!cfg_.state_dir.empty() && !caller.ai_name.empty()) {
+                return cfg_.state_dir + "/work/" + caller.ai_name;
+            }
+            return {};
+        };
     }
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
@@ -2453,6 +2404,82 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
+    bcfg.async_nova_bridge = [this](const broker::CallerContext& caller,
+                                    const std::string& tool_name,
+                                    broker::NovaBridgePreparedCall prep,
+                                    broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        if (!walled_runner_) return false;
+        if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
+            if (const auto jobs = shared_async_jobs()) jobs->on_ai_stopped(caller.ai_name);
+        }
+
+        WalledRunRequest wreq;
+        wreq.caller_ai = caller.ai_name;
+        wreq.conn = active_async_conn_;
+        wreq.tool_name = tool_name;
+        wreq.mode = WalledRunMode::PinnedHelper;
+        wreq.helper_name = prep.helper_name;
+        wreq.argv = prep.argv_after_bin;
+        if (!prep.working_directory.empty()) {
+            wreq.working_directory = prep.working_directory;
+        }
+        wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
+        wreq.stdin_data = std::move(prep.stdin_data);
+        for (const std::string& kv : prep.clean_env) {
+            if (!caller.is_admin && (kv.rfind("HOME=", 0) == 0 || kv.rfind("TMPDIR=", 0) == 0)) {
+                continue;
+            }
+            wreq.server_env.push_back(kv);
+        }
+        for (auto& [k, v] : prep.secret_env) {
+            wreq.injected_secrets.emplace_back(k, vault::SecretBytes(v));
+            if (!v.empty()) vault::wipe_memory(v.data(), v.size());
+            v.clear();
+        }
+        prep.secret_env.clear();
+        wreq.timeout_ms = prep.timeout_seconds == 0ULL
+                              ? 0ULL
+                              : (prep.timeout_seconds <= UINT64_MAX / 1000ULL
+                                     ? (prep.timeout_seconds * 1000ULL)
+                                     : UINT64_MAX);
+
+        auto shared_prep = std::make_shared<broker::NovaBridgePreparedCall>(std::move(prep));
+        const Status st = walled_runner_->submit(
+            std::move(wreq),
+            [shared_prep, answer](WalledRunResult wres) mutable {
+                if (wres.stopped || wres.cancelled) {
+                    broker::BrokerInfraResult cancelled_res;
+                    cancelled_res.ok = false;
+                    cancelled_res.refused = false;
+                    cancelled_res.text = wres.error.empty()
+                                             ? (wres.stopped ? "STOPPED: AI seat was stopped" : "CANCELLED")
+                                             : wres.error;
+                    cancelled_res.capability = shared_prep->capability;
+                    cancelled_res.target = shared_prep->target;
+                    cancelled_res.action = shared_prep->action;
+                    cancelled_res.domain = shared_prep->domain;
+                    cancelled_res.key_names = shared_prep->key_names;
+                    answer(cancelled_res);
+                    return;
+                }
+                broker::CommandOutput out;
+                if (!wres.launched && !wres.timed_out) {
+                    out.spawn_error = wres.error.empty() ? "failed to launch helper" : wres.error;
+                }
+                out.timed_out = wres.timed_out;
+                out.exit_code = wres.timed_out ? -1 : (wres.signaled ? (128 + wres.exit_code) : wres.exit_code);
+                out.stdout_text = std::move(wres.stdout_text);
+                out.stderr_text = std::move(wres.stderr_text);
+                answer(broker::finish_nova_bridge_call(*shared_prep, out));
+            });
+        if (!st.ok()) {
+            broker::CommandOutput fail_out;
+            fail_out.spawn_error = st.what;
+            answer(broker::finish_nova_bridge_call(*shared_prep, fail_out));
+        }
+        return true;
+    };
+
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -2557,7 +2584,6 @@ void UnifiedServerEngine::close() {
     }
     stop_sync_channel();
     broker_.reset();
-    broker_process_runner_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
@@ -4451,7 +4477,17 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         caller.account = seat_account(caller_ai);
         caller.workspace_org = roster_org_;
         caller.is_admin = seat_is_admin(caller_ai);
-        caller.session_id = "0"; // This RPC authenticates the seat without an originating tab.
+        caller.session_id = "0"; // Default when the seat RPC is not bound to an originating tab.
+        if (conn.connection_id != 0) {
+            std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+            const auto bit = async_conn_sessions_.find(conn.connection_id);
+            if (bit != async_conn_sessions_.end() &&
+                bit->second.generation == conn.generation &&
+                bit->second.ai_name == caller_ai &&
+                !bit->second.session_id.empty()) {
+                caller.session_id = bit->second.session_id;
+            }
+        }
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }

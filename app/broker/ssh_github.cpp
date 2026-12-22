@@ -5,7 +5,9 @@
 #include "app/broker/registry_tool.h"
 
 #include <algorithm>
+#include <climits>
 #include <atomic>
+#include <optional>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -368,15 +370,47 @@ bool validate_gh_config_dir(const std::string& dir, std::string& why) {
     return true;
 }
 
-bool is_spoof_cli_flag(std::string_view arg) {
-    std::string low(arg);
-    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return low == "--as" || low == "-as" || low.rfind("--as=", 0) == 0 || low.rfind("-as=", 0) == 0 ||
-           low == "--from" || low.rfind("--from=", 0) == 0 || low == "--caller" || low.rfind("--caller=", 0) == 0 ||
-           low == "--ai" || low.rfind("--ai=", 0) == 0;
+bool has_any_spoof_word(const std::vector<std::string>& words) {
+    for (const std::string& w : words) {
+        if (is_spoof_cli_flag(w)) return true;
+    }
+    return false;
+}
+
+// v1 tools/nova/args.go readOnlyFleet: plays; show [<play|file>]; check [--runners https://...];
+// rented [--json]; help [<topic>]. Every other verb, play, or argument requires admin or fleet.run.
+bool read_only_fleet(std::string_view verb, const std::vector<std::string>& args) {
+    auto plain = [](std::string_view v) { return !v.empty() && v.front() != '-'; };
+    const std::size_t n = args.size();
+    if (verb == "plays") return n == 0;
+    if (verb == "show" || verb == "help") return n == 0 || (n == 1 && plain(args[0]));
+    if (verb == "check") {
+        return n == 0 || (n == 2 && args[0] == "--runners" && args[1].rfind("https://", 0) == 0);
+    }
+    if (verb == "rented") return n == 0 || (n == 1 && args[0] == "--json");
+    return false;
 }
 
 }  // namespace
+
+bool is_spoof_cli_flag(std::string_view arg) noexcept {
+    std::size_t dash_count = 0;
+    while (dash_count < arg.size() && arg[dash_count] == '-') {
+        ++dash_count;
+    }
+    if (dash_count == 0 || dash_count >= arg.size()) return false;
+    std::string_view rest = arg.substr(dash_count);
+    const std::size_t eq = rest.find('=');
+    if (eq != std::string_view::npos) rest = rest.substr(0, eq);
+    if (rest.empty() || rest.size() > 8) return false;
+    char low[8]{};
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(rest[i]);
+        low[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+    }
+    const std::string_view stem(low, rest.size());
+    return stem == "as" || stem == "actor" || stem == "ai" || stem == "from" || stem == "caller";
+}
 
 CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) {
     CommandOutput out;
@@ -411,29 +445,11 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
         if (!rs.ok() || got == 0) { open_f = false; return; }
         if (dst.size() < kMaxCapture) dst.append(buf, std::min<std::size_t>(got, kMaxCapture - dst.size()));
     };
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds <= 0 ? 120 : timeout_seconds);
+    const bool has_deadline = (timeout_seconds > 0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(has_deadline ? timeout_seconds : 0);
     core::platform::ExitStatus es{};
     bool ended = false, out_open = true, err_open = true;
     while (!ended) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            out.timed_out = true;
-            (void)proc.soft_terminate();
-            const auto grace_end = now + std::chrono::milliseconds(50);
-            while (!ended && std::chrono::steady_clock::now() < grace_end) {
-                if (const auto ps = proc.poll(ended, es); !ps.ok() || ended) break;
-#if defined(_WIN32)
-                ::Sleep(5);
-#else
-                (void)::poll(nullptr, 0, 5);
-#endif
-            }
-            if (!ended) {
-                (void)proc.kill_group();
-                (void)proc.wait(es);
-            }
-            break;
-        }
 #if defined(_WIN32)
         bool prog = false;
         for (int idx = 0; idx < 2; ++idx) {
@@ -445,36 +461,22 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
             else if (avail > 0) { read_chunk(h, idx == 0 ? out.stdout_text : out.stderr_text, avail, op); prog = true; }
         }
 #else
-        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        const int wait_ms = static_cast<int>(rem_ms <= 0 ? 0 : (rem_ms < 10 ? rem_ms : 10));
         struct pollfd pfds[2] = {{out_open ? static_cast<int>(out_a.get()) : -1, POLLIN, 0},
                                  {err_open ? static_cast<int>(err_a.get()) : -1, POLLIN, 0}};
-        (void)::poll(pfds, 2, wait_ms);
+        if (out_open || err_open) (void)::poll(pfds, 2, 10);
         if (out_open && (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) read_chunk(out_a, out.stdout_text, 4096, out_open);
         if (err_open && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) read_chunk(err_a, out.stderr_text, 4096, err_open);
 #endif
         if (const auto ps = proc.poll(ended, es); !ps.ok() || ended) break;
+        if (has_deadline && std::chrono::steady_clock::now() >= deadline) {
+            out.timed_out = true; (void)proc.kill_group(); (void)proc.wait(es); break;
+        }
 #if defined(_WIN32)
         if (!prog) ::Sleep(5);
 #endif
     }
-    if (out.timed_out) {
-#if !defined(_WIN32)
-        while (out_open) {
-            struct pollfd pfd = {static_cast<int>(out_a.get()), POLLIN, 0};
-            if (::poll(&pfd, 1, 0) <= 0 || (pfd.revents & (POLLIN | POLLHUP | POLLERR)) == 0) break;
-            read_chunk(out_a, out.stdout_text, 4096, out_open);
-        }
-        while (err_open) {
-            struct pollfd pfd = {static_cast<int>(err_a.get()), POLLIN, 0};
-            if (::poll(&pfd, 1, 0) <= 0 || (pfd.revents & (POLLIN | POLLHUP | POLLERR)) == 0) break;
-            read_chunk(err_a, out.stderr_text, 4096, err_open);
-        }
-#endif
-    } else {
-        while (out_open) read_chunk(out_a, out.stdout_text, 4096, out_open);
-        while (err_open) read_chunk(err_a, out.stderr_text, 4096, err_open);
-    }
+    while (out_open) read_chunk(out_a, out.stdout_text, 4096, out_open);
+    while (err_open) read_chunk(err_a, out.stderr_text, 4096, err_open);
     out.exit_code = out.timed_out ? -1 : (es.signaled ? (128 + es.code) : es.code);
     return out;
 }
@@ -1041,10 +1043,16 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
         return make_refusal(action, target, dec.capability, dec.domain, {},
                             "refused: vault management host unavailable for '" + action + "'");
     }
+    std::vector<std::string> sec_action_words;
+    split_ws_words(action, sec_action_words);
+    if (has_any_spoof_word(sec_action_words)) {
+        return make_refusal(action, target, dec.capability, dec.domain, {},
+                            "SEC REFUSED: caller identity flags (--as/--actor/--ai/--from/--caller) are server-pinned");
+    }
     CommandSpec spec;
     spec.program = dir.nova_bin_dir + "/nova-secrets";
     spec.argv.push_back(spec.program);
-    split_ws_words(action, spec.argv);
+    spec.argv.insert(spec.argv.end(), sec_action_words.begin(), sec_action_words.end());
     std::string seat, pubkey;
     args.get_string("seat", seat);
     args.get_string("publicKey", pubkey);
@@ -1124,14 +1132,18 @@ bool local_catalog_has_no_machines(const std::string& server_dir) {
 #endif
 }
 
-BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonValue& args,
-                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
-                                      const std::vector<std::string>& inherited_env) {
+NovaBridgePreparedCall prepare_local_config_call(
+    const CallerContext& caller, const JsonValue& args,
+    const PolicyEvaluator& policy, const BrokerDirectory& dir,
+    const std::vector<std::string>& inherited_env) {
+    NovaBridgePreparedCall prep;
     const std::string tool = "nexus_config";
     const std::string helper = "nexus-config";
     std::string action, grant;
     auto refuse = [&](const std::string& reason) {
-        return make_refusal(action, helper, "bridge." + tool, caller.access_domain(), {}, reason);
+        prep.has_immediate = true;
+        prep.immediate = make_refusal(action, helper, "bridge." + tool, caller.access_domain(), {}, reason);
+        return prep;
     };
     if (!caller.is_valid()) return refuse("nexus_config: missing caller binding");
     const std::string input = dump_json(args);
@@ -1140,9 +1152,6 @@ BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonVal
     if (!why.empty()) return refuse(why);
     const bool writes = !grant.empty();
     const bool server_ok = !dir.server_dir.empty() && dir.server_dir.front() == '/' && !has_ctrl_or_nul(dir.server_dir);
-    // origin/main tools/config/call.go decides a missing config.* grant before it opens the store, and an
-    // inventory of a catalog with no machine before it builds rows. Those answers do not need the helper binary.
-    // A missing binary must not hide them, and must not send the call on to the fleet registry.
     if (writes && server_ok && !tool_grants_allow(dir.server_dir + "/tool-grants", caller.ai_name, grant)) {
         return refuse(capability_refusal(dir.server_dir + "/tool-grants", caller.ai_name, grant));
     }
@@ -1150,7 +1159,6 @@ BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonVal
         if (!writes && action == "inventory" && server_ok && local_catalog_has_no_machines(dir.server_dir)) {
             return refuse("nexus's own records hold no machines, so nexus_config has no inventory to give; the fleet's inventory is the registry's: nexus_registry [\"inventory\"] (a summary), [\"inventory\", \"--host\", <name>] or [\"inventory\", \"--list\"]");
         }
-        // A missing local catalog must never redirect a structured call to the fleet registry.
         return refuse("nexus_config: local config helper is not configured");
     }
     if (dir.server_dir.empty() || dir.server_dir.front() != '/' || has_ctrl_or_nul(dir.server_dir) ||
@@ -1162,179 +1170,508 @@ BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonVal
     }
     const PolicyQuery query{caller, tool, action, helper, writes, args};
     const PolicyDecision dec = policy.evaluate(query);
-    if (!dec.allowed) return make_refusal(action, helper, dec.capability, dec.domain, dec.key_names, dec.reason);
-
-    CommandSpec spec;
-    spec.program = dir.config_sidecar;
-    spec.argv = {spec.program, "mcp-call", dir.server_dir + "/fleet-config", caller.ai_name};
-    spec.env = minimal_safe_env(inherited_env);
-    const CommandOutput out = runner.run(spec, 15, input);
-    const bool ok = out.spawn_error.empty() && !out.timed_out && out.exit_code == 0;
-    std::string text = out.stdout_text;
-    if (!ok) {
-        if (!out.spawn_error.empty()) text = "nexus_config: could not start the configured helper";
-        else if (out.timed_out) text = "nexus_config: helper timed out after 15 seconds";
-        else if (!out.stderr_text.empty()) text = out.stderr_text;
-        while (!text.empty() && text.back() == '\n') text.pop_back();
+    if (!dec.allowed) {
+        prep.has_immediate = true;
+        prep.immediate = make_refusal(action, helper, dec.capability, dec.domain, dec.key_names, dec.reason);
+        return prep;
     }
-    if (text.empty() && !ok) text = "nexus_config: helper exited with status " + std::to_string(out.exit_code);
-    return BrokerInfraResult{ok, false, text, dec.capability, helper, action, dec.domain, dec.key_names};
+
+    prep.finish_kind = NovaBridgeFinishKind::LocalConfigSidecar;
+    prep.helper_name = helper;
+    prep.explicit_program_path = dir.config_sidecar;
+    prep.argv_after_bin = {"mcp-call", dir.server_dir + "/fleet-config", caller.ai_name};
+    prep.clean_env = minimal_safe_env(inherited_env);
+    prep.stdin_data = input;
+    prep.timeout_seconds = 15;
+    prep.capability = dec.capability;
+    prep.target = helper;
+    prep.action = action;
+    prep.domain = dec.domain;
+    prep.key_names = dec.key_names;
+    return prep;
 }
 
-// nexus_registry (registry_tool.h, v1 tools/secrets/registry.go): nova-config
-// with no --as (it takes none); the caller is the actor through NOVA_ACTOR, reads for every AI, a write for the admin or
-// with registry.<kind>.<op> in the server's tool-grants, friend watch refused.
-BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
-                                     const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
-                                     const std::vector<std::string>& inherited_env) {
+std::string extract_endpoint_port(std::string_view raw, std::string_view fallback_port) {
+    auto valid_port_digits = [](std::string_view s) -> bool {
+        if (s.empty() || s.size() > 5) return false;
+        unsigned v = 0;
+        for (char c : s) {
+            if (c < '0' || c > '9') return false;
+            v = v * 10u + static_cast<unsigned>(c - '0');
+        }
+        return v >= 1u && v <= 65535u && v != 22u;
+    };
+
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.front()))) raw.remove_prefix(1);
+    while (!raw.empty() && std::isspace(static_cast<unsigned char>(raw.back()))) raw.remove_suffix(1);
+    if (raw.empty()) return std::string(fallback_port);
+
+    // 1. libpq key=value DSN (`... port=5433 ...`)
+    std::size_t pkv = raw.find("port=");
+    while (pkv != std::string_view::npos) {
+        if (pkv == 0 || std::isspace(static_cast<unsigned char>(raw[pkv - 1]))) {
+            std::size_t i = pkv + 5;
+            std::size_t j = i;
+            while (j < raw.size() && raw[j] >= '0' && raw[j] <= '9') ++j;
+            const std::string_view cand = raw.substr(i, j - i);
+            if (valid_port_digits(cand)) return std::string(cand);
+        }
+        pkv = raw.find("port=", pkv + 5);
+    }
+
+    // 2. URL (`scheme://[user[:pass]@]host[:port][/...]`) or `host:port` / `[ipv6]:port`
+    std::string_view authority = raw;
+    if (const std::size_t sch = authority.find("://"); sch != std::string_view::npos) {
+        authority.remove_prefix(sch + 3);
+    }
+    if (const std::size_t sl = authority.find_first_of("/?#"); sl != std::string_view::npos) {
+        authority = authority.substr(0, sl);
+    }
+    if (const std::size_t at = authority.rfind('@'); at != std::string_view::npos) {
+        authority.remove_prefix(at + 1);
+    }
+    if (const std::size_t comma = authority.find(','); comma != std::string_view::npos) {
+        authority = authority.substr(0, comma);
+    }
+    if (!authority.empty() && authority.front() == '[') {
+        const std::size_t rb = authority.find(']');
+        if (rb != std::string_view::npos && rb + 2 <= authority.size() && authority[rb + 1] == ':') {
+            const std::string_view cand = authority.substr(rb + 2);
+            if (valid_port_digits(cand)) return std::string(cand);
+        }
+    } else if (const std::size_t col = authority.rfind(':'); col != std::string_view::npos &&
+               authority.find(':') == col) {
+        const std::string_view cand = authority.substr(col + 1);
+        if (valid_port_digits(cand)) return std::string(cand);
+    }
+    return std::string(fallback_port);
+}
+
+void push_unique_port(std::vector<std::string>& ports, std::string port) {
+    if (port.empty()) return;
+    if (std::find(ports.begin(), ports.end(), port) == ports.end()) {
+        ports.push_back(std::move(port));
+    }
+}
+
+std::string pg_port_from_env(const std::vector<std::string>& inherited_env) {
+    std::string dsn = find_env_val(inherited_env, "NOVA_PG_DSN");
+    if (dsn.empty()) dsn = find_env_val(inherited_env, "NOVA_CONFIG_DB");
+    return extract_endpoint_port(dsn, "5432");
+}
+
+std::string sprint_port_from_env(const std::vector<std::string>& inherited_env) {
+    const std::string addr = find_env_val(inherited_env, "NOVA_SPRINT_ADDR");
+    if (!addr.empty()) return extract_endpoint_port(addr, "5432");
+    return pg_port_from_env(inherited_env);
+}
+
+std::string redis_port_from_env(const std::vector<std::string>& inherited_env) {
+    const std::string addr = find_env_val(inherited_env, "NOVA_BUS_REDIS");
+    return extract_endpoint_port(addr, "6379");
+}
+
+void push_redactable_env_secret(std::vector<std::pair<std::string, std::string>>& secret_env,
+                                const std::vector<std::string>& inherited_env,
+                                const char* key) {
+    const std::string val = find_env_val(inherited_env, key);
+    if (val.size() < 6 || has_nul(val)) return;
+    for (const auto& [ek, ev] : secret_env) {
+        (void)ev;
+        if (ek == key) return;
+    }
+    secret_env.emplace_back(key, val);
+}
+
+bool is_regular_executable(const std::string& p) {
+    if (p.empty() || has_nul(p)) return false;
+#if !defined(_WIN32)
+    struct stat st{};
+    return ::stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0111) != 0;
+#else
+    std::error_code ec;
+    return std::filesystem::is_regular_file(std::filesystem::path(p), ec);
+#endif
+}
+
+bool has_spoof_word_in_text(std::string_view text) {
+    std::vector<std::string> words;
+    split_ws_words(std::string(text), words);
+    return has_any_spoof_word(words);
+}
+
+bool match_fleet_verb_or_play(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 64) return false;
+    if (s[0] < 'a' || s[0] > 'z') return false;
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        const char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+    }
+    return true;
+}
+
+bool match_sprint_verb(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 97) return false;
+    int words = 1;
+    std::size_t word_len = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == ' ') {
+            if (word_len == 0 || word_len > 32 || words >= 3) return false;
+            ++words;
+            word_len = 0;
+            continue;
+        }
+        if (word_len == 0) {
+            if (c < 'a' || c > 'z') return false;
+        } else {
+            if (!((c >= 'a' && c <= 'z') || c == '-')) return false;
+        }
+        ++word_len;
+        if (word_len > 32) return false;
+    }
+    return word_len > 0 && word_len <= 32;
+}
+
+std::string validate_go_build_cache_dir(const std::string& raw_dir, std::string& out_clean) {
+    static constexpr std::string_view kGoCacheMark =
+        "This directory holds cached build artifacts from the Go build system.\n";
+    const auto refused = [&]() {
+        return "nexus-nova: go-cache-clean: cache: \"" + raw_dir +
+               "\" is not a Go build cache (an absolute path holding the README the go command "
+               "writes there); give the directory `go env GOCACHE` prints";
+    };
+    if (raw_dir.empty() || has_nul(raw_dir) || !std::filesystem::path(raw_dir).is_absolute()) {
+        return refused();
+    }
+    std::error_code ec;
+    const std::filesystem::path clean_p = std::filesystem::path(raw_dir).lexically_normal();
+    const std::filesystem::path real_p = std::filesystem::canonical(clean_p, ec);
+    if (ec || real_p.empty() || !std::filesystem::is_directory(real_p, ec)) {
+        return refused();
+    }
+    const std::filesystem::path readme_p = real_p / "README";
+#if !defined(_WIN32)
+    struct stat st{};
+    if (::lstat(readme_p.c_str(), &st) != 0 || S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) {
+        return refused();
+    }
+#else
+    const auto fst = std::filesystem::symlink_status(readme_p, ec);
+    if (ec || std::filesystem::is_symlink(fst) || !std::filesystem::is_regular_file(fst)) {
+        return refused();
+    }
+#endif
+    std::ifstream ifs(readme_p, std::ios::binary);
+    if (!ifs) return refused();
+    std::string head(kGoCacheMark.size(), '\0');
+    ifs.read(head.data(), static_cast<std::streamsize>(head.size()));
+    if (ifs.gcount() != static_cast<std::streamsize>(kGoCacheMark.size()) || head != kGoCacheMark) {
+        return refused();
+    }
+    out_clean = clean_p.generic_string();
+    while (out_clean.size() > 1 && out_clean.back() == '/') out_clean.pop_back();
+    return {};
+}
+
+JsonValue strip_timeout_seconds_key(const JsonValue& obj) {
+    JsonValue out = JsonValue::make_object();
+    if (!obj.is_object()) return out;
+    for (const auto& [k, v] : obj.object_val) {
+        if (k != "timeoutSeconds") out.set(k, v);
+    }
+    return out;
+}
+
+NovaBridgePreparedCall prepare_registry_config_call(
+    const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
+    const PolicyEvaluator& policy, const BrokerDirectory& dir,
+    const std::vector<std::string>& inherited_env) {
+    NovaBridgePreparedCall prep;
     const std::string grants_path = tool_grants_path(dir.server_dir, inherited_env);
     const GrantCheck granted = [&](const std::string& ai, const std::string& cap) {
         return tool_grants_allow(grants_path, ai, cap);
     };
-    const NovaConfigPlan plan = plan_registry_call(caller, args, granted, grants_path, inherited_env);
+    NovaConfigPlan plan = plan_registry_call(caller, args, granted, grants_path, inherited_env);
     const std::string bin_name = "nova-config";
     if (!plan.ok) {
-        return make_refusal(plan.action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
-                            plan.refusal);
+        prep.has_immediate = true;
+        prep.immediate = make_refusal(plan.action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                      plan.refusal);
+        return prep;
     }
     PolicyQuery pq{caller, std::string(tool_name), plan.action, bin_name, plan.writes, args};
     const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) return make_refusal(plan.action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason);
+    if (!dec.allowed) {
+        prep.has_immediate = true;
+        prep.immediate = make_refusal(plan.action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason);
+        return prep;
+    }
 
-    CommandSpec spec;
-    spec.program = resolve_nova_bin_dir(dir, inherited_env) + "/" + bin_name;
-    spec.argv.push_back(spec.program);
-    spec.argv.insert(spec.argv.end(), plan.args.begin(), plan.args.end());
-    spec.env = clean_nova_bridge_env(inherited_env, caller);
-    spec.env.insert(spec.env.end(), plan.env.begin(), plan.env.end());
-    // Scrub the helper's output before inventory parsing or command-hint rewriting.
-    auto mask_private = [&](std::string text) {
-        for (const auto& entry : plan.env) {
-            const std::size_t eq = entry.find('=');
-            const std::string_view key(entry.data(), eq);
-            if (key != "NOVA_PG_PASSWORD" && key != "NOVA_PG_DSN") continue;
-            const std::string value = entry.substr(eq + 1);
-            const std::string quoted = dump_json(JsonValue::make_string(value));
-            const std::string marker = key == "NOVA_PG_PASSWORD" ? "<NOVA_PG_CONFIG_PASSWORD>" : "<NOVA_PG_DSN>";
-            const std::string escaped = quoted.substr(1, quoted.size() - 2);
-            for (const auto& literal : {escaped, escaped == value ? std::string{} : value}) {
-                if (literal.empty()) continue;
-                for (std::size_t at = 0; (at = text.find(literal, at)) != std::string::npos; at += marker.size()) {
-                    text.replace(at, literal.size(), marker);
-                }
-            }
+    prep.finish_kind = NovaBridgeFinishKind::RegistryConfig;
+    prep.helper_name = bin_name;
+    prep.explicit_program_path = resolve_nova_bin_dir(dir, inherited_env) + "/" + bin_name;
+    prep.argv_after_bin = plan.args;
+    prep.clean_env = clean_nova_bridge_env(inherited_env, caller);
+    for (const std::string& entry : plan.env) {
+        const std::size_t eq = entry.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = entry.substr(0, eq);
+        const std::string val = entry.substr(eq + 1);
+        if ((key == "NOVA_PG_PASSWORD" || key == "NOVA_PG_DSN") && val.size() >= 6u) {
+            prep.secret_env.emplace_back(key, val);
+        } else {
+            prep.clean_env.push_back(entry);
         }
-        return text;
+    }
+    push_unique_port(prep.net_tcp_ports, pg_port_from_env(inherited_env));
+    prep.timeout_seconds = plan.timeout_seconds <= 0 ? 120ULL : static_cast<std::uint64_t>(plan.timeout_seconds);
+    prep.capability = dec.capability;
+    prep.target = bin_name;
+    prep.action = plan.action;
+    prep.domain = dec.domain;
+    prep.key_names = dec.key_names;
+    prep.registry_plan = std::move(plan);
+    return prep;
+}
+
+const std::set<std::string_view>& allowed_bridge_keys_for_tool(std::string_view tool_name) {
+    static const std::set<std::string_view> kToolsKeys = {
+        "action", "tool", "name", "full", "timeoutSeconds",
     };
-    const CommandOutput out = runner.run(spec, plan.timeout_seconds, {});
-    if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + mask_private(out.spawn_error),
-                                 dec.capability, bin_name, plan.action, dec.domain, dec.key_names};
-    }
-    if (out.timed_out) {
-        return BrokerInfraResult{false, false, "Timed out after " + std::to_string(plan.timeout_seconds) +
-                                 " s (the limit), killed: nova-config did not answer", dec.capability, bin_name,
-                                 plan.action, dec.domain, dec.key_names};
-    }
-    // Only stdout is shaped: an inventory's JSON is nova-config's standard output.
-    bool ok = out.exit_code == 0;
-    std::string text = finish_nova_config_output(plan, mask_private(out.stdout_text), ok);
-    if (!out.stderr_text.empty()) {
-        if (!text.empty() && text.back() != '\n') text.push_back('\n');
-        text += nova_config_hints(mask_private(out.stderr_text));
-    }
-    // An error is said as v1 said it (tools/secrets/mcp.go): its trailing newlines trimmed.
-    if (!ok) while (!text.empty() && text.back() == '\n') text.pop_back();
-    return BrokerInfraResult{ok, false, text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
-                             dec.capability, bin_name, plan.action, dec.domain, dec.key_names};
+    static const std::set<std::string_view> kBusSendKeys = {
+        "to", "subject", "body", "re", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kBusStatusKeys = {
+        "action", "id", "args", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kCairnKeys = {
+        "action", "files", "links", "coverage", "frontmatter", "exclude", "exempt",
+        "entry", "text", "query", "limit", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kRoadmapKeys = {
+        "action", "topic", "data", "page", "dataPath", "pagePath", "source", "evidence", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kReserveKeys = {
+        "action", "argv", "seconds", "waitSeconds", "slots", "minutes", "exclusive", "lease", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kSandboxKeys = {
+        "action", "topic", "read", "write", "netDeny", "netAllow", "gpu", "env", "argv", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kSprintKeys = {
+        "action", "args", "stdin", "full", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kFleetKeys = {
+        "action", "args", "secrets", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kGoCacheCleanKeys = {
+        "action", "cache", "ageMinutes", "pressedMinutes", "warnPercent", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kConfigWatchKeys = {
+        "action", "args", "waitSeconds", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> kEmptyKeys = {};
+
+    if (tool_name == "nexus_tools") return kToolsKeys;
+    if (tool_name == "nexus_bus_send") return kBusSendKeys;
+    if (tool_name == "nexus_bus_status") return kBusStatusKeys;
+    if (tool_name == "nexus_cairn") return kCairnKeys;
+    if (tool_name == "nexus_roadmap") return kRoadmapKeys;
+    if (tool_name == "nexus_reserve") return kReserveKeys;
+    if (tool_name == "nexus_sandbox") return kSandboxKeys;
+    if (tool_name == "nexus_sprint") return kSprintKeys;
+    if (tool_name == "nexus_fleet") return kFleetKeys;
+    if (tool_name == "nexus_go_cache_clean") return kGoCacheCleanKeys;
+    if (tool_name == "nexus_config") return kConfigWatchKeys;
+    return kEmptyKeys;
 }
 
 }  // namespace
 
-BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
-                                     const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
-                                     const std::vector<std::string>& inherited_env) {
+NovaBridgePreparedCall prepare_nova_bridge_call(
+    const CallerContext& caller,
+    std::string_view tool_name,
+    const JsonValue& args,
+    const PolicyEvaluator& policy,
+    const BrokerDirectory& dir,
+    const std::vector<std::string>& inherited_env) {
+    auto immediate = [](BrokerInfraResult r) {
+        NovaBridgePreparedCall p;
+        p.has_immediate = true;
+        p.immediate = std::move(r);
+        return p;
+    };
+
     if (tool_name == "nexus_config") {
-        // Only the legacy friend watch (also the default) uses the host bridge.
         const auto* requested = args.find("action");
         const bool legacy_watch = !requested || (requested->is_string() &&
             (requested->string_val.empty() || requested->string_val == "friend watch"));
         if (!dir.config_sidecar.empty() || !legacy_watch) {
-            return handle_local_config(caller, args, policy, dir, runner, inherited_env);
+            return prepare_local_config_call(caller, args, policy, dir, inherited_env);
         }
         const auto* wait = args.find("waitSeconds");
         if (wait && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8)) {
-            return make_refusal("friend watch", "nova-config", "bridge.nexus_config", caller.access_domain(), {},
-                                "invalid watch cursor");
+            return immediate(make_refusal("friend watch", "nova-config", "bridge.nexus_config",
+                                          caller.access_domain(), {}, "invalid watch cursor"));
         }
     }
     if (tool_name == "nexus_registry") {
-        return handle_nova_config(caller, tool_name, args, policy, dir, runner, inherited_env);
+        return prepare_registry_config_call(caller, tool_name, args, policy, dir, inherited_env);
     }
-    static const std::set<std::string_view> allowed = {
-        "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
-        "query", "text", "waitSeconds", "timeoutSeconds",
-    };
+
+    if (!is_nova_bridge_tool_name(tool_name)) {
+        return immediate(make_refusal("", "", "bridge.unknown", caller.access_domain(), {},
+                                      "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'"));
+    }
+
     static const std::set<std::string_view> spoof = {
-        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
+        "as", "actor", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
     };
     std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) {
-        return make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why);
+    if (!check_unknown_keys(args, allowed_bridge_keys_for_tool(tool_name), spoof, why)) {
+        return immediate(make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why));
     }
 
     std::string action;
-    args.get_string("action", action);
-    if (tool_name == "nexus_bus_send") action = "send";
-    else if (tool_name == "nexus_bus_status" && action.empty()) action = "who";
+    if (const JsonValue* act_v = args.find("action"); act_v != nullptr) {
+        if (!act_v->is_string() || has_ctrl_or_nul(act_v->string_val)) {
+            return immediate(make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                          std::string(tool_name) + ": action must be a valid string"));
+        }
+        action = act_v->string_val;
+    }
+    if (tool_name == "nexus_bus_send") {
+        action = "send";
+    } else if (tool_name == "nexus_bus_status" && action.empty()) {
+        action = "who";
+    } else if (action.empty() && tool_name != "nexus_config") {
+        return immediate(make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                      std::string(tool_name) + ": missing required string field 'action'"));
+    }
 
-    std::vector<std::string> extra_args;
-    if (const JsonValue* av = args.find("args")) {
+    if (is_spoof_cli_flag(action) || has_spoof_word_in_text(action)) {
+        return immediate(make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                      "SEC REFUSED: caller identity flags (--as/--actor/--ai/--from/--caller) are server-pinned"));
+    }
+
+    std::vector<std::string> action_words;
+    split_ws_words(action, action_words);
+
+    // Default helper timeout is 10800 s (3 hours) with no upper cap; 0 means unbounded.
+    std::uint64_t timeout_s = 10800ULL;
+    if (const JsonValue* tv = args.find("timeoutSeconds")) {
+        if (!tv->is_int() || tv->int_val < 0) {
+            return immediate(make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                          "timeoutSeconds is a whole number of seconds, 1 or more (or 0 for unbounded; there is no upper limit)"));
+        }
+        timeout_s = static_cast<std::uint64_t>(tv->int_val);
+    }
+
+    auto parse_checked_string_array = [&](const char* key_name,
+                                          std::vector<std::string>& out_vec,
+                                          bool check_spoof_flags,
+                                          std::size_t max_items,
+                                          std::string& err_msg) -> bool {
+        out_vec.clear();
+        const JsonValue* av = args.find(key_name);
+        if (av == nullptr) return true;
         if (!av->is_array()) {
-            return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                                std::string(tool_name) + ": args must be an array of strings");
+            err_msg = std::string(tool_name) + ": " + key_name + " must be an array of strings";
+            return false;
+        }
+        if (max_items > 0 && av->array_val.size() > max_items) {
+            err_msg = std::string(tool_name) + ": " + key_name + " exceeds maximum item count";
+            return false;
         }
         for (const auto& item : av->array_val) {
-            if (!item.is_string() || has_nul(item.string_val)) {
-                return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                                    std::string(tool_name) + ": every arg must be a valid string without NUL");
+            if (!item.is_string() || has_nul(item.string_val) || item.string_val.size() > 65536u) {
+                err_msg = std::string(tool_name) + ": " + key_name + " elements must be strings <= 64 KiB without NUL";
+                return false;
             }
-            if (is_spoof_cli_flag(item.string_val)) {
-                return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                                    "SEC REFUSED: caller identity flags (--as/--from/--ai) are server-pinned");
+            if (check_spoof_flags && (is_spoof_cli_flag(item.string_val) || has_spoof_word_in_text(item.string_val))) {
+                err_msg = "SEC REFUSED: caller identity flags (--as/--actor/--ai/--from/--caller) are server-pinned";
+                return false;
             }
-            extra_args.push_back(item.string_val);
+            out_vec.push_back(item.string_val);
         }
+        return true;
+    };
+
+    const std::string resolved_bin_dir = resolve_nova_bin_dir(dir, inherited_env);
+    const std::string grants_path = tool_grants_path(dir.server_dir, inherited_env);
+    const bool is_effective_admin = caller.is_admin && !caller.is_child;
+    std::string ai_project_dir;
+    if (dir.resolve_ai_project_dir) {
+        ai_project_dir = dir.resolve_ai_project_dir(caller);
     }
-    if (!action.empty() && (has_ctrl_or_nul(action) || is_spoof_cli_flag(action))) {
-        return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                            "SEC REFUSED: invalid or spoofed action");
+    if (ai_project_dir.empty() && !dir.ai_work_root_base.empty() && !caller.ai_name.empty()) {
+        ai_project_dir = dir.ai_work_root_base + "/" + caller.ai_name;
     }
 
-    int timeout_s = 120;
-    if (const JsonValue* tv = args.find("timeoutSeconds")) {
-        if (!tv->is_int() || tv->int_val < 1 || tv->int_val > 3600) {
-            return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
-                                "timeoutSeconds must be 1..3600");
-        }
-        timeout_s = static_cast<int>(tv->int_val);
-    }
-
+    NovaBridgeFinishKind finish_kind = NovaBridgeFinishKind::GenericHelper;
     std::string bin_name;
     std::vector<std::string> cli_argv;
+    std::vector<std::string> extra_clean_env;
+    std::vector<std::pair<std::string, std::string>> secret_env;
+    std::vector<std::string> net_tcp_ports;
+    std::string working_dir;
+    std::string stdin_payload;
+    std::string policy_action = action;
     bool writes = false;
 
     if (tool_name == "nexus_tools") {
-        PolicyQuery pq{caller, "nexus_tools", action.empty() ? "help" : action, "nova-tools", false, args};
-        const PolicyDecision dec = policy.evaluate(pq);
-        if (!dec.allowed) return make_refusal(action, "nova-tools", dec.capability, dec.domain, {}, dec.reason);
-        return make_ok(action.empty() ? "help" : action, "nova-tools", dec.capability, dec.domain, {},
-                       "HostNovaBridge active: nova-bus, nova-cairn, nova-config, nova-fleet, nova-go-cache-clean, "
-                       "nova-reserve, nova-roadmap, nova-sandbox, nova-secrets, nova-sprint (server-pinned --as " +
-                       caller.ai_name + ")");
+        static const std::set<std::string_view> kActions = {
+            "catalog", "help", "plays", "show", "schema", "plan", "check", "probe",
+        };
+        static const std::set<std::string_view> kFamilies = {
+            "bus", "cairn", "config", "fleet", "go-cache-clean", "reserve", "roadmap", "sandbox", "secrets", "sprint",
+        };
+        if (!kActions.count(action)) {
+            return immediate(make_refusal(action, "nova-tools", "bridge.nexus_tools", caller.access_domain(), {},
+                                          "nexus_tools: unknown action '" + action + "'"));
+        }
+        if (const JsonValue* fv = args.find("full"); fv != nullptr && !fv->is_bool()) {
+            return immediate(make_refusal(action, "nova-tools", "bridge.nexus_tools", caller.access_domain(), {},
+                                          "nexus_tools: full must be a boolean"));
+        }
+        std::string family, name_arg;
+        if (const JsonValue* tv = args.find("tool"); tv != nullptr) {
+            if (!tv->is_string() || !kFamilies.count(tv->string_val)) {
+                return immediate(make_refusal(action, "nova-tools", "bridge.nexus_tools", caller.access_domain(), {},
+                                              "nexus_tools: invalid tool family"));
+            }
+            family = tv->string_val;
+        }
+        if (const JsonValue* nv = args.find("name"); nv != nullptr) {
+            if (!nv->is_string() || has_ctrl_or_nul(nv->string_val) ||
+                is_spoof_cli_flag(nv->string_val) || has_spoof_word_in_text(nv->string_val)) {
+                return immediate(make_refusal(action, "nova-tools", "bridge.nexus_tools", caller.access_domain(), {},
+                                              "nexus_tools: invalid name"));
+            }
+            name_arg = nv->string_val;
+        }
+        if (is_regular_executable(resolved_bin_dir + "/nexus-tools")) {
+            bin_name = "nexus-tools";
+            finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
+            cli_argv = {"mcp-call"};
+            stdin_payload = dump_json(strip_timeout_seconds_key(args));
+        } else {
+            PolicyQuery pq{caller, "nexus_tools", action, "nova-tools", false, args};
+            const PolicyDecision dec = policy.evaluate(pq);
+            if (!dec.allowed) {
+                return immediate(make_refusal(action, "nova-tools", dec.capability, dec.domain, {}, dec.reason));
+            }
+            return immediate(make_ok(
+                action, "nova-tools", dec.capability, dec.domain, {},
+                "HostNovaBridge active: nova-bus, nova-cairn, nova-config, nova-fleet, nova-go-cache-clean, "
+                "nova-reserve, nova-roadmap, nova-sandbox, nova-secrets, nova-sprint (caller " +
+                caller.ai_name + (family.empty() ? "" : ", family=" + family) +
+                (name_arg.empty() ? "" : ", name=" + name_arg) + ")"));
+        }
     } else if (tool_name == "nexus_bus_send") {
         bin_name = "nova-bus";
         writes = true;
+        policy_action = "send";
         std::vector<std::string> recipients;
         if (const JsonValue* tv = args.find("to")) {
             if (tv->is_string() && !tv->string_val.empty()) recipients.push_back(tv->string_val);
@@ -1347,151 +1684,931 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         args.get_string("body", body);
         args.get_string("re", re_id);
         if (recipients.empty() || subject.empty() || body.empty() || has_ctrl_or_nul(subject) || has_nul(body)) {
-            return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
-                                "nexus_bus_send requires valid to, subject, and body");
+            return immediate(make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
+                                          "nexus_bus_send requires valid to, subject, and body"));
         }
         cli_argv = {"send", "--as", caller.ai_name};
         for (const auto& r : recipients) {
-            if (has_ctrl_or_nul(r) || is_spoof_cli_flag(r)) {
-                return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
-                                    "nexus_bus_send: invalid recipient");
+            if (has_ctrl_or_nul(r) || is_spoof_cli_flag(r) || has_spoof_word_in_text(r)) {
+                return immediate(make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
+                                              "nexus_bus_send: invalid recipient"));
             }
             cli_argv.emplace_back("--to");
             cli_argv.push_back(r);
         }
         if (!re_id.empty()) {
-            if (has_ctrl_or_nul(re_id) || is_spoof_cli_flag(re_id)) {
-                return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
-                                    "nexus_bus_send: invalid re id");
+            if (has_ctrl_or_nul(re_id) || is_spoof_cli_flag(re_id) || has_spoof_word_in_text(re_id)) {
+                return immediate(make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
+                                              "nexus_bus_send: invalid re id"));
             }
             cli_argv.emplace_back("--re");
             cli_argv.push_back(re_id);
         }
         cli_argv.push_back(subject);
         cli_argv.push_back(body);
+        push_unique_port(net_tcp_ports, redis_port_from_env(inherited_env));
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_BUS_PASSWORD");
     } else if (tool_name == "nexus_bus_status") {
         bin_name = "nova-bus";
-        if (action == "hook") {
-            return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
-                                "SEC REFUSED: nova-bus hook is managed by nexus server, never an AI call");
+        std::vector<std::string> extra_args;
+        std::string arr_err;
+        if (!parse_checked_string_array("args", extra_args, true, 64, arr_err)) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {}, arr_err));
         }
-        split_ws_words(action, cli_argv);
-        if (cli_argv.empty() || (cli_argv[0] != "who" && cli_argv[0] != "pending" && cli_argv[0] != "show")) {
-            return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
-                                "nexus_bus_status: action must be who, pending, or show");
+        if (!action_words.empty() && action_words[0] == "hook") {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
+                                          "SEC REFUSED: nova-bus hook is managed by nexus server, never an AI call"));
         }
-        if (cli_argv[0] == "pending") {
+        if (action_words.empty() || (action_words[0] != "who" && action_words[0] != "pending" && action_words[0] != "show")) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
+                                          "nexus_bus_status: action must be who, pending, or show"));
+        }
+        policy_action = action_words[0];
+        cli_argv.push_back(action_words[0]);
+        if (action_words[0] == "pending") {
             cli_argv.emplace_back("--as");
             cli_argv.push_back(caller.ai_name);
         }
+        cli_argv.insert(cli_argv.end(), action_words.begin() + 1, action_words.end());
         std::string msg_id;
         if (args.get_string("id", msg_id) && !msg_id.empty()) {
-            if (has_ctrl_or_nul(msg_id) || is_spoof_cli_flag(msg_id)) {
-                return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {}, "invalid id");
+            if (has_ctrl_or_nul(msg_id) || is_spoof_cli_flag(msg_id) || has_spoof_word_in_text(msg_id)) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {}, "invalid id"));
             }
             cli_argv.push_back(msg_id);
         }
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        push_unique_port(net_tcp_ports, redis_port_from_env(inherited_env));
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_BUS_PASSWORD");
     } else if (tool_name == "nexus_sprint") {
+        // v1.0.80 tools/sprint/main.go: action (1-3 lowercase words), args (<=256), stdin (wake only), full (bool).
+        // Places `--as <caller.ai_name>` AFTER args (except cold help/version), and connects to PG + Redis.
         bin_name = "nova-sprint";
-        if (action.empty() && !extra_args.empty()) {
-            action = extra_args.front();
-            extra_args.erase(extra_args.begin());
+        if (!match_sprint_verb(action)) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                          "\"" + action + "\" is not a nova-sprint verb: one to three lowercase words, as nova-sprint help lists them"));
         }
-        if (action.empty()) action = "help";
-        split_ws_words(action, cli_argv);
-        if (!cli_argv.empty() && (cli_argv[0] == "run" || cli_argv[0] == "worker" || cli_argv[0] == "dash")) {
-            return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
-                                "SEC REFUSED: nova-sprint " + cli_argv[0] + " is a server service, never an AI call");
+        const std::string& verb0 = action_words[0];
+        if (verb0 == "run" || verb0 == "worker" || verb0 == "dash") {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                          "run, worker and dash are the server's services"));
         }
-        writes = (action != "help" && action != "version" && action != "show" && action != "queue" && action != "read");
+        if (const JsonValue* fv = args.find("full"); fv != nullptr && !fv->is_bool()) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                          "nexus_sprint: full must be a boolean"));
+        }
+        std::vector<std::string> extra_args;
+        std::string arr_err;
+        if (!parse_checked_string_array("args", extra_args, true, 256, arr_err)) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {}, arr_err));
+        }
+        for (const std::string& a : extra_args) {
+            if (a == "--") {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                              "-- is refused: nova-sprint's flags go anywhere in the arguments"));
+            }
+            std::size_t d = 0;
+            while (d < a.size() && a[d] == '-') ++d;
+            if (d > 0 && std::string_view(a).substr(d).rfind("internal", 0) == 0) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                              a + " is nova-sprint's own internal mode, not a verb"));
+            }
+        }
+        if (const JsonValue* sv = args.find("stdin"); sv != nullptr) {
+            if (!sv->is_string() || has_nul(sv->string_val) || sv->string_val.size() > 1048576u) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                              "nexus_sprint: stdin must be a string <= 1 MiB without NUL"));
+            }
+            if (action != "wake") {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                              "stdin is only for wake (the bus message it reads), not " + action));
+            }
+            stdin_payload = sv->string_val;
+        }
+        // Confine non-admin host file flags (--brief-file, --out, --file) inside the AI's own work directory.
+        if (!is_effective_admin && !ai_project_dir.empty()) {
+            const std::string clean_proj = std::filesystem::path(ai_project_dir).lexically_normal().generic_string();
+            for (std::size_t i = 0; i < extra_args.size(); ++i) {
+                std::string& a = extra_args[i];
+                std::size_t d = 0;
+                while (d < a.size() && a[d] == '-') ++d;
+                const std::string_view rest = std::string_view(a).substr(d);
+                const std::size_t eq = rest.find('=');
+                const std::string_view fname = (eq == std::string_view::npos) ? rest : rest.substr(0, eq);
+                if (d > 0 && (fname == "brief-file" || fname == "out" || fname == "file")) {
+                    auto confine_one = [&](std::string& val) -> bool {
+                        if (val.empty() || val == "-" || has_path_part(val, "..") || val.rfind("file:", 0) == 0 || val.front() == '~') {
+                            return val == "-";
+                        }
+                        const std::filesystem::path resolved = std::filesystem::path(val).is_absolute()
+                            ? std::filesystem::path(val).lexically_normal()
+                            : (std::filesystem::path(clean_proj) / val).lexically_normal();
+                        const std::string gs = resolved.generic_string();
+                        if (gs != clean_proj && !(gs.size() > clean_proj.size() &&
+                                                  gs.rfind(clean_proj + "/", 0) == 0)) {
+                            return false;
+                        }
+                        val = gs;
+                        return true;
+                    };
+                    if (eq != std::string_view::npos) {
+                        std::string v(rest.substr(eq + 1));
+                        if (!confine_one(v)) {
+                            return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                                          "SEC REFUSED: nova-sprint file path must lie inside caller workspace"));
+                        }
+                        a = std::string(a.substr(0, d + eq + 1)) + v;
+                    } else if (i + 1 < extra_args.size()) {
+                        if (!confine_one(extra_args[i + 1])) {
+                            return immediate(make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                                          "SEC REFUSED: nova-sprint file path must lie inside caller workspace"));
+                        }
+                        ++i;
+                    }
+                }
+            }
+        }
+        cli_argv = action_words;
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         if (action != "help" && action != "version") {
             cli_argv.emplace_back("--as");
             cli_argv.push_back(caller.ai_name);
         }
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        if (!ai_project_dir.empty()) working_dir = ai_project_dir;
+        extra_clean_env.push_back("NOVA_SPRINT_AS=" + caller.ai_name);
+        extra_clean_env.emplace_back("NOVA_SPRINT_BUS_OWNER=nexus-server");
+        policy_action = action;
+        writes = (verb0 != "help" && verb0 != "version" && verb0 != "show" && verb0 != "queue" && verb0 != "read" && verb0 != "check" && verb0 != "next");
+        push_unique_port(net_tcp_ports, sprint_port_from_env(inherited_env));
+        push_unique_port(net_tcp_ports, pg_port_from_env(inherited_env));
+        push_unique_port(net_tcp_ports, redis_port_from_env(inherited_env));
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_DSN");
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_PASSWORD");
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_BUS_PASSWORD");
     } else if (tool_name == "nexus_cairn") {
-        bin_name = "nova-cairn";
-        if (action.empty() && !extra_args.empty()) {
-            action = extra_args.front();
-            extra_args.erase(extra_args.begin());
+        // v1.0.80 tools/cairn/call.go: typed fields, zero network, --as omitted.
+        static const std::set<std::string_view> kCairnActions = {
+            "append", "receipt", "index", "search", "open", "stats", "check",
+            "verify", "document-search", "self-talk", "version", "import",
+        };
+        if (!kCairnActions.count(action)) {
+            return immediate(make_refusal(action, "nova-cairn", "bridge.nexus_cairn", caller.access_domain(), {},
+                                          "unknown note action \"" + action + "\""));
         }
-        if (action == "check" || action == "search" || action == "stats" || action == "verify") {
-            cli_argv = {"memory", action};
-        } else if (action == "document-search") {
-            cli_argv = {"memory", "search"};
+        std::string entry, text, query, links;
+        auto read_opt_str = [&](const char* k, std::string& dst, std::size_t max_len, bool check_spoof) -> bool {
+            const JsonValue* v = args.find(k);
+            if (v == nullptr) return true;
+            if (!v->is_string() || has_nul(v->string_val) || v->string_val.size() > max_len) return false;
+            if (check_spoof && (is_spoof_cli_flag(v->string_val) || has_spoof_word_in_text(v->string_val))) return false;
+            dst = v->string_val;
+            return true;
+        };
+        if (!read_opt_str("entry", entry, 256u, true) ||
+            !read_opt_str("links", links, 32u, true) ||
+            !read_opt_str("query", query, 16384u, true) ||
+            !read_opt_str("text", text, 1048576u, false)) {
+            return immediate(make_refusal(action, "nova-cairn", "bridge.nexus_cairn", caller.access_domain(), {},
+                                          "SEC REFUSED: invalid or spoofed nexus_cairn string argument"));
+        }
+        if (!links.empty() && links != "gate" && links != "info") {
+            return immediate(make_refusal(action, "nova-cairn", "bridge.nexus_cairn", caller.access_domain(), {},
+                                          "nexus_cairn: links must be 'gate' or 'info'"));
+        }
+        int limit_val = -1;
+        if (const JsonValue* lv = args.find("limit"); lv != nullptr) {
+            if (!lv->is_int() || lv->int_val < 1 || lv->int_val > 100) {
+                return immediate(make_refusal(action, "nova-cairn", "bridge.nexus_cairn", caller.access_domain(), {},
+                                              "nexus_cairn: limit must be an integer in 1..100"));
+            }
+            limit_val = static_cast<int>(lv->int_val);
+        }
+        std::vector<std::string> coverage, frontmatter, exclude, exempt;
+        std::string arr_err;
+        if (!parse_checked_string_array("coverage", coverage, true, 128, arr_err) ||
+            !parse_checked_string_array("frontmatter", frontmatter, true, 128, arr_err) ||
+            !parse_checked_string_array("exclude", exclude, true, 128, arr_err) ||
+            !parse_checked_string_array("exempt", exempt, true, 128, arr_err)) {
+            return immediate(make_refusal(action, "nova-cairn", "bridge.nexus_cairn", caller.access_domain(), {}, arr_err));
+        }
+        if (const JsonValue* fv = args.find("files"); fv != nullptr) {
+            if (!fv->is_object()) {
+                return immediate(make_refusal(action, "nova-cairn", "bridge.nexus_cairn", caller.access_domain(), {},
+                                              "nexus_cairn: files must be an object mapping relative paths to Markdown text"));
+            }
+            for (const auto& [fk, fval] : fv->object_val) {
+                if (fk.empty() || has_ctrl_or_nul(fk) || fk.front() == '/' || has_path_part(fk, "..") ||
+                    is_spoof_cli_flag(fk) || !fval.is_string() || has_nul(fval.string_val)) {
+                    return immediate(make_refusal(action, "nova-cairn", "bridge.nexus_cairn", caller.access_domain(), {},
+                                                  "nexus_cairn: invalid files entry"));
+                }
+            }
+        }
+
+        std::string store_dir;
+        if (!ai_project_dir.empty()) {
+            store_dir = ai_project_dir + "/cairns";
+        } else if (!dir.server_dir.empty()) {
+            store_dir = dir.server_dir + "/cairns";
         } else {
-            split_ws_words(action.empty() ? "index" : action, cli_argv);
+            std::string h = find_env_val(inherited_env, "HOME");
+            if (h.empty()) h = "/tmp";
+            store_dir = h + "/.nexus/cairns";
         }
-        writes = (action == "open" || action == "append");
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        std::string sess_id = caller.session_id.empty() ? std::string("notes") : caller.session_id;
+        for (char& ch : sess_id) {
+            if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                  (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) {
+                ch = '_';
+            }
+        }
+
+        if (is_regular_executable(resolved_bin_dir + "/nexus-cairn")) {
+            bin_name = "nexus-cairn";
+            finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
+            cli_argv = {"mcp-call", store_dir, sess_id};
+            stdin_payload = dump_json(strip_timeout_seconds_key(args));
+        } else {
+            bin_name = "nova-cairn";
+            if ((action == "append" || action == "receipt") && entry.empty()) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {},
+                                              "nexus_cairn: " + action + " requires entry"));
+            }
+            if (action == "append" && (text.empty() || text.size() > 65536u)) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {},
+                                              "note text must be between 1 and 65536 bytes"));
+            }
+            if (action == "search" && query.empty()) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {},
+                                              "provide search terms"));
+            }
+            if (action == "open") {
+                cli_argv = {"open", "--store", store_dir, "--session", sess_id};
+            } else if (action == "append") {
+                cli_argv = {"append", "--store", store_dir, "--session", sess_id, "--entry", entry, "--file", "-"};
+                stdin_payload = text;
+            } else if (action == "receipt") {
+                cli_argv = {"receipt", "--store", store_dir, "--session", sess_id, "--entry", entry, "--text"};
+            } else if (action == "index") {
+                cli_argv = {"index", "--store", store_dir, "--session", sess_id};
+                if (limit_val > 0) {
+                    cli_argv.emplace_back("--max");
+                    cli_argv.push_back(std::to_string(limit_val));
+                }
+            } else if (action == "search" || action == "document-search") {
+                cli_argv = {"memory", "search", "--root", store_dir};
+                for (const std::string& ex : exclude) { cli_argv.emplace_back("--exclude"); cli_argv.push_back(ex); }
+                if (limit_val > 0) { cli_argv.emplace_back("--k"); cli_argv.push_back(std::to_string(limit_val)); }
+                std::vector<std::string> qwords;
+                split_ws_words(query, qwords);
+                cli_argv.insert(cli_argv.end(), qwords.begin(), qwords.end());
+            } else if (action == "check") {
+                cli_argv = {"memory", "check", "--root", store_dir};
+                for (const std::string& ex : exclude) { cli_argv.emplace_back("--exclude"); cli_argv.push_back(ex); }
+                if (limit_val > 0) { cli_argv.emplace_back("--k"); cli_argv.push_back(std::to_string(limit_val)); }
+                cli_argv.emplace_back("-");
+                stdin_payload = text;
+            } else if (action == "stats") {
+                cli_argv = {"memory", "stats", "--root", store_dir};
+                for (const std::string& ex : exclude) { cli_argv.emplace_back("--exclude"); cli_argv.push_back(ex); }
+            } else if (action == "verify") {
+                cli_argv = {"memory", "verify", "--root", store_dir, "--links", links.empty() ? "gate" : links};
+                for (const std::string& c : coverage) { cli_argv.emplace_back("--coverage"); cli_argv.push_back(c); }
+                for (const std::string& f : frontmatter) { cli_argv.emplace_back("--frontmatter"); cli_argv.push_back(f); }
+                for (const std::string& ex : exclude) { cli_argv.emplace_back("--exclude"); cli_argv.push_back(ex); }
+                for (const std::string& em : exempt) { cli_argv.emplace_back("--exempt"); cli_argv.push_back(em); }
+            } else if (action == "self-talk") {
+                cli_argv = {"self-talk", "-"};
+                stdin_payload = text;
+            } else if (action == "version") {
+                cli_argv = {"version"};
+            } else {
+                cli_argv = {action, "--store", store_dir};
+            }
+        }
+        if (!ai_project_dir.empty()) working_dir = ai_project_dir;
+        policy_action = action;
+        writes = (action == "open" || action == "append" || action == "import");
     } else if (tool_name == "nexus_config") {
         bin_name = "nova-config";
+        std::vector<std::string> extra_args;
+        std::string arr_err;
+        if (!parse_checked_string_array("args", extra_args, true, 64, arr_err)) {
+            return immediate(make_refusal("friend watch", bin_name, "bridge.nexus_config", caller.access_domain(), {}, arr_err));
+        }
         for (const auto& arg : extra_args) {
             if (arg == "add" || arg == "set" || arg == "remove") writes = true;
             if (nova_config_server_flag(arg)) {
-                return make_refusal("friend watch", bin_name, "bridge.nexus_config", caller.access_domain(), {},
-                                    "nova-config: --pg, --actor and --output are set by nexus, never by an AI");
+                return immediate(make_refusal("friend watch", bin_name, "bridge.nexus_config", caller.access_domain(), {},
+                                              "nova-config: --pg, --actor and --output are set by nexus, never by an AI"));
             }
         }
+        policy_action = "friend watch";
         cli_argv = {"friend", "watch", "--as", caller.ai_name};
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        push_unique_port(net_tcp_ports, pg_port_from_env(inherited_env));
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_DSN");
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_PASSWORD");
     } else if (tool_name == "nexus_fleet") {
+        // v1.0.80 tools/nova/args.go fleetCommand: action, args, secrets, timeoutSeconds; NO --as.
         bin_name = "nova-fleet";
-        split_ws_words(action.empty() ? "help" : action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action != "help" && action != "plays" && action != "show" && action != "check" && action != "health");
+        finish_kind = NovaBridgeFinishKind::NovaExitPrefix;
+        if (!match_fleet_verb_or_play(action)) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
+                                          "nexus-nova: fleet: action: a nova-fleet verb or play name (plays, show, check, rented, up, help, or a play from plays)"));
+        }
+        std::vector<std::string> fleet_args;
+        std::string arr_err;
+        if (!parse_checked_string_array("args", fleet_args, true, 512, arr_err)) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {}, arr_err));
+        }
+        std::vector<std::string> raw_secrets, secret_names;
+        if (!parse_checked_string_array("secrets", raw_secrets, true, 64, arr_err)) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {}, arr_err));
+        }
+        for (const std::string& sn : raw_secrets) {
+            if (!valid_secret_name(sn)) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
+                                              "nexus-nova: fleet: secrets: a secret's name is letters, digits and _ (as nexus_secrets names lists it)"));
+            }
+            if (std::find(secret_names.begin(), secret_names.end(), sn) == secret_names.end()) {
+                secret_names.push_back(sn);
+            }
+        }
+        const bool ro = secret_names.empty() && read_only_fleet(action, fleet_args);
+        writes = !ro;
+        if (writes && !is_effective_admin) {
+            if (!tool_grants_allow(grants_path, caller.ai_name, "fleet.run")) {
+                return immediate(make_refusal(
+                    action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
+                    "only plays, show, check, rented and help, with their own arguments, run without the admin mark; this call " +
+                        capability_refusal(grants_path, caller.ai_name, "fleet.run")));
+            }
+            if (!secret_names.empty() && !tool_grants_allow(grants_path, caller.ai_name, "secrets.exec")) {
+                for (const std::string& sn : secret_names) {
+                    if (!tool_grants_allow(grants_path, caller.ai_name, "secrets.exec-name." + sn)) {
+                        return immediate(make_refusal(
+                            action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
+                            "secrets: a play handed secrets " +
+                                capability_refusal(grants_path, caller.ai_name, "secrets.exec")));
+                    }
+                }
+            }
+        }
+        policy_action = action;
+        cli_argv.push_back(action);
+        cli_argv.insert(cli_argv.end(), fleet_args.begin(), fleet_args.end());
+        extra_clean_env.emplace_back("TZ=UTC");
+        push_unique_port(net_tcp_ports, "443");
+        push_unique_port(net_tcp_ports, pg_port_from_env(inherited_env));
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_DSN");
+        push_redactable_env_secret(secret_env, inherited_env, "NOVA_PG_PASSWORD");
     } else if (tool_name == "nexus_reserve") {
-        bin_name = "nova-reserve"; split_ws_words(action.empty() ? "status" : action, cli_argv);
-        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "set" || action == "run");
+        // v1.0.80 tools/reserve: status, acquire, renew, release, set, run, sandbox; NO --as.
+        static const std::set<std::string_view> kReserveActions = {
+            "status", "acquire", "renew", "release", "set", "run", "sandbox",
+        };
+        if (!kReserveActions.count(action)) {
+            return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                          "nexus_reserve: unknown action '" + action + "'"));
+        }
+        std::vector<std::string> run_argv;
+        std::string arr_err;
+        if (!parse_checked_string_array("argv", run_argv, true, 512, arr_err)) {
+            return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {}, arr_err));
+        }
+        auto read_bounded_int = [&](const char* k, int lo, int hi, std::optional<int>& dst) -> bool {
+            const JsonValue* v = args.find(k);
+            if (v == nullptr) return true;
+            if (!v->is_int() || v->int_val < lo || v->int_val > hi) return false;
+            dst = static_cast<int>(v->int_val);
+            return true;
+        };
+        std::optional<int> seconds_v, wait_v, slots_v, minutes_v;
+        if (!read_bounded_int("seconds", 1, 7200, seconds_v) ||
+            !read_bounded_int("waitSeconds", 0, 3600, wait_v) ||
+            !read_bounded_int("slots", 1, 1024, slots_v) ||
+            !read_bounded_int("minutes", 1, 120, minutes_v)) {
+            return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                          "nexus_reserve: integer field out of bounds"));
+        }
+        bool exclusive_v = false;
+        if (const JsonValue* ev = args.find("exclusive"); ev != nullptr) {
+            if (!ev->is_bool()) {
+                return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                              "nexus_reserve: exclusive must be a boolean"));
+            }
+            exclusive_v = ev->bool_val;
+        }
+        std::string lease_v;
+        if (const JsonValue* lv = args.find("lease"); lv != nullptr) {
+            if (!lv->is_string() || has_ctrl_or_nul(lv->string_val) ||
+                is_spoof_cli_flag(lv->string_val) || has_spoof_word_in_text(lv->string_val)) {
+                return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                              "nexus_reserve: invalid lease token"));
+            }
+            lease_v = lv->string_val;
+        }
+        if ((action == "run" || action == "sandbox") && run_argv.empty()) {
+            return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                          "nexus_reserve: " + action + " requires non-empty argv"));
+        }
+        if ((action == "renew" || action == "release") && lease_v.empty()) {
+            return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                          "nexus_reserve: " + action + " requires lease"));
+        }
+        if (action == "set" && !slots_v.has_value()) {
+            return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                          "nexus_reserve: set requires slots"));
+        }
+        writes = (action != "status");
+        if (action == "set" && !is_effective_admin &&
+            !tool_grants_allow(grants_path, caller.ai_name, "reserve.set") &&
+            !tool_grants_allow(grants_path, caller.ai_name, "fleet.run")) {
+            return immediate(make_refusal(action, "nova-reserve", "bridge.nexus_reserve", caller.access_domain(), {},
+                                          capability_refusal(grants_path, caller.ai_name, "reserve.set")));
+        }
+        policy_action = action;
+
+        if (is_regular_executable(resolved_bin_dir + "/nexus-reserve") && !dir.server_dir.empty()) {
+            bin_name = "nexus-reserve";
+            finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
+            std::string sess_id = caller.session_id.empty() ? std::string("default") : caller.session_id;
+            for (char& ch : sess_id) {
+                if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                      (ch >= '0' && ch <= '9') || ch == '-' || ch == '_')) {
+                    ch = '_';
+                }
+            }
+            cli_argv = {"mcp-call", dir.server_dir + "/reservations/" + sess_id};
+            if (!ai_project_dir.empty()) {
+                cli_argv.push_back(ai_project_dir);
+                if (is_effective_admin) cli_argv.emplace_back("--admin");
+            }
+            stdin_payload = dump_json(strip_timeout_seconds_key(args));
+        } else {
+            bin_name = "nova-reserve";
+            cli_argv.push_back(action);
+            if (action == "set") {
+                cli_argv.push_back(std::to_string(*slots_v));
+            } else if (action == "acquire") {
+                if (slots_v.has_value()) { cli_argv.emplace_back("--slots"); cli_argv.push_back(std::to_string(*slots_v)); }
+                if (minutes_v.has_value()) { cli_argv.emplace_back("--minutes"); cli_argv.push_back(std::to_string(*minutes_v)); }
+                if (exclusive_v) cli_argv.emplace_back("--exclusive");
+            } else if (action == "renew") {
+                cli_argv.push_back(lease_v);
+                if (minutes_v.has_value()) { cli_argv.emplace_back("--minutes"); cli_argv.push_back(std::to_string(*minutes_v)); }
+            } else if (action == "release") {
+                cli_argv.push_back(lease_v);
+            } else if (action == "run" || action == "sandbox") {
+                if (slots_v.has_value()) { cli_argv.emplace_back("--slots"); cli_argv.push_back(std::to_string(*slots_v)); }
+                if (wait_v.has_value()) { cli_argv.emplace_back("--wait-seconds"); cli_argv.push_back(std::to_string(*wait_v)); }
+                if (seconds_v.has_value()) { cli_argv.emplace_back("--seconds"); cli_argv.push_back(std::to_string(*seconds_v)); }
+                cli_argv.emplace_back("--");
+                cli_argv.insert(cli_argv.end(), run_argv.begin(), run_argv.end());
+            }
+            push_unique_port(net_tcp_ports, redis_port_from_env(inherited_env));
+            push_redactable_env_secret(secret_env, inherited_env, "NOVA_BUS_PASSWORD");
+        }
+        if (!ai_project_dir.empty()) working_dir = ai_project_dir;
     } else if (tool_name == "nexus_sandbox") {
-        bin_name = "nova-sandbox"; split_ws_words(action.empty() ? "check" : action, cli_argv);
-        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "run");
+        // v1.0.80 tools/nova/args.go sandboxCommand: run, check, probe, help; NO --as.
+        bin_name = is_regular_executable(resolved_bin_dir + "/nexus-sandbox") ? "nexus-sandbox" : "nova-sandbox";
+        finish_kind = NovaBridgeFinishKind::NovaExitPrefix;
+        std::string topic;
+        if (const JsonValue* tpv = args.find("topic"); tpv != nullptr) {
+            if (!tpv->is_string() || has_ctrl_or_nul(tpv->string_val) || tpv->string_val.size() > 65536u ||
+                is_spoof_cli_flag(tpv->string_val) || has_spoof_word_in_text(tpv->string_val)) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {},
+                                              "nexus-nova: sandbox: invalid topic"));
+            }
+            topic = tpv->string_val;
+        }
+        bool net_deny = false, gpu = false;
+        if (const JsonValue* nd = args.find("netDeny"); nd != nullptr) {
+            if (!nd->is_bool()) return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {}, "nexus-nova: sandbox: netDeny must be a boolean"));
+            net_deny = nd->bool_val;
+        }
+        if (const JsonValue* gp = args.find("gpu"); gp != nullptr) {
+            if (!gp->is_bool()) return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {}, "nexus-nova: sandbox: gpu must be a boolean"));
+            gpu = gp->bool_val;
+        }
+        std::vector<std::string> reads, writes_dirs, net_allow, pass_env, run_argv;
+        std::string arr_err;
+        if (!parse_checked_string_array("read", reads, true, 128, arr_err) ||
+            !parse_checked_string_array("write", writes_dirs, true, 128, arr_err) ||
+            !parse_checked_string_array("netAllow", net_allow, true, 128, arr_err) ||
+            !parse_checked_string_array("env", pass_env, true, 128, arr_err) ||
+            !parse_checked_string_array("argv", run_argv, true, 512, arr_err)) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {}, arr_err));
+        }
+        const bool has_wall_opts = !reads.empty() || !writes_dirs.empty() || net_deny || !net_allow.empty() || gpu || !pass_env.empty();
+        if (action == "check" || action == "probe" || action == "help") {
+            if (has_wall_opts || !run_argv.empty() || (!topic.empty() && action != "help")) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {},
+                                              "nexus-nova: sandbox: " + action + " takes no wall or argv (topic only with help)"));
+            }
+            cli_argv.push_back(action);
+            if (!topic.empty()) cli_argv.push_back(topic);
+            writes = false;
+        } else if (action == "run") {
+            if (run_argv.empty()) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {},
+                                              "nexus-nova: sandbox: run needs argv: the command and its arguments"));
+            }
+            if (!topic.empty()) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {},
+                                              "nexus-nova: sandbox: topic is only for help"));
+            }
+            if (reads.empty() && writes_dirs.empty()) {
+                if (ai_project_dir.empty() || !std::filesystem::path(ai_project_dir).is_absolute()) {
+                    return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {},
+                                                  "nexus-nova: sandbox: run needs a directory to run in: give \"read\": [\"<a directory inside your wall, such as your work directory>\"]"));
+                }
+                reads.push_back(ai_project_dir);
+            }
+            for (const std::string& d : reads) {
+                if (!std::filesystem::path(d).is_absolute() || has_path_part(d, "..")) {
+                    return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {},
+                                                  "nexus-nova: sandbox: read paths must be clean absolute directories"));
+                }
+                cli_argv.emplace_back("--read");
+                cli_argv.push_back(d);
+            }
+            for (const std::string& d : writes_dirs) {
+                if (!std::filesystem::path(d).is_absolute() || has_path_part(d, "..")) {
+                    return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {},
+                                                  "nexus-nova: sandbox: write paths must be clean absolute directories"));
+                }
+                cli_argv.emplace_back("--write");
+                cli_argv.push_back(d);
+            }
+            if (net_deny) cli_argv.emplace_back("--net-deny");
+            for (const std::string& h : net_allow) {
+                cli_argv.emplace_back("--net-allow");
+                cli_argv.push_back(h);
+            }
+            if (gpu) cli_argv.emplace_back("--gpu");
+            for (const std::string& n : pass_env) {
+                cli_argv.emplace_back("--env");
+                cli_argv.push_back(n);
+            }
+            cli_argv.emplace_back("--");
+            cli_argv.insert(cli_argv.end(), run_argv.begin(), run_argv.end());
+            working_dir = !writes_dirs.empty() ? writes_dirs.front() : reads.front();
+            writes = !writes_dirs.empty();
+        } else {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_sandbox", caller.access_domain(), {},
+                                          "nexus-nova: sandbox: action: run, check, probe or help"));
+        }
+        policy_action = action;
     } else if (tool_name == "nexus_roadmap") {
-        bin_name = "nova-roadmap"; split_ws_words(action.empty() ? "check" : action, cli_argv);
-        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "render");
+        // v1.0.80 tools/roadmap/call.go: example, render, check, help, version; NO --as, zero network.
+        static const std::set<std::string_view> kRoadmapActions = {
+            "example", "render", "check", "help", "version",
+        };
+        if (!kRoadmapActions.count(action)) {
+            return immediate(make_refusal(action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                                          "unknown roadmap action"));
+        }
+        std::string topic, data_s, page_s, data_path, page_path, source_s;
+        bool has_data = false, has_page = false, has_evidence = false;
+        auto read_rm_str = [&](const char* k, std::string& dst, bool& present, std::size_t max_len, bool check_spoof) -> bool {
+            present = false;
+            const JsonValue* v = args.find(k);
+            if (v == nullptr) return true;
+            if (!v->is_string() || has_nul(v->string_val) || v->string_val.size() > max_len) return false;
+            if (check_spoof && (is_spoof_cli_flag(v->string_val) || has_spoof_word_in_text(v->string_val))) return false;
+            dst = v->string_val;
+            present = true;
+            return true;
+        };
+        bool dummy = false;
+        if (!read_rm_str("topic", topic, dummy, 64u, true) ||
+            !read_rm_str("data", data_s, has_data, 1048576u, false) ||
+            !read_rm_str("page", page_s, has_page, 1048576u, false) ||
+            !read_rm_str("dataPath", data_path, dummy, 4096u, true) ||
+            !read_rm_str("pagePath", page_path, dummy, 4096u, true) ||
+            !read_rm_str("source", source_s, dummy, 4096u, true)) {
+            return immediate(make_refusal(action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                                          "SEC REFUSED: invalid or spoofed nexus_roadmap string argument"));
+        }
+        if (!topic.empty()) {
+            if (action != "help") {
+                return immediate(make_refusal(action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                                              "topic is only valid with help"));
+            }
+            if (topic != "example" && topic != "render" && topic != "check" && topic != "form") {
+                return immediate(make_refusal(action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                                              "unknown roadmap help topic"));
+            }
+        }
+        for (const std::string& relp : {data_path, page_path}) {
+            if (!relp.empty() && (has_ctrl_or_nul(relp) || relp.front() == '/' || has_path_part(relp, ".."))) {
+                return immediate(make_refusal(action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                                              "SEC REFUSED: roadmap paths must be relative to the caller project without '..'"));
+            }
+        }
+        if (const JsonValue* ev = args.find("evidence"); ev != nullptr) {
+            if (!ev->is_object()) {
+                return immediate(make_refusal(action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                                              "nexus_roadmap: evidence must be an object mapping filenames to contents"));
+            }
+            has_evidence = !ev->object_val.empty();
+            for (const auto& [ek, eval] : ev->object_val) {
+                if (ek.empty() || has_ctrl_or_nul(ek) || ek.front() == '/' || has_path_part(ek, "..") ||
+                    is_spoof_cli_flag(ek) || !eval.is_string() || has_nul(eval.string_val)) {
+                    return immediate(make_refusal(action, "nova-roadmap", "bridge.nexus_roadmap", caller.access_domain(), {},
+                                                  "nexus_roadmap: invalid evidence entry"));
+                }
+            }
+        }
+
+        if (is_regular_executable(resolved_bin_dir + "/nexus-roadmap")) {
+            bin_name = "nexus-roadmap";
+            finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
+            cli_argv = {"mcp-call"};
+            if (!ai_project_dir.empty()) cli_argv.push_back(ai_project_dir);
+            stdin_payload = dump_json(strip_timeout_seconds_key(args));
+        } else {
+            bin_name = "nova-roadmap";
+            if (has_data || has_page || has_evidence) {
+                finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
+                cli_argv = {"mcp-call"};
+                if (!ai_project_dir.empty()) cli_argv.push_back(ai_project_dir);
+                stdin_payload = dump_json(strip_timeout_seconds_key(args));
+            } else {
+                cli_argv.push_back(action);
+                if (!topic.empty()) cli_argv.push_back(topic);
+                if (!data_path.empty()) { cli_argv.emplace_back("--data"); cli_argv.push_back(data_path); }
+                if (!page_path.empty()) { cli_argv.emplace_back("--page"); cli_argv.push_back(page_path); }
+                if (!source_s.empty()) { cli_argv.emplace_back("--source"); cli_argv.push_back(source_s); }
+            }
+        }
+        if (!ai_project_dir.empty()) working_dir = ai_project_dir;
+        policy_action = action;
+        writes = (action == "render" && !page_path.empty());
     } else if (tool_name == "nexus_go_cache_clean") {
+        // v1.0.80 tools/nova/args.go cacheCommand: action (clean|dry-run), cache (required Go build cache),
+        // ageMinutes, pressedMinutes, warnPercent, timeoutSeconds; settings passed via DISK_CLEAN_* env, NO --as.
         bin_name = "nova-go-cache-clean";
-        if (action == "dry-run") cli_argv.emplace_back("--dry-run");
-        else if (!action.empty() && action != "clean") split_ws_words(action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action != "dry-run");
+        finish_kind = NovaBridgeFinishKind::NovaExitPrefix;
+        if (action != "clean" && action != "dry-run") {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
+                                          "nexus-nova: go-cache-clean: action: clean, or dry-run to remove nothing and say WOULD"));
+        }
+        std::string raw_cache;
+        if (const JsonValue* cv = args.find("cache"); cv != nullptr) {
+            if (!cv->is_string()) {
+                return immediate(make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
+                                              "nexus-nova: go-cache-clean: cache must be a string"));
+            }
+            raw_cache = cv->string_val;
+        }
+        if (raw_cache.empty()) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
+                                          "nexus-nova: go-cache-clean: cache: the Go build cache to trim, as `go env GOCACHE` prints it"));
+        }
+        if (has_ctrl_or_nul(raw_cache) || raw_cache.size() > 65536u ||
+            is_spoof_cli_flag(raw_cache) || has_spoof_word_in_text(raw_cache)) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
+                                          "SEC REFUSED: invalid or spoofed cache path"));
+        }
+        std::string clean_cache;
+        const std::string cache_err = validate_go_build_cache_dir(raw_cache, clean_cache);
+        if (!cache_err.empty()) {
+            return immediate(make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
+                                          "Exit 2\n" + cache_err + "\n"));
+        }
+        extra_clean_env.push_back("DISK_CLEAN_CACHE=" + clean_cache);
+        if (action == "dry-run") {
+            extra_clean_env.emplace_back("DISK_CLEAN_DRY=1");
+        }
+        for (const auto& [jkey, ekey, maxv] : std::array<std::tuple<const char*, const char*, std::int64_t>, 3>{{
+                 {"ageMinutes", "DISK_CLEAN_AGE_MIN", INT64_MAX},
+                 {"pressedMinutes", "DISK_CLEAN_PRESSED_MIN", INT64_MAX},
+                 {"warnPercent", "DISK_WARN_PCT", 100},
+             }}) {
+            if (const JsonValue* iv = args.find(jkey); iv != nullptr) {
+                if (!iv->is_int() || iv->int_val < 0 || iv->int_val > maxv) {
+                    return immediate(make_refusal(action, bin_name, "bridge.nexus_go_cache_clean", caller.access_domain(), {},
+                                                  std::string("nexus-nova: go-cache-clean: ") + ekey + ": invalid integer"));
+                }
+                extra_clean_env.push_back(std::string(ekey) + "=" + std::to_string(iv->int_val));
+            }
+        }
+        extra_clean_env.emplace_back("TZ=UTC");
+        policy_action = action;
+        writes = (action == "clean");
     } else {
-        return make_refusal(action, "", "bridge.unknown", caller.access_domain(), {},
-                            "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'");
+        return immediate(make_refusal(action, "", "bridge.unknown", caller.access_domain(), {},
+                                      "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'"));
     }
 
-    PolicyQuery pq{caller, std::string(tool_name), action, bin_name, writes, args};
+    PolicyQuery pq{caller, std::string(tool_name), policy_action, bin_name, writes, args};
     const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) return make_refusal(action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason);
+    if (!dec.allowed) {
+        return immediate(make_refusal(policy_action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason));
+    }
 
-    const std::string bin_dir = resolve_nova_bin_dir(dir, inherited_env);
-    CommandSpec spec; spec.program = bin_dir + "/" + bin_name;
-    spec.argv.push_back(spec.program); spec.argv.insert(spec.argv.end(), cli_argv.begin(), cli_argv.end());
-    spec.env = clean_nova_bridge_env(inherited_env, caller);
+    NovaBridgePreparedCall prep;
+    prep.finish_kind = finish_kind;
+    prep.helper_name = bin_name;
+    prep.explicit_program_path = resolved_bin_dir + "/" + bin_name;
+    prep.working_directory = std::move(working_dir);
+    prep.argv_after_bin = std::move(cli_argv);
+    prep.clean_env = clean_nova_bridge_env(inherited_env, caller);
+    for (std::string& kv : extra_clean_env) prep.clean_env.push_back(std::move(kv));
+    prep.secret_env = std::move(secret_env);
+    prep.net_tcp_ports = std::move(net_tcp_ports);
+    prep.stdin_data = std::move(stdin_payload);
+    prep.timeout_seconds = timeout_s;
+    prep.capability = dec.capability;
+    prep.target = bin_name;
+    prep.action = policy_action;
+    prep.domain = dec.domain;
+    prep.key_names = dec.key_names;
+    return prep;
+}
 
-    const CommandOutput out = runner.run(spec, timeout_s, {});
+BrokerInfraResult finish_nova_bridge_call(const NovaBridgePreparedCall& prepared, const CommandOutput& out) {
+    if (prepared.has_immediate) return prepared.immediate;
+
+    if (prepared.finish_kind == NovaBridgeFinishKind::LocalConfigSidecar) {
+        const bool ok = out.spawn_error.empty() && !out.timed_out && out.exit_code == 0;
+        std::string text = out.stdout_text;
+        if (!ok) {
+            if (!out.spawn_error.empty()) text = "nexus_config: could not start the configured helper";
+            else if (out.timed_out) text = "nexus_config: helper timed out after 15 seconds";
+            else if (!out.stderr_text.empty()) text = out.stderr_text;
+            while (!text.empty() && text.back() == '\n') text.pop_back();
+        }
+        if (text.empty() && !ok) text = "nexus_config: helper exited with status " + std::to_string(out.exit_code);
+        return BrokerInfraResult{ok, false, text, prepared.capability, prepared.target, prepared.action,
+                                 prepared.domain, prepared.key_names};
+    }
+
+    if (prepared.finish_kind == NovaBridgeFinishKind::McpSidecarStderrOnFail) {
+        if (!out.spawn_error.empty()) {
+            return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + prepared.target + "): " + out.spawn_error,
+                                     prepared.capability, prepared.target, prepared.action,
+                                     prepared.domain, prepared.key_names};
+        }
+        if (out.timed_out) {
+            return BrokerInfraResult{false, false,
+                                     "Timed out after " + std::to_string(prepared.timeout_seconds) +
+                                         " s (the limit), killed: " + prepared.helper_name + " did not answer in time.",
+                                     prepared.capability, prepared.target, prepared.action,
+                                     prepared.domain, prepared.key_names};
+        }
+        const bool ok = (out.exit_code == 0);
+        std::string text = ok ? out.stdout_text : (!out.stderr_text.empty() ? out.stderr_text : out.stdout_text);
+        if (!ok) {
+            while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.erase(text.begin());
+            while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+        }
+        return BrokerInfraResult{ok, false, text, prepared.capability, prepared.target, prepared.action,
+                                 prepared.domain, prepared.key_names};
+    }
+
+    if (prepared.finish_kind == NovaBridgeFinishKind::NovaExitPrefix) {
+        if (!out.spawn_error.empty()) {
+            return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + prepared.target + "): " + out.spawn_error,
+                                     prepared.capability, prepared.target, prepared.action,
+                                     prepared.domain, prepared.key_names};
+        }
+        if (out.timed_out) {
+            std::string tool_short = "tool";
+            if (prepared.helper_name == "nova-fleet") tool_short = "fleet";
+            else if (prepared.helper_name == "nova-go-cache-clean") tool_short = "go-cache-clean";
+            else if (prepared.helper_name == "nova-sandbox" || prepared.helper_name == "nexus-sandbox") tool_short = "sandbox";
+            std::string text = "Exit timeout\nTimed out after " + std::to_string(prepared.timeout_seconds) +
+                               " s (the limit), killed: nexus-nova " + tool_short +
+                               " was ended when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds "
+                               "(any length; there is no upper limit).\n";
+            return BrokerInfraResult{false, false, std::move(text), prepared.capability, prepared.target,
+                                     prepared.action, prepared.domain, prepared.key_names};
+        }
+        std::string body = out.stdout_text;
+        if (!out.stderr_text.empty()) {
+            if (!body.empty() && body.back() != '\n') body.push_back('\n');
+            body += out.stderr_text;
+        }
+        return BrokerInfraResult{out.exit_code == 0, false,
+                                 "Exit " + std::to_string(out.exit_code) + "\n" + body,
+                                 prepared.capability, prepared.target, prepared.action,
+                                 prepared.domain, prepared.key_names};
+    }
+
+    if (prepared.finish_kind == NovaBridgeFinishKind::RegistryConfig) {
+        const NovaConfigPlan& plan = prepared.registry_plan;
+        auto mask_private = [&](std::string text) {
+            for (const auto& entry : plan.env) {
+                const std::size_t eq = entry.find('=');
+                if (eq == std::string::npos) continue;
+                const std::string_view key(entry.data(), eq);
+                if (key != "NOVA_PG_PASSWORD" && key != "NOVA_PG_DSN") continue;
+                const std::string value = entry.substr(eq + 1);
+                const std::string quoted = dump_json(JsonValue::make_string(value));
+                const std::string marker = key == "NOVA_PG_PASSWORD" ? "<NOVA_PG_CONFIG_PASSWORD>" : "<NOVA_PG_DSN>";
+                const std::string escaped = quoted.substr(1, quoted.size() - 2);
+                for (const auto& literal : {escaped, escaped == value ? std::string{} : value}) {
+                    if (literal.empty()) continue;
+                    for (std::size_t at = 0; (at = text.find(literal, at)) != std::string::npos; at += marker.size()) {
+                        text.replace(at, literal.size(), marker);
+                    }
+                }
+            }
+            const std::string stream_marker = "<NOVA_PG_PASSWORD>";
+            const std::string v1_marker = "<NOVA_PG_CONFIG_PASSWORD>";
+            for (std::size_t at = 0; (at = text.find(stream_marker, at)) != std::string::npos; at += v1_marker.size()) {
+                text.replace(at, stream_marker.size(), v1_marker);
+            }
+            return text;
+        };
+        if (!out.spawn_error.empty()) {
+            return BrokerInfraResult{false, false,
+                                     "NOVA BRIDGE ERROR (" + prepared.target + "): " + mask_private(out.spawn_error),
+                                     prepared.capability, prepared.target, prepared.action,
+                                     prepared.domain, prepared.key_names};
+        }
+        if (out.timed_out) {
+            return BrokerInfraResult{false, false,
+                                     "Timed out after " + std::to_string(prepared.timeout_seconds) +
+                                         " s (the limit), killed: nova-config did not answer",
+                                     prepared.capability, prepared.target, prepared.action,
+                                     prepared.domain, prepared.key_names};
+        }
+        // Only stdout is shaped: an inventory's JSON is nova-config's standard output.
+        bool ok = out.exit_code == 0;
+        std::string text = finish_nova_config_output(plan, mask_private(out.stdout_text), ok);
+        if (!out.stderr_text.empty()) {
+            if (!text.empty() && text.back() != '\n') text.push_back('\n');
+            text += nova_config_hints(mask_private(out.stderr_text));
+        }
+        // An error is said as v1 said it (tools/secrets/mcp.go): its trailing newlines trimmed.
+        if (!ok) {
+            while (!text.empty() && text.back() == '\n') text.pop_back();
+        }
+        return BrokerInfraResult{ok, false, text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
+                                 prepared.capability, prepared.target, prepared.action,
+                                 prepared.domain, prepared.key_names};
+    }
+
     if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + out.spawn_error,
-                                 dec.capability, bin_name, action, dec.domain, dec.key_names};
+        return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + prepared.target + "): " + out.spawn_error,
+                                 prepared.capability, prepared.target, prepared.action,
+                                 prepared.domain, prepared.key_names};
+    }
+    if (out.timed_out) {
+        std::string text = "Timed out after " + std::to_string(prepared.timeout_seconds) + " s";
+        std::string tail = out.stdout_text;
+        if (!out.stderr_text.empty()) {
+            if (!tail.empty() && tail.back() != '\n') tail.push_back('\n');
+            tail += out.stderr_text;
+        }
+        if (!tail.empty()) {
+            text.push_back('\n');
+            text += tail;
+        }
+        return BrokerInfraResult{false, false, text, prepared.capability, prepared.target, prepared.action,
+                                 prepared.domain, prepared.key_names};
     }
     std::string text = out.stdout_text;
     if (!out.stderr_text.empty()) {
         if (!text.empty() && text.back() != '\n') text.push_back('\n');
         text += out.stderr_text;
     }
-    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
+    return BrokerInfraResult{out.exit_code == 0, false,
                              text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
-                             dec.capability, bin_name, action, dec.domain, dec.key_names};
+                             prepared.capability, prepared.target, prepared.action,
+                             prepared.domain, prepared.key_names};
+}
+
+BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
+                                     const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
+                                     const std::vector<std::string>& inherited_env) {
+    NovaBridgePreparedCall prep = prepare_nova_bridge_call(caller, tool_name, args, policy, dir, inherited_env);
+    if (prep.has_immediate) return prep.immediate;
+
+    CommandSpec spec;
+    spec.program = prep.explicit_program_path;
+    spec.cwd = prep.working_directory;
+    spec.argv.push_back(spec.program);
+    spec.argv.insert(spec.argv.end(), prep.argv_after_bin.begin(), prep.argv_after_bin.end());
+    spec.env = prep.clean_env;
+    for (const auto& [k, v] : prep.secret_env) {
+        spec.env.push_back(k + "=" + v);
+    }
+    const int runner_timeout = prep.timeout_seconds == 0
+        ? 0
+        : (prep.timeout_seconds > static_cast<std::uint64_t>(INT_MAX)
+               ? INT_MAX
+               : static_cast<int>(prep.timeout_seconds));
+    const CommandOutput out = runner.run(spec, runner_timeout, prep.stdin_data);
+    for (std::string& e : spec.env) wipe_secret(e);
+    for (auto& [k, v] : prep.secret_env) wipe_secret(v);
+    return finish_nova_bridge_call(prep, out);
 }
 
 }  // namespace nexus::app::broker
