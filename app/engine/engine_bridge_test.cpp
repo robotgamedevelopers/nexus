@@ -305,8 +305,39 @@ int main() {
         CHECK(replacement.open().ok());
     }
 
+    auto write_bridge_roster = [](const fs::path& sdir) {
+        fs::create_directories(sdir / "nexus-config");
+        {
+            std::ofstream out(sdir / "nexus-config" / "accounts.json", std::ios::binary);
+            out << R"({"version":3,"owner":"pat","accounts":[{"name":"pat-work","provider":"claude","billing":"subscription"}]})";
+        }
+        {
+            std::ofstream out(sdir / "nexus-config" / "ais.json", std::ios::binary);
+            out << R"({"version":2,"ais":[{"name":"untrusted-ai","accounts":["pat-work"],"default":"pat-work","admin":false},)"
+                << R"({"name":"admin-ai","accounts":["pat-work"],"default":"pat-work","admin":true}]})";
+        }
+    };
+    auto call_bridge_async = [](nexus::app::engine::UnifiedServerEngine& eng,
+                                nexus::app::engine::AsyncConnectionTag conn,
+                                const std::string& caller,
+                                std::string_view req_json) -> std::string {
+        std::optional<std::string> async_reply;
+        const std::string imm = eng.handle_rpc_async(
+            caller, req_json, conn, [&](std::string r) { async_reply = std::move(r); });
+        if (!imm.empty()) return imm;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!async_reply.has_value() && std::chrono::steady_clock::now() < deadline) {
+            eng.wait_for_async_wakeup(10);
+            (void)eng.check_async_deadlines();
+            (void)eng.drain_async_completions();
+        }
+        return async_reply.value_or(std::string{});
+    };
+    ::chmod(bin_dir.c_str(), 0755);
+
     // 1. Default EngineConfig (bridge_caps == nullptr): MUST fail closed without spawning!
     {
+        write_bridge_roster(state_dir / "s1");
         nexus::app::engine::EngineConfig cfg;
         cfg.state_dir = (state_dir / "s1").string();
         cfg.day1_bridge_nova_clis = true;
@@ -314,10 +345,11 @@ int main() {
         cfg.bridge_deadline_ms = 500;
         nexus::app::engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
+        const auto conn = eng.open_async_connection(1);
 
         const auto t0 = std::chrono::steady_clock::now();
-        const std::string resp = eng.handle_rpc(
-            "untrusted-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})");
+        const std::string resp = call_bridge_async(
+            eng, conn, "untrusted-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})");
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0).count();
         CHECK(resp.find("\"ok\":false") != std::string::npos);
@@ -326,8 +358,9 @@ int main() {
         eng.close();
     }
 
-    // 2. With BridgeCaps: untrusted-ai refused, admin-ai allowed & hanging tool killed at deadline.
+    // 2. With BridgeCaps: synchronous handle_rpc refused; async untrusted-ai refused, admin-ai allowed & hanging tool killed at deadline.
     {
+        write_bridge_roster(state_dir / "s2");
         BridgeCaps caps;
         nexus::app::engine::EngineConfig cfg;
         cfg.state_dir = (state_dir / "s2").string();
@@ -337,15 +370,21 @@ int main() {
         cfg.bridge_deadline_ms = 500;
         nexus::app::engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
+        const auto conn = eng.open_async_connection(2);
 
-        const std::string denied = eng.handle_rpc(
-            "untrusted-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})");
+        const std::string sync_refused = eng.handle_rpc(
+            "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})");
+        CHECK(sync_refused.find("\"ok\":false") != std::string::npos);
+        CHECK(sync_refused.find("requires async transport") != std::string::npos);
+
+        const std::string denied = call_bridge_async(
+            eng, conn, "untrusted-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})");
         CHECK(denied.find("\"ok\":false") != std::string::npos);
         CHECK(denied.find("capability") != std::string::npos);
 
         const auto t0 = std::chrono::steady_clock::now();
-        const std::string hung = eng.handle_rpc(
-            "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})");
+        const std::string hung = call_bridge_async(
+            eng, conn, "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})");
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0).count();
         CHECK(hung.find("\"ok\":false") != std::string::npos);
@@ -365,8 +404,8 @@ int main() {
         }
         ::chmod(fake_gc_tool.c_str(), 0755);
 
-        const std::string gc_resp = eng.handle_rpc(
-            "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})");
+        const std::string gc_resp = call_bridge_async(
+            eng, conn, "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})");
         CHECK(gc_resp.find("\"bridged_tool\":\"nova-cairn\"") != std::string::npos);
 
         pid_t gc_pid = 0;
