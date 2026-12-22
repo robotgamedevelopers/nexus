@@ -944,7 +944,8 @@ std::string render_grok_agent_md(bool with_tools_and_bus) {
         "description: nexus text conversation\n"
         "discoverSkills: false\n"
         "agentsMd: false\n"
-        "mcpInheritance: " + std::string(with_tools_and_bus ? "\n  named: [nexus_project]" : "none") + "\n"
+        // v1: "mcpInheritance: none", or "mcpInheritance:\n  named: [nexus_project]" with no space before the line end.
+        "mcpInheritance:" + std::string(with_tools_and_bus ? "\n  named: [nexus_project]" : " none") + "\n"
         "injectDefaultTools: false\n"
         "toolConfig:\n"
         "  tools:\n"
