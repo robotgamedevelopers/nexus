@@ -1,6 +1,7 @@
 // v1-parity behaviour test, card registry: nexus_registry and nexus_config through v2's MCP surface (McpServer,
 // tools/list and tools/call, the host nova bridge on), against v1's behaviour as data in
-// tests/fixtures/v1-parity/registry/cases.json, with that directory's stub nova-config (synthetic records, no store, no
+// tests/fixtures/v1-parity/registry/cases.json. Deliberate differences are overrides.json, applied by
+// tests/behaviour/v1-parity/common/overrides.h. The stub nova-config (synthetic records, no store, no
 // network) as the only nova-config there is. Each case's text is v1's exactly; "<server>" in it is the server directory
 // (where tool-grants lives). Expected to fail on v2 today wherever the feature is not ported yet: that is its point.
 //
@@ -15,14 +16,13 @@
 // Usage: v1_parity_registry_test [fixture-dir]. Exit 0 only when every case matches.
 
 #include "app/broker/json.h"
+#include "tests/behaviour/v1-parity/common/overrides.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
 #include "app/broker/ssh_github.h"
 #include "core/tests/check.h"
 
 #include <cstdio>
-#include <map>
-#include <set>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -236,7 +236,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     const JsonValue* callers = doc.find("callers");
-    const JsonValue* cases = doc.find("cases");
+    JsonValue* cases = doc.mutable_find("cases");
     const JsonValue* password = doc.find("registry_password");
     std::string secret, value, placeholder = "<server>";
     if (password) {
@@ -248,35 +248,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cases.json is not the fixture this test reads\n");
         return 2;
     }
-    JsonValue ovdoc;
-    std::map<std::string, const JsonValue*> overrides;
-    const fs::path ov_path = fixture / "overrides.json";
-    if (fs::exists(ov_path)) {
-        if (!parse_json(read_file(ov_path), ovdoc, why)) {
-            std::fprintf(stderr, "cannot read %s: %s\n", ov_path.string().c_str(), why.c_str());
-            return 2;
-        }
-        const JsonValue* ovs = ovdoc.find("cases");
-        if (ovs == nullptr || !ovs->is_array()) {
-            std::fprintf(stderr, "overrides.json has no cases array\n");
-            return 2;
-        }
-        for (const JsonValue& ov : ovs->array_val) {
-            std::string oname, reason;
-            ov.get_string("name", oname);
-            ov.get_string("reason", reason);
-            if (oname.empty() || reason.empty()) {
-                std::fprintf(stderr, "overrides.json entry needs a name and a reason\n");
-                return 2;
-            }
-            if (!overrides.emplace(oname, &ov).second) {
-                std::fprintf(stderr, "overrides.json repeats %s\n", oname.c_str());
-                return 2;
-            }
-        }
-    }
-    std::set<std::string> applied;
+    std::string ov_err;
     int differ_n = 0;
+    if (!nexus::v1_parity::apply_case_overrides(*cases, fixture / "overrides.json", "v1_parity_registry", ov_err,
+                                                differ_n)) {
+        std::fprintf(stderr, "%s\n", ov_err.c_str());
+        return 2;
+    }
 
 
     if (const JsonValue* tl = doc.find("tools_list")) check_tools_list(*tl, fixture);
@@ -300,21 +278,6 @@ int main(int argc, char** argv) {
         expect->get_bool("is_error", want_error);
         expect->get_string("text", want_text);
         const JsonValue* ran = c.find("ran");
-        if (const auto found = overrides.find(case_name); found != overrides.end()) {
-            const JsonValue* ov = found->second;
-            if (const JsonValue* ex = ov->find("expect")) {
-                ex->get_bool("is_error", want_error);
-                ex->get_string("text", want_text);
-            }
-            if (ov->find("ran") != nullptr) ran = ov->find("ran");
-            std::string reason;
-            ov->get_string("reason", reason);
-            ++differ_n;
-            applied.insert(case_name);
-            std::printf("differ from v1: %s: %s\n", case_name.c_str(), reason.c_str());
-        }
-
-
         Workspace w = make_workspace(fixture, n);
         HostProcessRunner runner;
         bool seam = false;
@@ -368,12 +331,6 @@ int main(int argc, char** argv) {
 
         std::error_code ec;
         fs::remove_all(w.base, ec);
-    }
-    for (const auto& kv : overrides) {
-        if (!applied.count(kv.first)) {
-            std::fprintf(stderr, "override names no case: %s\n", kv.first.c_str());
-            return 2;
-        }
     }
     std::printf("v1_parity_registry: %d cases, %d named differences, %d failed\n", n, differ_n, g_failed_cases);
     return check::finish("v1_parity_registry_test");

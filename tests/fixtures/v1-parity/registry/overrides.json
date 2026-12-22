@@ -1,22 +1,26 @@
 {
- "about": "Deliberate v2 differences from cases.json. The parity test applies each by name and reports it.",
- "cases": [
-  {
-   "name": "admin runs as given: machine list --pg postgres://elsewhere/nova",
-   "expect": {
-    "is_error": true,
-    "text": "nova-config: --pg, --actor and --output are set by nexus, never by an AI"
-   },
-   "ran": [],
-   "reason": "v2 refuses --pg, --actor and --output for every caller, including the admin. Identity and the database come from the transport, never from the request. v1 let the admin pass them."
-  },
-  {
-   "name": "runId off fleet jobs",
-   "expect": {
-    "is_error": true,
-    "text": "nexus_config: fleet jobs are not ported yet"
-   },
-   "reason": "v2 has not ported fleet apply, status, cancel or commit-guard. runId is refused with that sentence. v1 said runId only applies to fleet jobs."
-  }
- ]
+  "about": "Deliberate v2 differences from cases.json. The parity test applies each patch and reports it.",
+  "overrides": [
+    {
+      "case": "admin runs as given: machine list --pg postgres://elsewhere/nova",
+      "reason": "v2 refuses --pg, --actor and --output for every caller, including the admin. Identity and the database come from the transport, never from the request. v1 let the admin pass them.",
+      "patch": {
+        "expect": {
+          "is_error": true,
+          "text": "nova-config: --pg, --actor and --output are set by nexus, never by an AI"
+        },
+        "ran": []
+      }
+    },
+    {
+      "case": "runId off fleet jobs",
+      "reason": "v2 has not ported fleet apply, status, cancel or commit-guard. runId is refused with that sentence. v1 said runId only applies to fleet jobs.",
+      "patch": {
+        "expect": {
+          "is_error": true,
+          "text": "nexus_config: fleet jobs are not ported yet"
+        }
+      }
+    }
+  ]
 }
