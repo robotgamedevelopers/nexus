@@ -22,7 +22,7 @@ namespace {
 
 constexpr int kConns = 3;
 constexpr std::size_t kKernel = 2;  // each pipe holds this many bytes
-constexpr int kMaxWrites = 40;
+constexpr int kMaxWrites = 60;
 constexpr std::size_t kOwed = 1;    // the error lines nexus owes are this long here
 const std::array<std::size_t, 2> kAnswerSizes{{1u, 3u}};
 
@@ -182,13 +182,13 @@ int main(int argc, char** argv) {
             const std::size_t i = index_of(c);
             const engine::SeatStream& s = streams.at(i);
             if (!p.shut && p.written < kMaxWrites && p.inq.size() < kKernel) choices.push_back({0, c, 8});
-            if (!p.shut && p.written >= 30) choices.push_back({1, c, 1});
+            if (!p.shut && p.written >= 45) choices.push_back({1, c, 2});
             if (p.reads && p.outk > 0) choices.push_back({2, c, 3});
             const bool can_flush = s.err == engine::SeatStream::Closed::no && s.pending_tx() > 0 && p.outk < kKernel;
             if (can_flush) choices.push_back({3, c, 4});
             if (streams.wants_read(i) && (!p.inq.empty() || p.shut)) choices.push_back({4, c, 4});
             if (streams.can_dispatch(i)) choices.push_back({5, c, 4});
-            if (p.calls > 0) choices.push_back({6, c, 2});
+            if (p.calls > 0) choices.push_back({6, c, 1});
             if (s.err == engine::SeatStream::Closed::no && !can_flush &&
                 ((s.pending_tx() > 0 && s.taken == 0) || s.stall_ms > 0 || s.taken > 0)) {
                 choices.push_back({7, c, 2});
@@ -308,9 +308,10 @@ int main(int argc, char** argv) {
                  "ended stream waiting on calls %zu\n",
                  n_skip_limit, n_skip_budget, n_refused_at_dispatch, n_replaced, n_small_past, n_stall_close,
                  n_eof_close_after_calls, n_eof_waited);
-    if (n_skip_limit == 0 || n_stall_close == 0 || n_eof_close_after_calls == 0) {
-        std::fprintf(stderr, "walk: this seed did not reach a skip past the limit, a stalled close and an end-of-stream "
-                             "close; choose another\n");
+    if (n_skip_limit == 0 || n_skip_budget == 0 || n_stall_close == 0 || n_eof_close_after_calls == 0 ||
+        n_eof_waited == 0) {
+        std::fprintf(stderr, "walk: this seed did not reach a skip past the limit, one at the budget, a stalled close, "
+                             "an end-of-stream close and an ended stream waiting on its calls; choose another\n");
         return 1;
     }
     return walk::write(args.out, "EngineSeatStreamsTraceData", records, "TracePeerReads == " + peer_reads) ? 0 : 1;
