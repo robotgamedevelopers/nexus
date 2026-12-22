@@ -11,7 +11,11 @@
 #                       Every build directory a runner keeps shares the runner's one checkout, and each job changes
 #                       that checkout's times; so a directory trusts no time it did not set itself. Each directory thus
 #                       sees its sources as a checkout of its own would show them: a file changed since this directory
-#                       last built is newer than everything the directory holds.
+#                       last built is newer than everything the directory holds. The same holds when the jobs check
+#                       out different parts of the tree: on captain each Windows leg checks out its own (core.yml:
+#                       core and .github; app-store: app/store and .github), so a job takes the others' files away and
+#                       the next writes them again, new; with no TIMES, MSBuild then compiled all of core (100 files,
+#                       70-80 s; core's Windows legs cut at 2 minutes on 2026-12-22).
 #   apply  MANIFEST     a build directory restored from GitHub's cache onto a fresh checkout (.github/actions/hosted-
 #                       caches): a file whose blob is the one MANIFEST records gets a fixed old time; a changed or new
 #                       file keeps the checkout's time. Only for a checkout no other build directory shares.
@@ -28,7 +32,10 @@ current=$(mktemp)
 plan=$(mktemp)
 changed=$(mktemp)
 trap 'rm -f "$current" "$plan" "$changed"' EXIT
-git ls-files -s | LC_ALL=C sort > "$current"
+# The files the checkout holds. A sparse checkout (core.yml's Windows legs: core and .github) keeps every path in its
+# index and marks the ones it left out skip-worktree (ls-files -t's S): they are not on disk, so they are neither
+# touched (on captain, all 6.3k of them, each job) nor recorded.
+git ls-files -s -t | sed -e '/^S /d' -e 's/^. //' | LC_ALL=C sort > "$current"
 # git quotes a path with unusual bytes; such a path would be touched under the wrong name.
 if grep -q "$(printf '\t')\"" "$current"; then
   echo "::error::source-times.sh: a tracked path git quotes (unusual bytes in its name); rename it:"
