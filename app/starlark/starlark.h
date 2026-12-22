@@ -262,6 +262,21 @@ public:
         EvalStats* out_stats = nullptr,
         std::optional<EvalLimits> limits = std::nullopt) const;
 
+    [[nodiscard]] CallResult call_exported(
+        const std::string& module_name,
+        const std::string& fn_name,
+        const std::string& args_json = "[]",
+        std::optional<EvalLimits> limits = std::nullopt) const;
+
+    [[nodiscard]] bool call_exported_into(
+        std::string_view module_name,
+        std::string_view fn_name,
+        std::string_view args_json,
+        std::string& out_result_json,
+        std::string& out_error,
+        EvalStats* out_stats = nullptr,
+        std::optional<EvalLimits> limits = std::nullopt) const;
+
     [[nodiscard]] UiEvalResult eval_ui(
         const std::string& module_name,
         const std::string& fn_name,

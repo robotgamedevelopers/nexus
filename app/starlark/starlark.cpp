@@ -578,8 +578,8 @@ bool CapabilityHost::dispatch(
             if (!policy_.job_request) return deny("capability '" + capability + "' is disabled");
         } else if (capability == "bus_send" || capability == "bus_who") {
             if (!policy_.bus_access) return deny("capability '" + capability + "' is disabled");
-        } else if (capability == "host_has_grant") {
-            if (!policy_.host_grants) return deny("capability 'host_has_grant' is disabled");
+        } else if (capability == "host_has_grant" || capability == "host_caller") {
+            if (!policy_.host_grants) return deny("capability '" + capability + "' is disabled");
         } else if (capability == "trace_emit") {
             if (!policy_.trace_emit) return deny("capability 'trace_emit' is disabled");
         } else if (capability == "config_pin" || capability == "host_fault_mode") {
@@ -1496,6 +1496,63 @@ CallResult StarlarkHost::call(
     std::optional<EvalLimits> limits) const {
     CallResult out{};
     out.ok = call_into(
+        module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits);
+    return out;
+}
+
+bool StarlarkHost::call_exported_into(
+    std::string_view module_name,
+    std::string_view fn_name,
+    std::string_view args_json,
+    std::string& out_result_json,
+    std::string& out_error,
+    EvalStats* out_stats,
+    std::optional<EvalLimits> limits) const {
+    const CompiledBundle* bundle_ptr = nullptr;
+    std::shared_ptr<const CompiledBundle> snap_keepalive;
+    {
+        std::lock_guard<std::mutex> lock(live_mu_);
+        snap_keepalive = live_;
+        bundle_ptr = snap_keepalive.get();
+    }
+    if (!bundle_ptr) {
+        out_result_json.clear();
+        out_error.assign("no active Starlark bundle loaded");
+        if (out_stats) {
+            *out_stats = EvalStats{};
+        }
+        return false;
+    }
+
+    NexusA13HostCallbacks callbacks{};
+    callbacks.host_ctx = &host_;
+    callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.test_reset = nullptr;
+
+    const EvalLimits eff = limits.value_or(default_limits_);
+    SliceSinkCtx sink{&out_result_json, &out_error, out_stats, false};
+    nexus_a13_bundle_call_exported_slice(
+        bundle_ptr->raw(),
+        module_name.data(),
+        module_name.size(),
+        fn_name.data(),
+        fn_name.size(),
+        args_json.data(),
+        args_json.size(),
+        to_ffi_limits(eff),
+        callbacks,
+        &sink,
+        slice_result_trampoline);
+    return sink.ok;
+}
+
+CallResult StarlarkHost::call_exported(
+    const std::string& module_name,
+    const std::string& fn_name,
+    const std::string& args_json,
+    std::optional<EvalLimits> limits) const {
+    CallResult out{};
+    out.ok = call_exported_into(
         module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits);
     return out;
 }

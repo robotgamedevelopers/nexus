@@ -101,6 +101,11 @@ struct EngineConfig {
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
     std::string roster_selection_path;
+    // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
+    // for test fixtures only; production leaves it empty. test_*, _private and walk_* names are never callable.
+    std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
+    // Of those extra exports, the ones treated as sprint verbs for test fixtures exercising sprint_store_cas_tx.
+    std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -343,7 +348,13 @@ private:
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
+    [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
+    [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
+                                              const std::string& fn, std::string& args_json,
+                                              bool& out_is_extra, std::string& why) const;
+
     std::string rpc_caller_;
+    bool in_sprint_verb_ = false;
 };
 
 class ComposerCheckpoint;

@@ -874,6 +874,9 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
     if (ledger_.open_sessions.count(in.session_id) == 0 || sessions_.count(in.session_id) == 0) {
         return Status::make(Code::NotFound, "session not open; register_session opens it");
     }
+    if (sessions_.at(in.session_id).ai != in.ai) {
+        return Status::make(Code::Refused, "session belongs to another AI");
+    }
     SessionActivityInputs clamped = in;
     clamped.child_agents = std::min(in.child_agents, kMaxChildAgents);
     // The stop has one writer here (blank_slate, prompted_by_person): a state update never sets or clears it.
