@@ -17,14 +17,12 @@
 //   - The next server starts a driver only for a session with work (drivers.cpp:1105-1130); any other starts on its
 //     next prompt, resuming its vendor session (supervisor.cpp:2234, --resume).
 //
-// v2 today: the drain asks UnifiedServerEngine::save_handover (engine.cpp L6ServerHandler, "nexus.runtime.drain"),
-// which refuses while any driver process exists ("live driver still owned by server"), and an idle driver never
-// exits; core's daemon retries a queued swap every second (core/supervisor/daemon.cpp take_queued_swap). So an upgrade
-// with any AI that has ever answered waits without end.
+// v2: the drain asks UnifiedServerEngine::save_handover (engine.cpp L6ServerHandler, "nexus.runtime.drain"), which
+// asks drivers::UpgradeDrain (app/drivers/upgrade_drain.h). Before the row it refused while any driver process
+// existed, and an idle driver never exits, so an upgrade with any AI that had ever answered waited without end.
 //
-// Each case is one CTest test (app/CMakeLists.txt). A case marked WILL_FAIL there states behaviour v2 does not have
-// yet; the mark goes when the row's product change lands. The rig case passes today and proves the harness: a drain
-// with no driver ever started hands over, and the next build answers.
+// Each case is one CTest test (app/CMakeLists.txt). The rig case proves the harness: a drain with no driver ever
+// started hands over, and the next build answers.
 //
 // Unit test: in-memory window link, a fake process host (no OS processes), a manual clock (time is an argument), and
 // a state directory under the test's own working directory.

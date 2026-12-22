@@ -3143,7 +3143,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
     std::size_t progressed = bus_->tick();
     // Swap row 3.10: mail waits while an upgrade drains, and the next build delivers it (v1.0.80
     // src/server/server.cpp:3170, deliverHeld only when not draining).
-    if (!upgrade_draining(bus_clock_ ? bus_clock_->now_ms() : 0ULL)) progressed += bus_->dispatch_all();
+    if (!upgrade_drain_.draining(bus_clock_ ? bus_clock_->now_ms() : 0ULL)) progressed += bus_->dispatch_all();
     return progressed;
 }
 
@@ -4454,39 +4454,28 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     return "{\"ok\":false,\"error\":\"unknown op\"}";
 }
 
-// Swap row 3.10: how long an upgrade's drain waits for work before it is withdrawn (v1.0.80 src/server/drain.h:33,
-// kDrainMs).
-constexpr std::uint64_t kUpgradeDrainMs = 10ull * 60ull * 1000ull;
-
 Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
     out.clear();
     if (!cursor_ || !drivers_) return Status{Code::closed, 0, "server is not open"};
     // Swap row 3.10, as v1.0.80's drain (src/server/drain.h): a driver with no work is stopped now, quietly, and
     // starts again on its next prompt; the drain waits only for work, and withdraws, cutting nothing, at its deadline.
     const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-    if (upgrade_drain_deadline_ms_ == 0) upgrade_drain_deadline_ms_ = now_ms + kUpgradeDrainMs;
-    std::string waiting;
-    for (const auto& id : drivers_->session_ids()) {
-        const std::string work = drivers_->upgrade_work(id);
-        if (work.empty()) {
-            if (const auto st = drivers_->stop_idle_for_upgrade(id); !st.is_ok()) {
-                return Status{Code::busy, 0, "stopping an idle driver failed: " + st.message()};
-            }
-            continue;
-        }
-        const drivers::SessionSnapshot* snap = drivers_->session(id);
-        if (!waiting.empty()) waiting += ", ";
-        waiting += (snap != nullptr ? snap->config.ai_name : id) + " (" + work + ")";
-    }
-    if (!waiting.empty()) {
-        if (now_ms >= upgrade_drain_deadline_ms_) {
-            upgrade_drain_deadline_ms_ = 0;
+    const drivers::UpgradeDrain::Answer drain = upgrade_drain_.ask(*drivers_, now_ms);
+    switch (drain.verdict) {
+        case drivers::UpgradeDrain::Verdict::hand_over:
+            break;
+        case drivers::UpgradeDrain::Verdict::withdrawn:
             return Status{Code::busy, 0,
                           std::string(core::interface::kDrainWithdrawn) +
-                              ": work was still running when its deadline passed (" + waiting +
+                              ": work was still running when its deadline passed (" + drain.waiting +
+                              (drain.stop_failed.empty() ? std::string() : "; " + drain.stop_failed) +
                               "), so this build serves on; nothing was cut. Hand over again at a quiet point"};
-        }
-        return Status{Code::busy, 0, "waiting for " + waiting};
+        case drivers::UpgradeDrain::Verdict::wait:
+            return Status{Code::busy, 0,
+                          "waiting for " + drain.waiting +
+                              (drain.stop_failed.empty() ? std::string()
+                                                         : std::string(drain.waiting.empty() ? "" : "; ") +
+                                                               "a driver that did not stop: " + drain.stop_failed)};
     }
     // The L6 cursor frame cannot carry process handles or buffered driver I/O.
     // Only a separate, explicit detach/adopt can preserve those across a swap.

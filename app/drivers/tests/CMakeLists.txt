@@ -12,6 +12,11 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+# Swap row 3.10: the upgrade drain's trace walk (models/AppUpgradeDrainTrace.tla).
+add_executable(app_drivers_upgrade_drain_walk upgrade_drain_walk.cpp)
+target_link_libraries(app_drivers_upgrade_drain_walk PRIVATE nexus_app_drivers_mock_on)
+target_compile_options(app_drivers_upgrade_drain_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)

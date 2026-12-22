@@ -9,6 +9,7 @@
 #include "app/broker/mcp_server.h"
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
+#include "app/drivers/upgrade_drain.h"
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
@@ -316,9 +317,9 @@ public:
     // save_handover is the drain's one decision (swap row 3.10, as v1.0.80's drain, src/server/drain.h): each call
     // stops every idle driver quietly (DriverSessionManager::stop_idle_for_upgrade), and refuses with Code::busy,
     // naming each AI's work, while any session holds work. The first refusal starts the drain; while it runs, mail
-    // waits (tick_bus does not dispatch), as v1 holds it. Work still held at kUpgradeDrainMs from the drain's start is
+    // waits (tick_bus does not dispatch), as v1 holds it. Work still held at drivers::kUpgradeDrainMs from the drain's start is
     // not cut: the drain is withdrawn, the refusal begins with core::interface::kDrainWithdrawn, and this build serves
-    // on; a later call starts a new drain. With no work held it answers the handover.
+    // on; a later call starts a new drain. With no work held it answers the handover (drivers::UpgradeDrain).
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
@@ -389,11 +390,8 @@ private:
     drivers::ProcessHost* driver_proc_host_ = nullptr;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
-    // Swap row 3.10: when the upgrade's drain, started by save_handover, is withdrawn (bus clock); 0 when none runs.
-    std::uint64_t upgrade_drain_deadline_ms_ = 0;
-    bool upgrade_draining(std::uint64_t now_ms) const noexcept {
-        return upgrade_drain_deadline_ms_ != 0 && now_ms < upgrade_drain_deadline_ms_;
-    }
+    // Swap row 3.10: the upgrade's drain (app/drivers/upgrade_drain.h), asked by save_handover; mail waits while it runs.
+    drivers::UpgradeDrain upgrade_drain_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
     std::unique_ptr<bus::Clock> owned_clock_;

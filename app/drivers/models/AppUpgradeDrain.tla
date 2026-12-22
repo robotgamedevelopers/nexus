@@ -1,0 +1,142 @@
+--------------------------- MODULE AppUpgradeDrain ---------------------------
+(***************************************************************************)
+(* Swap row 3.10 (t-sp-upgrade-keeps): an upgrade's drain                  *)
+(* (app/drivers/upgrade_drain.h, UpgradeDrain::ask, asked by the engine's  *)
+(* save_handover each time core asks for the build's handover), as         *)
+(* v1.0.80's drain (src/server/drain.h).                                   *)
+(*                                                                         *)
+(* A session holds work while a turn is open or a background agent runs    *)
+(* (DriverSessionManager::upgrade_work). An ask stops every driver whose   *)
+(* session holds none, quietly (stop_idle_for_upgrade: not down, nothing   *)
+(* owed, no live mark), and answers: handover when no work is held; wait   *)
+(* while work is held before the deadline; withdrawn at or past it, which  *)
+(* ends the drain (a later ask starts a new one). A prompt starts a        *)
+(* stopped driver again. Nothing at work is ever stopped.                  *)
+(*                                                                         *)
+(* Fault names a reversed witness: "waitsonidle" (v2 before the row: an    *)
+(* idle live driver is a reason to wait and is never stopped),             *)
+(* "nodeadline" (never withdrawn), "stopsbusy" (a working driver stopped   *)
+(* too, its turn cut), "marksdown" (an idle driver stopped as a crash),    *)
+(* "keepslive" (stopped, but its live mark left for the next build to     *)
+(* read as a crash).                                                       *)
+(***************************************************************************)
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS Sessions, MaxTime, Limit, Fault
+
+ASSUME Fault \in {"none", "waitsonidle", "nodeadline", "stopsbusy", "marksdown", "keepslive"}
+ASSUME MaxTime \in Nat /\ Limit \in Nat /\ Limit >= 1
+
+VARIABLES
+    clock,      \* the engine's bus clock, in the walk's ticks
+    alive,      \* [s -> BOOLEAN]: a driver process runs (SessionSnapshot::driver_alive)
+    work,       \* [s -> {"none", "turn", "agent"}]: open_turn != 0, else child_count > 0, else none
+    live,       \* [s -> BOOLEAN]: the durable live mark (SessionSnapshot::durable_live)
+    down,       \* [s -> BOOLEAN]: SessionSnapshot::driver_down
+    owed,       \* [s -> 0..1]: SessionSnapshot::return_owed != 0
+    deadline,   \* UpgradeDrain::deadline_ms in ticks; 0: no drain runs
+    verdict,    \* the last ask's answer: "none", "wait", "withdrawn", "handover"
+    cut,        \* history: work was stopped by an ask
+    idleWait,   \* history: an ask answered wait or withdrawn with no work held
+    lateWait    \* history: an ask answered wait at or past its deadline
+
+vars == <<clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+
+Handed == verdict = "handover"
+Idle(s) == work[s] = "none"
+
+TypeOK ==
+    /\ clock \in 0..MaxTime
+    /\ alive \in [Sessions -> BOOLEAN]
+    /\ work \in [Sessions -> {"none", "turn", "agent"}]
+    /\ live \in [Sessions -> BOOLEAN]
+    /\ down \in [Sessions -> BOOLEAN]
+    /\ owed \in [Sessions -> 0..1]
+    /\ deadline \in 0..(MaxTime + Limit)
+    /\ verdict \in {"none", "wait", "withdrawn", "handover"}
+    /\ cut \in BOOLEAN /\ idleWait \in BOOLEAN /\ lateWait \in BOOLEAN
+
+Init ==
+    /\ clock = 0
+    /\ alive = [s \in Sessions |-> FALSE]
+    /\ work = [s \in Sessions |-> "none"]
+    /\ live = [s \in Sessions |-> FALSE]
+    /\ down = [s \in Sessions |-> FALSE]
+    /\ owed = [s \in Sessions |-> 0]
+    /\ deadline = 0
+    /\ verdict = "none"
+    /\ cut = FALSE /\ idleWait = FALSE /\ lateWait = FALSE
+
+\* A prompt: it starts the session's driver if none runs (open_turn_internal) and opens a turn.
+Prompt(s) ==
+    /\ ~Handed /\ Idle(s) /\ ~down[s]
+    /\ alive' = [alive EXCEPT ![s] = TRUE]
+    /\ live' = [live EXCEPT ![s] = TRUE]
+    /\ work' = [work EXCEPT ![s] = "turn"]
+    /\ UNCHANGED <<clock, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+
+\* The turn ends; with agentLeft a background agent it started runs on.
+EndTurn(s, agentLeft) ==
+    /\ ~Handed /\ work[s] = "turn"
+    /\ work' = [work EXCEPT ![s] = IF agentLeft THEN "agent" ELSE "none"]
+    /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+
+AgentEnds(s) ==
+    /\ ~Handed /\ work[s] = "agent"
+    /\ work' = [work EXCEPT ![s] = "none"]
+    /\ UNCHANGED <<clock, alive, live, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+
+Tick ==
+    /\ ~Handed /\ clock < MaxTime
+    /\ clock' = clock + 1
+    /\ UNCHANGED <<alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait>>
+
+\* One ask of the drain (UpgradeDrain::ask).
+Ask ==
+    LET d == IF deadline = 0 THEN clock + Limit ELSE deadline
+        stopped == IF Fault = "waitsonidle" THEN {}
+                   ELSE IF Fault = "stopsbusy" THEN {s \in Sessions : alive[s]}
+                   ELSE {s \in Sessions : alive[s] /\ Idle(s)}
+        waitingOn == IF Fault = "waitsonidle" THEN {s \in Sessions : alive[s] \/ ~Idle(s)}
+                     ELSE IF Fault = "stopsbusy" THEN {}
+                     ELSE {s \in Sessions : ~Idle(s)}
+        crashed == IF Fault = "marksdown" THEN stopped
+                   ELSE IF Fault = "stopsbusy" THEN {s \in stopped : ~Idle(s)}
+                   ELSE {}
+        v == IF waitingOn = {} THEN "handover"
+             ELSE IF Fault # "nodeadline" /\ clock >= d THEN "withdrawn"
+             ELSE "wait"
+    IN
+    /\ ~Handed
+    /\ alive' = [s \in Sessions |-> alive[s] /\ s \notin stopped]
+    /\ live' = [s \in Sessions |-> IF s \in stopped /\ Fault # "keepslive" THEN FALSE ELSE live[s]]
+    /\ work' = [s \in Sessions |-> IF s \in stopped THEN "none" ELSE work[s]]
+    /\ down' = [s \in Sessions |-> down[s] \/ s \in crashed]
+    /\ owed' = [s \in Sessions |-> IF s \in crashed THEN 1 ELSE owed[s]]
+    /\ verdict' = v
+    /\ deadline' = IF v = "withdrawn" THEN 0 ELSE d
+    /\ cut' = (cut \/ \E s \in stopped : ~Idle(s))
+    /\ idleWait' = (idleWait \/ (v \in {"wait", "withdrawn"} /\ \A s \in Sessions : Idle(s)))
+    /\ lateWait' = (lateWait \/ (v = "wait" /\ clock >= d))
+    /\ UNCHANGED clock
+
+Next ==
+    \/ \E s \in Sessions : Prompt(s) \/ EndTurn(s, FALSE) \/ EndTurn(s, TRUE) \/ AgentEnds(s)
+    \/ Tick
+    \/ Ask
+
+Spec == Init /\ [][Next]_vars
+
+\* Nothing at work is stopped, and the build hands over only with no work held (v1 Handover.tla NeverCutsWork).
+NeverCutsWork == ~cut /\ (Handed => \A s \in Sessions : Idle(s))
+\* A drain waits only for work: never on an idle driver (the row).
+WaitsOnlyForWork == ~idleWait
+\* A drain never waits past its deadline: it is withdrawn there (v1 drain.h Withdraw).
+WithdrawnAtDeadline == ~lateWait
+\* A stop for the upgrade is quiet: not down, nothing owed (v1 endQuietly).
+QuietStop == \A s \in Sessions : ~down[s] /\ owed[s] = 0
+\* The handover leaves no driver running and no live mark for the next build to read as a crash.
+HandoverClean == Handed => \A s \in Sessions : ~alive[s] /\ ~live[s]
+\* Work has a driver: a session holds work only while its driver runs.
+WorkHasDriver == \A s \in Sessions : ~Idle(s) => alive[s]
+=============================================================================

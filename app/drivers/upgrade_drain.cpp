@@ -5,7 +5,7 @@
 // with no turn open (Supervisor::endQuietly through shutdown, supervisor.cpp:2023-2040): nothing in the transcript,
 // no RETURNED owed, not down. Its next prompt starts it again (open_turn_internal starts a driver that is not
 // alive), on the same vendor session (the launch's --resume, as v1 supervisor.cpp:2234).
-#include "sessions.h"
+#include "upgrade_drain.h"
 
 namespace nexus::app::drivers {
 
@@ -40,6 +40,52 @@ Status DriverSessionManager::stop_idle_for_upgrade(const std::string& session_id
     rt.snap.driver_down = false;
     rt.snap.last_exit_status.reset();
     return persist_session(rt.snap);
+}
+
+UpgradeDrain::Answer UpgradeDrain::ask(DriverSessionManager& drivers, std::uint64_t now_ms) {
+    Answer a;
+    if (deadline_ms_ == 0) deadline_ms_ = now_ms + limit_ms_;
+    const auto add = [&a](const std::string& who, const std::string& work) {
+        if (!a.waiting.empty()) a.waiting += ", ";
+        a.waiting += who + " (" + work + ")";
+    };
+    for (const auto& id : drivers.session_ids()) {
+        const SessionSnapshot* snap = drivers.session(id);
+        const std::string who = snap != nullptr ? snap->config.ai_name : id;
+        std::string work = drivers.upgrade_work(id);
+        if (faults_.waits_on_idle) {
+            if (work.empty() && drivers.driver_pid(id) > 0) work = "a live driver";
+            if (!work.empty()) add(who, work);
+            continue;
+        }
+        if (!work.empty()) {
+            if (faults_.stops_busy) {
+                (void)drivers.handle_driver_crash(id, "the upgrade stopped it");
+                continue;
+            }
+            add(who, work);
+            continue;
+        }
+        const Status st = faults_.marks_down
+                              ? (drivers.driver_pid(id) > 0 ? drivers.handle_driver_crash(id, "the upgrade stopped it")
+                                                            : Status::ok())
+                              : drivers.stop_idle_for_upgrade(id);
+        if (!st.is_ok()) {
+            if (!a.stop_failed.empty()) a.stop_failed += "; ";
+            a.stop_failed += who + ": " + st.message();
+        }
+    }
+    if (a.waiting.empty() && a.stop_failed.empty()) {
+        a.verdict = Verdict::hand_over;
+        return a;
+    }
+    if (!faults_.no_deadline && now_ms >= deadline_ms_) {
+        deadline_ms_ = 0;
+        a.verdict = Verdict::withdrawn;
+        return a;
+    }
+    a.verdict = Verdict::wait;
+    return a;
 }
 
 }  // namespace nexus::app::drivers
