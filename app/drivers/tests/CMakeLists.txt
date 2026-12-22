@@ -78,9 +78,9 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_cases COMMAND app_drivers_cases_test)
     set_tests_properties(app_drivers_cases PROPERTIES LABELS unit TIMEOUT 60)
 
-    # Usage per account in the store (usage_book.h), across restarts; fed by the session manager's Mock driver.
+    # Usage per account in the store (usage_book.h), across restarts; fed by the session manager's Mock driver (admin seat).
     add_executable(app_drivers_usage_book_test usage_book_test.cpp)
-    target_link_libraries(app_drivers_usage_book_test PRIVATE nexus_app_drivers_mock_on)
+    target_link_libraries(app_drivers_usage_book_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_usage_book_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_usage_book COMMAND app_drivers_usage_book_test)
     set_tests_properties(app_drivers_usage_book PROPERTIES LABELS unit TIMEOUT 60)

@@ -224,6 +224,8 @@ void the_session_manager_keeps_the_book() {
         std::unique_ptr<DriverSessionManager> mgr;
         CHECK(DriverSessionManager::open(*s, host, "guid", "/srv", mgr).is_ok());
         mgr->set_wall_wrapper(pass_through_wall);
+        // Linked against the library as shipped: a Mock driver starts only for the admin seat.
+        mgr->set_admin_authority([](const std::string&) { return true; });
         SessionConfig cfg;
         cfg.session_id = "7";
         cfg.ai_name = "ada";
@@ -253,6 +255,8 @@ void the_session_manager_keeps_the_book() {
         std::unique_ptr<DriverSessionManager> mgr;
         CHECK(DriverSessionManager::open(*s, host, "guid", "/srv", mgr, DriverFaultToggles{}, 10000000).is_ok());
         mgr->set_wall_wrapper(pass_through_wall);
+        // Linked against the library as shipped: a Mock driver starts only for the admin seat.
+        mgr->set_admin_authority([](const std::string&) { return true; });
         // Another session on the same account answers a turn.
         SessionConfig cfg;
         cfg.session_id = "8";
