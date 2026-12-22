@@ -1,0 +1,567 @@
+// Functional test, row 1.16 part 1 (t-sp-instructions): the roster's per-AI settings reach each of the five harnesses
+// through the real start path. The engine opens a made-up roster (accounts.json, ais.json, driver-launch.json in its
+// own scratch state), provisions each AI's primary session from it, and start_driver builds the launch and wraps it
+// in the platform wall (PlatformWallEnforcer). A recording process host keeps each launch, and on Linux reads the wall
+// plan the engine hands nexus-wall-exec on its plan descriptor; nothing is executed in the default mode.
+//
+// Modes (argv[1]):
+//   (none)      every setting for every harness, over the mock host; and a reopen that keeps the session's model and
+//               effort while taking the roster's new settings
+//   acp-model   EXPECTED TO FAIL until Grok, Antigravity and Muse are given the session's model: v1 sets it on the
+//               harness's session (session/set_model, session/set_config_option, session/setModel; drivers/rpc/
+//               nexus_rpc/backends.py:2084, 2342-2365, 2897), which needs the session id these harnesses do not wait
+//               for yet (row 2.3). ctest marks it WILL_FAIL.
+//   real-wall   Linux only: the real wall and a real driver process (this binary, started as Grok). It reads a file in
+//               one of its old homes, and is refused a file in a keep-out; an AI with an old home inside a keep-out
+//               does not start (the plan refuses a grant inside a denied directory).
+//   agent ...   (internal) the probe driver real-wall starts.
+#include "app/engine/engine.h"
+#include "app/wall/wall.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+namespace engine = nexus::app::engine;
+namespace drv = nexus::app::drivers;
+namespace wall = nexus::app::wall;
+namespace bus = nexus::app::bus;
+
+namespace {
+
+int g_checks = 0;
+int g_fails = 0;
+
+void check(bool cond, const char* expr, int line) {
+    ++g_checks;
+    if (!cond) {
+        ++g_fails;
+        std::fprintf(stderr, "FAIL line %d: %s\n", line, expr);
+    }
+}
+#define CHECK(x) check(static_cast<bool>(x), #x, __LINE__)
+
+void write_file(const fs::path& p, const std::string& data) {
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    ofs << data;
+}
+
+#if defined(__linux__)
+std::string read_file(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+#endif
+
+struct Launch {
+    drv::HarnessLaunchSpec spec;
+    std::optional<wall::LinuxWallPlan> plan;
+};
+
+// The mock host, recording each launch and (Linux) the wall plan read from the --plan-fd descriptor at spawn time.
+class RecordingHost final : public drv::ProcessHost {
+public:
+    drv::MockProcessHost inner;
+    std::vector<Launch> launches;
+
+    drv::Status spawn(const drv::HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                      std::unique_ptr<drv::ProcessHandle>& out) override {
+        Launch l;
+        l.spec = spec;
+#if defined(__linux__)
+        for (std::size_t i = 0; i + 1 < spec.argv.size(); ++i) {
+            if (spec.argv[i] != "--plan-fd") continue;
+            const int fd = std::atoi(spec.argv[i + 1].c_str());
+            std::string text(1u << 20, '\0');
+            const ssize_t n = ::pread(fd, text.data(), text.size(), 0);
+            text.resize(n > 0 ? static_cast<std::size_t>(n) : 0);
+            wall::LinuxWallPlan p;
+            if (wall::deserialize_linux_plan(text, p, nullptr)) l.plan = std::move(p);
+            break;
+        }
+#endif
+        launches.push_back(std::move(l));
+        return inner.spawn(spec, preserve_fds, out);
+    }
+};
+
+bool has_arg(const std::vector<std::string>& argv, const std::string& a) {
+    for (const auto& x : argv) {
+        if (x == a) return true;
+    }
+    return false;
+}
+
+bool has_pair(const std::vector<std::string>& argv, const std::string& a, const std::string& b) {
+    for (std::size_t i = 0; i + 1 < argv.size(); ++i) {
+        if (argv[i] == a && argv[i + 1] == b) return true;
+    }
+    return false;
+}
+
+bool any_arg_contains(const std::vector<std::string>& argv, const std::string& part) {
+    for (const auto& x : argv) {
+        if (x.find(part) != std::string::npos) return true;
+    }
+    return false;
+}
+
+std::string env_of(const drv::HarnessLaunchSpec& spec, const std::string& name) {
+    const auto it = spec.env.find(name);
+    return it == spec.env.end() ? std::string("<unset>") : it->second;
+}
+
+#if defined(__linux__)
+// Landlock's file access bits (linux/landlock.h), as the plan's rules carry them.
+constexpr std::uint64_t kLandlockWriteFile = 1u << 1;
+constexpr std::uint64_t kLandlockReadFile = 1u << 2;
+
+// The rule the plan has for `path` (its resolved spelling), or nullptr.
+const wall::LandlockRule* rule_for(const wall::LinuxWallPlan& plan, const fs::path& path) {
+    std::error_code ec;
+    const std::string real = fs::weakly_canonical(path, ec).string();
+    for (const auto& r : plan.rules) {
+        if (r.path == real || r.path == path.string()) return &r;
+    }
+    return nullptr;
+}
+
+bool any_rule_under(const wall::LinuxWallPlan& plan, const fs::path& dir) {
+    std::error_code ec;
+    const std::string real = fs::weakly_canonical(dir, ec).string();
+    for (const auto& r : plan.rules) {
+        if (r.path == real || r.path.rfind(real + "/", 0) == 0) return true;
+    }
+    return false;
+}
+#endif
+
+struct Seat {
+    const char* name;
+    const char* provider;
+    bool memory_on;  // "<x>1": memory on, "limit" absent (limited), max_subagents 7; "<x>2": memory false, limit false
+};
+
+constexpr Seat kSeats[] = {
+    {"cl1", "claude", true},      {"cl2", "claude", false}, {"cx1", "codex", true}, {"cx2", "codex", false},
+    {"gk1", "grok", true},        {"gk2", "grok", false},   {"ag1", "antigravity", true},
+    {"ag2", "antigravity", false}, {"mu1", "muse", true},    {"mu2", "muse", false},
+};
+
+struct Scratch {
+    fs::path root, state, home, kept;
+    Scratch() {
+#if !defined(_WIN32)
+        std::string tmpl = (fs::temp_directory_path() / "nexus-roster-settings-XXXXXX").string();
+        std::vector<char> buf(tmpl.begin(), tmpl.end());
+        buf.push_back('\0');
+        const char* made = ::mkdtemp(buf.data());
+        root = made != nullptr ? fs::path(made) : fs::temp_directory_path() / "nexus-roster-settings";
+#else
+        root = fs::temp_directory_path() / "nexus-roster-settings";
+#endif
+        std::error_code ec;
+        root = fs::canonical(root, ec);
+        state = root / "state";
+        home = root / "home";
+        kept = root / "kept";
+        fs::create_directories(state / "nexus-config", ec);
+        fs::create_directories(home, ec);
+        fs::create_directories(kept / "inner", ec);
+        write_file(kept / "secret.txt", "KEPT_OUT_CANARY\n");
+    }
+    ~Scratch() {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+
+std::string old_home(const Scratch& s, const char* ai) { return (s.home / (std::string("old-") + ai)).string(); }
+std::string done_home(const Scratch& s, const char* ai) { return (s.home / (std::string("done-") + ai)).string(); }
+
+// accounts.json, ais.json and driver-launch.json for every seat, an admin, and "cx3", whose old home is in a keep-out.
+void write_roster(const Scratch& s, const std::string& binary, unsigned cx1_max) {
+    std::string accounts = R"({"version":3,"owner":"pat","accounts":[)";
+    const char* providers[] = {"claude", "codex", "grok", "antigravity", "muse"};
+    for (std::size_t i = 0; i < 5; ++i) {
+        accounts += std::string(i ? "," : "") + R"({"name":")" + providers[i] + R"(-sub","provider":")" +
+                    providers[i] + R"(","billing":"subscription"})";
+        std::error_code ec;
+        fs::create_directories(s.state / "accounts" / (std::string(providers[i]) + "-sub"), ec);
+    }
+    accounts += "]}";
+    write_file(s.state / "nexus-config/accounts.json", accounts);
+
+    std::string ais = R"({"version":2,"max_subagents":11,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)";
+    ais += R"({"name":"boss","accounts":["claude-sub"],"admin":true})";
+    for (const Seat& seat : kSeats) {
+        std::error_code ec;
+        fs::create_directories(old_home(s, seat.name), ec);
+        fs::create_directories(done_home(s, seat.name), ec);
+        fs::create_directories(s.home / "nexus" / seat.name, ec);
+        write_file(s.home / "nexus" / seat.name / ".old-homes-done", done_home(s, seat.name) + "\n");
+        ais += R"(,{"name":")" + std::string(seat.name) + R"(","accounts":[")" + seat.provider + R"(-sub"])";
+        ais += R"(,"old_homes":[")" + old_home(s, seat.name) + R"(",")" + done_home(s, seat.name) + R"("])";
+        if (seat.memory_on) {
+            const unsigned max = std::string(seat.name) == "cx1" ? cx1_max : 7u;
+            ais += R"(,"max_subagents":)" + std::to_string(max);
+        } else {
+            ais += R"(,"memory":false,"limit":false)";
+        }
+        if (std::string(seat.name) == "cl1") {
+            ais += R"(,"instances":[{"name":"main","machine":"testbox","dir":")" +
+                   (s.home / "NexusWorkspaces" / "cl1").string() + R"("}])";
+        }
+        ais += "}";
+    }
+    ais += R"(,{"name":"cx3","accounts":["codex-sub"],"old_homes":[")" + (s.kept / "inner").string() + R"("]})";
+    ais += "]}";
+    write_file(s.state / "nexus-config/ais.json", ais);
+
+    std::string launch = R"({"version":1,"binaries":{)";
+    for (std::size_t i = 0; i < 5; ++i) {
+        launch += std::string(i ? "," : "") + "\"" + providers[i] + "\":\"" + binary + "\"";
+    }
+    launch += "}}";
+    write_file(s.state / "nexus-config/driver-launch.json", launch);
+}
+
+std::string session_of(engine::UnifiedServerEngine& eng, const std::string& ai) {
+    for (const auto& id : eng.drivers().session_ids()) {
+        const auto* snap = eng.drivers().session(id);
+        if (snap != nullptr && snap->config.ai_name == ai) return id;
+    }
+    return {};
+}
+
+engine::EngineConfig config_for(const Scratch& s, bus::ManualClock& clock, drv::ProcessHost* host,
+                                const std::string& wall_exec) {
+    engine::EngineConfig config;
+    config.state_dir = s.state.string();
+    config.game_dir = NEXUS_TEST_REPO_ROOT;
+    config.repo_root = NEXUS_TEST_REPO_ROOT;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7ab";
+    config.clock_override = &clock;
+    config.driver_process_host_override = host;
+    config.wall_exec_bin = wall_exec;
+    config.login_home = s.home.string();
+    config.machine_name = "testbox";
+    return config;
+}
+
+std::string fake_wall_exec(const Scratch& s) {
+    const fs::path bin = s.root / "bin";
+    std::error_code ec;
+    fs::create_directories(bin, ec);
+    const fs::path p = bin / "nexus-wall-exec";
+    write_file(p, "#!/bin/sh\nexit 0\n");
+    fs::permissions(p, fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::replace, ec);
+    return p.string();
+}
+
+std::string true_binary() { return fs::exists("/usr/bin/true") ? "/usr/bin/true" : "/bin/true"; }
+
+// Each seat's launch: what the roster says, through the real start path, for all five harnesses.
+void every_setting_every_harness() {
+    Scratch s;
+    const std::string binary = true_binary();
+    write_roster(s, binary, 7);
+    RecordingHost host;
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    std::string cx1_session;
+    {
+        engine::UnifiedServerEngine eng(config);
+        const auto opened = eng.open();
+        CHECK(opened.ok());
+        if (!opened.ok()) {
+            std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+            return;
+        }
+        for (const Seat& seat : kSeats) {
+            const std::string name = seat.name;
+            const std::string id = session_of(eng, name);
+            CHECK(!id.empty());
+            if (id.empty()) continue;
+            if (name == "cx1") cx1_session = id;
+            const auto* snap = eng.drivers().session(id);
+            const std::string memory = (s.home / ".nexus/server/ais" / name / "memory").string();
+
+            // What provisioning set, from the roster.
+            CHECK(snap->config.limited == seat.memory_on);
+            CHECK(snap->config.max_subagents == (seat.memory_on ? 7u : 11u));
+            CHECK(snap->config.keep_out == std::vector<std::string>{s.kept.string()});
+            CHECK(snap->config.read_dirs == std::vector<std::string>{old_home(s, seat.name)});
+            CHECK(snap->config.memory_off == !seat.memory_on);
+            CHECK(snap->config.memory_dir == (seat.memory_on ? memory : std::string()));
+            CHECK(fs::is_directory(memory) == seat.memory_on);
+            if (name == "cl1") {
+                CHECK(snap->config.project_dir == (s.home / "NexusWorkspaces" / "cl1").string());
+                CHECK(fs::is_directory(s.home / "NexusWorkspaces" / "cl1"));
+            } else {
+                CHECK(snap->config.project_dir == (s.state / "work" / name).string());
+            }
+
+            // The session's own model and effort, as /model and /effort set them.
+            drv::SessionConfig chosen = snap->config;
+            chosen.model = "model-" + name;
+            chosen.effort = "high";
+            CHECK(eng.drivers().create_or_update_session(chosen).is_ok());
+
+            const std::size_t before = host.launches.size();
+            const auto started = eng.drivers().start_driver(id);
+            CHECK(started.is_ok());
+            if (!started.is_ok()) std::fprintf(stderr, "%s start: %s\n", name.c_str(), started.message().c_str());
+            CHECK(host.launches.size() == before + 1);
+            if (host.launches.size() != before + 1) continue;
+            const Launch& l = host.launches.back();
+            const auto& argv = l.spec.argv;
+            CHECK(argv.front() != binary);  // walled: the wall's program comes first
+
+            const std::string provider = seat.provider;
+            const std::string max = seat.memory_on ? "7" : "11";
+            if (provider == "claude") {
+                CHECK(has_pair(argv, "--model", "model-" + name));
+                CHECK(has_arg(argv, "--effort=high"));
+                CHECK(env_of(l.spec, "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS") == max);
+                CHECK(seat.memory_on ? has_pair(argv, "--settings", "{\"autoMemoryDirectory\":\"" + memory + "\"}")
+                                     : has_pair(argv, "--settings", "{\"autoMemoryEnabled\":false}"));
+            } else if (provider == "codex") {
+                CHECK(has_arg(argv, "model=\"model-" + name + "\""));
+                CHECK(has_arg(argv, "model_reasoning_effort=\"high\""));
+                CHECK(has_arg(argv, "agents.max_concurrent_threads_per_session=" + max));
+                CHECK(has_arg(argv, seat.memory_on ? "sandbox_mode=\"workspace-write\""
+                                                   : "sandbox_mode=\"danger-full-access\""));
+                CHECK(has_arg(argv, "features.memories=false") == !seat.memory_on);
+                CHECK(has_arg(argv, "memories.generate_memories=false") == !seat.memory_on);
+                CHECK(has_arg(argv, "memories.use_memories=false") == !seat.memory_on);
+                if (seat.memory_on) CHECK(any_arg_contains(argv, "writable_roots=") && any_arg_contains(argv, memory));
+            } else if (provider == "grok") {
+                CHECK(env_of(l.spec, "GROK_MAX_CONCURRENT_SUBAGENTS") == max);
+                CHECK(env_of(l.spec, "GROK_MEMORY") == (seat.memory_on ? "<unset>" : "0"));
+            } else if (provider == "antigravity") {
+                // v1 gives Antigravity no sub-agent limit: it has none (drivers/rpc/nexus_rpc/subagent_limit.py).
+                for (const auto& [k, v] : l.spec.env) CHECK(k.find("SUBAGENT") == std::string::npos);
+                CHECK(!any_arg_contains(argv, "subagent"));
+            } else if (provider == "muse") {
+                CHECK(has_arg(argv, "agents.execution_capacity=" + std::string(seat.memory_on ? "8" : "12")));
+            }
+
+            // The wall: the AI's home and memory written, its old home read, the done one and the keep-out not.
+#if defined(__linux__)
+            CHECK(l.plan.has_value());
+            if (l.plan) {
+                const auto* work = rule_for(*l.plan, snap->config.project_dir);
+                CHECK(work != nullptr && (work->access & kLandlockWriteFile) != 0);
+                const auto* old = rule_for(*l.plan, old_home(s, seat.name));
+                CHECK(old != nullptr && (old->access & kLandlockReadFile) != 0 &&
+                      (old->access & kLandlockWriteFile) == 0);
+                CHECK(rule_for(*l.plan, done_home(s, seat.name)) == nullptr);
+                CHECK(!any_rule_under(*l.plan, s.kept));
+                const auto* mem = rule_for(*l.plan, memory);
+                CHECK(seat.memory_on ? (mem != nullptr && (mem->access & kLandlockWriteFile) != 0) : mem == nullptr);
+            }
+#elif defined(__APPLE__)
+            CHECK(any_arg_contains(argv, old_home(s, seat.name)));
+            CHECK(!any_arg_contains(argv, done_home(s, seat.name)));
+            CHECK(any_arg_contains(argv, s.kept.string()));
+            if (seat.memory_on) CHECK(any_arg_contains(argv, memory));
+#endif
+        }
+
+        // An old home inside a keep-out: the wall refuses the grant, and the driver does not start.
+        const std::string cx3 = session_of(eng, "cx3");
+        CHECK(!cx3.empty());
+        if (!cx3.empty()) {
+            CHECK(eng.drivers().session(cx3)->config.read_dirs == std::vector<std::string>{(s.kept / "inner").string()});
+            const std::size_t before = host.launches.size();
+            const auto refused = eng.drivers().start_driver(cx3);
+            CHECK(!refused.is_ok());
+            CHECK(refused.message().find("inside") != std::string::npos);
+            CHECK(host.launches.size() == before);
+        }
+        eng.close();
+    }
+
+    // Reopen with a changed roster: the session keeps its model and effort, and takes the roster's new value.
+    write_roster(s, binary, 4);
+    RecordingHost host2;
+    auto config2 = config_for(s, clock, &host2, config.wall_exec_bin);
+    engine::UnifiedServerEngine eng(config2);
+    const auto reopened = eng.open();
+    CHECK(reopened.ok());
+    if (reopened.ok() && !cx1_session.empty()) {
+        const auto* snap = eng.drivers().session(cx1_session);
+        CHECK(snap != nullptr && snap->config.model == "model-cx1" && snap->config.effort == "high");
+        CHECK(snap != nullptr && snap->config.max_subagents == 4u);
+        CHECK(eng.drivers().start_driver(cx1_session).is_ok());
+        CHECK(!host2.launches.empty() &&
+              has_arg(host2.launches.back().spec.argv, "agents.max_concurrent_threads_per_session=4") &&
+              has_arg(host2.launches.back().spec.argv, "model=\"model-cx1\""));
+    }
+    eng.close();
+}
+
+// EXPECTED TO FAIL (ctest WILL_FAIL): Grok, Antigravity and Muse are never told the session's model.
+void acp_model() {
+    Scratch s;
+    write_roster(s, true_binary(), 7);
+    RecordingHost host;
+    std::vector<std::string> written;
+    host.inner.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        written.emplace_back(line);
+        return {};
+    });
+    bus::ManualClock clock;
+    const auto config = config_for(s, clock, &host, fake_wall_exec(s));
+    engine::UnifiedServerEngine eng(config);
+    CHECK(eng.open().ok());
+    for (const char* name : {"gk1", "ag1", "mu1"}) {
+        const std::string id = session_of(eng, name);
+        CHECK(!id.empty());
+        if (id.empty()) continue;
+        drv::SessionConfig chosen = eng.drivers().session(id)->config;
+        chosen.model = std::string("model-") + name;
+        CHECK(eng.drivers().create_or_update_session(chosen).is_ok());
+        written.clear();
+        CHECK(eng.drivers().start_driver(id).is_ok());
+        CHECK(eng.drivers().submit_prompt(id, "hello").is_ok());
+        bool told = any_arg_contains(host.launches.back().spec.argv, chosen.model);
+        for (const auto& line : written) told = told || line.find(chosen.model) != std::string::npos;
+        CHECK(told);
+    }
+    eng.close();
+}
+
+#if defined(__linux__)
+std::string g_self_exe;
+
+// The probe driver (started as Grok: argv[1] == "agent"). Its orders are in probe.txt in its working directory:
+// "<a file in an old home> <a file in a keep-out> <result file>".
+int probe_driver_main() {
+    std::ifstream in("probe.txt");
+    std::string visible, kept, result;
+    if (!(in >> visible >> kept >> result)) return 90;
+    std::ofstream out(result, std::ios::trunc);
+    auto try_read = [](const std::string& p, int& err) {
+        const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
+        err = fd >= 0 ? 0 : errno;
+        if (fd >= 0) ::close(fd);
+        return fd >= 0;
+    };
+    int err = 0;
+    out << "OLD_HOME=" << (try_read(visible, err) ? 1 : 0) << " errno=" << err << "\n";
+    out << "KEEP_OUT=" << (try_read(kept, err) ? 1 : 0) << " errno=" << err << "\n";
+    out.flush();
+    return 0;
+}
+
+void real_wall_keep_out() {
+    Scratch s;
+    const fs::path exe_dir = fs::path(g_self_exe).parent_path();
+    const fs::path visible_dir = s.home / "old-walt";
+    std::error_code ec;
+    fs::create_directories(visible_dir, ec);
+    fs::create_directories(s.state / "accounts" / "grok-sub", ec);
+    write_file(visible_dir / "note.txt", "OLD_HOME_NOTE\n");
+    write_file(s.state / "nexus-config/accounts.json",
+               R"({"version":3,"owner":"pat","accounts":[{"name":"grok-sub","provider":"grok","billing":"subscription"}]})");
+    write_file(s.state / "nexus-config/ais.json",
+               R"({"version":2,"limit_keeps_out":[")" + s.kept.string() + R"("],"ais":[)"
+               R"({"name":"boss","accounts":["grok-sub"],"admin":true},)"
+               R"({"name":"walt","accounts":["grok-sub"],"memory":false,"old_homes":[")" + exe_dir.string() + R"(",")" +
+                   visible_dir.string() + R"("]},)"
+               R"({"name":"wanda","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
+                   (s.kept / "inner").string() + R"("]}]})");
+    write_file(s.state / "nexus-config/driver-launch.json",
+               R"({"version":1,"binaries":{"grok":")" + g_self_exe + R"("}})");
+
+    engine::EngineConfig config;
+    config.state_dir = s.state.string();
+    config.game_dir = NEXUS_TEST_REPO_ROOT;
+    config.repo_root = NEXUS_TEST_REPO_ROOT;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7ac";
+    config.login_home = s.home.string();
+    engine::UnifiedServerEngine eng(config);  // the real process host and the real wall
+    const auto opened = eng.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) {
+        std::fprintf(stderr, "open: %s\n", opened.what.c_str());
+        return;
+    }
+    const std::string walt = session_of(eng, "walt");
+    CHECK(!walt.empty());
+    if (!walt.empty()) {
+        const fs::path work = eng.drivers().session(walt)->config.project_dir;
+        const fs::path result = work / "probe-result.txt";
+        write_file(work / "probe.txt", (visible_dir / "note.txt").string() + " " + (s.kept / "secret.txt").string() +
+                                           " " + result.string() + "\n");
+        const auto st = eng.drivers().start_driver(walt);
+        CHECK(st.is_ok());
+        if (!st.is_ok()) std::fprintf(stderr, "walt start: %s\n", st.message().c_str());
+        // Bounded: at most 500 polls of 20 ms plus 10 ms each.
+        for (int i = 0; st.is_ok() && i < 500; ++i) {
+            (void)eng.drivers().poll_session(walt, 20, static_cast<std::uint64_t>(100000 + i * 30));
+            const auto* snap = eng.drivers().session(walt);
+            if (snap != nullptr && !snap->driver_alive) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        const std::string out = read_file(result);
+        CHECK(out.find("OLD_HOME=1") != std::string::npos);
+        CHECK(out.find("KEEP_OUT=0") != std::string::npos);
+        if (out.find("KEEP_OUT=0") == std::string::npos) std::fprintf(stderr, "probe said:\n%s\n", out.c_str());
+    }
+    const std::string wanda = session_of(eng, "wanda");
+    CHECK(!wanda.empty());
+    if (!wanda.empty()) {
+        const auto refused = eng.drivers().start_driver(wanda);
+        CHECK(!refused.is_ok() && refused.message().find("inside") != std::string::npos);
+    }
+    eng.close();
+}
+#endif
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string mode = argc > 1 ? argv[1] : "";
+#if defined(__linux__)
+    if (mode == "agent") return probe_driver_main();
+    char exe[4096];
+    const ssize_t en = ::readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (en > 0) {
+        exe[en] = '\0';
+        g_self_exe = exe;
+    }
+#endif
+    if (mode == "acp-model") {
+        acp_model();
+    } else if (mode == "real-wall") {
+#if defined(__linux__)
+        real_wall_keep_out();
+#else
+        std::printf("app_engine_roster_settings_test real-wall: Linux only, nothing run\n");
+#endif
+    } else {
+        every_setting_every_harness();
+    }
+    std::printf("app_engine_roster_settings_test %s: %d checks, %d failed\n", mode.c_str(), g_checks, g_fails);
+    return g_fails == 0 ? 0 : 1;
+}

@@ -890,6 +890,23 @@ unsigned muse_execution_capacity(unsigned max_subagents) {
     return cap > kMuseMostCapacity ? kMuseMostCapacity : cap;
 }
 
+std::vector<std::string> claude_memory_settings_args(std::string_view memory_dir, bool memory_off) {
+    JsonValue::Object settings;
+    if (memory_off) {
+        settings["autoMemoryEnabled"] = false;
+    } else if (!memory_dir.empty()) {
+        settings["autoMemoryDirectory"] = std::string(memory_dir);
+    } else {
+        return {};
+    }
+    return {"--settings", JsonValue(std::move(settings)).dump()};
+}
+
+std::vector<std::string> claude_effort_args(std::string_view effort) {
+    if (effort.empty()) return {};
+    return {"--effort=" + std::string(effort)};
+}
+
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents) {
@@ -909,10 +926,14 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
         out.push_back("sandbox_mode=\"workspace-write\"");
         out.push_back("-c");
         out.push_back("approval_policy=\"never\"");
-        if (!wall.cwd.empty()) {
+        // The work directory, and (row 1.16) the AI's own memory, which v1's Codex profile writes
+        // (drivers/rpc/nexus_rpc/codex_account.py:250-254).
+        JsonValue::Array roots;
+        if (!wall.cwd.empty()) roots.emplace_back(wall.cwd);
+        if (!wall.memory_dir.empty() && wall.memory_dir != wall.cwd) roots.emplace_back(wall.memory_dir);
+        if (!roots.empty()) {
             out.push_back("-c");
-            out.push_back("sandbox_workspace_write.writable_roots=" +
-                          JsonValue(JsonValue::Array{JsonValue(wall.cwd)}).dump());
+            out.push_back("sandbox_workspace_write.writable_roots=" + JsonValue(std::move(roots)).dump());
         }
     }
     if (with_project_tools) {
@@ -1455,6 +1476,12 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                 inner.push_back("--model");
                 inner.push_back(opts.model);
             }
+            if (!opts.check && !opts.login) {
+                for (auto& a : claude_effort_args(opts.effort)) inner.push_back(std::move(a));
+                for (auto& a : claude_memory_settings_args(opts.wall.memory_dir, opts.memory_off)) {
+                    inner.push_back(std::move(a));
+                }
+            }
             if (opts.check) {
                 inner.push_back("--version");
                 out.argv = std::move(inner);
@@ -1477,6 +1504,12 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
             const auto ov = codex_config_overrides(opts.wall, opts.model, opts.effort, opts.include_project_tools,
                                                    opts.max_subagents);
             inner.insert(inner.end(), ov.begin(), ov.end());
+            if (opts.memory_off) {
+                for (const std::string_view o : kCodexMemoryOff) {
+                    inner.push_back("-c");
+                    inner.emplace_back(o);
+                }
+            }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
         case Harness::Antigravity: {
@@ -1538,6 +1571,9 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                                             (opts.include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md");
                 inner = {opts.binary, "agent", "--no-leader", "--agent-profile", profile, "stdio"};
                 out.env["GROK_MAX_CONCURRENT_SUBAGENTS"] = std::to_string(clamp_max_subagents(opts.max_subagents));
+                // Row 1.16: memory off is Grok's own cross-session memory off for the whole process; GROK_MEMORY=0
+                // wins over its config.toml and its managed setting (drivers/rpc/nexus_rpc/driver.py:1816-1819).
+                if (opts.memory_off) out.env["GROK_MEMORY"] = "0";
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }

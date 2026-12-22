@@ -175,10 +175,26 @@ struct HarnessLaunchOptions {
     bool check = false;
     bool include_project_tools = true;
     unsigned max_subagents = kDefaultMaxSubagents;
+    // Row 1.16: ais.json's "memory": false (SessionConfig::memory_off); wall.memory_dir is the AI's memory when on.
+    bool memory_off = false;
     std::optional<int> claude_token_fd;
     WallOptions wall;
     std::map<std::string, std::string> base_env;
 };
+
+// Row 1.16: the roster's memory and the session's effort, as each harness takes them in v1.0.80.
+//
+// Claude: v1's driver gives the Agent SDK flag settings with the AI's memory as Claude's auto-memory directory
+// (drivers/claude/src/memory.ts withMemory, {autoMemoryDirectory: dir}), or, with memory off, {autoMemoryEnabled:
+// false}; the SDK hands flag settings to the CLI as --settings <json>. No memory directory and memory not off: none.
+std::vector<std::string> claude_memory_settings_args(std::string_view memory_dir, bool memory_off);
+// Claude: the session's effort as the Agent SDK 0.3.322 passes it (sdk.mjs: `--effort=<level>`, one argument, so a
+// value can never be read as a flag of its own). None when the session has no effort.
+std::vector<std::string> claude_effort_args(std::string_view effort);
+// Codex with memory off: its own memories off, neither written from its threads nor read into them
+// (drivers/rpc/nexus_rpc/codex_account.py MEMORY_OFF), each a `-c` override.
+inline constexpr std::array<std::string_view, 3> kCodexMemoryOff = {
+    "features.memories=false", "memories.generate_memories=false", "memories.use_memories=false"};
 
 // Pure launch builder producing sanitized env + walled argv for all 5 harnesses + Mock.
 Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& out);

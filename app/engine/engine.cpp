@@ -969,8 +969,16 @@ Status load_driver_binaries(const std::string& state_dir, DriverBinaries& binari
     return Status{};
 }
 
+// What provision_primary_drivers may change in a stored session: unchanged, the session is not written again.
+bool same_launch_settings(const drivers::SessionConfig& a, const drivers::SessionConfig& b) {
+    return a.binary == b.binary && a.account_home == b.account_home && a.project_dir == b.project_dir &&
+           a.limited == b.limited && a.max_subagents == b.max_subagents && a.memory_dir == b.memory_dir &&
+           a.memory_off == b.memory_off && a.read_dirs == b.read_dirs && a.keep_out == b.keep_out;
+}
+
 Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBinaries& binaries,
-                                 const std::string& state_dir, const bus::BusState& bus_state,
+                                 const std::string& state_dir, const std::string& login_home,
+                                 const std::string& machine_name, const bus::BusState& bus_state,
                                  drivers::DriverSessionManager& manager) {
     if (binaries.empty() || roster.ais.empty()) return Status{};
     if (bus_state.server_guid.empty()) return Status{Code::os, 0, "driver launch could not read the bus registry"};
@@ -978,6 +986,13 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     std::error_code error;
     const auto root = std::filesystem::absolute(state_dir, error);
     if (error) return Status{Code::os, error.value(), "could not resolve the server state directory"};
+    std::string host_name;
+#if !defined(_WIN32)
+    {
+        char host[256] = {};
+        if (::gethostname(host, sizeof host - 1) == 0) host_name = host;
+    }
+#endif
     std::map<std::string, std::uint64_t> primary;
     for (const auto& endpoint : bus_state.sessions) {
         if (endpoint.archived || endpoint.instance != "local") continue;
@@ -1001,20 +1016,33 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.binary = binary->second;
         config.account_home = (root / "accounts" / config.account).string();
         config.project_dir = (root / "work" / ai).string();
-        if (const auto* existing = manager.session(config.session_id)) {
+        const auto* existing = manager.session(config.session_id);
+        if (existing != nullptr) {
             if (existing->config.ai_name != ai || existing->config.account != config.account ||
                 existing->config.harness != config.harness) {
                 return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
             }
-            if (!existing->config.binary.empty()) continue;
-            // Complete launch settings for an existing, matching placeholder while keeping its history.
+            // Keep what the session holds (its model, effort and history); complete the launch settings it lacks.
             auto completed = existing->config;
-            completed.binary = std::move(config.binary);
+            if (completed.binary.empty()) completed.binary = std::move(config.binary);
             if (completed.account_home.empty()) completed.account_home = std::move(config.account_home);
             if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
             config = std::move(completed);
         }
+        // Row 1.16: the roster's settings for the AI, as they are now, at every open (v1 reads them at each start).
+        std::vector<std::string> notes;
+        if (i < roster.settings.size()) {
+            apply_roster_settings(roster.settings[i], ai, login_home, config, &notes, machine_name, host_name);
+        }
+        for (const std::string& line : notes) std::fprintf(stderr, "%s\n", line.c_str());
+        if (existing != nullptr && same_launch_settings(existing->config, config)) continue;
         if (const auto created = manager.create_or_update_session(config); !created.is_ok()) {
+            if (created.code() == drivers::Status::Code::Conflict) {
+                // A driver handed over with a turn open keeps its settings until that turn ends; the open goes on.
+                std::fprintf(stderr, "nexus-server: %s's new roster settings wait for its open turn: %s\n",
+                             ai.c_str(), created.message().c_str());
+                continue;
+            }
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
         }
     }
@@ -1149,6 +1177,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         const auto account = std::find_if(reg.accounts.begin(), reg.accounts.end(),
                                           [&](const auto& entry) { return entry.name == acc; });
         out.account_providers.push_back(account == reg.accounts.end() ? "" : account->provider);
+        out.settings.push_back(roster_ai_settings(reg, i, acc));
         out.accounts.push_back(std::move(acc));
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
@@ -1983,7 +2012,7 @@ Status UnifiedServerEngine::open_components(
     }
 
     if (!binaries.empty()) {
-        if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir,
+        if (const auto provisioned = provision_primary_drivers(loaded, binaries, cfg_.state_dir, cfg_.login_home, cfg_.machine_name,
                                                                  bus_->snapshot(), *drivers_);
             !provisioned.ok()) return provisioned;
     }
@@ -5697,6 +5726,11 @@ int run_unified_l6_side(
     if (cfg.nova_bin_dir.empty()) {
         const char* env_nova = std::getenv("NEXUS_NOVA_BIN_DIR");
         if (env_nova && env_nova[0] != '\0') cfg.nova_bin_dir = env_nova;
+    }
+    if (cfg.login_home.empty()) {
+        // Row 1.16: the person's login home, as v1's server took it (its HOME), for each AI's memory and home root.
+        const char* env_home = std::getenv("HOME");
+        if (env_home && env_home[0] == '/') cfg.login_home = env_home;
     }
 
     runtime::HostConfig hcfg;

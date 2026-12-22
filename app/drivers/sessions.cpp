@@ -57,6 +57,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["account_home"] = s.config.account_home;
     o["project_dir"] = s.config.project_dir;
     o["memory_dir"] = s.config.memory_dir;
+    o["memory_off"] = s.config.memory_off;
     o["model"] = s.config.model;
     o["effort"] = s.config.effort;
     o["limited"] = s.config.limited;
@@ -175,6 +176,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.account_home = doc.get_str("account_home").value_or("");
     out.config.project_dir = doc.get_str("project_dir").value_or("");
     out.config.memory_dir = doc.get_str("memory_dir").value_or("");
+    out.config.memory_off = doc.get_bool("memory_off").value_or(false);
     out.config.model = doc.get_str("model").value_or("");
     out.config.effort = doc.get_str("effort").value_or("");
     // A stored "admin" (records written before this field was dropped) is ignored: admin is the authority's answer.
@@ -1102,6 +1104,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.effort = rt.snap.config.effort;
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
+    lopts.memory_off = rt.snap.config.memory_off;
     lopts.wall.admin = admin;
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
@@ -2610,6 +2613,7 @@ std::string DriverSessionManager::launch_key(const SessionConfig& c, bool admin)
     add(c.account_home);
     add(c.project_dir);
     add(c.memory_dir);
+    add(c.memory_off ? "1" : "0");
     add(c.limited ? "1" : "0");
     add(c.include_project_tools ? "1" : "0");
     add_list(c.read_dirs);

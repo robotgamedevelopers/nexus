@@ -44,6 +44,9 @@ struct SessionConfig {
     std::string account_home;
     std::string project_dir;
     std::string memory_dir;
+    // ais.json's "memory": false (v1's --no-memory, src/server/home.cpp addMemory): no memory directory, and the
+    // harness's own memory is turned off too (Claude's autoMemoryEnabled, Codex's memories, Grok's GROK_MEMORY).
+    bool memory_off = false;
     std::string model;
     std::string effort;
     // No admin field: whether a session's AI is admin (unwalled, and allowed Mock) is never taken from the config or

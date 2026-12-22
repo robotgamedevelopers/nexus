@@ -119,6 +119,10 @@ int main(int argc, char** argv) {
         else if (arg == "--launchd-domain") launchd_domain = next_val();
     }
 
+    // Row 1.16: the person's login home (each AI's memory and home root, as v1's server HOME), when --home-dir names
+    // it. The installed server is the application module (run_unified_l6_side), which takes it from HOME.
+    if (!home_dir.empty()) cfg.login_home = home_dir;
+
     if (mode == "self-check" || mode == "--self-check") {
         if (cfg.state_dir.empty()) {
             std::fprintf(stderr, "nexus-engine self-check: --state-dir required\n");

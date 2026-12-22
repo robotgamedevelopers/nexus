@@ -162,6 +162,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/roster_settings.h
+        engine/roster_settings.cpp
         engine/ui_layer_store.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
@@ -651,6 +653,28 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_wall_test COMMAND app_engine_wall_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_wall_test)
         set_tests_properties(app_engine_wall_test PROPERTIES LABELS functional TIMEOUT 60)
+        # Row 1.16 part 1: the roster's per-AI settings (app/engine/roster_settings.h), unit and through the start path.
+        add_executable(app_engine_roster_settings_unit_test tests/engine_roster_settings_unit_test.cpp)
+        target_link_libraries(app_engine_roster_settings_unit_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_roster_settings_unit_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_unit_test)
+        add_test(NAME app_engine_roster_settings_unit_test COMMAND app_engine_roster_settings_unit_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_unit_test)
+        set_tests_properties(app_engine_roster_settings_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_roster_settings_test tests/engine_roster_settings_test.cpp)
+        target_link_libraries(app_engine_roster_settings_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_roster_settings_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_roster_settings_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test)
+        set_tests_properties(app_engine_roster_settings_test PROPERTIES LABELS functional TIMEOUT 60)
+        # Expected to fail until Grok, Antigravity and Muse are given the session's model (row 1.16, after row 2.3).
+        add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model)
+        set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60 WILL_FAIL TRUE)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall)
+            set_tests_properties(app_engine_roster_keep_out_wall_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_bus_per_record_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
