@@ -103,6 +103,12 @@ void test_name_reaches_the_window(const char* repo_root) {
                     return !desktop.window_sync()->get(sync::kKindSessionName, std::to_string(alpha_id)).has_value();
                 }),
                 "a cleared name left the window");
+        // The person types /name in the composer and presses Enter: the same name reaches the window.
+        desktop.type_and_submit(desktop.tab("alpha"), "/name Typed survey");
+        require(desktop.pump_until([&] {
+                    return sync::read_replicated_session_name(*desktop.window_sync(), alpha_id) == "Typed survey";
+                }),
+                "a /name typed in the window's composer reached the window");
         submit(desktop, alpha_id, "/name Store survey");
     }
 
