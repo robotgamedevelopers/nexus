@@ -186,12 +186,12 @@ private:
 // The v2 side's real file system in a run: --to opened once, O_DIRECTORY | O_NOFOLLOW, and every operation made
 // relative to that descriptor, each directory below it opened O_DIRECTORY | O_NOFOLLOW in turn. A link or a rename
 // put in place of --to, or of any directory under it, after the run opened it cannot redirect an operation. Below
-// --to, a directory that already exists is refused (the run checked --to empty) and files are created O_EXCL. The
-// one operation not made by descriptor is the store's lock (lock), handed to the OS file system by path.
+// --to, a directory that already exists is refused (the run checked --to empty) and files are created O_EXCL; a file
+// opened again (the store's log) must have one name. The store's lock is taken through the descriptor too
+// (store::lock_dir_at).
 class PinnedFs final : public store::Fs {
 public:
-    PinnedFs(std::string root, Fd root_fd, store::Fs& locks)
-        : root_(std::move(root)), root_fd_(std::move(root_fd)), locks_(locks) {}
+    PinnedFs(std::string root, Fd root_fd) : root_(std::move(root)), root_fd_(std::move(root_fd)) {}
 
     store::Status make_dir(const std::string& dir) override {
         if (dir == root_) return store::Status::ok();
@@ -270,6 +270,7 @@ public:
         out.reset();
         Fd f;
         if (auto st = open_leaf(path, O_WRONLY | O_CREAT | O_APPEND, 0600, f); !st.is_ok()) return st;
+        if (auto st = one_link(f, path); !st.is_ok()) return st;
         auto file = std::make_unique<PinnedAppend>(std::move(f), path);
         if (size_out != nullptr) {
             if (auto st = file->size(*size_out); !st.is_ok()) return st;
@@ -280,14 +281,17 @@ public:
     store::Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
         Fd f;
         if (auto st = open_leaf(path, O_WRONLY, 0, f); !st.is_ok()) return st;
+        if (auto st = one_link(f, path); !st.is_ok()) return st;
         if (::ftruncate(f.get(), static_cast<off_t>(bytes)) != 0) return store_os("ftruncate", path);
         const Status st = sync_fd(f.get(), path);
         return st.ok() ? store::Status::ok() : store::Status::failed(st.message);
     }
     store::Status lock(const std::string& dir, store::LockMode mode, std::unique_ptr<store::FileLock>& out) override {
+        // Locked through the descriptor walked to, never by path again: a link or a rename put in place of the
+        // directory after the walk cannot move the lock, or the gate file it makes, outside --to.
         Fd d;
         if (auto st = open_dir(dir, d); !st.is_ok()) return st;  // it must be a real directory under --to
-        return locks_.lock(dir, mode, out);
+        return store::lock_dir_at(d.get(), dir, mode, out);
     }
     store::Status adopt_lock(const std::string& dir, int, std::unique_ptr<store::FileLock>&) override {
         return store::Status::refused("import: no adopted lock under " + dir);
@@ -327,6 +331,18 @@ private:
         leaf = parts.back();
         return walk(parts, parts.size() - 1, path, parent);
     }
+    // An existing file these two open without O_EXCL (the store's log, opened again) must be a regular file with one
+    // name: a hard link planted under --to to a file outside it has two, and is never written through.
+    static store::Status one_link(const Fd& f, const std::string& path) {
+        struct stat st{};
+        if (::fstat(f.get(), &st) != 0) return store_os("fstat", path);
+        if (!S_ISREG(st.st_mode)) return store::Status::refused("import: " + path + " is not a regular file");
+        if (st.st_nlink != 1) {
+            return store::Status::refused("import: " + path + " has " + std::to_string(st.st_nlink) +
+                                          " names (a hard link is never written through)");
+        }
+        return store::Status::ok();
+    }
     store::Status open_leaf(const std::string& path, int flags, mode_t mode, Fd& out) const {
         Fd parent;
         std::string leaf;
@@ -339,7 +355,6 @@ private:
 
     std::string root_;
     Fd root_fd_;
-    store::Fs& locks_;
 };
 #endif
 
@@ -823,8 +838,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         tell(opts.observer, "refuse");
         return overlap;
     }
-    const std::unique_ptr<store::Fs> os_fs = store::make_os_fs();
-    PinnedFs pinned(to, std::move(to_fd), *os_fs);
+    PinnedFs pinned(to, std::move(to_fd));
     store::Fs* base = &pinned;
     if (opts.wrap_v2_fs) {
         if (store::Fs* wrapped = opts.wrap_v2_fs(pinned)) base = wrapped;

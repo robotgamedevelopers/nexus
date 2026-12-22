@@ -5,6 +5,10 @@
 #include "importer.h"
 #include "v1_types.h"
 
+#include "../store/store.h"
+
+#include <memory>
+
 #include <string>
 #include <string_view>
 
@@ -28,6 +32,10 @@ namespace nexus::app::migration {
 // SHA-256("nexus v1 server\n" + epoch), with the version nibble 8 and the RFC 4122 variant bits. The same v1 gives
 // the same id on every import. A v1 with no notes file has no epoch: its id is made from the empty epoch.
 std::string v1_server_id(std::string_view epoch);
+
+// The v2 store under <to>/store, for every kind that writes records (row 5.3): made by the first kind that opens it,
+// and opened as it is by each after (the sink makes every directory new, so a second make of it would be refused).
+[[nodiscard]] Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out);
 
 // The bus's own name for a v1 instance: v1 writes none for the AI's default instance, v2 says "local".
 std::string v2_instance(std::string_view v1_instance);

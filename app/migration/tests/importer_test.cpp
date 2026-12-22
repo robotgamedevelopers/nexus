@@ -15,6 +15,9 @@
 //   interrupted_at_every_write  a run cut off at each write in turn leaves --to either untouched (no marker yet) or
 //                               marked in progress; marked, the engine's gate refuses it and a re-run refuses
 //   bad_v1_writes_nothing       an unparsable roster, or one file without the other, refuses before --to exists
+//   pinned_store_against_swap   (row 5.3) --to swapped for a link before a kind writes its store: the store's lock,
+//                               gate and records stay in the directory the run opened
+//   hard_link_never_written_through  (row 5.3) a hard link planted as the store's log is refused, its target unchanged
 //   no_roster                   a v1 with no roster imports as complete with a count of 0
 //   overlap_by_identity         a --to inside v1, or holding it, under another spelling (a link; on macOS the
 //                               /System/Volumes/Data firmlink) is refused, compared by (device, inode)
@@ -28,8 +31,10 @@
 #include "../importer.h"
 #include "../v1_parsers.h"
 #include "importer_test_fs.h"
+#include "importer_v1_fixture.h"
 
 #include "../../store/fs.h"
+#include "../../store/store.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -503,6 +508,69 @@ void pinned_against_swap() {
           "the receipt is there and the marker gone");
 }
 
+// Row 5.3: a store written under --to (the sessions kind's) is locked through the directory the run opened. --to is
+// swapped for a link to elsewhere once pinned: the store's lock, its gate and every record land in the directory the
+// run opened, and nothing elsewhere (the lock once opened the store's directory again by name, through the link).
+void pinned_store_against_swap() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    nexus::app::migration::testing::make_v1_with_sessions(v1);
+    fs::create_directories(t.path + "/elsewhere");
+    ImportReport rep;
+    const Status st = import(v1, to, rep, [&](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+        fs::rename(to, to + "-pinned");
+        fs::create_directory_symlink(t.path + "/elsewhere", to);
+        return &pinned;
+    });
+    check(st.ok(), "the run with a store finishes in the directory it opened: " + st.message);
+    check(fs::is_empty(t.path + "/elsewhere"), "no store, lock or gate was made through the link");
+    auto os = nexus::app::store::make_os_fs();
+    std::unique_ptr<nexus::app::store::Store> s2;
+    nexus::app::store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(nexus::app::store::Store::open(*os, to + "-pinned/store", opts, s2).is_ok() && s2 &&
+              s2->list("driver_session").size() == 3,
+          "the sessions are in the store of the directory the run opened");
+}
+
+// Row 5.3: a file the store opens again without O_EXCL (its log) is never written through a hard link planted under
+// --to: the run refuses it, and the file outside --to the link names is unchanged.
+class PlantLinkFs final : public nexus::app::migration::testing::ShimFs {
+public:
+    PlantLinkFs(nexus::app::store::Fs& inner, std::string outside) : ShimFs(inner), outside_(std::move(outside)) {}
+    bool planted = false;
+
+protected:
+    nexus::app::store::Status before(const char* op, const std::string& path, bool) override {
+        const std::string tail = "/store/log";
+        if (!planted && std::string(op) == "open_append" && path.size() > tail.size() &&
+            path.compare(path.size() - tail.size(), tail.size(), tail) == 0) {
+            planted = true;
+            ::unlink(path.c_str());
+            if (::link(outside_.c_str(), path.c_str()) != 0) planted = false;
+        }
+        return nexus::app::store::Status::ok();
+    }
+
+private:
+    std::string outside_;
+};
+
+void hard_link_never_written_through() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2", outside = t.path + "/outside-log";
+    nexus::app::migration::testing::make_v1_with_sessions(v1);
+    put(outside, "not the store's\n");
+    std::optional<PlantLinkFs> plant;
+    ImportReport rep;
+    const Status st = import(v1, to, rep, keep(plant, outside));
+    check(plant && plant->planted, "a hard link to a file outside --to was planted as the store's log");
+    check(!st.ok() && st.message.find("names") != std::string::npos,
+          "the run refuses to write through it: " + st.message);
+    check(slurp(outside) == "not the store's\n", "the file outside --to is unchanged");
+    check(fs::exists(to + "/" + kImportMarkerName), "the run is left marked in progress");
+}
+
 void existing_below_root_refused() {
     TempDir t;
     const std::string v1 = t.path + "/v1";
@@ -575,6 +643,8 @@ int main() {
     no_roster();
     overlap_by_identity();
     pinned_against_swap();
+    pinned_store_against_swap();
+    hard_link_never_written_through();
     existing_below_root_refused();
     marker_race();
     device_leaf_not_opened();

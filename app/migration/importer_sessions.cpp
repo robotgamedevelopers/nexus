@@ -129,11 +129,7 @@ public:
         const std::string meta = bus::encode_meta(bs);
 
         std::unique_ptr<store::Store> st;
-        store::OpenOptions opts;
-        opts.create_if_missing = true;
-        if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, st); !os.is_ok()) {
-            return Status::IoError("import: sessions: the v2 store did not open: " + os.message());
-        }
+        if (const Status os = open_v2_store(v2, kKind, st); !os.ok()) return os;
         const auto committed = st->transact([&](store::Transaction& tx) {
             for (auto& [key, bytes] : records) {
                 if (auto s = tx.put(std::string(drivers::DriverSessionManager::kSessionKind), key, bytes,

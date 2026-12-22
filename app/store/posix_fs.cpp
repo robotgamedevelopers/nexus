@@ -489,6 +489,12 @@ public:
         if (fd.get() < 0) {
             return os_error("open", dir);
         }
+        return lock_fd(std::move(fd), dir, mode, out);
+    }
+
+    // lock() on a directory already open: the lock is taken on what `fd` is, whatever `dir` names now.
+    Status lock_fd(Fd fd, const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out) {
+        out.reset();
         const std::string bad_fs = unlockable_filesystem(fd.get(), options_.test_fs_type);
         if (!bad_fs.empty()) {
             return Status::failed(dir + " is on " + bad_fs + "; keep nexus store on a local disk");
@@ -637,6 +643,21 @@ private:
 
 std::unique_ptr<Fs> make_os_fs(PosixFsOptions options) {
     return std::make_unique<PosixFs>(std::move(options));
+}
+
+Status lock_dir_at(int dir_fd, const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out,
+                   PosixFsOptions options) {
+    out.reset();
+    struct stat st{};
+    if (dir_fd < 0 || ::fstat(dir_fd, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return Status::failed("lock " + dir + ": the descriptor is not an open directory");
+    }
+    Fd fd(::fcntl(dir_fd, F_DUPFD_CLOEXEC, 0));
+    if (fd.get() < 0) {
+        return os_error("fcntl F_DUPFD_CLOEXEC", dir);
+    }
+    PosixFs fs(std::move(options));
+    return fs.lock_fd(std::move(fd), dir, mode, out);
 }
 
 } // namespace nexus::app::store
