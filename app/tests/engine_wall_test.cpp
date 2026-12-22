@@ -1994,49 +1994,68 @@ void test_walled_job_and_driver_enforcement() {
                         CHECK(fds.empty());
                     }
 
-                    // UnifiedServerEngine under state_dir == ~/.nexus/server:
-                    // provision_primary_drivers assigns per-AI <state>/harness/<driver>/<ai> (never <state>/accounts/<acct>)
-                    // and wires sibling_homes into PlatformWallEnforcer so sibling external directories are refused.
+                    // Production state_dir layouts:
+                    // - Core production layout (state_dir == ~/.nexus) and desktop production layout
+                    //   (state_dir == ~/.nexus-v2) succeed with per-AI <state>/harness/<driver>/<ai>.
+                    // - v1's ~/.nexus/server as state_dir is refused by wall_floor (work/tmp under ~/.nexus/server
+                    //   stay closed).
+                    for (const fs::path& valid_prod_state : {pat_home / ".nexus", pat_home / ".nexus-v2"}) {
+                        engine::PlatformWallEnforcer lay_enf(
+                            valid_prod_state.string(), {}, pat_home.string(), prod_core.string());
+                        const fs::path lay_work = valid_prod_state / "work/ada";
+                        fs::create_directories(lay_work, ec);
+                        ::chmod(lay_work.c_str(), 0700);
+                        drv::SessionConfig lay_cfg;
+                        lay_cfg.session_id = "lay-default-ada";
+                        lay_cfg.ai_name = "ada";
+                        lay_cfg.account = "shared-claude";
+                        lay_cfg.harness = drv::Harness::Claude;
+                        lay_cfg.account_home = (valid_prod_state / "harness/claude/ada").string();
+                        lay_cfg.project_dir = lay_work.string();
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(lay_enf.wrap_driver(lay_cfg, base_lo, a, fds).is_ok());
+                        for (int fd : fds) ::close(fd);
+
+                        drv::SessionConfig bad_legacy_cfg = lay_cfg;
+                        bad_legacy_cfg.account_home = (valid_prod_state / "accounts/shared-claude").string();
+                        std::vector<std::string> a2 = {"/bin/sh"};
+                        std::vector<int> fds2;
+                        CHECK(!lay_enf.wrap_driver(bad_legacy_cfg, base_lo, a2, fds2).is_ok());
+                        CHECK(fds2.empty());
+                    }
                     {
-                        const fs::path srv_state = pat_home / ".nexus/server";
-                        fs::create_directories(srv_state / "nexus-config", ec);
-                        write_file(srv_state / "nexus-config/accounts.json",
+                        const fs::path v1_srv_state = pat_home / ".nexus/server";
+                        engine::PlatformWallEnforcer v1_srv_enf(
+                            v1_srv_state.string(), {}, pat_home.string(), prod_core.string());
+                        const fs::path v1_srv_work = v1_srv_state / "work/ada";
+                        fs::create_directories(v1_srv_work, ec);
+                        ::chmod(v1_srv_work.c_str(), 0700);
+                        drv::SessionConfig v1_srv_cfg;
+                        v1_srv_cfg.session_id = "v1-srv-refused";
+                        v1_srv_cfg.ai_name = "ada";
+                        v1_srv_cfg.account = "shared-claude";
+                        v1_srv_cfg.harness = drv::Harness::Claude;
+                        v1_srv_cfg.account_home = (v1_srv_state / "harness/claude/ada").string();
+                        v1_srv_cfg.project_dir = v1_srv_work.string();
+                        std::vector<std::string> a = {"/bin/sh"};
+                        std::vector<int> fds;
+                        CHECK(!v1_srv_enf.wrap_driver(v1_srv_cfg, base_lo, a, fds).is_ok());
+                        CHECK(fds.empty());
+                    }
+                    {
+                        const fs::path desk_state = pat_home / ".nexus-v2";
+                        fs::create_directories(desk_state / "nexus-config", ec);
+                        write_file(desk_state / "nexus-config/accounts.json",
                                    R"({"version":2,"accounts":[{"name":"shared-claude","provider":"claude"}]})");
-                        write_file(srv_state / "nexus-config/ais.json",
+                        write_file(desk_state / "nexus-config/ais.json",
                                    R"({"version":2,"ais":[{"name":"adminai","admin":true,"accounts":["shared-claude"]},{"name":"ada","accounts":["shared-claude"]},{"name":"stella","accounts":["shared-claude"]}]})");
-                        write_file(srv_state / "nexus-config/driver-launch.json",
+                        write_file(desk_state / "nexus-config/driver-launch.json",
                                    R"({"version":1,"binaries":{"claude":"/bin/sh"}})");
-
-                        // Also verify PlatformWallEnforcer when state_dir itself IS <login_home>/.nexus/server!
-                        {
-                            engine::PlatformWallEnforcer srv_enf(
-                                srv_state.string(), {}, pat_home.string(), prod_core.string());
-                            const fs::path ada_srv_work = srv_state / "work/ada";
-                            fs::create_directories(ada_srv_work, ec);
-                            ::chmod(ada_srv_work.c_str(), 0700);
-                            drv::SessionConfig ada_srv_cfg;
-                            ada_srv_cfg.session_id = "srv-default-ada";
-                            ada_srv_cfg.ai_name = "ada";
-                            ada_srv_cfg.account = "shared-claude";
-                            ada_srv_cfg.harness = drv::Harness::Claude;
-                            ada_srv_cfg.account_home = (srv_state / "harness/claude/ada").string();
-                            ada_srv_cfg.project_dir = ada_srv_work.string();
-                            std::vector<std::string> a = {"/bin/sh"};
-                            std::vector<int> fds;
-                            CHECK(srv_enf.wrap_driver(ada_srv_cfg, base_lo, a, fds).is_ok());
-                            for (int fd : fds) ::close(fd);
-
-                            drv::SessionConfig bad_legacy_cfg = ada_srv_cfg;
-                            bad_legacy_cfg.account_home = (srv_state / "accounts/shared-claude").string();
-                            std::vector<std::string> a2 = {"/bin/sh"};
-                            std::vector<int> fds2;
-                            CHECK(!srv_enf.wrap_driver(bad_legacy_cfg, base_lo, a2, fds2).is_ok());
-                            CHECK(fds2.empty());
-                        }
 
                         drv::MockProcessHost srv_mock;
                         engine::EngineConfig scfg_eng;
-                        scfg_eng.state_dir = srv_state.string();
+                        scfg_eng.state_dir = desk_state.string();
                         scfg_eng.driver_process_host_override = &srv_mock;
                         engine::UnifiedServerEngine srv_eng(scfg_eng);
                         CHECK(srv_eng.open().ok());
@@ -2047,20 +2066,17 @@ void test_walled_job_and_driver_enforcement() {
                             if (!snap) continue;
                             if (snap->config.ai_name == "ada") {
                                 ada_sid = sid;
-                                CHECK(snap->config.account_home == (srv_state / "harness/claude/ada").string());
+                                CHECK(snap->config.account_home == (desk_state / "harness/claude/ada").string());
                             } else if (snap->config.ai_name == "stella") {
                                 stella_sid = sid;
-                                CHECK(snap->config.account_home == (srv_state / "harness/claude/stella").string());
+                                CHECK(snap->config.account_home == (desk_state / "harness/claude/stella").string());
                             }
                         }
                         CHECK(!ada_sid.empty() && !stella_sid.empty());
 
-                        // Non-admin ada & stella both start cleanly under state_dir == ~/.nexus/server
-                        // even though both share account "shared-claude"!
                         CHECK(srv_eng.drivers().start_driver(ada_sid).is_ok());
                         CHECK(srv_eng.drivers().start_driver(stella_sid).is_ok());
 
-                        // Engine-wired sibling_homes: if stella has an external memory_dir, ada cannot read it!
                         const fs::path stella_ext_mem = root / "ext_memories/stella_mem";
                         fs::create_directories(stella_ext_mem, ec);
                         drv::SessionConfig stella_upd = srv_eng.drivers().session(stella_sid)->config;

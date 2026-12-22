@@ -1249,11 +1249,8 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                     under_strict_child(nexus_dir + "/server/builds") ||
                     under_strict_child(nexus_dir + "/builds") ||
                     under_harness_account ||
-                    under_strict_child(nexus_dir + "/server/work") ||
                     under_strict_child(nexus_dir + "/work") ||
-                    under_strict_child(nexus_dir + "/server/tmp") ||
                     under_strict_child(nexus_dir + "/tmp") ||
-                    under_strict_child(nexus_dir + "/server/mcp") ||
                     under_strict_child(nexus_dir + "/mcp") ||
                     under_ais_memory(nexus_dir + "/ais") ||
                     under_ais_memory(nexus_dir + "/server/ais");
@@ -1833,17 +1830,10 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 if (under_os_path(cand, builds) && !eq_os_path(cand, builds)) {
                     return true;
                 }
-                if (!spec.seat_name.empty()) {
-                    const std::string mcp_seat = lh + "/.nexus/server/mcp/" + spec.seat_name;
-                    if (under_os_path(cand, mcp_seat)) return true;
-                }
             }
-            if (!spec.seat_name.empty()) {
-                if (under_os_path(cand, lh + "/.nexus/server/work/" + spec.seat_name) ||
-                    under_os_path(cand, lh + "/.nexus/server/tmp/" + spec.seat_name) ||
-                    under_os_path(cand, lh + "/.nexus/server/ais/" + spec.seat_name + "/memory")) {
-                    return true;
-                }
+            if (!spec.seat_name.empty() &&
+                under_os_path(cand, lh + "/.nexus/server/ais/" + spec.seat_name + "/memory")) {
+                return true;
             }
         }
         for (const std::string& oh : own_harness_forms) {
@@ -1868,9 +1858,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 return true;
             }
             for (const std::string& seat_scoped_root :
-                 {lh + "/.nexus/server/work", lh + "/.nexus/work",
-                  lh + "/.nexus/server/tmp", lh + "/.nexus/tmp",
-                  lh + "/.nexus/server/mcp", lh + "/.nexus/mcp"}) {
+                 {lh + "/.nexus/work", lh + "/.nexus/tmp", lh + "/.nexus/mcp"}) {
                 if (under_os_path(cand, seat_scoped_root)) {
                     if (spec.seat_name.empty()) return true;
                     if (!under_os_path(cand, seat_scoped_root + "/" + spec.seat_name)) return true;

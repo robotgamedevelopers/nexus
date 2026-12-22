@@ -1849,7 +1849,11 @@ int main(int argc, char** argv) {
                  (mroot / ".nexus/accounts/acct1").string(),
                  (mroot / ".nexus/server/keys").string(),
                  (mroot / ".nexus/server/builds").string(),
+                 (mroot / ".nexus/server/work/emma").string(),
+                 (mroot / ".nexus/server/tmp/emma").string(),
+                 (mroot / ".nexus/server/mcp/emma").string(),
              }) {
+            fs::create_directories(bad);
             WallPolicySpec s = make_base_spec();
             s.extra_read_dirs = {bad};
             CHECK(!build_plan(s, mac).ok());
