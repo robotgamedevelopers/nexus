@@ -1,0 +1,13 @@
+# Planted for .github/v1-alone.sh --selftest: the directory this check lives in: refused.
+name: ci
+
+on:
+  pull_request:
+    paths-ignore:
+      - .github/**
+
+jobs:
+  one:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: "true"

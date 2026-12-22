@@ -1,5 +1,6 @@
 # Every job here runs on the fleet's own runners, never GitHub-hosted ones (Glenn, 2026-10-18: "all CI runs on our
-# fleet's self-hosted runners"; restored for this workflow 2026-11-26: "Yes, fleet runners"), for every pull request and
+# fleet's self-hosted runners"; restored for this workflow 2026-11-26: "Yes, fleet runners"), for every pull request
+# that changes anything outside v2's own trees (pull_request's paths-ignore below says which, and why) and
 # every push to main; no job needs a secret. .github/hosted-runners-check.sh refuses a GitHub-hosted runs-on in every
 # workflow under .github/workflows, the nightly's included. The runners are nexus's own (registered to this repository only,
 # label nexus-pr, from the fleet's machine records): Linux on amd-3 and intel, macOS on the macbook, Windows on captain.
@@ -34,6 +35,24 @@ on:
   push:
     branches: [main]
   pull_request:
+    # A pull request that changes only v2's own trees starts none of this workflow. Every job here builds or checks the
+    # v1 tree (NEXUS_V1_LEGACY=ON), and the v1 tree reads nothing under these directories, so such a pull request
+    # cannot change any result here: its own tests run in the v2 workflows (core.yml, app*.yml, game*.yml,
+    # v2-unified.yml). On 2026-12-22 these jobs were five of the eight macOS jobs of every v2 pull request, on a fleet
+    # with two macOS runners, and a pull request's macOS legs waited over half an hour (docs/ci-tiers.md, "A pull
+    # request that changes only v2's trees").
+    # The claim is proved on every run that does start: each job below that builds or tests first removes exactly
+    # these directories from its checkout (.github/v1-alone.sh, which reads this list and takes only DIR/** items), so
+    # the day v1 reads one of them, the pull request that made it so is red.
+    # GitHub reads at most 300 changed files for this filter: a pull request that changes more than that, with every
+    # one of the first 300 under these directories and a v1 file after them, is skipped though it should run. Run it
+    # by hand then (gh workflow run ci.yml --ref <branch>).
+    paths-ignore:
+      - app/**
+      - core/**
+      - scripts/**
+      - tests/behaviour/**
+      - tests/fixtures/v1-parity/**
   workflow_dispatch:
 
 permissions:
@@ -73,6 +92,9 @@ jobs:
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
         run: bash .github/hosted-runners-check.sh
+      # pull_request's paths-ignore above is a list of directories the v1 jobs can remove, and do (tests/ci/v1-alone).
+      - name: The v1 tree alone, as planted
+        run: bash .github/v1-alone.sh --selftest
       # The nightly has no time limit: 7200 minutes on every job, no step timeout, no `timeout` wrapper, and every
       # configure with NEXUS_TLC_UNCAPPED=ON (this refuses a change that brings one back).
       - name: The nightly has no time limit, as planted
@@ -119,6 +141,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      # v1 alone: the directories pull_request's paths-ignore names are removed, so this job proves it reads none
+      # of them (.github/v1-alone.sh). The same step opens every job below that builds, tests or checks the tree.
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Build directory and caches
         uses: ./.github/actions/fleet-build
         with:
@@ -145,6 +171,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Build directory and caches
         uses: ./.github/actions/fleet-build
         with:
@@ -189,6 +217,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The Python runner fails on a skip, as planted
         run: bash .github/python-tests-selftest.sh
       # .github/python-tests.py fails on any skip, an empty run or a test the tier list names but cannot find. The tests
@@ -234,6 +264,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Exercise the driver launcher and the rpc drivers
         shell: bash
         run: |
@@ -268,6 +300,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The Mac's Python tests
         shell: bash
         run: |
@@ -295,6 +329,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The Go runner fails a skip and an empty run, as planted
         run: bash .github/go-tests.sh --selftest
       - name: The toolkit's unit tests
@@ -325,6 +361,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The sandbox's functional tests
         run: bash .github/go-tests.sh tools/sandbox -tags functional ./...
       - name: nexus_reserve run through the packaged wall
@@ -345,6 +383,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Node from the runner's machine
         shell: bash
         run: |
@@ -396,6 +436,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The checker's unit tests
         run: bash .github/go-tests.sh tools/schemacheck ./...
       - name: The drivers' listings
@@ -429,6 +471,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       # What the build and the link's programs need from the machine (OpenSSL and zlib, which mosh links, lld, and the
       # ssh server the link's tests start), from the fleet's runner packages; this job installs nothing.
       - name: The machine's packages
@@ -542,6 +586,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       # What the window's build needs from the machine: Wayland, xkbcommon, libdecor and fontconfig through pkg-config,
       # a font fontconfig finds for the text the tests set, and what the link builds with (as the linux job), from the
       # fleet's runner packages; this job installs nothing.
@@ -605,6 +651,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       # What the window's build needs from the machine: Wayland, xkbcommon, libdecor and fontconfig through pkg-config,
       # a font fontconfig finds for the text the tests set, and what the link builds with (as the linux job), from the
       # fleet's runner packages; this job installs nothing.
@@ -666,6 +714,8 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Build directory and caches
         uses: ./.github/actions/fleet-build
         with:
@@ -711,6 +761,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Build the roadmap tool
         shell: bash
         run: |
@@ -789,6 +841,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Reject changed fleet staging tools before execution
         run: python3 -IB tests/driver/test_fleet_stage.py
       - name: The pinned nova-tools commit
@@ -823,6 +877,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Regenerate at the pin
         shell: bash
         run: cmake "-DSCHEMA_CACHE=$HOME/.cache/nexus-ci/$RUNNER_NAME/schema" -P cmake/schema.cmake
