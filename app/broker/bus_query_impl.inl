@@ -155,7 +155,7 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
                                ", not to this one; a wake you set here for yourself comes back to this session. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying.";
             return {true, line};
         }
-        return {true, std::string("nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying. In a turn another AI" + "'s message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing any text you write to the person: answer that AI with nexus_bus_send, write text when the person should see what you are doing or asking, and you may end a routine peer turn with no text when nothing needs to be reported to the person."};
+        return {true, std::string("nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying. In a turn another AI") + "'s message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing any text you write to the person: answer that AI with nexus_bus_send, write text when the person should see what you are doing or asking, and you may end a routine peer turn with no text when nothing needs to be reported to the person."};
     }
     if (query.action == "show codex-wake") {
         if (mine == nullptr) return not_live();
