@@ -216,16 +216,32 @@ done
     const auto complete_turn = [&](drivers::DriverSessionManager& manager, const char* prompt, const char* reply) {
         const auto* snapshot = manager.session(session.session_id);
         if (!snapshot) return false;
-        if (!manager.submit_prompt(session.session_id, prompt, nullptr, false).is_ok()) return false;
+        // On failure, say what the session looked like, so a flake names its cause.
+        const auto said = [&](const char* what, const std::string& why) {
+            std::fprintf(stderr, "engine_bridge_test.cpp: turn \"%s\": %s%s%s; open_turn %llu, alive %d, down %d, "
+                         "exit %d, error \"%s\", transcript:", prompt, what, why.empty() ? "" : ": ", why.c_str(),
+                         static_cast<unsigned long long>(snapshot->open_turn), snapshot->driver_alive ? 1 : 0,
+                         snapshot->driver_down ? 1 : 0, snapshot->last_exit_status.value_or(-1),
+                         snapshot->last_error_message.c_str());
+            for (const auto& item : snapshot->transcript) std::fprintf(stderr, " [%s]", item.text.c_str());
+            std::fprintf(stderr, "\n");
+            return false;
+        };
+        const auto submitted = manager.submit_prompt(session.session_id, prompt, nullptr, false);
+        if (!submitted.is_ok()) return said("submit refused", submitted.message());
         // Bounded by time, not by polls: a freshly written script's first exec on a loaded Mac took longer than
         // the 50 polls of 50 ms this loop once allowed. A healthy driver answers in milliseconds.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (snapshot->open_turn != 0 && std::chrono::steady_clock::now() < deadline) {
-            if (!manager.poll_session(session.session_id, 50, clock.now_ms()).is_ok()) return false;
+            const auto polled = manager.poll_session(session.session_id, 50, clock.now_ms());
+            if (!polled.is_ok()) return said("poll refused", polled.message());
         }
-        return snapshot->open_turn == 0 &&
-            std::count_if(snapshot->transcript.begin(), snapshot->transcript.end(),
-                          [&](const auto& item) { return item.text == reply; }) == 1;
+        if (snapshot->open_turn != 0) return said("no answer in 30 s", "");
+        if (std::count_if(snapshot->transcript.begin(), snapshot->transcript.end(),
+                          [&](const auto& item) { return item.text == reply; }) != 1) {
+            return said("reply not once in the transcript", reply);
+        }
+        return true;
     };
     if (!complete_turn(before.drivers(), "before handover", "driver reply 1")) {
         CHECK(false && "receive first real driver reply");
