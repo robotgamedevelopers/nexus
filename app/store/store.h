@@ -158,7 +158,7 @@ private:
     struct Private {};
 
 public:
-    Compaction(Private, Fs& fs, std::string dir, OpenOptions opts, std::uint64_t seq, std::uint64_t log_bytes,
+    Compaction(Private, Fs& fs, std::string dir, OpenOptions opts, std::uint64_t at_seq, std::uint64_t marked_bytes,
                std::uint64_t max_payload);
 
 private:

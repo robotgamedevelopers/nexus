@@ -46,13 +46,13 @@ const char* compaction_phase_name(Compaction::Phase phase) {
     return "unknown";
 }
 
-Compaction::Compaction(Private, Fs& fs, std::string dir, OpenOptions opts, std::uint64_t seq,
-                       std::uint64_t log_bytes, std::uint64_t max_payload)
+Compaction::Compaction(Private, Fs& fs, std::string dir, OpenOptions opts, std::uint64_t at_seq,
+                       std::uint64_t marked_bytes, std::uint64_t max_payload)
     : fs_(fs),
       dir_(std::move(dir)),
       opts_(std::move(opts)),
-      seq_(seq),
-      log_bytes_(log_bytes),
+      seq_(at_seq),
+      log_bytes_(marked_bytes),
       max_payload_(max_payload) {}
 
 Compaction::Phase Compaction::phase() const {
@@ -204,16 +204,16 @@ Status Store::begin_compaction(std::shared_ptr<Compaction>& out) {
             return al;
         }
     }
-    std::uint64_t seq = 0;
-    std::uint64_t log_bytes = 0;
-    Status mk = journal_.mark_compaction(seq, log_bytes);
+    std::uint64_t marked_seq = 0;
+    std::uint64_t marked_bytes = 0;
+    Status mk = journal_.mark_compaction(marked_seq, marked_bytes);
     if (!mk.is_ok()) return mk;
-    if (seq != seq_) {
+    if (marked_seq != seq_) {
         journal_.clear_compaction_mark();
-        return Status::failed("store " + dir_ + ": journal is at seq " + std::to_string(seq) + ", memory at " +
-                              std::to_string(seq_));
+        return Status::failed("store " + dir_ + ": journal is at seq " + std::to_string(marked_seq) +
+                              ", memory at " + std::to_string(seq_));
     }
-    compaction_ = std::make_shared<Compaction>(Compaction::Private{}, fs_, dir_, opts_, seq, log_bytes,
+    compaction_ = std::make_shared<Compaction>(Compaction::Private{}, fs_, dir_, opts_, marked_seq, marked_bytes,
                                                journal_.max_payload());
     out = compaction_;
     return Status::ok();

@@ -586,7 +586,7 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
 
 // ---- Compaction off the owner's thread (store's compaction.cpp holds the design) ----
 
-Status Journal::mark_compaction(std::uint64_t& seq, std::uint64_t& log_bytes) {
+Status Journal::mark_compaction(std::uint64_t& marked_seq, std::uint64_t& marked_bytes) {
     Status cw = check_writable();
     if (!cw.is_ok()) return cw;
     if (marked_) {
@@ -595,13 +595,13 @@ Status Journal::mark_compaction(std::uint64_t& seq, std::uint64_t& log_bytes) {
     marked_ = true;
     mark_seq_ = durable_seq_;
     tail_.clear();
-    seq = durable_seq_;
-    log_bytes = durable_bytes_;
+    marked_seq = durable_seq_;
+    marked_bytes = durable_bytes_;
     return Status::ok();
 }
 
 Status Journal::read_compaction_base(Fs& fs, const std::string& dir, std::uint16_t reader_major,
-                                     std::uint64_t log_bytes, Recovery& out) {
+                                     std::uint64_t marked_bytes, Recovery& out) {
     out = Recovery{};
     std::vector<std::string> names;
     Status ls = fs.list(dir, names);
@@ -633,22 +633,22 @@ Status Journal::read_compaction_base(Fs& fs, const std::string& dir, std::uint16
         Status rl = fs.read_whole(dir + "/log", log);
         if (!rl.is_ok()) return rl;
     }
-    // The log only grows past the mark while the compaction is marked: its first log_bytes bytes are what the
+    // The log only grows past the mark while the compaction is marked: its first marked_bytes bytes are what the
     // store had when it began.
-    if (log.size() < log_bytes) {
+    if (log.size() < marked_bytes) {
         return Status::failed("compaction of " + dir + ": log is " + std::to_string(log.size()) +
-                              " bytes, shorter than the " + std::to_string(log_bytes) + " marked");
+                              " bytes, shorter than the " + std::to_string(marked_bytes) + " marked");
     }
     std::size_t pos = 0;
     std::uint64_t expected_seq = 0;
-    while (pos < log_bytes) {
-        if (log_bytes - pos < kBatchHeaderBytes) {
+    while (pos < marked_bytes) {
+        if (marked_bytes - pos < kBatchHeaderBytes) {
             return Status::failed("compaction of " + dir + ": marked log ends inside a batch header");
         }
         const ParsedHeader bh = parse_header(log.data() + pos, kBatchMagic);
         if (!bh.header_ok || bh.min_reader_major > reader_major || bh.seq == 0 ||
             (expected_seq != 0 && bh.seq != expected_seq + 1) ||
-            bh.payload_bytes > log_bytes - pos - kBatchHeaderBytes) {
+            bh.payload_bytes > marked_bytes - pos - kBatchHeaderBytes) {
             return Status::failed("compaction of " + dir + ": marked log does not check at byte " +
                                   std::to_string(pos));
         }

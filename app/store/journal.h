@@ -72,14 +72,14 @@ public:
 
     // Compaction off the owner's thread (compaction.cpp).
     // Marks the durable end of the log; every batch committed after it is also kept in memory as the tail.
-    Status mark_compaction(std::uint64_t& seq, std::uint64_t& log_bytes);
+    Status mark_compaction(std::uint64_t& marked_seq, std::uint64_t& marked_bytes);
     void clear_compaction_mark() { marked_ = false; mark_seq_ = 0; tail_.clear(); }
     bool compaction_marked() const { return marked_; }
     std::uint64_t max_payload() const { return max_payload_; }
     // Any thread, no Journal: the snapshot and the batches in the log's first log_bytes bytes, checked as open checks
     // them, with the batches the snapshot already holds left out.
     static Status read_compaction_base(Fs& fs, const std::string& dir, std::uint16_t reader_major,
-                                       std::uint64_t log_bytes, Recovery& out);
+                                       std::uint64_t marked_bytes, Recovery& out);
     // Any thread, no Journal: writes the snapshot of the state at seq to snapshot.tmp, synced.
     static Status write_snapshot_tmp(Fs& fs, const std::string& dir, std::uint64_t seq,
                                      std::uint16_t min_reader_major, ByteSpan payload);
