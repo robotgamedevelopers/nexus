@@ -478,8 +478,8 @@ struct PraxWindow::Impl {
     std::map<std::string, PrKitTabs*> strips;   // a tab strip's tabs, by the strip's key, across frames
     std::map<std::string, std::map<std::uint64_t, std::string>> strip_ids;  // kit tab id to the game's, by strip
     std::map<std::string, std::pair<std::string, double>> selected_since;  // the selected tab and since when, by strip
-    std::optional<std::string> chosen;          // a tab the kit selected on input, until the next tree
-    std::optional<std::pair<std::string, std::size_t>> moved;  // a tab the kit moved within its strip, and where to
+    std::optional<std::string> chosen;          // a tab the kit selected on this round's input
+    std::optional<std::pair<std::string, std::size_t>> moved;  // a tab the kit moved within its strip this round, and where
     std::set<std::string> declared;             // the strips this frame's tree declares
     float width = 0.0f;                         // the last frame's logical size
     float height = 0.0f;
@@ -933,8 +933,6 @@ bool PraxWindow::frame(std::string_view view_json, double time_s, float width, f
     }
     w.view = std::move(view);
     w.have_view = true;
-    w.chosen.reset();
-    w.moved.reset();
     w.width = width;
     w.height = height;
     return refresh(time_s, error);
@@ -946,6 +944,9 @@ bool PraxWindow::refresh(double time_s, std::string& error) {
         error = "no kit tree to draw";
         return false;
     }
+    // What the person did is this round's: a choice an earlier event made is not reported again.
+    w.chosen.reset();
+    w.moved.reset();
     w.time = time_s;
     w.extent = PrVec2{w.width, w.height};
     PrUiFrameDesc desc{};

@@ -428,6 +428,64 @@ int main() {
         check(painter->paint(paint, paint_error), "tabs with a pip are drawn: " + paint_error);
         Pixels with_pip{kW, kH, frame};
         check(count_near(with_pip, band_box, kRatio, Rgb{0x5c, 0xb4, 0xef}, 10) > 0, "the working tab's pip is drawn");
+
+        // The strip's keys (v1.0.80 src/view.cpp, the strip): a click gives a tab the keyboard; Left and Right then
+        // step between tabs, on the press only; at the strip's end the game says where the key goes (window.star
+        // strip_key, tab_navigation_wrap); any other key, or a press elsewhere, takes the keyboard from the strip.
+        using KeyKind = nexus::app::engine::WindowKey::Kind;
+        const auto paint_selected = [&](const std::string& selected, const std::string& layer) {
+            fill_magenta();
+            paint.state_json = R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"},)"
+                               R"({"id":"3","kind":"ai","ai":"bo","title":"bo"}],"selected":")" + selected + R"("})";
+            paint.layer_json = layer;
+            return painter->paint(paint, paint_error);
+        };
+        const auto press = [&](KeyKind kind, bool repeated, double at, nexus::app::engine::WindowPointerResult& out) {
+            nexus::app::engine::WindowKey key;
+            key.kind = kind;
+            key.repeated = repeated;
+            return painter->key(key, at, out);
+        };
+        nexus::app::engine::WindowPointerResult keyed;
+        check(paint_selected("2", "{}"), "the two tabs are drawn, the first selected: " + paint_error);
+        check(!press(KeyKind::Right, false, 10.0, keyed) && !keyed.chosen_tab,
+              "before a click no tab has the keyboard, and Right is not the strip's");
+        check(painter->pointer({Kind::Down, cx, cy}, 10.1, keyed) && painter->pointer({Kind::Up, cx, cy}, 10.2, keyed),
+              "a click on the selected tab");
+        check(!keyed.chosen_tab, "a click on the selected tab chooses nothing new, and is reported once");
+        check(press(KeyKind::Right, false, 10.3, keyed) && keyed.chosen_tab && *keyed.chosen_tab == "3",
+              "Right on the first tab, with the keyboard, chooses the second: " + keyed.chosen_tab.value_or("(none)"));
+        check(paint_selected("3", "{}"), "the second selected: " + paint_error);
+        check(press(KeyKind::Right, true, 10.4, keyed) && !keyed.chosen_tab,
+              "a held Right's repeat is taken and changes nothing (one press, one change)");
+        check(press(KeyKind::Right, false, 10.5, keyed) && keyed.chosen_tab && *keyed.chosen_tab == "2",
+              "Right on the last tab steps round to the first, as the game says: " + keyed.chosen_tab.value_or("(none)"));
+        check(paint_selected("2", "{}"), "the first selected again: " + paint_error);
+        check(press(KeyKind::Left, false, 10.6, keyed) && keyed.chosen_tab && *keyed.chosen_tab == "3",
+              "Left on the first tab steps round to the last: " + keyed.chosen_tab.value_or("(none)"));
+        check(paint_selected("3", R"({"tab_navigation_wrap":false})"), "a layer that stops at the ends: " + paint_error);
+        check(press(KeyKind::Right, false, 10.7, keyed) && !keyed.chosen_tab,
+              "with tab_navigation_wrap false, Right on the last tab stays (a live layer edit, no restart)");
+        check(press(KeyKind::Home, false, 10.8, keyed) && keyed.chosen_tab && *keyed.chosen_tab == "2",
+              "Home chooses the first tab: " + keyed.chosen_tab.value_or("(none)"));
+        check(paint_selected("2", "{}"), "the first selected: " + paint_error);
+        check(press(KeyKind::End, false, 10.9, keyed) && keyed.chosen_tab && *keyed.chosen_tab == "3",
+              "End chooses the last tab: " + keyed.chosen_tab.value_or("(none)"));
+        check(paint_selected("3", "{}"), "the last selected: " + paint_error);
+        check(!press(KeyKind::Other, false, 11.0, keyed), "any other key is not the strip's");
+        check(!press(KeyKind::Left, false, 11.1, keyed) && !keyed.chosen_tab,
+              "and it took the keyboard from the strip: Left goes on to the window");
+        check(painter->pointer({Kind::Down, cx, cy}, 11.2, keyed) && painter->pointer({Kind::Up, cx, cy}, 11.3, keyed),
+              "a click gives a tab the keyboard again");
+        check(paint_selected(keyed.chosen_tab.value_or("3"), "{}"), "drawn: " + paint_error);
+        check(!painter->pointer({Kind::Down, 10.0f, 150.0f}, 11.4, keyed) &&
+                  !painter->pointer({Kind::Up, 10.0f, 150.0f}, 11.5, keyed),
+              "a press below the band is not the painter's");
+        check(!press(KeyKind::Right, false, 11.6, keyed), "and it took the keyboard from the strip");
+        check(painter->pointer({Kind::Down, cx, cy}, 11.7, keyed) && painter->pointer({Kind::Up, cx, cy}, 11.8, keyed),
+              "a click gives a tab the keyboard once more");
+        painter->drop(11.9);
+        check(!press(KeyKind::Right, false, 12.0, keyed), "a dropped band (a lock, a modal) takes no key");
     }
 
     // 7. The engine trusts nothing in the game's tree or theme.

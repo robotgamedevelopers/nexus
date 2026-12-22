@@ -1,7 +1,8 @@
 // The window child draws its header with the Prax window (roadmap row 4.3, part 2): a desktop window engine given the
 // Prax painter, over the real ServerSync and WindowSync, draws the AI tabs' strip with Prax's kit from the game's entry
 // (scripts/views/window.star), at scale 1 and 2; a click on a tab there selects it; a drag that began below the header
-// and ends in it stays the hand-drawn window's; and nothing is painted or taken over a modal or the lock screen.
+// and ends in it stays the hand-drawn window's; Left and Right step between tabs once a click gave the strip the
+// keyboard; and nothing is painted or taken over a modal or the lock screen.
 //
 // The frame clock is held at one instant (frame_time_override), so the selected pill is drawn at the moment of its
 // choosing: selected_fill #86c5ff at 0.5 * (1 + 2.5 * 0.19) over black, (99, 145, 188). The hand-drawn strip has no
@@ -77,7 +78,9 @@ void test_prax_header(const char* repo_root) {
     namespace ci = nexus::core::interface;
     const float y = static_cast<float>(band) / 2.0f;
     bool chose_beta = false;
+    float beta_x = 0.0f;
     for (float x = 4.0f; x < static_cast<float>(kW) && !chose_beta; x += 12.0f) {
+        beta_x = x;
         ci::Input down;
         down.kind = ci::InputKind::pointer_down;
         down.x = x;
@@ -133,6 +136,48 @@ void test_prax_header(const char* repo_root) {
     ci::Input lift = below;
     lift.kind = ci::InputKind::pointer_up;
     desktop.window().route_input(lift);
+
+    // The strip's keys (v1.0.80 src/view.cpp, the strip): a click gives beta's tab the keyboard; Left steps to alpha,
+    // and Left on the first tab steps round to the last (window.star strip_key); another key takes the keyboard back.
+    {
+        const auto frame_at = [&](std::uint64_t seq) {
+            require(desktop.window()
+                        .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", seq, kW, kH,
+                                             rgba, 1.0f, nullptr, true)
+                        .ok(),
+                    "render a frame");
+        };
+        const auto key = [&](std::uint32_t sym) {
+            ci::Input down;
+            down.kind = ci::InputKind::key_down;
+            down.key_sym = sym;
+            desktop.window().route_input(down);
+            ci::Input up = down;
+            up.kind = ci::InputKind::key_up;
+            desktop.window().route_input(up);
+        };
+        frame_at(1010);
+        ci::Input click;
+        click.kind = ci::InputKind::pointer_down;
+        click.x = beta_x;
+        click.y = y;
+        desktop.window().route_input(click);
+        click.kind = ci::InputKind::pointer_up;
+        desktop.window().route_input(click);
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "a click on the selected tab keeps it");
+        frame_at(1011);
+        key(0xFF51u);   // Left, as X11 names it (AppKit's 0xF702 is the same key to the window)
+        require(desktop.shell().tab_strip().active_tab_id() == alpha.tab_id, "Left on beta's tab selects alpha");
+        frame_at(1012);
+        key(0xF702u);
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
+                "Left on the first tab steps round to the last, as the game says");
+        frame_at(1013);
+        key('q');
+        key(0xFF51u);
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
+                "after another key the strip no longer has the keyboard: Left selects no tab");
+    }
 
     // Over a modal (the secret dialog) the Prax window paints nothing and takes no click.
     const auto sweep = [&] {

@@ -134,16 +134,29 @@ bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, c
     WindowKey key;
     key.repeated = input.repeated;
     // The keys a strip's tabs move with, unmodified (caps lock aside): X11 keysyms on Linux, AppKit's function-key
-    // characters on macOS. Platform translation, not a choice: which key does what is the kit's (prKitTabStrip).
+    // characters on macOS, virtual keys on Windows (as engine.cpp's session_switch_key). Platform translation, not a
+    // choice: which key does what is the kit's (prKitTabStrip).
     const std::uint32_t modifiers = input.modifiers & ~core::interface::mod::caps_lock;
     if (input.kind == InputKind::key_down && modifiers == 0 && !input.composing) {
         switch (input.key_sym) {
+#if defined(_WIN32)
+        case 0x25u:
+#endif
         case 0xFF51u:
         case 0xF702u: key.kind = WindowKey::Kind::Left; break;
+#if defined(_WIN32)
+        case 0x27u:
+#endif
         case 0xFF53u:
         case 0xF703u: key.kind = WindowKey::Kind::Right; break;
+#if defined(_WIN32)
+        case 0x24u:
+#endif
         case 0xFF50u:
         case 0xF729u: key.kind = WindowKey::Kind::Home; break;
+#if defined(_WIN32)
+        case 0x23u:
+#endif
         case 0xFF57u:
         case 0xF72Bu: key.kind = WindowKey::Kind::End; break;
         default: break;

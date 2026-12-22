@@ -37,7 +37,8 @@ engine. Synced facts the game reads itself, with `sync_facts(kind, key)` (#2287)
 | Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `ui_style`, `ui_fonts`, `transcript_style`, `tab_labels`, `reorder_tabs`, `theme_mode`, ...) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
 | Defaults that `theme.star` carries | `scripts/views/theme.star` (`FIXED_CHROME`, `TYPOGRAPHY`, `PALETTES`, `V1_LAYER_DEFAULTS`) | editing the file |
 | The strip's other v1 defaults (body size, line pitch, weights, letter spacing, the selected tab's pulse and flash, control colours, tab labels) | `scripts/views/window_tabs.star` (`V1_UI_STYLE`, `V1_TRANSCRIPT_STYLE`, `V1_UI_COLORS`, `DEFAULT_TAB_LABELS`) | editing the file |
-| What the Prax window draws each frame, and which node of it is the band drawn over the window | `scripts/views/window.star` (`frame`, `BAND`): the one module the engine names |
+| What the Prax window draws each frame, and which node of it is the band drawn over the window | `scripts/views/window.star` (`frame`, `BAND`): the one module the engine names | editing the file |
+| Where Left and Right go at the strip's ends (round to the other end, or stay) | `scripts/views/window.star` (`strip_key`), and the layer's `tab_navigation_wrap` | the next key |
 | The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width, the working and unread pip) | `scripts/views/window_tabs.star` (`tab_view`, `tab_title`) | editing the file |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
@@ -76,6 +77,9 @@ a broken layer, on every build.
 Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`). The window child draws it as its
 header (part 2: `app/engine/window_band.cpp`, `app/window_prax/prax_painter.cpp`). It covers:
 - its titles, order and selection, with a click that selects;
+- its keys: once a click gave a tab the keyboard, Left and Right step between tabs, and Home and End go to the ends, on
+  the press only (a held key's repeats change nothing); at an end, Left or Right goes round to the other end unless
+  `tab_navigation_wrap` is false; any other key, or a press outside the header, takes the keyboard from the strip;
 - the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
 - reserved widths, so the tabs do not move when the selection does;
 - reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order;
@@ -93,4 +97,4 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the selected pill's HDR lift (only SDR);
 - the account control under the selected tab;
 - tab groups and their strips;
-- the keyboard's tab selection look, and keys on the strip;
+- the keyboard's tab selection look (the focus ring);

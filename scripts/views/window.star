@@ -1,8 +1,9 @@
 """The window, for the Prax window (app/window_prax): the one module of the game the engine calls by name each frame.
 
 The engine (app/engine/window_band.cpp) calls frame(state, layer), with_error(view, error, layer) when a script failed,
-and strip_key(state, key, layer) at a strip's end, and nothing else of the game's. Everything else (which views make the window, their keys, which node is the band
-the engine draws over its own window) is decided here and in the modules this one loads (docs/ui-customization.md).
+and strip_key(state, key, layer) when Left or Right reaches a strip's end, and nothing else of the game's. Everything
+else (which views make the window, their keys, which node is the band the engine draws over its own window) is decided
+here and in the modules this one loads (docs/ui-customization.md).
 """
 
 load("scripts/views/window_tabs.star", "kit_theme", "tab_view", tabs_with_error = "with_error")
@@ -21,8 +22,8 @@ def with_error(view, error, layer = {}):
     return tabs_with_error(view, error, layer)
 
 # Left on a strip's first tab and Right on its last step round to the other end, as the window's tab_navigation binding
-# does, unless tab_navigation_wrap is false (v1: src/view.cpp strip; policy/rules/client/window.star tab_navigation_wrap,
-# default true). Where the kit stops, the engine asks here.
+# does, unless tab_navigation_wrap is false (v1.0.80: src/view.cpp, the strip's arrows at its ends;
+# policy/rules/client/window.star select_tab, tab_navigation_wrap default true). Where the kit stops, the engine asks here.
 V1_TAB_NAVIGATION_WRAP = True
 
 def strip_key(state, key, layer = {}):
