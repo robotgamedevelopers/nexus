@@ -31,8 +31,9 @@ The suites are in [`tests/behaviour/v1-parity/`](../tests/behaviour/v1-parity/),
 
 - [`gate.txt`](../tests/behaviour/v1-parity/gate.txt): the tests that pass, all of them. `v2-parity (linux-gcc)` ([`.github/workflows/v2-parity.yml`](../.github/workflows/v2-parity.yml)) runs them on every pull request against v2 and on every push to v2. A suite whose v2 answer differs from v1's on purpose passes through an override that names that one step, its reason and its roadmap row.
 - [`expected-fail.tsv`](../tests/behaviour/v1-parity/expected-fail.tsv): every suite marked expected to fail, with the number of its checks that pass today, why it is marked, and the roadmap row that unmarks it. `v2-parity inverse (linux-gcc)` fails a marked suite that passes outright or passes a different number of checks than the file says, so a port changes the number, or removes the mark, in its own pull request.
-- Timers: the frozen comparison refuses message 51, and current v1 accepts it since `984a1acd4`; `v1_parity_timers` is the one ctest name, and it applies that acceptance, including persistence of the 51st.
 - [`not-run.tsv`](../tests/behaviour/v1-parity/not-run.tsv): the suite that job cannot run, and why.
+
+Timers: the frozen comparison refuses message 51, and current v1 accepts it since `984a1acd4`; `v1_parity_timers` is the one ctest name, and it applies that acceptance, including persistence of the 51st.
 
 The marked suites that test v1 tools v2 has not ported or does not answer as v1 does are asked (`v1_parity_asked`), rough-edge (`v1_parity_rough_edge_test`), source (`v1_parity_source_test`), sandbox (`v1_parity_sandbox_test`), reserve (`v1_parity_reserve`), roadmap (`roadmap_v1_parity_test`), own (`v1_parity_own`), cairn (`v1_parity_cairn`), ws-tools (`v1_parity_ws_tools_test`: nexus_sprint, nexus_tools and go-cache-clean), session-name (`v1_parity_session_name`), notices (`v1_parity_notices`) and child-batch (`v1_parity_child_batch`). Their rows in `expected-fail.tsv` name the roadmap rows that port them (1.5 to 1.9).
 
