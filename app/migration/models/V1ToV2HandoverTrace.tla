@@ -42,6 +42,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.serviceOwner = serviceOwner
         /\ r.v1DiskHash = v1DiskHash
         /\ r.v1BaselineHash = v1BaselineHash
+        /\ r.v1Bootable = v1Bootable
         /\ r.v1ConcurrentDirty = v1ConcurrentDirty
         /\ r.a2Committed = a2Committed
         /\ r.l3LastGood = l3LastGood

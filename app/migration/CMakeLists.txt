@@ -88,6 +88,8 @@ target_compile_options(nexus_app_migration PRIVATE ${app_migration_warnings})
 if(NEXUS_ENABLE_CUTOVER)
     target_compile_definitions(nexus_app_migration PRIVATE NEXUS_ENABLE_CUTOVER=1)
 endif()
+# The shipped library: handover.cpp refuses to compile if it is ever given the test fault seam beside this.
+target_compile_definitions(nexus_app_migration PRIVATE NEXUS_MIGRATION_SHIPPED=1)
 
 # The same sources with the cutover built in, for the tests that rehearse it, whatever the option says.
 add_library(nexus_app_migration_cutover_on STATIC EXCLUDE_FROM_ALL v1_json.cpp v1_parsers.cpp handover.cpp)
@@ -104,6 +106,20 @@ target_link_libraries(nexus_app_migration_cutover_on PUBLIC
 )
 target_compile_options(nexus_app_migration_cutover_on PRIVATE ${app_migration_warnings})
 target_compile_definitions(nexus_app_migration_cutover_on PRIVATE NEXUS_ENABLE_CUTOVER=1)
+# The test fault seam (handover_test_seam.h: crash points, trace bugs, v1 unbootable, the dry-run controller, the
+# boot-target skip) is compiled into this test library only. PUBLIC: every test that links it sees the same
+# HandoverOptions.
+target_compile_definitions(nexus_app_migration_cutover_on PUBLIC NEXUS_MIGRATION_TEST_SEAM=1)
+
+# The build check (roadmap row 5.5): no library that ships may carry the test fault seam.
+foreach(shipped nexus_app_migration)
+    foreach(prop COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS)
+        get_target_property(defs ${shipped} ${prop})
+        if(defs AND defs MATCHES "NEXUS_MIGRATION_TEST_SEAM")
+            message(FATAL_ERROR "${shipped} is configured with the test fault seam (${prop}: ${defs}); it ships")
+        endif()
+    endforeach()
+endforeach()
 
 include(cmake/app_migration_inputs.cmake)
 app_migration_check_link_libraries(nexus_app_migration)

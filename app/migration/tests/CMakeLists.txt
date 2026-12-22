@@ -87,3 +87,30 @@ set_tests_properties(app_migration_switch_enum_planted PROPERTIES LABELS check T
 
 # One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
 set_tests_properties(app_migration_nodiscard_planted app_migration_switch_enum_planted PROPERTIES RESOURCE_LOCK nexus_build_dir)
+
+# Roadmap row 5.5: the test fault seam is in the test library and never in the shipped one.
+add_test(NAME app_migration_no_test_seam_shipped
+         COMMAND ${CMAKE_COMMAND} -DSHIPPED=$<TARGET_FILE:nexus_app_migration>
+                 -DSEAMED=$<TARGET_FILE:nexus_app_migration_cutover_on>
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/no_test_seam_shipped.cmake)
+set_tests_properties(app_migration_no_test_seam_shipped PROPERTIES LABELS check TIMEOUT 30)
+
+# Planted: a fault switch named in a target built like the shipped library refuses to compile.
+add_library(app_migration_test_seam_planted_obj OBJECT EXCLUDE_FROM_ALL planted_test_seam.cpp)
+target_link_libraries(app_migration_test_seam_planted_obj PRIVATE nexus_app_migration)
+target_compile_options(app_migration_test_seam_planted_obj PRIVATE ${app_migration_warnings})
+# Planted: the shipped library's own source, given the seam, refuses to compile.
+add_library(app_migration_shipped_seam_planted_obj OBJECT EXCLUDE_FROM_ALL ../handover.cpp)
+target_include_directories(app_migration_shipped_seam_planted_obj PRIVATE ${PROJECT_SOURCE_DIR}/..)
+target_link_libraries(app_migration_shipped_seam_planted_obj PRIVATE nexus_app_migration_cutover_on)
+target_compile_definitions(app_migration_shipped_seam_planted_obj PRIVATE NEXUS_MIGRATION_SHIPPED=1)
+target_compile_options(app_migration_shipped_seam_planted_obj PRIVATE ${app_migration_warnings})
+string(REPLACE ";" "|" mig_seam_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_migration_test_seam_planted_obj;${mig_planted_config_arg}")
+string(REPLACE ";" "|" mig_shipped_seam_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_migration_shipped_seam_planted_obj;${mig_planted_config_arg}")
+add_test(NAME app_migration_test_seam_planted
+         COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${mig_seam_cmd}" "-DEXPECT=is for test targets only" -P ${mig_expect_script})
+add_test(NAME app_migration_shipped_seam_planted
+         COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${mig_shipped_seam_cmd}"
+                 "-DEXPECT=the shipped migration library is built with the test fault seam" -P ${mig_expect_script})
+set_tests_properties(app_migration_test_seam_planted app_migration_shipped_seam_planted PROPERTIES
+                     LABELS check TIMEOUT 120 RESOURCE_LOCK nexus_build_dir)

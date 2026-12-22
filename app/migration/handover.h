@@ -5,6 +5,9 @@
 
 #include "v1_parsers.h"
 #include "v1_types.h"
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+#include "handover_test_seam.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -51,22 +54,6 @@ enum class CutoverMarker : std::uint8_t {
     Probation = 2,
     Committed = 3,
     RolledBack = 4,
-};
-
-enum class CrashPoint : std::uint8_t {
-    None = 0,
-    AfterQuiesce = 1,
-    AfterSnapshot = 2,
-    MidImport = 3,
-    BeforeHealthProbe = 4,
-};
-
-enum class TraceBug : std::uint8_t {
-    None = 0,
-    IncompleteImport = 1,
-    PromoteUnhealthy = 2,
-    SplitBrain = 3,
-    EarlyUnitSwap = 4,
 };
 
 const char* phase_tla_name(HandoverPhase p) noexcept;
@@ -172,14 +159,14 @@ struct HandoverOptions {
     std::string v2_build_id = "2000000000000002";
     std::uint64_t l3_slot_bytes = 65536;
     std::uint64_t l3_ballast_bytes = 65536;
-    CrashPoint crash_at = CrashPoint::None;
-    bool v1_bootable_on_rollback = true;
-    TraceBug trace_bug = TraceBug::None;
     ServiceController* service_controller = nullptr;
-    bool allow_dry_run_controller = false;
-    // Cutover C1: when true, refuse pre-cutover if v2_boot_executable or the installed
-    // <v2_root_dir>/core/current -> cores/<id>/core binary is missing.
-    bool verify_v2_boot_target = true;
+    // Cutover C1: the cutover always refuses pre-cutover if v2_boot_executable or the installed
+    // <v2_root_dir>/core/current -> cores/<id>/core binary is missing. The time is v1.clock's (the wall clock unless a
+    // test passes its own).
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+    // Test builds only (handover_test_seam.h): the shipped HandoverOptions has no such member.
+    HandoverTestFaults test_faults;
+#endif
 };
 
 class HandoverObserver {

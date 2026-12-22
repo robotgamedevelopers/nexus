@@ -3,6 +3,7 @@
 #pragma once
 
 #include "v1_types.h"
+#include "../bus/traits.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -71,8 +72,14 @@ struct V1LoadPaths {
     std::string v1_client_dir;
     std::string server_service_unit_path;
     std::string macos_client_plist_path;
-    std::uint64_t now_ms = 1'796'600'000'000ull;
+    // The migration's one clock (roadmap row 5.5): a run reads it once, into V1World::now_ms, and every time it
+    // writes or compares (credit holds, the probation window, migrated bus stamps) comes from that read. Null is the
+    // wall clock; a test passes its own. There is no constant time anywhere on this path.
+    const nexus::app::bus::Clock* clock = nullptr;
 };
+
+// The clock a run uses: paths.clock, or the wall clock when it is null.
+const nexus::app::bus::Clock& migration_clock(const V1LoadPaths& paths) noexcept;
 
 [[nodiscard]] Status capture_v1_manifest(const V1LoadPaths& paths,
                                          const V1Registry* known_registry,

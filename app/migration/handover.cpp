@@ -32,9 +32,22 @@
 #include <windows.h>
 #endif
 
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM && defined(NEXUS_MIGRATION_SHIPPED)
+#error "the shipped migration library is built with the test fault seam (NEXUS_MIGRATION_TEST_SEAM): refused"
+#endif
+
 namespace nexus::app::migration {
 
 namespace fs = std::filesystem;
+
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+// Present only in a build with the test fault seam: app_migration_no_test_seam_shipped looks for these bytes in the
+// shipped library, and finds them in the test one (so the check is shown to see them).
+extern "C" {
+extern const char nexus_migration_test_seam_marker[];
+const char nexus_migration_test_seam_marker[] = "NEXUS-MIGRATION-TEST-SEAM-COMPILED-IN";
+}
+#endif
 
 const char* phase_tla_name(HandoverPhase p) noexcept {
     switch (p) {
@@ -84,6 +97,17 @@ const char* marker_tla_name(CutoverMarker m) noexcept {
 }
 
 namespace {
+
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+const HandoverTestFaults& test_faults(const HandoverOptions& opts) { return opts.test_faults; }
+bool dry_run_controller_allowed(const HandoverOptions& opts) { return opts.test_faults.allow_dry_run_controller; }
+bool v1_found_bootable(const HandoverOptions& opts) { return !opts.test_faults.v1_unbootable; }
+#else
+// The shipped build: no fault switch. A DryRunServiceController is always refused for a live cutover or rollback,
+// and nothing here can declare v1 unbootable.
+bool dry_run_controller_allowed(const HandoverOptions&) { return false; }
+bool v1_found_bootable(const HandoverOptions&) { return true; }
+#endif
 
 static constexpr const char* kAllDomains[6] = {
     "ais_accounts",
@@ -400,11 +424,15 @@ nexus::app::bus::BusState build_v2_bus_state(const V1World& world) {
     return bs;
 }
 
+// `staged`, when given, is told each import domain (kAllDomains) as soon as this code has staged it, and may stop the
+// staging by returning an error: the cutover's import_domain steps come from here, the real staging, never from a
+// list of names.
 Status stage_all_into_a2_store(const V1World& world,
                                nexus::app::store::Store& a2_store,
                                HandoverCounts& counts,
                                const std::string& blobs_dir,
-                               bool write_disk_blobs) {
+                               bool write_disk_blobs,
+                               const std::function<Status(std::string_view domain)>& staged = {}) {
     using nexus::app::store::AdditiveRecordBuilder;
     using nexus::app::store::ByteSpan;
     using nexus::app::store::SchemaVersion;
@@ -412,6 +440,9 @@ Status stage_all_into_a2_store(const V1World& world,
 
     auto tx = a2_store.begin();
     std::size_t staged_records = 0;
+    auto domain_staged = [&](std::string_view domain) -> Status {
+        return staged ? staged(domain) : Status::Ok();
+    };
     auto put_rec = [&](const std::string& kind, const std::string& key,
                        const AdditiveRecordBuilder& b) -> Status {
         auto st = tx->put(kind, key, b.finish(), v10);
@@ -518,6 +549,8 @@ Status stage_all_into_a2_store(const V1World& world,
         if (!st.ok()) return st;
     }
 
+    if (Status st = domain_staged("ais_accounts"); !st.ok()) return st;
+
     // 3. Sessions, transcripts (0xA1..0xAE), prompt queues, ledger, receipts, sync counters
     {
         AdditiveRecordBuilder smb(v10);
@@ -587,6 +620,8 @@ Status stage_all_into_a2_store(const V1World& world,
         ++counts.client_counters;
     }
 
+    if (Status st = domain_staged("sessions_ledger"); !st.ok()) return st;
+
     // 4. AI memory & cairn manifests
     for (const V1AiArtifactManifest& art : world.ai_artifacts) {
         AdditiveRecordBuilder mb(v10);
@@ -615,6 +650,8 @@ Status stage_all_into_a2_store(const V1World& world,
         if (!st.ok()) return st;
     }
 
+    if (Status st = domain_staged("memory_cairns"); !st.ok()) return st;
+
     // 5. A9 Durable Bus state (NXBUS\t2) + board attachment blobs
     const auto bus_state = build_v2_bus_state(world);
     {
@@ -640,6 +677,8 @@ Status stage_all_into_a2_store(const V1World& world,
             ++counts.board_attachments;
         }
     }
+
+    if (Status st = domain_staged("bus_notes"); !st.ok()) return st;
 
     // 6. Sprint store (S7 keys)
     if (world.sprint.present) {
@@ -742,6 +781,8 @@ Status stage_all_into_a2_store(const V1World& world,
         Status st = put_rec("client.prefs", "window", pb);
         if (!st.ok()) return st;
     }
+
+    if (Status st = domain_staged("sprint_ui"); !st.ok()) return st;
 
     auto cst = tx->commit();
     if (!cst.is_ok()) {
@@ -1029,7 +1070,7 @@ Status verify_v2_stores_equivalence(const V1World& expected, const HandoverOptio
     }
     {
         A2BusStoreBackend bus_backend(*store);
-        nexus::app::bus::ManualClock clock(opts.v1.now_ms);
+        nexus::app::bus::ManualClock clock(expected.now_ms);
         nexus::app::bus::BuiltinSecretScanner scanner;
         nexus::app::bus::NullWakeSink sink;
         nexus::app::bus::BusEngine bus(bus_backend, clock, scanner, sink);
@@ -1273,7 +1314,7 @@ HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
     if (rep.status.ok()) {
         rep.counts.vault_secrets = world.secrets.size();
         A2BusStoreBackend bus_backend(*mem_store);
-        nexus::app::bus::ManualClock clock(opts.v1.now_ms);
+        nexus::app::bus::ManualClock clock(world.now_ms);
         nexus::app::bus::BuiltinSecretScanner scanner;
         nexus::app::bus::NullWakeSink sink;
         nexus::app::bus::BusEngine bus(bus_backend, clock, scanner, sink);
@@ -1305,7 +1346,7 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
                                                  std::vector<std::string>& service_actions,
                                                  std::string& rescue_banner_out) {
     DryRunServiceController dry_ctrl; PosixSubprocessServiceController live_ctrl;
-    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : (opts.allow_dry_run_controller ? static_cast<ServiceController&>(dry_ctrl) : static_cast<ServiceController&>(live_ctrl));
+    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : (dry_run_controller_allowed(opts) ? static_cast<ServiceController&>(dry_ctrl) : static_cast<ServiceController&>(live_ctrl));
 
     v2_fenced_ = true;
     l3_last_good_ = "v1";
@@ -1319,13 +1360,15 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", std::string(reason) + "\n");
 
         const std::string l3_dir = opts.v2_root_dir + "/core";
+        const auto now_ms =
+            static_cast<std::int64_t>(world != nullptr ? world->now_ms : migration_clock(opts.v1).now_ms());
         nexus::core::record::CoreRecord rec;
         if (nexus::core::record::load(l3_dir, rec, nullptr, /*allow_missing=*/true).ok()) {
             if (rec.probation.active)
-                (void)nexus::core::record::rollback_probation(rec, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
+                (void)nexus::core::record::rollback_probation(rec, std::string(reason), now_ms);
             else if (from_health_fail)
-                (void)nexus::core::record::shun_build(rec, opts.v2_build_id, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
-            if (!opts.v1_bootable_on_rollback) {
+                (void)nexus::core::record::shun_build(rec, opts.v2_build_id, std::string(reason), now_ms);
+            if (!v1_bootable_) {
                 rec.rescue_build = opts.v2_build_id;
                 rec.rescue_reason = std::string(reason);
             }
@@ -1417,7 +1460,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         rep.v2_fenced = v2_fenced_;
     };
 
-    if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
+    if (!dry_run_controller_allowed(opts) && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
     // A failed or interrupted switch must be recovered before staging can replace its stores.
     if (!opts.v2_root_dir.empty()) {
         const auto path = opts.v2_root_dir + "/cutover.marker";
@@ -1446,7 +1489,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         fill_rep();
         return rep;
     }
-    v1_bootable_ = opts.v1_bootable_on_rollback;
+    v1_bootable_ = true;
     Status qst = acquire_quiesce_locks(opts.v1);
     if (!qst.ok()) { rep.status = qst; fill_rep(); return rep; }
 
@@ -1466,6 +1509,12 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     v1_epoch_writes_ = 0;
     ++attempts_;
     emit("quiesce");
+    // v1's fallback may be found unbootable at any point while it is stopped; from then on every way this attempt
+    // ends that would hand back to v1 ends in L9 Rescue (the model's InjectV1Unbootable, allowed from Quiesced on).
+    if (!v1_found_bootable(opts)) {
+        v1_bootable_ = false;
+        emit("v1_unbootable");
+    }
 
     auto abort_pre = [&](const V1World* w, Status st, std::string_view why = {}) -> HandoverReport {
         // Cutover H3 (t-v2-cutover-h3): v1 was stopped/quiesced before cutover, so any pre-activation
@@ -1481,9 +1530,11 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 
     if (opts.v2_root_dir.empty())
         return abort_pre(nullptr, Status::Refused("v2_root_dir must not be empty"), "empty v2_root_dir");
-    if (opts.crash_at == CrashPoint::AfterQuiesce)
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+    if (test_faults(opts).crash_at == CrashPoint::AfterQuiesce)
         return abort_pre(nullptr, Status::IoError("crash injected at AfterQuiesce; rolled back cleanly"),
                          "simulated crash after quiesce");
+#endif
 
     V1World world;
     Status lst = load_v1_world_quiesced(opts.v1, world, /*quiesce_locks_held=*/true);
@@ -1496,7 +1547,12 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
             ? nexus::core::boot::Service::launchd : nexus::core::boot::Service::systemd;
         auto bst = nexus::core::boot::service_text(kind, opts.v2_boot_executable, l3_dir, staged_v2_server_unit);
         if (!bst.ok()) return abort_pre(nullptr, Status::Refused("core::boot::service_text refused: " + bst.what), bst.what);
-        if (opts.verify_v2_boot_target) {
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+        const bool check_boot_target = !test_faults(opts).skip_v2_boot_target_check;
+#else
+        const bool check_boot_target = true;
+#endif
+        if (check_boot_target) {
             if (Status vt = verify_v2_boot_target_installed(opts.v2_boot_executable, l3_dir); !vt.ok()) {
                 return abort_pre(nullptr, std::move(vt));
             }
@@ -1513,9 +1569,11 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 
     (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", "staging\n");
     (void)write_durable_text(opts.v2_root_dir + "/v1-baseline.sha256", captured_manifest_.combined_sha256 + "\n");
-    if (opts.crash_at == CrashPoint::AfterSnapshot)
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+    if (test_faults(opts).crash_at == CrashPoint::AfterSnapshot)
         return abort_pre(&world, Status::IoError("crash injected at AfterSnapshot; rolled back cleanly"),
                          "simulated crash after snapshot");
+#endif
 
     {
         std::error_code ec;
@@ -1534,7 +1592,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         (void)nexus::core::record::set_last_good(rec, {opts.v1_build_id, opts.v1.v1_server_dir, 1, 0, 1, 1});
         (void)nexus::core::record::begin_probation(
             rec, {opts.v2_build_id, opts.v2_boot_executable, 1, 0, 2, 1},
-            static_cast<std::int64_t>(opts.v1.now_ms), static_cast<std::int64_t>(opts.v1.now_ms + 120000));
+            static_cast<std::int64_t>(world.now_ms), static_cast<std::int64_t>(world.now_ms + 120000));
         auto sst = nexus::core::record::save(l3_dir, rec);
         if (!sst.ok()) return abort_pre(&world, Status::IoError("L3 save failed: " + sst.what));
     }
@@ -1567,26 +1625,37 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "staged\n");
     emit("begin_import");
 
-    const std::size_t domain_limit = (opts.trace_bug == TraceBug::IncompleteImport) ? 3u : 6u;
-    for (std::size_t i = 0; i < domain_limit; ++i) {
-        imported_.insert(kAllDomains[i]);
-        emit("import_domain", kAllDomains[i]);
-        if (opts.crash_at == CrashPoint::MidImport && i == 2)
-            return abort_pre(&world, Status::IoError("crash injected at MidImport; rolled back cleanly"),
-                             "simulated crash mid-import");
-    }
-
-    if (opts.trace_bug != TraceBug::IncompleteImport) {
+    // Each import_domain step is told by the staging code as it stages that domain (M15 of the 2026-12-22 audit):
+    // a partial import is what the trace sees.
+    bool stopped_short = false;  // only a test fault (IncompleteImport) stops the staging and goes on
+    auto domain_staged = [&](std::string_view domain) -> Status {
+        imported_.insert(std::string(domain));
+        emit("import_domain", domain);
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+        if (imported_.size() == 3u && test_faults(opts).crash_at == CrashPoint::MidImport)
+            return Status::IoError("crash injected at MidImport; rolled back cleanly");
+        if (imported_.size() == 3u && test_faults(opts).trace_bug == TraceBug::IncompleteImport) {
+            stopped_short = true;
+            return Status::IoError("staging stopped short (test fault IncompleteImport)");
+        }
+#endif
+        return Status::Ok();
+    };
+    {
         auto disk_fs = nexus::app::store::make_os_fs();
         nexus::app::store::OpenOptions store_opts;
         std::unique_ptr<nexus::app::store::Store> a2_store;
         auto ost = nexus::app::store::Store::open(*disk_fs, opts.v2_root_dir + "/store", store_opts, a2_store);
         if (!ost.is_ok()) return abort_pre(&world, Status::IoError("A2 Store::open failed: " + ost.message()));
-        Status sst = stage_all_into_a2_store(world, *a2_store, rep.counts, opts.v2_root_dir + "/blobs", true);
+        Status sst = stage_all_into_a2_store(world, *a2_store, rep.counts, opts.v2_root_dir + "/blobs", true,
+                                             domain_staged);
         (void)a2_store->close();
-        if (!sst.ok()) return abort_pre(&world, std::move(sst));
-        Status vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", rep.counts);
-        if (!vst.ok()) return abort_pre(&world, std::move(vst));
+        if (!sst.ok() && !stopped_short) return abort_pre(&world, std::move(sst));
+        if (!stopped_short) {
+            Status vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", rep.counts);
+            if (!vst.ok()) return abort_pre(&world, std::move(vst));
+            if (Status dst = domain_staged("vault_secrets"); !dst.ok()) return abort_pre(&world, std::move(dst));
+        }
     }
 
     auto abort_concurrent = [&](Status st) -> HandoverReport {
@@ -1607,16 +1676,18 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     // Enter CutoverProbation WITH live service units STILL owned by v1!
     phase_ = HandoverPhase::CutoverProbation;
     active_engine_ = ActiveEngine::V2Probation;
-    service_owner_ = (opts.trace_bug == TraceBug::EarlyUnitSwap) ? ServiceOwner::V2Staged : ServiceOwner::V1;
-    a2_committed_ = (imported_.size() == 6u);
+    service_owner_ = ServiceOwner::V1;
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+    if (test_faults(opts).trace_bug == TraceBug::EarlyUnitSwap) service_owner_ = ServiceOwner::V2Staged;
+#endif
+    a2_committed_ = (imported_.size() == std::size(kAllDomains));
     cutover_marker_ = CutoverMarker::Probation;
     v2_health_ = "probing";
     (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "probation\n");
     emit("enter_probation");
 
-    if (!opts.v1_bootable_on_rollback) { v1_bootable_ = false; emit("v1_unbootable"); }
-
-    if (opts.trace_bug == TraceBug::PromoteUnhealthy) {
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+    if (test_faults(opts).trace_bug == TraceBug::PromoteUnhealthy) {
         phase_ = HandoverPhase::V2Committed;
         active_engine_ = ActiveEngine::V2;
         service_owner_ = ServiceOwner::V2;
@@ -1630,10 +1701,16 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         fill_rep();
         return rep;
     }
+#endif
 
     std::string health_err;
     bool healthy = true;
-    if (opts.crash_at == CrashPoint::BeforeHealthProbe) {
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+    const bool crash_before_probe = test_faults(opts).crash_at == CrashPoint::BeforeHealthProbe;
+#else
+    const bool crash_before_probe = false;
+#endif
+    if (crash_before_probe) {
         healthy = false;
         health_err = "v2 crashed before L7 initial health probe ready";
     } else if (Status eq_st = verify_v2_stores_equivalence(world, opts); !eq_st.ok()) {
@@ -1666,7 +1743,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 
     // Only now swap launchd/systemd unit files + activate via ServiceController + commit L3 probation!
     DryRunServiceController dry_ctrl; PosixSubprocessServiceController live_ctrl;
-    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : (opts.allow_dry_run_controller ? static_cast<ServiceController&>(dry_ctrl) : static_cast<ServiceController&>(live_ctrl));
+    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : (dry_run_controller_allowed(opts) ? static_cast<ServiceController&>(dry_ctrl) : static_cast<ServiceController&>(live_ctrl));
 
     v2_health_ = "pass";
     service_owner_ = ServiceOwner::V2Staged;
@@ -1744,7 +1821,7 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
         rep.v2_fenced = v2_fenced_;
         return rep;
     }
-    v1_bootable_ = opts.v1_bootable_on_rollback;
+    v1_bootable_ = v1_found_bootable(opts);
     (void)perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, false, false,
                                     "interrupted cutover recovered on boot",
                                     rep.service_actions, rep.rescue_banner);
@@ -1766,12 +1843,12 @@ Status HandoverEngine::rollback_to_v1(const HandoverOptions& opts, std::string_v
         return Status::Refused("rollback refused: nothing to roll back, " + opts.v2_root_dir +
                                "/cutover.marker does not say this host cut over (staged, probation, or committed); nothing was touched");
     }
-    if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) {
+    if (!dry_run_controller_allowed(opts) && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) {
         return Status::Refused("live rollback refuses DryRunServiceController unless allow_dry_run_controller is set");
     }
     std::vector<std::string> actions;
     std::string banner;
-    v1_bootable_ = opts.v1_bootable_on_rollback;
+    v1_bootable_ = v1_found_bootable(opts);
     return perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, /*force_unit_restore=*/true, false,
                                      reason, actions, banner);
 }
