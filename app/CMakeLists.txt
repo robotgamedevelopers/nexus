@@ -187,6 +187,18 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
     target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
 
+    # The registry query behind the bus's BusGrants (app/bus/bus_grants.h, row 6.1 part 3c): its walled-runner
+    # request and v1's policy part (engine/bus_roster_query.h). Its own library: the engine links it when it wires it.
+    add_library(nexus_app_bus_roster_query STATIC
+        engine/bus_roster_query.h
+        engine/bus_roster_query.cpp)
+    target_include_directories(nexus_app_bus_roster_query PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(nexus_app_bus_roster_query PUBLIC nexus_app_walled_runner nexus_app_broker nexus_app_bus)
+    target_compile_options(nexus_app_bus_roster_query PRIVATE ${app_warnings})
+    app_check_link_libraries(nexus_app_bus_roster_query)
+
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
@@ -689,6 +701,21 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_walled_runner_functional_test COMMAND app_engine_walled_runner_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
         set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        # The registry query behind BusGrants (engine/bus_roster_query.h): v1's policy part, the request, a run's end.
+        # walled_reaches_registry is the one case v2 does not meet yet: it passes only on its V1-NOT-MET line, printed
+        # at its single expected failure after its rig held (the walled runner's pinned_helper_net_tcp, #2151).
+        add_executable(app_engine_bus_roster_query_test tests/bus_roster_query_test.cpp)
+        target_link_libraries(app_engine_bus_roster_query_test PRIVATE nexus_app_bus_roster_query)
+        target_compile_options(app_engine_bus_roster_query_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_bus_roster_query_test COMMAND app_engine_bus_roster_query_test)
+        set_tests_properties(app_engine_bus_roster_query_test PROPERTIES LABELS unit TIMEOUT 30)
+        add_test(NAME app_engine_bus_roster_query_walled_reaches_registry
+                 COMMAND app_engine_bus_roster_query_test walled_reaches_registry)
+        set_tests_properties(app_engine_bus_roster_query_walled_reaches_registry PROPERTIES
+            LABELS "unit;expected-fail" TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "BUS_ROSTER walled_reaches_registry V1-NOT-MET"
+            FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep

@@ -77,6 +77,21 @@ foreach(fault recordbeforerelay resend nodedupe keywithoutinbox recoverinflight 
                 WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
 
+# Each AI's outside bus address and the sender wait (bus_grants.h, row 6.1 part 3c): the model, its reversed
+# witnesses, and the walk of the real BusGrants checked through BusGrantsTrace.tla; each faulty walk must leave the
+# model.
+app_bus_tlc(app_bus_tlc_grants BusGrants BusGrants.cfg pass)
+app_bus_tlc(app_bus_tlc_grants_stale BusGrants witnesses/WBusGrantsStale.cfg invariant PROPERTY Sound)
+app_bus_tlc(app_bus_tlc_grants_known BusGrants witnesses/WBusGrantsKnown.cfg invariant PROPERTY Sound)
+foreach(seed 1 2 3)
+    app_bus_tlc(app_bus_tlc_grants_trace_${seed} BusGrantsTrace BusGrantsTrace.cfg pass
+                WALK app_bus_bus_grants_walk DATA BusGrantsTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault stale known)
+    app_bus_tlc(app_bus_tlc_grants_trace_faulty_${fault} BusGrantsTrace BusGrantsTrace.cfg deadlock
+                WALK app_bus_bus_grants_walk DATA BusGrantsTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
 app_bus_tlc(app_bus_tlc_stophold_notrecorded AppStopHold witnesses/WAppStopHoldNotRecorded.cfg invariant
