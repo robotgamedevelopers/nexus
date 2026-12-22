@@ -12,7 +12,7 @@ import {
 } from '../../src/account.js';
 import { cacheEnv, claudeTmpOf, harnessEnv, isCredentialVariable, makeClaudeTmp, scrub, withoutCredentials } from '../../src/env.js';
 import { kMeasuredClaude, type VersionRun } from '../../src/claude.js';
-import { prepare as prepareStart } from '../../src/run.js';
+import { prepare as prepareStart, type Place } from '../../src/run.js';
 
 /** A Claude that answers its version as the measured one: no process runs. */
 const measured = (): VersionRun => ({ status: 0, out: `${kMeasuredClaude} (Claude Code)\n` });
@@ -20,8 +20,11 @@ const measured = (): VersionRun => ({ status: 0, out: `${kMeasuredClaude} (Claud
 /** The driver's start (run.ts prepare) with a --claude that answers as `measured` (one in `argv` wins). */
 function prepare(...[argv, ...rest]: Parameters<typeof prepareStart>): ReturnType<typeof prepareStart> {
     const [isDir, find, openConfig, tools, place, version] = rest;
-    return prepareStart(['--claude', '/opt/claude', ...argv], isDir, find, openConfig, tools, place, version ?? measured);
+    return prepareStart(['--claude', '/opt/claude', ...argv], isDir, find, openConfig, tools, place ?? kNoFiles, version ?? measured);
 }
+
+/** A place with no files (a unit test's): every path resolves to itself, and is taken as a directory of the person's. */
+const kNoFiles = { home: process.env['HOME'] ?? '', platform: process.platform, realpath: (p: string): string => p };
 
 const home = mkdtempSync(join(process.cwd(), '.account-test-'));
 after(() => { rmSync(home, { recursive: true, force: true }); });
@@ -208,18 +211,19 @@ void test('a limited AI starts only where the limit holds, else it is refused be
         return { name, dir: '/h/a', configDir: '/h/c', token: 't' };
     };
     const linux = { home: '/h', platform: 'linux', realpath: (p: string): string => p.replace(/^\/link/, '/h') };
-    const start = (cwd: string, place = linux, more: string[] = []): ReturnType<typeof prepare> =>
+    const start = (cwd: string, place: Place = linux, more: string[] = []): ReturnType<typeof prepare> =>
         prepare(['--account', 'ready', '--cwd', cwd, '--limit', 'cwd', ...more], () => true, findAny, () => undefined,
             undefined, place);
     const refused = (r: ReturnType<typeof prepare>): string => {
         assert.ok('refusal' in r);
         const e = r.refusal[1];
         assert.ok(e?.kind === 'error' && e.code === 'other');
-        assert.match(e.fix, /"limit"/);
+        assert.match(e.fix, /"limit"|"dir"|nexus-server/);
         return e.cause;
     };
     assert.match(refused(start('/h')), /is the home directory/);
-    assert.match(refused(start('/link')), /is the home directory/, 'a link to HOME is HOME');
+    assert.match(refused(start('/link')), /^this AI's directory \/link is not its own real path \(it is \/h: a link stands in its path\): the wall grants a directory only as itself/,
+        'a link is refused, whatever it names (HOME here)');
     assert.match(refused(start('/')), /root of the file system/);
     assert.match(refused(start('/h/.nexus/server')), /inside ~\/.nexus/);
     assert.match(refused(start('/h/.ssh')), /inside ~\/.ssh/);
@@ -234,8 +238,8 @@ void test('a limited AI starts only where the limit holds, else it is refused be
     assert.ok('account' in start('/h/w', linux, ['--claude', '/bin/claude']), 'the person\'s own Claude keeps the limit');
     // Unlimited, the same places start as before.
     assert.ok('account' in prepare(['--account', 'ready', '--cwd', '/h'], () => true, findAny, () => undefined, undefined, linux));
-    // The directory is resolved once: the path checked is the path the session works in (and limitOf is given). A
-    // link that a second resolve would see moved (to HOME) changes nothing: the first answer is the one used.
+    // The directory must be its own real path: one a link names elsewhere is refused, never resolved and granted, and
+    // it is resolved once.
     let calls = 0;
     const moving = { ...linux, realpath: (p: string): string => {
         if (p !== '/link/w') {
@@ -244,11 +248,41 @@ void test('a limited AI starts only where the limit holds, else it is refused be
         calls += 1;
         return calls === 1 ? '/srv/w' : '/h';
     } };
-    const once = start('/link/w', moving);
-    assert.ok('args' in once && once.args.cwd === '/srv/w' && calls === 1, JSON.stringify(once));
+    assert.match(refused(start('/link/w', moving)), /not its own real path \(it is \/srv\/w: a link stands in its path\)/);
+    assert.equal(calls, 1);
     assert.match(refused(start('/gone', { ...linux, realpath: () => { throw new Error('ENOENT'); } })), /does not resolve/);
+    // Not limited, it is inside the wall all the same (every AI but the admin): the same refusal. The admin, with no
+    // wall, works in the directory as given.
     const plain = prepare(['--account', 'ready', '--cwd', '/link/w'], () => true, findAny, () => undefined, undefined, linux);
-    assert.ok('args' in plain && plain.args.cwd === '/link/w', 'unlimited: the directory as given');
+    assert.match(refused(plain), /^this AI's directory \/link\/w is not its own real path \(it is \/h\/w/);
+    const admin = prepare(['--account', 'ready', '--cwd', '/link/w', '--no-sandbox'], () => true, findAny, () => undefined, undefined, linux);
+    assert.ok('args' in admin && admin.args.cwd === '/link/w', 'the admin: the directory as given');
+    const own = prepare(['--account', 'ready', '--cwd', '/srv/w'], () => true, findAny, () => undefined, undefined, linux);
+    assert.ok('args' in own && own.args.cwd === '/srv/w', 'unlimited, in a directory that is itself: as given');
+    // On macOS the system's own links at the root and the case of a name are the same directory: started, in its real path.
+    const mac = { home: '/Users/h', platform: 'darwin', realpath: (p: string): string => p.replace(/^\/tmp/, '/private/tmp').replace('/users/', '/Users/') };
+    const aliased = start('/tmp/w', mac);
+    assert.ok('args' in aliased && aliased.args.cwd === '/private/tmp/w', JSON.stringify(aliased));
+    const cased = start('/users/x/w', mac);
+    assert.ok('args' in cased && cased.args.cwd === '/Users/x/w', JSON.stringify(cased));
+    assert.match(refused(start('/tmp/w', { ...mac, platform: 'linux' })), /not its own real path/, 'elsewhere /tmp is no alias');
+    // What stands at the name, where the place says: a link, something that is no directory, another user's.
+    const stands = (at: { dir: boolean; link: boolean; uid: number } | undefined, real = '/srv/w') => start('/srv/w', { ...linux,
+        realpath: (p: string) => (p === '/srv/w' ? real : p), uid: 501,
+        lstat: () => (at === undefined ? undefined : { isDirectory: () => at.dir, isSymbolicLink: () => at.link, uid: at.uid }) });
+    assert.ok('account' in stands({ dir: true, link: false, uid: 501 }));
+    assert.match(refused(stands({ dir: false, link: true, uid: 501 }, '/person/files')),
+        /^this AI's directory \/srv\/w is a symbolic link \(to \/person\/files\): the wall grants a directory only as itself, owned by the person nexus runs as, and never what a link names$/);
+    assert.match(refused(stands({ dir: false, link: false, uid: 501 })), /^this AI's directory \/srv\/w is not a directory: /);
+    assert.match(refused(stands({ dir: true, link: false, uid: 0 })), /^this AI's directory \/srv\/w belongs to another user \(uid 0\), not the person nexus runs as: /);
+    // Its temporary directory (TMPDIR), where the place names one: the server's own for it, itself, or no start.
+    const withTmp = (tmp: string, realTmp = tmp) => start('/srv/w', { ...linux, tmp, realpath: (p: string) => (p === tmp ? realTmp : p) });
+    assert.ok('account' in withTmp('/t/nexus-ai-w-1'));
+    assert.match(refused(withTmp('')), /^this AI was given no temporary directory of its own \(TMPDIR\), and it is not left to the login's$/);
+    assert.match(refused(withTmp('/t/nexus-ai-w-1', '/person/files')),
+        /^this AI's temporary directory \/t\/nexus-ai-w-1 is not its own real path \(it is \/person\/files: a link stands in its path\): the wall grants/);
+    const adminTmp = prepare(['--account', 'ready', '--cwd', '/srv/w', '--no-sandbox'], () => true, findAny, () => undefined, undefined, { ...linux, tmp: '' });
+    assert.ok('args' in adminTmp, 'the admin has no wall: nothing is asked of its temporary directory');
 });
 
 void test('Claude gets the account\'s directory, none it inherited, and its token in no environment', () => {

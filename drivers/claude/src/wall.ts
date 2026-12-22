@@ -40,6 +40,7 @@ import type {
 import { accountsDir, type Account } from './account.js';
 import { claudeTmpOf } from './env.js';
 import { decide, type Resolve } from './egress.js';
+import { grantRoot, kGrantRootRule } from './grant-root.js';
 import { laterWorkRefusal } from './later-work.js';
 import { nexusKillToolRefusal, psTable, type ProcRow } from './nexus-kill.js';
 import { sshAllowList, sshIdentityToolRefusal } from './ssh-identity.js';
@@ -182,7 +183,9 @@ export function limitOf(home: string, cwd: string, configDir: string, programs: 
     // Its own temporary directory only (the server's per-AI TMPDIR, policy::aiTemp): never /tmp, /private/tmp or the
     // login's whole temporary directory, where other AIs' and the person's files are (owner's sweep, 2026-11-30).
     // And Claude's own, short one (env.ts claudeTmpOf): the sandbox's TMPDIR and each command's output and directory files.
-    const own = env['TMPDIR'] ?? tmpdir();
+    // With none named, none is written: never os.tmpdir(), which is the server's own (the login's whole temporary
+    // directory) or /tmp. wallOptions refuses such a start before it comes to this.
+    const own = env['TMPDIR'] ?? '';
     const tmps = both([own, ...(own === '' ? [] : [claudeTmpOf(own)])].filter((t) => t !== ''));
     // On macOS and Linux reads are an allow-list (owner, 2026-11-30: "file access only by whitelist, not blacklist"): the shell
     // reads nothing under / but what allowRead names, which takes precedence over the deny. So a walk from / or ~
@@ -1123,14 +1126,45 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     if (layers.projectSettings) wall.config.push(...bothForms(cwd).map(dir => dir + '/.claude'));
     const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders',
         ...(memoryDir === undefined ? [] : [memoryDir])])];
+    // Every directory this wall grants the AI to write is the directory itself at this start (grant-root.ts): its own
+    // directory, its memory directory, its temporary directory, and each directory the server's wall names it to
+    // write. One that is a link, has a link in its path, is no directory or is another user's refuses the start; it is
+    // never resolved and granted as what it names. Claude writes its own sandbox profile from these directories, and
+    // nexus cannot add to it a rule that keeps one at its name while the AI runs, so this check at each start is the
+    // guard here (nova-sandbox's own profile has such a rule: tools/sandbox/profile.go heldNames).
+    const itself = (what: string, dir: string): string => {
+        const root = grantRoot(dir);
+        if ('real' in root) return root.real;
+        throw new Error(`${what} ${dir} ${'why' in root ? root.why : 'is not there'}: ${kGrantRootRule}`);
+    };
     // An AI that is not limited is held to the process wall the server names (processWallDirs, docs/policy.md "The
     // process wall"): the limit's reads and writes, widened to the wall's directories.
     // Its directory by its real path, as the driver resolves a limited AI's once (run.ts prepare): Claude's file tools
     // name paths that way (macOS: /tmp is /private/tmp).
-    const realCwd = (() => { try { return realpathSync(cwd); } catch { return cwd; } })();
+    const realCwd = itself('The AI\'s directory', cwd);
     refuseWildcard(realCwd);
+    if (memoryDir !== undefined) itself('The AI\'s memory directory', memoryDir);
+    // Its temporary directory is the one the server made for it and named as its TMPDIR, and no other: with none
+    // named it is not started, never left to the login's own (os.tmpdir()), which every AI and the person write.
+    const ownTmp = env['TMPDIR'] ?? '';
+    if (ownTmp === '') {
+        throw new Error('The AI was given no temporary directory of its own (TMPDIR), and it is not left to the login\'s: '
+            + 'nexus-server makes one for each AI that is not the admin, and starts none without it');
+    }
+    refuseWildcard(itself('The AI\'s temporary directory', ownTmp));
+    // Claude's own short one beside it (env.ts claudeTmpOf, made private by makeClaudeTmp): the same, where it is there.
+    const claudeTmp = grantRoot(claudeTmpOf(ownTmp));
+    if ('why' in claudeTmp) {
+        throw new Error(`Claude's temporary directory ${claudeTmpOf(ownTmp)} ${claudeTmp.why}: ${kGrantRootRule}`);
+    }
     // With no wall named (no NEXUS_WALL_READ), still the allow-list: its own directory and the temporary ones.
     const wide = limited ? undefined : processWallDirs(env, home, realCwd) ?? {read: [], write: []};
+    if (wide !== undefined) {
+        for (const dir of (env['NEXUS_WALL_WRITE'] ?? '').split(':').filter((p) => isAbsolute(p))) {
+            const root = grantRoot(dir);
+            if ('why' in root) throw new Error(`The wall's directory ${dir} ${root.why}: ${kGrantRootRule}`);
+        }
+    }
     const here = wide ? realCwd : cwd;
     const limit = limited || wide ? limitOf(home, here, account.configDir, programs, process.platform, env, process.execPath,
         realpathSync, existsSync, keepsOut) : undefined;

@@ -3,14 +3,15 @@
 // failed. It binds no port, starts no query, writes no file and reads no standard input. Everything outside the
 // process comes in through a CheckSystem, so the unit tests run it on a made-up machine.
 
-import { accessSync, constants, existsSync, fstatSync, openSync, closeSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants, existsSync, fstatSync, openSync, closeSync, readdirSync, readFileSync } from 'node:fs';
 
 import { isAccount, readAccount, type Account, type AccountRefusal } from './account.js';
 import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, kClaudeDeadlineMs, runForCheck, runVersion, type VersionRun } from './claude.js';
 import { kFeatures, parseArguments, type Arguments } from './driver.js';
 import { openMemoryDir, type MemoryFs } from './memory.js';
 import { encode, kProtocolVersion, type CheckFields, type CheckStep, type DriverMessage } from './protocol.js';
-import { limitedStartRefusal, readStartupContext, resolvedCwd } from './run.js';
+import { realRootFs, type RootFs } from './grant-root.js';
+import { limitedStartRefusal, ownDirectory, readStartupContext, rootFsOf } from './run.js';
 import { listedTools, toolProblems, type Listed } from './tool-check.js';
 
 export type { VersionRun } from './claude.js';
@@ -36,6 +37,10 @@ export interface CheckSystem {
     arch: string;
     home: string;                       // HOME, for a limited AI's checks
     realpath(path: string): string;
+    // What stands at a path itself and who nexus runs as (grant-root.ts RootFs); a made-up machine names none, and
+    // every path that resolves is then a directory of the person's.
+    lstat?: RootFs['lstat'];
+    uid?: number;
     listDir(path: string): void;
     exists(path: string): boolean;
     executable(path: string): void;     // a file this process may run
@@ -116,8 +121,9 @@ function checkMemory(args: Arguments, sys: CheckSystem): void {
         },
         mkdir: () => { throw new Error('a check makes nothing'); },
         ownedByOther: () => false,
+        roots: rootFsOf(sys),
     };
-    const memory = openMemoryDir(args.memoryDir, sys.home, false, fs);
+    const memory = openMemoryDir(args.memoryDir, sys.home, false, fs, args.noSandbox !== true);
     if (!('dir' in memory)) {
         throw new Failed('definition', memory.cause, memory.fix, { path: args.memoryDir });
     }
@@ -126,15 +132,18 @@ function checkMemory(args: Arguments, sys: CheckSystem): void {
 function checkLimit(args: Arguments, sys: CheckSystem, tools: { cause: string; fix: string } | undefined): void {
     const fix = 'give this instance a directory of its own in ais.json, or, for an AI on no API-billed account, '
         + 'set its "limit" to false there (docs/accounts.md, "limit")';
-    if (args.limit !== undefined) {
-        const resolved = resolvedCwd(args.cwd, sys);
-        if (resolved === undefined) {
-            throw new Failed('limit', `this AI is limited to its directory, and ${args.cwd} does not resolve`, fix,
-                { path: args.cwd });
+    // Inside the wall (every AI but the admin), its directory is the directory itself, as a start requires (run.ts
+    // ownDirectory): a link at its name or in its path is refused, never resolved and granted.
+    if (args.noSandbox !== true) {
+        const own = ownDirectory(args.cwd, sys);
+        if (!('real' in own)) {
+            throw new Failed(args.limit !== undefined ? 'limit' : 'cwd', own.cause, own.fix, { path: args.cwd });
         }
-        const why = limitedStartRefusal({ ...args, cwd: resolved }, sys);
-        if (why !== undefined) {
-            throw new Failed('limit', why, fix);
+        if (args.limit !== undefined) {
+            const why = limitedStartRefusal({ ...args, cwd: own.real }, sys);
+            if (why !== undefined) {
+                throw new Failed('limit', why, fix);
+            }
         }
     }
     if (tools !== undefined && !args.noSandbox) {
@@ -290,7 +299,9 @@ export function realCheckSystem(home: string): CheckSystem {
         platform: process.platform,
         arch: process.arch,
         home,
-        realpath: (path) => realpathSync(path),
+        realpath: realRootFs.realpath,
+        lstat: realRootFs.lstat,
+        ...(realRootFs.uid === undefined ? {} : { uid: realRootFs.uid }),
         listDir: (path) => { readdirSync(path); },
         exists: (path) => existsSync(path),
         executable: (path) => { accessSync(path, constants.X_OK); },

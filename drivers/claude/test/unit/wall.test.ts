@@ -21,6 +21,8 @@ import { kSocketRoot } from '../../src/git-grant.js';
 import { LeakScan } from '../leak-scan.js';
 
 const scratch = mkdtempSync(join(process.cwd(), '.wall-unit-'));
+// A walled AI's own temporary directory (its TMPDIR, which the server names): the wall starts with no other.
+const kTmp = mkdtempSync(join(scratch, 'tmp-'));
 after(() => { rmSync(scratch, { recursive: true, force: true }); });
 
 // macOS's /var is /private/var: the fake resolves /var/home the same way.
@@ -762,7 +764,7 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
     mkdirSync(join(home, '.nexus/server/harness/claude/a'), { recursive: true });
     const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
         token: 'not-a-token' };
-    const env = { NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin' };
+    const env = { NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin', TMPDIR: kTmp };
     for (const limited of [false, true]) {
         const cwd = limited ? mkdtempSync(join(scratch, 'work-')) : home;
         const o = wallOptions(account, home, cwd, () => undefined, 1, env, { hook: true }, limited);
@@ -780,7 +782,7 @@ void test('a walled AI writes nothing in ~/.nexus, even working in HOME', async 
         }
     }
     // Run by hand, with no wall named and not limited, it is walled all the same (the allow-list, fail closed).
-    const free = wallOptions(account, home, home, () => undefined, 1, { PATH: '/usr/bin:/bin' });
+    const free = wallOptions(account, home, home, () => undefined, 1, { PATH: '/usr/bin:/bin', TMPDIR: kTmp });
     assert.ok(free.sandbox.filesystem?.denyWrite?.includes(realpathSync(join(home, '.nexus'))));
     // macOS and Linux read by allow-list (everything under / denied but what allowRead names; Linux denies the data roots
     // and HOME as well, HOME last); a platform with no allow-list denies the data roots and HOME, HOME last.
@@ -813,10 +815,10 @@ void test('no tool writes a .git file at the top of the AI\'s directory; git tak
     const checkout = realpathSync(mkdtempSync(join(scratch, 'checkout-')));
     mkdirSync(join(checkout, '.git'));
     for (const limited of [false, true]) {
-        const withFile = wallOptions(account, home, linked, () => undefined, 1, { PATH: '/usr/bin:/bin' }, { hook: true }, limited);
+        const withFile = wallOptions(account, home, linked, () => undefined, 1, { PATH: '/usr/bin:/bin', TMPDIR: kTmp }, { hook: true }, limited);
         assert.ok(withFile.sandbox.filesystem?.denyWrite?.includes(join(linked, '.git')), `limited ${String(limited)}: a .git file`);
         // A .git directory stays writable: git writes in it at every commit.
-        const withDir = wallOptions(account, home, checkout, () => undefined, 1, { PATH: '/usr/bin:/bin' }, { hook: true }, limited);
+        const withDir = wallOptions(account, home, checkout, () => undefined, 1, { PATH: '/usr/bin:/bin', TMPDIR: kTmp }, { hook: true }, limited);
         assert.ok(!withDir.sandbox.filesystem?.denyWrite?.includes(join(checkout, '.git')), `limited ${String(limited)}: a .git directory`);
     }
     // After the git settings a grant gives, in order.
@@ -838,7 +840,7 @@ void test('no tool writes a .git file at the top of the AI\'s directory; git tak
 // that made or read it could speak as the server on the bus. No walled AI reads, makes or writes anything there, by its
 // shell or a file tool: there or not yet, and one working in HOME too.
 void test('no walled AI reads, makes or writes anything under ~/.config/nova-bus', async () => {
-    const env = { NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin' };
+    const env = { NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin', TMPDIR: kTmp };
     for (const there of [true, false]) {
         const home = realpathSync(mkdtempSync(join(scratch, 'home-')));
         const bus = join(home, '.config/nova-bus');

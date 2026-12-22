@@ -112,8 +112,10 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     if (routes.home) grant ??= gitHostGrant(routes.home, env);
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
     if (routes.extras.length > 0) extraGrant ??= gitExtraGrant(routes, grant?.env ?? env);
-    // Claude's own temporary directory, made private before the wall names it (env.ts claudeTmpOf).
-    if (!start.noSandbox) makeClaudeTmp(claudeTmpOf(env['TMPDIR'] ?? tmpdir()));
+    // Claude's own temporary directory, made private before the wall names it (env.ts claudeTmpOf): beside the AI's
+    // own TMPDIR, which the server names. With none named nothing is made: the wall refuses the start (wallOptions),
+    // never falling back to the login's temporary directory.
+    if (!start.noSandbox && (env['TMPDIR'] ?? '') !== '') makeClaudeTmp(claudeTmpOf(env['TMPDIR'] ?? ''));
     const wall = start.noSandbox ? undefined : wallOptions(account, process.env['HOME'] ?? '', start.cwd, (data) => process.stderr.write(data),
         egressPort, env, {hook: true, projectSettings}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir, start.claudePath);
     if ((grant || extraGrant) && wall?.sandbox.network) {
