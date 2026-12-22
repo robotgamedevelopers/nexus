@@ -1676,8 +1676,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     scratch.combined += " from ";
                     scratch.combined += um.from_ai;
                     scratch.combined += " has unknown status and may have been accepted before driver exit]\n";
-                    // Row 2.10: its content is never given again by nexus; the notice says it may have reached.
-                    scratch.combined += "\n";
+                    append_delivery_prompt(scratch.combined, um, now_ms);
+                    scratch.combined += "\n\n";
                 }
             }
 
