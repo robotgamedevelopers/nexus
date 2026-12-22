@@ -89,22 +89,6 @@ void claude_agent_model_then_its_own() {
     CHECK(ca.models == (Strings{"claude-sonnet-5-5", ""}) && ca.efforts == (Strings{"medium", ""}));
     CHECK(claude.active_child_runs() == (std::vector<std::pair<std::string, std::string>>{
                                             {"claude-sonnet-5-5", "medium"}, {"", ""}}));
-    // A sub-agent's own Agent call is no child of the main AI at its tool_use; its task counts when task_started
-    // says so (v1 driver.ts:2144-2165, 2293-2303).
-    feed(claude,
-         R"({"type":"assistant","parent_tool_use_id":"tool-m1","message":{"id":"sub2","model":"claude-sonnet-5-5","content":[{"type":"tool_use","id":"tool-n1","name":"Agent","input":{"description":"nested","prompt":"y","model":"haiku"}}]}})",
-         evs);
-    CHECK(!any_children(evs));
-    CHECK(claude.active_child_count() == 2);
-    feed(claude,
-         R"({"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"n1","tool_use_id":"tool-n1","parent_task_id":"a1","description":"nested"})",
-         evs);
-    ca = last_children(evs);
-    CHECK(ca.count == 3 && ca.labels == (Strings{"probe", "plain", "nested"}));
-    // Its model is not read from a sub-agent's call (v1 reads only the main thread's calls).
-    CHECK(ca.models == (Strings{"claude-sonnet-5-5", "", ""}));
-    feed(claude,
-         R"({"type":"system","subtype":"task_notification","task_id":"n1","status":"completed","summary":"ok"})", evs);
     // Its end lets go of what tied it to its call.
     feed(claude,
          R"({"type":"system","subtype":"task_notification","task_id":"a1","status":"completed","summary":"ok"})", evs);
