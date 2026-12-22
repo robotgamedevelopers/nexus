@@ -39,7 +39,7 @@ function(nexus_v1_parity_dir id)
 endfunction()
 
 # id                    libraries it links (from its CMakeLists.txt and its card's report)
-nexus_v1_parity_dir(after-commit nexus_app_engine nexus_app_drivers_mock_on nexus_app_sync nexus_app_jobs nexus_app_migration_cutover_on)
+nexus_v1_parity_dir(after-commit nexus_app_engine nexus_app_drivers nexus_app_sync nexus_app_jobs nexus_app_migration_cutover_on)
 nexus_v1_parity_dir(asked        nexus_app_broker)
 nexus_v1_parity_dir(board        nexus_app_engine)
 nexus_v1_parity_dir(bus-blob     nexus_app_bus)

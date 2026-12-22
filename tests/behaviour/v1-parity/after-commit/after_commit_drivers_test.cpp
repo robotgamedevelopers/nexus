@@ -5,7 +5,7 @@
 // Each site injects a failed store commit with st::MemFs::fail_next_write (app/store/fs.h:125), as
 // app/drivers/tests/drivers_test.cpp:5362 does; the store then refuses every later write (store.cpp:212, 291), as a
 // real disk error would. Harness writes are recorded by a MockProcessHost reply handler (drivers_test.cpp:1312-1347).
-// Mock sessions need the test build of the drivers library (nexus_app_drivers_mock_on, NEXUS_DRIVERS_MOCK_HARNESS=1).
+// Mock sessions run as the admin seat, so the shipped drivers library (nexus_app_drivers) starts them.
 //
 // Pure: in-memory store (MemFs), mock process host, no driver process, no clock, sockets or network. Made-up names.
 
@@ -51,6 +51,11 @@ struct Rig {
         // As drivers_test.cpp open_test_mgr: a stand-in wall that leaves the launch spec as built.
         mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
                                  std::vector<int>&) { return Status::ok(); });
+        // The shipped library (nexus_app_drivers) starts a Mock driver only for the admin seat, and only the drivers'
+        // own tests may link the test build that allows more (app/drivers/cmake/app_drivers_inputs.cmake). Every
+        // made-up AI here is admin; admin changes only the start decision (sessions.cpp:1071-1083), not the turn,
+        // steer, credits or persist paths these checks drive.
+        mgr->set_admin_authority([](const std::string&) { return true; });
     }
 
     void add_session(const char* id, const std::string& sid, const std::string& account) {
