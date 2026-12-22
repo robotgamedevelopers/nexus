@@ -42,6 +42,10 @@ struct TraceStep {
     std::uint64_t cli_active = 1;
     bool mcp_wait = false;
     std::uint64_t in_flight_steers = 0;
+    // Which code path made the step, where one model action has more than one: "reader" for the crash step reached
+    // through a stdout line over the reader's limit (row 1.15), "" otherwise. Written to the trace and read by
+    // nothing in the model; it lets a checked trace be searched for the step.
+    std::string via;
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -212,6 +216,7 @@ int main(int argc, char** argv) {
     };
 
     std::vector<TraceStep> trace;
+    std::size_t reader_cuts = 0;
     trace.push_back(emit_state("init"));
 
     auto drain_and_switch = [&](bool want_fallback, Harness want_harness) -> bool {
@@ -512,7 +517,10 @@ int main(int argc, char** argv) {
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             if (mgr->session("s1")->driver_alive || mgr->session("s1")->open_turn != 0) return 1;
             children_shadow = 0;
-            trace.push_back(emit_state("crash"));
+            TraceStep cut = emit_state("crash");
+            cut.via = "reader";
+            trace.push_back(std::move(cut));
+            ++reader_cuts;
         } else if (c < 90 && snap->open_turn == 0 && children_shadow == 0 && !snap->driver_alive &&
                    !(snap->meter.has_value() && !zero_quota_window(snap->config.harness, false, snap->meter->quota, snap->config.model).empty())) {
             has_fallback = !has_fallback;
@@ -581,7 +589,8 @@ int main(int argc, char** argv) {
             << ", returnCarried |-> " << tbool(r.return_carried)
             << ", cliActive |-> " << r.cli_active
             << ", mcpWait |-> " << tbool(r.mcp_wait)
-            << ", inFlightSteers |-> " << r.in_flight_steers << "]";
+            << ", inFlightSteers |-> " << r.in_flight_steers
+            << ", via |-> \"" << r.via << "\"]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";
     }
@@ -590,5 +599,6 @@ int main(int argc, char** argv) {
 
     std::printf("AppDriversTraceData: %zu records\n", trace.size());
     std::printf("records %zu\n", trace.size());
+    std::printf("reader-limit crash steps %zu\n", reader_cuts);
     return 0;
 }
