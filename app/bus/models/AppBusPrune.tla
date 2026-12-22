@@ -114,7 +114,8 @@ Init ==
 Send(f, t) ==
     /\ msgCount < MaxMsgs
     /\ ~arch[t]
-    /\ f = 0 \/ (~arch[f] /\ Owner(f) # Owner(t))
+    \* (IF, not \/: TLC explores both sides of a disjunction in an action, and arch[0] is not defined.)
+    /\ IF f = 0 THEN TRUE ELSE ~arch[f] /\ Owner(f) # Owner(t)
     /\ LET m == msgCount + 1
        IN /\ msgCount' = m
           /\ msgTo' = [msgTo EXCEPT ![m] = t]
@@ -178,7 +179,7 @@ ScheduleTimer(t) ==
     /\ UNCHANGED <<tdue, tout, toutIdx, tmark, tgiven, givenTwice>>
 
 Finished(m) == stage[m] = "delivered"
-Closed(m) == msgTo[m] # 0 /\ arch[msgTo[m]] /\ (msgFrom[m] = 0 \/ arch[msgFrom[m]])
+Closed(m) == msgTo[m] # 0 /\ arch[msgTo[m]] /\ IF msgFrom[m] = 0 THEN TRUE ELSE arch[msgFrom[m]]
 Prunable(m) == Finished(m) /\ Closed(m)
 PrunedNow(m) ==
     \/ Prunable(m)
