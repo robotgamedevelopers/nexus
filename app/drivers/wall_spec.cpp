@@ -356,6 +356,133 @@ std::map<std::string, std::string> strip_credential_vars(const std::map<std::str
     return out;
 }
 
+namespace {
+
+bool has_control_byte(std::string_view v) {
+    for (const char ch : v) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7Fu) return true;
+    }
+    return false;
+}
+
+// An absolute POSIX path with no "." or ".." part, without its trailing slashes; empty when `p` is not one.
+std::string clean_absolute_path(std::string_view p) {
+    if (p.empty() || p.front() != '/' || has_control_byte(p)) return {};
+    std::string out;
+    std::size_t pos = 1;
+    while (pos <= p.size()) {
+        const std::size_t slash = p.find('/', pos);
+        const std::string_view part = p.substr(pos, slash == std::string_view::npos ? std::string_view::npos : slash - pos);
+        if (part == "." || part == "..") return {};
+        if (!part.empty()) {
+            out.push_back('/');
+            out.append(part);
+        }
+        if (slash == std::string_view::npos) break;
+        pos = slash + 1;
+    }
+    return out.empty() ? std::string("/") : out;
+}
+
+// Whether `path` (clean, absolute) is one of `reach` or inside one of them.
+bool inside_reach(const std::string& path, const std::vector<std::string>& reach) {
+    for (const std::string& raw : reach) {
+        const std::string root = clean_absolute_path(raw);
+        if (root.empty()) continue;
+        if (root == "/" || path == root) return true;
+        if (path.size() > root.size() && path.compare(0, root.size(), root) == 0 && path[root.size()] == '/') {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool plain_user_name(std::string_view v) {
+    if (v.empty() || v.size() > 256 || has_control_byte(v)) return false;
+    for (const char ch : v) {
+        if (ch == '/' || ch == '=' || ch == ':' || ch == ' ') return false;
+    }
+    return true;
+}
+
+bool plain_term_name(std::string_view v) {
+    if (v.empty() || v.size() > 64) return false;
+    for (const char ch : v) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+                        ch == '.' || ch == '_' || ch == '+' || ch == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::map<std::string, std::string> driver_base_env(const EngineEnvLookup& engine_env, bool admin,
+                                                   const std::vector<std::string>& walled_reach) {
+    auto engine_value = [&](std::string_view name) -> std::optional<std::string> {
+        if (!engine_env) return std::nullopt;
+        std::optional<std::string> v = engine_env(name);
+        if (!v.has_value() || v->empty() || has_control_byte(*v)) return std::nullopt;
+        return v;
+    };
+#if defined(_WIN32)
+    constexpr char kListSeparator = ';';
+    constexpr bool kFallbackPaths = false;  // no /usr/bin or /bin/sh to fall back on
+#else
+    constexpr char kListSeparator = ':';
+    constexpr bool kFallbackPaths = true;
+#endif
+    std::map<std::string, std::string> env;
+
+    if (std::optional<std::string> path = engine_value("PATH")) {
+        if (admin) {
+            env["PATH"] = *path;
+        } else {
+            std::string kept;
+            std::vector<std::string> seen;
+            std::size_t pos = 0;
+            while (pos <= path->size()) {
+                const std::size_t sep = path->find(kListSeparator, pos);
+                const std::string entry = clean_absolute_path(
+                    std::string_view(*path).substr(pos, sep == std::string::npos ? std::string::npos : sep - pos));
+                if (!entry.empty() && inside_reach(entry, walled_reach) &&
+                    std::find(seen.begin(), seen.end(), entry) == seen.end()) {
+                    if (!kept.empty()) kept.push_back(kListSeparator);
+                    kept += entry;
+                    seen.push_back(entry);
+                }
+                if (sep == std::string::npos) break;
+                pos = sep + 1;
+            }
+            if (!kept.empty()) env["PATH"] = kept;
+        }
+    }
+    if constexpr (kFallbackPaths) {
+        if (env.find("PATH") == env.end()) env["PATH"] = std::string(kDriverFallbackPath);
+    }
+
+    if (std::optional<std::string> user = engine_value("USER"); user.has_value() && plain_user_name(*user)) {
+        env["USER"] = *user;
+    }
+
+    if (std::optional<std::string> shell = engine_value("SHELL")) {
+        const std::string clean = clean_absolute_path(*shell);
+        if (admin && !clean.empty()) {
+            env["SHELL"] = *shell;
+        } else if (!clean.empty() && inside_reach(clean, walled_reach)) {
+            env["SHELL"] = clean;
+        }
+    }
+    if constexpr (kFallbackPaths) {
+        if (env.find("SHELL") == env.end()) env["SHELL"] = std::string(kDriverFallbackShell);
+    }
+
+    std::optional<std::string> term = engine_value("TERM");
+    env["TERM"] = (term.has_value() && plain_term_name(*term)) ? *term : std::string(kDriverFallbackTerm);
+    return env;
+}
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin, std::optional<int> claude_token_fd) {

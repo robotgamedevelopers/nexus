@@ -13,7 +13,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -6224,6 +6227,231 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
     std::printf("  PASS test_h20_corrupt_session_quarantined_without_bricking_open\n");
 }
 
+// Row 1.14: driver_base_env's rules, value by value. The engine's environment is a map read only through the lookup,
+// which records every name it is asked for: never one outside PATH, USER, SHELL and TERM.
+void test_driver_base_env_rules() {
+    std::vector<std::string> asked;
+    auto lookup_over = [&asked](std::map<std::string, std::string> engine) {
+        return EngineEnvLookup([&asked, engine = std::move(engine)](std::string_view name) -> std::optional<std::string> {
+            asked.emplace_back(name);
+            const auto it = engine.find(std::string(name));
+            if (it == engine.end()) return std::nullopt;
+            return it->second;
+        });
+    };
+    auto names_of = [](const std::map<std::string, std::string>& env) {
+        std::set<std::string> out;
+        for (const auto& kv : env) out.insert(kv.first);
+        return out;
+    };
+    const std::vector<std::string> reach = {"/usr", "/bin", "/opt/homebrew", "/work/ai"};
+
+    // A secret-looking name in the engine's environment is never asked for, so it is never given.
+    {
+        asked.clear();
+        const auto env = driver_base_env(lookup_over({{"PATH", "/usr/bin:/bin"}, {"USER", "person"},
+                                                      {"SHELL", "/bin/zsh"}, {"TERM", "xterm-256color"},
+                                                      {"GH_TOKEN", "ghp_planted0123456789"},
+                                                      {"AWS_SECRET_ACCESS_KEY", "planted"}}),
+                                         false, reach);
+        CHECK((names_of(env) == std::set<std::string>{"PATH", "SHELL", "TERM", "USER"}));
+        std::set<std::string> asked_set(asked.begin(), asked.end());
+        CHECK((asked_set == std::set<std::string>{"PATH", "SHELL", "TERM", "USER"}));
+        CHECK(asked.size() == 4);
+    }
+#if !defined(_WIN32)
+    // No lookup at all: the fallbacks, and no USER.
+    {
+        const auto env = driver_base_env(EngineEnvLookup{}, false, reach);
+        CHECK((names_of(env) == std::set<std::string>{"PATH", "SHELL", "TERM"}));
+        CHECK(env.at("PATH") == std::string(kDriverFallbackPath));
+        CHECK(env.at("SHELL") == std::string(kDriverFallbackShell));
+        CHECK(env.at("TERM") == std::string(kDriverFallbackTerm));
+        CHECK(env.at("PATH") == "/usr/bin:/bin");
+        CHECK(env.at("SHELL") == "/bin/sh");
+        CHECK(env.at("TERM") == "dumb");
+    }
+    // A walled PATH keeps only absolute, clean entries its wall reads, in order, once each, without trailing slashes.
+    {
+        const std::string path =
+            "/opt/homebrew/bin:/Users/person/.cargo/bin::relative/bin:/usr/local/bin/:/usr/../etc:/work/ai/./x:"
+            "/work/ai/node_modules/.bin:/usr/bin:/bin:/opt/homebrew/bin:/usr2/bin";
+        const auto walled = driver_base_env(lookup_over({{"PATH", path}}), false, reach);
+        CHECK(walled.at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/work/ai/node_modules/.bin:/usr/bin:/bin");
+        // The admin seat (unwalled) gets the engine's PATH as it is.
+        const auto admin = driver_base_env(lookup_over({{"PATH", path}}), true, reach);
+        CHECK(admin.at("PATH") == path);
+        // Nothing reachable, or a control byte anywhere: the fallback.
+        CHECK(driver_base_env(lookup_over({{"PATH", "/Users/person/bin:/nix/store/x/bin"}}), false, reach).at("PATH") ==
+              "/usr/bin:/bin");
+        CHECK(driver_base_env(lookup_over({{"PATH", std::string("/usr/bin\n:/bin")}}), true, reach).at("PATH") ==
+              "/usr/bin:/bin");
+        CHECK(driver_base_env(lookup_over({{"PATH", ""}}), true, reach).at("PATH") == "/usr/bin:/bin");
+    }
+    // SHELL: a walled seat's must be inside its wall's reach, else /bin/sh; the admin's any absolute path.
+    {
+        CHECK(driver_base_env(lookup_over({{"SHELL", "/bin/zsh"}}), false, reach).at("SHELL") == "/bin/zsh");
+        CHECK(driver_base_env(lookup_over({{"SHELL", "/opt/homebrew/bin/fish"}}), false, reach).at("SHELL") ==
+              "/opt/homebrew/bin/fish");
+        CHECK(driver_base_env(lookup_over({{"SHELL", "/Users/person/bin/myshell"}}), false, reach).at("SHELL") ==
+              "/bin/sh");
+        CHECK(driver_base_env(lookup_over({{"SHELL", "/Users/person/bin/myshell"}}), true, reach).at("SHELL") ==
+              "/Users/person/bin/myshell");
+        CHECK(driver_base_env(lookup_over({{"SHELL", "zsh"}}), true, reach).at("SHELL") == "/bin/sh");
+        CHECK(driver_base_env(lookup_over({{"SHELL", "/usr/../tmp/sh"}}), false, reach).at("SHELL") == "/bin/sh");
+    }
+#endif
+    // USER: a plain name, or left out.
+    {
+        CHECK(driver_base_env(lookup_over({{"USER", "person"}}), false, reach).at("USER") == "person");
+        CHECK(driver_base_env(lookup_over({{"USER", "first.last-2"}}), true, reach).at("USER") == "first.last-2");
+        CHECK(driver_base_env(lookup_over({{"USER", "../../etc"}}), false, reach).count("USER") == 0);
+        CHECK(driver_base_env(lookup_over({{"USER", "a b"}}), false, reach).count("USER") == 0);
+        CHECK(driver_base_env(lookup_over({{"USER", "x=y"}}), false, reach).count("USER") == 0);
+        CHECK(driver_base_env(lookup_over({{"USER", std::string("per\x1bson")}}), true, reach).count("USER") == 0);
+        CHECK(driver_base_env(lookup_over({{"USER", std::string(257, 'a')}}), true, reach).count("USER") == 0);
+    }
+    // TERM: a plain terminal name, or dumb.
+    {
+        CHECK(driver_base_env(lookup_over({{"TERM", "xterm-256color"}}), false, reach).at("TERM") == "xterm-256color");
+        CHECK(driver_base_env(lookup_over({{"TERM", "screen.xterm+x_1"}}), true, reach).at("TERM") ==
+              "screen.xterm+x_1");
+        CHECK(driver_base_env(lookup_over({{"TERM", "xterm\x1b[31m"}}), true, reach).at("TERM") == "dumb");
+        CHECK(driver_base_env(lookup_over({{"TERM", "../../x"}}), false, reach).at("TERM") == "dumb");
+        CHECK(driver_base_env(lookup_over({{"TERM", std::string(65, 'x')}}), false, reach).at("TERM") == "dumb");
+    }
+#if defined(_WIN32)
+    // Windows runs no walled driver: the engine's ';'-separated PATH as it is, and no PATH or SHELL made up.
+    {
+        CHECK(driver_base_env(lookup_over({{"PATH", "C:\\Windows\\system32;C:\\Tools"}}), true, reach).at("PATH") ==
+              "C:\\Windows\\system32;C:\\Tools");
+        const auto env = driver_base_env(EngineEnvLookup{}, true, reach);
+        CHECK((names_of(env) == std::set<std::string>{"TERM"}));
+    }
+#endif
+    std::printf("  PASS test_driver_base_env_rules\n");
+}
+
+// Row 1.14 through start_driver: for each of the five harnesses, as the admin seat and as a walled seat, the exact
+// names of the environment the child is spawned with, so a new variable cannot slip in unnoticed; PATH, USER, SHELL
+// and TERM with the values driver_base_env gives; and the engine's planted secrets in none of it.
+void test_driver_env_allow_list_per_harness_and_seat() {
+#if defined(_WIN32)
+    std::printf("  SKIP test_driver_env_allow_list_per_harness_and_seat (no walled driver on Windows)\n");
+#else
+    TempDir td("drvenv");
+    const std::string proj = (td.path / "proj").string();
+    fs::create_directories(proj);
+    const std::string planted_token = "ghp_plantedDriverToken0123456789abcdef";
+    const std::string engine_path = "/opt/homebrew/bin:/Users/person/.cargo/bin:/usr/local/bin:" + proj +
+                                    "/node_modules/.bin:relative/bin:/usr/bin:/bin";
+    const std::map<std::string, std::string> engine = {
+        {"PATH", engine_path},
+        {"USER", "person"},
+        {"SHELL", "/bin/zsh"},
+        {"TERM", "xterm-256color"},
+        {"GH_TOKEN", planted_token},
+        {"ANTHROPIC_API_KEY", "sk-ant-api03-planted-driver-key"},
+        {"CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-planted"},
+        {"OPENAI_API_KEY", "sk-planted-openai"},
+        {"AWS_SECRET_ACCESS_KEY", "planted-aws-secret"},
+        {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
+        {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
+        {"HOME", "/Users/person"},
+        {"LOGNAME", "person"},
+        {"TMPDIR", "/var/folders/planted/T"},
+    };
+    std::set<std::string> asked;
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "drvenv", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
+    mgr->set_engine_env(
+        [&](std::string_view name) -> std::optional<std::string> {
+            asked.emplace(name);
+            const auto it = engine.find(std::string(name));
+            if (it == engine.end()) return std::nullopt;
+            return it->second;
+        },
+        {"/usr", "/bin", "/sbin", "/opt/homebrew"});
+
+    // What every driver with an account home gets, whatever its harness: the four from the engine, then HOME and XDG
+    // under the account home, LANG, BROWSER, and the temporary and cache directories.
+    const std::set<std::string> common = {
+        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "SHELL", "TERM", "TMPDIR", "TMPPREFIX",
+        "USER", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
+    };
+    struct Case {
+        Harness harness;
+        const char* name;
+        std::set<std::string> own;
+    };
+    const std::vector<Case> cases = {
+        {Harness::Claude, "claude", {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"}},
+        {Harness::Codex, "codex", {"CODEX_HOME"}},
+        {Harness::Antigravity, "antigravity", {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}},
+        {Harness::Grok, "grok", {"GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS"}},
+        {Harness::Muse, "muse", {"TBH_CREDENTIAL_BACKEND"}},
+    };
+    for (const Case& c : cases) {
+        for (const bool admin : {true, false}) {
+            const std::string seat = admin ? "admin" : "walled";
+            const std::string account_home = (td.path / "harness" / c.name / seat).string();
+            fs::create_directories(account_home);
+            SessionConfig cfg;
+            cfg.session_id = std::string("env-") + c.name + "-" + seat;
+            cfg.ai_name = admin ? "admin-ai" : "walled-ai";
+            cfg.harness = c.harness;
+            cfg.binary = std::string("/opt/vendor/bin/") + c.name;
+            cfg.account_home = account_home;
+            cfg.project_dir = proj;
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            const std::size_t before = host.spawned_specs().size();
+            const Status started = mgr->start_driver(cfg.session_id);
+            if (!started.is_ok()) std::fprintf(stderr, "%s: %s\n", cfg.session_id.c_str(), started.message().c_str());
+            CHECK(started.is_ok());
+            CHECK(host.spawned_specs().size() == before + 1);
+            if (host.spawned_specs().size() != before + 1) continue;
+            const auto& env = host.spawned_specs().back().env;
+
+            std::set<std::string> expected = common;
+            expected.insert(c.own.begin(), c.own.end());
+            std::set<std::string> names;
+            for (const auto& [k, v] : env) {
+                names.insert(k);
+                CHECK(v.find("planted") == std::string::npos);
+                CHECK(v.find(planted_token) == std::string::npos);
+            }
+            if (names != expected) {
+                for (const auto& n : names) {
+                    if (expected.count(n) == 0) std::fprintf(stderr, "%s: unexpected %s\n", cfg.session_id.c_str(), n.c_str());
+                }
+                for (const auto& n : expected) {
+                    if (names.count(n) == 0) std::fprintf(stderr, "%s: missing %s\n", cfg.session_id.c_str(), n.c_str());
+                }
+            }
+            CHECK(names == expected);
+            // The admin seat gets the engine's PATH as it is; a walled seat only the entries its wall reads (the
+            // system roots it was given and its own project directory).
+            CHECK(env.at("PATH") == (admin ? engine_path
+                                           : "/opt/homebrew/bin:/usr/local/bin:" + proj + "/node_modules/.bin:/usr/bin:/bin"));
+            CHECK(env.at("USER") == "person");
+            CHECK(env.at("SHELL") == "/bin/zsh");
+            CHECK(env.at("TERM") == "xterm-256color");
+            // HOME and TMPDIR stay the account's, never the engine's.
+            CHECK(env.at("HOME") == account_home);
+            CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
+        }
+    }
+    // The engine's environment was asked for these four names and no other.
+    CHECK((asked == std::set<std::string>{"PATH", "SHELL", "TERM", "USER"}));
+    std::printf("  PASS test_driver_env_allow_list_per_harness_and_seat\n");
+#endif
+}
+
 // PR #1270 clearing review, note 1: a Mock driver is never walled, so starting one for a non-admin session is
 // refused unless this library was built with NEXUS_DRIVERS_MOCK_HARNESS (the test variant, nexus_app_drivers_mock_on).
 // app_drivers_mock_refused runs this against the library as shipped (expect_allowed false); app_drivers_unit runs it
@@ -7342,6 +7570,8 @@ int main(int argc, char** argv) {
         test_handover_keeps_only_a_matching_decision();
         test_swap_validates_session_identity_and_launch_settings();
         test_swap_recovers_lost_or_refused_driver();
+        test_driver_base_env_rules();
+        test_driver_env_allow_list_per_harness_and_seat();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }

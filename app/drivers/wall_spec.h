@@ -3,6 +3,8 @@
 #include "json.h"
 #include "status.h"
 
+#include <array>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -71,6 +73,39 @@ std::map<std::string, std::string> scrub_api_key_vars(const std::map<std::string
                                                         std::vector<std::string>* removed = nullptr);
 std::map<std::string, std::string> strip_credential_vars(const std::map<std::string, std::string>& env,
                                                          std::vector<std::string>* removed = nullptr);
+// Row 1.14: what a driver's environment takes from the engine's. Exactly these names and no other, each asked for by
+// name: never a copy of the engine's environment with names taken out, since it may hold tokens and settings no AI
+// should see. v1 gave the vendor CLI these four from nexus-server's own environment (drivers/claude/src/main.ts:194
+// harnessEnv over the driver's process.env, which src/server/drivers.cpp:225-231 spawnDriver fills from the server's).
+// build_process_env then adds what every driver gets whatever the engine has (HOME, TMPDIR, LANG and the rest).
+inline constexpr std::array<std::string_view, 4> kDriverEngineEnvNames = {"PATH", "USER", "SHELL", "TERM"};
+// Used when the engine's value is missing or cannot be given (driver_base_env says when). v1's server fell back to
+// /usr/bin:/bin with no PATH (src/server/server.cpp:1325-1330); a shell every POSIX system has; and the terminal
+// type that tells the truth about a pipe, so a tool writes no colour or cursor codes for an AI to read past.
+inline constexpr std::string_view kDriverFallbackPath = "/usr/bin:/bin";
+inline constexpr std::string_view kDriverFallbackShell = "/bin/sh";
+inline constexpr std::string_view kDriverFallbackTerm = "dumb";
+
+// The engine's environment, read one name at a time: the value, or nullopt when the name is not set. Never asked for
+// a name outside kDriverEngineEnvNames.
+using EngineEnvLookup = std::function<std::optional<std::string>(std::string_view name)>;
+
+// The base environment of a driver (HarnessLaunchOptions::base_env): PATH, USER, SHELL and TERM from `engine_env`,
+// and nothing else.
+//   PATH   the admin seat (unwalled) gets the engine's as it is. A walled seat gets only the entries it can reach:
+//          absolute, with no "." or ".." part, and inside one of `walled_reach` (the directories its wall reads); none
+//          left, or no PATH at all, gives kDriverFallbackPath.
+//   USER   the engine's, when it is a plain name (no '/', '=', ':', space or control byte, at most 256 bytes);
+//          otherwise left out.
+//   SHELL  the engine's, when it is an absolute path (for a walled seat, one inside `walled_reach`); otherwise
+//          kDriverFallbackShell.
+//   TERM   the engine's, when it is a plain terminal name (letters, digits, '.', '_', '+', '-', at most 64);
+//          otherwise kDriverFallbackTerm.
+// A value with a control byte in it is never given. With no `engine_env`, only the fallbacks. On Windows, where no
+// driver runs walled (the wall is macOS's and Linux's), PATH is split on ';' and PATH and SHELL have no fallback.
+std::map<std::string, std::string> driver_base_env(const EngineEnvLookup& engine_env, bool admin,
+                                                   const std::vector<std::string>& walled_reach);
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin = false,

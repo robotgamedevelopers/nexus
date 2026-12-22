@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -704,6 +706,74 @@ void test_driver_turn_stream_redaction() {
 }
 
 
+// Row 1.14, the engine's half: a driver's environment takes PATH, USER, SHELL and TERM from the engine's own, by name,
+// and nothing else. The engine's environment here (EngineConfig::driver_env_override) also holds a planted token, an
+// API key, an ssh agent and a setting of the engine's own; none reaches the child. The admin seat (emma) gets the
+// engine's PATH as it is. The names the child gets are exactly these, so a new one cannot slip in unnoticed.
+void test_driver_env_allow_list_from_engine() {
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_driver_env");
+    const fs::path base = tmp_guard.path;
+    std::error_code ec;
+    fs::create_directories(base, ec);
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+    }
+    const std::string planted = "ghp_plantedEngineToken0123456789abcdef";
+    const std::map<std::string, std::string> engine_env = {
+        {"PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+        {"USER", "person"},
+        {"SHELL", "/bin/zsh"},
+        {"TERM", "xterm-256color"},
+        {"GH_TOKEN", planted},
+        {"ANTHROPIC_API_KEY", "sk-ant-api03-planted-engine-key"},
+        {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
+        {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
+        {"HOME", "/Users/person"},
+        {"LOGNAME", "person"},
+    };
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;
+    cfg.driver_process_host_override = &mock_host;
+    cfg.driver_env_override = &engine_env;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    namespace drv = nexus::app::drivers;
+    drv::SessionConfig scfg;
+    scfg.session_id = "s-env";
+    scfg.ai_name = "emma";
+    scfg.harness = drv::Harness::Mock;
+    scfg.binary = "/bin/mock";
+    CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
+    const std::size_t before = mock_host.spawned_specs().size();
+    CHECK(eng.drivers().start_driver("s-env").is_ok());
+    CHECK(mock_host.spawned_specs().size() == before + 1);
+    if (mock_host.spawned_specs().size() == before + 1) {
+        const auto& env = mock_host.spawned_specs().back().env;
+        std::set<std::string> names;
+        for (const auto& [k, v] : env) {
+            names.insert(k);
+            CHECK(v.find("planted") == std::string::npos);
+            CHECK(v.find(planted) == std::string::npos);
+        }
+        // A Mock session with no account home: the four from the engine, and LANG and BROWSER, which every driver gets.
+        const std::set<std::string> expected = {"BROWSER", "LANG", "PATH", "SHELL", "TERM", "USER"};
+        CHECK(names == expected);
+        CHECK(env.count("PATH") == 1 && env.at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+        CHECK(env.count("USER") == 1 && env.at("USER") == "person");
+        CHECK(env.count("SHELL") == 1 && env.at("SHELL") == "/bin/zsh");
+        CHECK(env.count("TERM") == 1 && env.at("TERM") == "xterm-256color");
+    }
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
 void test_driver_prompts_metadata_notices_and_cut_seal() {
     const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_1266_all");
     const fs::path base = tmp_guard.path;
@@ -955,6 +1025,7 @@ int main() {
     test_rpc_and_mcp_exit_redaction();
     test_bus_engine_exit_redaction();
     test_driver_turn_stream_redaction();
+    test_driver_env_allow_list_from_engine();
     test_driver_prompts_metadata_notices_and_cut_seal();
     // Parity check: vault::Redactor, edges::Redactor, and drivers' structural fallback must agree on borderline ghp_!
     {
