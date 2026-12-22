@@ -54,11 +54,31 @@ constexpr auto kWait = std::chrono::seconds(3);  // every wait, so that a failin
 class Server {
 public:
     bool open(const std::string& path) {
-        fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
         sockaddr_un where{};
         where.sun_family = AF_UNIX;
         std::snprintf(where.sun_path, sizeof where.sun_path, "%s", path.c_str());
-        if (fd_ < 0 || ::connect(fd_, reinterpret_cast<sockaddr*>(&where), sizeof where) != 0) return false;
+        // bind creates the pathname before listen accepts connections. Use the real client connection
+        // as the readiness check. A failed connect needs a fresh descriptor for the next attempt.
+        const auto until = Clock::now() + kWait;
+        for (;;) {
+            fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+            if (fd_ < 0) return false;
+            if (::connect(fd_, reinterpret_cast<sockaddr*>(&where), sizeof where) == 0) break;
+            const int error = errno;
+            ::close(fd_);
+            fd_ = -1;
+            if (error != ENOENT && error != ECONNREFUSED && error != EINTR) {
+                std::fprintf(stderr, "desktop_notify_functional: connect to %s failed: %s\n",
+                             path.c_str(), std::strerror(error));
+                return false;
+            }
+            if (Clock::now() >= until) {
+                std::fprintf(stderr, "desktop_notify_functional: no listener appeared within %lld s at %s: %s\n",
+                             static_cast<long long>(kWait.count()), path.c_str(), std::strerror(error));
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
         const std::string auth = dbus::authLine(static_cast<unsigned long>(::getuid()));
         if (::write(fd_, auth.data(), auth.size()) != static_cast<ssize_t>(auth.size())) return false;
         std::string line;
@@ -76,9 +96,11 @@ public:
         w.u32(4);  // DO_NOT_QUEUE
         BusMessage name = toBus("RequestName", "su", w.bytes());
         const auto owned = reply(send(name));
+        if (!owned) return false;
         std::uint32_t result = 0;
-        dbus::BodyReader r(owned ? owned->body : std::string());
-        return owned && r.u32(result) && result == 1;  // PRIMARY_OWNER
+        // BodyReader borrows the message bytes. A conditional with a temporary string copies even a present body.
+        dbus::BodyReader r(owned->body);
+        return r.u32(result) && result == 1;  // PRIMARY_OWNER
     }
 
     // The next message that is not the bus's own (NameAcquired and the like), or none by the deadline.
@@ -241,16 +263,6 @@ pid_t startDaemon(const std::string& dir, const std::string& socket) {
             "PATH (Debian and Ubuntu: the dbus-daemon package)\n", std::strerror(status));
         return -1;
     }
-    const auto until = Clock::now() + kWait;
-    struct stat st{};
-    while (::stat(socket.c_str(), &st) != 0 && Clock::now() < until)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    if (::stat(socket.c_str(), &st) != 0) {
-        std::fprintf(stderr, "desktop_notify_functional: dbus-daemon made no socket at %s\n", socket.c_str());
-        ::kill(pid, SIGTERM);
-        ::waitpid(pid, nullptr, 0);
-        return -1;
-    }
     return pid;
 }
 
@@ -268,7 +280,13 @@ int main() {
 
     {
         Server server;
-        CHECK(server.open(socket));
+        if (!server.open(socket)) {
+            std::fprintf(stderr, "desktop_notify_functional: could not open the notification server\n");
+            ::kill(daemon, SIGTERM);
+            ::waitpid(daemon, nullptr, 0);
+            ::unlink(socket.c_str());
+            return 1;
+        }
 
         std::atomic<int> wakes{0};
         SessionBusNotices notices("unix:path=" + socket, "", [&wakes] { ++wakes; });
@@ -300,8 +318,7 @@ int main() {
         notices.withdraw(7);
         call = server.next();
         std::uint32_t closed = 0;
-        dbus::BodyReader r(call ? call->body : std::string());
-        CHECK(call && call->member == "CloseNotification" && r.u32(closed) && closed == 41);
+        CHECK(call && call->member == "CloseNotification" && dbus::BodyReader(call->body).u32(closed) && closed == 41);
         if (call) server.answer(*call, "", "");
 
         // A launch error: a notice with no action.

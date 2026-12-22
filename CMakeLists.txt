@@ -141,7 +141,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.73 LANGUAGES C CXX)
+project(nexus VERSION 1.0.80 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -235,10 +235,11 @@ include(cmake/prax.cmake)
 
 # NEXUS_OWN_OPTIMIZATION: an optimisation flag (say -O0) for nexus's own code alone in a Release build, in place of the
 # one CMAKE_<LANG>_FLAGS_RELEASE gives; empty (the default) changes nothing. ci.yml's linux job (nexus-build linux-pr)
-# gives -O0: a pull request that edits a widely included header recompiles about 90 of nexus's translation units, half
-# the CPU time at -O0 (230 s to 114 s for PR #885's, on hetzner1), while Prax, configured above with the flags as they
-# were, keeps -O3: a pull request rarely recompiles it, and its code runs as fast as in Release. A directory's targets take its flags as they stand at its end, so this changes the flags of this
-# directory and those added below it, and not Prax's. NDEBUG stays as Release has it.
+# and its linux-window jobs (nexus-build linux-window) give -O0: a pull request that edits a widely included header
+# recompiles about 90 of nexus's translation units, half the CPU time at -O0 (230 s to 114 s for PR #885's, on
+# hetzner1), while Prax, configured above with the flags as they were, keeps -O3: a pull request rarely recompiles it,
+# and its code runs as fast as in Release. A directory's targets take its flags as they stand at its end, so this
+# changes the flags of this directory and those added below it, and not Prax's. NDEBUG stays as Release has it.
 set(NEXUS_OWN_OPTIMIZATION "" CACHE STRING "An optimisation flag for nexus's own code in a Release build (empty: the default)")
 if(NEXUS_OWN_OPTIMIZATION)
     if(NOT NEXUS_OWN_OPTIMIZATION MATCHES "^-O[0-3sz]$")
@@ -983,7 +984,7 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
+    foreach(helper IN ITEMS tools sandbox secrets config sprint nova nightly)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()
@@ -1221,12 +1222,12 @@ if(TARGET nexus)
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_CLIENT=0)
     endif()
     if(NEXUS_LINK)
-        # The server, in-app sign-in's helper and the relay are modes of this program. The helpers it starts on demand
-        # (the Go tools, nexus-claude-auth, and the sandbox's bwrap and socat on Linux) are built beside it.
+        # The server, in-app sign-in's helper and the relay are modes of this program. Build the helpers beside it.
+        # Nexus supervises the optional nightly service. It has no driver binding.
         target_compile_definitions(nexus PRIVATE NEXUS_HAS_SERVER=1 NEXUS_HAS_RELAY=1)
         target_link_libraries(nexus PRIVATE nexus_server_main nexus_signin_open nexus_link_relay_main)
         add_dependencies(nexus nexus_roadmap_tool nexus_cairn_tool nexus_reserve_tool nexus_tools_tool nexus_sandbox_tool
-            nexus_secrets_tool nexus_config_tool nexus_sprint_tool nexus_nova_tool)
+            nexus_secrets_tool nexus_config_tool nexus_sprint_tool nexus_nova_tool nexus_nightly_tool)
         if(NEXUS_SANDBOX_TOOLS)
             add_dependencies(nexus nexus_sandbox_tools)
         endif()
@@ -1474,11 +1475,14 @@ endif()
 set(NEXUS_POLICY_TOOL_TESTS OFF)
 if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(NEXUS_POLICY_TOOL_TESTS ON)
+    # CHECK is a program of this build, so a cross build (Android's) runs it through its emulator (qemu-aarch64): the
+    # kernel's binfmt registration is not there on every runner (amd-3, 2026-12-18), and without it the shell reads the
+    # program as a script. EMULATOR is empty in a native build.
     add_executable(policy_reload_test tests/policy/reload.cpp)
     target_link_libraries(policy_reload_test PRIVATE nexus_policy)
     target_compile_options(policy_reload_test PRIVATE ${NEXUS_WARNINGS})
     add_test(NAME policy_functional_reload COMMAND ${CMAKE_COMMAND}
-        "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_reload_test>"
+        "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_reload_test>" "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-reload-test" -P "${PROJECT_SOURCE_DIR}/tests/policy/reload.cmake")
     set_tests_properties(policy_functional_reload PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME policy_functional_old_names COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}"
@@ -1493,7 +1497,7 @@ if(TARGET nexus_policy AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_test(NAME policy_unit_stale_bundle COMMAND policy_stale_bundle_test
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/policy-stale-bundle-test")
     add_test(NAME policy_unit_stale_bundle_applied COMMAND ${CMAKE_COMMAND}
-        "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_stale_bundle_test>" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
+        "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:policy_stale_bundle_test>" "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/policy-stale-bundle-applied" -P "${PROJECT_SOURCE_DIR}/tests/policy/stale_bundle_apply.cmake")
     set_tests_properties(policy_unit_stale_bundle policy_unit_stale_bundle_applied PROPERTIES LABELS unit TIMEOUT 30)
     add_executable(policy_wall_test tests/policy/wall.cpp)

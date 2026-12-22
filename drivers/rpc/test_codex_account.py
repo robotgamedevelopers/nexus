@@ -112,9 +112,12 @@ class Accounts(unittest.TestCase):
             self.assertIn('"/guard"="read"', profile)
             env = next(c for c in command if c.startswith("shell_environment_policy.set="))
             self.assertIn('GIT_CONFIG_GLOBAL="/dev/null"', env)
-            self.assertIn('GIT_CONFIG_COUNT="1"', env)
+            # The guard, then the empty credential helper (git_grant.no_keychain_env).
+            self.assertIn('GIT_CONFIG_COUNT="2"', env)
             self.assertIn('GIT_CONFIG_KEY_0="core.hooksPath"', env)
             self.assertIn('GIT_CONFIG_VALUE_0="/guard/git-hooks"', env)
+            self.assertIn('GIT_CONFIG_KEY_1="credential.helper"', env)
+            self.assertIn('GIT_CONFIG_VALUE_1=""', env)
 
     def test_an_ai_not_limited_reads_the_process_wall_not_the_disk(self):
         # 2026-11-30: a command walking the home directory put up macOS's Music and Photos prompts, charged to
@@ -199,6 +202,10 @@ class Accounts(unittest.TestCase):
                     command = chat_command("/codex", Path(tmp) / "acct", str(cwd), **kwargs)
                     features = [c for c in command if c.startswith("features.multi_agent")]
                     self.assertEqual(features, ["features.multi_agent=true"])
+                    # A child whose spawn_agent names no effort runs at medium (the owner, 2026-12-18), each -c once.
+                    agents = [c for c in command if c.startswith("agents.default_subagent")]
+                    self.assertEqual(agents, ['agents.default_subagent_reasoning_effort="medium"'])
+                    self.assertEqual(command[command.index(agents[0]) - 1], "-c")
         # A sub-agent has the parent's MCP servers: Codex 0.167.2's sub-agent called project_shell on the nexus server
         # the parent was given, and it completed.
         recorded = json.loads((Path(__file__).parent / "fixtures/codex-0.167.2-subagent-after-turn.json").read_text())

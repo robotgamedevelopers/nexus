@@ -85,6 +85,11 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(glide_walk PRIVATE nexus_scroll)
     target_compile_options(glide_walk PRIVATE ${warnings})
 
+    add_executable(finger_scroll_walk finger_scroll_walk.cpp)
+    target_link_libraries(finger_scroll_walk PRIVATE nexus_scroll)
+    target_compile_options(finger_scroll_walk PRIVATE ${warnings})
+    add_dependencies(model_checks finger_scroll_walk)
+
     # Android's finger pan (src/touch_pan.h), for TouchPanTrace.tla.
     add_executable(touch_pan_walk touch_pan_walk.cpp)
     target_link_libraries(touch_pan_walk PRIVATE nexus_touch_pan)
@@ -813,6 +818,26 @@ foreach(fault untaken busy)
     tlc_test(tlc_ui_audio_trace_faulty_${fault}_rejected UiAudioTrace UiAudioTrace.cfg deadlock
              SIMPLEWALK ui_audio_walk DATA UiAudioTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+# The phone list's velocity ring. Explore small capacities and replay the production capacity.
+foreach(cap 3 4)
+    tlc_test(tlc_finger_scroll_cap_${cap} FingerScroll FingerScroll${cap}.cfg pass)
+    tlc_test(tlc_finger_scroll_slot_${cap}_rejected FingerScroll witnesses/WFingerScrollSlot${cap}.cfg
+             invariant PROPERTY Layout)
+    tlc_test(tlc_finger_scroll_clamp_${cap}_rejected FingerScroll witnesses/WFingerScrollClamp${cap}.cfg
+             invariant PROPERTY Layout)
+endforeach()
+tlc_test(tlc_finger_scroll_catch_rejected FingerScroll witnesses/WFingerScrollCatch.cfg
+         invariant PROPERTY NoCaughtTap)
+foreach(seed 1 2 3)
+    tlc_test(tlc_finger_scroll_trace_seed_${seed} FingerScrollTrace FingerScrollTrace.cfg pass
+             SIMPLEWALK finger_scroll_walk DATA FingerScrollTraceData SEED ${seed} STEPS 240)
+endforeach()
+foreach(fault slot clamp catch)
+    tlc_test(tlc_finger_scroll_trace_${fault}_rejected FingerScrollTrace FingerScrollTrace.cfg
+             invariant PROPERTY TraceMatches SIMPLEWALK finger_scroll_walk
+             DATA FingerScrollTraceData SEED 1 STEPS 240 FAULTY ${fault})
+endforeach()
+
 # The board's scroller (src/scroll_glide.h): Glide.tla on its small instance, every property.
 tlc_test(tlc_glide_spec MCGlide MCGlide.cfg pass NIGHTLY)
 # Its reversed witnesses.
@@ -1207,6 +1232,17 @@ tlc_test(tlc_secrets_witness_malformed_stored WSecMalformedStored WSecMalformedS
          PROPERTY NoMalformedStored)
 tlc_test(tlc_secrets_witness_held_never_retried WSecHeldNeverRetried WSecHeldNeverRetried.cfg liveness)
 tlc_test(tlc_secrets_witness_retire_silent WSecRetireSilent WSecRetireSilent.cfg action PROPERTY RetiredIsSaid)
+# Where nexus_secrets exec takes each value (tools/secrets/store_exec.go): the server login's store, then the calling
+# AI's own vault for a name the store lacks, never another AI's; every handed value redacted. SecretsExecSource.tla on
+# two AIs and two names (416 states, under a second), its reversed witnesses, and the positive one (a vault value is
+# handed). Bound to the code by tools/secrets/store_exec_vault_test.go.
+tlc_test(tlc_secrets_exec_source SecretsExecSource SecretsExecSource.cfg pass)
+tlc_test(tlc_secrets_exec_witness_any_vault  WSecExecAnyVault  witnesses/WSecExecAnyVault.cfg  invariant PROPERTY OwnVaultOnly)
+tlc_test(tlc_secrets_exec_witness_vault_first WSecExecVaultFirst witnesses/WSecExecVaultFirst.cfg invariant PROPERTY StoreFirst)
+tlc_test(tlc_secrets_exec_witness_unredacted WSecExecVaultUnredacted witnesses/WSecExecVaultUnredacted.cfg invariant
+         PROPERTY NoValueReturned)
+tlc_test(tlc_secrets_exec_witness_ask_all    WSecExecAskAll    witnesses/WSecExecAskAll.cfg    invariant PROPERTY VaultAskedOnlyForLacked)
+tlc_test(tlc_secrets_exec_witness_reached    WSecExecVaultReached witnesses/WSecExecVaultReached.cfg invariant PROPERTY VaultNeverHanded)
 
 # The Tailscale shim's node lifecycle (src/tailscale/lifecycle, models/Tailscale.tla): the spec on its small instance,
 # every property (its environment comes to rest once every node is closed, hence NODEADLOCK); each reversed witness
@@ -1445,12 +1481,12 @@ tlc_test(tlc_login_switch_logout_keeps_driver_rejected LoginSwitch witnesses/WLo
          PROPERTY DriverOnSignedIn)
 # Bound to the code: the hub's walks (login_switch_walk: claims of signed-in and unsigned accounts from both sessions,
 # sign-ins that succeed and fail, drivers started and retired, /logout), each a behaviour of the spec; the move-first
-# picker, and a sign-out that leaves the driver, rejected.
+# picker, a sign-out that leaves the driver, and a refused browser login left on disk are rejected.
 foreach(seed 1 2 3)
     tlc_test(tlc_login_switch_trace_seed_${seed} LoginSwitchTrace LoginSwitchTrace.cfg pass
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault move-first keep-driver)
+foreach(fault move-first keep-driver keep-refused)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_login_switch_trace_faulty_${name}_rejected LoginSwitchTrace LoginSwitchTrace.cfg deadlock
              SIMPLEWALK login_switch_walk DATA LoginSwitchTraceData SEED 1 STEPS 600 FAULTY ${fault})

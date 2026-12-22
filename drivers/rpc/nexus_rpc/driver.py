@@ -22,8 +22,8 @@ from . import reach, secret_tool
 from .account_runtime import enrolled, home_for, linux_wall, mcp_spec, process_env, remove_receipt_if_current, walled
 from .ai_dirs import Refused, memory_text, place_text
 from . import backends
-from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
-                       quota_notice, turn_throttle, usage_limit)
+from .backends import (BACKENDS, IDLE, MAX_PENDING_EVENTS, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset,
+                       quota_notice, rate_limit, turn_quota, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
 from .codex_account import work_temp_parent
 from .codex_goal import goal_request
@@ -35,15 +35,25 @@ BUS_SENDER_LINE = ("\nUse nexus_bus_send to send or reply as yourself. Keep rout
 NO_SANDBOX_LINE = "\nThis nexus server has no packaged sandbox, so you have no project shell."
 MUSE_SHELL_LINE = ("\nMuse's own shell and file tools are off here by design: your shell is the"
                    " nexus MCP tool mcp__nexus__project_shell.")
-GROK_TOOLS_LINE = ("\nYour nexus tools are MCP tools of nexus_project: find with search_tool, call with"
-                   " use_tool (e.g. nexus_project__project_shell). Call no other tool (open_page): nexus"
-                   " refuses it and Grok ends that agent's turn, so tell each sub-agent. Direct sub-agents"
-                   " require subagent_type nexus-worker (depth 1: workers cannot spawn children); for"
-                   " batches of independent tasks use nexus_project__nexus_child_batch. Background"
-                   " sub-agents keep running after your reply ends.")
+GROK_TOOLS_LINE = ("\nFind nexus_project tools with search_tool. Only use_tool with listed names."
+                   " Board actions use nexus_project__nexus_bus_status. A refused call can cancel all children."
+                   " Tell workers too. Direct children need subagent_type nexus-worker (depth 1)."
+                   " For parallel independent work call nexus_project__nexus_child_batch once with action submit,"
+                   " tasks and the requested limit. Batches refill automatically. Background children can outlive your reply.")
 ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
                            " your nexus tools and no others.")
 NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
+
+
+def codex_child_line():
+    """What a Codex AI is told of its children's model and effort (worker_types.child_choice): spawn_agent takes both,
+    and one that names no effort runs at medium (codex_account.CHILD_EFFORT)."""
+    from .worker_types import child_choice
+    return "\n" + child_choice() + " spawn_agent takes model and reasoning_effort."
+
+
+# Why the driver refuses a tool call the harness asks leave for (project_tools.permission).
+REFUSAL = "not a tool nexus serves to this session"
 
 
 def refused_line(params, outcome):
@@ -52,6 +62,25 @@ def refused_line(params, outcome):
     refused, a sub-agent's included ("Subagent turn was cancelled: user rejected permission"; its StopCancelled reason
     permission_rejected), so the log says which call it was (Johnny, 2026-12-05: a child calling open_page through
     use_tool, a tool nexus does not serve)."""
+    found = refusal(params, outcome)
+    if found is None:
+        return None
+    name, child = found
+    return (f"nexus-rpc-driver: refused {name}{' for a sub-agent' if child else ''}: {REFUSAL}; the harness may end "
+            "that agent's turn over it")
+
+
+def child_request(params):
+    params = params if isinstance(params, dict) else {}
+    call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
+    asker = meta.get("x.ai/requestingSessionId")
+    return isinstance(asker, str) and asker != params.get("sessionId")
+
+
+def refusal(params, outcome):
+    """(the tool's name, whether a sub-agent asked) for a call the driver refused (refused_line), or None when it was
+    allowed."""
     params = params if isinstance(params, dict) else {}
     options = [o for o in params.get("options") or [] if isinstance(o, dict)]
     chosen = next((o.get("kind") for o in options if outcome.get("optionId") == o.get("optionId")), None)
@@ -59,16 +88,12 @@ def refused_line(params, outcome):
         return None
     call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
     raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
-    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
     name = next((n for n in (raw.get("tool_name"), call.get("name"), call.get("title")) if isinstance(n, str) and n),
                 "an unnamed tool")
     if isinstance(raw.get("subagent_type"), str):
         name += f" (sub-agent type {raw['subagent_type']})"
-    asker = meta.get("x.ai/requestingSessionId")
-    child = isinstance(asker, str) and asker != params.get("sessionId")
     name = re.sub(r"[\x00-\x1f\x7f]", " ", name)[:160]
-    return (f"nexus-rpc-driver: refused {name}{' for a sub-agent' if child else ''}: not a tool nexus serves to "
-            "this session; the harness may end that agent's turn over it")
+    return name, child_request(params)
 
 
 def project_line(project):
@@ -109,6 +134,20 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 CAIRN_SESSION = re.compile(r"[A-Za-z0-9._-]{1,128}")  # a session name in the AI's own Cairn store (nexus-<id>)
 # The JSON-RPC id prefix of the approval/decide commands the driver sends Muse; their answers are not a call's.
 DECIDE = "nexus-decide-"
+# The JSON-RPC id prefix of the approval/listPending reads the driver sends Muse (Rpc.sweep); their answers are not a
+# call's either.
+PENDING = "nexus-pending-"
+# Muse 1.4.25 leaves some approvals unasked: under a burst of concurrent tool calls the last approval/request of the
+# burst never reaches the client, though the approval opened (its Requested record is in the session log) and its
+# tool call waits on a decision for good. Aurora, 2026-12-18: 18 approvals in one host's life, each the tail of a burst
+# (04:48:40.970, 04:50:01.756 the root turn's own nexus_bus_send), held 17 sub-agents and the turn itself for hours
+# (fixtures/muse-1.4.25-approval-burst-unasked.json). So the driver also decides from the approval/requested view
+# event, which carries the same params, and reads the session's pending approvals (approval/listPending, the pull dual
+# Muse defines) when Muse has been quiet this long, and at least this often while it is busy.
+APPROVAL_QUIET_SECONDS = 20
+APPROVAL_SWEEP_SECONDS = 120
+# The approvals decided and not yet resolved that an Rpc keeps (decided once each, whichever way it learned of them).
+MAX_DECIDED = 4096
 # The harnesses whose limited conversations get the project tools (project_shell in the assigned directory) by
 # default: every AI the server adds must run and work. Codex has its own sandboxed shell.
 PROJECT_HARNESSES = {"antigravity", "grok", "muse"}
@@ -245,12 +284,26 @@ class Rpc:
         self.project_session = None
         self.seq = 0
         self.decisions = 0
+        # What a failure's cause names (harness_ended): the last notification the harness sent, and the call that
+        # waits for its answer with its deadline in seconds.
+        self.last_method = None
+        self.calling = None
+        # Muse approvals: approvalId -> the requirement decided (each decided once, from whichever of approval/request,
+        # approval/requested or approval/listPending told of it first); each decide's id -> (approvalId, tool).
+        self.decided = {}
+        self.deciding = {}
+        self.sweeps = 0
+        self.clock = time.monotonic
+        self.last_sweep = None
         self.interrupt = None
         self.events = deque()
         self.goal = None
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
         self.link = None        # the AI's connection to its nexus tools, for a harness that reconnects it (tool_link)
         self.names = None       # the harness's name for its session (harness_name.HarnessName), on a turn's host
+        # The tools the driver refused the AI's own agent in the running prompt, by name (Turn.refusals, set per
+        # prompt by backends._acp_prompt; None outside one): a sub-agent's refusals are not kept.
+        self.refusals = None
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -259,11 +312,74 @@ class Rpc:
     async def notify(self, method, params):
         await self.write({"method": method, "params": params})
 
+    def sweeping(self):
+        """Whether this connection reads Muse's pending approvals itself (APPROVAL_QUIET_SECONDS): a Muse session the
+        driver serves tools to."""
+        return self.harness == "muse" and bool(self.project_session)
+
+    async def sweep(self):
+        """Asks Muse for the session's pending approvals (approval/listPending); the answer is read in the stream like
+        any other (read), and each pending approval this driver has not decided is decided then."""
+        self.sweeps += 1
+        self.last_sweep = self.clock()
+        await self.write({"id": f"{PENDING}{self.sweeps}", "method": "approval/listPending",
+                          "params": {"sessionId": self.project_session}})
+
+    async def readline(self):
+        """The harness's next line. On a Muse session the driver serves, a quiet stream, or a busy one not swept for
+        APPROVAL_SWEEP_SECONDS, first reads the pending approvals (sweep): a tool call waiting on an approval Muse
+        never asked for is decided, never left to hold its run for good. StreamReader.readline keeps what it has read
+        when its wait is cancelled, so a quiet timeout loses no line."""
+        if not self.sweeping():
+            return await self.proc.stdout.readline()
+        while True:
+            if self.last_sweep is None:
+                self.last_sweep = self.clock()
+            elif self.clock() - self.last_sweep >= APPROVAL_SWEEP_SECONDS:
+                await self.sweep()
+            try:
+                return await asyncio.wait_for(self.proc.stdout.readline(), APPROVAL_QUIET_SECONDS)
+            except TimeoutError:
+                await self.sweep()
+
+    def decide(self, params, source):
+        """The approval/decide for one pending Muse approval (project_tools.muse_choice: allow once a tool this driver
+        serves the session, else reject), or None when there is nothing to send: no choice, or this approval's current
+        requirement already decided. source says how the driver learned of it; any but approval/request is logged,
+        the receipt that Muse left it unasked."""
+        from .project_tools import muse_choice
+        approval = params.get("approvalId")
+        if not isinstance(approval, str):
+            return None
+        requirement = params.get("currentRequirementId")
+        key = json.dumps(requirement, sort_keys=True)
+        if self.decided.get(approval) == key:
+            return None
+        choice = muse_choice(params, self.project_session, self.project_methods)
+        if not choice:
+            return None
+        from .backends import uuid7
+        while len(self.decided) >= MAX_DECIDED:
+            self.decided.pop(next(iter(self.decided)))
+        self.decided[approval] = key
+        self.decisions += 1
+        ident = f"{DECIDE}{self.decisions}"
+        while len(self.deciding) >= MAX_DECIDED:
+            self.deciding.pop(next(iter(self.deciding)))
+        tool = params.get("toolName") if isinstance(params.get("toolName"), str) else "?"
+        self.deciding[ident] = (approval, tool)
+        if source != "approval/request":
+            print(f"muse: approval {approval} for {tool} came with no approval/request from the harness; "
+                  f"decided {choice} from {source}", file=sys.stderr, flush=True)
+        return {"id": ident, "method": "approval/decide", "params": {
+            "sessionId": params.get("sessionId"), "approvalId": approval, "choiceId": choice,
+            "commandId": uuid7(), "requirementId": requirement}}
+
     async def read(self, answered=None):
         # answered: returns {} once it holds, after a steer's answer is routed (Turn.steered_end, which waits for them).
         while True:
             try:
-                line = await self.proc.stdout.readline()
+                line = await self.readline()
             except ValueError as err:   # asyncio's LimitOverrunError, as readline raises it
                 raise Failure(f"The harness sent an RPC line longer than the {RPC_LINE_LIMIT} bytes nexus reads.") from err
             if not line:
@@ -272,6 +388,8 @@ class Rpc:
                 msg = json.loads(line)
             except ValueError as err:   # the harness's own line, never the driver's: said so (driver_failure)
                 raise Failure("The harness sent an RPC line that is not JSON.") from err
+            if isinstance(msg, dict) and isinstance(msg.get("method"), str) and "id" not in msg:
+                self.last_method = msg["method"][:80]
             if "id" in msg and "method" in msg:
                 # Only the project tools registered for this turn may receive one-time approval.
                 decide = None
@@ -279,21 +397,17 @@ class Rpc:
                     from .project_tools import permission
                     outcome = permission(msg.get("params", {}), self.project_session, self.project_methods)
                     reply = {"result": {"outcome": outcome}}
+                    if self.refusals is not None and not child_request(msg.get("params")):
+                        self.refusals.clear()  # Child requests can interleave with the parent response.
                     if said := refused_line(msg.get("params", {}), outcome):
                         print(said, file=sys.stderr, flush=True)
+                        name, child = refusal(msg.get("params", {}), outcome)
+                        if not child and self.refusals is not None:
+                            self.refusals.append(name)
                 elif msg["method"] == "approval/request" and isinstance(msg.get("params"), dict):
                     # Muse asks, takes a receipt, and waits for approval/decide naming one of its own choices.
-                    from .project_tools import muse_choice
-                    params = msg["params"]
-                    choice = muse_choice(params, self.project_session, self.project_methods)
                     reply = {"result": {}}
-                    if choice and isinstance(params.get("approvalId"), str):
-                        from .backends import uuid7
-                        self.decisions += 1
-                        decide = {"id": f"{DECIDE}{self.decisions}", "method": "approval/decide", "params": {
-                            "sessionId": params.get("sessionId"), "approvalId": params["approvalId"],
-                            "choiceId": choice, "commandId": uuid7(),
-                            "requirementId": params.get("currentRequirementId")}}
+                    decide = self.decide(msg["params"], "approval/request")
                 else:
                     reply = {"error": {"code": -32601, "message": "Client capability unavailable"}}
                 await self.write({"id": msg["id"], **reply})
@@ -301,7 +415,32 @@ class Rpc:
                     await self.write(decide)
                 continue
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(DECIDE):
-                continue    # the answer to one of our approval/decide commands: the outcome comes as events
+                # The answer to one of our approval/decide commands: the outcome comes as events. A refusal leaves the
+                # approval pending: it is said, and forgotten so the next sweep decides it again.
+                approval, tool = self.deciding.pop(msg["id"], (None, "?"))
+                if "error" in msg:
+                    if approval is not None:
+                        self.decided.pop(approval, None)
+                    print(f"muse: the harness refused approval/decide for approval {approval} ({tool}): "
+                          f"{refused('approval/decide', msg['error'])}", file=sys.stderr, flush=True)
+                continue
+            if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(PENDING):
+                # The answer to a sweep: each pending approval not yet decided is decided now.
+                result = msg.get("result") if isinstance(msg.get("result"), dict) else {}
+                rows = result.get("approvals") if isinstance(result.get("approvals"), list) else []
+                if "error" in msg:
+                    print(f"muse: {refused('approval/listPending', msg['error'])}", file=sys.stderr, flush=True)
+                for row in rows:
+                    if isinstance(row, dict) and (decide := self.decide(row, "approval/listPending")):
+                        await self.write(decide)
+                continue
+            if msg.get("method") == "approval/requested" and "id" not in msg and isinstance(msg.get("params"), dict):
+                # The view event of an approval that opened, with the request's own params: decided here when its
+                # approval/request never came (decide keeps each to one decision); then read on like any event.
+                if decide := self.decide(msg["params"], "approval/requested"):
+                    await self.write(decide)
+            if msg.get("method") == "approval/resolved" and "id" not in msg and isinstance(msg.get("params"), dict):
+                self.decided.pop(msg["params"].get("approvalId"), None)
             # Codex can report this before thread/start answers. Do not queue it behind a call
             # that may never return. Once the root thread is known, ignore its children's failures.
             if (self.harness == "codex" and msg.get("method") == "mcpServer/startupStatus/updated"
@@ -365,14 +504,26 @@ class Rpc:
         msg = await self.read()
         return msg.get("method"), msg.get("params") or {}
 
-    async def call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
-                   written=None):
+    async def call(self, method, params, *args, **kwargs):
+        """One request and its answer (_call). A call that runs out of time stays named in `calling` for the turn's
+        cause; one that ends any other way is cleared from it."""
+        try:
+            return await self._call(method, params, *args, **kwargs)
+        except TimeoutError:
+            raise
+        except BaseException:
+            self.calling = None
+            raise
+
+    async def _call(self, method, params, handle=None, timeout=45, *, quota_provider=None, optional=False,
+                    written=None):
         # written: awaited once the request is written, before its answer is read (a turn's steering, which must
         # follow its prompt).
         self.seq += 1
         await self.write({"id": self.seq, "method": method, "params": params})
         if written:
             await written()
+        self.calling = (method, timeout)
         async with asyncio.timeout(timeout):
             while True:
                 msg = await self.read()
@@ -380,7 +531,7 @@ class Rpc:
                     event = (msg["method"], msg.get("params") or {})
                     if handle:
                         handle(*event)
-                    elif len(self.events) < 4096:
+                    elif len(self.events) < MAX_PENDING_EVENTS:
                         self.events.append(event)
                     else:
                         raise Failure("The harness sent too many pending notifications.")
@@ -429,6 +580,7 @@ class Rpc:
                     failure.rpc_code = err.get("code")
                     failure.rpc_error = err if isinstance(err, dict) else None
                     raise failure
+                self.calling = None
                 return msg["result"]
 
 
@@ -476,8 +628,8 @@ class _PreemptHandle:
 TURN_ARGS = frozenset({
     # The command line (main's parser): the harness, its account, the workspace and its walls, the AI's settings.
     "harness", "binary", "account", "cwd", "project_root", "limit", "write_dir", "read_dir", "keep_out", "no_memory",
-    "account_capacity", "max_subagents", "no_sandbox", "bus_sender", "git_alias", "git_host", "memory_dir", "resume",
-    "model", "effort",
+    "account_capacity", "max_subagents", "no_sandbox", "bus_sender", "git_alias", "git_host", "ssh_login", "memory_dir",
+    "resume", "model", "effort",
     # What main makes of it before serving: the account's provider module and home, the work routes, the instructions.
     "provider", "account_home", "work_routes", "instructions",
     # serve's: the server's ask-secret broker (secret_tool.served, Turn.run opens it).
@@ -1054,6 +1206,7 @@ class Turn:
                 max_subagents=getattr(self, "max_subagents", DEFAULT),
                 on_change=lambda: self.child_agents(),
             )
+            batch.state.set_native_running(getattr(self, "agent_count", 0))
             args.grok_batch = batch
         else:
             batch.state.set_max_subagents(getattr(self, "max_subagents", DEFAULT))
@@ -1075,7 +1228,6 @@ class Turn:
         labels += [""] * (self.agent_count - len(labels))
         batch = self.grok_batch()
         if batch is not None:
-            batch.state.set_native_running(self.agent_count)
             labels.extend(child_label(label) for label in batch.state.active_labels())
         # A stalled sub-agent (child_agents) is named so here: it runs, but showed no step for child_stall_ms.
         stalled = min(tracker.stalled_count(), self.agent_count) if (
@@ -1089,6 +1241,25 @@ class Turn:
         if batch is not None:
             out += "\n" + batch.state.health_line()
         return out
+
+    async def reconcile_jobs(self, broker, *, seconds=None):
+        """The turn's prompt with its return summary's nexus_ssh jobs reconciled (broker_tools.reconcile_summary),
+        within RECONCILE_SECONDS in all; the prompt as it came when there is no broker, no ledger, nothing to ask, or
+        whatever goes wrong. Asks the ledger as the sweep does (no tool call of the AI's)."""
+        from . import broker_tools
+        prompt = getattr(self, "prompt", None)
+        if (not broker or not getattr(self, "ledger_ask", False) or not isinstance(prompt, str)
+                or broker_tools.UNSEEN not in prompt):
+            return
+        async def state_of(host, job):
+            return await broker_tools.job_state(host, job, **broker)
+        try:
+            async with asyncio.timeout(RECONCILE_SECONDS if seconds is None else seconds):
+                self.prompt = await broker_tools.reconcile_summary(
+                    prompt, lambda name, fields: self.ask_ledger(name, fields, used=False), state_of)
+        except Exception as exc:
+            print(f"nexus-rpc-driver: {self.harness} turn {self.number}: its jobs were not reconciled: "
+                  f"{type(exc).__name__}", file=sys.stderr, flush=True)
 
     def kick_job_sweep(self, broker=None):
         """Sweeps the AI's automatic nexus_ssh declarations (broker_tools.sweep_ssh_jobs) in the background: one loop a
@@ -1294,9 +1465,10 @@ class Turn:
         if count is not None:
             self.agent_count = count
         batch = getattr(getattr(self, "args", None), "grok_batch", None) if getattr(self, "harness", None) == "grok" else None
+        if batch is not None and count is not None:
+            # A native child may be the only worker that can free a slot for the queue.
+            batch.update_native_running(count)
         batch_active = batch.state.active_count() if batch is not None else 0
-        if batch is not None:
-            batch.state.set_native_running(self.agent_count)
         total = self.agent_count + batch_active + len(self.programs)
         tracker = getattr(self, "agents", None)
         # A sub-agent shown stalled (backends.AntigravityAgents.check_stalls; server_limits child_stall_ms) runs on but
@@ -1421,6 +1593,7 @@ class Turn:
         outcome = "error"
         fatal = False
         keep = False
+        turn_only = False   # the harness failed this turn alone and is up (Failure.turn_only): kept as a good end's
         try:
             if kept:
                 await PROMPTS[self.harness](rpc, self)
@@ -1508,7 +1681,11 @@ class Turn:
             reserve = getattr(self, "reserve", None)
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
-            broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
+            broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault,
+                                    getattr(self, "ssh_login", None), admin=admin)
+            # A return summary's nexus_ssh jobs, said as their machines say them now, before the prompt is given
+            # (broker_tools.reconcile_summary): a job that finished while the turn before failed is told finished.
+            await self.reconcile_jobs(broker)
             # The AI's automatic nexus_ssh declarations whose jobs have finished are released, now and after the
             # turn's done (broker_tools.JobSweeper; docs/coming-back.md "Jobs on other machines").
             self.kick_job_sweep(broker)
@@ -1550,11 +1727,15 @@ class Turn:
                     preempt=self.preempt_handle(),
                     on_tool_call=lambda: setattr(self, "tools_used", True),
                     write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
-                    mcp=mcp_spec(None, dial_wall) if dial_wall else None,
                     child_batch=self.grok_batch().handle_tool if self.harness == "grok" else None))
                 self.room = room
                 self.project_socket = socket
                 self.mcp_spec = mcp_spec(socket, dial_wall)
+                # Set before the child batch is bound: its served_tools (backends.served_methods) reads it, and read
+                # unset it is False, so every child worker's project_shell, nexus_github and nexus_ssh call was refused
+                # and Grok ended the worker's turn after its first message (Johnny, 2026-12-17 19:26 ET: 56 of 66
+                # workers "finished" in 20-45 s, each turn_completed stop_reason cancelled, PermissionRejected).
+                self.project_enabled = bool(project)
                 if dial_wall:
                     from .dial import dial_link
                     self.dial_fd = await resources.enter_async_context(dial_link(socket))
@@ -1574,23 +1755,35 @@ class Turn:
                         home=home,
                         cwd=self.cwd,
                         project_socket=socket,
-                        served_tools=backends.served_methods(self) - {"nexus_child_batch"},
+                        # Read as each worker starts, so it is the tools this host serves then (2026-12-17: a set
+                        # read here, before project_enabled was set, held no project_shell, and every worker's first
+                        # call was refused).
+                        served_tools=lambda: backends.served_methods(self) - {"nexus_child_batch"},
                         model=getattr(self, "model", None),
                         mcp=self.mcp_spec,
                         dial_fd=options.get("dial_fd"),
                     )
-                self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:
                     self.instructions += project_line(Path(self.cwd).resolve())
                 if self.harness == "muse" and project:
                     self.instructions += MUSE_SHELL_LINE
+                # Children on any model at any effort, medium by default (the owner, 2026-12-18): Grok's and Muse's
+                # by the generated types of the account's catalog (worker_types), given to chat_command to write.
+                worker_models = None
+                if self.harness in ("grok", "muse"):
+                    from .worker_types import account_catalog
+                    worker_models = account_catalog(self.harness, getattr(self, "account", None))
+                    options["worker_models"] = worker_models
                 if self.harness == "muse":
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
                     from .muse_account import subagent_instructions
-                    self.instructions += subagent_instructions()
+                    self.instructions += subagent_instructions(worker_models)
                 if self.harness == "grok":
-                    self.instructions += GROK_TOOLS_LINE
+                    from .grok_account import child_line
+                    self.instructions += GROK_TOOLS_LINE + child_line(worker_models)
+                if self.harness == "codex":
+                    self.instructions += codex_child_line()
                 if self.harness == "antigravity":
                     self.cwd = str(room)
                     self.instructions += ANTIGRAVITY_WORKER_LINE
@@ -1664,6 +1857,10 @@ class Turn:
             self.end()
             code = exc.code
             cause = str(exc)
+            if cause == CLOSED_STREAM:
+                # How the harness ended, when it ended the stream: never only that it did (harness_ended).
+                said = await harness_ended(proc, rpc)
+                cause = cause[:-1] + (": " + said + "." if said else ".")
             # A login refused while the provider cannot be reached is no lost login (reach.py): the receipt stays, the
             # account stays signed in, and the server retries the turn as it does any harness failure.
             network = await reach.refusal_cut(self.harness, exc, rpc, home)
@@ -1687,14 +1884,17 @@ class Turn:
             resets = {"resets_at": at} if at else {}
             error(code, cause, account=self.account, turn=self.number, fix=exc.fix if code == exc.code else None, **resets)
             fatal = code == "no-credential"
+            turn_only = exc.turn_only and code == exc.code and not fatal
         except (TimeoutError, OSError) as exc:
             self.end()
             # The server's log keeps the driver's stderr: what went wrong, so a failure is never only "invalid or late".
             print(f"nexus-rpc-driver: {self.harness} turn {self.number}: {type(exc).__name__}: {str(exc)[:300]}",
                   file=sys.stderr, flush=True)
+            calling = getattr(rpc, "calling", None) if isinstance(exc, TimeoutError) else None
             error(
                 "harness",
-                "The harness failed to start or returned an invalid or late RPC response.",
+                "The harness failed to start or returned an invalid or late RPC response" + (
+                    f" (no answer to {calling[0]} within {calling[1]} s)." if calling else "."),
                 turn=self.number,
             )
         except Exception as exc:
@@ -1719,9 +1919,18 @@ class Turn:
                 asker.closed()
             # A turn that ends well while sub-agents it started still run, or with results of theirs the AI has not
             # had, keeps the host for them: they go on, and their results wake the AI (Turn.idle, docs/driver-protocol.md
-            # "Waking the AI"). Any other end reaps it. models/RpcWake.tla, TurnEndWith and Keeps("fixed").
-            keep = (outcome == "ok" and not self.abandoned and self.harness in IDLE
-                    and (self.children > 0 or bool(self.results) or (self.codex_goal is not None and self.codex_goal.active))
+            # "Waking the AI"). So does one the harness failed alone, its process still up (Failure.turn_only: a
+            # provider's refusal of the turn): the error ends the turn, never the work the AI started, and the next
+            # turn runs on the same host (Stella, 2026-12-18: each cyber_policy refusal reaped ~60 workers). Any other
+            # end reaps it. models/RpcWake.tla, TurnEndWith, TurnRefused and Keeps("fixed").
+            # The provider can start a result prompt without sending will_wake on its last child.
+            grok_wake = self.harness == "grok" and (
+                getattr(getattr(self, "agents", None), "wake_count", 0)
+                or any(backends.grok_result_started(method, params, self.sid)
+                       for method, params in getattr(rpc, "events", ())))
+            keep = ((outcome == "ok" or turn_only) and not self.abandoned and self.harness in IDLE
+                    and (self.children > 0 or self.results or grok_wake
+                         or (self.codex_goal is not None and self.codex_goal.active))
                     and proc is not None and proc.returncode is None)
             # One that ends well with nothing kept, on a harness that parks, parks: the host stays, nothing on it, so
             # the next turn runs in this process (PARKS; models/RpcChildAgents.tla EndWith). agy keeps its prompt open
@@ -1797,6 +2006,55 @@ def driver_failure(exc):
 
 # How long a harness is given to exit by itself once its input is closed, in seconds.
 QUICK_EXIT = 1
+# How long a turn's start may spend asking machines of its return summary's jobs (Turn.reconcile_jobs), in seconds.
+RECONCILE_SECONDS = 30
+
+CLOSED_STREAM = "The harness closed its RPC stream."
+# The stderr a cause quotes: its last few lines, redacted, at most this many characters.
+STDERR_SAID = 240
+
+
+async def harness_ended(proc, rpc, *, grace=QUICK_EXIT):
+    """How a harness that closed its RPC stream ended, in a few words for the turn's cause: its exit status or the
+    signal that ended it (given `grace` seconds to exit), the last notification it sent, and its stderr's last lines,
+    redacted (redacted: no address and no run that could be a token). Empty when nothing is known."""
+    parts = []
+    if proc is not None:
+        if proc.returncode is None:
+            try:
+                async with asyncio.timeout(grace):
+                    await proc.wait()
+            except (TimeoutError, OSError):
+                pass
+        code = proc.returncode
+        if code is None:
+            parts.append(f"its process was still running {grace} s later")
+        elif code < 0:
+            parts.append(f"it was ended by signal {-code}")
+        else:
+            parts.append(f"it exited with status {code}")
+    last = getattr(rpc, "last_method", None)
+    if last:
+        parts.append(f"its last event was {last}")
+    tail = getattr(rpc, "tail", None)
+    if tail is not None:
+        try:
+            await tail.settled()
+        except Exception:
+            pass
+        lines = [line for line in getattr(tail, "lines", ()) if line.strip()][-3:]
+        said = " ".join(" | ".join(lines).split())
+        # Its end is what matters: cut from the left, at a space, so that no part of a token is left to redact.
+        if len(said) > STDERR_SAID:
+            said = said[-STDERR_SAID * 2:]
+            said = said.split(" ", 1)[1] if " " in said else ""
+        said = redacted(said)
+        if len(said) > STDERR_SAID:
+            cut = said[-(STDERR_SAID - 1):]
+            said = "\u2026" + (cut.split(" ", 1)[1] if " " in cut else cut)
+        if said:
+            parts.append(f'its stderr ends "{said}"')
+    return "; ".join(parts)
 
 
 async def reap(proc, rpc, *, stopped, interrupt=False, grace=QUICK_EXIT):
@@ -1872,10 +2130,21 @@ def extra_dirs_line(write_dirs, read_dirs):
     return "\nBeyond your assigned project you may " + " and ".join(parts) + "."
 
 
-def broker_binding(harness, project, ai, cwd, vault):
+def broker_binding(harness, project, ai, cwd, vault, logins=None, admin=False):
     """nexus_github and nexus_ssh's binding (broker_tools.call), or None: Codex, and every harness with project tools.
-    Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault)."""
-    return {"ai": ai, "home": cwd, "registry": vault} if harness == "codex" or project else None
+    Whichever has it reads the fleet for ssh through the conversation's registry binding (the vault), and reaches the
+    deploy logins the launcher routed for this AI (--ssh-login; broker_tools.own_logins keeps only the routes that name
+    `ai`, the AI this driver serves: a route for any other AI is dropped and logged). admin true keeps the person's
+    ssh config for fleet ssh; otherwise the AI's post-quantum key is used (broker_tools.ssh_argv)."""
+    if not (harness == "codex" or project):
+        return None
+    binding = {"ai": ai, "home": cwd, "registry": vault}
+    if admin:
+        binding["admin"] = True
+    if logins:
+        from .broker_tools import own_logins
+        binding["logins"] = own_logins(logins, ai)
+    return binding
 
 
 def project_enabled(harness, limit, cwd, project_root):
@@ -2346,6 +2615,10 @@ def refuse_arguments(message):
 
 
 def main():
+    # nexus_github and nexus_ssh make each call's folder under the server login's own 0700 folder, never in a place an
+    # AI writes (broker_tools.workdir; a cold review of the deploy logins, 2026-12-16).
+    from . import broker_tools
+    broker_tools.use_private_root()
     harness = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in BACKENDS else "unknown"
     provider = importlib.import_module(f".{harness}_account", __package__) if harness in BACKENDS else None
     supports_limit = getattr(provider, "SUPPORTS_LIMIT", False)
@@ -2383,6 +2656,10 @@ def main():
                         help="A route to a second git host of the server's closed list, as the launcher read it: a "
                         "JSON object of host, user, port, host_key, alias and repository (the AI's home) or "
                         "repositories (an extra route's list); given once per route")
+    parser.add_argument("--ssh-login", action="append", default=[],
+                        help="A deploy login the AI reaches with nexus_ssh action login, as the launcher read it from "
+                        "the server profile's ssh_logins: a JSON object of ai, alias, host, host_key, name, port and "
+                        "user; given once per route, never by anything but the launcher")
     # The AI's own memory directory (src/server/home.h addMemoryDir; memory.py): its shell writes it.
     parser.add_argument("--memory-dir")
     parser.add_argument("--resume")
@@ -2404,7 +2681,7 @@ def main():
         args = parser.parse_args()
         args.provider = provider
         args.work_routes = work_routes if args.harness == "antigravity" else None
-        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir or args.read_dir):
+        if args.no_sandbox and (args.limit or args.keep_out or args.write_dir or args.read_dir or args.ssh_login):
             raise Failure("--no-sandbox conflicts with workspace restrictions.", "other")
         step = "limit"
         if args.limit and not supports_limit:
@@ -2421,6 +2698,10 @@ def main():
         if args.git_host:
             from .git_grant import parse_routes
             parse_routes(args.git_host)
+        if args.ssh_login:
+            # Read whole at the start, as the git routes are: one that does not read stops the driver with the cause.
+            from .broker_tools import parse_logins
+            parse_logins(args.ssh_login)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
         if args.memory_dir and args.no_memory:

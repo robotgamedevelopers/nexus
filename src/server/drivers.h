@@ -51,6 +51,7 @@
 #include "server/supervisor.h"
 #include "policy/limits.h"
 #include "server/swap_record.h"
+#include "server/turn_stall.h"
 #include "sync/hub.h"
 
 struct pollfd;
@@ -230,6 +231,10 @@ public:
         // How long a sub-agent shows no step before its driver shows it stalled (policy server_limits child_stall_ms):
         // the NEXUS_CHILD_STALL_MS value each driver is started with.
         std::uint64_t childStallMs = policy::ServerLimits{}.childStallMs;
+        // When a session's turn shows stalled (policy server_limits turn_stall_ms and turn_stall_messages;
+        // server/turn_stall.h): who shows it, and each admin AI is told.
+        StallLimits stall{policy::ServerLimits{}.turnStallMs,
+                          static_cast<std::uint32_t>(policy::ServerLimits{}.turnStallMessages)};
         // The accounts out of credits with a reset time ahead, kept across a start (server/credits_book.h; the server's
         // <dir>/credits). Read at start(), each session's supervisor taking its account's entry (Config::outAtStart),
         // and written as a session's credits run out with a reset time and come back (keepBook). Empty: in memory only.
@@ -257,7 +262,8 @@ public:
     Drivers(const Drivers&) = delete;
     Drivers& operator=(const Drivers&) = delete;
 
-    void attach(sync::Hub& hub) { hub_ = &hub; }
+    // The hub, which reads of each session what its driver holds untaken of its open turn (Hub::setHeldOf).
+    void attach(sync::Hub& hub);
     // Each account out of credits with a reset time still ahead (the credits book; Unix seconds), for the health check
     // (health::World::outUntil): an AI on one is out of credits until then, not signed out.
     std::map<std::string, std::uint64_t> outUntil() const;
@@ -469,6 +475,13 @@ private:
         mutable int recoveries = 0;   // the supervisor's recoveries the hub was told of (showOpen, Hub::noteRestart)
         // An admin AI asked to start this session's driver again (adminStart): who, run at the slot's next serve.
         std::string startAskedBy;
+        // Whether its turn answers (server/turn_stall.h): its driver's last output, and the messages delivered into the
+        // open turn since. In memory only: a server that starts again watches afresh.
+        TurnStall stall;
+        bool stalledShown = false;    // told to the hub (and logged) as stalled
+        bool stalledHeld = false;     // and stalled for messages its harness does not take in (TurnStall::Seen::held)
+        std::uint64_t stalledSince = 0;   // the wall's time it went quiet, as told to the hub (0: not stalled)
+        Millis stalledQuiet = 0;          // the watch's quietSince that time is of
         mutable std::string booked;   // the account this session put in the credits book as out (keepBook), or ""
     };
 
@@ -647,6 +660,26 @@ private:
     // the start is asked of its slot (startAskedBy, run at its next serve: Supervisor::adminStart) and logged; down for
     // another reason, what mends it. Refused, in one line, for an AI without admin.
     std::string adminStart(sync::SessionId from, const std::string& name);
+    // nexus_bus_status restart <name>, from session `from`: an AI with fleet admin (as adminStart) asks nexus to
+    // restart AI `name` as the person's stop restarts it (Hub::apply of a Stop: the blank slate, Hub::blankSlate, the
+    // one path Command-Escape, /stop and `nexus-server stop-turn` take), its harness ended at its first idle point and
+    // a fresh one resumed for what waits. Its stop is then ended, unless the person had stopped it, so the messages
+    // other AIs sent it go to the fresh driver. What it ends is said in the answer, logged with who asked, and written
+    // into the AI's ended-work notice. Refused for the asking AI itself (its own turn would be stopped, and with it
+    // this answer). The restart is run at the next serve, after every slot is read (restarts_).
+    std::string adminRestart(sync::SessionId from, const std::string& name);
+    struct RestartAsk {
+        std::string by;     // the admin AI that asked
+        std::string ai;     // the AI to restart
+        std::string ended;  // what it ends, as the ended-work notice says it
+    };
+    std::vector<RestartAsk> restarts_;
+    // Run each restart asked since the last serve. False when the store failed.
+    bool serveRestarts(Millis now, bool* changed);
+    // The stall watch of slot `t` at `now`: told to the hub, and logged, when it changes.
+    void watchStall(sync::SessionId id, Slot& t, Millis now, bool* changed);
+    // The turn a prompt being prepared was delivered into (preparePrompt), noted in its slot's watch once committed.
+    std::uint64_t pendingDelivered_ = 0;
     // A board file copy running off the loop, and what the loop does when it is done: the answer, or empty with why.
     struct FileJob {
         sync::SessionId id = 0;

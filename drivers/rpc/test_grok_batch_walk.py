@@ -34,13 +34,14 @@ class GrokBatchWalk(unittest.TestCase):
             self.assertEqual(done["a"][0], done["b"][0])
             self.assertTrue(done["a"][0].startswith("-" * 23 + " MODULE GrokChildBatchTraceData "))
             summary = done["a"][1]
-            for step in ("submit", "bad", "again", "wait", "finish", "refuse", "cancel", "read", "crash", "boot",
+            for step in ("submit", "bad", "again", "wait", "finish", "refuse", "stopped", "cancel", "read", "crash", "boot",
                          "end-stop", "end-driver", "end-error", "end-host", "end-cleared"):
                 self.assertGreater(summary["steps"].get(step, 0), 0, (step, summary))
             self.assertGreater(summary["lost-seen"], 0)
 
     def test_a_fault_changes_the_trace(self):
-        faults = ("no-persist", "silent-refuse", "clear-reason", "no-sweep", "malformed", "cancel-unstarted")
+        faults = ("no-persist", "silent-refuse", "clear-reason", "no-sweep", "malformed", "cancel-unstarted",
+                  "finish-any-stop")
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
             done = self.walks(folder, [("good", 1)] + [(fault, 1, f"--faulty-{fault}") for fault in faults])
             for fault in faults:

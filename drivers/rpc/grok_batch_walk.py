@@ -23,7 +23,8 @@ restart keeps nothing); --faulty-silent-refuse, a refusal with no reason; --faul
 turn_end, which told the children of a turn that ended in an error, or of a host that ended, "conversation cleared";
 --faulty-no-sweep, a restore that leaves the old driver's children running; --faulty-malformed, the child session/new
 the harness refuses for its params (2026-12-14); --faulty-cancel-unstarted, the runner before _launch_unstarted, whose
-cancel refilled the queue in the state but started no child for the task it promoted (found by this trace check).
+cancel refilled the queue in the state but started no child for the task it promoted (found by this trace check);
+--faulty-finish-any-stop, the runner before 2026-12-17, which finished a task whose child's turn Grok cancelled.
 """
 
 import asyncio
@@ -43,7 +44,7 @@ CAP = 2
 MAX_SUBMITS = 100000     # GrokChildBatch.tla MaxSubmits and MaxRestarts: bounds the walk never reaches
 MAX_RESTARTS = 100000
 CONVERSATION = "walk-conversation"
-FAULTS = ("no-persist", "silent-refuse", "clear-reason", "no-sweep", "malformed", "cancel-unstarted")
+FAULTS = ("no-persist", "silent-refuse", "clear-reason", "no-sweep", "malformed", "cancel-unstarted", "finish-any-stop")
 LINE = re.compile(r"^- (\S+) \[(\w+)\] batch=")
 FAILED = "grok worker exited before answering"
 PARAMS = str({"code": -32602, "message": "Invalid params", "data": "mcpServers[0]: missing field"})
@@ -56,6 +57,8 @@ def why_of(task):
     r = task.reason
     if r == "missing or empty prompt":
         return "invalid"
+    if r.startswith(f"worker failed: {grok_batch.WORKER_STOPPED}:"):
+        return "stopped"
     if r.startswith("worker failed:"):
         return "params" if "Invalid params" in r else "failed"
     if r.startswith("lost:"):
@@ -144,6 +147,7 @@ class Walk:
              ("submit", fresh, 3.0), ("bad", fresh, 0.3), ("again", sorted(self.submitted), 0.3),
              ("wait", running, 1.0), ("finish", [t for t in running if t in self.futs], 3.0),
              ("refuse", [t for t in running if t in self.futs], 0.7),
+             ("stopped", [t for t in running if t in self.futs], 0.7),
              ("cancel", [t for t in TASKS if mem[t] in ("queued", "working", "waiting")], 0.5)]
         c += [("end", [event], 0.12) for event in ("stop", "driver", "error", "host", "cleared")]
         return [(op, targets, w) for op, targets, w in c if targets]
@@ -193,6 +197,14 @@ class Walk:
             self.futs[a].set_result(f"result of {a}")
         elif op == "refuse":
             self.futs[a].set_exception(RuntimeError(PARAMS if self.faulty == "malformed" else FAILED))
+        elif op == "stopped":
+            # The child's turn ended "cancelled" (Grok cancels it over a refused call): _run_grok_worker_acp raises.
+            # finish-any-stop: the runner before 2026-12-17, which returned the child's text as its result.
+            if self.faulty == "finish-any-stop":
+                self.futs[a].set_result(f"First I'll read the sources for {a}.")
+            else:
+                self.futs[a].set_exception(RuntimeError(grok_batch.stopped_reason(
+                    "cancelled", 0, ["nexus_project__project_shell"], f"First I'll read the sources for {a}.")))
         elif op == "cancel":
             await r.handle_tool({"action": "cancel", "task_id": a})
         elif op == "end":

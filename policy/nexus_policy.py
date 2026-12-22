@@ -18,6 +18,11 @@ import time
 from ai_identity import (WRITERS_VARIABLE, HomeUnreadable, bus_grants, bus_roster, directory_refusal, git_identity_env,
                          resolve, write_grants)
 import nova_steer
+from ai_login import AI_LOGINS_NEVER, AI_LOGINS_SUDO_ONLY, ai_shell_login_refusal
+
+# The broker refuses a non-admin shell on these (drivers/rpc/nexus_rpc/broker_tools.py). Bound here so
+# `python -m nexus_policy` exposes the same rule the driver loads from ai_login.py.
+AI_SHELL_LOGINS = (AI_LOGINS_NEVER, AI_LOGINS_SUDO_ONLY, ai_shell_login_refusal)
 
 import starlark
 
@@ -380,6 +385,150 @@ def git_host_flags(config, ai, remote):
     return values, said
 
 
+# Deploy logins an AI reaches with nexus_ssh action login (docs/policy.md "Deploy logins"): a closed list in the server
+# profile's config.json, beside git_hosts.
+#
+#   "ssh_logins": {"web": {"host": "web.example.ts.net", "host_key": "web.example.ts.net", "user": "web-deploy",
+#                          "port": 22, "enabled": true, "ais": ["<ai>"]}}
+#
+# Each entry is a forced-command account on the far side: its authorized_keys runs a gate that takes only its own
+# verbs, so the one command line the AI sends is all that runs. The launcher reads the list here, outside every wall, and
+# gives an AI's driver one --ssh-login per enabled entry that lists that AI, tagged with the AI's name as the server
+# started it (args.ai), never with anything the walled side says. The route names the AI's key and the known_hosts
+# file, both derived from the AI's name and the server login's home alone (login_files), never from configuration: the
+# person's ssh config takes no part (the driver runs ssh -F /dev/null). The driver derives them again and refuses a
+# route that differs. root, nova and the server's own login are never a deploy login. The list is read strictly, as
+# git_hosts is: an unknown field or a malformed value refuses every entry, with the place named in the server's log.
+# Pure: no files, no time, no network.
+SSH_LOGINS_KEY = "ssh_logins"
+# Logins no entry may name: the machines' superuser, the fleet's admin login and (added by the caller) the login the
+# server runs as, whose keys are the person's own.
+RESERVED_LOGINS = frozenset({"root", "nova"})
+_LOGIN_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+_LOGIN_FIELDS = frozenset({"host", "host_key", "user", "port", "enabled", "ais"})
+# An AI's own key for its deploy logins, and the known_hosts its hosts are pinned in, under the server login's home
+# (drivers/rpc/nexus_rpc/broker_tools.py login_files derives the same).
+LOGIN_KEY_DIR = (".ssh", "nexus-git-mas")
+LOGIN_KNOWN_HOSTS = (".ssh", "known_hosts")
+
+
+def login_files(ai, home):
+    """(key, known_hosts) of `ai`'s deploy logins under `home`, the server login's home as the kernel names it."""
+    return str(Path(home).joinpath(*LOGIN_KEY_DIR, ai)), str(Path(home).joinpath(*LOGIN_KNOWN_HOSTS))
+
+
+def ssh_logins(config, server_login):
+    """(the entries, None), each {name, host, host_key, user, port, enabled, ais}, or (None, the error naming the
+    place). `server_login` is the login nexus-server runs as: never a deploy login."""
+    listed = config.get(SSH_LOGINS_KEY, {}) if isinstance(config, dict) else {}
+    if not isinstance(listed, dict):
+        return None, f"config.json: {SSH_LOGINS_KEY} must be an object of login names"
+    reserved = RESERVED_LOGINS | ({server_login} if server_login else set())
+    out = {}
+    for name in sorted(listed):
+        entry = listed[name]
+        place = f"config.json: {SSH_LOGINS_KEY}.{name}"
+        if not isinstance(name, str) or not _LOGIN_NAME.fullmatch(name):
+            return None, f"config.json: {SSH_LOGINS_KEY}: {name!r} is not a name (lower case letters, digits and '-')"
+        if not isinstance(entry, dict):
+            return None, f"{place} must be an object of host, host_key, user, port, enabled and ais"
+        for key in entry:
+            if key not in _LOGIN_FIELDS:
+                return None, f"{place}: unknown field {key!r} (it may hold {', '.join(sorted(_LOGIN_FIELDS))})"
+        if not is_git_host(entry.get("host")):
+            return None, f"{place}.host must be the machine's ssh name (lower case letters, digits, '.' and '-')"
+        if not is_git_host(entry.get("host_key")):
+            return None, f"{place}.host_key must be the name the machine's key is pinned under in known_hosts"
+        user = entry.get("user")
+        if not _is_git_user(user):
+            return None, f"{place}.user must be the deploy login there (as \"web-deploy\")"
+        if user in reserved:
+            return None, (f"{place}.user {user!r} is never a deploy login: root, nova and the server's own login are "
+                          "not reached this way")
+        port = entry.get("port", 22)
+        if type(port) is not int or not 1 <= port <= 65535:
+            return None, f"{place}.port must be the machine's ssh port, a whole number from 1 to 65535"
+        enabled = entry.get("enabled", False)
+        if type(enabled) is not bool:
+            return None, f"{place}.enabled must be true or false"
+        ais = entry.get("ais", [])
+        if (not isinstance(ais, list) or len(set(map(str, ais))) != len(ais)
+                or not all(isinstance(ai, str) and _GIT_AI.fullmatch(ai) and ".." not in ai for ai in ais)):
+            return None, f"{place}.ais must be a list of AI names, each once"
+        out[name] = {"name": name, "host": entry["host"], "host_key": entry["host_key"], "user": user, "port": port,
+                     "enabled": enabled, "ais": list(ais)}
+    return out, None
+
+
+def ssh_login_flags(config, ai, server_login, home):
+    """Every --ssh-login value the launcher gives `ai`'s driver, and the lines it writes to the server's log for what
+    it does not give. One route per enabled entry of ssh_logins that lists `ai`; each value is {ai, host, host_key,
+    key, known_hosts, name, port, user} as JSON, keys sorted, no spaces, its key and known_hosts login_files'."""
+    listed, why = ssh_logins(config, server_login)
+    if why:
+        return [], [f"no deploy login for {ai}: {why}"]
+    values = []
+    key, known_hosts = login_files(ai, home)
+    for name in sorted(listed):
+        entry = listed[name]
+        if ai not in entry["ais"] or not entry["enabled"]:
+            continue
+        route = {"ai": ai, "host": entry["host"], "host_key": entry["host_key"], "key": key,
+                 "known_hosts": known_hosts, "name": name, "port": entry["port"], "user": entry["user"]}
+        values.append(json.dumps(route, sort_keys=True, separators=(",", ":")))
+    return values, []
+
+
+def server_login():
+    """The login this launcher (and so nexus-server) runs as, by its uid: never a deploy login."""
+    import pwd
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return ""
+
+
+def server_home():
+    """The server login's home as the kernel names it, from its uid (never HOME)."""
+    import pwd
+    return os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def names_ssh_login(arguments):
+    """True if any argument is, or could be read by the rpc driver's parser as, --ssh-login: the flag, its
+    "--ssh-login=..." form, or any abbreviation argparse would take for it (--ssh-l, --ssh...)."""
+    for argument in arguments:
+        flag = argument.split("=", 1)[0]
+        if flag.startswith("--") and len(flag) > 2 and "--ssh-login".startswith(flag):
+            return True
+    return False
+
+
+# No credential helper and no prompt for any AI's git (docs/security.md, "No keychain for an AI's git"): the person's
+# global config on a Mac names credential.helper=osxkeychain, and an AI's git asking it for a credential put a keychain
+# dialog on his screen (Glenn, 2026-12-17). Rules in briefs did not stop it; this does, for every driver and all it runs.
+# The same as the rpc driver's git_grant.no_keychain_env and the Claude driver's env.ts noKeychainGitEnv.
+NO_CREDENTIAL_HELPER = ("credential.helper", "")
+NO_PROMPT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false", "SSH_ASKPASS": "/usr/bin/false"}
+
+
+def no_keychain(environ):
+    """Add an empty credential.helper to `environ` after the git settings it already carries (GIT_CONFIG_COUNT and its
+    pairs), resetting every helper a config file names, and git's and ssh's no-prompt variables (NO_PROMPT_ENV). Once:
+    when the last credential.helper among the pairs is already the empty one, no pair is added."""
+    count = environ.get("GIT_CONFIG_COUNT", "0")
+    if not re.fullmatch(r"[0-9]{1,4}", count):
+        raise ValueError(f"GIT_CONFIG_COUNT is not a number: {count[:40]}")
+    i = int(count)
+    environ.update(NO_PROMPT_ENV)
+    helpers = [environ.get(f"GIT_CONFIG_VALUE_{n}") for n in range(i)
+               if environ.get(f"GIT_CONFIG_KEY_{n}") == NO_CREDENTIAL_HELPER[0]]
+    if helpers and helpers[-1] == NO_CREDENTIAL_HELPER[1]:
+        return
+    environ[f"GIT_CONFIG_KEY_{i}"], environ[f"GIT_CONFIG_VALUE_{i}"] = NO_CREDENTIAL_HELPER
+    environ["GIT_CONFIG_COUNT"] = str(i + 1)
+
+
 def push_guard(environ, home=None):
     """Add core.hooksPath = the push guard's git-hooks to `environ`, after the git settings it already carries
     (GIT_CONFIG_COUNT and its pairs), as with-push-guard did for Claude alone. Returns the hooks directory, or None,
@@ -658,12 +807,18 @@ def cli():
     checking = "--check" in getattr(args, "arguments", [])
     step = "arguments" if args.command == "primary-driver" else "definition"
     try:
+        # Deploy logins (ssh_login_flags; nexus_ssh action login): only this launcher gives --ssh-login, and only to an
+        # ai-driver, from the profile's list and for the AI the server named (args.ai). One on any driver's own command
+        # line, in any spelling the rpc driver's parser would take, is refused: driver, ai-driver and primary-driver.
+        if args.command in ("driver", "ai-driver", "primary-driver") and names_ssh_login(args.arguments):
+            raise ValueError("--ssh-login is the launcher's own: the drivers file never names it, in any spelling")
         if args.command == "primary-driver":
             if not os.path.isabs(args.program):
                 raise ValueError("the primary driver program must have an absolute path")
             if (args.harness in ("claude", "codex") and "--limit" not in args.arguments
                     and "--no-sandbox" not in args.arguments):
                 args.arguments.extend(["--limit", "cwd"])
+            no_keychain(os.environ)
             push_guard(os.environ)
             exec_with_context(args.program, args.arguments, "--primary-context-fd", PRIMARY_CONTEXT)
         if args.command in ("identity", "ai-driver", "bus-grants", "bus-roster"):
@@ -777,7 +932,17 @@ def cli():
                     print(f"nexus_policy: {line}", file=sys.stderr)
                 for value in values:
                     extra.extend(["--git-host", value])
-            # Every AI's git gets the push guard, whatever its harness (push_guard).
+            # Deploy logins for the AI the server named (args.ai), from the profile's list (ssh_login_flags); one on the
+            # drivers file's line was refused above.
+            if walled:
+                values, said = ssh_login_flags(git_config, args.ai, server_login(), server_home())
+                for line in said:
+                    print(f"nexus_policy: {line}", file=sys.stderr)
+                for value in values:
+                    extra.extend(["--ssh-login", value])
+            # Every AI's git gets no credential helper and no prompt (no_keychain), and the push guard, whatever its
+            # harness (push_guard).
+            no_keychain(os.environ)
             push_guard(os.environ)
             # And its own identity, author and committer, over the login's (ai_identity.git_identity): each driver
             # gives the four variables to the AI's commands (tests/driver/git_identity_cases.json).
@@ -802,6 +967,7 @@ def cli():
         answer = decision(args.profile.absolute(), context)
         defaults = [item for key, value in answer.items() if "--" + key not in flags
                     for item in ("--" + key, value)]
+        no_keychain(os.environ)
         os.execv(args.node, [args.node, args.entry, *defaults, *args.arguments])
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         cause = "nexus driver policy: " + " ".join(str(error).splitlines())[:500]

@@ -45,6 +45,23 @@ check "a shell" refuse "" "bash"
 check "a quote in a word" refuse "" "$(line nexus-server new "a'b")"
 check "more after the line" refuse "" "$(line nexus-server new); id"
 check "nothing" refuse "" ""
+# The link's own shapes only (audit r2, supply): the iPhone's key never names the server's directory, another variable,
+# or an argument the link does not send. `new --dir` started a server, as the login, on a directory anyone could write.
+check "the udp address" run "-l -c exec env NEXUS_UDP_ADDRESS=100.64.0.7 nexus-server new --client window-0123456789abcdef --next 1" \
+    "$(line env NEXUS_UDP_ADDRESS=100.64.0.7 nexus-server new --client window-0123456789abcdef --next 1)"
+check "new with a directory" refuse "" "$(line nexus-server new --dir /tmp/elsewhere)"
+check "new with a directory after the client" refuse "" \
+    "$(line nexus-server new --client window-0123456789abcdef --next 12 --dir /tmp/elsewhere)"
+check "history with a directory" refuse "" "$(line nexus-server history-page --dir /tmp/elsewhere 3 1 40)"
+check "history with a directory last" refuse "" "$(line nexus-server history-page 3 1 40 --dir /tmp/elsewhere)"
+check "history not three numbers" refuse "" "$(line nexus-server history-page 3 1)"
+check "history a word not a number" refuse "" "$(line nexus-server history-page 3 1 x)"
+check "new with a client and no next" refuse "" "$(line nexus-server new --client window-0123456789abcdef)"
+check "new with a next not a number" refuse "" "$(line nexus-server new --client window-0123456789abcdef --next x)"
+check "new with an option for a client" refuse "" "$(line nexus-server new --client --dir --next 12)"
+check "a nexus variable the link never sets" refuse "" "$(line env NEXUS_HOUSEKEEPING=off nexus-server new)"
+check "a service variable" refuse "" "$(line env NEXUS_SERVICE_ENV_PATH=/tmp nexus-server new)"
+check "the same variable twice" refuse "" "$(line env NEXUS_ASK_RUNNING=1 NEXUS_ASK_RUNNING=0 nexus-server new)"
 
 [ $failures -eq 0 ] || { echo "gate_test: $failures failed"; exit 1; }
 echo "gate_test: all passed"

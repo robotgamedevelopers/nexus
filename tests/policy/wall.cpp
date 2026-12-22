@@ -192,7 +192,8 @@ int main() {
         "/System/Cryptexes", "/System/Volumes/Preboot/Cryptexes", "/System/iOSSupport", "/System/DriverKit",
         "/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java",
         "/Library/Preferences/com.apple.dt.Xcode.plist", "/private/etc", "/private/var/select",
-        "/private/var/db/timezone", "/dev", home + "/.nexus/server/builds/0123abcd"};
+        "/private/var/db/timezone", "/dev", "/private/var/run/com.apple.security.cryptexd/mnt",
+        home + "/.nexus/server/builds/0123abcd"};
     read.insert(read.end(), write.begin(), write.end());
     check(wall.read == read, "read is the system roots, this build and what is written only", text(wall.read));
     check(wall.harness == std::vector<std::string>{home + "/.nexus/server/harness"},

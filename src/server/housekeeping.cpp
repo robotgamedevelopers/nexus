@@ -225,6 +225,10 @@ Judgement judge(Kind kind, const Facts& facts, const Settings& s, std::int64_t n
         j.why = std::string("it holds ") + std::string(kKeepMark);
         return j;
     }
+    if (facts.keepInside) {
+        j.why = std::string("a ") + std::string(kKeepMark) + " is inside it, or a part of it could not be searched for one";
+        return j;
+    }
     if (kind == Kind::Cache && facts.bytes <= s.cacheMaxBytes) {
         j.why = "the cache is " + sizeText(facts.bytes) + ", within its " + sizeText(s.cacheMaxBytes);
         return j;

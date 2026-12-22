@@ -50,20 +50,47 @@ while [ -n "$rest" ]; do
     esac
 done
 
-# [env NEXUS_<NAME>=<value>...] nexus-server new|history-page <arguments>
+# [env <the link's variables>...] nexus-server new [--client <id> --next <n>]
+#                                 nexus-server history-page <session> <epoch> <offset>
+# Exactly the shapes the link sends (bootstrap.cpp bootstrapCommand, client_port.h requestHistory), and no other
+# argument: `--dir` would start a server, as this login, on a directory another user wrote (audit r2, supply).
+number() {
+    case $1 in
+        "" | *[!0-9]*) return 1 ;;
+    esac
+}
 set -- $words
+seen=" "
 if [ "${1:-}" = env ]; then
     shift
     while [ $# -gt 0 ]; do
         case $1 in
-            NEXUS_[A-Z_]*=*) shift ;;
+            NEXUS_STATE_FORMAT=* | NEXUS_HELLO=* | NEXUS_ASK_RUNNING=* | NEXUS_UDP_ADDRESS=*) ;;
+            NEXUS_*=*) refuse "a variable the link does not set" ;;
             *) break ;;
         esac
+        name=${1%%=*}
+        case $seen in
+            *" $name "*) refuse "a variable given twice" ;;
+        esac
+        seen="$seen$name "
+        shift
     done
 fi
 [ "${1:-}" = nexus-server ] || refuse "not nexus-server"
 case ${2:-} in
-    new | history-page) ;;
+    new)
+        if [ $# -ne 2 ]; then
+            [ $# -eq 6 ] && [ "$3" = --client ] && [ "$5" = --next ] || refuse "new takes only --client <id> --next <n>"
+            case $4 in
+                -*) refuse "new's client is not an id" ;;
+            esac
+            number "$6" || refuse "new's next is not a number"
+        fi
+        ;;
+    history-page)
+        [ $# -eq 5 ] && number "$3" && number "$4" && number "$5" || refuse "history-page takes three numbers"
+        ;;
     *) refuse "not new or history-page" ;;
 esac
 exec "$SHELL" -l -c "exec$words"

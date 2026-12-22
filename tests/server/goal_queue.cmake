@@ -14,3 +14,5 @@ foreach(seed 1 7 17)
 endforeach()
 tlc_test(tlc_goal_queue_trace_unmark_rejected GoalQueueTrace GoalQueueTrace.cfg invariant PROPERTY Matches
          SIMPLEWALK goal_queue_walk DATA GoalQueueTraceData SEED 1 STEPS 80 FAULTY unmark)
+tlc_test(tlc_goal_queue_trace_explicit_only_rejected GoalQueueTrace witnesses/WGoalQueueExplicitOnly.cfg
+         invariant PROPERTY MissedAutoJoin SIMPLEWALK goal_queue_walk DATA GoalQueueTraceData SEED 1 STEPS 80)

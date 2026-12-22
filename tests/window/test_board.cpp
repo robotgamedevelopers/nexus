@@ -12,6 +12,7 @@
 #include <ctime>
 #include <regex>
 #include <filesystem>
+#include <functional>
 #include <random>
 #include <set>
 #include <string>
@@ -196,6 +197,7 @@ struct Server {
     std::string script = appScript("one");  // the page's /app.js
     int scripts = 0;                // requests for /app.js
     std::string body;               // the last answer's body, kept while the fetch copies it
+    std::function<void()> pageAsked;    // called on the page's thread, mid-step, as each request for the page comes
 
     static void answer(void* context, PrFetchInterceptRequest* request) {
         Server& s = *static_cast<Server*>(context);
@@ -208,6 +210,7 @@ struct Server {
         uint16_t status = 200;
         if (url == kUrl) {
             ++s.pages;
+            if (s.pageAsked) s.pageAsked();
             s.body = s.page;
         } else if (has(url, "/api/sprint")) {
             ++s.polls;
@@ -592,6 +595,36 @@ void namedProfiles() {
     CHECK(has(h.text(), "Today") && h.hasStyle());
     select("Other", 5);
     CHECK(has(h.text(), "plain") && !h.hasStyle());
+}
+
+// A new profile is a new document: from the offer, the board is not settled until the page's thread has finished the
+// step that took the offer up, though the request for the new page is answered within that step and the page before
+// it had settled. (The page's thread steps on its own as well as at the window's frames, so a test that offered, saw
+// the request counted and read settled() could see the old page's settle, under load: the check is made here from
+// within that step, where it always falls between the answer and the step's publish.)
+void anOfferUnsettlesUntilItsStepEnds() {
+    Harness h(true, {}, true);
+    h.model.select_tab(0);
+    h.server.page = R"HTML(<!doctype html><title>board</title><p id="wordmark">plain</p>
+        <script>if (globalThis.label) document.getElementById("wordmark").textContent = label;</script>)HTML";
+    h.board->offer(kUrl, "Orders", {});
+    for (int i = 0; i < 200 && !h.board->settled(); ++i) h.frame();
+    CHECK(h.board->settled() && h.server.pages == 1 && has(h.text(), "plain"));
+    int asked = 0;
+    bool settledWhenAsked = false;
+    h.server.pageAsked = [&] { ++asked; settledWhenAsked = settledWhenAsked || h.board->settled(); };
+    DashboardStyle today;
+    today.script = "globalThis.label='Today';";
+    h.board->offer(kUrl, "Orders", today);
+    for (int i = 0; i < 200 && (h.server.pages < 2 || !h.board->settled()); ++i) h.frame();
+    CHECK(asked == 1 && !settledWhenAsked);
+    CHECK(h.board->settled() && h.server.pages == 2 && has(h.text(), "Today"));
+    settledWhenAsked = false;
+    h.board->reload();
+    for (int i = 0; i < 200 && (h.server.pages < 3 || !h.board->settled()); ++i) h.frame();
+    CHECK(asked == 2 && !settledWhenAsked);
+    CHECK(h.board->settled() && h.server.pages == 3 && has(h.text(), "Today"));
+    h.server.pageAsked = nullptr;
 }
 
 // Another dashboard's address, offered once the page has one (its tab shows), is a navigation: the page shows the
@@ -1095,6 +1128,7 @@ int main(int argc, char** argv) {
     anUnreachableBoardSaysWhyAndRecovers();
     theServersAddressLoads();
     namedProfiles();
+    anOfferUnsettlesUntilItsStepEnds();
     aNewAddressNavigates();
     theCostBreakdownFillsTheFirstScreen();
     keysAndTheWheelScrollSmoothly();

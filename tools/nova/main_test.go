@@ -694,3 +694,90 @@ func TestHintsNameTheToolAndTimesAreUTC(t *testing.T) {
 		t.Errorf("fleet env %v: no TZ=UTC", got.env)
 	}
 }
+
+// A play that needs a secret (security-check's push key) runs from nexus_fleet: the names go to the packaged nova-secrets
+// exec beside the registry's password, and the play runs under mask-run, which gives its output back with each value
+// as <NAME> (re-eaa90967, 2026-12-18: neither nexus_fleet nor nexus_secrets exec could run such a play inside nexus).
+func TestAPlayIsHandedTheSecretsItNames(t *testing.T) {
+	dir := bin(t, "nova-fleet")
+	env := []string{"PATH=" + dir, "HOME=/nonexistent"}
+	store := grants(t, "bot fleet.run\nbot secrets.exec\n")
+	selfDir := bin(t, "nexus-secrets")
+	self := filepath.Join(selfDir, "nexus-nova")
+	raw := `{"action":"security-check","args":["--","-l","uptime"],"secrets":["PUSH_KEY","PUSH_KEY"]}`
+	// secrets.exec, or a secrets.exec-name line for the name it hands, is the grant (capabilities.SecretsRefusal).
+	scoped := grants(t, "bot fleet.run\nbot secrets.exec-name.PUSH_KEY\n")
+	for _, ctx := range [][]string{{"--admin", store, "rowan"}, {store, "bot"}, {scoped, "bot"}} {
+		var got ran
+		var out strings.Builder
+		code := mcpCall(t.Context(), "fleet", ctx, []byte(raw), self, env, fake("SECRETS EXEC STARTING as=studio keys=2 cmd=nexus-nova\nok\n", 0, &got), &out)
+		want := []string{"exec", "--only", "NOVA_PG_CONFIG_PASSWORD,PUSH_KEY", "--", self, "mask-run", "PUSH_KEY", "--",
+			"/bin/sh", "-c", `NOVA_PG_PASSWORD="$NOVA_PG_CONFIG_PASSWORD"; unset NOVA_PG_CONFIG_PASSWORD; export NOVA_PG_PASSWORD; exec "$@"`,
+			"sh", filepath.Join(dir, "nova-fleet"), "security-check", "--", "-l", "uptime"}
+		if code != 0 || out.String() != "ok\n" || got.path != filepath.Join(selfDir, "nexus-secrets") || !reflect.DeepEqual(got.args, want) {
+			t.Fatalf("%v: exit %d %q, ran %s %q", ctx, code, out.String(), got.path, got.args)
+		}
+	}
+	// The admin with no fleet binding: the secrets alone, through nova-secrets exec and mask-run.
+	var got ran
+	var out strings.Builder
+	if code := mcpCall(t.Context(), "fleet", admin, []byte(`{"action":"plays","secrets":["PUSH_KEY"]}`), self, env, fake("", 0, &got), &out); code != 0 ||
+		!reflect.DeepEqual(got.args, []string{"exec", "--only", "PUSH_KEY", "--", self, "mask-run", "PUSH_KEY", "--", filepath.Join(dir, "nova-fleet"), "plays"}) {
+		t.Fatalf("admin, unbound: exit %d %q %q", code, got.args, out.String())
+	}
+}
+
+// Secrets make any call a change: an AI with fleet.run but not secrets.exec, or with neither, is refused in one line;
+// a name nova-secrets would not take is refused before anything runs.
+func TestSecretsNeedTheExecGrantAndPlainNames(t *testing.T) {
+	env := []string{"PATH=" + bin(t, "nova-fleet")}
+	self := filepath.Join(bin(t, "nexus-secrets"), "nexus-nova")
+	never := func(context.Context, string, string, []string, []string, io.Writer) (int, error) {
+		t.Fatal("ran a refused call")
+		return 0, nil
+	}
+	for _, c := range []struct {
+		ctx  []string
+		raw  string
+		want string
+	}{
+		{[]string{grants(t, "bot fleet.run\n"), "bot"}, `{"action":"health","secrets":["K"]}`, `"bot secrets.exec"`},
+		// Granted some names only: a name outside them is refused, naming the line that grants it.
+		{[]string{grants(t, "bot fleet.run\nbot secrets.exec-name.K\n"), "bot"}, `{"action":"health","secrets":["K","J"]}`, `"bot secrets.exec-name.J"`},
+		{[]string{grants(t, "bot fleet.run\nbot secrets.exec.K\n"), "bot"}, `{"action":"health","secrets":["K"]}`, `"bot secrets.exec"`},
+		{[]string{grants(t, ""), "bot"}, `{"action":"plays","secrets":["K"]}`, "fleet.run"},
+		{nil, `{"action":"plays","secrets":["K"]}`, "fleet.run"},
+		{admin, `{"action":"plays","secrets":["K=1"]}`, "letters, digits and _"},
+		{admin, `{"action":"plays","secrets":["1K"]}`, "letters, digits and _"},
+	} {
+		var out strings.Builder
+		if code := mcpCall(t.Context(), "fleet", c.ctx, []byte(c.raw), self, env, never, &out); code != 2 ||
+			!strings.Contains(out.String(), c.want) || strings.Count(out.String(), "\n") != 1 {
+			t.Errorf("%v %s: exit %d %q", c.ctx, c.raw, code, out.String())
+		}
+	}
+}
+
+// mask-run gives the program's output back with each named value as <NAME>, the longest first, across writes that
+// split a line, and passes its exit on.
+func TestMaskRunHidesTheValuesItWasNamed(t *testing.T) {
+	env := []string{"K=s3cret", "LONG=s3cret-and-more", "OTHER=plain"}
+	var got ran
+	run := func(_ context.Context, path, dir string, args, env []string, out io.Writer) (int, error) {
+		got = ran{path, dir, args, env}
+		io.WriteString(out, "push s3c")
+		io.WriteString(out, "ret ok\nlong s3cret-and-more plain\ntail s3cret")
+		return 3, nil
+	}
+	var out strings.Builder
+	code := maskRun(t.Context(), []string{"K,LONG", "--", "/bin/sh", "-c", "x"}, env, run, &out)
+	if code != 3 || out.String() != "push <K> ok\nlong <LONG> plain\ntail <K>" {
+		t.Fatalf("exit %d %q", code, out.String())
+	}
+	if got.path != "/bin/sh" || !reflect.DeepEqual(got.args, []string{"-c", "x"}) || !reflect.DeepEqual(got.env, env) {
+		t.Fatalf("ran %q %q %q", got.path, got.args, got.env)
+	}
+	if code := maskRun(t.Context(), []string{"K"}, env, run, &out); code != 2 {
+		t.Fatalf("malformed mask-run: exit %d", code)
+	}
+}

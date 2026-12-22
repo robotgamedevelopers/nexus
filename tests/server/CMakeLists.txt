@@ -194,9 +194,9 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
+              holds_work wake busy interrupted recover recover_says_why recover_keeps_host recover_limits recover_restart recover_ending_restart throttle_not_recovered account_verification_not_recovered red_clears_on_answer throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_progressed_by_call credits_at_start unreachable fable_only_limit
               credits_kept credits_switch account_switched credits_cursor stop_drops_wakes person_prompt_while_stopped stop_gives_back_the_persons_only
-              blank_slate_drops_given_back_steers blank_slate_keeps_peer_messages_whole person_leads_after_stop blank_slate_ends_the_harness blank_slate_clears_the_goal person_prompt_while_stopped_with_goal_clear stale_build stale_kept compaction admin_start)
+              blank_slate_drops_given_back_steers blank_slate_keeps_peer_messages_whole person_leads_after_stop blank_slate_ends_the_harness blank_slate_clears_the_goal person_prompt_while_stopped_with_goal_clear stale_build stale_kept compaction admin_start outside_signal)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -217,6 +217,14 @@ target_link_libraries(server_limits_test PRIVATE nexus_ai_health nexus_sync nexu
 target_compile_options(server_limits_test PRIVATE ${warnings})
 add_test(NAME policy_unit_server_limits COMMAND server_limits_test)
 set_tests_properties(policy_unit_server_limits PROPERTIES LABELS unit TIMEOUT 30)
+
+# The stall watch of a session's turn (src/server/turn_stall.h; rough edge re-f0f12c10): pure, the time an argument.
+add_executable(turn_stall_test turn_stall_test.cpp)
+target_link_libraries(turn_stall_test PRIVATE nexus_policy)
+target_compile_options(turn_stall_test PRIVATE ${warnings})
+add_test(NAME server_unit_turn_stall COMMAND turn_stall_test)
+set_tests_properties(server_unit_turn_stall PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(ai_health_functional ai_health_functional.cpp)
 target_link_libraries(ai_health_functional PRIVATE nexus_ai_health nexus_sync)
 target_compile_options(ai_health_functional PRIVATE ${warnings})
@@ -436,10 +444,11 @@ endif()
 # Every guard, successor on the remaining fields, fair action and Settles observation is independent of those logs.
 # The _rest shard checks safety with full histories, including NoSendOnOldAccount and ResumesItsAccount. Other
 # instances retain full output in both halves (for example AI checks AbsentRunsNothing, which reads stops).
-# Since 2026-12-01 every part of these five runs nightly (NIGHTLY: model-large, no time limit): the _rest parts
-# took 5 to 11 s at their quickest on a pull request's runners and up to 33 s on a busy one, and the per-commit model
-# jobs are sized for the busiest runner (.github/model-shards.txt). The walks against Supervisor.tla stay per commit.
+# The split checks run in the nightly's model-large job. Keep the plain safety check's heap independent of
+# host RAM. On two workers, 512 MiB checked the same 97,575 states as 7 GiB at a fifth of the peak RSS.
+# Leave the temporal checks and wider instances their own heap sizes.
 tlc_test(tlc_supervisor MCSupervisor MCSupervisor.cfg pass WORKERS 8 NIGHTLY SPLIT Settles=SettlesOdd+SettlesEven)
+set_property(TEST tlc_supervisor_rest APPEND PROPERTY ENVIRONMENT_MODIFICATION "JAVA_TOOL_OPTIONS=string_append: -Xmx512m")
 tlc_test(tlc_supervisor_switch MCSupervisor MCSupervisorSwitch.cfg pass WORKERS 4 NIGHTLY
     SPLIT Settles=SettlesOdd+SettlesEven TEMPORALCFG SupervisorSettles.cfg)
 tlc_test(tlc_supervisor_place MCSupervisor MCSupervisorPlace.cfg pass WORKERS 8 NIGHTLY
@@ -453,6 +462,21 @@ tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 
 tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass)
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
+# A turn shown stalled (Supervisor.tla StallWatch, StallTruthful, StallShown; src/server/turn_stall.h; rough edge
+# re-f0f12c10, re-ad3be78a): per commit (108,094 distinct states; 36 s on the Studio), with its reversed witnesses: a
+# detector that marks a quiet turn stalled on its silence alone, and the instance reaching a real stall (so
+# StallTruthful is no vacuous truth).
+tlc_test(tlc_supervisor_stall MCSupervisor MCSupervisorStall.cfg pass)
+tlc_test(tlc_supervisor_witness_stall_without_messages MCSupervisor witnesses/WSupStallWithoutMessages.cfg invariant
+         PROPERTY StallTruthful)
+tlc_test(tlc_supervisor_witness_stall_reached MCSupervisor witnesses/WSupStallReached.cfg invariant
+         PROPERTY NeverStalled)
+# The held half (rough edge re-ad3be78a): the detector before it, silence alone, never shows a turn whose driver talks
+# on while its harness takes in nothing delivered into it (StallShown); and a held stall is reached at all.
+tlc_test(tlc_supervisor_witness_stall_ignores_held MCSupervisor witnesses/WSupStallIgnoresHeld.cfg invariant
+         PROPERTY StallShown)
+tlc_test(tlc_supervisor_witness_stall_held_reached MCSupervisor witnesses/WSupStallHeldReached.cfg invariant
+         PROPERTY NeverStalledHeld)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.
@@ -677,8 +701,9 @@ endforeach()
 
 # With the driver's reports among the steps: child agents and the harness's own work (activity, the working mark they
 # keep, a stop with no turn open that ends them), and usage and model limits that hand the work on as a continuation.
-# Seed 3 stops agents with no turn open and sends a continuation; 12 and 13 send continuations.
-foreach(seed 3 12 13)
+# Seed 3 stops agents with no turn open and sends a continuation; 12 and 13 send continuations; 27 recovers a turn's
+# error on an idle driver that counts agents, so the go-on prompt is written to it, never ending it (KeepsWork).
+foreach(seed 3 12 13 27)
     tlc_test(tlc_supervisor_trace_reports_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK REPORTS
              SEED ${seed} STEPS 1000)
 endforeach()
@@ -2253,6 +2278,7 @@ tlc_test(tlc_notes_witness_mid_turn Notes witnesses/WNotesMidTurn.cfg invariant 
 tlc_test(tlc_notes_witness_fires_twice Notes witnesses/WNotesFiresTwice.cfg invariant PROPERTY FiresOnce)
 tlc_test(tlc_notes_witness_lost Notes witnesses/WNotesLost.cfg invariant PROPERTY Survives)
 tlc_test(tlc_notes_witness_double_take Notes witnesses/WNotesDoubleTake.cfg invariant PROPERTY OneTaker)
+tlc_test(tlc_notes_witness_take_needs_turn Notes witnesses/WNotesTakeNeedsTurn.cfg invariant PROPERTY IdleAsksAnswered)
 foreach(seed 1 2 3 4 5 6)
     tlc_test(tlc_notes_trace_seed_${seed} NotesTrace NotesTrace.cfg pass
              SIMPLEWALK notes_walk DATA NotesTraceData SEED ${seed} STEPS 300)

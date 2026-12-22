@@ -9,7 +9,7 @@ import stat
 import sys
 from pathlib import Path
 
-from .git_grant import git_identity_env
+from .git_grant import git_identity_env, no_keychain_env
 
 PROVIDERS = frozenset(("codex", "antigravity", "grok", "muse"))
 ACCOUNT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
@@ -220,6 +220,8 @@ def process_env(provider, home):
         env[GROK_MCP_OUTPUT] = str(grok_mcp_output_bytes())
     # The AI's own git identity, for any command the harness runs itself (git_grant.git_identity_env).
     env.update(git_identity_env(os.environ))
+    # No keychain dialog and no prompt from any git the harness or its tools run (git_grant.no_keychain_env).
+    env = no_keychain_env(env)
     if "TMPDIR" in env:
         # The tools the harness runs keep their caches in its temporary directory, which its sandbox writes; the
         # harness's own XDG_CACHE_HOME stays where its state is.
