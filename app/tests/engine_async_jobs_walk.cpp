@@ -45,6 +45,7 @@ int main(int argc, char** argv) {
     std::map<std::uint64_t, std::string> pending_kind;
 
     std::vector<std::string> records;
+    bool queue_fault_reached = false;
     auto emit = [&](const char* op, const std::string& ai, std::uint64_t conn,
                     std::uint64_t job, std::uint64_t gen, const std::string& kind) {
         std::string js = "<<";
@@ -84,8 +85,9 @@ int main(int argc, char** argv) {
         }
 
         auto waiting_ids = coord.queued_job_ids();
-        if (args.faulty == "queue-order") {
+        if (args.faulty == "queue-order" && waiting_ids.size() >= 2) {
             std::reverse(waiting_ids.begin(), waiting_ids.end());  // A misrecorded queue order for the negative check.
+            queue_fault_reached = true;
         }
         std::string wt = "<<";
         for (std::size_t i = 0; i < waiting_ids.size(); ++i) {
@@ -545,6 +547,11 @@ int main(int argc, char** argv) {
     if (!saw_cancel_req || !saw_conn_closed || !saw_queued) {
         std::fprintf(stderr, "walk: missing cancel_req (%d), conn_closed (%d) or queued (%d) in emitted trace!\n",
                      saw_cancel_req ? 1 : 0, saw_conn_closed ? 1 : 0, saw_queued ? 1 : 0);
+        return 1;
+    }
+
+    if (args.faulty == "queue-order" && !queue_fault_reached) {
+        std::fprintf(stderr, "walk: the queue-order fault was never reached (no two jobs queued at once)\n");
         return 1;
     }
 
