@@ -63,6 +63,18 @@ jobs:
 
   macos:
     name: app-cutover (macos)
+    # Not on a pull request (docs/ci-tiers.md, "Which legs run on a pull request"): this macOS leg runs on push to v2
+    # and on manual dispatch, so the three macOS runners serve core, app and v2-unified's macOS legs on pull requests.
+    # On push only the newest v2 head matters: a newer push cancels this leg, queued or running, through its own group
+    # (one per leg and branch; the workflow's group is one per commit on push and never cancels, so the two never
+    # meet). A dispatch gets a group of its own run and cancels nothing. The verdict reads a cancelled leg as not
+    # verified, never as red.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: >-
+        ${{ github.workflow }}-macos-${{ github.event_name == 'push' && github.ref
+        || format('run-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
