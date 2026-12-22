@@ -146,6 +146,15 @@ jobs:
       # planted leg results (timed out, no runner, cancelled, missing, optional), no network.
       - name: The everywhere verdict, as planted
         run: python3 -I .github/everywhere_test.py
+      # Each per-area workflow's legs start on a pull request only when it changes a path the area builds from
+      # (.github/areas.txt): the answer for planted changed files (tests/ci/area-paths), and every pattern names a
+      # tracked file (git's index, so this runs after the v2 trees are removed from the working tree as well).
+      - name: The area paths, as planted
+        run: python3 -I .github/area-changed.py --selftest
+      # The guard the traced areas' Linux legs run after their build: its parsing of ninja's and cargo's lists, and a
+      # planted input its area does not cover, named.
+      - name: The area inputs guard, as planted
+        run: python3 -I .github/area-inputs.py --selftest
       # Every test the unified v2 build registers and does not label nightly runs in v2-unified's Linux legs: the guard
       # those legs run after their tests refuses a missing, disabled or not-run test and an empty registration, as
       # planted (tests/ci/unified-tests).
