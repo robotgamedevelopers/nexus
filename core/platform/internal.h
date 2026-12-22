@@ -38,4 +38,11 @@ int group_then_open_gate(int pid, SetGroup set_group, int gate_fd);
 bool wait_for_gate(int gate_fd);
 #endif
 
+#if defined(_WIN32)
+// The handle handoff (handoff.h, win32.cpp send_handle): how long a staged handle waits for the receiver's ACK before
+// the sender withdraws it (60 s unless set), and how many handles this process has staged and not yet closed.
+void set_staged_deadline_for_test(int ms);
+std::size_t staged_count_for_test();
+#endif
+
 }  // namespace nexus::core::platform::internal

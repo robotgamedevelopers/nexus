@@ -1,0 +1,14 @@
+# cancel-stale.yml's shape: pull_request for closed alone starts no run on a pushed head, so its jobs need no draft
+# rule; nor do a workflow's that pull_request does not start.
+name: z
+on:
+  pull_request:
+    types: [closed]
+    branches: [v2]
+  push:
+    branches: [v2]
+jobs:
+  cancel:
+    runs-on: [self-hosted, nexus-build, Linux, X64]
+    steps:
+      - run: true
