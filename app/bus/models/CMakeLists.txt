@@ -55,13 +55,15 @@ app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg inv
 # defect of the code (AppRestart.tla, Defects: v2's own, and those of #2144 that land against it), must break the
 # invariant named. The traces of the code that bind this model (AppRestartTrace.tla, the walk
 # app/tests/restart_walk.cpp) are registered in app/CMakeLists.txt, where the engine the walk drives is built.
-app_bus_tlc(app_bus_tlc_restart AppRestart AppRestart.cfg pass)
-app_bus_tlc(app_bus_tlc_restart_plain AppRestart AppRestartPlain.cfg pass)
-app_bus_tlc(app_bus_tlc_restart_live AppRestart AppRestartLive.cfg pass)
-# Minutes of TLC, so only where the 120 s cap is lifted (the nightly): the rules at the bounds the walk keeps to (two
-# queued prompts, two messages), and the code as it is (v2's defects but QueuedIsBusy, whose copies have no bound)
-# for the rules it keeps all the same.
+# The whole model takes minutes of TLC (one queued prompt and one message: 93 s with 2 workers on a loaded bench), so
+# it runs only where the 120 s cap is lifted (the nightly): the rules, their liveness, the rules at the bounds the walk
+# keeps to (two queued prompts, two messages), and the code as it is (v2's defects but QueuedIsBusy, whose copies have
+# no bound) for the rules it keeps all the same. Every pull request runs the reversed cases below, in seconds, and the
+# trace checks (app/CMakeLists.txt).
 if(NEXUS_TLC_UNCAPPED)
+    app_bus_tlc(app_bus_tlc_restart AppRestart AppRestart.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_plain AppRestart AppRestartPlain.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_live AppRestart AppRestartLive.cfg pass)
     app_bus_tlc(app_bus_tlc_restart_full AppRestart AppRestartFull.cfg pass)
     app_bus_tlc(app_bus_tlc_restart_plain_full AppRestart AppRestartPlainFull.cfg pass)
     app_bus_tlc(app_bus_tlc_restart_asis AppRestart AppRestartAsIs.cfg pass)
