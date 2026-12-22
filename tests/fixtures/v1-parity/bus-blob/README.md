@@ -28,12 +28,14 @@ Every line cites main `01058c7a`.
    unknown name: `zed is not an AI of this nexus and not in your message bus roster, so nothing would read it. Check
    the name with nexus_bus_status who; an AI outside nexus is reachable once it is enabled in the fleet's
    nova-config.`, `src/sync/hub.cpp:1722-1725`). Case M3.
-4. **Wakes: at most 50 pending per author; a one-shot wake is removed when delivered; a timer is one record.**
-   `kMaxOpenPerAuthor = 50` (`src/sync/notes.h:35`), refusal text at `src/sync/notes.cpp:283-285`;
-   `wakeDelivered` erases a one-shot wake and moves a timer's due (`src/sync/notes.cpp:312-321`), called on delivery
-   (`src/server/drivers.cpp:3525-3528`). A timer set again with its key replaces itself
-   (`src/sync/notes.cpp:278-291`). Each delivery leaves one receipt key (`deliveryId`, `src/sync/notes.h:136-139`).
-   Cases W1, W2.
+4. **Wakes: a one-shot wake is removed when delivered; a timer is one record. At most 50 pending per author.**
+   W1 is v1.0.80's record (`6f6b54693`): the 51st timed message is refused
+   (`kMaxOpenPerAuthor = 50`, `src/sync/notes.cpp:283-284`). v2 has no such cap (row 3.9).
+   That difference is `overrides.json`, applied by the test. `cases.txt` is not edited to match v2.
+   This suite has no generator. `wakeDelivered` erases a one-shot wake and
+   moves a timer's due (`src/sync/notes.cpp` at the tag, 312-321), called on delivery
+   (`src/server/drivers.cpp:3525-3528`). A timer set again with its key replaces itself. Each delivery leaves one
+   receipt key (`deliveryId`, `src/sync/notes.h:136-139`). Cases W1, W2. M1 and M2 are unchanged.
 5. **Board: at most 50 open notes per author; a taken note's record is kept 30 days, then dropped.**
    `kMaxOpenPerAuthor` (`src/sync/notes.h:35`), refusal text at `src/sync/notes.cpp:510-512`, a taken note is not
    open (`tests/server/notes_test.cpp:222-227`); `kTakenKeptMs = 30 d` (`src/sync/notes.h:42-43`), dropped when
@@ -64,8 +66,7 @@ the bound at every checkpoint: M1 at 100, 500 and 1000 messages over 100 minutes
   (`src/server/drivers.cpp:3765-3766`); v2 does it in its tick (`app/bus/bus.cpp:1629`). Both drop at the same instant
   boundary (strictly after 30 days); the fixture ticks after each take so either placement passes. v1's quirk that an
   old taken note lingers until somebody takes another is not asserted.
-- **Refusal wording at the bounds is asserted exactly** (W1, B1): the bound is user-visible only through these
-  sentences.
+- **Refusal wording at the board bound is asserted exactly** (B1). W1 records v1.0.80's refusal of the 51st wake. `overrides.json` names the row 3.9 difference: v2 accepts it.
 - **Unknown-recipient wording is recorded above, not asserted**: it belongs to the send/addressing card; M3 checks
   only that nothing is kept.
 - **Receipt allowance 256 bytes** is about three times v1's receipt, so a v2 receipt with an id, stage, times and

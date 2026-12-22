@@ -38,10 +38,12 @@ namespace fs = std::filesystem;
 namespace {
 
 int g_failures = 0;
+int g_passes = 0;
 
 void report(bool ok, const std::string& what, const std::string& detail = "") {
     std::printf("  %s %s%s%s\n", ok ? "PASS" : "FAIL", what.c_str(), detail.empty() ? "" : ": ", detail.c_str());
-    if (!ok) ++g_failures;
+    if (ok) ++g_passes;
+    else ++g_failures;
 }
 
 std::string read_file(const fs::path& p) {
@@ -166,6 +168,7 @@ void check_permission_cases(const JsonValue& cases) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main() {
     const fs::path dir = ROW02_FIXTURE_DIR;
     JsonValue settings_v1, cases;
@@ -180,5 +183,6 @@ int main() {
     check_rule_cases(cases);
     check_permission_cases(cases);
     std::printf("%s: %d failure(s)\n", g_failures ? "FAIL" : "PASS", g_failures);
+    parity_line("v1_parity_row02", g_passes, g_failures);
     return g_failures ? 1 : 0;
 }

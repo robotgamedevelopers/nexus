@@ -199,6 +199,7 @@ void run_scenario(const JsonValue& sc, const fs::path& seeds, int* id) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: asked_parity_test <tests/fixtures/v1-parity/asked/cases.json>\n");
@@ -220,5 +221,6 @@ int main(int argc, char** argv) {
     doc.get_int("case_count", count);
     std::printf("nexus_asked v1 parity: %d passed, %d failed (%lld calls + 2 listing checks)\n", g_pass, g_fail,
                 static_cast<long long>(count));
+    parity_line("v1_parity_asked", g_pass, g_fail);
     return (g_fail == 0 && g_pass > 0) ? 0 : 1;
 }

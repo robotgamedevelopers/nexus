@@ -56,6 +56,7 @@ bool matches(const std::string& check, const std::string& got, const std::string
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main() {
     const std::string dir = ROW47_FIXTURE_DIR;
     bool ok = false;
@@ -91,5 +92,6 @@ int main() {
     }
     std::printf("row 47 inline math: %d of %d cases pass; %d differ from the fixture's v2_today column\n",
                 cases - failures, cases, surprises);
+    parity_line("v1_parity_row_47", cases - failures, failures);
     return cases > 0 && failures == 0 ? 0 : 1;
 }

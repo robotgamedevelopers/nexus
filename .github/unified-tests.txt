@@ -1,0 +1,19 @@
+# What .github/unified-tests.py holds the unified build to (v2-unified.yml's Linux legs; docs/ci-tiers.md, "What
+# v2-unified runs"). Changing a line here is a visible change to what a pull request runs.
+#
+# floor N: the fewest tests not labelled nightly the Linux unified build may register. The guard compares the build
+# with itself and cannot see a test the configure did not register; below this it fails. Set from #2166's run; raise
+# it as tests are added (one line), lower it only when tests are removed on purpose.
+floor 344
+#
+# nightly NAME: the only tests that may carry the label nightly (out of the pull request). A test labelled nightly that
+# is not listed fails the guard. The nine of 2026-12-22:
+nightly v2_full_stack_e2e_test
+nightly core_fs_torture_test
+nightly core_chaos_process_test
+nightly core_chaos_network_test
+nightly packaging_cutover_test
+nightly core_dst_torture
+nightly core_load_bench_quick
+nightly app_edges_identity_diff_100k
+nightly ui_kit_bench

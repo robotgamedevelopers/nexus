@@ -305,6 +305,7 @@ void migration(const JsonValue& fx) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     std::string root = ".";
     for (int i = 1; i + 1 < argc; ++i)
@@ -325,5 +326,6 @@ int main(int argc, char** argv) {
     migration(readFixture(root, "migration.json"));
 
     std::cout << "row 42: " << g_pass << " passed, " << g_fail << " failed\n";
+    parity_line("v1_parity_row42_dashboard_profiles", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

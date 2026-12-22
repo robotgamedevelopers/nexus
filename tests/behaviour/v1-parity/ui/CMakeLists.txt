@@ -7,4 +7,4 @@ target_compile_definitions(v1_parity_ui_test PRIVATE
     NEXUS_V1_PARITY_UI_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/ui/cases.json"
     NEXUS_V1_PARITY_UI_THEME_STAR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/views/theme.star")
 add_test(NAME v1_parity_ui COMMAND v1_parity_ui_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-set_tests_properties(v1_parity_ui PROPERTIES LABELS "behaviour;v1-parity")
+set_tests_properties(v1_parity_ui PROPERTIES LABELS "behaviour;v1-parity;v1-parity-not-run")

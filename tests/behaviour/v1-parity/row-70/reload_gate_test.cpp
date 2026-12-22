@@ -62,6 +62,7 @@ std::optional<std::pair<std::size_t, std::size_t>> directory(const std::vector<s
 // ---- end ADAPTER ----
 
 int failures = 0;
+int passes = 0;
 
 void fail(const std::string& what) {
     ++failures;
@@ -131,6 +132,7 @@ void reload_cases(const std::string& dir) {
 void directory_cases(const std::string& dir) {
     const auto table = rows(dir + "/code-directory.tsv");
     if (table.size() != 72) fail("code-directory.tsv: expected 72 cases, read " + std::to_string(table.size()));
+        else ++passes;
 #if !ROW70_HAVE_GATE
     if (!table.empty())
         fail("code-directory: v2 lacks the bounded CodeDirectory parse (module_directory) for " +
@@ -150,6 +152,7 @@ void directory_cases(const std::string& dir) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::printf("usage: %s <tests/fixtures/v1-parity/row-70>\n", argv[0]);
@@ -159,8 +162,10 @@ int main(int argc, char** argv) {
     directory_cases(argv[1]);
     if (failures) {
         std::printf("row70: %d failure(s)\n", failures);
+        parity_line("v1_parity_row70_reload_gate", passes, failures);
         return 1;
     }
     std::printf("row70:PASS reload gate and CodeDirectory parse match v1\n");
+    parity_line("v1_parity_row70_reload_gate", passes, failures);
     return 0;
 }

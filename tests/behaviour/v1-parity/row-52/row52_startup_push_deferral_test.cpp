@@ -109,6 +109,7 @@ bool read_cases(const std::string& path, std::vector<Step>* out, std::string* wh
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 3) {
         std::fprintf(stderr, "usage: row52_startup_push_deferral_test <cases.tsv> <scratch dir>\n");
@@ -159,5 +160,6 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("row52: %zu cases, %d failed\n", order.size(), failed);
+    parity_line("v1_parity_row52_startup_push_deferral", static_cast<long long>(order.size()) - failed, failed);
     return failed == 0 ? 0 : 1;
 }

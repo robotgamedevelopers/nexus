@@ -51,7 +51,7 @@ int child_wait_error(pid_t pid) {
 class PosixHandle final : public ProcessHandle {
 public:
     PosixHandle(pid_t pid, int in_fd, int out_fd)
-        : pid_(pid), in_fd_(in_fd), out_fd_(out_fd), reader_(proto::kMaxLineBytes) {}
+        : pid_(pid), in_fd_(in_fd), out_fd_(out_fd), reader_(proto::kMaxVendorLineBytes) {}
 
     ~PosixHandle() override {
         if (in_fd_ >= 0) ::close(in_fd_);
@@ -116,14 +116,13 @@ public:
             }
             const ssize_t n = ::read(out_fd_, buf, sizeof(buf));
             if (n > 0) {
-                std::vector<std::string> chunk_lines;
-                Status fs = reader_.feed(std::string_view(buf, static_cast<std::size_t>(n)), chunk_lines);
-                lines_out.insert(lines_out.end(), std::make_move_iterator(chunk_lines.begin()),
-                                 std::make_move_iterator(chunk_lines.end()));
-                if (!fs.is_ok()) {
-                    std::fprintf(stderr, "nexus drivers: discarded oversized stdout line (%s)\n",
-                                 fs.message().c_str());
-                }
+                // A line that passes kMaxVendorLineBytes is reported by take_oversized_lines and not held; the
+                // lines around it come through, and the driver manager decides what it means.
+                Status fs = reader_.scan(std::string_view(buf, static_cast<std::size_t>(n)), [&](std::string_view line) {
+                    lines_out.emplace_back(line);
+                    return Status::ok();
+                });
+                if (!fs.is_ok()) return fs;
                 continue;
             }
             if (n == 0) {
@@ -176,12 +175,7 @@ public:
     }
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
-    std::size_t take_dropped_oversized_lines() override {
-        const std::size_t total = reader_.dropped_oversized_lines();
-        const std::size_t delta = total - reported_dropped_;
-        reported_dropped_ = total;
-        return delta;
-    }
+    void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { reader_.take_oversized(out); }
 
     Status detach_for_handover(HandoverProcessState& out) override {
         if (pid_ <= 0 || reaped_) return Status::refused("cannot detach non-running POSIX driver");
@@ -192,7 +186,6 @@ public:
         if (!out.held_process) out.held_process = std::make_shared<std::unique_ptr<ProcessHandle>>();
         auto held = std::make_unique<PosixHandle>(pid_, in_fd_, out_fd_);
         held->reader_ = std::move(reader_);
-        held->reported_dropped_ = reported_dropped_;
         held->stdin_closing_ = stdin_closing_;
         *out.held_process = std::move(held);
         out.pid = static_cast<std::int64_t>(pid_);
@@ -249,7 +242,6 @@ private:
     std::optional<int> exit_status_;
     std::optional<int> exit_signal_;
     proto::LineReader reader_;
-    std::size_t reported_dropped_ = 0;
 };
 
 Status set_nonblocking(int fd) {

@@ -183,6 +183,7 @@ void missing(const char* group, const d::JsonValue* cases, const char* v1_does) 
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-16/cases.json>\n", argv[0]);
@@ -209,5 +210,6 @@ int main(int argc, char** argv) {
             "SHA-512 into harness-binaries/<harness>-<version>-<os>-<arch>/<program>");
 
     std::printf("row-16: %d passed, %zu failed\n", g_pass, g_fail.size());
+    parity_line("v1_parity_row16", g_pass, static_cast<long long>(g_fail.size()));
     return g_fail.empty() ? 0 : 1;
 }

@@ -174,6 +174,7 @@ void session_case(Harness h, const std::string& name, const JsonValue::Array& li
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : ROW04_FIXTURE;
     std::ifstream in(path, std::ios::binary);
@@ -224,5 +225,6 @@ int main(int argc, char** argv) {
     }
     std::printf("row-04: adapter %d/%zu cases as v1; %d session cases; %d of %d checks failed\n", adapter_pass,
                 cases.size(), session_cases, g_failures, g_checks);
+    parity_line("v1_parity_row_04", g_checks - g_failures, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

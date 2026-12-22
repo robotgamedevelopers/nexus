@@ -218,6 +218,7 @@ void runCase(const ViewsHost& host, const JsonValue& fixture, const JsonValue& c
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     std::string root = ".";
     for (int i = 1; i + 1 < argc; ++i)
@@ -236,8 +237,14 @@ int main(int argc, char** argv) {
         return 2;
     }
     const JsonArray& all = *field(fixture, "cases")->as_array();
-    for (const auto& c : all) runCase(host, fixture, c);
+    int case_pass = 0;
+    for (const auto& c : all) {
+        const int before = g_failures;
+        runCase(host, fixture, c);
+        if (g_failures == before) ++case_pass;
+    }
     std::cout << (g_failures ? "FAIL" : "PASS") << ": v1 parity row 38, " << all.size() << " cases, " << g_failures
               << " failures\n";
+    parity_line("v1_parity_row_38_session_menu_dots", case_pass, static_cast<long long>(all.size()) - case_pass);
     return g_failures ? 1 : 0;
 }

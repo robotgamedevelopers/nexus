@@ -242,6 +242,7 @@ void history_cases(const ViewsHost* cmd, const std::string& missing, const JsonV
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     std::string root, fixtures;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -289,5 +290,6 @@ int main(int argc, char** argv) {
     history_cases(cmd, missing, history);
 
     std::printf("row-35 views: %d passed, %d failed\n", g_pass, g_fail);
+    parity_line("v1_parity_row35_views", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

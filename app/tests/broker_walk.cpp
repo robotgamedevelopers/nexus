@@ -93,19 +93,6 @@ public:
     bool write_secret(std::string_view, std::string_view, std::string_view, std::string&) override { return true; }
 };
 
-class WalkSessionHost final : public SessionManagerHost {
-public:
-    bool saw_focus_steal = false;
-    bool saw_auto_close = false;
-    std::uint64_t next_id = 0;
-
-    SessionOpenResult open_secondary_session(const SessionOpenRequest& req) override {
-        if (req.focus_steal) saw_focus_steal = true;
-        if (req.auto_close_on_turn_end) saw_auto_close = true;
-        return SessionOpenResult{true, false, "sec-" + std::to_string(++next_id), ""};
-    }
-};
-
 std::string rec(const char* op, const CallerContext& c, std::size_t used, std::size_t audited,
                 const char* json_ai = "emma", bool is_exec = false, const char* target_dom = "robot",
                 bool want_mas = false, bool pq = true, bool had_secret = false, bool steal_focus = false,
@@ -171,7 +158,6 @@ int main(int argc, char** argv) {
     WalkTlsTransport tls;
     WalkVaultPrompt vault_prompt;
     WalkVaultStore vault_store;
-    WalkSessionHost session_host;
     MemoryAuditSink audit;
     BrokerConfig cfg;
     cfg.directory = dir;
@@ -180,7 +166,6 @@ int main(int argc, char** argv) {
     cfg.tls_transport = &tls;
     cfg.vault_prompt_host = &vault_prompt;
     cfg.vault_store = &vault_store;
-    cfg.session_host = &session_host;
     cfg.clock_ms = [&]() { return ++fake_ms; };
     McpServer server(std::move(cfg));
 
@@ -344,10 +329,10 @@ int main(int argc, char** argv) {
             a.set("brief", JsonValue::make_string("Check pressure."));
             params.set("arguments", std::move(a));
             req.set("params", std::move(params));
-            (void)server.handle_json(caller, dump_json(req));
+            if (server.handle_json(caller, dump_json(req)).find("unknown tool: nexus_session_open") == std::string::npos) return 1;
             ++used_calls;
             const auto snaps = audit.snapshot();
-            if (snaps.size() != used_calls || session_host.saw_focus_steal || session_host.saw_auto_close) return 1;
+            if (snaps.size() != used_calls) return 1;
             records.push_back(rec("session", caller, used_calls, snaps.size()));
         } else {
             const bool is_write = rng.below(2) == 1;

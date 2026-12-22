@@ -2,8 +2,7 @@
 # (tests/fixtures/v1-parity/child-batch). Added from the top level in the v2 UNIFIED build, after app/:
 #   add_subdirectory(tests/behaviour/v1-parity/child-batch)
 if(NOT TARGET nexus_app_broker OR NOT TARGET nexus_app_drivers_base)
-    message(STATUS "v1-parity child-batch: no nexus_app_broker or nexus_app_drivers_base target; test not built")
-    return()
+    message(FATAL_ERROR "v1-parity child-batch: nexus_app_broker and nexus_app_drivers_base are required")
 endif()
 
 add_executable(v1_parity_child_batch_test
@@ -20,4 +19,4 @@ else()
     target_compile_options(v1_parity_child_batch_test PRIVATE -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 endif()
 add_test(NAME v1_parity_child_batch COMMAND v1_parity_child_batch_test)
-set_tests_properties(v1_parity_child_batch PROPERTIES LABELS "v1-parity")
+set_tests_properties(v1_parity_child_batch PROPERTIES LABELS "v1-parity;v1-parity-expected-fail")

@@ -249,6 +249,7 @@ void switch_case(const JsonValue& c, const std::string& prompt) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main() {
     const JsonValue agents = load_fixture("agents-cases.json");
     for (const JsonValue& c : array_of(agents, "cases")) {
@@ -264,5 +265,6 @@ int main() {
                          str_of(c, "v2_note").c_str());
     }
     std::printf("row 17: %d passed, %d failed\n", g_passed, g_failed);
+    parity_line("v1_parity_row17", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
