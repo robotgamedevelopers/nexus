@@ -340,3 +340,18 @@ that someone else (Prax's author) has to answer, and it decides whether the resu
 - The display is 60 Hz; nothing here says how 120 Hz behaves beyond the work times.
 - v1's own window was not built and run for comparison (Han glyphs, frame cost).
 - No swap, no handover, no rescue view with the Prax window up.
+
+## The bench Mac afterwards
+
+- No sudo was used and nothing was installed. Every build held one slot of the CI pool
+  (`nova-reserve run --why rowan-window-tracer --dir /var/lib/nova-ci-builds`), niced. The app ran only as a
+  LaunchAgent of the tracer's own label, from the run's folder, with its own `--state-dir` and `--no-overlay`; the
+  agent was removed after each run and no process was left.
+- The working folder (`rowan-working/nexus-v2-window-tracer`: the tree, both build directories, the runs) was deleted
+  at the end.
+- One thing is left outside it: 27 crash reports named `rust-objcopy-2026-12-22-0312xx` to `-0314xx` in
+  `~/Library/Logs/DiagnosticReports`. The bench's Rust toolchain (`~/sdk/rust-1.98.1`) has a `rust-objcopy` that
+  cannot load `@rpath/libLLVM.dylib`, so every Rust strip step of the repository's own build aborts, cargo carries on
+  with a warning (`evidence/build-logs/build-v1-1.log`), and macOS writes a report. Their times are the tracer's two
+  from-scratch builds. They were left in place because the reports themselves do not name the build that caused them.
+  A CI job that compiles Rust without its cache will hit the same fault.
