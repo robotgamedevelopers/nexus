@@ -1,6 +1,7 @@
 // Seeded trace walk binding app/engine/models/EngineSeatStreams.tla to the real nexus::app::engine::SeatStreams (no
 // sockets, no real time, no engine): three connections at the model's tiny size (a line limit of 2, a kept head of 2,
-// a budget of 4, pipes of 2), peers that write "x" or a newline, shut their streams, read their answers or never do,
+// a budget of 4, pipes of 2), peers that write "x", a carriage return or a newline, shut their streams, read their
+// answers or never do,
 // and requests answered at once, later, small, or too large. Each step is taken on the real objects only when they
 // allow it, and the code's own state after it (every buffer, offset and flag, and both pipes) is recorded for TLC.
 //
@@ -35,6 +36,7 @@ struct Peer {
     bool reads = true;
     std::size_t calls = 0;  // requests whose answers come later
     bool open = true;
+    bool waited_on_calls = false;  // its stream ended while calls were open
 };
 
 class WalkHost final : public engine::SeatStreamHost {
@@ -62,11 +64,16 @@ public:
         return next_answer;
     }
     std::size_t open_calls(const engine::SeatStream& s) override { return peer(s).calls; }
-    std::string refusal_line(std::string_view, bool) override { return std::string(kOwed - 1u, 'e') + "\n"; }
+    std::string refusal_line(std::string_view, bool over_budget) override {
+        ++(over_budget ? refused_over_budget : refused_past_limit);
+        return std::string(kOwed - 1u, 'e') + "\n";
+    }
     std::string too_large_line(std::string_view) override { return std::string(kOwed - 1u, 'e') + "\n"; }
 
     std::string next_answer;
     bool dispatched = false;
+    std::size_t refused_over_budget = 0;  // requests passed over and refused at the budget
+    std::size_t refused_past_limit = 0;   // ... and past the line limit (at their newline, or at dispatch)
 
 private:
     std::array<Peer, kConns>& peers_;
@@ -76,7 +83,7 @@ std::string seq(const std::string& bytes) {
     std::string out = "<<";
     for (std::size_t i = 0; i < bytes.size(); ++i) {
         if (i > 0) out += ", ";
-        out += bytes[i] == '\n' ? "\"n\"" : "\"x\"";
+        out += bytes[i] == '\n' ? "\"n\"" : (bytes[i] == '\r' ? "\"r\"" : "\"x\"");
     }
     return out + ">>";
 }
@@ -86,6 +93,7 @@ const char* err_name(engine::SeatStream::Closed e) {
         case engine::SeatStream::Closed::no: return "no";
         case engine::SeatStream::Closed::peer: return "peer";
         case engine::SeatStream::Closed::stalled: return "stalled";
+        case engine::SeatStream::Closed::abandoned: return "abandoned";
     }
     return "no";
 }
@@ -110,6 +118,8 @@ int main(int argc, char** argv) {
     lim.reads_per_pump = 1;
     lim.lines_per_pump = 1;
     lim.always_queued_answer = 2;
+    lim.at_budget_dispatch_stop = 1;
+    lim.eof_wait_ms = 2;
     engine::SeatStreams streams(lim);
 
     std::array<Peer, kConns> peers{};
@@ -153,21 +163,23 @@ int main(int argc, char** argv) {
                     ", skip |-> " + walk::boolean(s.skipping) + ", over |-> " + walk::boolean(s.skip_over_budget) +
                     ", head |-> " + seq(s.skip_head) + ", tlen |-> " + std::to_string(s.tx.size()) +
                     ", toff |-> " + std::to_string(s.tx_off) + ", stall |-> " + std::to_string(s.stall_ms) +
-                    ", taken |-> " + std::to_string(s.taken) + ", eof |-> " + walk::boolean(s.eof) +
+                    ", taken |-> " + std::to_string(s.taken) + ", eofWait |-> " + std::to_string(s.eof_wait_ms) +
+                    ", eof |-> " + walk::boolean(s.eof) +
                     ", err |-> \"" + err_name(s.err) + "\"]";
             }
             conn += sep + last_conn[static_cast<std::size_t>(k)];
         }
         records.push_back(std::string("[op |-> \"") + op + "\", c |-> " + std::to_string(c + 1) + ", b |-> \"" +
-                          (b == '\n' ? "n" : "x") + "\", a |-> " + std::to_string(a) + ", open |-> " + open +
+                          (b == '\n' ? "n" : (b == '\r' ? "r" : "x")) + "\", a |-> " + std::to_string(a) + ", open |-> " + open +
                           ">>, calls |-> " + calls + ">>, inq |-> " + inq + ">>, outk |-> " + outk +
-                          ">>, shut |-> " + shut + ">>, written |-> " + written + ">>, conn |-> " + conn + ">>]");
+                          ">>, shut |-> " + shut + ">>, written |-> " + written + ">>, conn |-> " + conn +
+                          ">>, held |-> " + std::to_string(streams.held()) + "]");
     };
     emit("init", 0, 'x', 0);
 
     // What the walk reached (printed; the key ones are required).
-    std::size_t n_skip_limit = 0, n_skip_budget = 0, n_refused_at_dispatch = 0, n_replaced = 0, n_small_past = 0,
-                n_stall_close = 0, n_eof_close_after_calls = 0, n_eof_waited = 0;
+    std::size_t n_refused_at_dispatch = 0, n_replaced = 0, n_small_past = 0, n_stall_close = 0, n_abandoned = 0,
+                n_eof_close_after_calls = 0, n_eof_waited = 0;
 
     struct Choice {
         int kind;  // 0 write, 1 shut, 2 peer read, 3 flush, 4 read, 5 dispatch, 6 complete, 7 tick, 8 close
@@ -192,7 +204,7 @@ int main(int argc, char** argv) {
             if (streams.can_dispatch(i)) choices.push_back({5, c, 4});
             if (p.calls > 0) choices.push_back({6, c, 1});
             if (s.err == engine::SeatStream::Closed::no && !can_flush &&
-                ((s.pending_tx() > 0 && s.taken == 0) || s.stall_ms > 0 || s.taken > 0)) {
+                ((s.pending_tx() > 0 && s.taken == 0) || s.stall_ms > 0 || s.taken > 0 || (s.eof && p.calls > 0))) {
                 choices.push_back({7, c, 2});
             }
             if (streams.closable(host, i)) choices.push_back({8, c, 4});
@@ -213,7 +225,8 @@ int main(int argc, char** argv) {
         const std::size_t i = index_of(ch.c);
         switch (ch.kind) {
             case 0: {
-                const char b = rnd.below(3) == 0 ? '\n' : 'x';
+                const unsigned roll = rnd.below(8);
+                const char b = roll < 3 ? '\n' : (roll == 3 ? '\r' : 'x');
                 p.inq.push_back(b);
                 ++p.written;
                 emit("write", ch.c, b, 0);
@@ -232,20 +245,11 @@ int main(int argc, char** argv) {
                 emit("flush", ch.c, 'x', 0);
                 break;
             case 4: {
-                const bool was_skipping = streams.at(i).skipping;
-                const std::size_t held_before = streams.held();
-                const bool mid_before = streams.at(i).mid_line();
                 const engine::SeatStreams::Read r = streams.read_once(host, i);
                 if (r != engine::SeatStreams::Read::read && r != engine::SeatStreams::Read::eof) {
                     std::fprintf(stderr, "walk: read_once was allowed but did not read\n");
                     return 1;
                 }
-                const engine::SeatStream& s = streams.at(i);
-                if (!was_skipping && s.skipping) {
-                    if (s.skip_over_budget) ++n_skip_budget;
-                    else ++n_skip_limit;
-                }
-                if (r == engine::SeatStreams::Read::read && mid_before && held_before >= lim.budget) ++n_skip_budget;
                 emit("read", ch.c, 'x', 0);
                 break;
             }
@@ -255,16 +259,20 @@ int main(int argc, char** argv) {
                 host.next_answer = std::string(a, 'a');
                 host.dispatched = false;
                 const std::size_t tx_before = streams.at(i).pending_tx();
-                const std::size_t held_before = streams.held();
+                const std::size_t past_before = host.refused_past_limit;
                 const engine::SeatStreams::Line line = streams.dispatch_one(host, i);
-                if (line == engine::SeatStreams::Line::refused) ++n_refused_at_dispatch;
+                if (line == engine::SeatStreams::Line::refused) {
+                    ++n_refused_at_dispatch;
+                    host.refused_past_limit = past_before;  // counted here, not as a skip
+                }
                 if (line == engine::SeatStreams::Line::request && host.dispatched) {
                     if (a == 0) {
                         ++p.calls;
                     } else {
                         const std::size_t grew = streams.at(i).pending_tx() - tx_before;
                         if (grew == kOwed && a + 1u != kOwed) ++n_replaced;
-                        if (grew == a + 1u && held_before + a + 1u > lim.budget) ++n_small_past;
+                        // Admitted, and the endpoint is now past its budget: only the small-answer rule allows that.
+                        if (grew == a + 1u && streams.held() > lim.budget) ++n_small_past;
                     }
                 }
                 emit("dispatch", ch.c, 'x', a);
@@ -278,13 +286,14 @@ int main(int argc, char** argv) {
                 break;
             }
             case 7:
-                streams.tick(i, 1);
+                streams.tick(host, i, 1);
                 emit("tick", ch.c, 'x', 0);
                 break;
             case 8: {
                 const engine::SeatStream gone = streams.remove(i);
                 if (gone.err == engine::SeatStream::Closed::stalled) ++n_stall_close;
-                if (gone.err == engine::SeatStream::Closed::no && gone.eof) ++n_eof_close_after_calls;
+                if (gone.err == engine::SeatStream::Closed::abandoned) ++n_abandoned;
+                if (gone.err == engine::SeatStream::Closed::no && gone.eof && p.waited_on_calls) ++n_eof_close_after_calls;
                 p.open = false;
                 p.calls = 0;
                 emit("close", ch.c, 'x', 0);
@@ -298,22 +307,24 @@ int main(int argc, char** argv) {
             const Peer& q = peers[static_cast<std::size_t>(c)];
             const std::size_t k = index_of(c);
             if (q.open && k < streams.size() && streams.at(k).eof && q.calls > 0) {
+                peers[static_cast<std::size_t>(c)].waited_on_calls = true;
                 ++n_eof_waited;
-                break;
             }
         }
     }
 
+    const std::size_t n_skip_limit = host.refused_past_limit, n_skip_budget = host.refused_over_budget;
     std::fprintf(stderr,
-                 "walk: skips past the limit %zu, at the budget %zu, refused at dispatch %zu, answers replaced %zu, "
-                 "small answers past the budget %zu, stalled closes %zu, end-of-stream closes %zu, steps with an "
-                 "ended stream waiting on calls %zu\n",
+                 "walk: refused past the limit at their newline %zu, at the budget %zu, at dispatch %zu; answers "
+                 "replaced %zu, small answers past the budget %zu; stalled closes %zu, abandoned ended streams %zu, "
+                 "end-of-stream closes after waiting on calls %zu, steps with an ended stream waiting on calls %zu\n",
                  n_skip_limit, n_skip_budget, n_refused_at_dispatch, n_replaced, n_small_past, n_stall_close,
-                 n_eof_close_after_calls, n_eof_waited);
+                 n_abandoned, n_eof_close_after_calls, n_eof_waited);
     if (n_skip_limit == 0 || n_skip_budget == 0 || n_stall_close == 0 || n_eof_close_after_calls == 0 ||
         n_eof_waited == 0) {
-        std::fprintf(stderr, "walk: this seed did not reach a skip past the limit, one at the budget, a stalled close, "
-                             "an end-of-stream close and an ended stream waiting on its calls; choose another\n");
+        std::fprintf(stderr, "walk: this seed did not reach a refusal past the limit, one at the budget, a stalled "
+                             "close, an end-of-stream close after waiting on calls, and an ended stream waiting on its "
+                             "calls; choose another\n");
         return 1;
     }
     return walk::write(args.out, "EngineSeatStreamsTraceData", records, "TracePeerReads == " + peer_reads) ? 0 : 1;

@@ -14,10 +14,13 @@
 \*   "no_stall_close"   a peer that stopped reading is never closed
 \*   "off_by_one"       a line of exactly the limit is taken as past it (a read-boundary off by one)
 \*   "eof_cancels"      the end of a stream closes the connection with calls still running
+\*   "no_eof_ceiling"   an ended stream waits for its calls forever (a call with no deadline holds it: liveness)
+\*   "no_at_budget_stop" at the budget, a connection that is behind is still read and its requests still run, so the
+\*                      small answers and error lines that pass the bounds grow without limit (HeldBounded)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Conns, LineLimit, HeadBytes, StopReadTx, ConnTxCap, Budget, ReadChunk, CompactAt, StallLimit,
-          KernelCap, MaxWrites, AnswerSizes, AlwaysQueued, OwedSize, Fault
+          KernelCap, MaxWrites, AnswerSizes, AlwaysQueued, OwedSize, AtBudgetStop, EofWaitLimit, Fault
 
 VARIABLES st,         \* st[c]: the connection's buffers (SeatStream), plus two ghosts (skipTotal, wrong)
           inq,        \* bytes the peer wrote that the server has not read (its pipe, at most KernelCap)
@@ -30,13 +33,13 @@ VARIABLES st,         \* st[c]: the connection's buffers (SeatStream), plus two 
 
 vars == <<st, inq, written, shut, outk, peerReads, calls, cancelledAtEof>>
 
-Sym == {"x", "n"}
-Errs == {"no", "peer", "stalled", "too_long"}
+Sym == {"x", "r", "n"}   \* "r" is a carriage return: counted in a line's length, dropped before its newline
+Errs == {"no", "peer", "stalled", "abandoned", "too_long"}
 Min(a, b) == IF a <= b THEN a ELSE b
 Max(a, b) == IF a >= b THEN a ELSE b
 
 Fresh == [rx |-> <<>>, off |-> 0, pf |-> 0, skip |-> FALSE, over |-> FALSE, head |-> <<>>,
-          tlen |-> 0, toff |-> 0, stall |-> 0, taken |-> 0, eof |-> FALSE, err |-> "no", open |-> TRUE,
+          tlen |-> 0, toff |-> 0, stall |-> 0, taken |-> 0, eofWait |-> 0, eof |-> FALSE, err |-> "no", open |-> TRUE,
           skipTotal |-> 0, wrong |-> FALSE]
 
 PendRx(s) == Len(s.rx) - s.off
@@ -112,9 +115,13 @@ WantsRead(c) ==
     /\ s.open /\ ~s.eof /\ s.err = "no"
     /\ PendTx(s) < StopReadTx
     /\ ~(~MidLine(s) /\ LinesReady(s) /\ PendRx(s) >= LineLimit)
-    /\ IF Fault = "budget_deadlock" THEN HeldAll < Budget ELSE (MidLine(s) \/ HeldAll < Budget)
+    /\ IF Fault = "budget_deadlock" THEN HeldAll < Budget
+       ELSE (HeldAll < Budget \/ (MidLine(s) /\ (PendTx(s) <= AtBudgetStop \/ Fault = "no_at_budget_stop")))
 
-CanDispatch(c) == LET s == st[c] IN s.open /\ s.err = "no" /\ PendTx(s) < StopReadTx /\ LinesReady(s)
+CanDispatch(c) ==
+    LET s == st[c] IN
+    /\ s.open /\ s.err = "no" /\ PendTx(s) < StopReadTx /\ LinesReady(s)
+    /\ (Fault = "no_at_budget_stop" \/ ~(HeldAll >= Budget /\ PendTx(s) > AtBudgetStop))
 CanFlush(c) == LET s == st[c] IN s.open /\ s.err = "no" /\ PendTx(s) > 0 /\ outk[c] < KernelCap
 
 Closable(c) ==
@@ -183,15 +190,16 @@ Dispatch(c, a) ==
     /\ CanDispatch(c)
     /\ LET s == st[c]
            i == FirstN(SubSeq(s.rx, s.off + 1, s.pf))
-           len == i - 1
+           len == i - 1                                       \* measured to the newline, a "r" before it included
+           bare == IF len >= 1 /\ s.rx[s.off + len] = "r" THEN len - 1 ELSE len
            s1 == [s EXCEPT !.off = s.off + i]
            heldNow == HeldAll - HeldOf(s) + HeldOf(s1)
-           s2 == IF len = 0 THEN s1
+           s2 == IF bare = 0 THEN s1
                  ELSE IF len > LineLimit THEN QueueOwed(s1)
                  ELSE IF a = 0 THEN s1
                  ELSE QueueAnswer(s1, heldNow, a)
        IN /\ st' = [st EXCEPT ![c] = CompactRx(s2)]
-          /\ calls' = [calls EXCEPT ![c] = IF len > 0 /\ len <= LineLimit /\ a = 0 THEN @ + 1 ELSE @]
+          /\ calls' = [calls EXCEPT ![c] = IF bare > 0 /\ len <= LineLimit /\ a = 0 THEN @ + 1 ELSE @]
     /\ UNCHANGED <<inq, written, shut, outk, peerReads, cancelledAtEof>>
 
 \* answer: a later answer; dropped by a connection that is to be closed.
@@ -201,16 +209,23 @@ Complete(c, a) ==
     /\ st' = IF st[c].err = "no" THEN [st EXCEPT ![c] = QueueAnswer(st[c], HeldAll, a)] ELSE st
     /\ UNCHANGED <<inq, written, shut, outk, peerReads, cancelledAtEof>>
 
-\* tick, one unit of loop time, after a flush that could send nothing.
+\* tick, one unit of loop time, after a flush that could send nothing: the stopped-reader clock, then the wait of an
+\* ended stream for its open calls.
 Tick(c) ==
-    LET s == st[c] IN
+    LET s == st[c]
+        s1 == IF PendTx(s) > 0 /\ s.taken = 0
+              THEN [s EXCEPT !.stall = s.stall + 1, !.taken = 0,
+                             !.err = IF s.stall + 1 >= StallLimit /\ Fault # "no_stall_close" THEN "stalled" ELSE "no"]
+              ELSE [s EXCEPT !.stall = 0, !.taken = 0]
+        s2 == IF s1.err = "no" /\ s.eof /\ calls[c] > 0
+              THEN [s1 EXCEPT !.eofWait = s1.eofWait + 1,
+                              !.err = IF s1.eofWait + 1 >= EofWaitLimit /\ Fault # "no_eof_ceiling"
+                                      THEN "abandoned" ELSE "no"]
+              ELSE s1
+    IN
     /\ s.open /\ s.err = "no" /\ ~CanFlush(c)
-    /\ (PendTx(s) > 0 /\ s.taken = 0) \/ s.stall > 0 \/ s.taken > 0
-    /\ st' = [st EXCEPT ![c] =
-                IF PendTx(s) > 0 /\ s.taken = 0
-                THEN [s EXCEPT !.stall = s.stall + 1, !.taken = 0,
-                               !.err = IF s.stall + 1 >= StallLimit /\ Fault # "no_stall_close" THEN "stalled" ELSE "no"]
-                ELSE [s EXCEPT !.stall = 0, !.taken = 0]]
+    /\ (PendTx(s) > 0 /\ s.taken = 0) \/ s.stall > 0 \/ s.taken > 0 \/ (s.eof /\ calls[c] > 0)
+    /\ st' = [st EXCEPT ![c] = s2]
     /\ UNCHANGED <<inq, written, shut, outk, peerReads, calls, cancelledAtEof>>
 
 \* The owner closes it: calls still running on it are cancelled.
@@ -234,6 +249,14 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
+\* The server's own steps are weakly fair; the peers' are not (a peer may never read, never write again, and a call
+\* may never be answered).
+Fairness ==
+    \A c \in Conns :
+        /\ WF_vars(Flush(c)) /\ WF_vars(Read(c)) /\ WF_vars(Tick(c)) /\ WF_vars(Close(c))
+        /\ WF_vars(\E a \in ({0} \cup AnswerSizes) : Dispatch(c, a))
+LiveSpec == Spec /\ Fairness
+
 ----------------------------------------------------------------------------------------------------------------
 TypeOK ==
     /\ \A c \in Conns :
@@ -244,7 +267,7 @@ TypeOK ==
         /\ Len(inq[c]) <= KernelCap /\ outk[c] <= KernelCap
 
 \* The connection stays up for every request it reads: it is closed only by its peer, or for a stopped reader.
-ConnStaysUp == \A c \in Conns : st[c].err \in {"no", "peer", "stalled"}
+ConnStaysUp == \A c \in Conns : st[c].err \in {"no", "peer", "stalled", "abandoned"}
 
 \* No unfinished line is held past the limit: it is passed over, its head kept.
 PartialBounded == \A c \in Conns : st[c].open /\ ~st[c].skip => Len(st[c].rx) - st[c].pf <= LineLimit
@@ -258,10 +281,16 @@ StallBounded == \A c \in Conns : st[c].stall <= StallLimit
 \* The end of a stream closes a connection only once its calls are answered (v1's answer_each).
 EofAnswersFirst == ~cancelledAtEof
 
-\* What the endpoint holds stays near its budget: past it by at most one read, one line's limit, and the small
-\* answers and error lines owed for the requests read (one each).
+\* What the endpoint holds stays near its budget: past it by at most, for each connection, one read and a kept head
+\* (an unfinished line read at the budget), and what it may owe once behind: AtBudgetStop, one answer or error line
+\* that passes the bounds, and one more error line.
 HeldBounded ==
-    HeldAll <= Budget + ReadChunk + LineLimit + Cardinality(Conns) * MaxWrites * Max(OwedSize, AlwaysQueued)
+    HeldAll <= Budget + Cardinality(Conns) *
+                        (ReadChunk + HeadBytes + AtBudgetStop + Max(AlwaysQueued, OwedSize) + OwedSize)
 
-StallConstraint == \A c \in Conns : st[c].stall <= StallLimit + 1
+\* Liveness: once every peer has ended its stream, every connection closes, whether or not its peers read and its
+\* calls are answered.
+AllShutCloses == (\A c \in Conns : shut[c]) ~> (\A c \in Conns : ~st[c].open)
+
+StallConstraint == \A c \in Conns : st[c].stall <= StallLimit + 1 /\ st[c].eofWait <= EofWaitLimit + 1
 =================================================================================================================

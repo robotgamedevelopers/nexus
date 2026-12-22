@@ -33,7 +33,8 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches ==
     LET r == Trace[cursor] IN
-    \A c \in Conns :
+    /\ HeldAll = r.held
+    /\ \A c \in Conns :
         /\ st[c].open = r.open[c]
         /\ calls[c] = r.calls[c]
         /\ inq[c] = r.inq[c]
@@ -45,6 +46,6 @@ Matches ==
             /\ st[c].rx = k.rx /\ st[c].off = k.off /\ st[c].pf = k.pf
             /\ st[c].skip = k.skip /\ st[c].over = k.over /\ st[c].head = k.head
             /\ st[c].tlen = k.tlen /\ st[c].toff = k.toff
-            /\ st[c].stall = k.stall /\ st[c].taken = k.taken
+            /\ st[c].stall = k.stall /\ st[c].taken = k.taken /\ st[c].eofWait = k.eofWait
             /\ st[c].eof = k.eof /\ st[c].err = k.err
 =============================================================================================
