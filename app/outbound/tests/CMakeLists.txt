@@ -39,3 +39,20 @@ add_test(NAME app_outbound_walk_smoke
          COMMAND app_outbound_walk 1 400 ${walk_dir}/OutboundCallTraceData.tla
          WORKING_DIRECTORY ${walk_dir})
 set_tests_properties(app_outbound_walk_smoke PROPERTIES LABELS unit TIMEOUT 30)
+
+# nexus_mail's sessions, mail reading and writing (part 2), against scripted IMAP and SMTP servers in the fake.
+outbound_test(app_outbound_mail_test outbound_mail_test.cpp unit)
+
+# The same walk over nexus_mail list sessions (a conversation: a read before the first send, sends after reads), with
+# a bound of 400 bytes (models/OutboundCallMailTrace.cfg).
+add_executable(app_outbound_mail_walk outbound_walk.cpp)
+target_compile_definitions(app_outbound_mail_walk PRIVATE ${outbound_test_definitions} OUTBOUND_WALK_MAIL=1)
+target_link_libraries(app_outbound_mail_walk PRIVATE nexus_app_outbound)
+target_include_directories(app_outbound_mail_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(app_outbound_mail_walk PRIVATE ${outbound_warnings})
+set(mail_walk_dir ${CMAKE_CURRENT_BINARY_DIR}/run/app_outbound_mail_walk_smoke)
+file(MAKE_DIRECTORY ${mail_walk_dir})
+add_test(NAME app_outbound_mail_walk_smoke
+         COMMAND app_outbound_mail_walk 1 400 ${mail_walk_dir}/OutboundCallTraceData.tla
+         WORKING_DIRECTORY ${mail_walk_dir})
+set_tests_properties(app_outbound_mail_walk_smoke PROPERTIES LABELS unit TIMEOUT 30)

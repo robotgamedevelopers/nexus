@@ -1,0 +1,888 @@
+// nexus application: nexus_mail's IMAP and SMTP sessions (mail.h).
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <string_view>
+
+#include "app/outbound/connection.h"
+#include "app/outbound/mail.h"
+#include "app/outbound/mime.h"
+
+namespace nexus::app::outbound {
+namespace {
+
+// v1 containsMoxSecretRef: a word MOX_ followed by a name character.
+bool contains_mox_ref(std::string_view s) {
+    std::size_t pos = 0;
+    while ((pos = s.find("MOX_", pos)) != std::string_view::npos) {
+        if (pos == 0 || (!std::isalnum(static_cast<unsigned char>(s[pos - 1])) && s[pos - 1] != '_')) {
+            const std::size_t after = pos + 4;
+            if (after < s.size() && (std::isalnum(static_cast<unsigned char>(s[after])) || s[after] == '_')) return true;
+        }
+        pos += 4;
+    }
+    return false;
+}
+
+bool valid_uid(std::string_view uid) {
+    if (uid.empty() || uid.size() > 20) return false;
+    for (const char c : uid) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
+// v1 isValidEmailRecipient.
+bool valid_recipient(std::string_view s) {
+    if (s.size() < 3 || s.size() > 254 || mime::has_header_break(s)) return false;
+    for (const char c : s) {
+        if (c == ' ' || c == ',' || c == ';' || c == '<' || c == '>' || c == '"' || c == '\\') return false;
+    }
+    const auto at = s.find('@');
+    if (at == std::string_view::npos || at == 0 || at + 1 >= s.size() || s.find('@', at + 1) != std::string_view::npos) {
+        return false;
+    }
+    const std::string_view dom = s.substr(at + 1);
+    return dom.find('.') != std::string_view::npos && dom.front() != '.' && dom.back() != '.' &&
+           dom.find("..") == std::string_view::npos;
+}
+
+bool valid_host(std::string_view s) {
+    if (s.empty() || s.size() > 253) return false;
+    for (const unsigned char c : s) {
+        if (!std::isalnum(c) && c != '-' && c != '.') return false;
+    }
+    return true;
+}
+
+// v1 cleanOneLine.
+std::string clean_one_line(std::string_view s) {
+    std::string out;
+    for (const unsigned char c : s) {
+        if (c < 0x20u || c == 0x7Fu) {
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+// v1 cleanMultiline: what the tool answers.
+std::string clean_multiline(std::string_view s) {
+    std::string out;
+    for (const unsigned char c : s) {
+        if (out.size() >= kMaxMailReplyBytes) break;
+        if ((c < 0x20u && c != '\n' && c != '\t') || c == 0x7Fu) continue;
+        out.push_back(static_cast<char>(c));
+    }
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return out;
+}
+
+std::string lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+// Lines and counted bytes from the server, through the connection, keeping at most its bound.
+class Wire {
+public:
+    explicit Wire(Connection& conn) : conn_(conn), buf_(16384) {}
+
+    std::optional<Stop> line(std::string& out) {
+        for (;;) {
+            const std::size_t nl = in_.find('\n', scan_);
+            if (nl != std::string::npos) {
+                std::size_t end = nl;
+                if (end > 0 && in_[end - 1] == '\r') --end;
+                out.assign(in_, 0, end);
+                in_.erase(0, nl + 1);
+                scan_ = 0;
+                return std::nullopt;
+            }
+            scan_ = in_.size();
+            if (auto stop = fill()) return stop;
+        }
+    }
+
+    std::optional<Stop> bytes(std::size_t n, std::string& out) {
+        while (in_.size() < n) {
+            if (auto stop = fill()) return stop;
+        }
+        out.assign(in_, 0, n);
+        in_.erase(0, n);
+        scan_ = 0;
+        return std::nullopt;
+    }
+
+private:
+    std::optional<Stop> fill() {
+        const std::size_t cap = conn_.max_bytes() + 1;
+        const std::size_t want = std::min(buf_.size(), cap > total_ ? cap - total_ : std::size_t(1));
+        IoResult r;
+        if (auto stop = conn_.read(buf_.data(), want, r)) return stop;
+        if (r.io == Io::closed) return Stop{Outcome::failed, "the server closed the connection"};
+        in_.append(reinterpret_cast<const char*>(buf_.data()), r.bytes);
+        total_ += r.bytes;
+        conn_.kept(total_);
+        if (total_ > conn_.max_bytes()) {
+            return Stop{Outcome::too_large,
+                        "the server's answers are larger than " + std::to_string(conn_.max_bytes()) + " bytes"};
+        }
+        return std::nullopt;
+    }
+
+    Connection& conn_;
+    std::vector<std::uint8_t> buf_;
+    std::string in_;
+    std::size_t scan_ = 0;
+    std::size_t total_ = 0;
+};
+
+std::optional<Stop> send_text(Connection& conn, const std::string& text) {
+    return conn.send(reinterpret_cast<const std::uint8_t*>(text.data()), text.size(), true);
+}
+
+// ---- IMAP (RFC 9051 / 3501): tagged commands, untagged answers with their literals ----
+
+struct Untagged {
+    std::string text;                   // the answer, each literal left as {n}
+    std::vector<std::string> literals;  // the literals' bytes, in order
+};
+
+struct Tagged {
+    std::string status;  // OK, NO, BAD
+    std::string text;
+};
+
+// The size of a literal that ends `line` ({n} or {n+}), or -1.
+long long literal_size(std::string_view line) {
+    if (line.empty() || line.back() != '}') return -1;
+    const std::size_t open = line.rfind('{');
+    if (open == std::string_view::npos) return -1;
+    std::string_view digits = line.substr(open + 1, line.size() - open - 2);
+    if (!digits.empty() && digits.back() == '+') digits.remove_suffix(1);
+    if (digits.empty() || digits.size() > 12) return -1;
+    long long n = 0;
+    for (const char c : digits) {
+        if (c < '0' || c > '9') return -1;
+        n = n * 10 + (c - '0');
+    }
+    return n;
+}
+
+class Imap {
+public:
+    Imap(Connection& conn, Wire& wire) : conn_(conn), wire_(wire) {}
+
+    std::string next_tag() { return "A" + std::to_string(++tag_); }
+
+    // Sends one command (already ending in CRLF) and reads to its tagged answer.
+    std::optional<Stop> command(const std::string& tag, const std::uint8_t* data, std::size_t size,
+                                std::vector<Untagged>& untagged, Tagged& done) {
+        untagged.clear();
+        if (auto stop = conn_.send(data, size, true)) return stop;
+        for (;;) {
+            std::string line;
+            if (auto stop = wire_.line(line)) return stop;
+            if (line.rfind(tag + " ", 0) == 0) {
+                const std::string rest = line.substr(tag.size() + 1);
+                const std::size_t sp = rest.find(' ');
+                done.status = rest.substr(0, sp);
+                done.text = sp == std::string::npos ? std::string() : rest.substr(sp + 1);
+                return std::nullopt;
+            }
+            if (line.rfind("* ", 0) != 0) continue;  // a continuation request or noise
+            Untagged u;
+            u.text = line;
+            for (long long n = literal_size(line); n >= 0; n = literal_size(line)) {
+                std::string lit;
+                if (auto stop = wire_.bytes(static_cast<std::size_t>(n), lit)) return stop;
+                u.literals.push_back(std::move(lit));
+                if (auto stop = wire_.line(line)) return stop;
+                u.text += line;
+            }
+            untagged.push_back(std::move(u));
+        }
+    }
+
+    std::optional<Stop> command(const std::string& text, std::vector<Untagged>& untagged, Tagged& done) {
+        const std::string tag = next_tag();
+        const std::string line = tag + " " + text + "\r\n";
+        return command(tag, reinterpret_cast<const std::uint8_t*>(line.data()), line.size(), untagged, done);
+    }
+
+private:
+    Connection& conn_;
+    Wire& wire_;
+    int tag_ = 0;
+};
+
+// v1 quote_folder (and imaplib's quoting of LOGIN's arguments).
+std::string imap_quote(std::string_view s) {
+    std::string out = "\"";
+    for (const char c : s) {
+        if (c == '\\' || c == '"') out.push_back('\\');
+        out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
+// v1 parse_flags.
+bool has_flag(std::string_view meta, std::string_view flag) {
+    const std::size_t at = meta.find("FLAGS");
+    if (at == std::string_view::npos) return false;
+    const std::size_t open = meta.find('(', at);
+    const std::size_t close = open == std::string_view::npos ? open : meta.find(')', open);
+    if (close == std::string_view::npos) return false;
+    std::string_view list = meta.substr(open + 1, close - open - 1);
+    while (!list.empty()) {
+        const std::size_t sp = list.find(' ');
+        const std::string_view tok = list.substr(0, sp);
+        if (tok == flag) return true;
+        if (sp == std::string_view::npos) break;
+        list.remove_prefix(sp + 1);
+    }
+    return false;
+}
+
+// The first untagged FETCH answer that carries a literal: its text (with FLAGS) and the literal.
+bool fetch_bytes(const std::vector<Untagged>& untagged, std::string& meta, std::string& bytes) {
+    for (const Untagged& u : untagged) {
+        if (u.text.find("FETCH") != std::string::npos && !u.literals.empty()) {
+            meta = u.text;
+            bytes = u.literals.front();
+            return true;
+        }
+    }
+    return false;
+}
+
+// One IMAP session: what list, read and reply's first half do inside it.
+class ImapSession {
+public:
+    ImapSession(TlsBackend& backend, SecretSource* secrets, const ClockMsFn& clock,
+                const HttpsClient::Observer& observer, const std::atomic<bool>& cancel, const MailAccount& account,
+                std::size_t bound, std::uint64_t timeout_ms)
+        : account_(account),
+          credential_(Credential{account.seat, account.secret_name, Credential::Into::header, "", "", ""}),
+          conn_(backend, secrets, clock, observer, cancel, timeout_ms, bound, credential_),
+          wire_(conn_),
+          imap_(conn_, wire_) {}
+
+    // Opens, reads the greeting, logs in and examines `folder` (read-only, as v1's select(readonly=True)).
+    std::optional<Stop> begin(const std::string& folder) {
+        if (auto stop = conn_.open(account_.host, account_.imap_port, account_.host)) return login_failed(*stop);
+        std::string greeting;
+        if (auto stop = wire_.line(greeting)) return login_failed(*stop);
+        if (greeting.rfind("* OK", 0) != 0 && greeting.rfind("* PREAUTH", 0) != 0) {
+            return Stop{Outcome::failed, "IMAP connection/login failed: " + clean_one_line(greeting)};
+        }
+        if (auto stop = login()) return stop;
+        std::vector<Untagged> untagged;
+        Tagged done;
+        if (auto stop = imap_.command("EXAMINE " + imap_quote(folder), untagged, done)) return stop;
+        if (done.status != "OK") return Stop{Outcome::failed, "Could not select folder " + mime::sanitize(folder)};
+        return std::nullopt;
+    }
+
+    Imap& imap() { return imap_; }
+    Connection& conn() { return conn_; }
+
+    // LOGOUT, as v1's finally: a failure to say it is no failure of the call.
+    std::optional<Stop> logout() {
+        const std::string line = imap_.next_tag() + " LOGOUT\r\n";
+        if (auto stop = send_text(conn_, line); stop && stop->outcome != Outcome::failed) return stop;
+        return std::nullopt;
+    }
+
+private:
+    std::optional<Stop> login_failed(const Stop& stop) const {
+        if (stop.outcome != Outcome::failed) return stop;
+        return Stop{Outcome::failed, "IMAP connection/login failed: " + stop.why};
+    }
+
+    std::optional<Stop> login() {
+        const vault::SecretBytes& password = conn_.secret();
+        std::size_t extra = 0;
+        for (std::size_t i = 0; i < password.size(); ++i) {
+            const std::uint8_t c = password.data()[i];
+            if (c == '\r' || c == '\n' || c == 0) {
+                return Stop{Outcome::failed, "IMAP connection/login failed: the credential holds a character an "
+                                             "IMAP LOGIN cannot carry"};
+            }
+            if (c == '\\' || c == '"') ++extra;
+        }
+        const std::string tag = imap_.next_tag();
+        const std::string head = tag + " LOGIN " + imap_quote(account_.address) + " \"";
+        vault::SecretBytes line(head.size() + password.size() + extra + 3);
+        std::uint8_t* at = line.data();
+        std::memcpy(at, head.data(), head.size());
+        at += head.size();
+        for (std::size_t i = 0; i < password.size(); ++i) {
+            const std::uint8_t c = password.data()[i];
+            if (c == '\\' || c == '"') *at++ = '\\';
+            *at++ = c;
+        }
+        std::memcpy(at, "\"\r\n", 3);
+        std::vector<Untagged> untagged;
+        Tagged done;
+        if (auto stop = imap_.command(tag, line.data(), line.size(), untagged, done)) return login_failed(*stop);
+        if (done.status != "OK") {
+            std::string why = "IMAP connection/login failed: " + clean_one_line(done.status + " " + done.text);
+            conn_.scrub(why);
+            return Stop{Outcome::failed, why};
+        }
+        return std::nullopt;
+    }
+
+    const MailAccount& account_;
+    std::optional<Credential> credential_;
+    Connection conn_;
+    Wire wire_;
+    Imap imap_;
+};
+
+// ---- SMTP (RFC 5321) submission ----
+
+struct Reply {
+    int code = 0;
+    std::vector<std::string> lines;  // the text of each line, after the code
+};
+
+template <typename ReadLine>
+std::optional<Stop> read_reply(ReadLine&& read_line, Reply& reply) {
+    reply = Reply{};
+    for (;;) {
+        std::string line;
+        if (auto stop = read_line(line)) return stop;
+        if (line.size() < 3 || !std::isdigit(static_cast<unsigned char>(line[0])) ||
+            !std::isdigit(static_cast<unsigned char>(line[1])) || !std::isdigit(static_cast<unsigned char>(line[2]))) {
+            return Stop{Outcome::failed, "SMTP send failed: malformed reply " + clean_one_line(line)};
+        }
+        reply.code = (line[0] - '0') * 100 + (line[1] - '0') * 10 + (line[2] - '0');
+        reply.lines.push_back(line.size() > 4 ? line.substr(4) : std::string());
+        if (line.size() < 4 || line[3] != '-') return std::nullopt;
+    }
+}
+
+std::string reply_words(const Reply& r) {
+    return std::to_string(r.code) + " " + clean_one_line(r.lines.empty() ? std::string() : r.lines.back());
+}
+
+bool offers(const Reply& ehlo, std::string_view keyword, std::string_view mechanism = {}) {
+    for (const std::string& line : ehlo.lines) {
+        const std::string l = lower(line);
+        const std::string k = lower(keyword);
+        if (l.rfind(k, 0) != 0) continue;
+        if (mechanism.empty()) return l.size() == k.size() || l[k.size()] == ' ' || l[k.size()] == '=';
+        std::string rest = " " + l.substr(k.size()) + " ";
+        for (char& c : rest) {
+            if (c == '=') c = ' ';
+        }
+        if (rest.find(" " + lower(mechanism) + " ") != std::string::npos) return true;
+    }
+    return false;
+}
+
+// STARTTLS on the plain connection (v1: smtplib's ehlo, starttls): the greeting, EHLO, STARTTLS and its 220.
+BeforeTls starttls(const std::string& helo) {
+    return [helo](PlainStream& plain, std::uint64_t deadline, const std::atomic<bool>& cancel, std::string& why) {
+        std::string in;
+        std::vector<std::uint8_t> buf(4096);
+        auto read_line = [&](std::string& out) -> std::optional<Stop> {
+            for (;;) {
+                const std::size_t nl = in.find('\n');
+                if (nl != std::string::npos) {
+                    out.assign(in, 0, nl > 0 && in[nl - 1] == '\r' ? nl - 1 : nl);
+                    in.erase(0, nl + 1);
+                    return std::nullopt;
+                }
+                if (in.size() > 65536) return Stop{Outcome::failed, "SMTP send failed: a reply line is too long"};
+                const IoResult r = plain.read(buf.data(), buf.size(), deadline, cancel);
+                if (r.io != Io::ok || r.bytes == 0) {
+                    return Stop{Outcome::failed, "SMTP send failed: " + (r.error.empty() ? std::string("closed") : r.error)};
+                }
+                in.append(reinterpret_cast<const char*>(buf.data()), std::min(r.bytes, buf.size()));
+            }
+        };
+        auto say = [&](const std::string& text) -> bool {
+            std::size_t off = 0;
+            while (off < text.size()) {
+                const IoResult r = plain.write(reinterpret_cast<const std::uint8_t*>(text.data()) + off,
+                                               text.size() - off, deadline, cancel);
+                if (r.io != Io::ok || r.bytes == 0) return false;
+                off += r.bytes;
+            }
+            return true;
+        };
+        Reply reply;
+        if (auto stop = read_reply(read_line, reply)) { why = stop->why; return false; }
+        if (reply.code != 220) { why = "SMTP send failed: " + reply_words(reply); return false; }
+        if (!say("EHLO " + helo + "\r\n")) { why = "SMTP send failed: could not send EHLO"; return false; }
+        if (auto stop = read_reply(read_line, reply)) { why = stop->why; return false; }
+        if (reply.code != 250) { why = "SMTP send failed: EHLO: " + reply_words(reply); return false; }
+        if (!offers(reply, "STARTTLS")) { why = "SMTP send failed: the server does not offer STARTTLS"; return false; }
+        if (!say("STARTTLS\r\n")) { why = "SMTP send failed: could not send STARTTLS"; return false; }
+        if (auto stop = read_reply(read_line, reply)) { why = stop->why; return false; }
+        if (reply.code != 220) { why = "SMTP send failed: STARTTLS: " + reply_words(reply); return false; }
+        if (!in.empty()) { why = "SMTP send failed: bytes after STARTTLS's answer"; return false; }
+        return true;
+    };
+}
+
+class SmtpSession {
+public:
+    SmtpSession(TlsBackend& backend, SecretSource* secrets, const ClockMsFn& clock,
+                const HttpsClient::Observer& observer, const std::atomic<bool>& cancel, const MailAccount& account,
+                std::size_t bound, std::uint64_t timeout_ms)
+        : account_(account),
+          credential_(Credential{account.seat, account.secret_name, Credential::Into::header, "", "", ""}),
+          conn_(backend, secrets, clock, observer, cancel, timeout_ms, bound, credential_),
+          wire_(conn_) {}
+
+    Connection& conn() { return conn_; }
+
+    // The whole submission: greeting (implicit TLS) or STARTTLS, EHLO, AUTH PLAIN, MAIL, RCPT, DATA, QUIT.
+    std::optional<Stop> submit(const std::vector<std::string>& to, const std::string& message) {
+        const std::string helo = account_.address.substr(account_.address.find('@') + 1);
+        const bool implicit = account_.smtp_port == 465;
+        if (auto stop = conn_.open(account_.host, account_.smtp_port, account_.host,
+                                   implicit ? BeforeTls{} : starttls(helo))) {
+            return failed(*stop);
+        }
+        auto read_line = [this](std::string& out) { return wire_.line(out); };
+        Reply reply;
+        if (implicit) {
+            if (auto stop = read_reply(read_line, reply)) return failed(*stop);
+            if (reply.code != 220) return Stop{Outcome::failed, "SMTP send failed: " + reply_words(reply)};
+        }
+        if (auto stop = exchange("EHLO " + helo, 250, reply)) return stop;
+        if (!offers(reply, "AUTH", "PLAIN")) {
+            return Stop{Outcome::failed, "SMTP send failed: the server offers no AUTH PLAIN"};
+        }
+        if (auto stop = auth()) return stop;
+        if (auto stop = exchange("MAIL FROM:<" + account_.address + ">", 250, reply)) return stop;
+        for (const std::string& r : to) {
+            if (auto stop = exchange("RCPT TO:<" + r + ">", 250, reply, 251)) return stop;
+        }
+        if (auto stop = exchange("DATA", 354, reply)) return stop;
+        const std::string data = mime::smtp_data(message);
+        if (auto stop = conn_.send(reinterpret_cast<const std::uint8_t*>(data.data()), data.size(), true)) {
+            return failed(*stop);
+        }
+        if (auto stop = read_reply(read_line, reply)) return failed(*stop);
+        if (reply.code != 250) return Stop{Outcome::failed, "SMTP send failed: DATA: " + reply_words(reply)};
+        // QUIT, as smtplib's close: a failure to say it is no failure of the call.
+        if (auto stop = send_text(conn_, "QUIT\r\n"); stop && stop->outcome != Outcome::failed) return stop;
+        return std::nullopt;
+    }
+
+private:
+    static std::optional<Stop> failed(const Stop& stop) {
+        if (stop.outcome != Outcome::failed) return stop;
+        return Stop{Outcome::failed, "SMTP send failed: " + stop.why};
+    }
+
+    std::optional<Stop> exchange(const std::string& command, int want, Reply& reply, int also = 0) {
+        if (auto stop = send_text(conn_, command + "\r\n")) return failed(*stop);
+        auto read_line = [this](std::string& out) { return wire_.line(out); };
+        if (auto stop = read_reply(read_line, reply)) return failed(*stop);
+        if (reply.code != want && (also == 0 || reply.code != also)) {
+            const std::string verb = command.substr(0, command.find_first_of(" :"));
+            return Stop{Outcome::failed, "SMTP send failed: " + verb + ": " + reply_words(reply)};
+        }
+        return std::nullopt;
+    }
+
+    // AUTH PLAIN with base64("\0address\0password"), built and sent from wiped buffers.
+    std::optional<Stop> auth() {
+        const vault::SecretBytes& password = conn_.secret();
+        vault::SecretBytes raw(account_.address.size() + password.size() + 2);
+        raw.data()[0] = 0;
+        std::memcpy(raw.data() + 1, account_.address.data(), account_.address.size());
+        raw.data()[1 + account_.address.size()] = 0;
+        std::memcpy(raw.data() + 2 + account_.address.size(), password.data(), password.size());
+        vault::SecretBytes b64 = base64_secret(raw.data(), raw.size());
+        raw.clear();
+        static constexpr char kHead[] = "AUTH PLAIN ";
+        vault::SecretBytes line(sizeof(kHead) - 1 + b64.size() + 2);
+        std::memcpy(line.data(), kHead, sizeof(kHead) - 1);
+        std::memcpy(line.data() + sizeof(kHead) - 1, b64.data(), b64.size());
+        std::memcpy(line.data() + sizeof(kHead) - 1 + b64.size(), "\r\n", 2);
+        conn_.also_scrub(std::move(b64));
+        if (auto stop = conn_.send(line.data(), line.size(), true)) return failed(*stop);
+        line.clear();
+        Reply reply;
+        auto read_line = [this](std::string& out) { return wire_.line(out); };
+        if (auto stop = read_reply(read_line, reply)) return failed(*stop);
+        if (reply.code != 235) {
+            std::string why = "SMTP send failed: AUTH: " + reply_words(reply);
+            conn_.scrub(why);
+            return Stop{Outcome::failed, why};
+        }
+        return std::nullopt;
+    }
+
+    const MailAccount& account_;
+    std::optional<Credential> credential_;
+    Connection conn_;
+    Wire wire_;
+};
+
+MailAnswer answer_ok(std::string text) {
+    MailAnswer a;
+    a.outcome = Outcome::ok;
+    a.text = clean_multiline(mime::sanitize(text));
+    if (a.text.empty()) a.text = "ok";  // v1 runMailCommand
+    return a;
+}
+
+// Ends a session's connection and makes the answer.
+template <typename Session>
+MailAnswer end(Session& s, const std::optional<Stop>& stop, std::string text) {
+    std::string error = stop ? stop->why : std::string();
+    const Outcome outcome = stop ? stop->outcome : Outcome::ok;
+    s.conn().finish(outcome, error, {&text});
+    if (stop) {
+        MailAnswer a;
+        a.outcome = outcome;
+        a.error = clean_one_line(error).substr(0, 400);  // v1 extractFailureLine
+        return a;
+    }
+    return answer_ok(std::move(text));
+}
+
+bool valid_account(const MailAccount& a) {
+    return !a.seat.empty() && valid_recipient(a.address) && valid_host(a.host) && a.imap_port != 0 &&
+           a.smtp_port != 0 && a.secret_name.rfind("MOX_", 0) == 0 && a.secret_name.size() > 4;
+}
+
+std::string join(const std::vector<std::string>& v, std::string_view sep) {
+    std::string out;
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i > 0) out += sep;
+        out += v[i];
+    }
+    return out;
+}
+
+}  // namespace
+
+bool validate_mail_request(const MailRequest& req, std::string& why) {
+    why.clear();
+    if (contains_mox_ref(req.folder) || contains_mox_ref(req.uid) || contains_mox_ref(req.subject)) {
+        why = kMailCrossAiRefusal;
+        return false;
+    }
+    for (const auto& addr : req.to) {
+        if (contains_mox_ref(addr)) {
+            why = kMailCrossAiRefusal;
+            return false;
+        }
+    }
+    const std::string folder = req.folder.empty() ? std::string("INBOX") : req.folder;
+    if (folder.size() > kMaxMailFolderBytes || mime::has_header_break(folder)) {
+        why = "folder must be 1 to 128 printable characters without line breaks.";
+        return false;
+    }
+    auto check_to = [&]() {
+        for (const auto& addr : req.to) {
+            if (!valid_recipient(addr)) {
+                why = "each recipient in to must be a valid email address without header breaks.";
+                return false;
+            }
+        }
+        return true;
+    };
+    if (req.action == "list") {
+        if (!req.uid.empty() || !req.to.empty() || !req.subject.empty() || !req.body.empty()) {
+            why = "list takes only action, optional folder, and optional limit (1..50).";
+            return false;
+        }
+        if (req.limit < 1 || req.limit > 50) {
+            why = "limit must be an integer from 1 to 50.";
+            return false;
+        }
+        return true;
+    }
+    if (req.action == "read") {
+        if (!req.to.empty() || !req.subject.empty() || !req.body.empty()) {
+            why = "read takes only action, uid, and optional folder.";
+            return false;
+        }
+        if (!valid_uid(req.uid)) {
+            why = "read requires uid (1 to 20 digits).";
+            return false;
+        }
+        return true;
+    }
+    if (req.action == "send") {
+        if (!req.uid.empty()) {
+            why = "send takes only action, to, subject, and body.";
+            return false;
+        }
+        if (req.to.empty() || req.to.size() > kMaxMailRecipients) {
+            why = "send requires 1 to 20 recipient email addresses in to.";
+            return false;
+        }
+        if (!check_to()) return false;
+        if (req.subject.empty() || req.subject.size() > kMaxMailSubjectBytes || mime::has_header_break(req.subject)) {
+            why = "send requires subject (1 to 250 characters, no line breaks or control characters).";
+            return false;
+        }
+        if (req.body.empty() || req.body.size() > kMaxMailBodyBytes || req.body.find('\0') != std::string::npos) {
+            why = "send requires non-empty body (at most 64000 bytes, no NUL bytes).";
+            return false;
+        }
+        return true;
+    }
+    if (req.action == "reply") {
+        if (!valid_uid(req.uid)) {
+            why = "reply requires uid (1 to 20 digits).";
+            return false;
+        }
+        if (req.to.size() > kMaxMailRecipients) {
+            why = "to may hold at most 20 recipient email addresses.";
+            return false;
+        }
+        if (!check_to()) return false;
+        if (!req.subject.empty() &&
+            (req.subject.size() > kMaxMailSubjectBytes || mime::has_header_break(req.subject))) {
+            why = "subject must be at most 250 characters without line breaks or control characters.";
+            return false;
+        }
+        if (req.body.empty() || req.body.size() > kMaxMailBodyBytes || req.body.find('\0') != std::string::npos) {
+            why = "reply requires non-empty body (at most 64000 bytes, no NUL bytes).";
+            return false;
+        }
+        return true;
+    }
+    why = "Unknown action \"" + clean_one_line(req.action) + "\": use list, read, send, or reply.";
+    return false;
+}
+
+MailClient::MailClient(TlsBackend& backend, SecretSource* secrets, ClockMsFn clock, MailEnv env)
+    : backend_(backend), secrets_(secrets), clock_(std::move(clock)), env_(std::move(env)) {}
+
+MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, const MailRequest& req_in,
+                           const std::atomic<bool>& cancel) {
+    MailRequest req = req_in;
+    if (req.folder.empty()) req.folder = "INBOX";
+    MailAnswer refused;
+    refused.outcome = Outcome::refused;
+    if (!validate_mail_request(req, refused.error)) return refused;
+    if (ai.empty() || mime::has_header_break(ai) || !valid_account(account) || secrets_ == nullptr) {
+        refused.error = "Invalid Mox mailbox credential resolution.";
+        return refused;
+    }
+
+    if (req.action == "list") {
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, env_.timeout_ms);
+        if (auto stop = s.begin(req.folder)) return end(s, stop, {});
+        std::vector<Untagged> untagged;
+        Tagged done;
+        if (auto stop = s.imap().command("UID SEARCH ALL", untagged, done)) return end(s, stop, {});
+        if (done.status != "OK") return end(s, Stop{Outcome::failed, "IMAP SEARCH failed"}, {});
+        std::vector<std::string> uids;
+        for (const Untagged& u : untagged) {
+            if (u.text.rfind("* SEARCH", 0) != 0) continue;
+            std::string_view rest = std::string_view(u.text).substr(8);
+            while (!rest.empty()) {
+                while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+                const std::size_t sp = rest.find(' ');
+                const std::string_view tok = rest.substr(0, sp);
+                if (valid_uid(tok)) uids.emplace_back(tok);
+                if (sp == std::string_view::npos) break;
+                rest.remove_prefix(sp);
+            }
+        }
+        const std::size_t take = std::min(uids.size(), static_cast<std::size_t>(req.limit));
+        std::vector<std::string> lines = {kMailBanner};
+        if (take == 0) lines.push_back("(no messages in " + mime::sanitize(req.folder) + ")");
+        for (std::size_t i = 0; i < take; ++i) {
+            const std::string& u = uids[uids.size() - 1 - i];
+            if (auto stop = s.imap().command("UID FETCH " + u + " (FLAGS RFC822.HEADER)", untagged, done)) {
+                return end(s, stop, {});
+            }
+            std::string meta, raw;
+            if (done.status != "OK" || !fetch_bytes(untagged, meta, raw) || raw.empty()) continue;
+            const mime::Message hdr = mime::parse(raw);
+            const std::string subject = mime::has(hdr, "Subject") && !mime::get(hdr, "Subject").empty()
+                                            ? mime::get(hdr, "Subject") : std::string("(no subject)");
+            const std::string from = mime::get(hdr, "From").empty() ? std::string("unknown") : mime::get(hdr, "From");
+            lines.push_back("- uid=" + mime::sanitize(u) + (has_flag(meta, "\\Seen") ? "" : " *unread*") + " [" +
+                            mime::clean_header_value(mime::get(hdr, "Date")) + "] from=" +
+                            mime::clean_header_value(from) + " subject=" + mime::clean_header_value(subject));
+        }
+        if (auto stop = s.logout()) return end(s, stop, {});
+        return end(s, std::nullopt, join(lines, "\n"));
+    }
+
+    if (req.action == "read") {
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, env_.timeout_ms);
+        if (auto stop = s.begin(req.folder)) return end(s, stop, {});
+        std::vector<Untagged> untagged;
+        Tagged done;
+        if (auto stop = s.imap().command("UID FETCH " + req.uid + " (FLAGS RFC822)", untagged, done)) {
+            return end(s, stop, {});
+        }
+        if (done.status != "OK") return end(s, Stop{Outcome::failed, "Message uid=" + req.uid + " fetch failed"}, {});
+        std::string meta, raw;
+        if (!fetch_bytes(untagged, meta, raw) || raw.empty()) {
+            return end(s, Stop{Outcome::failed, "Message uid=" + req.uid + " not found"}, {});
+        }
+        const mime::Message msg = mime::parse(raw);
+        const mime::Body body = mime::extract_body(msg);
+        std::vector<std::string> lines = {kMailBanner, "UID: " + mime::sanitize(req.uid),
+                                          "From: " + mime::clean_header_value(mime::get(msg, "From")),
+                                          "To: " + mime::clean_header_value(mime::get(msg, "To"))};
+        if (!mime::get(msg, "Reply-To").empty()) {
+            lines.push_back("Reply-To: " + mime::clean_header_value(mime::get(msg, "Reply-To")));
+        }
+        if (!mime::get(msg, "Cc").empty()) lines.push_back("Cc: " + mime::clean_header_value(mime::get(msg, "Cc")));
+        lines.push_back("Date: " + mime::clean_header_value(mime::get(msg, "Date")));
+        const std::string subject = mime::get(msg, "Subject").empty() ? "(no subject)" : mime::get(msg, "Subject");
+        lines.push_back("Subject: " + mime::clean_header_value(subject));
+        if (!mime::get(msg, "Message-ID").empty()) {
+            lines.push_back("Message-ID: " + mime::clean_header_value(mime::get(msg, "Message-ID")));
+        }
+        if (!body.attachments.empty()) lines.push_back("Attachments: " + join(body.attachments, ", "));
+        lines.emplace_back();
+        lines.push_back(body.text.empty() ? std::string("(empty body)") : body.text);
+        if (auto stop = s.logout()) return end(s, stop, {});
+        return end(s, std::nullopt, join(lines, "\n"));
+    }
+
+    // send and reply: the message, then SMTP.
+    const std::string domain = account.address.substr(account.address.find('@') + 1);
+    mime::Outgoing out;
+    out.ai = ai;
+    out.address = account.address;
+    out.body = req.body;
+    out.date = mime::rfc5322_date(env_.unix_seconds ? env_.unix_seconds() : 0);
+    out.message_id = "<" + (env_.unique_token ? env_.unique_token() : std::string("nexus")) + "@" + domain + ">";
+    std::string orig_id;
+
+    if (req.action == "send") {
+        out.to = req.to;
+        out.subject = req.subject;
+    } else {
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, env_.timeout_ms);
+        if (auto stop = s.begin(req.folder)) return end(s, stop, {});
+        std::vector<Untagged> untagged;
+        Tagged done;
+        if (auto stop = s.imap().command("UID FETCH " + req.uid + " (RFC822.HEADER)", untagged, done)) {
+            return end(s, stop, {});
+        }
+        if (done.status != "OK") return end(s, Stop{Outcome::failed, "Message uid=" + req.uid + " fetch failed"}, {});
+        std::string meta, raw;
+        if (!fetch_bytes(untagged, meta, raw) || raw.empty()) {
+            return end(s, Stop{Outcome::failed, "Message uid=" + req.uid + " not found"}, {});
+        }
+        if (auto stop = s.logout()) return end(s, stop, {});
+        const MailAnswer imap_done = end(s, std::nullopt, {});
+        if (imap_done.outcome != Outcome::ok) return imap_done;
+
+        const mime::Message orig = mime::parse(raw);
+        out.to = req.to;
+        if (out.to.empty()) {
+            const std::string reply_to = mime::get(orig, "Reply-To");
+            out.to = mime::addresses(mime::decode_words(reply_to.empty() ? mime::get(orig, "From") : reply_to));
+            if (out.to.empty()) {
+                MailAnswer a;
+                a.error = "Original message uid=" + req.uid + " has no valid Reply-To/From address.";
+                return a;
+            }
+        }
+        out.subject = req.subject;
+        if (out.subject.empty()) {
+            const std::string orig_subject = mime::clean_header_value(mime::get(orig, "Subject"));
+            if (orig_subject.empty()) out.subject = "Re: (no subject)";
+            else if (lower(orig_subject).rfind("re:", 0) == 0) out.subject = orig_subject;
+            else out.subject = "Re: " + orig_subject;
+        }
+        orig_id = mime::clean_header_value(mime::get(orig, "Message-ID"));
+        const std::string orig_refs = mime::clean_header_value(mime::get(orig, "References"));
+        out.in_reply_to = orig_id;
+        out.references = orig_refs.empty() ? orig_id : (orig_id.empty() ? orig_refs : orig_refs + " " + orig_id);
+    }
+
+    if (mime::has_header_break(out.subject)) {
+        MailAnswer a;
+        a.error = "Header fields cannot contain control characters.";
+        return a;
+    }
+    for (const std::string& r : out.to) {
+        if (mime::has_header_break(r)) {
+            MailAnswer a;
+            a.error = "Recipient addresses cannot contain control characters.";
+            return a;
+        }
+    }
+    const std::string message = mime::build_ai_message(out);
+    SmtpSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, env_.timeout_ms);
+    if (auto stop = s.submit(out.to, message)) return end(s, stop, {});
+    const std::string from = mime::ai_from(ai, account.address);
+    if (req.action == "send") {
+        return end(s, std::nullopt,
+                   "Sent email from " + from + " to " + join(out.to, ", ") + " (Message-ID: " + out.message_id + ")");
+    }
+    return end(s, std::nullopt,
+               "Replied from " + from + " to " + join(out.to, ", ") + " (In-Reply-To: " +
+                   (orig_id.empty() ? std::string("none") : orig_id) + ", Message-ID: " + out.message_id + ")");
+}
+
+engine::AsyncJobSpec make_mail_job(MailClient& client, std::string ai, MailAccount account, MailRequest req,
+                                   JobOwner owner, std::uint64_t started_at_ms,
+                                   std::function<void(MailAnswer)> on_answer) {
+    struct Job {
+        std::string ai;
+        MailAccount account;
+        MailRequest req;
+        MailAnswer answer;
+    };
+    auto job = std::make_shared<Job>(Job{std::move(ai), std::move(account), std::move(req), {}});
+    auto answer = std::make_shared<std::function<void(MailAnswer)>>(std::move(on_answer));
+    const std::string tool = owner.tool_name;
+    const std::uint64_t timeout_ms = 2 * kMailTimeoutMs;
+
+    engine::AsyncJobSpec spec;
+    spec.ai_name = std::move(owner.ai_name);
+    spec.session_id = std::move(owner.session_id);
+    spec.conn = owner.conn;
+    spec.tool_name = std::move(owner.tool_name);
+    spec.started_at_ms = started_at_ms;
+    spec.deadline_ms = started_at_ms + timeout_ms;
+    spec.work = [&client, job](const std::atomic<bool>& cancel) {
+        job->answer = client.run(job->ai, job->account, job->req, cancel);
+        return std::string("ok");
+    };
+    spec.on_reply = [job, answer](std::string kind) {
+        if (kind == "ok") {
+            (*answer)(std::move(job->answer));
+            return;
+        }
+        MailAnswer ended;
+        ended.outcome = kind.rfind("TIMEOUT", 0) == 0 ? Outcome::timed_out
+                        : (kind.rfind("CANCELLED", 0) == 0 || kind.rfind("STOPPED", 0) == 0) ? Outcome::cancelled
+                                                                                             : Outcome::failed;
+        ended.error = std::move(kind);
+        (*answer)(std::move(ended));
+    };
+    spec.make_timeout_reply = [tool, timeout_ms]() {
+        return "TIMEOUT: " + tool + " timed out after " + std::to_string(timeout_ms) + " ms";
+    };
+    spec.make_cancel_reply = [tool]() { return "CANCELLED: " + tool + " was cancelled"; };
+    spec.make_stop_reply = [tool]() { return "STOPPED: the AI stopped while " + tool + " ran"; };
+    spec.make_error_reply = [tool](const std::string& err) { return "ERROR: " + tool + " failed: " + err; };
+    return spec;
+}
+
+}  // namespace nexus::app::outbound

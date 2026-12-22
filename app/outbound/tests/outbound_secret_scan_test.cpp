@@ -11,7 +11,9 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <vector>
 
+#include "app/outbound/mail.h"
 #include "app/outbound/outbound.h"
 #include "check.h"
 #include "fake_tls.h"
@@ -33,6 +35,9 @@ namespace {
 // Neither needle is on the heap, so the scan never finds its own copy.
 constexpr char kSecret[] = "scan-me-credential-0123456789-ABCDEFGHIJKLMNOPQRSTUV";
 constexpr char kSecretB64[] = "c2Nhbi1tZS1jcmVkZW50aWFsLTAxMjM0NTY3ODktQUJDREVGR0hJSktMTU5PUFFSU1RVVg==";
+// SMTP AUTH PLAIN's form: base64("\0emma@mail.example\0" + kSecret).
+constexpr char kSaslB64[] =
+    "AGVtbWFAbWFpbC5leGFtcGxlAHNjYW4tbWUtY3JlZGVudGlhbC0wMTIzNDU2Nzg5LUFCQ0RFRkdISUpLTE1OT1BRUlNUVVY=";
 
 std::atomic<long> g_hits{0};
 std::atomic<long> g_scanned{0};
@@ -48,7 +53,8 @@ bool contains(const unsigned char* p, std::size_t n, const char* needle, std::si
 void scan(const void* p, std::size_t n) {
     const auto* b = static_cast<const unsigned char*>(p);
     g_scanned.fetch_add(1, std::memory_order_relaxed);
-    if (contains(b, n, kSecret, sizeof(kSecret) - 1) || contains(b, n, kSecretB64, sizeof(kSecretB64) - 1)) {
+    if (contains(b, n, kSecret, sizeof(kSecret) - 1) || contains(b, n, kSecretB64, sizeof(kSecretB64) - 1) ||
+        contains(b, n, kSaslB64, sizeof(kSaslB64) - 1)) {
         g_hits.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -123,6 +129,40 @@ long run_one(const char* what, void (*setup)(fake::Backend&, std::uint64_t&, std
     return hits;
 }
 
+// One mail request with a fresh fake and client: the password is leased into the LOGIN or AUTH PLAIN line.
+long run_mail(const char* what, const ob::MailRequest& req, std::uint16_t smtp_port,
+              std::vector<std::string> responses, const char* plain = "") {
+    const long before = g_hits.load();
+    {
+        fake::Backend backend;
+        fake::Secrets secrets;
+        secrets.name = "MOX_EMMA";
+        secrets.value = kSecret;
+        backend.script.responses = std::move(responses);
+        backend.script.plain_response = plain;
+        backend.script.read_sizes = {5};
+        backend.script.write_max = 7;
+        std::atomic<bool> cancel{false};
+        ob::MailAccount account;
+        account.seat = "emma";
+        account.address = "emma@mail.example";
+        account.host = "mail.example";
+        account.smtp_port = smtp_port;
+        account.secret_name = "MOX_EMMA";
+        {
+            ob::MailClient client(backend, &secrets, [] { return std::uint64_t{0}; },
+                                  ob::MailEnv{[] { return std::int64_t{0}; }, [] { return std::string("t"); }});
+            const ob::MailAnswer answer = client.run("emma", account, req, cancel);
+            std::printf("outbound_secret_scan: mail %s: %s %s\n", what, ob::outcome_name(answer.outcome),
+                        answer.error.c_str());
+        }
+        backend.sent.wipe();
+    }
+    const long hits = g_hits.load() - before;
+    CHECK_MSG(hits == 0, std::string("mail ") + what + ": " + std::to_string(hits) + " freed block(s) held the credential");
+    return hits;
+}
+
 }  // namespace
 
 int main() {
@@ -169,6 +209,19 @@ int main() {
     run_one("chunked", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&) {
         b.script.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
     });
+    ob::MailRequest list;
+    list.action = "list";
+    run_mail("list", list, 465, {"* OK hi\r\nA1 OK\r\nA2 OK\r\n* SEARCH\r\nA3 OK\r\n"});
+    run_mail("login refused", list, 465, {"* OK hi\r\nA1 NO bad\r\n"});
+    ob::MailRequest send;
+    send.action = "send";
+    send.to = {"bob@y.org"};
+    send.subject = "s";
+    send.body = "b";
+    const std::string smtp = "250-x\r\n250 AUTH PLAIN\r\n235 ok\r\n250 ok\r\n250 ok\r\n354 go\r\n250 ok\r\n";
+    run_mail("send 465", send, 465, {"220 hi\r\n" + smtp});
+    run_mail("send 587", send, 587, {smtp}, "220 hi\r\n250 STARTTLS\r\n220 go\r\n");
+    run_mail("auth refused", send, 465, {"220 hi\r\n250 AUTH PLAIN\r\n535 no\r\n"});
     CHECK(g_scanned.load() > 0);
     return check::finish("outbound_secret_scan_test");
 #endif

@@ -1,0 +1,597 @@
+// nexus application: reading and writing Internet mail for nexus_mail (mime.h).
+#include "app/outbound/mime.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdio>
+
+namespace nexus::app::outbound::mime {
+namespace {
+
+constexpr int kMaxDepth = 16;  // nested multiparts followed; deeper parts are not read
+
+char lower_char(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
+
+std::string lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = lower_char(c);
+    return out;
+}
+
+bool ieq(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (lower_char(a[i]) != lower_char(b[i])) return false;
+    }
+    return true;
+}
+
+bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f'; }
+
+std::string_view trim(std::string_view s) {
+    while (!s.empty() && is_space(s.front())) s.remove_prefix(1);
+    while (!s.empty() && is_space(s.back())) s.remove_suffix(1);
+    return s;
+}
+
+int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+void put_utf8(std::string& out, std::uint32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+// Decodes one code point at s[i]; an invalid sequence is U+FFFD and one byte.
+std::uint32_t next_cp(std::string_view s, std::size_t& i) {
+    const unsigned char b = static_cast<unsigned char>(s[i]);
+    const std::size_t len = b < 0x80u ? 1 : (b & 0xE0u) == 0xC0u ? 2 : (b & 0xF0u) == 0xE0u ? 3 : (b & 0xF8u) == 0xF0u ? 4 : 0;
+    if (len == 0 || i + len > s.size()) {
+        ++i;
+        return 0xFFFDu;
+    }
+    std::uint32_t cp = len == 1 ? b : (b & (0x7Fu >> len));
+    for (std::size_t j = 1; j < len; ++j) {
+        const unsigned char c = static_cast<unsigned char>(s[i + j]);
+        if ((c & 0xC0u) != 0x80u) {
+            ++i;
+            return 0xFFFDu;
+        }
+        cp = (cp << 6) | (c & 0x3Fu);
+    }
+    if ((len == 2 && cp < 0x80u) || (len == 3 && cp < 0x800u) || (len == 4 && cp < 0x10000u) ||
+        (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu) {
+        ++i;
+        return 0xFFFDu;
+    }
+    i += len;
+    return cp;
+}
+
+std::string base64_decode(std::string_view in) {
+    std::string out;
+    std::uint32_t acc = 0;
+    int bits = 0;
+    for (const char c : in) {
+        int v = -1;
+        if (c >= 'A' && c <= 'Z') v = c - 'A';
+        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') v = c - '0' + 52;
+        else if (c == '+' || c == '-') v = 62;
+        else if (c == '/' || c == '_') v = 63;
+        else if (c == '=') break;
+        if (v < 0) continue;
+        acc = (acc << 6) | static_cast<std::uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((acc >> bits) & 0xFFu));
+        }
+    }
+    return out;
+}
+
+std::string qp_decode(std::string_view in, bool header) {
+    std::string out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        const char c = in[i];
+        if (header && c == '_') {
+            out.push_back(' ');
+        } else if (c == '=') {
+            if (i + 1 < in.size() && in[i + 1] == '\n') {
+                ++i;
+            } else if (i + 2 < in.size() && in[i + 1] == '\r' && in[i + 2] == '\n') {
+                i += 2;
+            } else if (i + 2 < in.size() && hex_value(in[i + 1]) >= 0 && hex_value(in[i + 2]) >= 0) {
+                out.push_back(static_cast<char>(hex_value(in[i + 1]) * 16 + hex_value(in[i + 2])));
+                i += 2;
+            } else {
+                out.push_back(c);
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string crlf_to_lf(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') continue;
+        out.push_back(s[i]);
+    }
+    return out;
+}
+
+std::string base64_encode(std::string_view in) {
+    static constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (std::size_t i = 0; i < in.size(); i += 3) {
+        const std::uint32_t v = (std::uint32_t(static_cast<unsigned char>(in[i])) << 16) |
+                                (i + 1 < in.size() ? std::uint32_t(static_cast<unsigned char>(in[i + 1])) << 8 : 0u) |
+                                (i + 2 < in.size() ? std::uint32_t(static_cast<unsigned char>(in[i + 2])) : 0u);
+        out.push_back(kB64[(v >> 18) & 63u]);
+        out.push_back(kB64[(v >> 12) & 63u]);
+        out.push_back(i + 1 < in.size() ? kB64[(v >> 6) & 63u] : '=');
+        out.push_back(i + 2 < in.size() ? kB64[v & 63u] : '=');
+    }
+    return out;
+}
+
+bool is_ascii(std::string_view s) {
+    for (const char c : s) {
+        if (static_cast<unsigned char>(c) >= 0x80u) return false;
+    }
+    return true;
+}
+
+// The parts of a multipart body, by its boundary (RFC 2046 5.1.1).
+std::vector<std::string_view> split_parts(std::string_view body, std::string_view boundary) {
+    std::vector<std::string_view> parts;
+    if (boundary.empty()) return parts;
+    const std::string delim = "--" + std::string(boundary);
+    std::size_t pos = 0;
+    std::size_t part_start = std::string_view::npos;
+    while (pos <= body.size()) {
+        std::size_t eol = body.find('\n', pos);
+        const std::size_t line_end = eol == std::string_view::npos ? body.size() : eol;
+        std::string_view line = body.substr(pos, line_end - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.substr(0, delim.size()) == delim) {
+            const std::string_view rest = trim(line.substr(delim.size()));
+            const bool close = rest.substr(0, 2) == "--";
+            if (rest.empty() || close) {
+                if (part_start != std::string_view::npos) {
+                    std::size_t end = pos;
+                    // The line break before a delimiter belongs to the delimiter.
+                    if (end > part_start && body[end - 1] == '\n') --end;
+                    if (end > part_start && body[end - 1] == '\r') --end;
+                    parts.push_back(body.substr(part_start, end - part_start));
+                }
+                if (close) return parts;
+                part_start = eol == std::string_view::npos ? body.size() : eol + 1;
+            }
+        }
+        if (eol == std::string_view::npos) break;
+        pos = eol + 1;
+    }
+    return parts;
+}
+
+std::string part_text(const Message& part) {
+    const std::string decoded = decode_transfer(part.body, get(part, "Content-Transfer-Encoding"));
+    return crlf_to_lf(to_utf8(decoded, param(get(part, "Content-Type"), "charset")));
+}
+
+void walk(const Message& m, int depth, std::vector<std::string>& plain, std::vector<std::string>& html,
+          std::vector<std::string>& attachments) {
+    const std::string type = media_type(get(m, "Content-Type"));
+    if (type.rfind("multipart/", 0) == 0) {
+        if (depth >= kMaxDepth) return;
+        for (const std::string_view raw : split_parts(m.body, param(get(m, "Content-Type"), "boundary"))) {
+            walk(parse(raw), depth + 1, plain, html, attachments);
+        }
+        return;
+    }
+    const std::string disposition_value = get(m, "Content-Disposition");
+    const std::string disposition = lower(trim(std::string_view(disposition_value).substr(0, disposition_value.find(';'))));
+    std::string filename = param(disposition_value, "filename");
+    if (filename.empty()) filename = param(get(m, "Content-Type"), "name");
+    if (disposition == "attachment" || !filename.empty()) {
+        attachments.push_back(clean_header_value(filename.empty() ? std::string("attachment") : filename));
+        return;
+    }
+    if (type == "text/plain") plain.push_back(part_text(m));
+    else if (type == "text/html") html.push_back(part_text(m));
+}
+
+std::string strip_tags(std::string_view html) {
+    std::string out;
+    out.reserve(html.size());
+    for (std::size_t i = 0; i < html.size(); ++i) {
+        if (html[i] == '<') {
+            const std::size_t close = html.find('>', i + 1);
+            if (close != std::string_view::npos && close > i + 1) {
+                out.push_back(' ');
+                i = close;
+                continue;
+            }
+        }
+        out.push_back(html[i]);
+    }
+    std::string collapsed;
+    collapsed.reserve(out.size());
+    for (const char c : out) {
+        if ((c == ' ' || c == '\t') && !collapsed.empty() && collapsed.back() == ' ') continue;
+        collapsed.push_back(c == '\t' ? ' ' : c);
+    }
+    return std::string(trim(collapsed));
+}
+
+}  // namespace
+
+Message parse(std::string_view raw) {
+    Message m;
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        std::size_t eol = raw.find('\n', pos);
+        const std::size_t line_end = eol == std::string_view::npos ? raw.size() : eol;
+        std::string_view line = raw.substr(pos, line_end - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        pos = eol == std::string_view::npos ? raw.size() : eol + 1;
+        if (line.empty()) {
+            m.body = std::string(raw.substr(pos));
+            return m;
+        }
+        if ((line.front() == ' ' || line.front() == '\t') && !m.headers.empty()) {
+            m.headers.back().value += " ";
+            m.headers.back().value += std::string(trim(line));
+            continue;
+        }
+        const std::size_t colon = line.find(':');
+        if (colon == std::string_view::npos || colon == 0) continue;  // not a header: skipped, as the parser defects
+        m.headers.push_back(Header{std::string(trim(line.substr(0, colon))), std::string(trim(line.substr(colon + 1)))});
+    }
+    return m;
+}
+
+std::string get(const Message& m, std::string_view name) {
+    for (const Header& h : m.headers) {
+        if (ieq(h.name, name)) return h.value;
+    }
+    return {};
+}
+
+bool has(const Message& m, std::string_view name) {
+    for (const Header& h : m.headers) {
+        if (ieq(h.name, name)) return true;
+    }
+    return false;
+}
+
+std::string param(std::string_view value, std::string_view name) {
+    std::size_t pos = value.find(';');
+    while (pos != std::string_view::npos) {
+        std::size_t next = pos + 1;
+        // A parameter ends at the next ; outside quotes.
+        bool quoted = false;
+        std::size_t end = next;
+        for (; end < value.size(); ++end) {
+            if (value[end] == '"' && (end == 0 || value[end - 1] != '\\')) quoted = !quoted;
+            if (value[end] == ';' && !quoted) break;
+        }
+        const std::string_view item = trim(value.substr(next, end - next));
+        const std::size_t eq = item.find('=');
+        if (eq != std::string_view::npos && ieq(trim(item.substr(0, eq)), name)) {
+            std::string_view v = trim(item.substr(eq + 1));
+            if (v.size() >= 2 && v.front() == '"' && v.back() == '"') {
+                std::string out;
+                for (std::size_t i = 1; i + 1 < v.size(); ++i) {
+                    if (v[i] == '\\' && i + 2 < v.size()) ++i;
+                    out.push_back(v[i]);
+                }
+                return decode_words(out);
+            }
+            return decode_words(v);
+        }
+        pos = end < value.size() ? end : std::string_view::npos;
+    }
+    return {};
+}
+
+std::string media_type(std::string_view content_type) {
+    const std::string_view t = trim(content_type.substr(0, content_type.find(';')));
+    return t.empty() ? std::string("text/plain") : lower(t);
+}
+
+std::string sanitize(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+        const std::uint32_t cp = next_cp(text, i);
+        if (cp < 0x20u && cp != '\n' && cp != '\t') out.push_back(' ');
+        else if (cp == 0x7Fu || (cp >= 0x80u && cp <= 0x9Fu) || cp == 0x2028u || cp == 0x2029u) continue;
+        else put_utf8(out, cp);
+    }
+    return out;
+}
+
+std::string decode_transfer(std::string_view body, std::string_view encoding) {
+    const std::string e = lower(trim(encoding));
+    if (e == "base64") return base64_decode(body);
+    if (e == "quoted-printable") return qp_decode(body, false);
+    return std::string(body);
+}
+
+std::string to_utf8(std::string_view bytes, std::string_view charset) {
+    const std::string c = lower(trim(charset));
+    std::string out;
+    out.reserve(bytes.size());
+    if (c == "iso-8859-1" || c == "iso8859-1" || c == "latin1" || c == "latin-1" || c == "windows-1252" ||
+        c == "cp1252" || c == "us-ascii" || c == "ascii") {
+        for (const char ch : bytes) put_utf8(out, static_cast<unsigned char>(ch));
+        return out;
+    }
+    for (std::size_t i = 0; i < bytes.size();) put_utf8(out, next_cp(bytes, i));
+    return out;
+}
+
+std::string decode_words(std::string_view raw) {
+    std::string out;
+    std::string pending_space;
+    bool last_was_word = false;
+    std::size_t i = 0;
+    while (i < raw.size()) {
+        if (raw.substr(i, 2) == "=?") {
+            const std::size_t q1 = raw.find('?', i + 2);
+            const std::size_t q2 = q1 == std::string_view::npos ? q1 : raw.find('?', q1 + 1);
+            const std::size_t end = q2 == std::string_view::npos ? q2 : raw.find("?=", q2 + 1);
+            if (end != std::string_view::npos && q2 == q1 + 2) {
+                std::string_view charset = raw.substr(i + 2, q1 - i - 2);
+                charset = charset.substr(0, charset.find('*'));  // RFC 2231 language
+                const char enc = lower_char(raw[q1 + 1]);
+                const std::string_view text = raw.substr(q2 + 1, end - q2 - 1);
+                if (enc == 'b' || enc == 'q') {
+                    if (!last_was_word) out += pending_space;
+                    pending_space.clear();
+                    out += to_utf8(enc == 'b' ? base64_decode(text) : qp_decode(text, true), charset);
+                    last_was_word = true;
+                    i = end + 2;
+                    continue;
+                }
+            }
+        }
+        if (raw[i] == ' ' || raw[i] == '\t') {
+            pending_space.push_back(raw[i]);
+            ++i;
+            continue;
+        }
+        out += pending_space;
+        pending_space.clear();
+        out.push_back(raw[i]);
+        last_was_word = false;
+        ++i;
+    }
+    out += pending_space;
+    return out;
+}
+
+std::string clean_header_value(std::string_view raw) {
+    if (raw.empty()) return {};
+    std::string s = sanitize(decode_words(raw));
+    for (char& c : s) {
+        if (c == '\n' || c == '\r') c = ' ';
+    }
+    return std::string(trim(s));
+}
+
+bool has_header_break(std::string_view s) {
+    for (const unsigned char c : s) {
+        if (c < 0x20u || c == 0x7Fu) return true;
+    }
+    return false;
+}
+
+Body extract_body(const Message& m) {
+    std::vector<std::string> plain, html;
+    Body out;
+    const std::string type = media_type(get(m, "Content-Type"));
+    if (type.rfind("multipart/", 0) == 0) {
+        walk(m, 0, plain, html, out.attachments);
+    } else if (type == "text/html") {
+        html.push_back(part_text(m));
+    } else {
+        plain.push_back(part_text(m));
+    }
+    std::string joined;
+    for (std::size_t i = 0; i < plain.size(); ++i) {
+        if (i > 0) joined += "\n";
+        joined += plain[i];
+    }
+    std::string body(trim(joined));
+    if (body.empty() && !html.empty()) {
+        std::string all;
+        for (std::size_t i = 0; i < html.size(); ++i) {
+            if (i > 0) all += "\n";
+            all += html[i];
+        }
+        body = strip_tags(all);
+    }
+    body = sanitize(body);
+    if (body.size() > kMaxReadBytes) {
+        std::size_t cut = kMaxReadBytes;
+        while (cut > 0 && (static_cast<unsigned char>(body[cut]) & 0xC0u) == 0x80u) --cut;
+        body.resize(cut);
+        body += "\n...(truncated)";
+    }
+    out.text = std::move(body);
+    return out;
+}
+
+std::vector<std::string> addresses(std::string_view value) {
+    std::vector<std::string> out;
+    std::string item;
+    int angle = 0, paren = 0;
+    bool quoted = false;
+    auto flush = [&]() {
+        std::string_view s = trim(item);
+        std::string addr;
+        const std::size_t lt = s.rfind('<');
+        const std::size_t gt = lt == std::string_view::npos ? lt : s.find('>', lt);
+        if (lt != std::string_view::npos && gt != std::string_view::npos) {
+            addr = std::string(trim(s.substr(lt + 1, gt - lt - 1)));
+        } else {
+            std::string bare;
+            int depth = 0;
+            for (const char c : s) {
+                if (c == '(') ++depth;
+                else if (c == ')' && depth > 0) --depth;
+                else if (depth == 0) bare.push_back(c);
+            }
+            addr = std::string(trim(bare));
+        }
+        if (addr.find('@') != std::string::npos && !has_header_break(addr) && addr.find(' ') == std::string::npos) {
+            out.push_back(addr);
+        }
+        item.clear();
+    };
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const char c = value[i];
+        if (c == '"' && (i == 0 || value[i - 1] != '\\')) quoted = !quoted;
+        else if (!quoted && c == '<') ++angle;
+        else if (!quoted && c == '>' && angle > 0) --angle;
+        else if (!quoted && c == '(') ++paren;
+        else if (!quoted && c == ')' && paren > 0) --paren;
+        if (c == ',' && !quoted && angle == 0 && paren == 0) {
+            flush();
+            continue;
+        }
+        item.push_back(c);
+    }
+    flush();
+    return out;
+}
+
+std::string rfc5322_date(std::int64_t unix_seconds) {
+    static constexpr std::array<const char*, 7> kDays = {"Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"};
+    static constexpr std::array<const char*, 12> kMonths = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    std::int64_t days = unix_seconds / 86400;
+    std::int64_t secs = unix_seconds % 86400;
+    if (secs < 0) {
+        secs += 86400;
+        --days;
+    }
+    const std::int64_t weekday = ((days % 7) + 7) % 7;
+    // Civil date from days since 1970-01-01 (H. Hinnant's days_from_civil, inverted).
+    const std::int64_t z = days + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const std::int64_t doe = z - era * 146097;
+    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    std::int64_t y = yoe + era * 400;
+    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const std::int64_t mp = (5 * doy + 2) / 153;
+    const std::int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    const std::int64_t mo = mp < 10 ? mp + 3 : mp - 9;
+    if (mo <= 2) ++y;
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%s, %02d %s %04d %02d:%02d:%02d -0000", kDays[static_cast<std::size_t>(weekday)],
+                  static_cast<int>(d), kMonths[static_cast<std::size_t>(mo - 1)], static_cast<int>(y),
+                  static_cast<int>(secs / 3600), static_cast<int>((secs / 60) % 60), static_cast<int>(secs % 60));
+    return buf;
+}
+
+std::string ai_from(std::string_view ai, std::string_view address) {
+    return "\"" + std::string(ai) + " (AI)\" <" + std::string(address) + ">";
+}
+
+std::string build_ai_message(const Outgoing& m) {
+    const std::string disclosure = "\n\n--\nSent by " + m.ai + ", an AI assistant in Nexus.";
+    const std::string marker = "Sent by " + m.ai + ", an AI assistant";
+    std::string body;
+    if (m.body.find(marker) != std::string::npos) {
+        body = m.body;
+    } else {
+        std::string_view b = m.body;
+        while (!b.empty() && b.back() == '\n') b.remove_suffix(1);
+        body = std::string(b) + disclosure + "\n";
+    }
+    if (body.empty() || body.back() != '\n') body += "\n";
+    body = crlf_to_lf(body);
+
+    std::string to;
+    for (std::size_t i = 0; i < m.to.size(); ++i) {
+        if (i > 0) to += ", ";
+        to += m.to[i];
+    }
+    const std::string subject = is_ascii(m.subject) ? m.subject : "=?utf-8?b?" + base64_encode(m.subject) + "?=";
+    std::string out = "From: " + ai_from(m.ai, m.address) + "\r\nTo: " + to + "\r\nSubject: " + subject +
+                      "\r\nDate: " + m.date + "\r\nMessage-ID: " + m.message_id +
+                      "\r\nAuto-Submitted: auto-generated\r\nX-AI-Agent: " + m.ai + " (Nexus AI)\r\n";
+    if (!m.in_reply_to.empty() && !has_header_break(m.in_reply_to)) out += "In-Reply-To: " + m.in_reply_to + "\r\n";
+    if (!m.references.empty() && !has_header_break(m.references)) out += "References: " + m.references + "\r\n";
+
+    bool seven_bit = is_ascii(body);
+    std::size_t line = 0;
+    for (const char c : body) {
+        line = c == '\n' ? 0 : line + 1;
+        if (line > 998) seven_bit = false;
+    }
+    out += "Content-Type: text/plain; charset=\"utf-8\"\r\n";
+    if (seven_bit) {
+        out += "Content-Transfer-Encoding: 7bit\r\nMIME-Version: 1.0\r\n\r\n";
+        for (const char c : body) {
+            if (c == '\n') out += "\r\n";
+            else out.push_back(c);
+        }
+    } else {
+        out += "Content-Transfer-Encoding: base64\r\nMIME-Version: 1.0\r\n\r\n";
+        const std::string encoded = base64_encode(body);
+        for (std::size_t i = 0; i < encoded.size(); i += 76) out += encoded.substr(i, 76) + "\r\n";
+    }
+    return out;
+}
+
+std::string smtp_data(std::string_view message) {
+    std::string out;
+    out.reserve(message.size() + 16);
+    bool line_start = true;
+    for (std::size_t i = 0; i < message.size(); ++i) {
+        const char c = message[i];
+        if (c == '\r' && i + 1 < message.size() && message[i + 1] == '\n') continue;
+        if (c == '\n') {
+            out += "\r\n";
+            line_start = true;
+            continue;
+        }
+        if (line_start && c == '.') out.push_back('.');
+        out.push_back(c);
+        line_start = false;
+    }
+    if (!line_start) out += "\r\n";
+    out += ".\r\n";
+    return out;
+}
+
+}  // namespace nexus::app::outbound::mime

@@ -1,6 +1,7 @@
 ----------------------------- MODULE OutboundCall -----------------------------
-\* One outbound HTTPS call (app/outbound/https_client.cpp, Run::go), one action per step the code reports to its
-\* observer: Dial, Handshake, Lease, Send, ReadTo, Finish; beside them the clock (Tick) and a cancel request.
+\* One outbound connection (app/outbound/connection.cpp: an HTTPS call, or one nexus_mail IMAP or SMTP session), one
+\* action per step the code reports to its observer: Dial, Handshake, Lease, Send, ReadTo, Finish; beside them the clock
+\* (Tick) and a cancel request. A conversation reads before it sends (a server's greeting) and sends again after reading.
 \*
 \* What it holds the code to:
 \*   - the credential is leased, and a request byte is sent, only after the handshake passed the post-quantum check;
@@ -89,9 +90,10 @@ Lease ==
     /\ secretHeld' = TRUE
     /\ UNCHANGED <<handshook, pqOk, sentAny, sentAll, received, outcome, now, cancelReq, errorHasSecret>>
 
-\* Some of the request went out; all says whether that was the last of it.
+\* Some of the request went out; all says whether that was the last of it. A conversation (a mail session) sends
+\* again after reading.
 Send(all) ==
-    /\ \/ phase \in {"verified", "leased", "sending"}
+    /\ \/ phase \in {"verified", "leased", "sending", "reading"}
        \/ Fault = "send-classical" /\ phase = "dialing" /\ handshook
     /\ Progress
     /\ sentAny' = TRUE
@@ -99,17 +101,18 @@ Send(all) ==
     /\ phase' = IF all THEN "reading" ELSE "sending"
     /\ UNCHANGED <<handshook, pqOk, secretHeld, received, outcome, now, cancelReq, errorHasSecret>>
 
-\* A read: the body kept grows by at most MaxChunk (the walk's largest read), and never past Bound + 1 (the code keeps
-\* no more). v is the body kept after it.
+\* A read: the answer kept grows by at most MaxChunk (the walk's largest read), and never past Bound + 1 (the code keeps
+\* no more). v is what is kept after it. A conversation reads the server's greeting before it sends anything.
 ReadTo(v) ==
-    /\ phase = "reading"
+    /\ phase \in {"verified", "leased", "reading"}
     /\ received <= Bound
     /\ Progress
     /\ v >= received
     /\ v <= received + MaxChunk
     /\ (Fault = "unbounded" \/ v <= Bound + 1)
     /\ received' = v
-    /\ UNCHANGED <<phase, handshook, pqOk, secretHeld, sentAny, sentAll, outcome, now, cancelReq, errorHasSecret>>
+    /\ phase' = "reading"
+    /\ UNCHANGED <<handshook, pqOk, secretHeld, sentAny, sentAll, outcome, now, cancelReq, errorHasSecret>>
 
 Finish(o) ==
     /\ phase # "done"

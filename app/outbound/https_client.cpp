@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "app/broker/policy.h"
+#include "app/outbound/connection.h"
 
 namespace nexus::app::outbound {
 namespace {
@@ -129,86 +130,6 @@ bool parse_url(std::string_view url, Target& t, std::string& why) {
     return true;
 }
 
-// JSON string escaping of a secret, without a copy outside the buffer it is written to.
-std::size_t json_escaped_size(const std::uint8_t* s, std::size_t n) {
-    std::size_t out = 0;
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::uint8_t c = s[i];
-        if (c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t' || c == '\b' || c == '\f') out += 2;
-        else if (c < 0x20u) out += 6;
-        else out += 1;
-    }
-    return out;
-}
-
-std::uint8_t* json_escape_into(std::uint8_t* at, const std::uint8_t* s, std::size_t n) {
-    static constexpr char kHex[] = "0123456789abcdef";
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::uint8_t c = s[i];
-        auto put2 = [&](char b) { *at++ = '\\'; *at++ = static_cast<std::uint8_t>(b); };
-        switch (c) {
-            case '"': put2('"'); break;
-            case '\\': put2('\\'); break;
-            case '\n': put2('n'); break;
-            case '\r': put2('r'); break;
-            case '\t': put2('t'); break;
-            case '\b': put2('b'); break;
-            case '\f': put2('f'); break;
-            default:
-                if (c < 0x20u) {
-                    *at++ = '\\'; *at++ = 'u'; *at++ = '0'; *at++ = '0';
-                    *at++ = static_cast<std::uint8_t>(kHex[c >> 4]);
-                    *at++ = static_cast<std::uint8_t>(kHex[c & 0x0Fu]);
-                } else {
-                    *at++ = c;
-                }
-        }
-    }
-    return at;
-}
-
-// Forms of a secret the scrub replaces: itself, its base64 (Basic and SASL PLAIN carry it so), its JSON escaping.
-// Each is built in a wiped buffer.
-void secret_forms(const vault::SecretBytes& secret, std::vector<vault::SecretBytes>& forms) {
-    forms.clear();
-    forms.emplace_back(secret.data(), secret.size());
-    static constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const std::size_t n = secret.size();
-    vault::SecretBytes b64(((n + 2) / 3) * 4);
-    const std::uint8_t* s = secret.data();
-    std::size_t o = 0;
-    for (std::size_t i = 0; i < n; i += 3) {
-        const std::uint32_t v = (std::uint32_t(s[i]) << 16) | (i + 1 < n ? std::uint32_t(s[i + 1]) << 8 : 0u) |
-                                (i + 2 < n ? std::uint32_t(s[i + 2]) : 0u);
-        b64.data()[o++] = static_cast<std::uint8_t>(kB64[(v >> 18) & 63u]);
-        b64.data()[o++] = static_cast<std::uint8_t>(kB64[(v >> 12) & 63u]);
-        b64.data()[o++] = static_cast<std::uint8_t>(i + 1 < n ? kB64[(v >> 6) & 63u] : '=');
-        b64.data()[o++] = static_cast<std::uint8_t>(i + 2 < n ? kB64[v & 63u] : '=');
-    }
-    forms.push_back(std::move(b64));
-    const std::size_t jn = json_escaped_size(s, n);
-    if (jn != n) {
-        vault::SecretBytes json(jn);
-        json_escape_into(json.data(), s, n);
-        forms.push_back(std::move(json));
-    }
-}
-
-// Replaces every form of the secret in `text` with <name>, in place (the text never held more than it shows).
-void scrub(std::string& text, const std::vector<vault::SecretBytes>& forms, std::string_view name) {
-    const std::string label = "<" + std::string(name) + ">";
-    for (const auto& form : forms) {
-        if (form.empty()) continue;
-        const std::string_view needle = form.view_utf8();
-        std::size_t at = 0;
-        while ((at = std::string_view(text).find(needle, at)) != std::string_view::npos) {
-            vault::wipe_memory(&text[at], needle.size());
-            text.replace(at, needle.size(), label);
-            at += label.size();
-        }
-    }
-}
-
 bool is_controlled_header(std::string_view name) {
     return ieq(name, "host") || ieq(name, "content-length") || ieq(name, "transfer-encoding") ||
            ieq(name, "connection") || ieq(name, "accept-encoding");
@@ -303,14 +224,14 @@ private:
     std::uint64_t remaining_ = 0;
 };
 
-// One call's run: the steps, each reported to the observer as the model's action.
+// One call's run over a Connection: the request, its framing and the answer's.
 class Run {
 public:
     Run(TlsBackend& backend, SecretSource* secrets, const ClockMsFn& clock, const HttpsClient::Observer& observer,
         const HttpsCall& call, const std::atomic<bool>& cancel)
-        : backend_(backend), secrets_(secrets), clock_(clock), observer_(observer), call_(call), cancel_(cancel) {
-        state_.bound = call.max_response_bytes;
-    }
+        : call_(call),
+          conn_(backend, secrets, clock, observer, cancel, call.timeout_ms, call.max_response_bytes, call.credential),
+          has_secrets_(secrets != nullptr) {}
 
     ~Run() { wipe(); }
 
@@ -318,76 +239,34 @@ public:
         std::string why;
         Target target;
         if (!check_request(target, why)) return finish(Outcome::refused, why);
-        deadline_ = now() + call_.timeout_ms;
-        step("dial", Phase::dialing);
-
-        TlsDial dial;
-        dial.host = target.host;
-        dial.port = target.port;
-        dial.groups = offered_groups();
-        dial.ciphers = offered_ciphers();
-        dial.deadline_ms = deadline_;
-        dial.cancel = &cancel_;
-        stream_ = backend_.connect(dial, why);
-        if (const auto late = stopped()) return finish(*late, stop_words(*late));
-        if (!stream_) return finish(Outcome::failed, "connect to " + target.host_header + " failed: " + why);
-
-        answer_.tls = stream_->negotiated();
-        state_.handshook = true;
-        std::string pq_why;
-        state_.pq_ok = broker::verify_pq_tls(answer_.tls, pq_why);
-        if (!state_.pq_ok) {
-            step("handshake", Phase::dialing);
-            return finish(Outcome::refused, pq_why + " (" + target.host_header + ")");
-        }
-        step("handshake", Phase::verified);
-
-        if (call_.credential) {
-            if (const auto late = stopped()) return finish(*late, stop_words(*late));
-            if (!lease(why)) return finish(Outcome::failed, why);
-            step("lease", Phase::leased);
-        }
-
+        if (auto stop = conn_.open(target.host, target.port, target.host_header)) return finish(stop->outcome, stop->why);
+        answer_.tls = conn_.tls();
+        if (call_.credential && !credential_fits(why)) return finish(Outcome::failed, why);
         if (!build_wire(target, why)) return finish(Outcome::failed, why);
-        if (const auto r = send(); r) return *r;
+        if (auto stop = conn_.send(wire_.data(), wire_.size(), true)) return finish(stop->outcome, stop->why);
+        wire_.clear();
         if (const auto r = receive(); r) return *r;
         return finish(Outcome::ok, {});
     }
 
 private:
-    std::uint64_t now() const { return clock_ ? clock_() : 0; }
-
-    std::optional<Outcome> stopped() const {
-        if (cancel_.load(std::memory_order_acquire)) return Outcome::cancelled;
-        if (now() >= deadline_) return Outcome::timed_out;
-        return std::nullopt;
-    }
-
-    std::string stop_words(Outcome o) const {
-        if (o == Outcome::cancelled) return "cancelled";
-        return "timed out after " + std::to_string(call_.timeout_ms) + " ms";
-    }
-
-    void step(const char* name, Phase phase) {
-        state_.step = name;
-        state_.phase = phase;
-        if (observer_) observer_(state_);
-    }
-
     bool check_request(Target& target, std::string& why) {
         if (!is_token(call_.method)) { why = "invalid HTTP method"; return false; }
         if (call_.timeout_ms == 0) { why = "a call needs a timeout"; return false; }
         if (!parse_url(call_.url, target, why)) return false;
-        for (const auto& [name, value] : call_.headers) {
-            if (!is_token(name) || !is_header_value(value)) {
-                why = "invalid header '" + (is_token(name) ? name : std::string("?")) + "'";
+        for (const auto& header : call_.headers) {
+            if (!is_token(header.first) || !is_header_value(header.second)) {
+                why = "invalid header '" + (is_token(header.first) ? header.first : std::string("?")) + "'";
                 return false;
             }
-            if (is_controlled_header(name)) { why = "header '" + name + "' is the client's own"; return false; }
+            if (is_controlled_header(header.first)) {
+                why = "header '" + header.first + "' is the client's own";
+                return false;
+            }
         }
         if (call_.credential) {
             const Credential& c = *call_.credential;
-            if (secrets_ == nullptr) { why = "no secret source for credential '" + c.name + "'"; return false; }
+            if (!has_secrets_) { why = "no secret source for credential '" + c.name + "'"; return false; }
             if (c.seat.empty() || c.name.empty()) { why = "a credential needs a seat and a name"; return false; }
             if (c.into == Credential::Into::header) {
                 if (!is_token(c.header) || !is_header_value(c.prefix) || is_controlled_header(c.header)) {
@@ -406,35 +285,28 @@ private:
         return true;
     }
 
-    bool lease(std::string& why) {
-        const Credential& c = *call_.credential;
-        std::string lease_why;
-        if (!secrets_->lease(c.seat, c.name, secret_, lease_why) || secret_.empty()) {
-            secret_.clear();
-            why = "credential '" + c.name + "' unavailable: " + (lease_why.empty() ? "empty" : lease_why);
-            return false;
-        }
-        state_.secret_held = true;
-        secret_forms(secret_, forms_);
-        if (c.into == Credential::Into::header) {
-            for (std::size_t i = 0; i < secret_.size(); ++i) {
-                const std::uint8_t b = secret_.data()[i];
-                if (b < 0x20u || b == 0x7Fu) {
-                    why = "credential '" + c.name + "' holds a character a header cannot carry";
-                    return false;
-                }
+    // A credential that goes in a header may hold no control character.
+    bool credential_fits(std::string& why) const {
+        if (call_.credential->into != Credential::Into::header) return true;
+        const vault::SecretBytes& secret = conn_.secret();
+        for (std::size_t i = 0; i < secret.size(); ++i) {
+            const std::uint8_t b = secret.data()[i];
+            if (b < 0x20u || b == 0x7Fu) {
+                why = "credential '" + call_.credential->name + "' holds a character a header cannot carry";
+                return false;
             }
         }
         return true;
     }
 
-    // The request, credential and all, in one buffer sized once and wiped when the call ends.
+    // The request, credential and all, in one buffer sized once and wiped once sent.
     bool build_wire(const Target& target, std::string& why) {
         const Credential* cred = call_.credential ? &*call_.credential : nullptr;
+        const vault::SecretBytes& secret = conn_.secret();
         const bool in_body = cred != nullptr && cred->into == Credential::Into::json_body;
         const std::size_t marker_at = in_body ? call_.body.find(cred->body_marker) : std::string::npos;
         const std::size_t body_size =
-            in_body ? call_.body.size() - cred->body_marker.size() + json_escaped_size(secret_.data(), secret_.size())
+            in_body ? call_.body.size() - cred->body_marker.size() + json_escaped_size(secret.data(), secret.size())
                     : call_.body.size();
         const bool has_body = body_size > 0 || call_.method == "POST" || call_.method == "PUT" ||
                               call_.method == "PATCH";
@@ -450,7 +322,7 @@ private:
         if (cred != nullptr && !in_body) cred_head = cred->header + ": " + cred->prefix;
 
         const std::size_t total = head.size() +
-                                  (cred != nullptr && !in_body ? cred_head.size() + secret_.size() + 2 : 0) + 2 +
+                                  (cred != nullptr && !in_body ? cred_head.size() + secret.size() + 2 : 0) + 2 +
                                   body_size;
         if (total > (std::size_t(1) << 30)) { why = "request too large"; return false; }
         wire_ = vault::SecretBytes(total);
@@ -459,58 +331,19 @@ private:
         put(head);
         if (cred != nullptr && !in_body) {
             put(cred_head);
-            std::memcpy(at, secret_.data(), secret_.size());
-            at += secret_.size();
+            std::memcpy(at, secret.data(), secret.size());
+            at += secret.size();
             put("\r\n");
         }
         put("\r\n");
         if (in_body) {
             put(std::string_view(call_.body).substr(0, marker_at));
-            at = json_escape_into(at, secret_.data(), secret_.size());
+            at = json_escape_into(at, secret.data(), secret.size());
             put(std::string_view(call_.body).substr(marker_at + cred->body_marker.size()));
         } else {
             put(call_.body);
         }
         return static_cast<std::size_t>(at - wire_.data()) == total;
-    }
-
-    std::optional<HttpsAnswer> send() {
-        std::size_t off = 0;
-        while (off < wire_.size()) {
-            if (const auto late = stopped()) return finish(*late, stop_words(*late));
-            const IoResult r = stream_->write(wire_.data() + off, wire_.size() - off, deadline_, cancel_);
-            if (const auto late = stopped()) return finish(*late, stop_words(*late));
-            if (r.io != Io::ok || r.bytes == 0) return finish(io_outcome(r.io), "sending failed: " + io_words(r));
-            off += std::min(r.bytes, wire_.size() - off);
-            state_.sent_any = true;
-            state_.sent_all = off == wire_.size();
-            step("send", state_.sent_all ? Phase::reading : Phase::sending);
-        }
-        wire_.clear();
-        return std::nullopt;
-    }
-
-    static Outcome io_outcome(Io io) {
-        switch (io) {
-            case Io::timed_out: return Outcome::timed_out;
-            case Io::cancelled: return Outcome::cancelled;
-            case Io::ok:
-            case Io::closed:
-            case Io::failed: return Outcome::failed;
-        }
-        return Outcome::failed;
-    }
-
-    static std::string io_words(const IoResult& r) {
-        if (!r.error.empty()) return r.error;
-        switch (r.io) {
-            case Io::ok: return "no progress";
-            case Io::closed: return "the peer closed the connection";
-            case Io::timed_out: return "timed out";
-            case Io::cancelled: return "cancelled";
-            case Io::failed: return "failed";
-        }
-        return "failed";
     }
 
     // Parses the head in head_; true when complete (or bad, with why set).
@@ -628,15 +461,14 @@ private:
         bool head_done = false, complete = false;
         std::vector<std::uint8_t> buf(16384);
         for (;;) {
-            if (const auto late = stopped()) return finish(*late, stop_words(*late));
             // Before the head is in, room for the rest of the head; after, for the rest of the bound.
             std::size_t want = buf.size();
             if (head_done && framing_ != Framing::chunked) {
                 const std::size_t cap = call_.max_response_bytes + 1;
                 want = std::min(want, cap > answer_.body.size() ? cap - answer_.body.size() : std::size_t(1));
             }
-            const IoResult r = stream_->read(buf.data(), want, deadline_, cancel_);
-            if (const auto late = stopped()) return finish(*late, stop_words(*late));
+            IoResult r;
+            if (auto stop = conn_.read(buf.data(), want, r)) return finish(stop->outcome, stop->why);
             if (r.io == Io::closed) {
                 if (!head_done) return finish(Outcome::failed, "the peer closed before a complete response head");
                 if (framing_ == Framing::close) complete = true;
@@ -644,8 +476,7 @@ private:
                 if (answer_.body.size() > call_.max_response_bytes) return too_large();
                 return std::nullopt;
             }
-            if (r.io != Io::ok || r.bytes == 0) return finish(io_outcome(r.io), "reading failed: " + io_words(r));
-            const std::string_view got(reinterpret_cast<const char*>(buf.data()), std::min(r.bytes, want));
+            const std::string_view got(reinterpret_cast<const char*>(buf.data()), r.bytes);
             bool bad = false;
             if (!head_done) {
                 head_.append(got.data(), got.size());
@@ -659,8 +490,7 @@ private:
                     vault::wipe_memory(head_.data(), head_.size());
                     head_.clear();
                     if (framing_ == Framing::length && length_ > call_.max_response_bytes) {
-                        state_.received = answer_.body.size();
-                        step("read", Phase::reading);
+                        conn_.kept(answer_.body.size());
                         return too_large();
                     }
                 }
@@ -668,8 +498,7 @@ private:
                 take_body(got, complete, bad);
             }
             if (bad) return finish(Outcome::failed, "malformed chunked body");
-            state_.received = answer_.body.size();
-            step("read", Phase::reading);
+            conn_.kept(answer_.body.size());
             if (answer_.body.size() > call_.max_response_bytes) return too_large();
             if (complete) return std::nullopt;
         }
@@ -682,12 +511,8 @@ private:
 
     void wipe() {
         wire_.clear();
-        secret_.clear();
-        forms_.clear();
         if (!head_.empty()) vault::wipe_memory(head_.data(), head_.size());
         head_.clear();
-        state_.secret_held = false;
-        stream_.reset();
     }
 
     HttpsAnswer finish(Outcome outcome, std::string why) {
@@ -698,30 +523,18 @@ private:
             answer_.error = std::move(why);
             answer_.body.clear();  // a call that is not ok has no answer to read
         }
-        if (call_.credential) {
-            scrub(answer_.error, forms_, call_.credential->name);
-            scrub(answer_.body, forms_, call_.credential->name);
-            for (auto& header : answer_.headers) scrub(header.second, forms_, call_.credential->name);
-        }
+        std::vector<std::string*> texts{&answer_.body};
+        for (auto& header : answer_.headers) texts.push_back(&header.second);
         wipe();
-        state_.outcome = outcome;
-        state_.error = answer_.error;
-        step("finish", Phase::done);
+        conn_.finish(outcome, answer_.error, std::move(texts));
         return std::move(answer_);
     }
 
     enum class Framing : std::uint8_t { none, length, chunked, close };
 
-    TlsBackend& backend_;
-    SecretSource* secrets_;
-    const ClockMsFn& clock_;
-    const HttpsClient::Observer& observer_;
     const HttpsCall& call_;
-    const std::atomic<bool>& cancel_;
-    std::uint64_t deadline_ = 0;
-    std::unique_ptr<TlsStream> stream_;
-    vault::SecretBytes secret_;
-    std::vector<vault::SecretBytes> forms_;
+    Connection conn_;
+    bool has_secrets_;
     vault::SecretBytes wire_;
     std::string head_;
     std::size_t head_scan_ = 0;
@@ -730,7 +543,6 @@ private:
     std::uint64_t body_seen_ = 0;
     ChunkedDecoder chunked_;
     HttpsAnswer answer_;
-    CallState state_;
 };
 
 }  // namespace

@@ -46,3 +46,11 @@ foreach(seed 1 2 3)
 endforeach()
 outbound_tlc(app_outbound_tlc_trace_faulty OutboundCallTrace OutboundCallTrace.cfg invariant PROPERTY Matches
              WALK app_outbound_walk DATA OutboundCallTraceData SEED 1 STEPS 400 FAULTY keep-secret)
+
+# The mail walk: nexus_mail list sessions over the same connection, checked by the same trace module at a bound of 400.
+foreach(seed 1 2 3)
+    outbound_tlc(app_outbound_tlc_mail_trace_${seed} OutboundCallTrace OutboundCallMailTrace.cfg pass
+                 WALK app_outbound_mail_walk DATA OutboundCallTraceData SEED ${seed} STEPS 400)
+endforeach()
+outbound_tlc(app_outbound_tlc_mail_trace_faulty OutboundCallTrace OutboundCallMailTrace.cfg invariant PROPERTY Matches
+             WALK app_outbound_mail_walk DATA OutboundCallTraceData SEED 1 STEPS 400 FAULTY keep-secret)

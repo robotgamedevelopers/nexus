@@ -30,6 +30,7 @@ struct Script {
     std::string connect_error = "connection refused";
     PqTlsSessionInfo tls = hybrid_tls();
     std::string response;                 // what the server sends
+    std::vector<std::string> responses;   // if set: what it sends on the first, second, ... connection
     bool close_at_end = true;             // after the response: closed (close_notify); else the read times out
     std::vector<std::size_t> read_sizes;  // the most bytes each read gives, cycled; empty: as many as asked
     std::size_t write_max = 0;            // the most bytes a write takes; 0: all
@@ -38,6 +39,8 @@ struct Script {
     std::string read_error;
     // Called at the start of every operation: "connect", "write", "read".
     std::function<void(const char* op)> on_op;
+    // What the server sends on the plain connection before the handshake (STARTTLS), when the dial asks for that.
+    std::string plain_response;
 };
 
 // What the server was sent, kept in a buffer reserved once and wiped when it goes (the secret-scan test reads it).
@@ -61,7 +64,8 @@ private:
 
 class Stream final : public TlsStream {
 public:
-    Stream(Script& script, Sent& sent, int& reads) : script_(script), sent_(sent), reads_(reads) {}
+    Stream(Script& script, const std::string& response, Sent& sent, int& reads)
+        : script_(script), response_(response), sent_(sent), reads_(reads) {}
 
     PqTlsSessionInfo negotiated() const override { return script_.tls; }
 
@@ -77,29 +81,54 @@ public:
         if (script_.on_op) script_.on_op("read");
         ++reads_;
         if (script_.read_io != Io::ok) return IoResult{script_.read_io, 0, script_.read_error};
-        if (at_ >= script_.response.size()) {
+        if (at_ >= response_.size()) {
             return script_.close_at_end ? IoResult{Io::closed, 0, {}} : IoResult{Io::timed_out, 0, "no answer"};
         }
-        std::size_t n = std::min(capacity, script_.response.size() - at_);
+        std::size_t n = std::min(capacity, response_.size() - at_);
         if (!script_.read_sizes.empty()) n = std::min(n, script_.read_sizes[next_++ % script_.read_sizes.size()]);
-        std::copy(script_.response.begin() + static_cast<std::ptrdiff_t>(at_),
-                  script_.response.begin() + static_cast<std::ptrdiff_t>(at_ + n), out);
+        std::copy(response_.begin() + static_cast<std::ptrdiff_t>(at_),
+                  response_.begin() + static_cast<std::ptrdiff_t>(at_ + n), out);
         at_ += n;
         return IoResult{Io::ok, n, {}};
     }
 
 private:
     Script& script_;
+    const std::string& response_;
     Sent& sent_;
     int& reads_;
     std::size_t at_ = 0;
     std::size_t next_ = 0;
 };
 
+// The plain connection before the handshake: the script's plain_response, and what was written to it.
+class Plain final : public nexus::app::outbound::PlainStream {
+public:
+    Plain(const std::string& response, std::string& sent) : response_(response), sent_(sent) {}
+    IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t, const std::atomic<bool>&) override {
+        sent_.append(reinterpret_cast<const char*>(data), size);
+        return IoResult{Io::ok, size, {}};
+    }
+    IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t, const std::atomic<bool>&) override {
+        if (at_ >= response_.size()) return IoResult{Io::closed, 0, {}};
+        const std::size_t n = std::min(capacity, response_.size() - at_);
+        std::copy(response_.begin() + static_cast<std::ptrdiff_t>(at_),
+                  response_.begin() + static_cast<std::ptrdiff_t>(at_ + n), out);
+        at_ += n;
+        return IoResult{Io::ok, n, {}};
+    }
+
+private:
+    const std::string& response_;
+    std::string& sent_;
+    std::size_t at_ = 0;
+};
+
 class Backend final : public TlsBackend {
 public:
     Script script;
     Sent sent;
+    std::string plain_sent;
     TlsDial last_dial;
     int connects = 0;
     int reads = 0;
@@ -114,7 +143,13 @@ public:
             why = script.connect_error;
             return nullptr;
         }
-        return std::make_unique<Stream>(script, sent, reads);
+        if (dial.before_tls) {
+            Plain plain(script.plain_response, plain_sent);
+            if (!dial.before_tls(plain, dial.deadline_ms, *dial.cancel, why)) return nullptr;
+        }
+        const std::size_t index = static_cast<std::size_t>(connects - 1);
+        const std::string& response = index < script.responses.size() ? script.responses[index] : script.response;
+        return std::make_unique<Stream>(script, response, sent, reads);
     }
 };
 

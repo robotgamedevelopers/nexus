@@ -9,12 +9,17 @@
 //
 //   outbound_walk SEED STEPS OUT.tla [--faulty-keep-secret]
 // --faulty-keep-secret records the credential as still held when a call ends: TLC must report Matches violated.
+//
+// Built with OUTBOUND_WALK_MAIL (app_outbound_mail_walk), each call is instead a nexus_mail list: an IMAP session that
+// reads the greeting before it sends, then sends after reading, over the same Connection; its bound is 400 bytes
+// (OutboundCallMailTrace.cfg), so that a session can get through its conversation.
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
 
+#include "app/outbound/mail.h"
 #include "app/outbound/outbound.h"
 #include "fake_tls.h"
 #include "walk.h"
@@ -23,7 +28,13 @@ namespace ob = nexus::app::outbound;
 
 namespace {
 
+#if defined(OUTBOUND_WALK_MAIL)
+constexpr bool kMail = true;
+constexpr std::size_t kBound = 400;   // OutboundCallMailTrace.cfg Bound
+#else
+constexpr bool kMail = false;
 constexpr std::size_t kBound = 3;     // OutboundCallTrace.cfg Bound
+#endif
 constexpr std::uint64_t kDeadline = 4;  // Deadline
 constexpr std::size_t kMaxChunk = 3;  // MaxChunk
 constexpr char kSecret[] = "walk-credential-0123456789-abcdefghijkl";
@@ -62,6 +73,23 @@ std::string answer_with(std::size_t body_len, unsigned framing) {
         default:
             return "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body;
     }
+}
+
+// A scripted IMAP server for a list: greeting, LOGIN, EXAMINE, SEARCH and up to two FETCHes, each step able to fail.
+std::string imap_answer(walk::Random& rng) {
+    std::string out = rng.below(12) == 0 ? "* BYE busy\r\n" : "* OK ready\r\n";
+    out += rng.below(10) == 0 ? "A1 NO [AUTHENTICATIONFAILED] no\r\n" : "A1 OK LOGIN\r\n";
+    out += rng.below(12) == 0 ? "A2 NO no such folder\r\n" : "A2 OK [READ-ONLY] EXAMINE\r\n";
+    const unsigned n = rng.below(3);
+    out += "* SEARCH";
+    for (unsigned i = 1; i <= n; ++i) out += " " + std::to_string(i);
+    out += "\r\nA3 OK\r\n";
+    for (unsigned i = 0; i < n; ++i) {
+        const std::string hdr = "Subject: s" + std::to_string(i) + "\r\nFrom: a@b.org\r\n\r\n";
+        out += "* " + std::to_string(i + 1) + " FETCH (UID " + std::to_string(n - i) + " FLAGS () RFC822.HEADER {" +
+               std::to_string(hdr.size()) + "}\r\n" + hdr + ")\r\nA" + std::to_string(4 + i) + " OK\r\n";
+    }
+    return out;
 }
 
 }  // namespace
@@ -138,8 +166,15 @@ int main(int argc, char** argv) {
             }
         };
 
+        if (kMail) {
+            backend.script.response = imap_answer(rng);
+            secrets.name = "MOX_EMMA";
+            if (cred == 0) secrets.fail_why = "secret 'MOX_EMMA' not found in seat 'emma'";
+        }
         ob::HttpsClient client(backend, &secrets, [&now] { return now; });
-        client.set_observer([&](const ob::CallState& s) {
+        ob::MailClient mail(backend, &secrets, [&now] { return now; },
+                            ob::MailEnv{[] { return std::int64_t{0}; }, [] { return std::string("w"); }, kBound, kDeadline});
+        auto observe = [&](const ob::CallState& s) {
             m.phase = ob::phase_name(s.phase);
             m.handshook = s.handshook;
             m.pq_ok = s.pq_ok;
@@ -150,15 +185,33 @@ int main(int argc, char** argv) {
             m.outcome = s.phase == ob::Phase::done ? ob::outcome_name(s.outcome) : "none";
             m.error_has_secret = s.phase == ob::Phase::done && s.error.find(kSecret) != std::string::npos;
             Model shown = m;
-            if (args.faulty == "keep-secret" && s.phase == ob::Phase::done && call.credential) shown.secret_held = true;
+            if (args.faulty == "keep-secret" && s.phase == ob::Phase::done && (kMail || call.credential)) {
+                shown.secret_held = true;
+            }
             records.push_back(record(s.step, shown));
-        });
-        const ob::HttpsAnswer answer = client.call(call, cancel);
+        };
+        client.set_observer(observe);
+        mail.set_observer(observe);
+        if (kMail) {
+            ob::MailAccount account;
+            account.seat = "emma";
+            account.address = "emma@mail.example";
+            account.host = rng.below(25) == 0 ? "bad host" : "mail.example";
+            account.secret_name = "MOX_EMMA";
+            ob::MailRequest req;
+            req.action = "list";
+            mail.run("emma", account, req, cancel);
+            if (m.phase == "idle") {  // refused before dialling: the client takes no step at all
+                backend.sent.wipe();
+                continue;
+            }
+        } else {
+            client.call(call, cancel);
+        }
         if (m.phase != "done") {
             std::fprintf(stderr, "outbound_walk: call %d returned without a finish step\n", calls);
             return 1;
         }
-        (void)answer;
         backend.sent.wipe();
     }
     std::printf("outbound_walk: seed %u, %d calls\n", args.seed, calls);
