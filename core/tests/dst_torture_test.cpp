@@ -902,14 +902,14 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
     // running seed a tiny per-thread scratch root for static app manifests (placed once per app id), while
     // RecordStore uses FaultDiskStore (which exercises real record::encode/decode/validate on every save)!
     const std::string pid_tag = std::to_string(platform::current_process_id());
-    std::error_code tmp_ec;
-    const fs::path tmp_base = fs::temp_directory_path(tmp_ec);
+    // CTest starts this test in its own working directory (run/core_dst_torture). Keep scratch there.
+    const fs::path scratch = fs::current_path();
     const std::string thread_root =
-        (tmp_base / ("emma-dst-p" + pid_tag + "-w" + std::to_string(worker_id))).string();
+        (scratch / ("emma-dst-p" + pid_tag + "-w" + std::to_string(worker_id))).string();
     if (real_io) {
         Rng real_rng(seed ^ 0x9e3779b97f4a7c15ULL);
         const std::string realio_dir =
-            (tmp_base / ("emma-dst-realio-p" + pid_tag + "-w" + std::to_string(worker_id) + "-" +
+            (scratch / ("emma-dst-realio-p" + pid_tag + "-w" + std::to_string(worker_id) + "-" +
                          std::to_string(seed)))
                 .string();
         struct RealIoCleanup {
@@ -1369,9 +1369,9 @@ int main(int argc, char** argv) {
         while (!failed.load(std::memory_order_relaxed)) {
             const std::uint64_t s = next_seed.fetch_add(1, std::memory_order_relaxed);
             if (s >= end_seed) break;
-            // Offset thread_root via thread id uniqueness: use seed directly? No, seed % 64 could collide if 2 threads hit same mod 64!
-            // Wait: run_seed uses thread_root = "/tmp/emma-dst-run-" + std::to_string(seed % 64), so let's make sure no two threads share seed%64 or pass tid?
-            // Actually run_seed receives exact seed -> let's use seed itself if < 100k or wait: each seed creates & removes! Passing tid or putting pid+tid in a thread_local is cleaner!
+            // Offset thread_root by worker id so threads never share a scratch directory.
+            // run_seed sets thread_root to current_path() / ("emma-dst-p" + pid + "-w" + worker_id).
+            // Real I/O scratch is current_path() / ("emma-dst-realio-p" + pid + "-w" + worker_id + "-" + seed).
             SeedFailure f;
             const bool do_real = force_real_io || (!single_seed && real_io_mod > 0 && (s % real_io_mod) == 0);
             if (!run_seed(s, tid, steps, do_real, trace && single_seed, f)) {
