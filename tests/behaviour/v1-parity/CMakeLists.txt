@@ -1,11 +1,15 @@
 # v1-parity behaviour tests: one entry point for every tests/behaviour/v1-parity/<id>/ directory.
 #
 # Hooked from the root CMakeLists.txt behind NEXUS_V1_PARITY_TESTS (OFF by default): most of these tests are red
-# on purpose until the matching v1 feature is ported to v2, so per-commit CI never builds them. Run them with
+# on purpose until the matching v1 feature is ported to v2, so per-commit CI does not build this entry point. Two of
+# them, whose features are ported and which pass, are registered without it and run in every pull request's
+# v2-unified Linux legs: row-53 (v1_parity_row_53, from the root CMakeLists.txt with the app tests) and usage
+# (behaviour_v1_parity_usage, from app/CMakeLists.txt with the desktop's tests). Run them all with
 #   cmake -S . -B build -DNEXUS_V1_PARITY_TESTS=ON && cmake --build build && ctest --test-dir build -L v1-parity
 #
-# Each directory is added only if it exists and every library target it links exists in this configuration;
-# otherwise it is skipped with a status line naming the missing target. Every test a directory registers gets the
+# Each directory must exist and every library target it links must exist in this configuration.
+# A missing directory or target is a configure error: a suite that silently drops out of both the gate
+# and the inverse step would leave that gap untested. Every test a directory registers gets the
 # v1-parity label, whatever labels its own CMakeLists.txt gives it.
 
 set(NEXUS_V1_PARITY_ROOT "${CMAKE_SOURCE_DIR}")
@@ -15,7 +19,7 @@ set(NEXUS_V1_PARITY_SKIPPED "")
 function(nexus_v1_parity_dir id)
     set(dir "${CMAKE_CURRENT_SOURCE_DIR}/${id}")
     if(NOT EXISTS "${dir}/CMakeLists.txt")
-        return()
+        message(FATAL_ERROR "v1-parity: ${id} has no CMakeLists.txt")
     endif()
     set(missing "")
     foreach(target IN LISTS ARGN)
@@ -24,9 +28,7 @@ function(nexus_v1_parity_dir id)
         endif()
     endforeach()
     if(missing)
-        message(STATUS "v1-parity: ${id} skipped, missing target(s): ${missing}")
-        set(NEXUS_V1_PARITY_SKIPPED "${NEXUS_V1_PARITY_SKIPPED};${id}" PARENT_SCOPE)
-        return()
+        message(FATAL_ERROR "v1-parity: ${id} missing target(s): ${missing}")
     endif()
     add_subdirectory("${dir}" "${CMAKE_CURRENT_BINARY_DIR}/${id}")
     get_property(tests DIRECTORY "${dir}" PROPERTY TESTS)
@@ -93,8 +95,10 @@ nexus_v1_parity_dir(row-36       nexus_app_window)
 nexus_v1_parity_dir(row-37       nexus_app_window)
 nexus_v1_parity_dir(row-38       nexus_game_views)
 nexus_v1_parity_dir(row-40       nexus_app_window)
-# Row 41 links make_row41_terminal(), which only the port supplies (its report): the port defines this target.
-nexus_v1_parity_dir(row-41       nexus_v1_parity_row41_terminal)
+# Row 41's terminal target is not in this tree. The suite builds anyway: its weak
+# make_row41_terminal() fails, and that test carries v1-parity-expected-fail. The fixture
+# self-check does not need the target and stays in the gate.
+nexus_v1_parity_dir(row-41)
 nexus_v1_parity_dir(row-42       nexus_game_views nexus_app_migration)
 nexus_v1_parity_dir(row-43       nexus_app_window)
 nexus_v1_parity_dir(row-45       nexus_app_sync)
@@ -128,8 +132,123 @@ find_package(Python3 COMPONENTS Interpreter)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cairn/test_cairn_v1_parity.py" AND TARGET nexus_broker_host AND Python3_FOUND)
     add_test(NAME v1_parity_cairn
              COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_CURRENT_SOURCE_DIR}/cairn/test_cairn_v1_parity.py"
-                     --broker $<TARGET_FILE:nexus_broker_host>)
-    set_tests_properties(v1_parity_cairn PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 300)
+                     --broker $<TARGET_FILE:nexus_broker_host>
+                     --nova-bin-dir "${CMAKE_CURRENT_SOURCE_DIR}/cairn")
+    set_tests_properties(v1_parity_cairn PROPERTIES LABELS "behaviour;v1-parity;v1-parity-expected-fail" TIMEOUT 300)
 else()
-    message(STATUS "v1-parity: cairn skipped (needs nexus_broker_host and Python 3)")
+    message(FATAL_ERROR "v1-parity: cairn needs nexus_broker_host and Python 3")
 endif()
+
+# Each v2-parity job builds only the executables its own tests run.
+# v1_parity_gate_tests is the gate. v1_parity_inverse_tests is the marked suites.
+# v1_parity_tests is both, for a local build of the whole set. v1_parity_ui_test stays
+# out: it links starlark, and its test is v1-parity-not-run.
+# CTest writes CTestTestfile.cmake after configure, and a test's COMMAND cannot be
+# read back, so this uses the labels and the executables of each directory. A
+# directory with both a gate test and a marked test builds its executables for both.
+# cairn runs nexus_broker_host, which is not defined here, so the inverse job builds it.
+
+function(nexus_v1_parity_add_exe bucket name)
+    if(name STREQUAL "v1_parity_ui_test")
+        return()
+    endif()
+    if(NOT TARGET "${name}")
+        return()
+    endif()
+    get_target_property(typ "${name}" TYPE)
+    if(NOT typ STREQUAL "EXECUTABLE")
+        return()
+    endif()
+    get_property(have GLOBAL PROPERTY "NEXUS_V1P_${bucket}")
+    if(";${have};" MATCHES ";${name};")
+        return()
+    endif()
+    set_property(GLOBAL APPEND PROPERTY "NEXUS_V1P_${bucket}" "${name}")
+endfunction()
+
+function(nexus_v1_parity_scan_dir dir)
+    get_property(tests DIRECTORY "${dir}" PROPERTY TESTS)
+    set(want_gate FALSE)
+    set(want_inverse FALSE)
+    foreach(t IN LISTS tests)
+        get_property(labs TEST "${t}" DIRECTORY "${dir}" PROPERTY LABELS)
+        set(is_parity FALSE)
+        set(is_fail FALSE)
+        set(is_skip FALSE)
+        foreach(l IN LISTS labs)
+            if(l STREQUAL "v1-parity" OR l STREQUAL "v1-parity-expected-fail")
+                set(is_parity TRUE)
+            endif()
+            if(l STREQUAL "v1-parity-expected-fail")
+                set(is_fail TRUE)
+            endif()
+            if(l STREQUAL "v1-parity-not-run")
+                set(is_skip TRUE)
+            endif()
+        endforeach()
+        if(NOT is_parity OR is_skip)
+            continue()
+        endif()
+        if(is_fail)
+            set(want_inverse TRUE)
+        else()
+            set(want_gate TRUE)
+        endif()
+    endforeach()
+    if(NOT want_gate AND NOT want_inverse)
+        return()
+    endif()
+    get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(name IN LISTS targets)
+        if(want_gate)
+            nexus_v1_parity_add_exe(gate "${name}")
+        endif()
+        if(want_inverse)
+            nexus_v1_parity_add_exe(inverse "${name}")
+        endif()
+    endforeach()
+endfunction()
+
+function(nexus_v1_parity_scan_tree dir)
+    nexus_v1_parity_scan_dir("${dir}")
+    get_property(subs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(sub IN LISTS subs)
+        nexus_v1_parity_scan_tree("${sub}")
+    endforeach()
+endfunction()
+
+nexus_v1_parity_scan_tree("${CMAKE_CURRENT_SOURCE_DIR}")
+if(TARGET v1_parity_usage_test)
+    get_property(_v1p_usage_src TARGET v1_parity_usage_test PROPERTY SOURCE_DIR)
+    nexus_v1_parity_scan_dir("${_v1p_usage_src}")
+endif()
+if(TARGET v1_parity_row_53)
+    get_property(_v1p_row53_src TARGET v1_parity_row_53 PROPERTY SOURCE_DIR)
+    nexus_v1_parity_scan_dir("${_v1p_row53_src}")
+endif()
+if(TARGET nexus_broker_host)
+    nexus_v1_parity_add_exe(inverse nexus_broker_host)
+endif()
+
+add_custom_target(v1_parity_gate_tests)
+add_custom_target(v1_parity_inverse_tests)
+set(_v1p_gate_n 0)
+set(_v1p_inverse_n 0)
+foreach(_v1p_kind gate inverse)
+    get_property(_v1p_names GLOBAL PROPERTY "NEXUS_V1P_${_v1p_kind}")
+    foreach(_v1p_name IN LISTS _v1p_names)
+        if(_v1p_kind STREQUAL "gate")
+            add_dependencies(v1_parity_gate_tests "${_v1p_name}")
+            math(EXPR _v1p_gate_n "${_v1p_gate_n} + 1")
+        else()
+            add_dependencies(v1_parity_inverse_tests "${_v1p_name}")
+            math(EXPR _v1p_inverse_n "${_v1p_inverse_n} + 1")
+        endif()
+    endforeach()
+endforeach()
+if(_v1p_gate_n LESS 1 OR _v1p_inverse_n LESS 1)
+    message(FATAL_ERROR "v1-parity: gate ${_v1p_gate_n} inverse ${_v1p_inverse_n} executables")
+endif()
+message(STATUS "v1-parity build targets: gate ${_v1p_gate_n}, inverse ${_v1p_inverse_n}")
+add_custom_target(v1_parity_tests)
+add_dependencies(v1_parity_tests v1_parity_gate_tests v1_parity_inverse_tests)

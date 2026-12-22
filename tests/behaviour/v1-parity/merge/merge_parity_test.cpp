@@ -446,6 +446,7 @@ bool runMcp(Run& r, Fallback& fb, const JsonValue& c, std::string& why) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_MERGE_FIXTURE;
     std::ifstream f(path, std::ios::binary);
@@ -486,5 +487,6 @@ int main(int argc, char** argv) {
         std::printf("  %s: %d passed, %d failed\n", kind.c_str(), pf.first, pf.second);
     std::printf("v1-parity merge: %d passed, %d failed, of %d (%s)\n", passed, failed, passed + failed,
                 fb.runner.specs.empty() ? "no process asked for" : "the fallback broker asked for a process; none ran");
+    parity_line("v1_parity_merge", passed, failed);
     return failed == 0 && passed > 0 ? 0 : 1;
 }

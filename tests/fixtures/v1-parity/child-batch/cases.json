@@ -2,8 +2,8 @@
  "format": "nexus-v1-parity-fixture",
  "card": "child-batch",
  "v1": {
-  "commit": "01058c7a5",
-  "release": "1.0.73",
+  "commit": "6f6b54693ddc3c9c67b915225ff9129fefcf192d",
+  "release": "1.0.80",
   "prs": [
    2044,
    2046,
@@ -19,7 +19,7 @@
  },
  "tool": {
   "name": "nexus_child_batch",
-  "description": "Dispatch and track a flat batch of Grok nexus-worker child sessions (depth 1) with automatic refill, per-child status, preserved results, and cancel.",
+  "description": "Run independent Grok workers in parallel with automatic refill, results and cancel.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -58,6 +58,10 @@
        "model": {
         "type": "string",
         "maxLength": 80
+       },
+       "effort": {
+        "type": "string",
+        "maxLength": 16
        }
       },
       "required": [

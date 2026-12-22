@@ -17,6 +17,8 @@ endif()
 
 add_executable(bus_blob_parity_test bus_blob_parity_test.cpp)
 target_link_libraries(bus_blob_parity_test PRIVATE nexus_app_bus)
+target_sources(bus_blob_parity_test PRIVATE ${nexus_root}/app/broker/json.cpp)
+target_include_directories(bus_blob_parity_test PRIVATE ${nexus_root})
 target_compile_definitions(bus_blob_parity_test PRIVATE
     BUS_BLOB_CASES="${nexus_root}/tests/fixtures/v1-parity/bus-blob/cases.txt")
 if(MSVC)
@@ -27,4 +29,4 @@ endif()
 
 enable_testing()
 add_test(NAME v1_parity_bus_blob COMMAND bus_blob_parity_test)
-set_tests_properties(v1_parity_bus_blob PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 300)
+set_tests_properties(v1_parity_bus_blob PROPERTIES LABELS "behaviour;v1-parity;v1-parity-expected-fail" TIMEOUT 300)

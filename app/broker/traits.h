@@ -228,22 +228,6 @@ public:
     virtual bool write_secret(std::string_view vault_path, std::string_view key_name, std::string_view plaintext_value, std::string& out_error) = 0;
 };
 
-struct SessionOpenRequest {
-    std::string ai, account, parent_session_id, name, brief;
-    bool focus_steal = false, auto_close_on_turn_end = false;
-};
-
-struct [[nodiscard]] SessionOpenResult {
-    bool ok = false, refused = false;
-    std::string session_id, error;
-};
-
-class SessionManagerHost {
-public:
-    virtual ~SessionManagerHost() = default;
-    virtual SessionOpenResult open_secondary_session(const SessionOpenRequest& req) = 0;
-};
-
 using ClockMsFn = std::function<std::uint64_t()>;
 
 }  // namespace nexus::app::broker

@@ -224,6 +224,7 @@ void check_schemas(McpServer& srv, const CallerContext& caller, const JsonValue&
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     std::puts("v1_parity_ws_tools_test: skipped on Windows (the stubs are POSIX shell scripts)");
@@ -356,6 +357,7 @@ int main(int argc, char** argv) {
     }
     fs::remove_all(root, ec);
     std::printf("v1_parity_ws_tools_test: %d cases, 3 schemas, %d checks, %d failed\n", cases, g_checks, g_failed);
+    parity_line("v1_parity_ws_tools_test", g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 #endif
 }

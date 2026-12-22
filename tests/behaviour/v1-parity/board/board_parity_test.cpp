@@ -356,6 +356,7 @@ bool schema_check(Surface& s, const JsonValue& schema, std::string& why) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_BOARD_CASES;
     std::string text;
@@ -437,5 +438,6 @@ int main(int argc, char** argv) {
                     kv.second.fail == 0 ? "PASS" : "FAIL");
     std::printf("board v1 parity: %d of %d checks pass; %s\n", total.pass, total.pass + total.fail,
                 total.fail == 0 && total.pass > 0 ? "PASS" : "FAIL");
+    parity_line("v1_parity_board", total.pass, total.fail);
     return total.fail == 0 && total.pass > 0 ? 0 : 1;
 }

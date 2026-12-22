@@ -254,6 +254,7 @@ void style_cases(const std::string& dir, const std::string& root) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: %s <fixture dir> <repo root>\n", argv[0]);
@@ -266,5 +267,6 @@ int main(int argc, char** argv) {
     sync_cases();
     style_cases(dir, root);
     std::printf("row-37: %d passed, %d failed\n", g_pass, g_fail);
+    parity_line("v1_parity_row37_fallback_switch_bubble", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

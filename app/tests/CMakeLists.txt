@@ -97,8 +97,26 @@ target_link_libraries(app_broker_walk PRIVATE nexus_app_broker)
 target_include_directories(app_broker_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_broker_walk PRIVATE ${test_warnings})
 
+add_executable(app_async_jobs_unit_test async_jobs_unit_test.cpp)
+target_compile_definitions(app_async_jobs_unit_test PRIVATE ${test_definitions})
+target_link_libraries(app_async_jobs_unit_test PRIVATE nexus_app_async_jobs)
+target_include_directories(app_async_jobs_unit_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_async_jobs_unit_test PRIVATE ${test_warnings})
+add_test(NAME app_async_jobs_unit_test COMMAND app_async_jobs_unit_test)
+set_tests_properties(app_async_jobs_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+
+add_executable(app_async_jobs_functional_test async_jobs_functional_test.cpp)
+target_compile_definitions(app_async_jobs_functional_test PRIVATE ${test_definitions})
+target_link_libraries(app_async_jobs_functional_test PRIVATE nexus_app_async_jobs)
+target_include_directories(app_async_jobs_functional_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_async_jobs_functional_test PRIVATE ${test_warnings})
+add_test(NAME app_async_jobs_functional_test COMMAND app_async_jobs_functional_test)
+set_tests_properties(app_async_jobs_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_runtime_walk app_broker_walk
+    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test
+            app_async_jobs_unit_test app_async_jobs_functional_test
+            app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
 if(TARGET nexus_app_drivers_base)

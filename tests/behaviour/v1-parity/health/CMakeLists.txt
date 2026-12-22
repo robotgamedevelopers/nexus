@@ -1,5 +1,5 @@
 # v1-parity acceptance test, card v2w-fix-health: nexus_health and nexus_version through v2's MCP broker, compared with
-# v1's answers (tests/fixtures/v1-parity/health). Expected to fail until the port lands (see the test's header).
+# v1's answers (tests/fixtures/v1-parity/health). Coverage is 147/147, so this suite stays in the gate.
 #
 # Two ways in:
 #   - from the v2 build, once the top level adds this directory (add_subdirectory(tests/behaviour/v1-parity/health)
@@ -31,5 +31,5 @@ else()
     target_compile_options(v1_parity_health_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 add_test(NAME v1_parity_health_test COMMAND v1_parity_health_test)
-# v1-parity: a port's acceptance test; red until its port lands, so per-commit CI can leave the label out (-LE v1-parity).
+# In the v1-parity gate. Do not add v1-parity-expected-fail while the suite passes.
 set_tests_properties(v1_parity_health_test PROPERTIES LABELS "v1-parity;behaviour")

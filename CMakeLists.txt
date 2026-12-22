@@ -88,7 +88,10 @@ if(NOT NEXUS_V1_LEGACY)
         endif()
 
         # v1-parity behaviour tests (tests/behaviour/v1-parity/): red until each v1 feature is ported, so off by
-        # default and out of per-commit CI. ctest -L v1-parity runs them.
+        # default and out of per-commit CI. ctest -L v1-parity runs them. Two are in per-commit CI already, because
+        # their features are ported and they pass: v1_parity_row_53 (added above with the app tests) and
+        # behaviour_v1_parity_usage (app/CMakeLists.txt adds it with the desktop's tests); v2-unified's Linux legs run
+        # every registered test not labelled nightly, these two among them (docs/ci-tiers.md, "What v2-unified runs").
         option(NEXUS_V1_PARITY_TESTS "Build the v1-parity behaviour tests (label v1-parity)" OFF)
         if(NEXUS_V1_PARITY_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/behaviour/v1-parity/CMakeLists.txt")
             add_subdirectory(tests/behaviour/v1-parity)

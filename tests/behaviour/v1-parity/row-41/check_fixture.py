@@ -99,6 +99,16 @@ class Tab:
         return self.pointer("cancel", self.owner, self.button, "-", False)[1]
 
 
+def parity_line(suite, passed, failed):
+    line = "PARITY %s passed=%d failed=%d" % (suite, passed, failed)
+    print(line)
+    import os
+    d = os.environ.get("NEXUS_PARITY_DIR")
+    if d:
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, suite), "w", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.normpath(os.path.join(here, "..", "..", "..", ".."))
@@ -129,6 +139,7 @@ def main():
             print("step %s (%s, %s): want taken=%s bytes=%s, got taken=%s bytes=%s" % (step, op, src, taken, want,
                                                                                          got_taken, got))
     print("row-41 fixture: %d steps, %d disagree" % (n, bad))
+    parity_line("v1parity_row41_fixture_self_check", n - bad, bad)
     return 1 if bad else 0
 
 

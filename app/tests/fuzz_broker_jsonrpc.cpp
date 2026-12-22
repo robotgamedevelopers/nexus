@@ -1,4 +1,4 @@
-// LibFuzzer target exercising A7 MCP JSON-RPC parser, caller binding, secret redaction, R241/R242, and framing.
+// LibFuzzer target exercising A7 MCP JSON-RPC parser, caller binding, secret redaction, R241, and framing.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/traits.h"
@@ -39,16 +39,6 @@ public:
     }
 };
 
-class FuzzSessionHost final : public SessionManagerHost {
-public:
-    SessionOpenResult open_secondary_session(const SessionOpenRequest& req) override {
-        SessionOpenResult r;
-        r.ok = !req.focus_steal && !req.auto_close_on_turn_end;
-        r.session_id = "fuzz-sec-1";
-        return r;
-    }
-};
-
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
@@ -61,11 +51,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 
     FuzzVaultPrompt prompt;
     FuzzVaultStore store;
-    FuzzSessionHost sess;
     BrokerConfig cfg;
     cfg.vault_prompt_host = &prompt;
     cfg.vault_store = &store;
-    cfg.session_host = &sess;
     cfg.directory.raw_secrets_for_tests["SEED_SECRET"] = "FUZZ_SECRET_SENTINEL_123";
 
     McpServer srv(std::move(cfg));

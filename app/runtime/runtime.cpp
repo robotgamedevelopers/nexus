@@ -391,4 +391,19 @@ Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::ui
     return dispatch_message(msg, handler, now_ms);
 }
 
+Status AppHost::poll_recv_once(const Handle& connection, AppHandler& handler, bool& got_message, std::uint64_t now_ms) {
+    got_message = false;
+    if (Status ds = check_deadline(now_ms); !ds.ok()) return ds;
+    Message msg;
+    bool ready = false;
+    Status rs = session_.poll_recv(connection, msg, ready);
+    if (!rs.ok()) {
+        const bool eof = (rs.code == Code::closed && session_.phase() == core::interface::Phase::closed);
+        return refuse(rs.code, rs.what, eof);
+    }
+    if (!ready) return Status{};
+    got_message = true;
+    return dispatch_message(msg, handler, now_ms);
+}
+
 }  // namespace nexus::app::runtime

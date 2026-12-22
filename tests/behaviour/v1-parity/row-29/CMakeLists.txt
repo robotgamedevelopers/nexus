@@ -18,4 +18,4 @@ target_link_libraries(v1_parity_row_29 PRIVATE nexus_app_bus)
 target_include_directories(v1_parity_row_29 PRIVATE ${row29_root}/app/bus)
 add_test(NAME v1_parity_row_29
          COMMAND v1_parity_row_29 ${row29_root}/tests/fixtures/v1-parity/row-29)
-set_tests_properties(v1_parity_row_29 PROPERTIES LABELS "v1-parity" TIMEOUT 60)
+set_tests_properties(v1_parity_row_29 PROPERTIES LABELS "v1-parity;v1-parity-expected-fail" TIMEOUT 60)
