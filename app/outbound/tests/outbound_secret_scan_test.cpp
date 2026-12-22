@@ -89,6 +89,8 @@ namespace ob = nexus::app::outbound;
 
 namespace {
 
+void wipe_script(fake::Script& script);
+
 // One call with a fresh fake and client, everything destroyed before the scan count is read.
 long run_one(const char* what, void (*setup)(fake::Backend&, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&)) {
     const long before = g_hits.load();
