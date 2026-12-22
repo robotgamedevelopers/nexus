@@ -53,6 +53,11 @@ enum class WalledRunMode : std::uint8_t {
     SeatWorkspace = 0,
     PinnedHelper = 1,
     AdminUnwalled = 2,
+    // The broker's own run on a caller's behalf (nexus_ssh, nexus_github; v1 runs them outside the AI's sandbox):
+    // never the caller's wall or roots, and never unwalled. It runs under a wall of its own that grants only a fresh
+    // per-run scratch directory (read-write, its working directory and HOME, removed when the run ends) and the
+    // server-chosen `broker_grant` (read-only directories inside `WalledRunnerConfig::broker_root`, and TCP ports).
+    BrokerOwned = 3,
 };
 
 const char* walled_run_mode_name(WalledRunMode mode) noexcept;
@@ -103,6 +108,15 @@ struct SeatWallRequest {
     std::vector<std::string> net_tcp;
 };
 
+// The wall of a `BrokerOwned` run: its scratch directory (read-write), the read-only directories of its grant, and
+// its TCP ports. Nothing of any seat.
+struct BrokerWallRequest {
+    std::string run_name;
+    std::string scratch_dir;
+    std::vector<std::string> read_dirs;
+    std::vector<std::string> net_tcp;
+};
+
 // Bridge interface implemented by `PlatformWallEnforcer` so `WalledProcessRunner` reuses the
 // single driver OS wall builder (`build_driver_policy`) without a second wall definition.
 class SeatWallBuilder {
@@ -113,6 +127,12 @@ public:
                                                                 std::vector<std::string>& argv,
                                                                 std::vector<std::string>& environment,
                                                                 std::vector<int>& preserve_fds) const = 0;
+
+    // The broker's own wall (WalledRunMode::BrokerOwned). A builder that has none refuses, so the run fails closed.
+    [[nodiscard]] virtual core::platform::Status wrap_broker_argv(const BrokerWallRequest& req,
+                                                                  std::vector<std::string>& argv,
+                                                                  std::vector<std::string>& environment,
+                                                                  std::vector<int>& preserve_fds) const;
 };
 
 struct WalledSeatConfig {
@@ -139,6 +159,8 @@ struct WalledPreparedSpawn {
     std::vector<std::string> base_environment;
     std::string working_directory;
     std::vector<int> preserve_fds;
+    // BrokerOwned: the run's scratch directory, made by the plan and removed once the program has ended.
+    std::string scratch_dir;
 };
 
 struct WalledBackendCallbacks {
@@ -222,6 +244,21 @@ struct WalledRunRequest {
     std::optional<OutputCapSpec> output_cap_override;
     std::string command_hint;
 
+    // BrokerOwned only (refused in every other mode): what the broker's wall grants besides its scratch directory.
+    // Server-chosen, never from a tool's arguments: each read dir lies inside `WalledRunnerConfig::broker_root` and
+    // outside its runs/ directory.
+    struct BrokerGrant {
+        std::vector<std::string> read_dirs;
+        std::vector<std::string> net_tcp;
+    } broker_grant;
+    // BrokerOwned only (refused in every other mode), run on the worker thread, never on the loop:
+    // `broker_before` fills the scratch directory before the program is spawned (a copy_to's staged file); not ok:
+    // nothing is spawned and the run fails with its words. `broker_after` reads it once the program has ended and
+    // before the directory is removed (a copy_from's landed file); not ok: the run fails with its words.
+    std::function<core::platform::Status(const std::string& scratch_dir)> broker_before;
+    std::function<core::platform::Status(const std::string& scratch_dir, const WalledBackendOutcome& outcome)>
+        broker_after;
+
     // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
     std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;
 };
@@ -256,6 +293,9 @@ struct WalledRunnerConfig {
     const wall::SecretDetector* secret_detector = nullptr;
     std::function<std::uint64_t()> clock_ms;
     std::shared_ptr<WalledProcessBackend> backend;
+    // The broker's own directory (BrokerOwned): every grant lies inside it, and each run's scratch directory is made
+    // in its runs/ directory. Empty: BrokerOwned runs are refused. It may not be state_dir or contain it.
+    std::string broker_root;
 };
 
 [[nodiscard]] core::platform::Status resolve_pinned_helper_dir(const std::string& configured_dir,

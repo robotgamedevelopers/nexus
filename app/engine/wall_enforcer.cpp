@@ -1144,12 +1144,27 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                                             core::held::SpawnRequest* held_req,
                                             std::vector<int>* driver_preserve_fds,
                                             std::vector<std::string>* out_env,
-                                            const std::string& own_account) const {
+                                            const std::string& own_account,
+                                            const BrokerWallRequest* broker) const {
     if (argv.empty()) {
         return Status{Code::invalid, 0, "wall refused: empty command argv"};
     }
     std::vector<std::string> expected_writes;
-    if (Status ews = compute_expected_write_roots(pspec, expected_writes); !ews.ok()) return ews;
+    std::vector<std::string> broker_reads;
+    if (broker != nullptr) {
+        // A broker run writes only its scratch directory and reads only that and its granted directories.
+        std::string scratch;
+        if (Status s = expected_non_symlink_dir_path(broker->scratch_dir, scratch); !s.ok()) return s;
+        expected_writes.push_back(scratch);
+        broker_reads.push_back(scratch);
+        for (const std::string& rd : broker->read_dirs) {
+            std::string exp_r;
+            if (Status s = expected_non_symlink_dir_path(rd, exp_r); !s.ok()) return s;
+            broker_reads.push_back(exp_r);
+        }
+    } else if (Status ews = compute_expected_write_roots(pspec, expected_writes); !ews.ok()) {
+        return ews;
+    }
 
     const wall::HostCapabilities host = wall::probe_host_wall();
     wall::WallPlan plan = wall::build_plan(pspec, host);
@@ -1173,13 +1188,21 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                           "wall refused: exact write root mismatch in built plan: " + plan.write_dirs[i]};
         }
     }
-    for (const std::string& wd : plan.write_dirs) {
+    if (broker != nullptr) {
+        for (const std::string& rd : plan.read_dirs) {
+            if (std::find(broker_reads.begin(), broker_reads.end(), rd) == broker_reads.end() &&
+                std::find(broker_reads.begin(), broker_reads.end(), canonical_clean(rd)) == broker_reads.end()) {
+                return Status{Code::invalid, 0, "wall refused: broker run read grant outside its request: " + rd};
+            }
+        }
+    }
+    for (const std::string& wd : broker != nullptr ? std::vector<std::string>{} : plan.write_dirs) {
         if (Status sas = check_state_dir_allowlist(pspec.seat_name, wd, wd, own_account, state_case_fold_, true); !sas.ok()) return sas;
         if (Status sas = check_state_dir_allowlist(pspec.seat_name, canonical_clean(wd), wd, own_account, state_case_fold_, true); !sas.ok()) {
             return sas;
         }
     }
-    for (const std::string& rd : plan.read_dirs) {
+    for (const std::string& rd : broker != nullptr ? std::vector<std::string>{} : plan.read_dirs) {
         if (Status sas = check_state_dir_allowlist(pspec.seat_name, rd, rd, own_account, state_case_fold_, false); !sas.ok()) return sas;
         if (Status sas = check_state_dir_allowlist(pspec.seat_name, canonical_clean(rd), rd, own_account, state_case_fold_, false); !sas.ok()) {
             return sas;
@@ -1609,6 +1632,74 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     add_baseline_env("LOGNAME", nullptr);
 
     return wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment);
+}
+
+Status PlatformWallEnforcer::wrap_broker_argv(const BrokerWallRequest& req,
+                                              std::vector<std::string>& argv,
+                                              std::vector<std::string>& environment,
+                                              std::vector<int>& preserve_fds) const {
+    if (!is_valid_single_segment(req.run_name)) {
+        return Status{Code::invalid, 0, "broker wall refused: invalid run name"};
+    }
+    if (real_login_home_.empty() || real_login_home_ == "/") {
+        return Status{Code::invalid, 0, "broker wall refused: cannot resolve OS user login_home"};
+    }
+#if !defined(_WIN32)
+    if (Status ds = verify_real_dir_nofol(req.scratch_dir, false); !ds.ok()) return ds;
+#endif
+    wall::WallPolicySpec pspec;
+    // The server's own run, as v1 ran gh and ssh as the server login: the wall's server-configurable role, walled
+    // (admin_unwalled stays false, and wrap_with_plan refuses an unwalled plan), with ssh allowed.
+    pspec.role = wall::SeatRole::admin;
+    pspec.admin_unwalled = false;
+    pspec.seat_name = req.run_name;
+    // As build_driver_policy: login_home is state_dir_ so the automatic <login_home>/.nexus/server deny does not
+    // cover the broker's own directory; the real login home's credential and core directories are denied below.
+    pspec.login_home = state_dir_;
+    pspec.core_root = core_root_;
+    pspec.ai_home = req.scratch_dir;
+    pspec.tmp_dir = req.scratch_dir;
+    pspec.cwd = req.scratch_dir;
+    pspec.extra_read_dirs = req.read_dirs;
+    pspec.no_ssh = false;
+    pspec.strip_agent_env = true;
+    pspec.no_unix_sockets_in_writes = false;  // the run's own agent socket lives in its scratch directory
+    pspec.preflight_command = false;          // argv is the broker's; its words go to gh or the remote shell
+    pspec.argv = argv;
+    for (const char* sub : {"/.ssh", "/.config/nova-secrets", "/.config/nova-bus", "/.nexus/core"}) {
+        const std::string d = canonical_clean(real_login_home_) + sub;
+        if (std::find(pspec.deny_dirs.begin(), pspec.deny_dirs.end(), d) == pspec.deny_dirs.end()) {
+            pspec.deny_dirs.push_back(d);
+        }
+    }
+    collect_core_homes(pspec.core_root, real_login_home_, canonical_clean(state_dir_), std::string{},
+                       pspec.caller_env, pspec.deny_dirs);
+    pspec.net_deny = true;
+    for (const std::string& tok : req.net_tcp) {
+        std::uint16_t port = 0;
+        if (!parse_tcp_port(tok, port)) {
+            return Status{Code::invalid, 0, "broker wall refused: net_tcp entry is not a TCP port (1-65535): " + tok};
+        }
+        pspec.net_egress_tcp.push_back(port);
+    }
+    for (const std::string& kv : environment) {
+        const std::size_t eq = kv.find('=');
+        if (eq == std::string::npos || eq == 0) continue;
+        pspec.caller_env.push_back(kv);
+        pspec.pass_env.push_back(kv.substr(0, eq));
+    }
+    for (const char* key : {"PATH", "LANG"}) {
+        bool have = false;
+        for (const std::string& kv : pspec.caller_env) {
+            if (kv.rfind(std::string(key) + "=", 0) == 0) have = true;
+        }
+        if (!have) {
+            pspec.caller_env.push_back(std::string(key) + "=" +
+                                       (std::string(key) == "PATH" ? "/usr/local/bin:/usr/bin:/bin" : "C.UTF-8"));
+            pspec.pass_env.push_back(key);
+        }
+    }
+    return wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment, {}, &req);
 }
 
 drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& scfg,
