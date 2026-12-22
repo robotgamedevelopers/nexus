@@ -14,7 +14,8 @@
 
 namespace nexus::app::engine {
 
-// The kinds both windows read: the roster, the sprint records, and each session's projected facts.
+// The kinds both windows read: the roster, the sprint records, the server's dashboards (the tabs at the head of
+// every strip, v1.0.80 src/sync/dashboards.h), and each session's projected facts.
 // session_name is the session's own name (v1.0.80 SessionInfo::name, /name; src/sync/sessions.h), which the
 // tab and the session menu show.
 inline bool window_session_record_kind(std::string_view kind) {

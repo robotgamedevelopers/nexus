@@ -3,6 +3,7 @@
 // (numbers, flags, names, lists; no words made in C++). A script edited while nexus runs sees new facts on
 // its next call, and a fact that changes on the server is seen with no script change and no restart.
 #include "desktop_test_harness.h"
+#include "app/sync/dashboards.h"
 #include "app/sync/session_info.h"
 #include "app/engine/ui_layer_store.h"
 
@@ -149,6 +150,8 @@ void test_sync_facts_live(const char* repo_root) {
                 "    return sync_facts(\"session_status\")\n"
                 "def credits():\n"
                 "    return [str(r[\"facts\"][\"out\"]) + \"/\" + str(r[\"facts\"][\"reset_at\"]) + \"/\" + r[\"facts\"][\"account\"] for r in sync_facts(\"session_credits\")]\n"
+                "def dashboards():\n"
+                "    return [d[\"name\"] + \"@\" + d[\"url\"] for r in sync_facts(\"dashboards\") for d in r[\"facts\"][\"dashboards\"]]\n"
                 "def infos():\n"
                 "    return [r[\"facts\"][\"ai\"] + \"/\" + r[\"facts\"][\"model\"] for r in sync_facts(\"session_info\")]\n",
                 2);
@@ -218,6 +221,22 @@ void test_sync_facts_live(const char* repo_root) {
         sync::encode_session_credits_record({alpha, true, 1800000000u, "main"}));
     require(desktop.pump_until([&] { return has(call(desktop, "credits"), "True/1800000000/main"); }),
             "the script reads the credits facts");
+
+    // 10. The server's dashboards, in order.
+    {
+        auto tx = server.store().begin();
+        require(tx->put(sync::kKindDashboards, sync::kDashboardsKey,
+                        sync::encode_dashboards_record({{"Sprint", "https://sprint.example.test/board", "sprint"},
+                                                        {"Fleet", "http://fleet.example.test:8080/", ""}}))
+                    .is_ok(),
+                "put the dashboards");
+        require(tx->commit().is_ok(), "commit the dashboards");
+    }
+    require(desktop.pump_until([&] {
+                return call(desktop, "dashboards") ==
+                       "[\"Sprint@https://sprint.example.test/board\", \"Fleet@http://fleet.example.test:8080/\"]";
+            }),
+            "the script reads the dashboards in order");
 }
 
 }  // namespace
@@ -226,7 +245,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_sync_facts_live(argv[1]);
-        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 9/9 phases passed\n";
+        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 10/10 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

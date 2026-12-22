@@ -4,6 +4,11 @@
 #include "desktop_test_harness.h"
 #include "app/sync/dashboards.h"
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -64,7 +69,24 @@ void test_dashboards_reach_the_window(const char* repo_root) {
                 "the window holds the config's dashboards in order, without the one it cannot show");
     }
 
-    // 3. The config no longer names any: the record goes.
+    // 3. A config that is there but cannot be read leaves the stored list alone (v1 stopped the server).
+#if !defined(_WIN32)
+    if (::geteuid() != 0) {
+        namespace fs = std::filesystem;
+        fs::permissions(state.path / "config", fs::perms::none);
+        {
+            engine::UnifiedServerEngine server(config);
+            if (const auto o = server.open(); !o.ok()) throw std::runtime_error("open: " + o.what);
+            std::vector<sync::Dashboard> stored;
+            const auto rec = server.store().get(sync::kKindDashboards, sync::kDashboardsKey);
+            require(rec && sync::decode_dashboards_record(rec->value, stored) && stored == two,
+                    "an unreadable config keeps the stored dashboards");
+        }
+        fs::permissions(state.path / "config", fs::perms::owner_read | fs::perms::owner_write);
+    }
+#endif
+
+    // 4. The config no longer names any: the record goes.
     write_fixture(state.path / "config", "machine studio\n");
     {
         engine::UnifiedServerEngine server(config);
@@ -82,7 +104,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_dashboards_reach_the_window(argv[1]);
-        std::cout << "desktop dashboards: the server config's dashboards reach the window: 3/3 phases passed\n";
+        std::cout << "desktop dashboards: the server config's dashboards reach the window: 4/4 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
