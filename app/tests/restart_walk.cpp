@@ -12,13 +12,20 @@
 // Two AIs, three tabs: AI a has tabs a1 and a2, AI b has b1. A seed gives one AI the Codex harness (it boots:
 // initialize, then thread open) and the other a harness that does not boot: Mock (the nexus driver protocol itself)
 // or Claude (the vendor CLI's stream-json; the host here answers as that CLI does and takes every steer it is sent).
-// restart.cpp asks of a harness only whether it is Codex, so the two are one to it. Each step picks one operation or outside event with the seeded generator,
-// applies it, lets the engine tick until nothing changes, then records the state the code holds, read through
-// DriverSessionManager::session, DriverSessionManager::restart_view, BusEngine::snapshot, BusEngine::stopped,
-// BusEngine::awaiting_person and SessionCursorEngine::stopped, and what the host saw happen to its processes.
+// restart.cpp asks of a harness only whether it is Codex, so the two are one to it. Each step picks one operation
+// or outside event with the seeded generator, applies it, lets the engine tick until nothing changes, then records
+// the state the code holds, read through DriverSessionManager::session, DriverSessionManager::restart_view,
+// BusEngine::snapshot, BusEngine::stopped, BusEngine::awaiting_person and SessionCursorEngine::stopped, and what
+// the host saw happen to its processes.
 //
-// AppRestartTrace.tla requires each record to be the AppRestart action its op names, applied to the record before.
-// AppRestartObserved.tla checks AppRestart's invariants on the recorded states themselves.
+// AppRestartTrace.tla requires each record to be the AppRestart action its op names, applied to the record before
+// (TraceSpec, AppRestartTrace.cfg), and states AppRestart's invariants of the recorded states themselves
+// (ObservedSpec, AppRestartObserved.cfg; AppRestartObservedSurvey.cfg prints every record that breaks one).
+//
+// usage: app_engine_restart_walk SEED STEPS OUT.tla [--faulty-KIND] [--script=op:tab,op:tab,...]
+// A script replaces the seeded choice with the operations given (for one finding's shortest sequence); the
+// operations are prompt, stop, restart, mail, out, done, exit, bootok, booterr, timeout, stdinclose, queuefull and
+// queuedrain, the tabs a1, a2 and b1.
 //
 // The three --faulty-KIND switches make this build do one wrong thing a real bug would, in the walk only (the
 // product has no switch for them): earlymail (a /restart ends the hold as a prompt does, so held mail is given
@@ -822,7 +829,8 @@ int main(int argc, char** argv) {
             rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
             const auto colon = item.find(':');
             const std::string_view name = item.substr(0, colon);
-            const std::string_view tab = colon == std::string_view::npos ? std::string_view{"a1"} : item.substr(colon + 1);
+            const std::string_view tab =
+                colon == std::string_view::npos ? std::string_view{"a1"} : item.substr(colon + 1);
             int t = -1;
             for (int u = 0; u < kTabs; ++u) {
                 if (tab == kTabLabel[u]) t = u;
@@ -835,7 +843,8 @@ int main(int argc, char** argv) {
                 }
             }
             if (!found) {
-                std::fprintf(stderr, "restart walk: unknown script step %.*s\n", static_cast<int>(item.size()), item.data());
+                std::fprintf(stderr, "restart walk: unknown script step %.*s\n", static_cast<int>(item.size()),
+                             item.data());
                 return 2;
             }
         }
@@ -849,7 +858,8 @@ int main(int argc, char** argv) {
     walk::Random rng(args.seed);
     std::vector<std::string> records;
     State st = w.observe();
-    records.push_back(std::string("[op |-> \"init\", tab |-> \"a1\", answer |-> \"none\", pre |-> 0, took |-> FALSE, wrote |-> FALSE, ") +
+    records.push_back(std::string("[op |-> \"init\", tab |-> \"a1\", answer |-> \"none\", pre |-> 0, took |-> FALSE, ") +
+                      "wrote |-> FALSE, " +
                       "spawned |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], gave |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], " +
                       "again |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], " + st.text() + "]");
     unsigned total = 0;

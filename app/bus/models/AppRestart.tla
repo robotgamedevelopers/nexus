@@ -558,7 +558,8 @@ GhostNext(g, op, t, C, N) ==
 \* Every tab starts with a driver just started (a Codex one booting), nothing open, nothing held.
 Tab0(t) == [proc |-> "live", boot |-> IF Codex(t) THEN "init" ELSE "ready", turn |-> "none",
             intr |-> "no", q |-> <<>>, stopped |-> FALSE, awaitP |-> FALSE, pending |-> FALSE,
-            seen |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0, said |-> FALSE, bh |-> 0, bq |-> 0]
+            seen |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0, said |-> FALSE,
+            bh |-> 0, bq |-> 0]
 
 Init ==
     /\ tab = [a1 |-> Tab0("a1"), a2 |-> Tab0("a2"), b1 |-> Tab0("b1")]
@@ -586,8 +587,11 @@ Next ==
     \/ Step("timeout", "a1")
 
 Spec == Init /\ [][Next]_vars
-\* The boot budget does pass.
-FairSpec == Spec /\ WF_vars(Step("timeout", "a1"))
+\* The boot budget does pass: weak fairness of the timeout step. It is written out with the step's own enabling
+\* condition and its mark in last (a timeout step always changes the state), because TLC 1.7.4 evaluates
+\* ENABLED Step(...) without remembering Settle's intermediate states and does not finish.
+TimeoutCan == Can(Cur, "timeout", "a1")
+FairSpec == Spec /\ ([]<>(~TimeoutCan) \/ []<>(last.op = "timeout"))
 
 -----------------------------------------------------------------------------
 (* The invariants, each over a state record, the ghost and the last step, so  *)

@@ -58,6 +58,15 @@ app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg inv
 app_bus_tlc(app_bus_tlc_restart AppRestart AppRestart.cfg pass)
 app_bus_tlc(app_bus_tlc_restart_plain AppRestart AppRestartPlain.cfg pass)
 app_bus_tlc(app_bus_tlc_restart_live AppRestart AppRestartLive.cfg pass)
+# Minutes of TLC, so only where the 120 s cap is lifted (the nightly): the rules at the bounds the walk keeps to (two
+# queued prompts, two messages), and the code as it is, every known defect named, for the rules it keeps all the
+# same (mail not before the person, once, never lost; nothing starts a stopped AI; only that AI).
+if(NEXUS_TLC_UNCAPPED)
+    app_bus_tlc(app_bus_tlc_restart_full AppRestart AppRestartFull.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_plain_full AppRestart AppRestartPlainFull.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_asis AppRestart AppRestartAsIs.cfg pass)
+    app_bus_tlc(app_bus_tlc_restart_asis_plain AppRestart AppRestartAsIsPlain.cfg pass)
+endif()
 app_bus_tlc(app_bus_tlc_restart_earlymail AppRestart witnesses/WAppRestartEarlyMail.cfg invariant
             PROPERTY HeldMailAfterPerson)
 app_bus_tlc(app_bus_tlc_restart_deadready AppRestart witnesses/WAppRestartDeadReady.cfg invariant

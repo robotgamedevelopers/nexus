@@ -72,7 +72,8 @@ Named(name, diffs) == IF diffs = <<>> THEN <<>> ELSE <<<<name, diffs>>>>
 \* session is closing) or the reverse, a driver running beside the one it holds, a steer of another AI's accepted and
 \* not written.
 Extra(x) ==
-    (IF x.alive # (x.proc = "live" \/ x.closing) THEN <<<<"alive", "code", ToString(x.alive), "proc", x.proc>>>> ELSE <<>>)
+    (IF x.alive # (x.proc = "live" \/ x.closing)
+       THEN <<<<"alive", "code", ToString(x.alive), "proc", x.proc>>>> ELSE <<>>)
     \o (IF x.strays # 0 THEN <<<<"strays", "code", ToString(x.strays)>>>> ELSE <<>>)
     \o (IF x.steers # 0 THEN <<<<"steers", "code", ToString(x.steers)>>>> ELSE <<>>)
 
@@ -90,7 +91,8 @@ Differences ==
 
 Matches ==
     LET r == Trace[cursor] IN
-    IF bad THEN PrintT(<<"REJECTED at record", cursor, r.op, r.tab, "the operation is not possible in the model's state">>) /\ FALSE
+    IF bad THEN PrintT(<<"REJECTED at record", cursor, r.op, r.tab,
+                         "the operation is not possible in the model's state">>) /\ FALSE
     ELSE IF Differences = <<>> THEN TRUE
     ELSE PrintT(<<"REJECTED at record", cursor, r.op, r.tab, Differences>>) /\ FALSE
 
