@@ -87,7 +87,8 @@ struct Start {
     std::unique_ptr<sync::Hub> hub;
     sync::SessionId id = 0;
 
-    Start(const std::string& cwd, const std::string& home) {
+    // `otherMemory`: a second AI, bo, in ais.json with that directory as its memory (none: bo is not there).
+    Start(const std::string& cwd, const std::string& home, const std::string& otherMemory = {}) {
         std::string why;
         CHECK(store.open(mem, "/store", &why));
         Drivers::Options o;
@@ -110,6 +111,11 @@ struct Start {
         accounts::Registry reg;
         reg.accounts.push_back(accounts::Account{"one", "claude"});
         reg.ais.push_back(accounts::AI{"ada", {"one"}, "one"});
+        if (!otherMemory.empty()) {
+            accounts::AI bo{"bo", {"one"}, "one"};
+            bo.memory = otherMemory;
+            reg.ais.push_back(bo);
+        }
         hub->useAccounts(reg, nullptr);
         hub->adoptDefaults();
         hub->reportSignedIn("one", true);
@@ -180,7 +186,20 @@ void aWalledAIStartsOnlyInDirectoriesThatAreThemselves() {
         if (s.host.spawns != 1) std::fprintf(stderr, "%s", s.all().c_str());
     }
 
-    // Its temporary directory opened to other users (mode 0755): made private again, and it starts.
+    // Every AI's memory directory is one an AI writes: the list handed on (NEXUS_AI_WRITERS) names another AI's, the
+    // one ais.json gives it and nexus's own place for this AI's, so no layer grants a configured directory inside one.
+    {
+        const std::string boMemory = base + "/bo-memory";
+        fs::create_directories(boMemory);
+        Start s(ada, home, boMemory);
+        CHECK(s.host.spawns == 1);
+        const std::string writers = ":" + s.value(policy::kAIWritersVariable) + ":";
+        CHECK(writers.find(":" + boMemory + ":") != std::string::npos);
+        CHECK(writers.find(":" + home + "/.nexus/server/ais/ada/memory:") != std::string::npos);
+        if (writers.find(":" + boMemory + ":") == std::string::npos) std::fprintf(stderr, "%s\n", writers.c_str());
+    }
+
+    // Its temporary directory opened to other users to read and enter (mode 0755): made private again, and it starts.
     fs::permissions(own, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
         fs::perms::others_exec);
     {
@@ -190,6 +209,15 @@ void aWalledAIStartsOnlyInDirectoriesThatAreThemselves() {
         CHECK((fs::status(own).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
         if (s.host.spawns != 1) std::fprintf(stderr, "%s", s.all().c_str());
     }
+
+    // Opened to other users to write in (mode 0775): not started, for the person to remove it.
+    fs::permissions(own, fs::perms::owner_all | fs::perms::group_all | fs::perms::others_read | fs::perms::others_exec);
+    {
+        Start s(ada, home);
+        CHECK(s.host.spawns == 0);
+        CHECK(s.said("it has no temporary directory of its own: " + own + " can be written by other users."));
+    }
+    fs::permissions(own, fs::perms::owner_all);
 
     // Its temporary directory moved away and a link left at its name: not started, and never left to the server's own
     // temporary directory.

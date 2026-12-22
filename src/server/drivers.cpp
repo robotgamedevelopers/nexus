@@ -178,11 +178,14 @@ std::string ownTemp(const std::string& cwd, std::string* why) {
     else if (!S_ISDIR(st.st_mode)) reason = dir + " is not a directory";
     else if (st.st_uid != ::getuid())
         reason = dir + " belongs to another user (uid " + std::to_string(st.st_uid) + "), not the person nexus runs as";
+    else if ((st.st_mode & 022) != 0)
+        // Others could write in it, so what is in it may not be the AI's: refused, for the person to remove.
+        reason = dir + " can be written by other users";
     else if ((st.st_mode & 077) != 0) {
-        // Ours and a directory, but opened to other users (a chmod, a copy kept with its mode): made private again,
-        // through the directory itself (opened with no link followed, and the one just looked at), never by its name.
-        // v1.0.80 took such a directory for none and started the AI without one; a start now needs it, so it is not
-        // left refusing every start until a person changes its mode.
+        // Ours and a directory, others only able to read or enter it (a chmod, a copy kept with its mode): made private
+        // again, through the directory itself (opened with no link followed, and the one just looked at), never by its
+        // name. v1.0.80 took such a directory for none and started the AI without one; a start now needs it, so it is
+        // not left refusing every start until a person changes its mode.
         const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         struct stat at {};
         if (fd < 0 || ::fstat(fd, &at) != 0 || at.st_dev != st.st_dev || at.st_ino != st.st_ino || ::fchmod(fd, 0700) != 0)
@@ -901,11 +904,17 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
             extra = {"TMPDIR="};
         }
     }
-    // Every place an AI's tools write: each AI's directory and the temporary directories. A configured directory inside
-    // one is refused (policy::configuredDirRefusal), since that AI could rename it and put a link in its place.
+    // Every place an AI's tools write: each AI's directory, each AI's memory directory and the temporary directories.
+    // A configured directory inside one is refused (policy::configuredDirRefusal), since that AI could rename it and put
+    // a link in its place. The launcher adds the registry's homes and writable_dirs (policy/ai_identity.py write_grants).
     std::vector<std::string> writers = context.aiDirs;
     writers.insert(writers.end(), context.temp.begin(), context.temp.end());
     writers.insert(writers.end(), temp.begin(), temp.end());
+    if (registry != nullptr)
+        for (const auto& ai : registry->ais)
+            if (registry->memoryOn(ai.name))
+                if (const std::string memory = aiMemoryDir(options_.home, registry, ai.name); !memory.empty())
+                    writers.push_back(memory);
     std::vector<std::string> refused;
     wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused);
     for (const std::string& r : refused)
