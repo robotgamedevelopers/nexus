@@ -1281,6 +1281,11 @@ RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step, const sy
     painted_transcript_session_ = !secret_on_active && !frame.content_blanked && transcript != nullptr
                                       ? tab->session_id
                                       : 0;
+    // The strip is drawn and nothing is over it: no lock screen, no blanked content, no secret dialog, no question
+    // scrim, no menu or popup (the session menu, the tree's own).
+    tab_header_clear_ = native_tab_strip_drawn_ && !frame.locked && !frame.content_blanked && !secret_on_active &&
+                        !question && rendered_menu_tab_ == 0 && active_tab_menu() == TabMenuKind::None &&
+                        !renderer_.has_open_menu_or_popup(active_tree);
     return frame;
 }
 

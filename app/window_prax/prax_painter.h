@@ -12,4 +12,7 @@ namespace nexus::app::window_prax {
 // that did, and a view that fails to run as the last one that ran, with its error in the game's words (with_error).
 std::shared_ptr<engine::WindowPainter> make_prax_painter();
 
+// The same, owned by the caller: the window module's export (window_module.cpp) hands it over a C boundary.
+engine::WindowPainter* new_prax_painter();
+
 }  // namespace nexus::app::window_prax

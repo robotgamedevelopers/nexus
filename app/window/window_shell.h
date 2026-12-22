@@ -203,6 +203,9 @@ public:
     TabStrip& tab_strip() noexcept { return tabs_; }
     // The tab strip as the last frame laid it out (its header band, for the window's painter).
     const StripLayout& rendered_tab_strip() const noexcept { return rendered_tab_strip_; }
+    // Whether the last frame drew the tab strip with nothing over it: not locked, no modal, scrim, menu or popup. The
+    // window's painter draws over the header and takes its input only then.
+    bool tab_header_clear() const noexcept { return tab_header_clear_; }
     const TabStrip& tab_strip() const noexcept { return tabs_; }
     ClientLock& client_lock() noexcept { return lock_; }
     const ClientLock& client_lock() const noexcept { return lock_; }
@@ -364,6 +367,7 @@ private:
 
     StripLayout rendered_tab_strip_;
     bool native_tab_strip_drawn_ = false;
+    bool tab_header_clear_ = false;
 
     sync::LinkPhase session_menu_link_phase_ = sync::LinkPhase::Connected;
     std::uint64_t session_menu_heard_ms_ago_ = 0;

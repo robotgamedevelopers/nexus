@@ -1,18 +1,21 @@
 // What the window engine asks of the window's painter (roadmap row 4.3): the Prax window (app/window_prax) is one.
 //
-// The engine stays free of Prax: it holds a painter through this interface, and the application module's window side
-// (engine/engine_entry.cpp) gives it the Prax painter when the build has one. So nexus-engine, the server's child and
-// Nexus.app's own process link no Prax, and only the window child's application module does, through app/window_prax.
+// The engine and the application module stay free of Prax: the window engine holds a painter through this interface,
+// and only the window role's entry (engine/engine_entry.cpp nexus_app_run_window) loads the Prax window's own module,
+// application_window, whose one export makes the painter. The server role never loads it. Checked on the binaries:
+// app_window_prax_module_checks in app/CMakeLists.txt.
 //
-// The painter draws what the game describes: it calls the game's Starlark through `call_view` and draws the tree it
-// returns. The engine gives it the window's own state (its tabs, which is selected) and the settings layer; every word,
-// colour, size and choice is the game's.
+// The painter draws what the game describes: it calls the game's entry module (window.star frame and with_error) through
+// `call_view` and draws the tree it returns. The engine gives it the window's own state (its tabs, which is selected) and
+// the settings layer; every word, colour, size and choice is the game's, including which node is the band it draws.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace nexus::app::engine {
 
@@ -22,13 +25,13 @@ using ViewCall = std::function<bool(const std::string& module, const std::string
 
 struct WindowPaint {
     ViewCall call_view;
-    std::string state_json;     // the window's own state: {"tabs": [{"id", "kind", "ai", "title"}], "selected": id}
+    std::string view_module;    // the game's entry module, whose frame and with_error the painter calls
+    std::string state_json;     // the window's own state: {"tabs": [{"id", "kind", "ai", "title", ...}], "selected"}
     std::string layer_json;     // the settings layer's settings, {} for none
     std::string script_error;   // the game's last compile error, empty for none
-    double time_s = 0.0;        // the window's clock
+    double time_s = 0.0;        // the window's clock, in real seconds
     std::uint32_t width_px = 0;
     std::uint32_t height_px = 0;
-    std::uint32_t band_px = 0;  // the rows from the top that the painter draws (the window's header)
     float scale = 1.0f;         // device px per logical px
     std::uint8_t* rgba = nullptr;  // the frame, RGBA8, width_px * 4 bytes a row, height_px rows
 };
@@ -41,16 +44,35 @@ struct WindowPointer {
     float y = 0.0f;
 };
 
+// What the person did with a pointer event the painter took: a tab chosen, or a tab moved to another place in its
+// strip (counted in the state's order without it). Ids as the state named them.
+struct WindowPointerResult {
+    std::optional<std::string> chosen_tab;
+    std::optional<std::pair<std::string, std::size_t>> moved_tab;
+};
+
 class WindowPainter {
 public:
     virtual ~WindowPainter() = default;
 
-    // Draws the band over the frame; false with the reason when nothing was drawn (the frame is left as it was).
+    // Draws its band over the top of the frame; false with the reason when nothing was drawn (the frame is left as
+    // it was, and the painter takes no input until it draws again).
     virtual bool paint(const WindowPaint& frame, std::string& error) = 0;
 
-    // Whether the painter takes this pointer event (it falls in what it drew, or a press it took is held). If it does,
-    // and the person chose a tab with it, `chosen_tab` is that tab's id as the state named it.
-    virtual bool pointer(const WindowPointer& event, double time_s, std::optional<std::string>& chosen_tab) = 0;
+    // The band is not drawn this frame (the window is locked, a modal or menu is over it, or its strip is hidden): the
+    // painter takes no input, lets go of any press it held, and its hover leaves.
+    virtual void drop(double time_s) = 0;
+
+    // Whether the painter takes this pointer event: a press that begins in its band, and the moves and release of that
+    // press wherever they go; a move over its band with no press held anywhere (its hover). A press that began outside
+    // the band is never the painter's, nor are its moves and release.
+    virtual bool pointer(const WindowPointer& event, double time_s, WindowPointerResult& result) = 0;
 };
 
 }  // namespace nexus::app::engine
+
+// The window module's one export (application_window): a new painter, owned by the caller.
+extern "C" {
+using NexusWindowPainterCreate = nexus::app::engine::WindowPainter* (*)();
+}
+#define NEXUS_WINDOW_PAINTER_CREATE "nexus_window_painter_create"

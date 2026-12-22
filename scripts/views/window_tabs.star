@@ -49,6 +49,11 @@ V1_UI_COLORS = {
 }
 V1_REORDER_TABS = True
 
+# The pip a tab shows while its AI works or it has messages not yet seen (the window's hand-drawn strip until now,
+# app/window/widget_renderer.cpp: a 6 px accent dot right of the title). Not v1's: v1 shows work in the knight rider bar.
+# tab_style.show_tab_pips turns it off.
+TAB_PIP = {"size": 6, "color": "#5cb4ef", "gap": 4}
+
 # The family the kit sets text in when a role names none (v1: tests/window and the app, prFontFamilyGeneric(SystemUi)).
 DEFAULT_FAMILY = "system-ui"
 
@@ -187,6 +192,9 @@ def _tab(tab, index, selected, tabs, layer):
             "ink": tabs["selected_ink"] if selected else tabs["ink"],
         },
     }
+    if tabs.get("show_tab_pips", True) and (tab.get("working", 0) > 0 or tab.get("unread", 0) > 0):
+        result["pip"] = {"size": TAB_PIP["size"], "color": TAB_PIP["color"], "gap": TAB_PIP["gap"],
+                         "radius": TAB_PIP["size"] / 2, "align": "center", "flex": "fixed"}
     if tabs.get("reserve_width", True):
         # As wide as the title in either weight, so a tab does not move when it is selected (src/view.cpp tabAdvance).
         result["reserve"] = [TAB_ROLE, SELECTED_TAB_ROLE]
@@ -211,8 +219,8 @@ def _tab(tab, index, selected, tabs, layer):
     return result
 
 def tab_view(state, layer = {}):
-    """The window's header: its tabs (`state`, the window's own: {"tabs": [{"id", "kind", "ai", "title"}],
-    "selected": id}) in the strip's order."""
+    """The window's header: its tabs (`state`, the window's own: {"tabs": [{"id", "kind", "ai", "title", "working",
+    "unread"}], "selected": id}) in the strip's order."""
     theme = _theme(layer)
     tabs = theme["tab_style"]
     selected = state.get("selected", "")

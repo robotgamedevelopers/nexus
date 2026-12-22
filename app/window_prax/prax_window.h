@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::window_prax {
@@ -66,15 +67,19 @@ public:
     bool render(Pixels& out, std::string& error, std::uint32_t max_rows = 0);
 
     // A pointer event, in logical px from the window's top left, for the kit to take on the next frame.
-    enum class Pointer : std::uint8_t { Move, Down, Up, Cancel };
+    enum class Pointer : std::uint8_t { Move, Down, Up, Cancel, Leave };
     void pointer(Pointer kind, float x, float y);
 
     // The last tree's frame again, at `time_s`, so the kit takes the events pushed since.
     bool refresh(double time_s, std::string& error);
 
-    // The game's id of the tab the person chose in the strip keyed `strip_key` (a click the kit took), if it is not
-    // the one the game's tree selects. A new tree (frame) clears it: the game has the choice from then on.
-    std::optional<std::string> chosen_tab(std::string_view strip_key) const;
+    // The game's id of the tab the person chose (a click the kit took), if it is not the one the game's tree selects.
+    // A new tree (frame) clears it: the game has the choice from then on.
+    std::optional<std::string> chosen_tab() const;
+
+    // The game's id of a tab the person dragged to another place in its strip, and that place (counted in the tree's
+    // order without the tab). A new tree clears it.
+    std::optional<std::pair<std::string, std::size_t>> moved_tab() const;
 
     // How many tab strips the window holds kit state for: those the last tree declared.
     std::size_t strip_count() const noexcept;

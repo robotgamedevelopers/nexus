@@ -1,6 +1,7 @@
 // The window child draws its header with the Prax window (roadmap row 4.3, part 2): a desktop window engine given the
-// Prax painter, over the real ServerSync and WindowSync, draws the AI tabs' strip with Prax's kit from
-// scripts/views/window_tabs.star, and a click on a tab in that strip selects the tab in the window.
+// Prax painter, over the real ServerSync and WindowSync, draws the AI tabs' strip with Prax's kit from the game's entry
+// (scripts/views/window.star), at scale 1 and 2; a click on a tab there selects it; a drag that began below the header
+// and ends in it stays the hand-drawn window's; and nothing is painted or taken over a modal or the lock screen.
 //
 // The frame clock is held at one instant (frame_time_override), so the selected pill is drawn at the moment of its
 // choosing: selected_fill #86c5ff at 0.5 * (1 + 2.5 * 0.19) over black, (99, 145, 188). The hand-drawn strip has no
@@ -89,6 +90,39 @@ void test_prax_header(const char* repo_root) {
     }
     require(chose_beta, "a click on beta's tab in the Prax strip selects it in the window");
 
+    // At scale 2 the band is the same header, in twice the pixels.
+    std::vector<std::uint8_t> retina;
+    require(desktop.window()
+                .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1001, kW * 2, kH * 2,
+                                     retina, 2.0f, nullptr, true)
+                .ok(),
+            "render a frame at scale 2");
+    require(count_near(retina, kW * 2, band * 2, 99, 145, 188, 8) > 200, "at scale 2 the header is Prax's");
+
+    // A press below the header that ends in it (a transcript drag) is the hand-drawn window's: no tab changes.
+    {
+        ci::Input press;
+        press.kind = ci::InputKind::pointer_down;
+        press.x = 200.0f;
+        press.y = static_cast<float>(band) + 60.0f;
+        desktop.window().route_input(press);
+        ci::Input move = press;
+        move.kind = ci::InputKind::pointer_move;
+        move.y = y;
+        desktop.window().route_input(move);
+        ci::Input release = move;
+        release.kind = ci::InputKind::pointer_up;
+        for (float x = 4.0f; x < static_cast<float>(kW); x += 24.0f) {
+            release.x = x;
+            move.x = x;
+            desktop.window().route_input(move);
+        }
+        release.x = 40.0f;
+        desktop.window().route_input(release);
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
+                "a drag that began below the header and ends in it selects no tab");
+    }
+
     // Below the header the click is the hand-drawn window's, as before.
     ci::Input below;
     below.kind = ci::InputKind::pointer_down;
@@ -96,6 +130,43 @@ void test_prax_header(const char* repo_root) {
     below.y = static_cast<float>(band) + 40.0f;
     desktop.window().route_input(below);
     require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "a click below the header changes no tab");
+    ci::Input lift = below;
+    lift.kind = ci::InputKind::pointer_up;
+    desktop.window().route_input(lift);
+
+    // Over a modal (the secret dialog) the Prax window paints nothing and takes no click.
+    const auto sweep = [&] {
+        for (float x = 4.0f; x < static_cast<float>(kW); x += 12.0f) {
+            ci::Input down;
+            down.kind = ci::InputKind::pointer_down;
+            down.x = x;
+            down.y = y;
+            desktop.window().route_input(down);
+            ci::Input up = down;
+            up.kind = ci::InputKind::pointer_up;
+            desktop.window().route_input(up);
+        }
+    };
+    require(desktop.shell().open_secret_prompt(beta.tab_id, "beta", "fixture", "EXAMPLE_KEY").is_ok(),
+            "open the secret dialog");
+    require(desktop.window()
+                .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1002, kW, kH, rgba,
+                                     1.0f, nullptr, true)
+                .ok(),
+            "render with the dialog open");
+    require(count_near(rgba, kW, band, 99, 145, 188, 8) == 0, "over a modal the header is not Prax's");
+    (void)desktop.shell().cancel_secret_dialog();
+
+    // Over the lock screen the same.
+    desktop.shell().relock(window::LockReason::Sleep);
+    require(desktop.window()
+                .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1003, kW, kH, rgba,
+                                     1.0f, nullptr, true)
+                .ok(),
+            "render the locked window");
+    require(count_near(rgba, kW, band, 99, 145, 188, 8) == 0, "over the lock screen no tab names are painted");
+    sweep();
+    require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "a locked window's header takes no click");
 }
 
 }  // namespace

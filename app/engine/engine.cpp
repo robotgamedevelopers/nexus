@@ -4960,10 +4960,12 @@ Status UnifiedWindowEngine::render_surface_rgba(
     rasterize_rendered_frame(rf, width_px, height_px, out_rgba, scale, canvas_rgba_);
     if (cfg_.window_painter && starlark_) {
         // The Prax window draws the header over the hand-drawn one (row 4.3, part 2; app/engine/window_band.h).
+        // Real seconds, on the clock input is stamped with (route_input), or the test's held frame time.
+        const auto at = cfg_.frame_time_override ? cfg_.frame_time_override(frame_seq) : AnimationClock::Clock::now();
+        const double paint_s = std::chrono::duration<double>(at.time_since_epoch()).count();
         std::string paint_error;
         if (!paint_window_band(*cfg_.window_painter, shell_, *starlark_, win_sync_.get(), starlark_last_error(),
-                               static_cast<double>(animation.step) / 60.0, width_px, height_px, scale, out_rgba,
-                               paint_error)) {
+                               paint_s, width_px, height_px, scale, out_rgba, paint_error)) {
             std::fprintf(stderr, "nexus window: the Prax window drew nothing: %s\n", paint_error.c_str());
         }
     }

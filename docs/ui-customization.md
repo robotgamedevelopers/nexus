@@ -1,6 +1,10 @@
+# Changing the window while nexus runs
+
 **The window you see is still mostly the hand-drawn one.** Since part 2 of roadmap row 4.3, the window child draws its
-header, the AI tabs' strip, with the Prax window, from the Starlark below. A click on a tab there goes to Prax's kit.
-Everything under the header (the transcript, the composer, the menus) is still hand-drawn until the next parts port it.
+header, the AI tabs' strip, with the Prax window, from the Starlark below. A click on a tab there goes to Prax's kit, and
+a drag moves the tab. The header is the hand-drawn one while the window is locked, or while a dialog, a question or a menu
+is over it. Everything under the header (the transcript, the composer, the menus) is still hand-drawn until the next
+parts port it.
 
 The goal: a new programmer changes any part of nexus's window (a view, a word, a layout, a colour, a font, a key, a
 timing) by editing Starlark or a setting, and sees it on the next frame. Nothing is rebuilt and nothing is restarted,
@@ -33,7 +37,8 @@ engine. Synced facts the game reads itself, with `sync_facts(kind, key)` (#2287)
 | Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `ui_style`, `ui_fonts`, `transcript_style`, `tab_labels`, `reorder_tabs`, `theme_mode`, ...) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
 | Defaults that `theme.star` carries | `scripts/views/theme.star` (`FIXED_CHROME`, `TYPOGRAPHY`, `PALETTES`, `V1_LAYER_DEFAULTS`) | editing the file |
 | The strip's other v1 defaults (body size, line pitch, weights, letter spacing, the selected tab's pulse and flash, control colours, tab labels) | `scripts/views/window_tabs.star` (`V1_UI_STYLE`, `V1_TRANSCRIPT_STYLE`, `V1_UI_COLORS`, `DEFAULT_TAB_LABELS`) | editing the file |
-| The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`tab_view`, `tab_title`) | editing the file |
+| What the Prax window draws each frame, and which node of it is the band drawn over the window | `scripts/views/window.star` (`frame`, `BAND`): the one module the engine names |
+| The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width, the working and unread pip) | `scripts/views/window_tabs.star` (`tab_view`, `tab_title`) | editing the file |
 | The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
 | The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
 
@@ -73,10 +78,13 @@ header (part 2: `app/engine/window_band.cpp`, `app/window_prax/prax_painter.cpp`
 - its titles, order and selection, with a click that selects;
 - the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
 - reserved widths, so the tabs do not move when the selection does;
-- reorderable when `reorder_tabs` is on, though a drag is not yet carried to the window's order;
+- reorderable when `reorder_tabs` is on: a drag moves the tab in the window's order;
+- the working and unread pip of the hand-drawn strip (`tab_style.show_tab_pips`), which v1 does not have;
 - its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
 
-The header is drawn on the CPU on Linux and on macOS alike. Metal into the macOS surface is the next part.
+The header is drawn on the CPU on Linux and on macOS alike. Metal into the macOS surface is the next part. The Prax window
+lives in a module of its own (`application_window`), which only the window role loads, after checking it is the one its
+build made.
 
 Not yet ported, from v1's `windowTheme` and the strip:
 - the text zoom factor `k` (every size is at zoom 1);
@@ -86,4 +94,3 @@ Not yet ported, from v1's `windowTheme` and the strip:
 - the account control under the selected tab;
 - tab groups and their strips;
 - the keyboard's tab selection look, and keys on the strip;
-- dragging a tab into the window's order.

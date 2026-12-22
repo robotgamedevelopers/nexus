@@ -4,14 +4,15 @@
 # off) then fails here by name instead of passing with three tests fewer.
 set -euo pipefail
 build=${1:?usage: prax-window-tests.sh <build directory>}
-listed=$(ctest --test-dir "$build" -N -R 'prax')
+listed=$(ctest --test-dir "$build" -N -R 'prax|window_module')
 missing=()
 for name in app_window_prax_test app_window_prax_calls_prax app_window_prax_calls_prax_refuses \
-    app_window_prax_in_application app_engine_desktop_prax_window_test; do
+    app_application_holds_no_prax app_nexus-engine_holds_no_prax app_window_module_holds_prax app_window_module_load_test \
+    app_engine_desktop_prax_window_test; do
   if ! grep -Eq "Test +#[0-9]+: ${name}\$" <<<"$listed"; then missing+=("$name"); fi
 done
 if [ ${#missing[@]} -gt 0 ]; then
   echo "::error::the Prax window's tests are not registered: ${missing[*]} (is NEXUS_PRAX_WINDOW on, with clang?)"
   exit 1
 fi
-echo "prax-window-tests: the Prax window's five tests are registered"
+echo "prax-window-tests: the Prax window's eight tests are registered"

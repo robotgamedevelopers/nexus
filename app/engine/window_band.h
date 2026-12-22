@@ -15,18 +15,24 @@
 
 namespace nexus::app::engine {
 
-// The window's own state as the game reads it: its tabs in the strip's order, each {"id", "kind", "ai", "title"}, and
-// the selected tab's id. Window state, not synced facts: synced facts the game reads itself (sync_facts).
+// The game's entry module for the window: the only module of the game the engine names (window.star says why).
+inline constexpr char kWindowViewModule[] = "scripts/views/window.star";
+
+// The window's own state as the game reads it: its tabs in the strip's order, each {"id", "kind", "ai", "title",
+// "working", "unread"}, and the selected tab's id. Window state, not synced facts: "working" is the window's own view
+// of its AI's agents (its knight rider bar, with the optimistic send), "unread" what this window has not shown yet.
+// Synced facts the game reads itself (sync_facts).
 std::string window_band_state_json(const window::WindowShell& shell);
 
-// Paints the header band of the frame `rgba` (RGBA8, width_px x height_px) through `painter`, over what the hand-drawn
-// window drew there. The band is the strip's header as the shell laid it out.
+// Paints the game's band over the frame `rgba` (RGBA8, width_px x height_px) through `painter`, when the shell drew its
+// strip with nothing over it; otherwise the painter drops its band and takes no input. `time_s` is real seconds.
 bool paint_window_band(WindowPainter& painter, const window::WindowShell& shell, const starlark::StarlarkHost& game,
                        const sync::WindowSync* win, const std::string& script_error, double time_s,
                        std::uint32_t width_px, std::uint32_t height_px, float scale, std::vector<std::uint8_t>& rgba,
                        std::string& error);
 
-// Whether the painter takes the pointer event; a tab chosen with it is selected in the shell.
+// Whether the painter takes the pointer event; a tab chosen with it is selected in the shell, and a tab dragged to
+// another place is moved there.
 bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shell,
                                const core::interface::Input& input, double now_sec);
 

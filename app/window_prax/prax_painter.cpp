@@ -1,5 +1,6 @@
 #include "prax_painter.h"
 
+#include "json_lite.h"
 #include "prax_window.h"
 
 #include <algorithm>
@@ -12,36 +13,41 @@ namespace nexus::app::window_prax {
 
 namespace {
 
-constexpr char kModule[] = "scripts/views/window_tabs.star";
-constexpr char kStrip[] = "ai_tabs";
+namespace jl = nexus::starlark::detail;
 
-std::string json_string(const std::string& s) {
-    std::string out = "\"";
-    for (const char c : s) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20) {
-                static const char* hex = "0123456789abcdef";
-                out += "\\u00";
-                out.push_back(hex[(c >> 4) & 0xf]);
-                out.push_back(hex[c & 0xf]);
-            } else {
-                out.push_back(c);
-            }
-        }
+// What the game's frame returned: the theme and the tree, as JSON, and the key of the node whose box is the band.
+struct GameFrame {
+    std::string theme;
+    std::string view;
+    std::string band;
+};
+
+bool read_frame(const std::string& json, GameFrame& out, std::string& error) {
+    jl::JsonValue value;
+    if (!jl::parse_json(json, value, error)) return false;
+    const auto* object = value.as_object();
+    if (object == nullptr) {
+        error = "the game's frame is not an object";
+        return false;
     }
-    return out + "\"";
+    const auto theme = object->find("theme");
+    const auto view = object->find("view");
+    const auto band = object->find("band");
+    if (theme == object->end() || view == object->end() || band == object->end() || band->second.as_string() == nullptr) {
+        error = "the game's frame has no theme, view or band";
+        return false;
+    }
+    out.theme = jl::json_dump(theme->second);
+    out.view = jl::json_dump(view->second);
+    out.band = *band->second.as_string();
+    return true;
 }
 
 class PraxPainter final : public engine::WindowPainter {
 public:
     bool paint(const engine::WindowPaint& f, std::string& error) override {
-        if (f.rgba == nullptr || f.width_px == 0 || f.band_px == 0 || !f.call_view) {
+        painted_ = false;
+        if (f.rgba == nullptr || f.width_px == 0 || f.height_px == 0 || !f.call_view || f.view_module.empty()) {
             error = "nothing to paint";
             return false;
         }
@@ -54,103 +60,160 @@ public:
             error = "Prax gave no window";
             return false;
         }
-        // The theme, from the layer; a layer that does not resolve is refused by the game, and the last good layer is
-        // drawn with in its place (never the defaults).
-        std::string layer = f.layer_json.empty() ? "{}" : f.layer_json;
-        std::string theme;
-        if (!f.call_view(kModule, "kit_theme", "[" + layer + "]", theme)) {
-            if (last_layer_.empty() || last_layer_ == layer) {
-                error = theme;
-                return false;
-            }
-            layer = last_layer_;
-            if (!f.call_view(kModule, "kit_theme", "[" + layer + "]", theme)) {
-                error = theme;
-                return false;
-            }
-        }
-        last_layer_ = layer;
-        // The view; one that fails to run leaves the last good one, with the error, in the game's words.
-        std::string view;
-        if (f.call_view(kModule, "tab_view", "[" + f.state_json + "," + layer + "]", view)) {
-            last_view_ = view;
-            if (!f.script_error.empty()) {
-                std::string shown;
-                if (f.call_view(kModule, "with_error", "[" + view + "," + json_string(f.script_error) + "," + layer + "]",
-                                shown)) {
-                    view = shown;
-                }
-            }
-        } else if (!last_view_.empty()) {
-            const std::string why = view;
-            std::string shown;
-            view = f.call_view(kModule, "with_error", "[" + last_view_ + "," + json_string(why) + "," + layer + "]",
-                               shown)
-                ? shown
-                : last_view_;
-        } else {
-            error = view;
+        GameFrame game;
+        if (!frame_of(f, game, error)) return false;
+        if (!window_->set_theme(game.theme, error)) return false;
+        width_ = static_cast<float>(f.width_px) / scale;
+        const float height = static_cast<float>(f.height_px) / scale;
+        if (!window_->frame(game.view, f.time_s, width_, height, error)) return false;
+        const auto box = window_->box(game.band);
+        if (!box) {
+            error = "the game's band '" + game.band + "' was not laid out";
             return false;
         }
-        if (!window_->set_theme(theme, error)) return false;
-        const float width = static_cast<float>(f.width_px) / scale;
-        const std::uint32_t band = std::min(f.band_px, f.height_px);
-        band_h_ = static_cast<float>(band) / scale;
-        if (!window_->frame(view, f.time_s, width, band_h_, error)) return false;
-        if (!window_->render(pixels_, error, band)) return false;
+        band_h_ = std::clamp(box->y + box->h, 0.0f, height);
+        const auto rows = static_cast<std::uint32_t>(std::ceil(band_h_ * scale));
+        if (rows == 0) return true;
+        if (!window_->render(pixels_, error, std::min(rows, f.height_px))) return false;
         const std::size_t row = static_cast<std::size_t>(std::min(pixels_.width_px, f.width_px)) * 4u;
-        const std::uint32_t rows = std::min(pixels_.height_px, band);
-        for (std::uint32_t y = 0; y < rows; ++y) {
+        for (std::uint32_t y = 0; y < std::min(pixels_.height_px, f.height_px); ++y) {
             std::memcpy(f.rgba + static_cast<std::size_t>(y) * f.width_px * 4u,
                         pixels_.rgba.data() + static_cast<std::size_t>(y) * pixels_.width_px * 4u, row);
         }
+        painted_ = true;
         return true;
     }
 
-    bool pointer(const engine::WindowPointer& e, double time_s, std::optional<std::string>& chosen) override {
-        chosen.reset();
-        if (!window_ || !window_->ready() || band_h_ <= 0.0f) return false;
-        const bool inside = e.x >= 0.0f && e.y >= 0.0f && e.y < band_h_;
-        // A press taken in the band is held to its release, wherever the pointer goes.
-        if (!inside && !(pressed_ && (e.kind == engine::WindowPointer::Kind::Move ||
-                                      e.kind == engine::WindowPointer::Kind::Up ||
-                                      e.kind == engine::WindowPointer::Kind::Cancel))) {
+    void drop(double time_s) override {
+        if (window_ && (owner_ == Owner::Painter || hovering_)) {
+            window_->pointer(owner_ == Owner::Painter ? PraxWindow::Pointer::Cancel : PraxWindow::Pointer::Leave, -1.0f,
+                             -1.0f);
+            std::string error;
+            (void)window_->refresh(time_s, error);
+        }
+        owner_ = Owner::None;
+        hovering_ = false;
+        painted_ = false;
+    }
+
+    bool pointer(const engine::WindowPointer& e, double time_s, engine::WindowPointerResult& result) override {
+        result = {};
+        using Kind = engine::WindowPointer::Kind;
+        const bool inside = painted_ && e.x >= 0.0f && e.y >= 0.0f && e.x < width_ && e.y < band_h_;
+        switch (e.kind) {
+        case Kind::Down:
+            if (!inside) {
+                owner_ = Owner::Other;
+                leave(time_s);
+                return false;
+            }
+            owner_ = Owner::Painter;
+            return take(PraxWindow::Pointer::Down, e, time_s, result);
+        case Kind::Move:
+            if (owner_ == Owner::Painter) return take(PraxWindow::Pointer::Move, e, time_s, result);
+            if (owner_ == Owner::Other) return false;
+            if (inside) {
+                hovering_ = true;
+                return take(PraxWindow::Pointer::Move, e, time_s, result);
+            }
+            leave(time_s);
+            return false;
+        case Kind::Up:
+            if (owner_ == Owner::Painter) {
+                owner_ = Owner::None;
+                return take(PraxWindow::Pointer::Up, e, time_s, result);
+            }
+            owner_ = Owner::None;
+            return false;
+        case Kind::Cancel:
+            if (owner_ == Owner::Painter) {
+                owner_ = Owner::None;
+                return take(PraxWindow::Pointer::Cancel, e, time_s, result);
+            }
+            owner_ = Owner::None;
             return false;
         }
-        switch (e.kind) {
-        case engine::WindowPointer::Kind::Move: window_->pointer(PraxWindow::Pointer::Move, e.x, e.y); break;
-        case engine::WindowPointer::Kind::Down:
-            pressed_ = true;
-            window_->pointer(PraxWindow::Pointer::Down, e.x, e.y);
-            break;
-        case engine::WindowPointer::Kind::Up:
-            pressed_ = false;
-            window_->pointer(PraxWindow::Pointer::Up, e.x, e.y);
-            break;
-        case engine::WindowPointer::Kind::Cancel:
-            pressed_ = false;
-            window_->pointer(PraxWindow::Pointer::Cancel, e.x, e.y);
-            break;
-        }
-        // The kit takes the event now, on the input, not on the next frame (v1: every visual change driven by input
-        // happens on the input event).
-        std::string error;
-        if (window_->refresh(time_s, error)) chosen = window_->chosen_tab(kStrip);
-        return true;
+        return false;
     }
 
 private:
+    enum class Owner : std::uint8_t { None, Painter, Other };
+
+    // The game's frame for this paint. A layer that does not resolve is drawn as the last good layer (never the
+    // defaults); a frame that fails to run is drawn as the last good tree, with its error in the game's words.
+    bool frame_of(const engine::WindowPaint& f, GameFrame& out, std::string& error) {
+        const std::string layer = f.layer_json.empty() ? "{}" : f.layer_json;
+        std::string json;
+        std::string used = layer;
+        bool ok = f.call_view(f.view_module, "frame", "[" + f.state_json + "," + layer + "]", json);
+        if (!ok && !last_layer_.empty() && last_layer_ != layer) {
+            used = last_layer_;
+            ok = f.call_view(f.view_module, "frame", "[" + f.state_json + "," + used + "]", json);
+        }
+        std::string failure;
+        if (!ok) {
+            failure = json;
+        } else if (read_frame(json, out, failure)) {
+            last_layer_ = used;
+            last_ = out;
+            if (!f.script_error.empty()) with_error(f, out, f.script_error, used);
+            return true;
+        }
+        if (last_.view.empty()) {
+            error = failure;
+            return false;
+        }
+        out = last_;
+        with_error(f, out, failure, last_layer_.empty() ? "{}" : last_layer_);
+        return true;
+    }
+
+    static void with_error(const engine::WindowPaint& f, GameFrame& frame, const std::string& why,
+                           const std::string& layer) {
+        std::string shown;
+        const std::string quoted = jl::json_escape(why);
+        if (f.call_view(f.view_module, "with_error", "[" + frame.view + "," + quoted + "," + layer + "]", shown)) {
+            frame.view = shown;
+        }
+    }
+
+    bool take(PraxWindow::Pointer kind, const engine::WindowPointer& e, double time_s,
+              engine::WindowPointerResult& result) {
+        window_->pointer(kind, e.x, e.y);
+        // The kit takes the event now, on the input, not on the next frame (v1: every visual change driven by input
+        // happens on the input event).
+        std::string error;
+        if (window_->refresh(time_s, error)) {
+            result.chosen_tab = window_->chosen_tab();
+            result.moved_tab = window_->moved_tab();
+        }
+        return true;
+    }
+
+    void leave(double time_s) {
+        if (!hovering_ || !window_) return;
+        hovering_ = false;
+        window_->pointer(PraxWindow::Pointer::Leave, -1.0f, -1.0f);
+        std::string error;
+        (void)window_->refresh(time_s, error);
+    }
+
     std::unique_ptr<PraxWindow> window_;
-    std::string last_layer_;    // the last layer the game's theme resolved
-    std::string last_view_;     // the last tree the game's view returned
+    std::string last_layer_;    // the last layer the game's frame resolved
+    GameFrame last_;            // the last frame the game returned
     float scale_ = 0.0f;
+    float width_ = 0.0f;
     float band_h_ = 0.0f;
-    bool pressed_ = false;
+    bool painted_ = false;
+    bool hovering_ = false;
+    Owner owner_ = Owner::None;
     Pixels pixels_;
 };
 
 }  // namespace
 
 std::shared_ptr<engine::WindowPainter> make_prax_painter() { return std::make_shared<PraxPainter>(); }
+
+engine::WindowPainter* new_prax_painter() { return new PraxPainter(); }
 
 }  // namespace nexus::app::window_prax

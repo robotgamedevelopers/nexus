@@ -46,7 +46,8 @@ std::string window_band_state_json(const window::WindowShell& shell) {
         first = false;
         out += "{\"id\":\"" + std::to_string(tab.tab_id) + "\",\"kind\":\"" + kind_name(tab.group) + "\"";
         out += ",\"ai\":" + jl::json_escape(tab.group == window::TabGroup::Ai ? tab.title : std::string());
-        out += ",\"title\":" + jl::json_escape(tab.title) + "}";
+        out += ",\"title\":" + jl::json_escape(tab.title);
+        out += ",\"working\":" + std::to_string(tab.working_agents) + ",\"unread\":" + std::to_string(tab.unread_count) + "}";
     }
     out += "],\"selected\":\"";
     out += strip.active_tab_id() != 0 ? std::to_string(strip.active_tab_id()) : std::string();
@@ -57,9 +58,12 @@ bool paint_window_band(WindowPainter& painter, const window::WindowShell& shell,
                        const sync::WindowSync* win, const std::string& script_error, double time_s,
                        std::uint32_t width_px, std::uint32_t height_px, float scale, std::vector<std::uint8_t>& rgba,
                        std::string& error) {
-    const auto& strip = shell.rendered_tab_strip();
-    if (!strip.visible || strip.header_height <= 0.0f) return true;  // the game shows no tabs: nothing to paint
+    if (!shell.tab_header_clear()) {
+        painter.drop(time_s);   // locked, a modal or menu over the header, or no strip: the hand-drawn frame is shown
+        return true;
+    }
     if (rgba.size() < static_cast<std::size_t>(width_px) * height_px * 4u) {
+        painter.drop(time_s);
         error = "the frame is smaller than its size";
         return false;
     }
@@ -70,6 +74,7 @@ bool paint_window_band(WindowPainter& painter, const window::WindowShell& shell,
         out = result.ok ? result.result_json : result.error;
         return result.ok;
     };
+    paint.view_module = kWindowViewModule;
     paint.state_json = window_band_state_json(shell);
     paint.layer_json = layer_settings_json(win);
     paint.script_error = script_error;
@@ -77,9 +82,10 @@ bool paint_window_band(WindowPainter& painter, const window::WindowShell& shell,
     paint.width_px = width_px;
     paint.height_px = height_px;
     paint.scale = scale > 0.0f ? scale : 1.0f;
-    paint.band_px = static_cast<std::uint32_t>(std::lround((strip.divider_y + strip.divider_height) * paint.scale));
     paint.rgba = rgba.data();
-    return painter.paint(paint, error);
+    if (painter.paint(paint, error)) return true;
+    painter.drop(time_s);
+    return false;
 }
 
 bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shell,
@@ -103,12 +109,20 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     }
     event.x = input.x;
     event.y = input.y;
-    std::optional<std::string> chosen;
-    if (!painter.pointer(event, now_sec, chosen)) return false;
-    if (chosen) {
-        std::uint64_t id = 0;
-        const auto* end = chosen->data() + chosen->size();
-        if (std::from_chars(chosen->data(), end, id).ptr == end && id != 0) (void)shell.select_tab(id, now_sec);
+    WindowPointerResult result;
+    if (!painter.pointer(event, now_sec, result)) return false;
+    const auto tab_id = [](const std::string& id) {
+        std::uint64_t value = 0;
+        const auto* end = id.data() + id.size();
+        return std::from_chars(id.data(), end, value).ptr == end ? value : std::uint64_t{0};
+    };
+    if (result.moved_tab) {
+        const std::uint64_t id = tab_id(result.moved_tab->first);
+        if (id != 0) (void)shell.tab_strip().move_tab(id, result.moved_tab->second);
+    }
+    if (result.chosen_tab) {
+        const std::uint64_t id = tab_id(*result.chosen_tab);
+        if (id != 0) (void)shell.select_tab(id, now_sec);
     }
     return true;
 }

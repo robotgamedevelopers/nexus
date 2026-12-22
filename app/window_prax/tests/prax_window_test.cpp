@@ -221,7 +221,7 @@ int main() {
     const auto none_strip = window.box("ai_tabs");
     check(none_strip && count_near(pixels, *none_strip, kRatio, accent, 6) == 0,
           "with no tab of the tree selected, no tab is drawn chosen");
-    check(!window.chosen_tab("ai_tabs").has_value(), "and the kit reports no choice of its own");
+    check(!window.chosen_tab().has_value(), "and the kit reports no choice of its own");
 
     // 2. A setting changed in the layer (config, no code): drawn on the next frame.
     const std::string green =
@@ -300,11 +300,16 @@ int main() {
     check(runtime_banner && runtime_banner->text.rfind("script error: ", 0) == 0 && window.box("tab:3:label"),
           "a view that fails to run leaves the last good view, with its error");
 
-    // 6. As the window engine's painter (part 2): the header band drawn over a frame, the rest of the frame left as it
-    // was, a click on a tab chooses it, and a broken layer or view leaves the last good one drawn.
+    // 6. As the window engine's painter (part 2), through the game's entry (window.star): the band the game names
+    // drawn over a frame and nothing else of it; a click on a tab chooses it; a drag moves it; a press that began
+    // outside the band, and its release in it, are not the painter's; a broken layer or view leaves the last good one.
     {
+        // The game as it stands after the edits above, plus its entry module.
+        fs::copy_file(repo / "scripts" / "views" / "window.star", game_dir / "scripts" / "views" / "window.star");
+        const auto entry = game.host.reload_game_tree_if_changed(game.root, &changed);
+        check(entry.ok, "the game's entry compiles: " + entry.error);
         auto painter = nexus::app::window_prax::make_prax_painter();
-        constexpr std::uint32_t kW = 1280, kH = 400, kBand = 110;   // 640 x 200 logical, a 55 px header, at 2x
+        constexpr std::uint32_t kW = 1280, kH = 400;   // 640 x 200 logical at 2x
         std::vector<std::uint8_t> frame(static_cast<std::size_t>(kW) * kH * 4u);
         const auto fill_magenta = [&frame] {
             for (std::size_t i = 0; i < frame.size(); i += 4) {
@@ -322,42 +327,69 @@ int main() {
             out = result.ok ? result.result_json : result.error;
             return result.ok;
         };
+        paint.view_module = "scripts/views/window.star";
         paint.state_json = state;
         paint.layer_json = "{}";
         paint.time_s = 8.0;
         paint.width_px = kW;
         paint.height_px = kH;
-        paint.band_px = kBand;
         paint.scale = kRatio;
         paint.rgba = frame.data();
         std::string paint_error;
         check(painter->paint(paint, paint_error), "the painter draws the band: " + paint_error);
+        // The band is the game's header box: the strip (54) in a row, at the top.
         Pixels painted{kW, kH, frame};
-        const NodeBox band_box{"band", 0.0f, 0.0f, 640.0f, 55.0f, {}};
+        const NodeBox band_box{"band", 0.0f, 0.0f, 640.0f, 54.0f, {}};
         const NodeBox below_box{"below", 0.0f, 55.0f, 640.0f, 145.0f, {}};
         check(count_near(painted, band_box, kRatio, Rgb{255, 0, 255}, 0) == 0, "the band is all the painter's");
         check(count_near(painted, below_box, kRatio, Rgb{255, 0, 255}, 0) == area(below_box, kRatio),
-              "the frame below the band is left as it was");
+              "the frame below the game's band is left as it was");
         // The pill as it flashes when first drawn: selected_fill at 0.5 * (1 + 2.5 * 0.19) at t = 8 s.
         check(count_near(painted, band_box, kRatio, Rgb{99, 145, 188}, 8) > 0, "the band holds the selected pill");
 
-        // Where the first tab is, as the same game lays it out now.
+        // Where the tabs are, as the same game lays them out now.
         if (!draw(game, window, state, "{}", 8.0, pixels)) return 1;
         const auto first = window.box("tab:2");
-        check(first.has_value(), "the first tab is laid out");
-        if (!first) return 1;
+        const auto second = window.box("tab:3");
+        check(first && second, "both tabs are laid out");
+        if (!first || !second) return 1;
         const float cx = first->x + first->w / 2.0f;
         const float cy = first->y + first->h / 2.0f;
-        std::optional<std::string> chosen;
-        std::optional<std::string> on_down;
         using Kind = nexus::app::engine::WindowPointer::Kind;
-        check(painter->pointer({Kind::Down, cx, cy}, 8.1, on_down), "the painter takes a press in the band");
-        check(painter->pointer({Kind::Up, cx, cy}, 8.2, chosen), "and its release");
-        const auto got = chosen ? chosen : on_down;
+        nexus::app::engine::WindowPointerResult down, up, none;
+        check(painter->pointer({Kind::Down, cx, cy}, 8.1, down), "the painter takes a press in the band");
+        check(painter->pointer({Kind::Up, cx, cy}, 8.2, up), "and its release");
+        const auto got = up.chosen_tab ? up.chosen_tab : down.chosen_tab;
         check(got && *got == "2", "a click on the first tab chooses it: " + got.value_or("(none)"));
-        std::optional<std::string> none;
-        check(!painter->pointer({Kind::Down, 10.0f, 150.0f}, 8.3, none) && !none,
-              "a press below the band is not the painter's");
+
+        // A press that begins below the band is not the painter's, nor is its release in the band (a transcript drag
+        // that ends in the header stays the hand-drawn window's).
+        check(!painter->pointer({Kind::Down, 10.0f, 150.0f}, 8.3, none), "a press below the band is not the painter's");
+        check(!painter->pointer({Kind::Move, cx, cy}, 8.31, none), "nor its move into the band");
+        check(!painter->pointer({Kind::Up, cx, cy}, 8.32, none) && !none.chosen_tab,
+              "nor its release in the band, which chooses no tab");
+
+        // A hover over the band is the painter's; when the pointer leaves the band the hover leaves too.
+        check(painter->pointer({Kind::Move, cx, cy}, 8.4, none), "a hover over the band is the painter's");
+        check(!painter->pointer({Kind::Move, cx, 150.0f}, 8.41, none), "a move out of the band is not");
+
+        // A drag of the first tab past the second, in the reorderable strip: the move goes to the engine.
+        const float sx = second->x + second->w - 2.0f;
+        nexus::app::engine::WindowPointerResult drag;
+        std::optional<std::pair<std::string, std::size_t>> moved;
+        check(painter->pointer({Kind::Down, cx, cy}, 9.0, drag), "a press on the first tab");
+        for (int step = 1; step <= 12; ++step) {
+            const float x = cx + (sx - cx) * static_cast<float>(step) / 12.0f;
+            if (painter->pointer({Kind::Move, x, cy}, 9.0 + step * 0.01, drag) && drag.moved_tab) moved = drag.moved_tab;
+        }
+        if (painter->pointer({Kind::Up, sx, cy}, 9.2, drag) && drag.moved_tab) moved = drag.moved_tab;
+        check(moved && moved->first == "2" && moved->second == 1,
+              "dragging the first tab past the second moves it to second place: " +
+                  (moved ? moved->first + "@" + std::to_string(moved->second) : std::string("(none)")));
+
+        // Dropped: no input is taken until it draws again.
+        painter->drop(9.3);
+        check(!painter->pointer({Kind::Down, cx, cy}, 9.4, none), "a dropped band takes no press");
 
         // A layer that does not resolve: the painter draws with the last good layer, not the defaults.
         fill_magenta();
@@ -371,13 +403,21 @@ int main() {
         check(count_near(kept_green, band_box, kRatio, Rgb{0, 255, 0}, 8) > 0,
               "with a broken layer the last good (green) layer is drawn");
 
-        // A view that fails to run: the last good view stays, with the error line.
+        // A view that fails to run: the last good view stays, with the error line under the header.
         fill_magenta();
         paint.layer_json = "{}";
         paint.state_json = R"({"tabs":[{"id":"4","kind":"ai","ai":"cy","title":"crash"}],"selected":"4"})";
         check(painter->paint(paint, paint_error), "a failing view still draws: " + paint_error);
         Pixels kept_view{kW, kH, frame};
         check(count_near(kept_view, band_box, kRatio, Rgb{255, 0, 255}, 0) == 0, "the last good view fills the band");
+
+        // A tab whose AI works shows the pip the game asks for (tab_style.show_tab_pips).
+        fill_magenta();
+        paint.state_json = R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada","working":1,"unread":0},)"
+                           R"({"id":"3","kind":"ai","ai":"bo","title":"bo","working":0,"unread":0}],"selected":"3"})";
+        check(painter->paint(paint, paint_error), "tabs with a pip are drawn: " + paint_error);
+        Pixels with_pip{kW, kH, frame};
+        check(count_near(with_pip, band_box, kRatio, Rgb{0x5c, 0xb4, 0xef}, 10) > 0, "the working tab's pip is drawn");
     }
 
     // 7. The engine trusts nothing in the game's tree or theme.
@@ -395,6 +435,9 @@ int main() {
     refused(window, R"({"kind":"panel","children":[{"kind":"tab_strip","key":"s","height":"tall"}]})", "number",
             "a size that is not a number");
     refused(window, R"({"kind":"row"})", "root", "a root that is not a panel");
+    refused(window,
+            R"({"kind":"panel","children":[{"kind":"tab_strip","key":"s","tabs":[]},{"kind":"tab_strip","key":"s"}]})",
+            "two strips", "two strips with one key");
     check(!window.frame("[]", 15.0, 640.0f, 200.0f, error), "a tree that is not an object is refused");
     check(window.box("tab:3:label").has_value(), "after a refused tree the last good one is still the one drawn");
     check(!window.set_theme(R"({"variant":"dark","palette":{"notASlot":"#ffffff"}})", error) && !error.empty(),
