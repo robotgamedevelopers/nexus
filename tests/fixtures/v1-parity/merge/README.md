@@ -128,5 +128,7 @@ c++ -std=c++20 -O1 -I. -Isrc tests/fixtures/v1-parity/merge/verify_v1_pure.cpp s
   /tmp/verify_v1_pure tests/fixtures/v1-parity/merge/cases.json
 ```
 
+At v1.0.80 (2026-12-22, hulk): `v1 pure cases: 54 checked, 0 mismatched`.
+
 The hub and mcp cases are not run against v1 here (that needs v1's whole hub); their values are v1's unit-test
 assertions (`tests/sync/merge_test.cpp`) and source words, cited per case.

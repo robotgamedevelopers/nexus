@@ -79,7 +79,8 @@ empty-store inventory answer (`noInventory`).
 `v1-verify/` runs every case through v1's own code: `registry_v1_parity_test.go` (copy into `tools/secrets` at
 `01058c7a`; again at v1.0.80, see below) calls `mcpVaultOn` as the driver does, with the stub really run by v1's `/bin/sh` password script;
 `config_v1_parity_test.go` (copy into `tools/config`) calls `call`. With `NEXUS_PARITY_FIXTURE=<this directory>`:
-2026-12-15 on amd-2, go 1.26.8: 65/65 and 14/14 passed.
+2026-12-15 on amd-2, go 1.26.8: 65/65 and 14/14 passed. Again at v1.0.80 (`6f6b54693`), 2026-12-22 on hulk, go 1.26.12:
+both tests pass over the regenerated `cases.json`.
 
 ## Seams the v2 test needs
 
