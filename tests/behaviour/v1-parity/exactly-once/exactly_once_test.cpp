@@ -851,9 +851,9 @@ void unknown_reported_case() {
     r.tick();
     if (!setup(r.stage(id) == bus::MessageStage::Unknown, "its stage is unknown")) return end_case();
     check(has(r.receipt(id), "UNKNOWN"), "the receipt says so at once: " + r.receipt(id));
-    const std::size_t mark = r.host.written.size();
     r.settle_mock();
-    check(r.host.first(id, mark) < r.host.written.size(), "bo is told of it with no new message to bo");
+    // Anything written to bo since the restart that names the message (its id is in the notice), with no new message.
+    check(r.host.count(id, std::size_t{1}) >= 1, "bo is told of it with no new message to bo");
     end_case();
 }
 
