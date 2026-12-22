@@ -101,6 +101,7 @@ public:
     std::vector<std::unique_ptr<Proc>> procs;  // every process ever spawned; never erased
     std::map<int, int> mail_writes;            // message number -> times its body was written to a driver
     int spawns = 0;
+    bool debug = false;                        // --debug: each spawn and each line written, on stderr
 
     dr::Status spawn(const dr::HarnessLaunchSpec& spec, const std::vector<int>&,
                      std::unique_ptr<dr::ProcessHandle>& out) override {
@@ -115,6 +116,7 @@ public:
             p->status = 2;
         }
         ++spawns;
+        if (debug) std::fprintf(stderr, "    spawn pid %lld%s\n", static_cast<long long>(p->pid), failing ? " (ends at once)" : "");
         out = std::make_unique<Handle>(*this, *p);
         procs.push_back(std::move(p));
         return dr::Status::ok();
@@ -155,6 +157,10 @@ private:
             }
         }
         dr::Status write_line(std::string_view line) override {
+            if (host_.debug) {
+                std::fprintf(stderr, "    write pid %lld%s: %.80s\n", static_cast<long long>(p_.pid),
+                             p_.dead ? " (ended: refused)" : "", std::string(line).c_str());
+            }
             if (p_.dead) return dr::Status::failed("driver stdin closed");
             host_.wrote(p_, line);
             return dr::Status::ok();
@@ -420,6 +426,8 @@ struct Walk {
                 h.signed_out = everypass_flip;
                 (void)eng->bus().set_driver_holds("bo", h);
             }
+            if (debug) std::fprintf(stderr, "  tick %d begins: attempts %llu\n", i,
+                                    static_cast<unsigned long long>(eng->bus().snapshot().next_attempt));
             (void)eng->tick_bus();
             if (debug) {
                 const State d = observe();
@@ -617,6 +625,7 @@ int main(int argc, char** argv) {
 
     Walk w;
     for (int i = 4; i < argc; ++i) w.debug = w.debug || std::string_view(argv[i]) == "--debug";
+    w.host.debug = w.debug;
     if (!w.open(args.seed, args.faulty)) {
         std::fprintf(stderr, "peer-start walk: the engine did not open\n");
         return 1;
