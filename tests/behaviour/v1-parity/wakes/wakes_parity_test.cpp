@@ -240,8 +240,10 @@ struct Rig {
         (void)eng->tick_bus();
         eng->pump_sync();
     }
-    void settle() {
-        for (int i = 0; i < 3; ++i) pump();
+    // One pump reads what every driver said, then the bus fires what is due and gives what it can: enough for one
+    // step. Each pump writes the bus's store, so the suite takes no more than it needs (a CI job has two minutes).
+    void settle(int pumps = 1) {
+        for (int i = 0; i < pumps; ++i) pump();
     }
     void says(const std::string& ai, const proto::DriverMessage& m) {
         const auto ls = logs(ai);
@@ -290,13 +292,14 @@ struct Rig {
         settle();
         return rc.id;
     }
+    // Time passing: a second pump gives what the first released (a hold that ended, a retry that is due).
     void advance_minutes(std::uint64_t m) {
         clock.advance(m * 60'000ULL);
-        settle();
+        settle(2);
     }
     void advance_ms(std::uint64_t ms) {
         clock.advance(ms);
-        settle();
+        settle(2);
     }
     std::uint64_t now_s() const { return clock.now_ms() / 1000ULL; }
 };
@@ -692,25 +695,33 @@ void timer_held_while_signed_out() {
 
 }  // namespace
 
-int main() {
-    Rig shared("all");
+// Two tests of one program, so they run side by side: v1_parity_wakes (the driver's wakes, and the timed message that
+// must start a driver, marked expected to fail) and v1_parity_wakes_timers (--timers: the timed messages v2 already
+// gives as v1 does, in the gate).
+int main(int argc, char** argv) {
+    const bool timers = argc > 1 && std::string(argv[1]) == "--timers";
+    const char* suite = timers ? "v1_parity_wakes_timers" : "v1_parity_wakes";
+    Rig shared(timers ? "timers" : "drivers");
     g_rig = &shared;
-    idle_wake_opens_wake_turn();
-    wake_in_open_turn_dropped();
-    child_end_wakes_idle_ai();
-    stopped_wake_opens_nothing();
-    stopped_child_end_opens_nothing();
-    throttled_wake_kept_then_sent();
-    throttled_person_turn_takes_wake();
-    stop_cancels_held_wake();
-    signed_out_wake_dropped();
-    usage_limit_wake_one_turn_at_reset();
-    timer_waits_for_turn_end();
-    timer_missed_times_one_delivery();
-    overdue_come_together();
-    wake_for_another_starts_its_driver();
-    timer_held_while_throttled();
-    timer_held_while_signed_out();
+    if (timers) {
+        timer_waits_for_turn_end();
+        timer_missed_times_one_delivery();
+        overdue_come_together();
+        timer_held_while_throttled();
+        timer_held_while_signed_out();
+    } else {
+        idle_wake_opens_wake_turn();
+        wake_in_open_turn_dropped();
+        child_end_wakes_idle_ai();
+        stopped_wake_opens_nothing();
+        stopped_child_end_opens_nothing();
+        throttled_wake_kept_then_sent();
+        throttled_person_turn_takes_wake();
+        stop_cancels_held_wake();
+        signed_out_wake_dropped();
+        usage_limit_wake_one_turn_at_reset();
+        wake_for_another_starts_its_driver();
+    }
 
     int unexpected = 0;
     for (const auto& name : g_order) {
@@ -727,12 +738,12 @@ int main() {
         }
     }
     for (const auto& [name, why] : kExpectedFail)
-        if (!g_cases.count(name)) {
+        if (!timers && !g_cases.count(name)) {
             std::printf("kExpectedFail names no case: %s\n", name.c_str());
             ++unexpected;
         }
-    std::printf("v1_parity_wakes: %zu cases, %d checks, %d failed, %d failing cases not listed\n", g_order.size(),
-                g_checks, g_failed, unexpected);
-    parity_line("v1_parity_wakes", g_checks - g_failed, g_failed);
+    std::printf("%s: %zu cases, %d checks, %d failed, %d failing cases not listed\n", suite, g_order.size(), g_checks,
+                g_failed, unexpected);
+    parity_line(suite, g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
