@@ -740,9 +740,15 @@ void owned_ledger_and_ssh_hooks() {
     CHECK_OK(reloaded.release("emma", "own-1"));
     CHECK(reloaded.list("emma").empty());
 
-    // Enforce max 32 declarations per owner cleanly.
-    for (int i = 0; i < 32; ++i) CHECK_OK(reloaded.declare("ada", "job " + std::to_string(i), "+1h", "", oe));
-    CHECK_REFUSED(reloaded.declare("ada", "job 32", "+1h", "", oe), Code::busy);
+    // Row 3.9: no count on an AI's declarations. v1.0.80 refused the 33rd (src/sync/ledger.h:59 kMaxOwnedPerAI);
+    // v1 main removed it (984a1acd4). 200 from one AI all stand, and survive a reload.
+    for (int i = 0; i < 200; ++i) CHECK_OK(reloaded.declare("ada", "job " + std::to_string(i), "+1h", "", oe));
+    CHECK(reloaded.list("ada").size() == 200);
+    {
+        OwnedLedger again(clock, audit, &store);
+        CHECK_OK(again.load());
+        CHECK(again.list("ada").size() == 200);
+    }
 
     // Automatic nexus_ssh hooks declare + deduplicate + release cleanly.
     OwnedEntry ssh_e;
