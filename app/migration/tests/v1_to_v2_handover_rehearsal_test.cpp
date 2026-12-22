@@ -813,26 +813,33 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
         CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
     }
 
-    // 6. The marker's rename lands but its directory sync fails (the v2 root made writable but unreadable, so the
-    //    sync's open of the directory fails): "committed" is on disk, not known durable. Reported uncertain, never
+    // 6. The marker's rename lands but its directory sync fails (the v2 root made writable but unreadable after the
+    //    fence comes off, so the sync's open of the directory fails): "committed" is on disk, not known durable. Reported uncertain, never
     //    "not written" and never Ok; the engine stops in probation, and the boot reads "committed" and keeps v2.
     //    Root ignores the mode: this check needs an unprivileged user, as CI and the benches run it.
     {
         CHECK(::geteuid() != 0);
         auto fx = build_realistic_v1039_tree(root + "_uncertain", HostKind::Linux);
-        class UnreadableRoot final : public ServiceController {
-        public:
-            Status activate_v2(const HandoverOptions& opts, std::vector<std::string>&) override {
-                std::error_code ec;
-                fs::permissions(opts.v2_root_dir, fs::perms::owner_write | fs::perms::owner_exec,
-                                fs::perm_options::replace, ec);
-                return Status::Ok();
-            }
-            Status restore_v1(const HandoverOptions&, std::vector<std::string>&) override { return Status::Ok(); }
-        } ctrl;
+        DryRunServiceController ctrl;
         fx.opts.service_controller = &ctrl;
-        HandoverEngine eng;
+        // Planted at the "unfence" step, after the L3 commit (whose own saves sync the v2 root) and before the marker.
+        class UnreadableAtUnfence final : public HandoverObserver {
+        public:
+            explicit UnreadableAtUnfence(std::string dir) : dir_(std::move(dir)) {}
+            void on_step(std::string_view op, std::string_view) override {
+                if (op != "unfence") return;
+                std::error_code ec;
+                fs::permissions(dir_, fs::perms::owner_write | fs::perms::owner_exec, fs::perm_options::replace, ec);
+                planted = !ec;
+            }
+            bool planted = false;
+
+        private:
+            std::string dir_;
+        } plant(fx.opts.v2_root_dir);
+        HandoverEngine eng(&plant);
         const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(plant.planted);
         std::error_code ec;
         fs::permissions(fx.opts.v2_root_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
         CHECK(rep.status.code == StatusCode::Uncertain);

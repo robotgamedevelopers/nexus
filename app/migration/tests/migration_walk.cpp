@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -63,9 +64,13 @@ public:
         r.v1_epoch_writes = eng_->v1_epoch_writes();
         r.v2_live_writes = eng_->v2_live_writes();
         records.push_back(std::move(r));
+        if (after_step) after_step(op);
     }
 
     std::vector<TraceRecord> records;
+    // Runs after a step is recorded: the uncertain marker fault (row 3.8) is planted at "unfence", after the L3
+    // commit and before the committed marker's write.
+    std::function<void(std::string_view)> after_step;
 
 private:
     const HandoverEngine* eng_ = nullptr;
@@ -121,24 +126,6 @@ private:
         return fault_ == CommitFault::Marker ? fs::path(opts.v2_root_dir) / "cutover.marker.tmp" : fence(opts);
     }
     CommitFault fault_;
-};
-
-// The uncertain marker write (row 3.8): activate_v2 leaves the v2 root writable and searchable but not readable
-// (0300), so durable_replace's rename lands and its final directory sync (an open of the directory for reading)
-// fails. Root ignores the mode, so the walk names that rather than miss the fault. The walk restores the mode.
-class UnreadableRootController final : public ServiceController {
-public:
-    Status activate_v2(const HandoverOptions& opts, std::vector<std::string>& actions_out) override {
-        actions_out.push_back("walk: activate_v2, v2 root made unreadable");
-        std::error_code ec;
-        fs::permissions(opts.v2_root_dir, fs::perms::owner_write | fs::perms::owner_exec, fs::perm_options::replace,
-                        ec);
-        return Status::Ok();
-    }
-    Status restore_v1(const HandoverOptions&, std::vector<std::string>& actions_out) override {
-        actions_out.push_back("walk: restore_v1");
-        return Status::Ok();
-    }
 };
 
 void seed_minimal_v1(const std::string& root, HandoverOptions& opts) {
@@ -389,12 +376,19 @@ int main(int argc, char** argv) {
             }
 #endif
             if (uncertain) {
-                UnreadableRootController ctrl;
-                opts.service_controller = &ctrl;
+                // Once the fence is off, the v2 root is left writable and searchable but not readable (0300): the
+                // marker's rename lands and durable_replace's final directory sync (an open of the directory for
+                // reading) fails. Root ignores the mode, hence the check above. The mode is put back after.
+                obs.after_step = [&](std::string_view op) {
+                    if (op != "unfence") return;
+                    std::error_code pec;
+                    fs::permissions(opts.v2_root_dir, fs::perms::owner_write | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                };
                 fault_from = obs.records.size();
                 const HandoverReport rep =
                     eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
-                opts.service_controller = nullptr;
+                obs.after_step = nullptr;
                 fs::permissions(opts.v2_root_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
                 if (!fault_reached("marker_uncertain",
                                    [](const TraceRecord& r) { return r.op == "marker_write_uncertain"; })) {
