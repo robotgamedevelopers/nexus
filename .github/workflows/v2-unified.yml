@@ -67,6 +67,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # The display guard over the whole tree, in a job that starts on every pull request. ci.yml runs the same scan as
+      # its test window_unit_display_guard_scan, but ci.yml does not start on a pull request that changes only v2's
+      # trees (its paths-ignore), and its jobs remove those trees before they run (.github/v1-alone.sh), so the scan
+      # there no longer sees tests/behaviour or tests/fixtures/v1-parity. Here it reads every test file. Once is enough.
+      - name: No test reaches the window server unguarded, over the whole tree
+        if: matrix.target == 'linux-gcc'
+        run: cmake -DROOT="$GITHUB_WORKSPACE" -P tests/window/display_guard_scan.cmake
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:

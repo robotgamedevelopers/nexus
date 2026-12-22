@@ -3,7 +3,7 @@
 # that changes anything outside v2's own trees (pull_request's paths-ignore below says which, and why) and
 # every push to main; no job needs a secret. .github/hosted-runners-check.sh refuses a GitHub-hosted runs-on in every
 # workflow under .github/workflows, the nightly's included. The runners are nexus's own (registered to this repository only,
-# label nexus-pr, from the fleet's machine records): Linux on amd-3 and intel, macOS on the macbook, Windows on captain.
+# label nexus-pr, from the fleet's machine records): Linux on amd-1 to amd-3 and hetzner-1 to hetzner-3, macOS on the Mac mini, Windows on captain.
 # A pull request from a fork runs only after a maintainer approves it (the repository's Actions setting), since it runs
 # on our machines. The nightly (.github/workflows/nightly.yml) runs from main on its own runner group.
 #
@@ -36,14 +36,20 @@ on:
     branches: [main]
   pull_request:
     # A pull request that changes only v2's own trees starts none of this workflow. Every job here builds or checks the
-    # v1 tree (NEXUS_V1_LEGACY=ON), and the v1 tree reads nothing under these directories, so such a pull request
-    # cannot change any result here: its own tests run in the v2 workflows (core.yml, app*.yml, game*.yml,
-    # v2-unified.yml). On 2026-12-22 these jobs were five of the eight macOS jobs of every v2 pull request, on a fleet
-    # with two macOS runners, and a pull request's macOS legs waited over half an hour (docs/ci-tiers.md, "A pull
-    # request that changes only v2's trees").
-    # The claim is proved on every run that does start: each job below that builds or tests first removes exactly
-    # these directories from its checkout (.github/v1-alone.sh, which reads this list and takes only DIR/** items), so
-    # the day v1 reads one of them, the pull request that made it so is red.
+    # v1 tree (NEXUS_V1_LEGACY=ON), whose builds and tests read nothing under these directories, so such a pull request
+    # cannot change a result here: its own tests run in the v2 workflows (core.yml, app*.yml, game*.yml,
+    # v2-unified.yml). On 2026-12-22 these jobs were five of the nine macOS jobs of every v2 pull request head, on a
+    # fleet with two macOS runners for pull requests, and a head's macOS legs waited over half an hour
+    # (docs/ci-tiers.md, "A pull request that changes only v2's trees").
+    # What holds the claim up:
+    #  - Each job below that checks out the tree to build, test or check it removes exactly these directories first
+    #    (.github/v1-alone.sh, which reads this list and takes only DIR/** items; after the build-directory step where a
+    #    job has one). `runners` does so after the one self-test that needs them. A read that fails when the directory
+    #    is absent is therefore red on the pull request that introduces it, which changes a v1 file and so starts here.
+    #  - A read that tolerates absence (a glob, a walk, an if-exists) is not caught that way; it is found by reading.
+    #    One exists: the display-guard scan walks every test file under tests/. v2-unified.yml runs it over the whole
+    #    tree on every pull request, so tests/behaviour and tests/fixtures/v1-parity stay covered.
+    #  - tailscale's two jobs do not remove anything: they check out the head themselves and build src/tailscale alone.
     # GitHub reads at most 300 changed files for this filter: a pull request that changes more than that, with every
     # one of the first 300 under these directories and a v1 file after them, is skipped though it should run. Run it
     # by hand then (gh workflow run ci.yml --ref <branch>).
@@ -88,13 +94,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # pull_request's paths-ignore above is a list of directories the v1 jobs can remove, and do (tests/ci/v1-alone).
+      # The self-test needs the listed directories to be there, so it comes first; then this job removes them like
+      # the others, and every check below runs without them.
+      - name: The v1 tree alone, as planted
+        run: bash .github/v1-alone.sh --selftest
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The check refuses a GitHub-hosted runner, as planted
         run: bash .github/hosted-runners-check.sh --selftest
       - name: Only fleet runners
         run: bash .github/hosted-runners-check.sh
-      # pull_request's paths-ignore above is a list of directories the v1 jobs can remove, and do (tests/ci/v1-alone).
-      - name: The v1 tree alone, as planted
-        run: bash .github/v1-alone.sh --selftest
       # The nightly has no time limit: 7200 minutes on every job, no step timeout, no `timeout` wrapper, and every
       # configure with NEXUS_TLC_UNCAPPED=ON (this refuses a change that brings one back).
       - name: The nightly has no time limit, as planted
@@ -899,7 +909,9 @@ jobs:
   # The Tailscale shim built alone on macOS and Linux, with its unit tests (.github/workflows/tailscale.yml, which says
   # how its caches are kept so that only a pin change is cold; its functional tests and Windows, tailscale-windows.yml,
   # run in the nightly). On a pull request it builds the head, not the merge commit, and each OS's verdict is the commit
-  # status tailscale-<os> on that head, which a lander waits for; statuses: write sets it. A pull request from a fork has
+  # status tailscale-<os> on that head, which a lander waits for; statuses: write sets it. A pull request that changes
+  # only v2's trees starts none of this workflow and so has no such status: there is nothing for a lander to wait for
+  # (docs/tailscale.md). A pull request from a fork has
   # a read-only token, so its jobs build and test but set no status (a lander of a fork's pull request reads the jobs).
   tailscale:
     uses: ./.github/workflows/tailscale.yml

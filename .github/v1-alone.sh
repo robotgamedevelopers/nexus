@@ -3,8 +3,9 @@
 # paths-ignore list: a pull request that changes only the directories named there starts none of ci.yml, because no job
 # of it reads them (docs/ci-tiers.md, "A pull request that changes only v2's trees"). That is a claim, and this is what
 # proves it: every job of ci.yml that builds or tests the v1 tree first removes exactly those directories from its
-# checkout. If v1 ever comes to read one of them, those jobs fail, on the very pull request that made it so (it changes
-# a v1 file, so ci.yml runs on it).
+# checkout. If v1 ever comes to read one of them in a way that fails when it is absent, those jobs fail, on the very
+# pull request that made it so (it changes a v1 file, so ci.yml runs on it). A read that tolerates absence (a glob, a
+# walk, an if-exists) is not caught here and is found by reading; ci.yml's comment at the list names the one there is.
 #
 # One list, in the workflow: this reads it from there, so the list that skips the workflow and the list removed here
 # cannot differ. Each item must be a directory followed by /** (app/**, tests/behaviour/**). Anything else is refused:
@@ -16,7 +17,8 @@
 #                                               the time of every tracked file, so each must still be there.
 #   bash .github/v1-alone.sh --list [WORKFLOW]  prints the directories, one per line, and removes nothing
 #   bash .github/v1-alone.sh --selftest         its planted cases (tests/ci/v1-alone): two good lists and each refusal,
-#                                               a removal in a made-up workspace, and this repository's own list
+#                                               a removal in a made-up workspace (and its refusals: a missing
+#                                               directory, a linked one, outside a job), and this repository's own list
 # It removes only inside a GitHub Actions job (GITHUB_ACTIONS=true), never in a working clone.
 set -uo pipefail
 
@@ -57,7 +59,7 @@ list_dirs() {
 $items
 EOF
   if [ "$n" = 0 ]; then
-    echo "::error file=$workflow::v1-alone.sh: on.pull_request has no paths-ignore list, or it is empty: nothing to remove, so nothing is proved" >&2
+    echo "::error file=$workflow::v1-alone.sh: on.pull_request has no paths-ignore list this can read (block form, one '- DIR/**' item per line at six spaces), or it is empty: nothing to remove, so nothing is proved" >&2
     return 1
   fi
   return "$bad"
@@ -114,6 +116,9 @@ selftest() {
   done
   # A removal, in a made-up workspace: the listed directories go, their neighbours stay.
   tmp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/v1-alone.XXXXXX") || return 1
+  # removed at the end; and at exit, should a step above the end stop the script (a global: the trap runs outside this function)
+  v1_alone_tmp=$tmp
+  trap '[ -z "${v1_alone_tmp:-}" ] || rm -rf "$v1_alone_tmp"' EXIT
   mkdir -p "$tmp/ws/.git" "$tmp/ws/.github/workflows" "$tmp/ws/app/x" "$tmp/ws/core" "$tmp/ws/scripts" \
     "$tmp/ws/tests/behaviour/a" "$tmp/ws/tests/fixtures/v1-parity/b" "$tmp/ws/tests/fixtures/kept" "$tmp/ws/src"
   : > "$tmp/ws/CMakeLists.txt"
@@ -145,6 +150,17 @@ selftest() {
     echo "v1-alone.sh, outside a job: refused with nothing removed, as planted"
   else
     echo "::error title=v1-alone.sh self-test::outside a job it refused, and removed a directory all the same"; bad=1
+  fi
+  # A listed directory that is a link: refused, and nothing removed (the link's target is not this job's to remove).
+  rm -rf "$tmp/ws/tests/behaviour"
+  mkdir -p "$tmp/elsewhere"
+  ln -s "$tmp/elsewhere" "$tmp/ws/tests/behaviour"
+  if out=$(GITHUB_ACTIONS=true GITHUB_WORKSPACE="$tmp/ws" bash "$0" 2>&1); then
+    echo "::error title=v1-alone.sh self-test::a listed directory was a link and the removal went ahead"; echo "$out"; bad=1
+  elif [ -d "$tmp/ws/app" ] && [ -L "$tmp/ws/tests/behaviour" ] && [ -d "$tmp/elsewhere" ]; then
+    echo "v1-alone.sh, a listed directory that is a link: refused with nothing removed, as planted"
+  else
+    echo "::error title=v1-alone.sh self-test::a listed directory was a link, and something was removed all the same"; bad=1
   fi
   rm -rf "$tmp"
   # This repository's own list: it parses, and every directory it names is here.
