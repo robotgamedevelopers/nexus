@@ -325,7 +325,10 @@ std::string TraceRecord::to_tla_record() const {
 // ---------------------------------------------------------------------------
 
 CapabilityHost::CapabilityHost(CapabilitySet policy, bool dry_run)
-    : policy_(std::move(policy)), dry_run_(dry_run) {}
+    : policy_(std::move(policy)), dry_run_(dry_run), memory_backed_(dry_run) {}
+
+CapabilityHost::CapabilityHost(InMemory, CapabilitySet policy)
+    : policy_(std::move(policy)), dry_run_(false), memory_backed_(true) {}
 
 void CapabilityHost::set_policy(CapabilitySet policy) {
     std::lock_guard<std::mutex> lock(mu_);
@@ -635,6 +638,15 @@ bool CapabilityHost::dispatch(
             record_audit_locked(capability, false, out);
             return false;
         };
+
+        // Nothing took the call. A host that is not in-memory has no store, no job runner and (without a
+        // sink) no trace to answer from: refuse by name rather than report a commit, a job or a record
+        // that exists only in this object (audit 2026-12-22, 06 H4).
+        if (!memory_backed_ &&
+            (capability == "store_get" || capability == "store_txn" || capability == "job_request" ||
+             (capability == "trace_emit" && !trace_sink_))) {
+            return fail_cap("host capability '" + capability + "' is not wired in this host");
+        }
 
         if (capability == "store_get") {
             if (!policy_.store_get) {
