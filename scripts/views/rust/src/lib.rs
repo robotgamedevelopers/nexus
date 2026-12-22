@@ -115,6 +115,9 @@ pub struct NexusViewsBundle {
     modules: HashMap<String, FrozenModule>,
     module_count: usize,
     test_count: usize,
+    // The Starlark steps the compile took: every module's top level and every self-test, summed. A count of work, not
+    // of time, so a test can hold a reload's work to a bound with no clock (scripts/views/tests/views_bench.cpp --work).
+    compile_steps: u64,
 }
 
 const _: () = {
@@ -739,6 +742,7 @@ fn compile_bundle_impl(
 
     let load_order = topo_sort_modules(&names, &parsed)?;
     let mut frozen_modules: HashMap<String, FrozenModule> = HashMap::new();
+    let mut compile_steps: u64 = 0;
 
     for mod_name in &load_order {
         let ast = parsed
@@ -763,6 +767,7 @@ fn compile_bundle_impl(
                 eval.eval_module(ast, shared_globals())
                     .map_err(|e| limiter.format_err(&e, mod_name))?;
             }
+            compile_steps += limiter.stats().steps;
             module
                 .freeze_named(FrozenHeapName::User(Box::new(mod_name.clone())))
                 .map_err(|e| format_located_error(None, mod_name, format!("freeze failed: {e:?}")))
@@ -817,6 +822,7 @@ fn compile_bundle_impl(
                         base
                     }
                 })?;
+                compile_steps += limiter.stats().steps;
                 Ok(())
             })?;
             test_count += 1;
@@ -827,6 +833,7 @@ fn compile_bundle_impl(
         module_count: frozen_modules.len(),
         modules: frozen_modules,
         test_count,
+        compile_steps,
     };
     Ok((bundle, test_count))
 }
@@ -962,6 +969,14 @@ pub unsafe extern "C" fn nexus_views_bundle_test_count(bundle: *const NexusViews
         return 0;
     }
     unsafe { &*bundle }.test_count
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nexus_views_bundle_compile_steps(bundle: *const NexusViewsBundle) -> u64 {
+    if bundle.is_null() {
+        return 0;
+    }
+    unsafe { &*bundle }.compile_steps
 }
 
 #[unsafe(no_mangle)]

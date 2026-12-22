@@ -122,7 +122,10 @@ if(NEXUS_SPRINT_TESTS)
 
     add_test(NAME game_sprint_reload_bench
              COMMAND "${sprint_runner_bin}" --root "${sprint_repo_root}" bench 25)
-    set_tests_properties(game_sprint_reload_bench PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    # A wall-clock budget (reload + self-tests: median under 100 ms, p95 under 200 ms) is a performance measurement,
+    # not a per-commit gate: label nightly, so per-commit CI (-LE '^nightly$') leaves it to the nightly's
+    # v2-nightly-tier. game_sprint_starlark_tests above compiles and self-tests the same modules on every pull request.
+    set_tests_properties(game_sprint_reload_bench PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS "perf;nightly")
 
     add_executable(nexus_sprint_torture_fuzz tests/sprint_torture_fuzz.cpp)
     target_include_directories(nexus_sprint_torture_fuzz PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

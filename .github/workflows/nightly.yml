@@ -224,7 +224,8 @@ jobs:
             -j "$(( JOBS > 2 ? JOBS / 2 : 1 ))" --output-on-failure
 
   # v2's nightly tier (label nightly; per-commit CI runs -LE '^nightly$'): core's torture, chaos and load runs, the
-  # packaging cutover, the full-stack end to end and ui_kit's wall-clock bench, with no time limit, on Linux and macOS.
+  # packaging cutover, the full-stack end to end and the wall-clock benches (ui_kit's, and the views and sprint Starlark
+  # reloads'), with no time limit, on Linux and macOS.
   v2-nightly-tier:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-nightly-tier '))
     strategy:

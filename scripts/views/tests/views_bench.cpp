@@ -1,3 +1,17 @@
+// The reload of scripts/views (S3) and the sprint dashboard (S9), two ways:
+//
+//   --work   (game_views_reload_work, every pull request): no clock. Each save of a module is exactly one compile
+//            and one new generation, a save with no change is none, and the Starlark steps of a reload (every
+//            module's top level and self-tests, the theme, the surface smoke builds) plus the surface builds after it
+//            are the same on every save and within a bound per leg. The work a reload does is what makes it slow;
+//            a script change that multiplies it, or a host change that compiles twice or on every unchanged save,
+//            fails here by its count on any runner, however loaded.
+//   default  (game_views_reload_bench, label nightly): the wall-clock measurement, save to built surface, held to
+//            the S3 row's budget (median under 100 ms, p95 under 200 ms) where no other job shares the machine. It
+//            prints the step count beside the times, so the bound below is read against them.
+//
+// A wall-clock budget in per-commit CI failed on loaded runners for changes that never touched views (medians of
+// 101 and 145-160 ms on 2026-12-22), so the clock moved to the nightly and the count holds the pull request.
 #include "views_host.h"
 
 #include <algorithm>
@@ -13,6 +27,12 @@ namespace {
 
 using namespace nexus::views;
 namespace fs = std::filesystem;
+
+// The most Starlark steps one save may cost, per leg: the reload's own (CompileReport::steps) plus the surface builds
+// after it. Set at about one and a half times the count measured on 2026-12-22 (printed by every run, both modes).
+// Raise it only with the nightly's game_views_reload_bench still inside its time budget at the new count.
+constexpr uint64_t kS3StepBound = 1;
+constexpr uint64_t kS3S9StepBound = 1;
 
 bool copy_star_file(const fs::path& src, const fs::path& dst) {
     std::error_code ec;
@@ -36,20 +56,24 @@ bool copy_star_file(const fs::path& src, const fs::path& dst) {
 int main(int argc, char** argv) {
     std::string repo_root;
     size_t iters = 25;
+    bool work = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--root" && i + 1 < argc) {
             repo_root = argv[++i];
         } else if (a == "--iters" && i + 1 < argc) {
             iters = static_cast<size_t>(std::stoul(argv[++i]));
+        } else if (a == "--work") {
+            work = true;
         }
     }
-    if (repo_root.empty()) {
-        std::cerr << "usage: nexus_game_views_bench --root <repo_root> [--iters N]\n";
+    if (repo_root.empty() || iters == 0) {
+        std::cerr << "usage: nexus_game_views_bench --root <repo_root> [--iters N (at least 1)] [--work]\n";
         return 2;
     }
 
-    fs::path scratch = fs::current_path() / "views_bench_scratch";
+    // Each mode has a scratch directory of its own, so the two tests never share one when run at once.
+    fs::path scratch = fs::current_path() / (work ? "views_work_scratch" : "views_bench_scratch");
     std::error_code ec;
     fs::remove_all(scratch, ec);
 
@@ -67,6 +91,115 @@ int main(int argc, char** argv) {
         std::ostringstream ss;
         ss << in.rdbuf();
         base_fleet = ss.str();
+    }
+
+    auto save = [&](const std::string& tag) {
+        std::ofstream out(scratch / "scripts/views/fleet_app.star", std::ios::out | std::ios::binary | std::ios::trunc);
+        out << base_fleet << "\n# bench_iter=" << tag << "\n";
+        out.flush();
+    };
+
+    // The surface builds after a reload, as the window does: their steps in `steps`; false, said on stderr, on a failure.
+    auto build_surfaces = [&](const ViewsHost& host, bool include_sprint, const char* label, uint64_t& steps) -> bool {
+        steps = 0;
+        CallOutcome c1 = host.call("scripts/views/fleet_app.star", "build_fleet_surface", "[]");
+        if (!c1.ok) {
+            std::cerr << label << " fleet build failed: " << c1.error << "\n";
+            return false;
+        }
+        steps += c1.stats.steps;
+        if (include_sprint) {
+            CallOutcome c2 = host.call("scripts/sprint/dashboard.star", "build_sprint_dashboard", "[]");
+            if (!c2.ok) {
+                std::cerr << label << " dashboard build failed: " << c2.error << "\n";
+                return false;
+            }
+            steps += c2.stats.steps;
+        }
+        return true;
+    };
+
+    auto work_leg = [&](bool include_sprint, const char* label, uint64_t bound) -> bool {
+        ViewsHost host;
+        CompileReport first = host.load_from_directory(scratch.string(), include_sprint);
+        if (!first.ok) {
+            std::cerr << label << " first load failed: " << first.error << "\n";
+            return false;
+        }
+        uint64_t first_build = 0;
+        if (!build_surfaces(host, include_sprint, label, first_build)) {
+            return false;
+        }
+        const uint64_t reload_steps = first.steps;
+        const uint64_t build_steps = first_build;
+        const uint64_t per_save = reload_steps + build_steps;
+        const uint64_t gen0 = host.live_generation();
+        const uint64_t rejected0 = host.rejected_reloads();
+        std::cout << label << " (work): iters=" << iters << " modules=" << first.module_count
+                  << " tests=" << first.test_count << " reload_steps=" << reload_steps
+                  << " build_steps=" << build_steps << " per_save_steps=" << per_save << " (bound " << bound << ")\n";
+        if (reload_steps == 0 || build_steps == 0) {
+            std::cerr << label << ": FAILED: a reload counted no Starlark steps (reload " << reload_steps << ", build "
+                      << build_steps << "): the count is not wired, so it would hold nothing\n";
+            return false;
+        }
+        for (size_t i = 0; i < iters; ++i) {
+            save(std::string(label) + "_work_" + std::to_string(i));
+            bool reloaded = false;
+            CompileReport rep = host.reload_if_changed(scratch.string(), include_sprint, &reloaded);
+            if (!rep.ok || !reloaded) {
+                std::cerr << label << ": FAILED: save " << i << " did not reload (" << (rep.ok ? "no reload" : rep.error)
+                          << ")\n";
+                return false;
+            }
+            if (host.live_generation() != gen0 + i + 1 || rep.generation != gen0 + i + 1) {
+                std::cerr << label << ": FAILED: save " << i << " left generation " << host.live_generation()
+                          << " (report " << rep.generation << "), not " << (gen0 + i + 1)
+                          << ": one save is exactly one compile\n";
+                return false;
+            }
+            if (rep.steps != reload_steps) {
+                std::cerr << label << ": FAILED: save " << i << " took " << rep.steps << " reload steps, the first load "
+                          << reload_steps << ": a comment changed the work, so the count is not the sources' alone\n";
+                return false;
+            }
+            bool again = true;
+            CompileReport same = host.reload_if_changed(scratch.string(), include_sprint, &again);
+            if (!same.ok || again || host.live_generation() != gen0 + i + 1) {
+                std::cerr << label << ": FAILED: a reload with nothing saved after save " << i << " compiled again ("
+                          << (same.ok ? "reloaded" : same.error) << ", generation " << host.live_generation() << ")\n";
+                return false;
+            }
+            uint64_t build = 0;
+            if (!build_surfaces(host, include_sprint, label, build)) {
+                return false;
+            }
+            if (build != build_steps) {
+                std::cerr << label << ": FAILED: save " << i << "'s surface builds took " << build << " steps, the first "
+                          << build_steps << "\n";
+                return false;
+            }
+        }
+        if (host.rejected_reloads() != rejected0) {
+            std::cerr << label << ": FAILED: " << (host.rejected_reloads() - rejected0) << " reloads were rejected\n";
+            return false;
+        }
+        if (per_save > bound) {
+            std::cerr << label << ": FAILED: one save costs " << per_save << " Starlark steps (reload " << reload_steps
+                      << " + surface builds " << build_steps << "), over the bound of " << bound
+                      << ". The reload's work grew: find what multiplied it, or, if the growth is meant, raise the bound "
+                         "in scripts/views/tests/views_bench.cpp with the nightly's game_views_reload_bench still under "
+                         "its 100 ms median at the new count\n";
+            return false;
+        }
+        return true;
+    };
+
+    if (work) {
+        bool ok_s3 = work_leg(false, "game_views_s3", kS3StepBound);
+        bool ok_all = work_leg(true, "game_views_s3_s9", kS3S9StepBound);
+        fs::remove_all(scratch, ec);
+        return ok_s3 && ok_all ? 0 : 1;
     }
 
     auto run_leg = [&](bool include_sprint, const char* label) -> bool {
@@ -126,6 +259,7 @@ int main(int argc, char** argv) {
             std::cout << label << " (repetition " << (r + 1) << " of at most " << kReps << "): iters=" << iters
                       << " modules=" << w.module_count
                       << " tests=" << w.test_count
+                      << " reload_steps=" << w.steps
                       << " min_ms=" << min_ms
                       << " median_ms=" << median_ms
                       << " p95_ms=" << p95_ms

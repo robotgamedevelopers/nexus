@@ -161,10 +161,12 @@ bool collect_surface_keys(
     const std::string& source_tag,
     const EvalLimits& limits,
     std::vector<std::string>& out_keys,
-    std::string& err) {
+    std::string& err,
+    uint64_t& steps) {
     std::string wrap = "[" + surface_json + "]";
     CallOutcome val_res =
         eval_fn(raw_bundle, sandbox, "scripts/views/ui_dsl.star", "validate_surface", wrap, limits);
+    steps += val_res.stats.steps;
     if (!val_res.ok) {
         err = source_tag + ": validate_surface failed: " + val_res.error;
         return false;
@@ -755,6 +757,7 @@ CompileReport ViewsHost::load_from_sources(
         comp.bundle,
         nexus_views_bundle_module_count(comp.bundle),
         nexus_views_bundle_test_count(comp.bundle));
+    report.steps = nexus_views_bundle_compile_steps(comp.bundle);
 
     detail::JsonValue resolved_theme(detail::JsonObject{});
     std::vector<std::string> collected_keys;
@@ -763,6 +766,7 @@ CompileReport ViewsHost::load_from_sources(
         std::string theme_args = "[" + detail::json_dump(layer_copy) + "]";
         CallOutcome tr =
             eval_fn(compiled->raw(), sandbox, "scripts/views/theme.star", "resolve_theme", theme_args, limits);
+        report.steps += tr.stats.steps;
         std::string jerr;
         detail::JsonValue parsed_theme;
         if (!tr.ok || !detail::parse_json(tr.result_json, parsed_theme, jerr) || !parsed_theme.as_object()) {
@@ -801,8 +805,9 @@ CompileReport ViewsHost::load_from_sources(
             sandbox.reset_dry_run_state();
             CallOutcome r = eval_fn(
                 compiled->raw(), sandbox, "scripts/views/fleet_app.star", "build_fleet_surface", "[]", limits);
+            report.steps += r.stats.steps;
             if (!r.ok || !collect_surface_keys(
-                             compiled->raw(), sandbox, r.result_json, "fleet_app", limits, collected_keys, smoke_err)) {
+                             compiled->raw(), sandbox, r.result_json, "fleet_app", limits, collected_keys, smoke_err, report.steps)) {
                 auto t1 = std::chrono::steady_clock::now();
                 report.compile_us = static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -818,8 +823,9 @@ CompileReport ViewsHost::load_from_sources(
             sandbox.reset_dry_run_state();
             CallOutcome r = eval_fn(
                 compiled->raw(), sandbox, "scripts/views/mail_app.star", "build_mail_surface", "[]", limits);
+            report.steps += r.stats.steps;
             if (!r.ok || !collect_surface_keys(
-                             compiled->raw(), sandbox, r.result_json, "mail_app", limits, collected_keys, smoke_err)) {
+                             compiled->raw(), sandbox, r.result_json, "mail_app", limits, collected_keys, smoke_err, report.steps)) {
                 auto t1 = std::chrono::steady_clock::now();
                 report.compile_us = static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -840,8 +846,9 @@ CompileReport ViewsHost::load_from_sources(
                 "render_workspace",
                 "[{\"idiom\": \"desktop\", \"tabs\": []}]",
                 limits);
+            report.steps += r.stats.steps;
             if (!r.ok || !collect_surface_keys(
-                             compiled->raw(), sandbox, r.result_json, "workspace", limits, collected_keys, smoke_err)) {
+                             compiled->raw(), sandbox, r.result_json, "workspace", limits, collected_keys, smoke_err, report.steps)) {
                 auto t1 = std::chrono::steady_clock::now();
                 report.compile_us = static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -862,6 +869,7 @@ CompileReport ViewsHost::load_from_sources(
                 "build_sprint_dashboard",
                 "[]",
                 limits);
+            report.steps += r.stats.steps;
             if (!r.ok || !collect_surface_keys(
                              compiled->raw(),
                              sandbox,
@@ -869,7 +877,8 @@ CompileReport ViewsHost::load_from_sources(
                              "sprint_dashboard",
                              limits,
                              collected_keys,
-                             smoke_err)) {
+                             smoke_err,
+                             report.steps)) {
                 auto t1 = std::chrono::steady_clock::now();
                 report.compile_us = static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());

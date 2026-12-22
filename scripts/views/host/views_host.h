@@ -115,6 +115,9 @@ struct CompileReport {
     size_t module_count = 0;
     size_t test_count = 0;
     uint64_t compile_us = 0;
+    // The Starlark steps this load took: every module's top level and self-tests, the theme's resolution and the
+    // surface smoke builds with their validation. Deterministic for the same sources: a count of work, not of time.
+    uint64_t steps = 0;
     std::vector<std::string> known_keys;
     std::string error;
 };

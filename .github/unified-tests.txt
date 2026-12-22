@@ -7,7 +7,8 @@
 floor 344
 #
 # nightly NAME: the only tests that may carry the label nightly (out of the pull request). A test labelled nightly that
-# is not listed fails the guard. The nine of 2026-12-22:
+# is not listed fails the guard. The nine of 2026-12-22, then the two Starlark reload benches (wall-clock budgets that
+# failed loaded pull-request runners; game_views_reload_work holds the views reload by count instead):
 nightly v2_full_stack_e2e_test
 nightly core_fs_torture_test
 nightly core_chaos_process_test
@@ -17,3 +18,5 @@ nightly core_dst_torture
 nightly core_load_bench_quick
 nightly app_edges_identity_diff_100k
 nightly ui_kit_bench
+nightly game_views_reload_bench
+nightly game_sprint_reload_bench
