@@ -13,7 +13,7 @@ Native mail is the hub's and the supervisor's, not `src/server/bus_*.cpp` (that 
 | held by nexus | `src/sync/hub.cpp:1811-1821` deliverBus, reasons `:2077-2107` | `heldKey` with the Bus entry and prompt, one record |
 | given to the driver (QUEUED, next turn) | `hub.cpp:1848-1858` deliverBus, `:2109-2150` deliverHeld | `mailKey` with the driver's `DriverState` (`waiting`, or `openTurn` and `turnMail`), one record |
 | written into the running turn | `src/server/supervisor.cpp:1763-1816` (only while Working, the driver steers, nothing waits ahead, on duty, not stopped) | in memory (`written_`) |
-| delivered | `src/server/drivers.cpp:2369` -> `hub.cpp:2152-2165` busWritten | `deliveredKey`, in the same store batch as the above (`drivers.cpp:2142-2151`; one fsync a batch) |
+| delivered | `src/server/drivers.cpp:2369` -> `hub.cpp:2152-2165` busWritten | `deliveredKey`, in the same store batch as the above (`drivers.cpp:2142-2151`; one sync a batch, `src/store/store.h:254-256`; nothing reaches a driver before that sync, `src/server/drivers.h:368-370`) |
 | taken in by the harness | the driver's `queue` line, `supervisor.cpp:1582-1656` | in memory |
 | wake failed | `drivers.cpp:2372-2378` -> `hub.cpp:2252-2262` | `wakeFailedKey` |
 | given again after a restart | `hub.cpp:2176-2211` cutTurnMail | `againKey`; delivered means delivered > again (`hub.cpp:1968-1970`) |
@@ -22,8 +22,8 @@ Native mail is the hub's and the supervisor's, not `src/server/bus_*.cpp` (that 
 The sender's receipt (`hub.cpp:2264-2348` busDelivery; send receipt `drivers.cpp:3441-3444`): RETURNED; WRITTEN ("... but
 bo's harness has not taken it in ...", `:2314-2318`, release 1.0.77 `9aa0d3be4`); DELIVERED (`:2319-2320`); QUEUED since
 ... nexus holds it (`:2321-2331`); QUEUED ... given to bo's driver, for its next turn, with STOPPED, "A restart of nexus
-cut the turn it was written in, so bo may not have read it; nexus gives it again.", or WAKE FAILED after it
-(`:2332-2346`). An id with no record: "No message with that id was sent from this conversation's AI." at once
+cut the turn it was written in, so bo may not have read it; nexus gives it again." (`:2340-2342`), or WAKE FAILED
+after it (`:2332-2346`). An id with no record: "No message with that id was sent from this conversation's AI." at once
 (`hub.cpp:1221-1222`; v2's engine says the same, `app/engine/engine.cpp:4328`).
 
 Tests that pin it: `tests/store/durable_test.cpp:1944` test_native_bus_held (every receipt word for word; WRITTEN at
@@ -59,9 +59,21 @@ test_steer_not_taken_stays_queued_at_a_stop.
    session that does not confirm acceptance loses its driver (`app/bus/bus.cpp:1907-1909`); it tells the recipient
    only inside the next batch of new mail (`bus.cpp:1667-1682`, after `if (batch.empty()) return` at `:1624`). Case
    `3-unknown-reported-without-new-mail`.
-4. **A turn's end is matched to its turn id.** v1 numbers turns and never reuses a number. A text, tool or done for a
-   turn not open is a protocol break (`supervisor.cpp:1501-1503`); an error naming a turn not open is dropped
-   (`:1391`); an error naming no turn is a notice and does not end the turn (`:1371-1373`, `e->turn` empty). v1's rpc driver ends an ACP
-   turn on its own `session/prompt` answer, every answer matched to its call by id (`drivers/rpc/nexus_rpc/backends.py
-   :2706`). Cases `4-done-other-turn`, `4-error-other-turn`, `4-error-no-turn`, `4-acp-error-other-request`,
-   `4-acp-end-other-request`.
+4. **A turn's end is matched to its turn id, as v1 matches it.** v1 numbers turns and never reuses a number. A text,
+   tool or done for a turn not open is a protocol break: the open turn is abandoned and the driver ended
+   (`supervisor.cpp:1501-1503`; `tests/server/supervisor_test.cpp` testProtocol 270-285). An error naming a turn not
+   open is dropped (`:1391`); an error naming no turn is a notice and the turn goes on (`:1371-1373`). v1's rpc driver
+   matches every ACP answer to its call: a steer's answer marks that steer taken or refused and the turn reads on
+   (`drivers/rpc/nexus_rpc/driver.py:472-503`); an answer with an id no call used raises "The harness returned an
+   unexpected response ID." and fails the turn (`:539-540`); a turn ends on its own `session/prompt` answer
+   (`backends.py:2706`). Cases `4-done-other-turn`, `4-error-other-turn`, `4-error-no-turn` (each with the turn's own
+   end as a control), `4-acp-steer-refused`, `4-acp-steer-answered`, `4-acp-stray-error`, `4-acp-stray-result`.
+
+## How the suite keeps itself honest
+
+- A crash is `MemFs::kill()`: every disk operation after it fails (not only writes and syncs), and the host refuses
+  every driver write. Crash points are counted at every durable sync of a file or a directory.
+- `1-idle-crash-coverage` checks that the sweep reached both a crash that cut bo's turn with the message in it and
+  one after that turn ended, so the conditional checks of the sweep cannot all be skipped.
+- A SETUP failure (a step a case needs before it can state anything, such as a session record without its open turn)
+  makes the run report `passed=0`, so the inverse step fails by name instead of counting fewer checks as no change.

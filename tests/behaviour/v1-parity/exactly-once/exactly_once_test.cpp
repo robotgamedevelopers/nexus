@@ -8,20 +8,22 @@
 //   2. A message steered into a turn that is then stopped goes back to held: it waits while the AI is stopped and is
 //      given once, after the person's prompt (v1: src/server/supervisor.cpp giveBack 1684-1730, sync::keptByStop).
 //   3. An unknown-stage message is reported without waiting for new mail.
-//   4. A turn's end is matched to its turn id: an end or an error that names another turn, or no turn, or another
-//      request, does not end the open turn (v1: src/server/supervisor.cpp 1348-1391, 1501-1503;
-//      drivers/rpc/nexus_rpc/backends.py 2706, a turn ends on its own session/prompt answer).
+//   4. A turn's end is matched to its turn id, as v1 matches it: a done for another turn breaks the protocol (the turn
+//      abandoned, the driver ended); an error for another turn is dropped, one naming no turn is a notice; an ACP
+//      answer to a call the driver made (a steer's) is that call's, and one with an id no call used fails the turn
+//      (v1: src/server/supervisor.cpp 1348-1391, 1501-1503; drivers/rpc/nexus_rpc/driver.py 472-503, 539-540).
 // tests/fixtures/v1-parity/exactly-once/README.md has every v1 source and test behind each case.
 //
 // The objects: DriverSessionManager (app/drivers/sessions.cpp) and BusEngine (app/bus/bus.cpp) on one A2 Store
 // (engine::A2StoreBusBackend for the bus) over a store::MemFs, a ManualClock, and a process host of this file's own that
-// plays bo's harness. Between them sits EngineSink below, a copy of the engine's coupling (EngineBusWakeSink,
-// app/engine/engine.cpp:66-157 at v2 a172a85b1, in that file's anonymous namespace), and Rig::tick, a copy of the
-// engine's driver poll and bus dispatch (engine.cpp:3101-3143). The row's product change moves the engine's own into a
-// header these cases then use; until then a change to either copy's original must be made here too.
+// plays bo's harness. Between them sits the engine's own coupling (app/engine/bus_wake_sink.h, EngineBusWakeSink, moved
+// there from engine.cpp unchanged, wrapped here only for a hook after each delivery), and Rig::tick, a copy of the
+// part of the engine's tick_bus that matters here (its per-session lambda also projects the window and checks credit
+// resets, which these cases do not need): a change to that poll-and-dispatch order must be made here too.
 //
-// A crash: after it, no write reaches the store (the MemFs fails every write and sync) and none reaches a driver (the
-// host refuses), so what the store holds is what a server that died there leaves. Then the store is reopened from what
+// A crash: after it, nothing changes on the disk (MemFs::kill: every write, sync, rename, remove, directory sync,
+// truncate, open and mkdir fails) and nothing reaches a driver (the host refuses), so what the store holds is what a
+// server that died there leaves. Then the store is reopened from what
 // was synced, the manager and the bus are opened on it as the engine opens them (open(false): no
 // simulate_restart_recovery), and bo's driver is started again.
 //
@@ -33,10 +35,12 @@
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/bus_wake_sink.h"
 #include "app/engine/engine.h"
 #include "app/store/fs.h"
 #include "app/store/store.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
@@ -60,7 +64,7 @@ namespace st = nexus::app::store;
 constexpr const char* kGuid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
 // v1's words for a message a restart cut the turn of, given again (src/sync/hub.cpp:2213-2217 replayPrompt).
 constexpr std::string_view kGivenAgain = "this message is given to you again";
-// v1's receipt for it until then (src/sync/hub.cpp:2342-2344).
+// v1's receipt for it until then (src/sync/hub.cpp:2340-2342).
 constexpr std::string_view kGivesItAgain = "nexus gives it again";
 
 long long g_passed = 0;
@@ -79,9 +83,13 @@ void check(bool ok, const std::string& what) {
 }
 
 // A step the case needs before it can state anything (a session that would not open, a turn that would not start).
-// It counts as a failed check, named SETUP, and the case stops there.
+// It counts as a failed check, named SETUP, and the case stops there. A run with any SETUP failure did not run every check,
+// so it reports passed=0: the inverse step then fails by name rather than count fewer checks as no change.
+bool g_setup_failed = false;
+
 bool setup(bool ok, const std::string& what) {
     if (!ok) {
+        g_setup_failed = true;
         ++g_failed;
         g_case_ok = false;
         std::fprintf(stderr, "FAIL %s: SETUP %s\n", g_case.c_str(), what.c_str());
@@ -222,111 +230,20 @@ private:
     };
 };
 
-// ---- The engine's coupling of the bus to the driver manager (a copy; see the head of this file) ------------------------
+// ---- The engine's coupling of the bus to the driver manager: its own (app/engine/bus_wake_sink.h) ------------------
 
-class EngineSink final : public bus::WakeSink {
+class EngineSink final : public engine::EngineBusWakeSink {
 public:
-    EngineSink(dr::DriverSessionManager& drivers, bus::Clock& clock) : drivers_(drivers), clock_(clock) {}
+    using engine::EngineBusWakeSink::EngineBusWakeSink;
 
     // Called once the driver manager has answered, before the bus writes what the answer means.
     std::function<void()> after_deliver;
 
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
-        bus::WakeDeliveryOutcome out = deliver_as_engine(req);
+        bus::WakeDeliveryOutcome out = engine::EngineBusWakeSink::deliver(req);
         if (after_deliver) after_deliver();
         return out;
     }
-
-    ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t, const std::string&) override {
-        const std::string sid = std::to_string(session_id);
-        const dr::SessionSnapshot* snap = drivers_.session(sid);
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
-            return ReconcileProbe::ConfirmedNotAccepted;
-        }
-        return ReconcileProbe::StillPending;
-    }
-
-private:
-    bus::WakeDeliveryOutcome deliver_as_engine(const bus::WakeDeliveryRequest& req) {
-        bus::WakeDeliveryOutcome out;
-        const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
-        if (sid.empty()) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "no driver session for " + req.recipient_ai + "." + std::to_string(req.session_id);
-            return out;
-        }
-        const dr::SessionSnapshot* snap = drivers_.session(sid);
-        if (snap && (snap->stopped_by_person ||
-                     (snap->open_turn == 0 && !snap->queue.empty() &&
-                      !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "waiting for the person's prompt: " + sid;
-            return out;
-        }
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "driver session offline: " + sid;
-            return out;
-        }
-        if (snap->open_turn != 0) {
-            if (req.is_turn_open_steer) {
-                const auto s = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
-                if (s.is_ok()) {
-                    out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-                    out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
-                    out.detail = "steered open driver turn " + sid;
-                    return out;
-                }
-                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-                out.detail = s.message();
-                return out;
-            }
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver turn already open: " + sid;
-            return out;
-        }
-        if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver session held for credits: " + sid;
-            return out;
-        }
-        std::uint64_t turn_id = 0;
-        const auto s = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
-        if (s.is_ok() && turn_id != 0) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-            out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
-            out.detail = "delivered to driver session " + sid;
-            return out;
-        }
-        if (s.code() == dr::Status::Code::Conflict || turn_id == 0) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = s.message().empty() ? "driver busy" : s.message();
-            return out;
-        }
-        out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-        out.detail = s.message();
-        return out;
-    }
-
-    std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
-        if (session_id != 0) {
-            const std::string exact = std::to_string(session_id);
-            if (drivers_.session(exact) != nullptr) return exact;
-        }
-        const std::string target_low = bus::ascii_lower(recipient_ai);
-        std::string fallback;
-        for (const auto& id : drivers_.session_ids()) {
-            const dr::SessionSnapshot* snap = drivers_.session(id);
-            if (snap == nullptr) continue;
-            if (bus::ascii_lower(snap->config.ai_name) != target_low) continue;
-            if (snap->driver_alive && !snap->driver_down) return id;
-            if (fallback.empty()) fallback = id;
-        }
-        return fallback;
-    }
-
-    dr::DriverSessionManager& drivers_;
-    bus::Clock& clock_;
 };
 
 dr::Status pass_through_wall(const dr::SessionConfig&, const dr::HarnessLaunchOptions&, std::vector<std::string>&,
@@ -402,11 +319,12 @@ struct Rig {
         return true;
     }
 
-    // From the next durable sync on (after `after` more), nothing the server writes lands anywhere.
+    // After `after` more durable syncs (of a file or a directory), nothing the server does lands anywhere.
     void crash_after_syncs(std::size_t after) {
         syncs = 0;
         mem.set_step_observer([this, after](const char* what, const std::string&) {
-            if (std::string_view(what) != "sync" || crashed) return;
+            const std::string_view step(what);
+            if ((step != "sync" && step != "syncdir") || crashed) return;
             if (++syncs >= after) crash_now();
         });
     }
@@ -414,8 +332,7 @@ struct Rig {
     void crash_now() {
         crashed = true;
         host.server_dead = true;
-        mem.fail_next_write(1 << 30);
-        mem.fail_next_sync(1 << 30);
+        mem.kill();
     }
 
     // The server starts again on what was synced. The engine's first tick finds bo's driver gone (the bus reconciles
@@ -435,10 +352,13 @@ struct Rig {
         if (const auto rec = store->get(dr::DriverSessionManager::kSessionKind, bo_id)) {
             const std::string json(rec->value.begin(), rec->value.end());
             const std::string_view marker = "\"open_turn\":";
-            if (const auto at = json.find(marker); at != std::string::npos) {
-                const char* b = json.data() + at + marker.size();
-                (void)std::from_chars(b, json.data() + json.size(), recorded_open_turn);
-            }
+            const auto at = json.find(marker);
+            // The record's form is the manager's (sessions.cpp serialize_session); one without the field is unreadable.
+            if (!setup(at != std::string::npos, "bo's session record names its open turn")) return false;
+            const char* b = json.data() + at + marker.size();
+            if (!setup(std::from_chars(b, json.data() + json.size(), recorded_open_turn).ec == std::errc{},
+                       "bo's record's open turn is a number"))
+                return false;
         }
         store.reset();
         if (!open_objects()) return false;
@@ -554,6 +474,22 @@ std::string claude_result(const std::vector<std::string>& uuids = {}) {
     return line + "}";
 }
 
+// The id of the last session/prompt call written to bo (an ACP turn's own call; a steer's id is a string, never this).
+std::optional<std::uint64_t> last_prompt_id(const RigHost& host) {
+    for (auto it = host.written.rbegin(); it != host.written.rend(); ++it) {
+        if (!has(it->line, "\"method\":\"session/prompt\"")) continue;
+        if (const auto id = json_id(it->line)) return id;
+    }
+    return std::nullopt;
+}
+
+// bo's ACP harness answers its open turn's own session/prompt call: the turn's end, as the harness gives it.
+void acp_end_turn(Rig& r, const char* reason) {
+    if (const auto id = last_prompt_id(r.host)) {
+        r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(*id) + R"(,"result":{"stopReason":")" + reason + R"("}})");
+    }
+}
+
 std::string claude_taken(const std::string& uuid) {
     return R"({"type":"command_lifecycle","state":"started","command_uuid":")" + uuid + R"("})";
 }
@@ -604,22 +540,28 @@ std::size_t crash_points() {
     return n;
 }
 
-void crash_after_write_case(std::size_t k) {
+// What a crash point turned out to be, so the sweep can show it reached both kinds (no vacuous pass).
+enum class CrashKind { Other, CutTurn, EndedBefore };
+
+CrashKind crash_after_write_case(std::size_t k) {
+    CrashKind kind = CrashKind::Other;
     Rig r;
     start_case("1-idle-crash-after-write-" + std::to_string(k));
-    if (!setup(r.open(), "rig open")) return end_case();
+    if (!setup(r.open(), "rig open")) { end_case(); return kind; }
     const std::string body = "MAIL-IDLE-" + std::to_string(k) + ". Please read.";
     r.crash_after_syncs(k);
     const std::string id = idle_send(r, body);
-    if (!setup(r.crashed, "the crash came")) return end_case();
+    if (!setup(r.crashed, "the crash came")) { end_case(); return kind; }
     const std::size_t before_writes = r.host.count(body, std::size_t{0});
-    if (!setup(r.reboot(), "reboot")) return end_case();
+    if (!setup(r.reboot(), "reboot")) { end_case(); return kind; }
     if (id.empty() || !r.stage(id).has_value()) {
         // Its send never committed: not the bus's to give.
         check(r.host.count(body, std::size_t{1}) == 0, "a send that never committed is not given after the restart");
-        return end_case();
+        { end_case(); return kind; }
     }
     const bool cut = before_writes > 0 && r.recorded_open_turn != 0;
+    if (cut) kind = CrashKind::CutTurn;
+    else if (before_writes > 0) kind = CrashKind::EndedBefore;
     const std::string first_receipt = r.receipt(id);
     for (int i = 0; i < 12; ++i) {
         r.tick();
@@ -652,6 +594,7 @@ void crash_after_write_case(std::size_t k) {
     }
     check(has(r.receipt(id), "DELIVERED"), "once bo's turns are done the receipt says DELIVERED: " + r.receipt(id));
     end_case();
+    return kind;
 }
 
 // ada's message is steered into bo's running turn (bo's Antigravity harness, still generating its prompt, so the steer
@@ -677,7 +620,7 @@ void steer_unwritten_then_crash_case() {
     for (int i = 0; i < 12; ++i) {
         r.tick();
         if (const auto t = r.bo_turn(); t != 0) {
-            r.host.say(R"({"jsonrpc":"2.0","id":999999,"result":{"stopReason":"end_turn"}})");
+            acp_end_turn(r, "end_turn");
         }
     }
     check(r.host.count(body) == 1, "given to bo once after the restart (" + std::to_string(r.host.count(body)) + ")");
@@ -797,7 +740,7 @@ void stop_unwritten_case() {
     r.tick();
     if (!setup(!id.empty() && r.host.count(body) == 0, "ada's message waits unwritten in bo's turn")) return end_case();
     if (!setup(r.person_stop(), "the person's stop")) return end_case();
-    r.host.say(R"({"jsonrpc":"2.0","id":999999,"result":{"stopReason":"cancelled"}})");
+    acp_end_turn(r, "cancelled");
     for (int i = 0; i < 4; ++i) r.tick();
     if (!setup(r.bo_turn() == 0, "the stopped turn ended")) return end_case();
     const std::string held = r.receipt(id);
@@ -805,7 +748,7 @@ void stop_unwritten_case() {
     const std::size_t mark = r.host.written.size();
     if (!setup(r.person_prompt("PERSON-TWO. go on"), "the person's prompt")) return end_case();
     for (int i = 0; i < 12; ++i) {
-        if (r.bo_turn() != 0) r.host.say(R"({"jsonrpc":"2.0","id":999998,"result":{"stopReason":"end_turn"}})");
+        if (r.bo_turn() != 0) acp_end_turn(r, "end_turn");
         r.tick();
     }
     check(r.host.count(body) == 1, "given once after the person's prompt (" + std::to_string(r.host.count(body)) + ")");
@@ -857,7 +800,7 @@ void unknown_reported_case() {
     end_case();
 }
 
-// ---- Clause 4: a turn's end is matched to its turn id ------------------------------------------------------------------
+// ---- Clause 4: a turn's end is matched to its turn id, as v1 matches it -----------------------------------------------
 
 bool mock_turn(Rig& r) {
     if (!setup(r.open(), "rig open")) return false;
@@ -865,7 +808,8 @@ bool mock_turn(Rig& r) {
     return setup(r.bo_turn() != 0, "bo's turn is open");
 }
 
-// A done naming a turn that is not open does not end the open one (v1 supervisor.cpp:1501-1503 refuses it).
+// A done naming a turn that is not open is a protocol break in v1: the open turn is abandoned and the driver ended
+// (src/server/supervisor.cpp:1501-1503; tests/server/supervisor_test.cpp testProtocol 270-285).
 void done_other_turn_case() {
     Rig r;
     start_case("4-done-other-turn");
@@ -875,13 +819,14 @@ void done_other_turn_case() {
     done.turn = t + 7;
     done.outcome = proto::Outcome::Ok;
     r.host.say(proto::encode_driver_message(done));
-    r.tick();
-    check(r.bo_turn() == t, "the open turn stays open");
+    for (int i = 0; i < 3; ++i) r.tick();
+    check(r.bo_turn() == 0, "the open turn is abandoned");
+    check(!r.bo_snap()->driver_alive, "and the driver is ended");
     end_case();
 }
 
 // An error naming a turn that is not open is dropped (v1 supervisor.cpp:1391; supervisor_test.cpp testProtocol
-// 286-292).
+// 286-292); one naming the open turn fails it (:1374-1390).
 void error_other_turn_case() {
     Rig r;
     start_case("4-error-other-turn");
@@ -895,11 +840,15 @@ void error_other_turn_case() {
     r.tick();
     check(r.bo_turn() == t, "the open turn stays open");
     check(!r.bo_snap()->last_turn_errored, "and is not marked failed");
+    err.turn = t;
+    r.host.say(proto::encode_driver_message(err));
+    r.tick();
+    check(r.bo_turn() == 0 && r.bo_snap()->last_turn_errored, "an error naming the open turn fails it (control)");
     end_case();
 }
 
-// An error that names no turn is the driver's notice, not the end of the open turn (v1 supervisor.cpp:1371-1373: no
-// turn, a Notice and a problem; only an error naming the open turn fails it).
+// An error that names no turn is the driver's notice, not the end of the open turn (v1 supervisor.cpp:1371-1373); the
+// turn's own done ends it.
 void error_no_turn_case() {
     Rig r;
     start_case("4-error-no-turn");
@@ -911,52 +860,87 @@ void error_no_turn_case() {
     r.host.say(proto::encode_driver_message(err));
     r.tick();
     check(r.bo_turn() == t, "the open turn stays open");
+    proto::Done done;
+    done.turn = t;
+    done.outcome = proto::Outcome::Ok;
+    r.host.say(proto::encode_driver_message(done));
+    r.tick();
+    check(r.bo_turn() == 0, "its own done ends it (control)");
     end_case();
 }
 
-// bo's Grok turn, opened by the person; the id of its session/prompt call.
-bool grok_turn(Rig& r, std::uint64_t& prompt_id) {
+// bo's Grok turn, opened by the person, with ada's message steered into it (Grok's _x.ai/interject): the ids of the
+// turn's session/prompt call and of the steer's call.
+bool grok_steered_turn(Rig& r, std::uint64_t& prompt_id, std::uint64_t& steer_id) {
     r.harness = dr::Harness::Grok;
     if (!setup(r.open(), "rig open")) return false;
     if (!setup(r.person_prompt("PERSON-ONE. work on it"), "person's turn opens")) return false;
     if (!setup(r.bo_turn() != 0, "bo's turn is open")) return false;
-    const std::size_t at = r.host.first("PERSON-ONE");
-    if (!setup(at < r.host.written.size(), "the prompt line was written")) return false;
-    const auto id = json_id(r.host.written[at].line);
-    if (!setup(id.has_value(), "the prompt line has its id")) return false;
-    prompt_id = *id;
+    const auto pid = last_prompt_id(r.host);
+    if (!setup(pid.has_value(), "the turn's session/prompt call has its id")) return false;
+    prompt_id = *pid;
+    const std::string id = r.send("Steer", "MAIL-INTERJECT. Please read.");
+    r.tick();
+    if (!setup(!id.empty(), "ada's send")) return false;
+    const std::size_t at = r.host.first("MAIL-INTERJECT");
+    if (!setup(at < r.host.written.size() && has(r.host.written[at].line, "_x.ai/interject"),
+               "ada's message was written as an interject call"))
+        return false;
+    const auto sid = json_id(r.host.written[at].line);
+    if (!setup(sid.has_value() && *sid != prompt_id, "the interject call has its own id")) return false;
+    steer_id = *sid;
     return true;
 }
 
-// An ACP error answer to another request (not the turn's session/prompt) does not end or fail the turn: v1's rpc driver
-// matches every answer to its call by id, and a turn ends on its own session/prompt answer (backends.py:2706).
-void acp_error_other_request_case() {
+// The harness refuses the steer's call: that is the steer's answer, not the turn's (v1 drivers/rpc/nexus_rpc/
+// driver.py:472-503, a steer's answer marks it taken or refused and the turn reads on). The turn's own answer ends it.
+void acp_steer_refused_case() {
     Rig r;
-    start_case("4-acp-error-other-request");
-    std::uint64_t pid = 0;
-    if (!grok_turn(r, pid)) return end_case();
+    start_case("4-acp-steer-refused");
+    std::uint64_t pid = 0, sid = 0;
+    if (!grok_steered_turn(r, pid, sid)) return end_case();
     const std::uint64_t t = r.bo_turn();
-    r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid + 1000) +
-               R"(,"error":{"code":-32603,"message":"another call refused"}})");
+    r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(sid) +
+               R"(,"error":{"code":-32603,"message":"interject refused"}})");
     r.tick();
     check(r.bo_turn() == t, "the open turn stays open");
     check(!r.bo_snap()->last_turn_errored, "and is not marked failed");
+    acp_end_turn(r, "end_turn");
+    r.tick();
+    check(r.bo_turn() == 0 && !r.bo_snap()->last_turn_errored, "its own answer ends it (control)");
     end_case();
 }
 
-// An ACP stopReason answer that is not the turn's session/prompt answer does not end the turn; the turn's own does.
-void acp_end_other_request_case() {
+// The harness answers the steer's call: the steer's answer, not the turn's end (v1 driver.py:472-503).
+void acp_steer_answered_case() {
     Rig r;
-    start_case("4-acp-end-other-request");
-    std::uint64_t pid = 0;
-    if (!grok_turn(r, pid)) return end_case();
+    start_case("4-acp-steer-answered");
+    std::uint64_t pid = 0, sid = 0;
+    if (!grok_steered_turn(r, pid, sid)) return end_case();
     const std::uint64_t t = r.bo_turn();
-    r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid + 1000) + R"(,"result":{"stopReason":"end_turn"}})");
+    r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(sid) + R"(,"result":{"stopReason":"end_turn"}})");
     r.tick();
     check(r.bo_turn() == t, "the open turn stays open");
-    r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(pid) + R"(,"result":{"stopReason":"end_turn"}})");
+    acp_end_turn(r, "end_turn");
     r.tick();
-    check(r.bo_turn() == 0, "its own answer ends it");
+    check(r.bo_turn() == 0, "its own answer ends it (control)");
+    end_case();
+}
+
+// An answer with an id no call used fails the turn: v1 raises "The harness returned an unexpected response ID."
+// (driver.py:539-540), as an error answer and as a result answer alike.
+void acp_stray_answer_case(bool error_form) {
+    Rig r;
+    start_case(error_form ? "4-acp-stray-error" : "4-acp-stray-result");
+    std::uint64_t pid = 0, sid = 0;
+    if (!grok_steered_turn(r, pid, sid)) return end_case();
+    const std::uint64_t stray = std::max(pid, sid) + 1000;
+    r.host.say(R"({"jsonrpc":"2.0","id":)" + std::to_string(stray) +
+               (error_form ? R"(,"error":{"code":-32603,"message":"no such call"}})"
+                           : R"(,"result":{"stopReason":"end_turn"}})"));
+    r.tick();
+    check(r.bo_turn() == 0, "the turn ends");
+    check(r.bo_snap()->last_turn_errored, "failed, not completed");
     end_case();
 }
 
@@ -965,7 +949,17 @@ void acp_end_other_request_case() {
 int main() {
     // Clause 1, at every durable write of an idle send and its turn.
     const std::size_t points = crash_points();
-    for (std::size_t k = 1; k <= points; ++k) crash_after_write_case(k);
+    bool any_cut = false;
+    bool any_ended = false;
+    for (std::size_t k = 1; k <= points; ++k) {
+        const CrashKind kind = crash_after_write_case(k);
+        any_cut = any_cut || kind == CrashKind::CutTurn;
+        any_ended = any_ended || kind == CrashKind::EndedBefore;
+    }
+    start_case("1-idle-crash-coverage");
+    check(any_cut, "some crash point cut bo's turn open with the message in it");
+    check(any_ended, "some crash point came after bo's turn with the message had ended");
+    end_case();
     steer_unwritten_then_crash_case();
     // Clause 2.
     written_untaken_receipt_case();
@@ -979,9 +973,12 @@ int main() {
     done_other_turn_case();
     error_other_turn_case();
     error_no_turn_case();
-    acp_error_other_request_case();
-    acp_end_other_request_case();
+    acp_steer_refused_case();
+    acp_steer_answered_case();
+    acp_stray_answer_case(true);
+    acp_stray_answer_case(false);
 
-    parity_line("v1_parity_exactly_once", g_passed, g_failed);
+    if (g_setup_failed) std::fprintf(stderr, "SETUP failed: not every check ran; reporting passed=0\n");
+    parity_line("v1_parity_exactly_once", g_setup_failed ? 0 : g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
