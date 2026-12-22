@@ -1,0 +1,116 @@
+{
+  "about": "Deliberate v2 differences from the generator record in cases.jsonl. The parity test applies each patch and reports it.",
+  "overrides": [
+    {
+      "case": "answer-idle",
+      "reason": "v2's /restart sentence leaves out timers and declarations because v2's /stop does not yet release them (SessionCursorEngine::blank_slate has no production caller), roadmap row 2.9",
+      "patch": {
+        "expect": {
+          "answer": "Restarting wren's driver: it ends now and starts again on the drivers file and its launcher's files as they are now, resuming this conversation. As /stop does, this clears queued person prompts and self-wakes. It is ready for your next prompt."
+        }
+      }
+    },
+    {
+      "case": "answer-no-driver-yet",
+      "reason": "v2's /restart sentence leaves out timers and declarations because v2's /stop does not yet release them (SessionCursorEngine::blank_slate has no production caller), roadmap row 2.9",
+      "patch": {
+        "expect": {
+          "answer": "Restarting wren's driver: it starts now on the drivers file and its launcher's files as they are now, resuming this conversation. As /stop does, this clears queued person prompts and self-wakes. It is ready for your next prompt."
+        }
+      }
+    },
+    {
+      "case": "answer-mid-turn",
+      "reason": "v2's /restart sentence leaves out timers and declarations because v2's /stop does not yet release them (SessionCursorEngine::blank_slate has no production caller), roadmap row 2.9",
+      "patch": {
+        "expect": {
+          "answer": "Restarting wren's driver: the work that ran is stopped and its driver ends with its child agents, then it starts again on the drivers file and its launcher's files as they are now, resuming this conversation. As /stop does, this clears queued person prompts and self-wakes. It is ready for your next prompt.",
+          "transcript_contains": "This turn was ended by the restart: its driver was ended with its child agents before the turn's end."
+        }
+      }
+    },
+    {
+      "case": "two-sessions-only-this-ai",
+      "reason": "v2's /restart sentence leaves out timers and declarations because v2's /stop does not yet release them (SessionCursorEngine::blank_slate has no production caller), roadmap row 2.9",
+      "patch": {
+        "expect": {
+          "answer": "Restarting wren's 2 drivers: it ends now and starts again on the drivers file and its launcher's files as they are now, resuming this conversation. As /stop does, this clears queued person prompts and self-wakes. It is ready for your next prompt."
+        }
+      }
+    },
+    {
+      "case": "whitespace-around",
+      "reason": "v2's /restart sentence leaves out timers and declarations because v2's /stop does not yet release them (SessionCursorEngine::blank_slate has no production caller), roadmap row 2.9",
+      "patch": {
+        "expect": {
+          "answer": "Restarting wren's driver: it ends now and starts again on the drivers file and its launcher's files as they are now, resuming this conversation. As /stop does, this clears queued person prompts and self-wakes. It is ready for your next prompt."
+        }
+      }
+    },
+    {
+      "case": "words-after",
+      "reason": "v2 has no /restart window",
+      "patch": {
+        "expect": {
+          "answer": "Use /restart on its own to restart this AI's driver."
+        }
+      }
+    },
+    {
+      "case": "cut-at-stop-deadline",
+      "reason": "no stopping window exists in v2: /restart never waits",
+      "patch": {
+        "expect": {
+          "transcript_contains": "This turn was ended by the restart: its driver was ended with its child agents before the turn's end."
+        }
+      }
+    },
+    {
+      "case": "cut-on-exit-while-stopping",
+      "reason": "no stopping window exists in v2: /restart never waits",
+      "patch": {
+        "expect": {
+          "transcript_prefix_contains": null,
+          "transcript_contains_suffix": null,
+          "transcript_contains": "This turn was ended by the restart: its driver was ended with its child agents before the turn's end."
+        }
+      }
+    },
+    {
+      "case": "peer-mail-held-in-queue",
+      "reason": "a person's /restart leaves the AI ready, so held mail goes to the fresh driver (owner's ruling of 2026-12-11)",
+      "patch": {
+        "expect": {
+          "queue_after": 0,
+          "open_turn_after": 2,
+          "no_send_after": false,
+          "person_then_peer": false,
+          "peer_sent_once": true
+        }
+      }
+    },
+    {
+      "case": "peer-mail-held-delivery",
+      "reason": "a person's /restart leaves the AI ready, so held mail goes to the fresh driver (owner's ruling of 2026-12-11)",
+      "patch": {
+        "expect": {
+          "delivery": null,
+          "delivery_later": null,
+          "no_send_after": null,
+          "delivery_prefix": "DELIVERED {sent}: wren was given it in turn ",
+          "delivery_later_prefix": "DELIVERED {sent}: wren was given it in turn ",
+          "peer_sent_once": true
+        }
+      }
+    },
+    {
+      "case": "friend-note-person",
+      "reason": "after a /stop, mail held on the bus and in the driver queue is given to the fresh driver exactly once (owner's ruling of 2026-12-11)",
+      "patch": {
+        "expect": {
+          "peer_sent_once": true
+        }
+      }
+    }
+  ]
+}

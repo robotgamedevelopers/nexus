@@ -270,11 +270,10 @@ public:
     // /restart of the AI whose session this is (app/drivers/restart.cpp): every session of that AI, never
     // another AI's. Each gets the person's stop, the very blank_slate /stop runs, then its driver ends now with its
     // child agents (an open turn is stopped, not waited on) and a fresh one starts on the same vendor session: the
-    // context is the one thing kept. Never refused and never asks. The person's own restart lifts a sign-in hold
-    // and, when the fresh driver starts, ends the stop so waiting mail goes to that driver. person == false is not
-    // a production verb: nothing in v2 calls it. It keeps a sign-in hold and a stop the person already made.
-    // answer_out gets the one line.
-    Status restart_driver(const std::string& session_id, bool person = true, std::uint64_t now_ms = 0,
+    // context is the one thing kept. Never refused and never asks. A sign-in hold is lifted. The stop ends for
+    // every session only after every fresh driver has started, so waiting mail goes to those drivers. A start
+    // that fails leaves every session stopped. There is no admin restart verb yet. answer_out gets the one line.
+    Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.

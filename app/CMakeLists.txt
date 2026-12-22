@@ -632,6 +632,14 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(app_engine_no_debug_crash_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         endif()
 
+        add_executable(app_engine_restart_stop_test tests/engine_restart_stop_test.cpp)
+        target_link_libraries(app_engine_restart_stop_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_restart_stop_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_restart_stop_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_restart_stop_test COMMAND app_engine_restart_stop_test)
+        set_tests_properties(app_engine_restart_stop_test PROPERTIES LABELS unit TIMEOUT 60)
+
         # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
         # so v2-unified.yml builds them all with one target and a new one cannot go unbuilt in CI.
         get_property(app_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

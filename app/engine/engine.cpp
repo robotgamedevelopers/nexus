@@ -1822,12 +1822,12 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
             if (!stopped.ok) return drivers::Status::failed(stopped.message);
             if (op == "restart") {
                 std::string answer;
-                const auto restarted = drivers.restart_driver(sid, true, now_ms, &answer);
+                const auto restarted = drivers.restart_driver(sid, now_ms, &answer);
                 if (!restarted.is_ok()) return restarted;
-                // restart_driver ends the driver's stop when the fresh driver starts. This slash path also
-                // marked the bus stopped, the same way /stop does. Release that hold so waiting mail from
-                // other AIs is given to the fresh driver. A failed start leaves the driver's stop set, and
-                // the bus hold stays with it. end_stop_by_person again is a no-op once the flag is clear.
+                // The bus was marked stopped above, the same way /stop does. restart_driver ends each
+                // session's stop only after every fresh driver has started. Release the bus hold only when
+                // no session of this AI is still stopped, so one tab cannot be working while senders are
+                // told STOPPED. end_stop_by_person again is a no-op once the flag is clear.
                 bool still_stopped = false;
                 for (const auto& id : drivers.session_ids()) {
                     const auto* snap = drivers.session(id);

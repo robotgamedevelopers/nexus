@@ -2804,7 +2804,7 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
 
     if (verb == "/restart" && command_text.find_first_not_of(" \t\r\n\f\v", end) == std::string::npos) {
         std::string answer;
-        Status rs = restart_driver(session_id, true, 0, &answer);
+        Status rs = restart_driver(session_id, 0, &answer);
         if (!rs.is_ok()) return rs;
         Status as = append_mid_turn_notice(session_id, answer);
         if (notice_out) *notice_out = answer;

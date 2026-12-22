@@ -1,15 +1,16 @@
 // /restart: the person's /stop path itself (blank_slate, the call /stop makes), then a fresh driver.
 // Glenn: never refused, never waits for an open turn, asks no confirmation. Mid-turn it stops the work and ends
-// the driver with its children. A person's restart then ends that stop (end_stop_by_person), so the AI is ready
-// and waiting mail from other AIs goes to the fresh driver. person == false is not a production verb: nothing in
-// v2 calls it, and it leaves a stop in place.
+// the driver with its children. When every fresh driver starts, the stop ends (end_stop_by_person), so the AI is
+// ready and waiting mail from other AIs goes to the fresh driver. There is no admin restart verb yet.
 //
 // For every session of the AI (never another AI's):
 //   1. blank_slate, so whatever /stop clears a restart clears too and the two cannot drift;
 //   2. the old driver ends now, with its child agents, even when a turn is open. That turn is cut in the session
 //      with the restart named. Never shown as a crash and owed no RETURNED: the person asked for it;
-//   3. a fresh driver starts on the same vendor session (the context is the one thing kept). The person's restart
-//      lifts a sign-in hold; another's keeps it. When the start succeeds, the person's restart ends the stop.
+//   3. a fresh driver starts on the same vendor session (the context is the one thing kept). A sign-in hold is
+//      lifted. The stop ends for every session only after this loop, and only when nothing failed to start: a
+//      partial start leaves every session stopped, so one tab cannot be working while the bus stays stopped.
+//      A drain error after a start that worked is said on its own, not as a failed start.
 //      The AI is told at its next prompt what of its old driver's background work ended, and nothing else.
 // Nothing in it refuses or asks. The answer says what it did; a failed start is said there, and the stop stays.
 #include "sessions.h"
@@ -35,7 +36,7 @@ std::string utc_of(std::uint64_t now_ms) {
 
 } // namespace
 
-Status DriverSessionManager::restart_driver(const std::string& session_id, bool person, std::uint64_t now_ms,
+Status DriverSessionManager::restart_driver(const std::string& session_id, std::uint64_t now_ms,
                                             std::string* answer_out) {
     if (answer_out) answer_out->clear();
     const auto me = sessions_.find(session_id);
@@ -56,18 +57,13 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
     }
 
     std::vector<std::string> failed;
-    bool stayed_stopped = false;
     for (const std::string& sid : sids) {
         Runtime& rt = sessions_.find(sid)->second;
-        const bool already_stopped = rt.snap.stopped_by_person;
         const bool open_live = rt.snap.open_turn != 0 && rt.proc != nullptr && rt.snap.driver_alive;
         saw_open_turn = saw_open_turn || open_live;
         std::string why;
-        // Only the person's own restart lifts a hold for a sign-in (v1 Supervisor::restart keepSignIn).
-        const bool keep_sign_in = !person && rt.snap.sign_in_held;
-        if (keep_sign_in) {
-            why = "its harness needs a sign-in, which only the person gives: ask them to sign in in " + name + "'s tab";
-        } else if (rt.snap.sign_in_held) {
+        // A restart lifts a hold for a sign-in. An admin restart, which would keep it, has no verb yet.
+        if (rt.snap.sign_in_held) {
             rt.snap.sign_in_held = false;
             rt.snap.driver_down = false;
         }
@@ -77,18 +73,19 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
         if (open_live) {
             cut = "This turn was ended by the restart: its driver was ended with its child agents before the turn's end.";
         }
-        if (keep_sign_in) {
-            restart_end_and_start(rt, sid, now, cut, nullptr);  // ends; the hold stops the start below
-        } else {
-            restart_end_and_start(rt, sid, now, cut, &why);
-        }
-        // The fresh driver is up. End the stop blank_slate just set, so waiting peer mail is given to it.
-        // person == false is not a production verb and leaves the stop in place.
-        if (why.empty() && person) {
-            if (Status es = end_stop_by_person(sid, now); !es.is_ok()) why = es.message();
-        }
+        restart_end_and_start(rt, sid, now, cut, &why);
         if (!why.empty()) failed.push_back((sids.size() > 1 ? "in session " + sid + ", " : std::string()) + why);
-        if (!person && already_stopped) stayed_stopped = true;
+    }
+
+    // End the stop for every session only after the loop, and only when every start worked. Ending it inside the
+    // loop left the first tab working while a later start failure kept the bus stopped.
+    std::vector<std::string> drain_failed;
+    if (failed.empty()) {
+        for (const std::string& sid : sids) {
+            if (Status es = end_stop_by_person(sid, now); !es.is_ok()) {
+                drain_failed.push_back((sids.size() > 1 ? "in session " + sid + ", " : std::string()) + es.message());
+            }
+        }
     }
 
     std::string line = "Restarting " + name + (sids.size() > 1 ? "'s " + std::to_string(sids.size()) + " drivers"
@@ -104,12 +101,13 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
         line += alive ? ": it ends now and starts again" : ": it starts now";
         line += " on the drivers file and its launcher's files as they are now, resuming this conversation.";
     }
-    if (failed.empty()) {
+    if (failed.empty() && drain_failed.empty()) {
         line += " As /stop does, this clears queued person prompts and self-wakes.";
-        line += person ? " It is ready for your next prompt." : " Peer mail stays held.";
-    }
-    if (stayed_stopped) {
-        line += " The person had stopped " + name + ", so it stays stopped until the person prompts it.";
+        line += " It is ready for your next prompt.";
+    } else if (failed.empty()) {
+        line += " The fresh driver is up, but what was held could not be given to it: ";
+        for (std::size_t i = 0; i < drain_failed.size(); ++i) line += (i ? "; " : "") + drain_failed[i];
+        line += ".";
     }
     if (answer_out) *answer_out = scrub_text(line);
     return Status::ok();
@@ -158,7 +156,7 @@ void DriverSessionManager::restart_end_and_start(Runtime& rt, const std::string&
         rt.snap.return_sent_count = 0;
     }
     if (rt.snap.sign_in_held) {
-        // Another's restart keeps the hold (restart_driver said why): the driver stays down until the sign-in.
+        // restart_driver lifts a sign-in hold before this call. If one is still set, the driver stays down.
         rt.snap.driver_down = true;
         (void)persist_session(rt.snap);
         return;
