@@ -1,7 +1,10 @@
 # v1-parity behaviour tests: one entry point for every tests/behaviour/v1-parity/<id>/ directory.
 #
 # Hooked from the root CMakeLists.txt behind NEXUS_V1_PARITY_TESTS (OFF by default): most of these tests are red
-# on purpose until the matching v1 feature is ported to v2, so per-commit CI never builds them. Run them with
+# on purpose until the matching v1 feature is ported to v2, so per-commit CI does not build this entry point. Two of
+# them, whose features are ported and which pass, are registered without it and run in every pull request's
+# v2-unified Linux legs: row-53 (v1_parity_row_53, from the root CMakeLists.txt with the app tests) and usage
+# (behaviour_v1_parity_usage, from app/CMakeLists.txt with the desktop's tests). Run them all with
 #   cmake -S . -B build -DNEXUS_V1_PARITY_TESTS=ON && cmake --build build && ctest --test-dir build -L v1-parity
 #
 # Each directory is added only if it exists and every library target it links exists in this configuration;

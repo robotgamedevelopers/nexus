@@ -72,6 +72,15 @@ if(NOT NEXUS_V1_LEGACY)
     # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
     # and Scripts (scripts/ S1-S9) on macOS client + macOS/Linux server cutover targets.
     if(_nexus_v2_mode STREQUAL "UNIFIED")
+        add_test(NAME starlark_offline_cache_test
+            COMMAND "${CMAKE_COMMAND}"
+                    "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                    "-DOUTER_GENERATOR=${CMAKE_GENERATOR}"
+                    "-DOUTER_C_COMPILER=${CMAKE_C_COMPILER}"
+                    "-DOUTER_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/starlark_offline_cache_test.cmake")
+        set_tests_properties(starlark_offline_cache_test PROPERTIES LABELS check)
+
         add_subdirectory(app)
         add_subdirectory(scripts)
         if(NEXUS_APP_TESTS)
@@ -79,7 +88,10 @@ if(NOT NEXUS_V1_LEGACY)
         endif()
 
         # v1-parity behaviour tests (tests/behaviour/v1-parity/): red until each v1 feature is ported, so off by
-        # default and out of per-commit CI. ctest -L v1-parity runs them.
+        # default and out of per-commit CI. ctest -L v1-parity runs them. Two are in per-commit CI already, because
+        # their features are ported and they pass: v1_parity_row_53 (added above with the app tests) and
+        # behaviour_v1_parity_usage (app/CMakeLists.txt adds it with the desktop's tests); v2-unified's Linux legs run
+        # every registered test not labelled nightly, these two among them (docs/ci-tiers.md, "What v2-unified runs").
         option(NEXUS_V1_PARITY_TESTS "Build the v1-parity behaviour tests (label v1-parity)" OFF)
         if(NEXUS_V1_PARITY_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/behaviour/v1-parity/CMakeLists.txt")
             add_subdirectory(tests/behaviour/v1-parity)

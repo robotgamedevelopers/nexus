@@ -131,6 +131,7 @@ pub struct DryRunGameState {
     pub now_ms: u64,
     pub jobs_now_ms: i64,
     pub fault_mode: String,
+    pub caller: String,
     pub rev: u64,
     #[allocative(skip)]
     pub fleet_records: BTreeMap<String, BTreeMap<String, JsonValue>>,
@@ -157,6 +158,7 @@ impl Default for DryRunGameState {
             now_ms: 1_796_000_000_000,
             jobs_now_ms: 0,
             fault_mode: String::new(),
+            caller: String::new(),
             rev: 0,
             fleet_records: BTreeMap::new(),
             fleet_history: Vec::new(),
@@ -425,9 +427,35 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         Ok(NoneType)
     }
 
+    fn host_caller_set<'v>(actor: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<NoneType> {
+        let _ = try_live_or_local(eval, "host_caller_set", json!({"actor": actor}), |st| {
+            st.caller = actor.to_owned();
+            Ok(JsonValue::Null)
+        })?;
+        Ok(NoneType)
+    }
+
+    fn host_caller<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        let v = try_live_or_local(eval, "host_caller", json!({}), |st| {
+            Ok(JsonValue::String(st.caller.clone()))
+        })?;
+        match v {
+            JsonValue::String(s) => Ok(s),
+            JsonValue::Null => Ok(String::new()),
+            other => Err(starlark::Error::new_other(anyhow::anyhow!(
+                "host_caller: expected string, got {}",
+                other
+            ))),
+        }
+    }
+
     fn host_has_grant<'v>(actor: &str, grant: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let v = try_live_or_local(eval, "host_has_grant", json!({"actor": actor, "grant": grant}), |st| {
-            Ok(json!(st.grants.get(actor).is_some_and(|g| g.contains("admin") || g.contains(grant))))
+            if !st.caller.is_empty() && !actor.is_empty() && actor != st.caller {
+                return Ok(json!(false));
+            }
+            let who = if !st.caller.is_empty() { st.caller.as_str() } else { actor };
+            Ok(json!(st.grants.get(who).is_some_and(|g| g.contains("admin") || g.contains(grant))))
         })?;
         Ok(v.as_bool().unwrap_or(false))
     }
@@ -767,19 +795,43 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
     }
 
     fn jobs_reserve_claim<'v>(seat: &str, card_id: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
-        let _ = try_live_or_local(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}), |st| {
+        let v = try_live_or_local(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}), |st| {
+            if st.caller.is_empty() || seat.is_empty() {
+                anyhow::bail!("REFUSED: jobs_reserve_claim requires an authenticated transport caller and seat");
+            }
+            if seat != st.caller {
+                let can_coord = st
+                    .grants
+                    .get(&st.caller)
+                    .is_some_and(|g| g.contains("admin") || g.contains("sprint.coordinate"));
+                if !can_coord {
+                    anyhow::bail!("REFUSED: jobs_reserve_claim seat mismatch");
+                }
+            }
             st.reserves.insert(seat.to_owned(), card_id.to_owned());
             Ok(json!(true))
         })?;
-        Ok(true)
+        Ok(v.as_bool().unwrap_or(false))
     }
 
     fn jobs_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
-        let _ = try_live_or_local(eval, "jobs_reserve_release", json!({"seat": seat}), |st| {
+        let v = try_live_or_local(eval, "jobs_reserve_release", json!({"seat": seat}), |st| {
+            if st.caller.is_empty() || seat.is_empty() {
+                anyhow::bail!("REFUSED: jobs_reserve_release requires an authenticated transport caller and seat");
+            }
+            if seat != st.caller {
+                let can_coord = st
+                    .grants
+                    .get(&st.caller)
+                    .is_some_and(|g| g.contains("admin") || g.contains("sprint.coordinate"));
+                if !can_coord {
+                    anyhow::bail!("REFUSED: jobs_reserve_release seat mismatch");
+                }
+            }
             st.reserves.remove(seat);
             Ok(json!(true))
         })?;
-        Ok(true)
+        Ok(v.as_bool().unwrap_or(false))
     }
 
     fn jobs_active_reserves<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {

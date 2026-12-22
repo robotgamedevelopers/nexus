@@ -102,6 +102,11 @@ jobs:
       # planted leg results (timed out, no runner, cancelled, missing, optional), no network.
       - name: The everywhere verdict, as planted
         run: python3 -I .github/everywhere_test.py
+      # Every test the unified v2 build registers and does not label nightly runs in v2-unified's Linux legs: the guard
+      # those legs run after their tests refuses a missing, disabled or not-run test and an empty registration, as
+      # planted (tests/ci/unified-tests).
+      - name: The unified-tests guard, as planted
+        run: python3 -I .github/unified-tests.py --selftest
 
   # macOS Debug with the link (no LTO: Prax turns ThinLTO on for Release only; asserts on), built in the runner's own
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The

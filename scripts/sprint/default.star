@@ -29,12 +29,12 @@ def eligible_for_work(row, card, policy = None):
         return False
     if row["held"] or row["retired"] or not row["online"]:
         return False
-    if row["session"] == "" and row.get("kind", "ai") == "ai":
+    if row["session"] == "":
         return False
     if len(row["hand"]) >= cfg["max_in_hand"]:
         return False
     tiers = row.get("tiers", [])
-    if len(tiers) > 0 and card["tier"] not in tiers:
+    if len(tiers) == 0 or card["tier"] not in tiers:
         return False
     return True
 
@@ -44,7 +44,7 @@ def eligible_for_read(row, card, existing_reviewers, policy = None):
         return False
     if row["held"] or row["retired"] or not row["online"]:
         return False
-    if row["session"] == "" and row.get("kind", "ai") == "ai":
+    if row["session"] == "":
         return False
     if len(row["hand"]) >= cfg["max_in_hand"]:
         return False

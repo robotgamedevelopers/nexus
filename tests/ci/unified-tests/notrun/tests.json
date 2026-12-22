@@ -1,0 +1,7 @@
+{"kind": "ctestInfo", "version": {"major": 1, "minor": 0},
+ "tests": [
+  {"name": "core_all_layers_integration_test", "properties": [{"name": "LABELS", "value": ["functional"]}]},
+  {"name": "app_ui_tool_test", "properties": [{"name": "LABELS", "value": ["unit"]}]},
+  {"name": "v2_top_level_target_guard", "properties": []},
+  {"name": "v2_full_stack_e2e_test", "properties": [{"name": "LABELS", "value": ["e2e", "functional", "nightly"]}]}
+ ]}

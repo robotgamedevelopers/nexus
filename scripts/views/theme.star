@@ -1,5 +1,7 @@
 """Game Layer S3: Design Tokens, Dark/High-Contrast Palettes, and nexus_ui Live Overlay Validator."""
 
+__exports__ = ("resolve_theme",)
+
 FIXED_CHROME = {
     "tab_style": {
         "fill": "#000000",

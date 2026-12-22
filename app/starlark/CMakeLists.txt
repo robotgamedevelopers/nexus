@@ -98,6 +98,21 @@ if(NOT a13_built_lib STREQUAL NEXUS_STARLARK_RUST_LIB)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${a13_built_lib}" "${NEXUS_STARLARK_RUST_LIB}")
 endif()
 
+# The default build is --locked --offline. Check only the target being built: a cache
+# filled by cargo build has the host's crates and not every other target's. The check
+# uses the build's environment (RUSTC) and runs in the build directory, where cargo
+# reads .cargo/config.toml. Never fetch silently.
+if(NEXUS_STARLARK_CARGO_OFFLINE)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/cargo_offline_check.cmake")
+    nexus_cargo_require_offline_cache(
+        CARGO "${NEXUS_STARLARK_CARGO}"
+        RUSTC "${NEXUS_STARLARK_RUSTC}"
+        MANIFEST "${NEXUS_STARLARK_RUST_DIR}/Cargo.toml"
+        TARGET "${a13_rust_triple}"
+        LABEL "nexus_app_starlark"
+        ENV ${a13_env_cmd})
+endif()
+
 add_custom_command(
     OUTPUT "${NEXUS_STARLARK_RUST_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E env ${a13_env_cmd} "${NEXUS_STARLARK_CARGO}" ${a13_cargo_args}

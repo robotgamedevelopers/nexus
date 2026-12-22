@@ -4,7 +4,7 @@ Use the exact candidate revision, a logged-in macOS GUI session, approved test a
 
 ## Offline checks
 
-Use Xcode and the macOS SDK, CMake 3.28 or later, Ninja, Cargo, rustc and cached locked Rust dependencies. From the candidate checkout:
+Use Xcode and the macOS SDK, CMake 3.28 or later, Ninja, Cargo, rustc and cached locked Rust dependencies. If `cargo metadata --locked --offline --filter-platform <triple> --manifest-path app/starlark/rust/Cargo.toml` cannot see the locked crates for the target being built, fetch that target once with `cargo fetch --locked --target <triple> --manifest-path app/starlark/rust/Cargo.toml`, then configure again. The same check covers the other v2 cargo crates. From the candidate checkout:
 
 ```sh
 git rev-parse HEAD

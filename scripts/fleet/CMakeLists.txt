@@ -60,6 +60,24 @@ else()
 endif()
 set(FLEET_FFI_LIB "${CMAKE_CURRENT_BINARY_DIR}/${FLEET_FFI_NAME}")
 
+if(NEXUS_GAME_FLEET_OFFLINE)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/cargo_offline_check.cmake")
+    if(DEFINED FLEET_RUSTC AND NOT "${FLEET_RUSTC}" STREQUAL "")
+        nexus_cargo_require_offline_cache(
+            CARGO "${CARGO_BIN}"
+            RUSTC "${FLEET_RUSTC}"
+            MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/harness/Cargo.toml"
+            LABEL "nexus_game_fleet"
+            ENV ${fleet_cargo_env})
+    else()
+        nexus_cargo_require_offline_cache(
+            CARGO "${CARGO_BIN}"
+            MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/harness/Cargo.toml"
+            LABEL "nexus_game_fleet"
+            ENV ${fleet_cargo_env})
+    endif()
+endif()
+
 add_custom_command(
     OUTPUT "${FLEET_BIN}" "${FLEET_FFI_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E env ${fleet_cargo_env} "CARGO_TARGET_DIR=${fleet_cargo_target}"

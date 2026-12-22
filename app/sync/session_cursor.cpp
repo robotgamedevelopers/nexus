@@ -874,7 +874,19 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
     if (ledger_.open_sessions.count(in.session_id) == 0 || sessions_.count(in.session_id) == 0) {
         return Status::make(Code::NotFound, "session not open; register_session opens it");
     }
+    auto ascii_lower_str = [](std::string_view sv) {
+        std::string out(sv);
+        for (char& ch : out) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        return out;
+    };
+    const auto& bound_ai = sessions_.at(in.session_id).ai;
+    if (ascii_lower_str(bound_ai) != ascii_lower_str(in.ai)) {
+        return Status::make(Code::Refused, "session belongs to another AI");
+    }
     SessionActivityInputs clamped = in;
+    clamped.ai = bound_ai;
     clamped.child_agents = std::min(in.child_agents, kMaxChildAgents);
     // The stop has one writer here (blank_slate, prompted_by_person): a state update never sets or clears it.
     clamped.stopped = sessions_.at(in.session_id).stopped;
@@ -1229,6 +1241,14 @@ std::optional<SessionCursorRecord> SessionCursorEngine::record_for(std::uint64_t
     const Activity act = compute_activity(it->second, ledger_);
     return SessionCursorRecord{it->second.session_id, it->second.ai, act,
                                compute_active_agents(it->second, act), it->second.credits_out};
+}
+
+std::optional<SessionActivityInputs> SessionCursorEngine::inputs_for(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    if (ledger_.open_sessions.count(session_id) == 0) return std::nullopt;
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return std::nullopt;
+    return it->second;
 }
 
 Status SessionCursorEngine::save_handover(store::Bytes& out) const {

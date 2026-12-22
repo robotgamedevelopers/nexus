@@ -1,5 +1,7 @@
 """Scripting Layer S8: Deterministic sprint run_tick (reclaim, judge, merge queue, deal, stream completion)."""
 
+__exports__ = ("run_tick",)
+
 load(
     "scripts/sprint/schema.star",
     "ACTIVE_CARD_STATES",
@@ -45,6 +47,11 @@ def _dependants_map(cards):
     return deps
 
 def run_tick(now_ms, policy_overrides = {}):
+    tc = host_caller()
+    if not tc or not tc.strip():
+        return {"ok": False, "code": "refused", "why": "missing authenticated transport caller"}
+    if not host_has_grant(tc, "sprint.coordinate"):
+        return {"ok": False, "code": "forbidden", "why": tc + " lacks capability 'sprint.coordinate'"}
     cfg = policy_with(policy_overrides)
     meta_rec = store_get(KEY_META)
     coord = meta_rec["value"].get("coordinator", "") if meta_rec["exists"] else ""
@@ -88,9 +95,8 @@ def run_tick(now_ms, policy_overrides = {}):
         offline = (not r_rec["exists"]) or (not r_rec["value"]["online"]) or r_rec["value"]["retired"]
         expired = cons["lease_until_ms"] <= now_ms
         if offline or expired:
-            actor = coord if coord else cons["seat"]
             why = "offline seat reclaim" if offline else "lease expired"
-            rel = release_consumer(actor, cons["id"], cons["gen"], why)
+            rel = release_consumer(tc, cons["id"], cons["gen"], why)
             if rel["ok"]:
                 jobs_reserve_release(cons["seat"])
                 summary["reclaimed"].append(cons["id"])
@@ -180,16 +186,21 @@ def run_tick(now_ms, policy_overrides = {}):
 
 def test_run_tick_full_stream_and_lease_reclaim():
     store_reset()
+    host_grants_set("emma", ["admin"])
     b0 = "1111111111111111111111111111111111111111"
     h1 = "aaaa111111111111111111111111111111111111"
     edges_setup_stream("s1", b0)
     bus_set_session("emma", "s0")
     bus_set_session("w1", "s1")
     bus_set_session("w2", "s2")
+    host_caller_set("emma")
     assert_true(hook_seat("emma", "coordinator")["ok"], "coord")
     assert_true(set_identity("Emma", "emma@example.com", "id")["ok"], "id")
+    host_caller_set("w1")
     assert_true(hook_seat("w1", "worker")["ok"], "w1")
+    host_caller_set("w2")
     assert_true(hook_seat("w2", "worker")["ok"], "w2")
+    host_caller_set("emma")
     assert_true(add_stream("s1", "mas-bandwidth/nexus")["ok"], "stream")
     assert_true(add_card("s1", "c1", ["scripts/sprint/x.star"], ["ok"])["ok"], "c1")
 
@@ -218,13 +229,17 @@ def test_run_tick_full_stream_and_lease_reclaim():
     store_cas_tx({KEY_ROW + w_holder: store_get(KEY_ROW + w_holder)["version"]}, {KEY_ROW + w_holder: r_on})
     d2 = store_get(KEY_CONSUMER + t2["dealt_work"][0])["value"]
     edges_setup_head("s1", "sprint/s1/c1", b0, h1, ["scripts/sprint/x.star"], "Emma", "emma@example.com", {"ok": True})
+    host_caller_set(d2["seat"])
     assert_true(finish_work(d2["id"], d2["gen"], d2["seat"], h1, "Verdict: LAND\nHead: " + h1)["ok"], "finish")
+    host_caller_set("emma")
     jobs_set_now_ms(701000)
     t3 = run_tick(701000)
     assert_eq(len(t3["dealt_reads"]), 1, "read dealt")
     rc = store_get(KEY_CONSUMER + t3["dealt_reads"][0])["value"]
     assert_true(rc["seat"] != d2["seat"], "reader != author")
+    host_caller_set(rc["seat"])
     assert_true(submit_read(rc["id"], rc["gen"], rc["seat"], "yes")["ok"], "submit read")
+    host_caller_set("emma")
     jobs_set_now_ms(702000)
     t4 = run_tick(702000)
     assert_eq(t4["landed"], ["c1"], "c1 landed by merge queue")

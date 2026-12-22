@@ -3,6 +3,8 @@
 #include "json.h"
 #include "status.h"
 
+#include <array>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -71,6 +73,47 @@ std::map<std::string, std::string> scrub_api_key_vars(const std::map<std::string
                                                         std::vector<std::string>* removed = nullptr);
 std::map<std::string, std::string> strip_credential_vars(const std::map<std::string, std::string>& env,
                                                          std::vector<std::string>* removed = nullptr);
+// Row 1.14: the base of a driver's environment (HarnessLaunchOptions::base_env), as v1 gave each harness its own.
+//
+// Claude (and Mock, the test harness): five names read from the engine's environment one at a time, by name, and no
+// other: never a copy of the engine's environment with names taken out, since it may hold tokens and settings no AI
+// should see. v1's Claude CLI got these from nexus-server's own environment (drivers/claude/src/main.ts:194,
+// harnessEnv over the driver's process.env, which src/server/drivers.cpp:225-231 spawnDriver fills from the
+// server's), together with everything else there; v2 narrows that to the five on purpose.
+//
+// Codex, Grok, Antigravity and Muse: v1's rpc driver gives these a fixed PATH and none of the five
+// (drivers/rpc/nexus_rpc/account_runtime.py:196-200, process_env), and so does v2; the engine is not asked.
+//
+// build_process_env then adds what every driver gets whatever the engine has (HOME, TMPDIR, LANG and the rest).
+inline constexpr std::array<std::string_view, 5> kDriverEngineEnvNames = {"PATH", "USER", "LOGNAME", "SHELL", "TERM"};
+// v1's rpc PATH is "<nova stand-ins>:/bin:/usr/bin" (account_runtime.py:200, os.defpath); v2 has no stand-ins yet.
+// When it does, they go first on this PATH.
+inline constexpr std::string_view kRpcHarnessPath = "/bin:/usr/bin";
+// A Claude driver's PATH when the engine has none, or a walled seat can reach none of its entries: v1's server's own
+// fallback (src/server/server.cpp:1325-1330).
+inline constexpr std::string_view kDriverFallbackPath = "/usr/bin:/bin";
+
+// The engine's environment, read one name at a time: the value, or nullopt when the name is not set. Never asked for
+// a name outside kDriverEngineEnvNames.
+using EngineEnvLookup = std::function<std::optional<std::string>(std::string_view name)>;
+
+// The base environment of a driver of `harness`:
+//   Codex, Grok, Antigravity, Muse: PATH=kRpcHarnessPath and nothing else (on Windows, nothing).
+//   Claude and Mock:
+//     PATH     the admin seat (unwalled) gets the engine's as it is. A walled seat gets only the entries it can reach:
+//              absolute, with no "." or ".." part, and inside one of `walled_reach` (the directories its wall reads);
+//              none left, or no PATH at all, gives kDriverFallbackPath.
+//     USER, LOGNAME  the engine's, each when it is a plain name (no '/', '=', ':', space or control byte, at most
+//              256 bytes); otherwise left out.
+//     SHELL    the engine's, when it is an absolute path (for a walled seat, one inside `walled_reach`); otherwise
+//              left out, as v1 passed none when the server had none.
+//     TERM     the engine's, when it is a plain terminal name (letters, digits, '.', '_', '+', '-', at most 64);
+//              otherwise left out (under launchd v1's Claude saw none).
+// A value with a control byte in it is never given. With no `engine_env`, a Claude driver gets only the PATH fallback.
+// On Windows, where no driver runs walled (the wall is macOS's and Linux's), PATH is split on ';' and has no fallback.
+std::map<std::string, std::string> driver_base_env(Harness harness, const EngineEnvLookup& engine_env, bool admin,
+                                                   const std::vector<std::string>& walled_reach);
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin = false,
