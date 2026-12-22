@@ -574,6 +574,77 @@ public:
     }
 };
 
+void test_r241_nexus_secrets_live_vault_prompt() {
+    RecordingVaultPrompt prompt;
+    RecordingVaultStore store;
+    MemoryAuditSink audit;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.vault_prompt_host = &prompt;
+    cfg.vault_store = &store;
+    McpServer srv(std::move(cfg));
+
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "tab-emma-1", false, {}, {}, "glenn-work"};
+    bool is_err = false;
+
+    // 1. Live prompt returns Stored -> written strictly to vault/<ai>/<account>, response is ONLY "stored", secret redacted everywhere.
+    prompt.next_answer = VaultPromptAnswer{VaultPromptOutcome::Stored, "TOP_SECRET_R241_TOKEN_987", ""};
+    const std::string raw_resp = call_tool_json(srv, emma, 100, "nexus_secrets", R"({"action":"set","name":"OPENAI_KEY"})");
+    const std::string text_stored = extract_text(raw_resp, is_err);
+    CHECK(!is_err);
+    CHECK(text_stored == "stored");
+    CHECK(raw_resp.find("TOP_SECRET_R241_TOKEN_987") == std::string::npos);
+    CHECK(prompt.requests.size() == 1);
+    CHECK(prompt.requests[0].ai == "emma");
+    CHECK(prompt.requests[0].account == "glenn-work");
+    CHECK(prompt.requests[0].session_id == "tab-emma-1");
+    CHECK(prompt.requests[0].key_name == "OPENAI_KEY");
+    CHECK(prompt.requests[0].vault_path == "vault/emma/glenn-work");
+    CHECK(store.writes.size() == 1);
+    CHECK(store.writes[0].vault_path == "vault/emma/glenn-work");
+    CHECK(store.writes[0].key_name == "OPENAI_KEY");
+    CHECK(store.writes[0].plaintext == "TOP_SECRET_R241_TOKEN_987");
+
+    // 2. Cancelled returns strictly "cancelled" without writing to Vault.
+    prompt.next_answer = VaultPromptAnswer{VaultPromptOutcome::Cancelled, "", ""};
+    const std::string text_cancel =
+        extract_text(call_tool_json(srv, emma, 101, "nexus_secrets", R"({"action":"set","name":"OPENAI_KEY"})"), is_err);
+    CHECK(is_err);
+    CHECK(text_cancel == "cancelled");
+    CHECK(store.writes.size() == 1);
+
+    // 3. Store failure returns "refused: <reason>" and scrubs secret even if store error echoes it!
+    prompt.next_answer = VaultPromptAnswer{VaultPromptOutcome::Stored, "SECOND_SECRET_VAL_777", ""};
+    store.fail_next = true;
+    store.fail_error = "disk failure for SECOND_SECRET_VAL_777";
+    const std::string raw_fail =
+        call_tool_json(srv, emma, 102, "nexus_secrets", R"({"action":"set","name":"OPENAI_KEY"})");
+    const std::string text_fail = extract_text(raw_fail, is_err);
+    CHECK(is_err);
+    CHECK(text_fail.rfind("refused: ", 0) == 0);
+    CHECK(raw_fail.find("SECOND_SECRET_VAL_777") == std::string::npos);
+    CHECK(text_fail.find("<REDACTED>") != std::string::npos);
+    store.fail_next = false;
+
+    // 4. Rejects inline value arg, spoofing keys, bad secret names, and child callers.
+    (void)extract_text(
+        call_tool_json(srv, emma, 103, "nexus_secrets", R"({"action":"set","name":"K","value":"INLINE_LEAK"})"),
+        is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, emma, 104, "nexus_secrets", R"({"action":"set","name":"../bad"})"), is_err);
+    CHECK(is_err);
+    CallerContext child = emma;
+    child.is_child = true;
+    (void)extract_text(call_tool_json(srv, child, 105, "nexus_secrets", R"({"action":"set","name":"K"})"), is_err);
+    CHECK(is_err);
+
+    for (const AuditRecord& rec : audit.snapshot()) {
+        CHECK(rec.reason.find("TOP_SECRET_R241_TOKEN_987") == std::string::npos);
+        CHECK(rec.reason.find("SECOND_SECRET_VAL_777") == std::string::npos);
+    }
+}
+
 void test_retired_nexus_session_open() {
     // v1.0.52: the name is not a tool. tools/list omits it, and a call is the broker's ordinary unknown-tool answer.
     BrokerConfig bare;
