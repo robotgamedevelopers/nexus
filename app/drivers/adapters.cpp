@@ -1,4 +1,5 @@
 #include "adapters.h"
+#include "agent_requests.h"
 #include "grok_batch.h"
 
 #include <algorithm>
@@ -1620,6 +1621,16 @@ void HarnessAdapter::record_child_start(const std::string& id, std::string_view 
 }
 
 bool HarnessAdapter::record_child_end(const std::string& id) {
+    for (auto it = claude_tool_to_task_.begin(); it != claude_tool_to_task_.end();) {
+        if (it->second == id) {
+            claude_tool_models_.erase(it->first);
+            auto order = std::find(claude_tool_model_order_.begin(), claude_tool_model_order_.end(), it->first);
+            if (order != claude_tool_model_order_.end()) claude_tool_model_order_.erase(order);
+            it = claude_tool_to_task_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     if (active_children_.erase(id) == 0) return false;
     child_runs_.erase(id);
     child_order_.erase(std::remove(child_order_.begin(), child_order_.end(), id), child_order_.end());
@@ -2202,6 +2213,38 @@ void HarnessAdapter::emit_codex_image(const JsonValue& item, std::uint64_t activ
     events_out.push_back(proto::TextEnd{active_turn});
 }
 
+bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t now_ms) {
+    agent_requests::Context ctx;
+    ctx.harness = harness_;
+    ctx.session = vendor_sid_;
+    ctx.served = &served_tools_;
+    ctx.claude_bypass = claude_permission_bypass_;
+    ctx.max_reply_bytes = max_write_line_bytes(harness_);
+    ctx.now_ms = now_ms;
+    ctx.decisions = &muse_decisions_;
+    agent_requests::Answer ans;
+    bool taken = false;
+    switch (harness_) {
+        case Harness::Claude:
+            taken = agent_requests::answer_claude_control_request(doc, ctx, ans);
+            break;
+        case Harness::Muse:
+            taken = agent_requests::take_decide_answer(doc, ans) ||
+                    agent_requests::answer_jsonrpc_request(doc, ctx, ans);
+            break;
+        case Harness::Codex:
+        case Harness::Grok:
+        case Harness::Antigravity:
+            taken = agent_requests::answer_jsonrpc_request(doc, ctx, ans);
+            break;
+        case Harness::Mock:
+            break;
+    }
+    for (auto& r : ans.replies) agent_replies_.push_back(std::move(r));
+    for (auto& l : ans.log) agent_request_log_.push_back(std::move(l));
+    return taken;
+}
+
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms) {
@@ -2219,6 +2262,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes);
     if (!ps.is_ok()) return ps;
     if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
+    // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
+    if (answer_agent_request(doc, now_ms)) return Status::ok();
 
     if ((harness_ == Harness::Claude || harness_ == Harness::Codex) && active_turn != reply_turn_) {
         reply_turn_ = active_turn;
@@ -2276,6 +2321,17 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         claude_fg_tool_to_task_[*tuid] = task_id;
                     }
                     record_child_start(task_id, doc.get_str("description").value_or(""));
+                    // record_child_start stores an empty model. A sub-agent message may
+                    // already have named one under the tool id.
+                    if (tuid && !tuid->empty()) {
+                        if (auto mit = claude_tool_models_.find(*tuid);
+                            mit != claude_tool_models_.end() && !mit->second.empty()) {
+                            child_runs_[task_id].first = mit->second;
+                        }
+                        // Only counted tasks. A foreground bash task_started is never a child,
+                        // and its task_notification does not reach record_child_end.
+                        claude_tool_to_task_[*tuid] = task_id;
+                    }
                 } else {
                     (void)record_child_end(task_id);
                     claude_task_run_id_.erase(task_id);
@@ -2407,6 +2463,44 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
         if (type == "assistant") {
+            // A sub-agent's own message (v1 driver.ts assistant case). Its tool_use is not a
+            // child of the main AI. Its message.model is how that child's model is learned,
+            // so this return is after the model update, not before it.
+            const std::string parent_tool = doc.get_str("parent_tool_use_id").value_or("");
+            if (!parent_tool.empty()) {
+                if (const JsonValue* msg = doc.get("message")) {
+                    if (auto model = msg->get_str("model"); model && !model->empty()) {
+                        const std::string clean = proto::sanitize_child_model(*model);
+                        if (!clean.empty()) {
+                            // Kept by tool id even when task_started has not run, or has
+                            // already moved the child onto the task id.
+                            if (!claude_tool_models_.count(parent_tool)) {
+                                while (claude_tool_models_.size() >= 256 &&
+                                       !claude_tool_model_order_.empty()) {
+                                    const std::string oldest = claude_tool_model_order_.front();
+                                    claude_tool_model_order_.pop_front();
+                                    claude_tool_models_.erase(oldest);
+                                }
+                                claude_tool_model_order_.push_back(parent_tool);
+                            }
+                            claude_tool_models_[parent_tool] = clean;
+                            std::string child_id = parent_tool;
+                            if (auto mapped = claude_tool_to_task_.find(parent_tool);
+                                mapped != claude_tool_to_task_.end()) {
+                                child_id = mapped->second;
+                            }
+                            if (active_children_.find(child_id) != active_children_.end()) {
+                                auto& run = child_runs_[child_id];
+                                if (run.first != clean) {
+                                    run.first = clean;
+                                    events_out.push_back(make_child_agents_msg());
+                                }
+                            }
+                        }
+                    }
+                }
+                return Status::ok();
+            }
             if (const JsonValue* msg = doc.get("message")) {
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");
