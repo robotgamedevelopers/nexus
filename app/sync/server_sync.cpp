@@ -762,6 +762,25 @@ Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
     return drop_link_why_unlocked("outbox-full", why);
 }
 
+bool ServerSync::ack_bound_passed(const ClientSession& client) const {
+    return client.client_epoch != 0 && opts_.max_unreported_ack_bytes != 0 &&
+           unreported_ack_bytes(client) > opts_.max_unreported_ack_bytes;
+}
+
+Status ServerSync::drop_for_unreported_acks_unlocked(const ClientSession& client) {
+    char why[220];
+    std::snprintf(why, sizeof why,
+                  "sync acks the window has not reported come to %zu bytes, past max_unreported_ack_bytes=%zu",
+                  unreported_ack_bytes(client), opts_.max_unreported_ack_bytes);
+    return drop_link_why_unlocked("unreported-acks", why);
+}
+
+std::size_t ServerSync::held_ack_bytes(const std::string& client_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto it = clients_.find(client_id);
+    return it == clients_.end() ? 0 : unreported_ack_bytes(it->second);
+}
+
 Status ServerSync::drop_link_why_unlocked(const char* cause, const std::string& detail) {
     const std::string why = std::string("sync link dropped (") + cause + "): " + detail;
     clear_link_buffers_unlocked();
@@ -887,6 +906,11 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
     } else if (cmd.cmd_seq > client.last_cmd_seq + 1) {
         res.accepted = false;
         res.code = static_cast<std::uint32_t>(Code::OutOfOrder);
+    } else if (ack_bound_passed(client)) {
+        // Already past the bound (the window's watermark has not moved since the last drop): the new
+        // command is not run, so the acks held never grow past one command beyond the bound. The
+        // window resends it on the next link, after a hello whose watermark trims the list.
+        return drop_for_unreported_acks_unlocked(client);
     } else {
         auto append_ack = [&](ClientSession& cs, const CommandResult& r_in) {
             appended_ack = true;
@@ -956,17 +980,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
     // ran and its outcome is in the record, so the resend on the next link is answered from it; the
     // hello there carries the window's watermark and trims the list. Reading is never stopped, since
     // the report itself would come on sync.cmd.
-    if (appended_ack && client.client_epoch != 0 && opts_.max_unreported_ack_bytes != 0) {
-        const std::size_t held = unreported_ack_bytes(client);
-        if (held > opts_.max_unreported_ack_bytes) {
-            char why[220];
-            std::snprintf(why, sizeof why,
-                          "sync acks the window has not reported come to %zu bytes, past "
-                          "max_unreported_ack_bytes=%zu: dropping the link",
-                          held, opts_.max_unreported_ack_bytes);
-            return drop_link_why_unlocked("unreported-acks", why);
-        }
-    }
+    if (appended_ack && ack_bound_passed(client)) return drop_for_unreported_acks_unlocked(client);
     store::Writer wa;
     wa.str(cmd.client_id);
     wa.u64(res.cmd_seq);

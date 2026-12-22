@@ -46,7 +46,7 @@ CONSTANTS
           \* | "versionmismatch" | "restart-adopts-claim" | "split-commit" | "accept-foreign-hello"
           \* | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
           \* | "drop-when-full" | "hello-seen-before-reply" | "tick-skips-read" | "gapped-dedup"
-          \* | "no-state-gate" | "unbounded-outbox" | "unbounded-acks"
+          \* | "no-state-gate" | "unbounded-outbox" | "unbounded-acks" | "run-when-over"
     , OldWindow  \* TRUE: model the wire-1 window and dedup-only transactions
     , QueueFull  \* TRUE: model the queues toward the window filling up
 
@@ -114,10 +114,28 @@ LastVis(n) == LET S == {m \in 1..n : IsVis(m)} IN IF S = {} THEN 0 ELSE Max(S)
 \* ServerOptions::max_parked_bytes_per_client, at its least that still holds (one command is always held).
 HoldMax == 1
 \* ServerOptions::max_unreported_ack_bytes, in acks: the most executed commands whose acks the server
-\* keeps above the window's reported watermark before it executes another. Past it the server drops
-\* the link (AckBoundDrop); it never stops reading sync.cmd. Bug "unbounded-acks" has no bound.
+\* keeps above the window's reported watermark before it executes another. It never stops reading
+\* sync.cmd: the command whose ack crosses the bound runs, and in that same step its ack is not
+\* sent and the link drops (AnswerOrDrop); a new command that finds the session already past the
+\* bound (the watermark has not moved since that drop) is not run, and the link drops again
+\* (handle_command's ack_bound_passed check, before the run). Bugs: "unbounded-acks" has no bound;
+\* "run-when-over" has only the check after the run, so each new link runs one command more.
 AckMax == 1
-AckRoom(last, memD) == Bug = "unbounded-acks" \/ last - memD <= AckMax
+AckRoom(last, memD) == Bug \in {"unbounded-acks", "run-when-over"} \/ last - memD <= AckMax
+\* The wires lost with the link (LinkDrop's), and the window's side of them, kept or dropped.
+WireKeep == UNCHANGED <<winNeedsHello, winUnsent, helloWire, deltaWire, snapWire>>
+WireDrop ==
+    /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
+    /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
+    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
+\* A new command ran, leaving newLast the session's last seq: its ack is sent, or, past the bound,
+\* the link drops in the same step (the outcome is in the record; the resend is answered from it).
+AnswerOrDrop(c, o, newLast, memD) ==
+    IF Bug # "unbounded-acks" /\ newLast - memD > AckMax
+    THEN WireDrop
+    ELSE /\ cmdWire' = cmdWire \ {c}
+         /\ ackWire' = ackWire \cup {[c |-> c, o |-> o]}
+         /\ WireKeep
 Max2(a, b) == IF a >= b THEN a ELSE b
 
 \* The window's acked watermark: every seq at or below it has had its outcome delivered.
@@ -351,14 +369,20 @@ ServerExecCmd ==
        IN \/ /\ c <= last
              /\ cmdWire' = cmdWire \ {c}
              /\ ackWire' = ackWire \cup {[c |-> c, o |-> IF c = memF THEN "failed" ELSE Outcome(c)]}
+             /\ WireKeep
              /\ cmdExecCount' = IF Bug = "duplicatecmd" THEN Exec ELSE cmdExecCount
              /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
              /\ UNCHANGED <<durVars, fails, srvHeld>>
+          \* already past the ack bound: not run, and the link drops
+          \/ /\ c = last + 1
+             /\ ~AckRoom(last, memD)
+             /\ WireDrop
+             /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
+             /\ UNCHANGED <<cmdExecCount, durVars, fails, srvHeld>>
           \* commits
           \/ /\ c = last + 1
              /\ AckRoom(last, memD)
-             /\ cmdWire' = cmdWire \ {c}
-             /\ ackWire' = ackWire \cup {[c |-> c, o |-> "ok"]}
+             /\ AnswerOrDrop(c, "ok", c, memD)
              /\ cmdExecCount' = Exec
              /\ srvKnown' = known /\ srvLastCmd' = c
              \* the record written is the whole session, so a memory-only Failed ack becomes durable
@@ -376,8 +400,7 @@ ServerExecCmd ==
           \/ /\ c = last + 1 /\ fails < 1
              /\ AckRoom(last, memD)
              /\ fails' = fails + 1
-             /\ cmdWire' = cmdWire \ {c}
-             /\ ackWire' = ackWire \cup {[c |-> c, o |-> "failed"]}
+             /\ AnswerOrDrop(c, "failed", IF Bug = "failed-keeps-seq" THEN last ELSE c, memD)
              /\ srvKnown' = known /\ srvMemFailed' = memF
              /\ IF Bug = "failed-keeps-seq"
                 THEN /\ srvLastCmd' = last
@@ -390,14 +413,14 @@ ServerExecCmd ==
           \/ /\ c = last + 1 /\ fails < 1
              /\ AckRoom(last, memD)
              /\ fails' = fails + 1
-             /\ cmdWire' = cmdWire \ {c}
-             /\ ackWire' = ackWire \cup {[c |-> c, o |-> "failed"]}
+             /\ AnswerOrDrop(c, "failed", IF Bug = "failed-keeps-seq" THEN last ELSE c, memD)
              /\ srvKnown' = known
              /\ srvLastCmd' = IF Bug = "failed-keeps-seq" THEN last ELSE c
              /\ srvMemFailed' = IF Bug = "failed-keeps-seq" THEN memF ELSE c
              /\ UNCHANGED <<cmdExecCount, durVars, srvHeld>>
           \* ahead of last + 1
           \/ /\ c > last + 1
+             /\ WireKeep
              /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
              /\ IF known = "cmd" /\ Bug # "cmd-before-hello"
                 THEN IF Cardinality(srvHeld) < HoldMax
@@ -415,7 +438,7 @@ ServerExecCmd ==
                      /\ UNCHANGED srvHeld
              /\ UNCHANGED <<cmdExecCount, durVars, fails>>
     /\ srvMemDrained' = IF srvKnown = "none" THEN srvDrained[clientEpoch] ELSE srvMemDrained
-    /\ UNCHANGED <<winCmdVars, helloWire, storeVars, streamVars, badVars,
+    /\ UNCHANGED <<winNextCmd, winPendingCmds, storeVars, winApplied, winReplica, badVars,
                    restarts, takes, clientEpoch, swaps, handover, connClient>>
 
 Erased(e) ==
@@ -599,11 +622,6 @@ SCatch == ServerResumeCatchUp /\ Keep
 WDelta == WindowApplyDelta /\ Keep
 WSnap == WindowApplySnapshot /\ Keep
 Drop == LinkDrop /\ NewLink
-\* Past AckMax unreported acks the server drops the link (drop_link_why_unlocked), the only step
-\* that frees it: the window's next hello carries its watermark and trims the list.
-AckBoundDrop ==
-    /\ Bug # "unbounded-acks" /\ srvKnown # "none" /\ srvLastCmd - srvMemDrained > AckMax
-    /\ LinkDrop /\ NewLink
 
 Next ==
     \/ ((StageStoreTx \/ CommitStoreTx \/ WitnessUncommittedSync \/ CompactStore) /\ Keep)
@@ -624,7 +642,7 @@ FairSpec ==
     /\ Spec
     /\ WF_vars(SExec) /\ WF_vars(SHello) /\ WF_vars(WHello) /\ WF_vars(WFlush) /\ WF_vars(WAck)
     /\ WF_vars(WindowDrain) /\ WF_vars(SCatch) /\ WF_vars(WDelta) /\ WF_vars(WSnap)
-    /\ WF_vars(OldCatchUp) /\ WF_vars(OldApplyDelta) /\ WF_vars(AckBoundDrop)
+    /\ WF_vars(OldCatchUp) /\ WF_vars(OldApplyDelta)
 
 OrderedSeq == ~badOutOfOrder
 NoStaleCompactedResume == ~badStaleCompacted

@@ -74,6 +74,7 @@ app_sync_tlc(app_sync_tlc_tick_skips_read AppSync witnesses/WAppSyncTickSkipsRea
 app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg liveness PROPERTY WindowsConverge)
 app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOutbox.cfg invariant PROPERTY OutboxBounded)
 app_sync_tlc(app_sync_tlc_unbounded_acks AppSync witnesses/WAppSyncUnboundedAcks.cfg invariant PROPERTY AcksBounded)
+app_sync_tlc(app_sync_tlc_run_when_over AppSync witnesses/WAppSyncRunWhenOver.cfg invariant PROPERTY AcksBounded)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)

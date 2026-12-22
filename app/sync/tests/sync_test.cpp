@@ -1560,6 +1560,49 @@ void test_evicted_command_ack_spillover_and_refusal() {
         CHECK(srv.cmd_read_stalls() == 0);  // the read was never stopped
         CHECK(ran == 8);                    // the eighth ran once; its outcome waits in the record
         CHECK(store->get(sync_ns::kSyncDedupKind, "win-silent#88").has_value());
+        CHECK(srv.held_ack_bytes("win-silent") == 8u * 132u);
+
+        // The next link, with a watermark that has not moved (a stalled window reports 0 again): its
+        // resends of 1-8 are answered from the list, nothing runs again and nothing drops.
+        auto hello = [&](std::uint64_t watermark) {
+            store_ns::Writer w;
+            w.str("win-silent");
+            w.u64(0);
+            w.u64(watermark);
+            w.u8(0);
+            w.u64(88);
+            ch.inject_window_to_server(sync_ns::kChannelState,
+                                       sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::WindowHello, w.out()));
+        };
+        hello(0);
+        CHECK(srv.tick().is_ok());
+        for (std::uint64_t seq = 1; seq <= 8; ++seq) {
+            ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(seq));
+            CHECK(srv.tick().is_ok());
+            const auto a = read_ack(ch.window_side());
+            CHECK(a.cmd_seq == seq && a.accepted && a.payload == bytes_of(std::string(100, 'p')));
+        }
+        CHECK(ran == 8);
+        CHECK(srv.links_dropped() == 1);
+        // A new command while still past the bound is not run: the link drops again and the acks held
+        // do not grow (without the check before the run, each new link would run one more).
+        ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(9));
+        const auto st2 = srv.tick();
+        CHECK(st2.code == sync_ns::Code::Closed);
+        CHECK(st2.message.find("sync link dropped (unreported-acks)") == 0);
+        CHECK(ran == 8);
+        CHECK(srv.links_dropped() == 2);
+        CHECK(srv.held_ack_bytes("win-silent") == 8u * 132u);
+        // The window reports at last (watermark 8): the list empties, and seq 9 runs.
+        hello(8);
+        CHECK(srv.tick().is_ok());
+        CHECK(srv.held_ack_bytes("win-silent") == 0u);
+        ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(9));
+        CHECK(srv.tick().is_ok());
+        const auto a9 = read_ack(ch.window_side());
+        CHECK(a9.cmd_seq == 9u && a9.accepted);
+        CHECK(ran == 9);
+        CHECK(srv.links_dropped() == 2);
         srv.stop();
         CHECK(store->close().is_ok());
     }

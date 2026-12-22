@@ -210,17 +210,21 @@ struct ServerOptions {
     // Durable dedup records, one per (client_id, client_epoch). There is no count bound (row 3.9;
     // v1 has none). A drained record (its window reported every outcome in it) keeps no ack, only its
     // last seq, so a replay under that epoch is refused; a newer epoch of the client_id erases it.
+    // So drained records grow by one per fresh window lineage: production windows have no client_id
+    // of their own, so the newer-epoch erase never fires for them. Each is a few bytes; acceptable.
     // Bytes of acks a wire-2 window has been sent but not reported, per window. Past this the server
     // drops the link (as for max_outbox_bytes): it must not stop reading, since the report itself comes
     // on sync.cmd. The window's next hello carries its watermark on sync.state and trims the list. A
-    // wire-1 window never reports, so past this its oldest acks go. 4 MiB is v1's nearest bound, the
-    // largest diff a v1 window takes (src/sync/codec.h:108 kMaxDiffBytes). 0 = no bound.
+    // wire-1 window never reports, so past this its oldest acks go. v1 has no bound on held command
+    // outcomes (it holds none per command); 4 MiB is an analogue of v1's nearest bound, the largest
+    // diff a v1 window takes (src/sync/codec.h:108 kMaxDiffBytes). 0 = no bound.
     std::size_t max_unreported_ack_bytes = 4u * 1024u * 1024u;
     // Commands held per client while their epoch waits for its hello (see handle_command), by
     // bytes, not by count (row 3.9; one command is always held, whatever its size). Past the bound
     // the server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
     // v1 holds no commands on the server, so it has no value here; 4 MiB is the same bound as the
-    // unreported acks above (v1's kMaxDiffBytes), the most one window may make the server keep.
+    // unreported acks above (an analogue of v1's kMaxDiffBytes), the most one window may make the
+    // server keep.
     std::size_t max_parked_bytes_per_client = 4u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
     // channels together. It reads no hello or resync request while sync.state frames wait, so a
@@ -277,6 +281,8 @@ public:
     std::uint64_t cmd_read_stalls() const;
     // Commands held for this client_id while its epoch waits for its hello.
     std::size_t held_cmds(const std::string& client_id) const;
+    // Bytes of acks kept for this client_id's session that its window has not reported.
+    std::size_t held_ack_bytes(const std::string& client_id) const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.
@@ -323,6 +329,8 @@ private:
     // Drops the link for one named cause: "outbox-full" (max_outbox_bytes) or "unreported-acks"
     // (max_unreported_ack_bytes). The reason the transport and the log get starts with the cause.
     Status drop_link_why_unlocked(const char* cause, const std::string& detail);
+    bool ack_bound_passed(const ClientSession& client) const;
+    Status drop_for_unreported_acks_unlocked(const ClientSession& client);
     Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
