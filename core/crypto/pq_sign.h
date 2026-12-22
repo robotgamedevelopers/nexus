@@ -34,6 +34,9 @@ Bytes shake256(const std::uint8_t* data, std::size_t len, std::size_t out_len);
 
 std::string bytes_to_hex(const std::uint8_t* data, std::size_t len);
 bool hex_to_bytes(std::string_view hex, Bytes& out);
+bool valid_key_id(std::string_view id) noexcept;
+void wipe_bytes(void* data, std::size_t len) noexcept;
+std::string trusted_keys_fingerprint_hex(const std::vector<TrustedKey>& keys);
 
 void ed25519_keypair_from_seed(const std::array<std::uint8_t, kEd25519SeedBytes>& seed,
                                std::array<std::uint8_t, kEd25519PublicKeyBytes>& pk,
@@ -50,6 +53,7 @@ bool mldsa65_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uin
 
 platform::Status parse_trusted_keys(const std::string& text, const std::string& source, std::vector<TrustedKey>& out);
 platform::Status load_trusted_keys(const std::string& root, std::vector<TrustedKey>& out);
+platform::Status format_trusted_key_from_seeds(const std::string& spec, std::string& out_line);
 
 Bytes build_app_signing_payload(std::string_view content_hash, std::uint32_t schema_major, std::uint32_t schema_minor,
                                 std::uint64_t min_epoch, std::uint64_t cur_epoch,
