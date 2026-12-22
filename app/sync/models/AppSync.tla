@@ -641,14 +641,21 @@ OldReplicaExact == oldApplied = srvSeq => oldReplica = srvStore
 
 \* The two halves share only the link. The store half: the store, both windows' replicas and the
 \* wires that carry them, the swap count. The command half: the window's commands, sync.cmd and
-\* sync.state, the server session and the durable records, the faults, the outbox. With Bug = "none":
-\* (1) every step changes one half alone, or clears the stream's wires with a step of the command
-\* half (a link drop, a server restart, a session taken): Separable, checked by AppSyncFull.cfg;
-\* (2) no guard reads the other half: the store actions' (StageStoreTx to WindowApplySnapshot,
-\* SwapHandover, OldCatchUp, OldApplyDelta) read store-half variables only, the command actions'
-\* command-half ones only, and the stream's clearing has none. So the states reachable with both at
-\* once are pairs of states each half reaches alone, and every invariant above reads one half:
-\* checking each half alone at given dimensions (AppSyncFullStore.cfg, AppSyncFullCmd.cfg) is
+\* sync.state, the server session and the durable records, the faults, the outbox. With Bug = "none"
+\* the split of the checks (AppSyncStore.cfg and AppSyncFullStore.cfg with no commands, AppSync.cfg
+\* with no store transactions) rests on three facts:
+\* (1) every step changes one half alone, or clears the stream's wires (deltaWire, snapWire) with a
+\*     step of the command half (a link drop, a server restart, a session taken). This is Separable,
+\*     checked by AppSync.cfg, AppSyncStore.cfg, AppSyncFullStore.cfg and AppSyncFull.cfg.
+\* (2) the store actions' guards (StageStoreTx to WindowApplySnapshot, SwapHandover, OldCatchUp,
+\*     OldApplyDelta) read store-half variables only, and the command actions' guards command-half
+\*     ones only. This is read off the actions above; TLC does not check it.
+\* (3) the stream's clearing is always possible on its own: LinkDrop has no guard. SessionTaken and
+\*     ServerRestart clear it too, under guards of the command half, but they add nothing to what the
+\*     store half reaches, because LinkDrop clears the same wires at any time. LinkDrop must stay
+\*     unguarded.
+\* Given these, every state reachable with both halves at once is a pair of states each half reaches
+\* alone, and every invariant above reads one half: checking each half alone at given dimensions is
 \* checking both at once at those dimensions, without the product of their states.
 StoreHalf == <<storeVars, winApplied, winReplica, badVars, swaps, handover, oldVars>>
 CmdHalf == <<cmdVars, fails, restarts, takes, clientEpoch, connClient, qVars>>
