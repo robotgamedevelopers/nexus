@@ -1,3 +1,4 @@
+#include <memory>
 // nexus application, layer A7: MCP JSON-RPC 2.0 server over Core Layer 1 streams, caller identity, audit, redaction.
 #include "app/broker/mcp_server.h"
 #include "app/broker/batch_tool.h"
@@ -534,6 +535,19 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         }
         audit_raw(tool_name, "call", "mcp.tool.unknown", "error", "unknown tool " + tool_name);
         return make_error_response(id, -32602, "unknown tool: " + tool_name);
+    }
+
+    if (config_.async_tool_call && reply) {
+        auto shared_reply = std::make_shared<Reply>(std::move(reply));
+        auto answer = [this, caller, tool_name, request_id = *id, start_ms, shared_reply](const BrokerInfraResult& result) {
+            if (*shared_reply) {
+                auto fn = std::move(*shared_reply);
+                *shared_reply = {};
+                fn(make_tool_response(&request_id, tool_name, result, caller, start_ms));
+            }
+        };
+        if (config_.async_tool_call(caller, tool_name, tool_args, std::move(answer))) return {};
+        reply = std::move(*shared_reply);
     }
 
     BrokerInfraResult result;

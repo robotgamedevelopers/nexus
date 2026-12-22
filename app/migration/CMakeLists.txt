@@ -19,7 +19,7 @@ option(APP_MIGRATION_TESTS "Build and register app/migration unit, functional, a
 option(APP_MIGRATION_MODELS "Register app/migration TLA+ model, witness, and trace checks" OFF)
 option(APP_MIGRATION_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
 # The live v1 -> v2 cutover stays refused until review findings C1-C5 and H1-H3 are fixed and a build is configured
-# to run it: off, execute_cutover and recover_interrupted refuse before any side effect (handover.cpp).
+# to run it. By default, cutover, recovery and manual rollback refuse before any side effect (handover.cpp).
 option(NEXUS_ENABLE_CUTOVER "Build a live v1 -> v2 cutover that runs (off: it refuses before touching anything)" OFF)
 option(APP_MIGRATION_FUZZ "Build app/migration LibFuzzer target under fuzz/" OFF)
 option(SANITIZED "Allow sanitizer runtime libraries in build_unit_app_migration_inputs" OFF)
