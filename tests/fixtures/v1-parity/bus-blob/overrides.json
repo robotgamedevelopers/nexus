@@ -1,5 +1,5 @@
 {
-  "about": "v2 has no 50-pending cap. cases.txt is v1.0.80 refusing the 51st wake.",
+  "about": "v2 has no 50-pending cap and no 50-open-notes cap. cases.txt is v1.0.80 refusing the 51st wake and the 51st note.",
   "overrides": [
     {
       "case": "W1",
@@ -9,6 +9,15 @@
         "refusal": null,
         "expect_wakes": 51,
         "growth_max": 52224
+      }
+    },
+    {
+      "case": "B1",
+      "reason": "no 50-open-notes cap, row 3.9",
+      "patch": {
+        "refusal": null,
+        "board_records": [51, 51, 41, 54],
+        "growth_max": 55296
       }
     }
   ]

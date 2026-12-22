@@ -8,10 +8,10 @@
 // so there is no MCP path to this feature to drive. Sizes are the durable bus bytes in A9's store (MemoryStoreBackend,
 // the keyed records A2 holds: meta plus each message, wake and board record). No real time, sockets or network.
 //
-// W1 in cases.txt is v1.0.80's refusal of the 51st wake (kMaxOpenPerAuthor = 50,
-// src/sync/notes.cpp:283-284). overrides.json is the row 3.9 difference: v2 accepts it.
-// This suite has no generator. M1 and M2 stay the honest failures: delivered records keep
-// their body (app/bus/bus.cpp:1355-1360). B1 still asserts the board bound.
+// W1 and B1 in cases.txt are v1.0.80's refusals of the 51st wake and the 51st open board note
+// (kMaxOpenPerAuthor = 50, src/sync/notes.cpp:283-284 and :510-512). overrides.json is the row 3.9
+// difference: v2 accepts both. This suite has no generator. M1 and M2 stay the honest failures:
+// delivered records keep their body (app/bus/bus.cpp:1355-1360).
 //
 // Usage: bus_blob_parity_test [cases.txt]   (default: the path compiled in as BUS_BLOB_CASES)
 
@@ -356,10 +356,14 @@ void Run::op(const std::string& line, int line_no) {
 } // namespace
 
 #include "../common/parity_line.h"
-// cases.txt keeps v1.0.80's W1. The shared overrides loader is JSON, so this builds one
-// case object, applies overrides.json, and rewrites W1's lines from the patched object.
-bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const std::string& cases_path, int& named) {
-    using nexus::app::broker::JsonValue;
+using nexus::app::broker::JsonValue;
+
+// B1's four "expect board-records" counts as v1.0.80 recorded them.
+constexpr std::int64_t kB1Records[] = {50, 50, 40, 52};
+
+// cases.txt keeps v1.0.80's W1 and B1. The shared overrides loader is JSON, so this builds one case
+// object for each, as v1 recorded it, and applies overrides.json to both in one call.
+bool load_overrides(const std::string& cases_path, JsonValue& w1_out, JsonValue& b1_out, int& named) {
     JsonValue cases = JsonValue::make_array();
     JsonValue w1 = JsonValue::make_object();
     w1.set("id", JsonValue::make_string("W1"));
@@ -369,13 +373,28 @@ bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const st
     w1.set("expect_wakes", JsonValue::make_int(50));
     w1.set("growth_max", JsonValue::make_int(51200));
     cases.array_val.push_back(std::move(w1));
+    JsonValue b1 = JsonValue::make_object();
+    b1.set("id", JsonValue::make_string("B1"));
+    b1.set("refusal", JsonValue::make_string(
+        "You have 50 notes on the board, the most one AI may have; take one off (board take <id>) first."));
+    JsonValue records = JsonValue::make_array();
+    for (const std::int64_t n : kB1Records) records.array_val.push_back(JsonValue::make_int(n));
+    b1.set("board_records", std::move(records));
+    b1.set("growth_max", JsonValue::make_int(53248));
+    cases.array_val.push_back(std::move(b1));
     std::string err;
     const auto ov = std::filesystem::path(cases_path).parent_path() / "overrides.json";
     if (!nexus::v1_parity::apply_case_overrides(cases, ov, "v1-parity bus-blob", err, named)) {
         std::cerr << err << std::endl;
         return false;
     }
-    const JsonValue& got = cases.array_val[0];
+    w1_out = cases.array_val[0];
+    b1_out = cases.array_val[1];
+    return true;
+}
+
+// Rewrites W1's lines from the patched object.
+void apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const JsonValue& got) {
     std::int64_t wake_count = 50, expect_wakes = 50, growth_max = 51200;
     got.get_int("wake_count", wake_count);
     got.get_int("expect_wakes", expect_wakes);
@@ -415,6 +434,54 @@ bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const st
         out.push_back(item);
     }
     lines.swap(out);
+}
+// B1: v1.0.80 refuses the 51st open note of one author, twice. With the patched object's refusal
+// deleted, each post-refused line is one more accepted post (in its own group, so the takes stay on
+// b1), and the board-records and growth-max lines take the patched counts in order.
+bool apply_b1_override(std::vector<std::pair<int, std::string>>& lines, const JsonValue& got) {
+    const std::vector<std::int64_t> v1_records(std::begin(kB1Records), std::end(kB1Records));
+    const bool drop_refusal = got.find("refusal") == nullptr;
+    std::vector<std::int64_t> want_records = v1_records;
+    if (const JsonValue* r = got.find("board_records"); r != nullptr && r->is_array()) {
+        if (r->array_val.size() != v1_records.size()) {
+            std::cerr << "overrides.json: B1 board_records needs " << v1_records.size() << " counts" << std::endl;
+            return false;
+        }
+        for (std::size_t i = 0; i < want_records.size(); ++i) want_records[i] = r->array_val[i].int_val;
+    }
+    std::int64_t growth_max = 53248;
+    got.get_int("growth_max", growth_max);
+    bool in_b1 = false;
+    std::size_t records_seen = 0;
+    int extra = 0;
+    std::vector<std::pair<int, std::string>> out;
+    for (const auto& item : lines) {
+        const std::string& line = item.second;
+        if (line.rfind("case ", 0) == 0) {
+            in_b1 = line.rfind("case B1", 0) == 0;
+            out.push_back(item);
+            continue;
+        }
+        if (!in_b1) {
+            out.push_back(item);
+            continue;
+        }
+        if (drop_refusal && line.rfind("post-refused ", 0) == 0) {
+            const auto w = words(line);
+            out.emplace_back(item.first, "post " + w.at(1) + " 1 as b1r" + std::to_string(++extra));
+            continue;
+        }
+        if (line.rfind("expect board-records ", 0) == 0 && records_seen < want_records.size()) {
+            out.emplace_back(item.first, "expect board-records " + std::to_string(want_records[records_seen++]));
+            continue;
+        }
+        if (line == "expect growth-max 53248") {
+            out.emplace_back(item.first, "expect growth-max " + std::to_string(growth_max));
+            continue;
+        }
+        out.push_back(item);
+    }
+    lines.swap(out);
     return true;
 }
 int main(int argc, char** argv) {
@@ -432,7 +499,10 @@ int main(int argc, char** argv) {
         lines.emplace_back(n, raw);
     }
     int named = 0;
-    if (!apply_w1_override(lines, path, named)) return 2;
+    JsonValue w1, b1;
+    if (!load_overrides(path, w1, b1, named)) return 2;
+    apply_w1_override(lines, w1);
+    if (!apply_b1_override(lines, b1)) return 2;
     Run run;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const auto& [n, line] = lines[i];
