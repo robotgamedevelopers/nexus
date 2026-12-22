@@ -1,7 +1,7 @@
 // Game M10 (re-read 2026-12-22): a Starlark call's wall-clock deadline also bounds the host calls it makes.
-// The deadline was checked only on every 64th step, so a script that waited on the host ran past its deadline
-// and returned the host's answer as if in time. Now a host call that returns after the deadline fails the call,
-// and no further host call starts.
+// The deadline was checked only on every 64th step, so a script that waited on the host went on past its
+// deadline and kept starting host calls until its next 64th step or its end. Now a host call that returns after
+// the deadline fails the call, and no further host call starts.
 //
 // Functional: the host capability here waits real time (bounded: 120 ms, against a 20 ms deadline), because the
 // evaluator's deadline is a wall clock with no seam for a test clock.
