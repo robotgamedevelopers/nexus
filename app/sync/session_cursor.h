@@ -167,6 +167,11 @@ struct SessionMeter {
     std::uint64_t cached_read_tokens = 0;
     std::uint64_t cached_write_tokens = 0;
     std::vector<QuotaWindow> quota_windows;
+    // The session's cost so far (v1.0.80 SessionUsage::costUsd), in ten-thousandths of a US dollar, the unit
+    // v1's /usage state carries it in (src/sync/hub.cpp, Hub's SessionUsageInfo::costTenThousandths).
+    // Record format 2 on; a format-1 record has none.
+    bool has_cost = false;
+    std::uint64_t cost_ten_thousandths = 0;
 
     std::uint64_t total_cached_tokens() const noexcept {
         return cached_read_tokens + cached_write_tokens;
@@ -286,6 +291,8 @@ public:
     bool friend_raw_credits_out(const std::string& ai) const;
     // v1.0.44 (78d29433): updates replicated per-session /agents table state (children capped at kMaxChildLabels=1024).
     [[nodiscard]] Status set_session_agents(const SessionAgentsRecord& rec);
+    // No agents at work: the record goes (v1 Hub::setChildren with a count of 0 erases the children).
+    [[nodiscard]] Status clear_session_agents(std::uint64_t session_id);
     std::optional<SessionAgentsRecord> agents_for(std::uint64_t session_id) const;
     std::optional<SessionMeter> meter_for(std::uint64_t session_id) const;
 

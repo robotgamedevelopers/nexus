@@ -395,7 +395,7 @@ bool decode_session_agents_record(store::ByteSpan data, SessionAgentsRecord& out
 
 store::Bytes encode_session_meter_record(const SessionMeter& meter) {
     store::Writer w;
-    w.u8(1);
+    w.u8(2);
     w.u64(meter.session_id);
     w.str(meter.harness);
     w.str(meter.account);
@@ -412,12 +412,15 @@ store::Bytes encode_session_meter_record(const SessionMeter& meter) {
         w.u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(qw.remaining_percent)));
         w.u64(qw.resets_in_sec);
     }
+    w.u8(meter.has_cost ? 1u : 0u);
+    w.u64(meter.has_cost ? meter.cost_ten_thousandths : 0u);
     return w.take();
 }
 
 bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out) {
     store::Reader r(data);
-    if (r.u8() != 1) return false;
+    const std::uint8_t format = r.u8();
+    if (format != 1 && format != 2) return false;
     SessionMeter m;
     m.session_id = r.u64();
     m.harness = r.str();
@@ -440,6 +443,13 @@ bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out) {
         qw.remaining_percent = static_cast<int>(pct);
         qw.resets_in_sec = r.u64();
         m.quota_windows.push_back(std::move(qw));
+    }
+    if (format >= 2) {
+        const std::uint8_t has_cost = r.u8();
+        if (has_cost > 1u) return false;
+        m.has_cost = has_cost == 1u;
+        m.cost_ten_thousandths = r.u64();
+        if (!m.has_cost && m.cost_ten_thousandths != 0) return false;
     }
     if (!r.ok() || !r.done()) return false;
     out = std::move(m);
@@ -1072,6 +1082,18 @@ Status SessionCursorEngine::set_session_agents(const SessionAgentsRecord& rec) {
         return tx.put(kKindSessionAgents, std::to_string(norm.session_id), encode_session_agents_record(norm));
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+Status SessionCursorEngine::clear_session_agents(std::uint64_t session_id) {
+    if (session_id == 0) return Status::make(Code::Refused, "invalid session_id");
+    std::lock_guard<std::mutex> g(mu_);
+    auto st = store_.transact([&](store::Transaction& tx) {
+        if (!tx.get(kKindSessionAgents, std::to_string(session_id))) return store::Status::ok();
+        return tx.erase(kKindSessionAgents, std::to_string(session_id));
+    });
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    agents_.erase(session_id);
+    return Status::ok();
 }
 
 std::optional<SessionAgentsRecord> SessionCursorEngine::agents_for(std::uint64_t session_id) const {

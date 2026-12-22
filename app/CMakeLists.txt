@@ -162,6 +162,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/session_facts.h
+        engine/session_facts.cpp
         engine/ui_layer_store.h
         engine/window_facts.h
         engine/wall_enforcer.h
@@ -436,7 +438,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
