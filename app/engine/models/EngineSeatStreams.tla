@@ -20,7 +20,7 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Conns, LineLimit, HeadBytes, StopReadTx, ConnTxCap, Budget, ReadChunk, CompactAt, StallLimit,
-          KernelCap, MaxWrites, AnswerSizes, AlwaysQueued, OwedSize, AtBudgetStop, EofWaitLimit, Fault
+          KernelCap, MaxWrites, AnswerSizes, AlwaysQueued, OwedSize, AtBudgetStop, EofWaitLimit, Bytes, Fault
 
 VARIABLES st,         \* st[c]: the connection's buffers (SeatStream), plus two ghosts (skipTotal, wrong)
           inq,        \* bytes the peer wrote that the server has not read (its pipe, at most KernelCap)
@@ -34,6 +34,7 @@ VARIABLES st,         \* st[c]: the connection's buffers (SeatStream), plus two 
 vars == <<st, inq, written, shut, outk, peerReads, calls, cancelledAtEof>>
 
 Sym == {"x", "r", "n"}   \* "r" is a carriage return: counted in a line's length, dropped before its newline
+ASSUME Bytes \subseteq Sym  \* the bytes peers write (a witness may leave out "r" to stay small)
 Errs == {"no", "peer", "stalled", "abandoned", "too_long"}
 Min(a, b) == IF a <= b THEN a ELSE b
 Max(a, b) == IF a >= b THEN a ELSE b
@@ -217,14 +218,15 @@ Tick(c) ==
               THEN [s EXCEPT !.stall = s.stall + 1, !.taken = 0,
                              !.err = IF s.stall + 1 >= StallLimit /\ Fault # "no_stall_close" THEN "stalled" ELSE "no"]
               ELSE [s EXCEPT !.stall = 0, !.taken = 0]
-        s2 == IF s1.err = "no" /\ s.eof /\ calls[c] > 0
+        waits == s.eof /\ calls[c] > 0 /\ Fault # "no_eof_ceiling"   \* with the fault, no clock runs at all
+        s2 == IF s1.err = "no" /\ waits
               THEN [s1 EXCEPT !.eofWait = s1.eofWait + 1,
                               !.err = IF s1.eofWait + 1 >= EofWaitLimit /\ Fault # "no_eof_ceiling"
                                       THEN "abandoned" ELSE "no"]
               ELSE s1
     IN
     /\ s.open /\ s.err = "no" /\ ~CanFlush(c)
-    /\ (PendTx(s) > 0 /\ s.taken = 0) \/ s.stall > 0 \/ s.taken > 0 \/ (s.eof /\ calls[c] > 0)
+    /\ (PendTx(s) > 0 /\ s.taken = 0) \/ s.stall > 0 \/ s.taken > 0 \/ waits
     /\ st' = [st EXCEPT ![c] = s2]
     /\ UNCHANGED <<inq, written, shut, outk, peerReads, calls, cancelledAtEof>>
 
@@ -241,7 +243,7 @@ Done == /\ \A c \in Conns : ~st[c].open
 
 Next ==
     \/ \E c \in Conns :
-        \/ \E b \in Sym : PeerWrite(c, b)
+        \/ \E b \in Bytes : PeerWrite(c, b)
         \/ PeerShut(c) \/ PeerRead(c) \/ Flush(c) \/ Read(c) \/ Tick(c) \/ Close(c)
         \/ \E a \in ({0} \cup AnswerSizes) : Dispatch(c, a)
         \/ \E a \in AnswerSizes : Complete(c, a)
