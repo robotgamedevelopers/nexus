@@ -1434,6 +1434,15 @@ Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vecto
     return Status::ok();
 }
 
+std::vector<std::string> claude_turn_flags(bool guarded) {
+    std::vector<std::string> flags = {"--include-partial-messages", "--setting-sources=", "--permission-prompts=none"};
+    if (guarded) {
+        flags.push_back("--permission-mode=bypassPermissions");
+        flags.push_back("--allow-dangerously-skip-permissions");
+    }
+    return flags;
+}
+
 Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& out) {
     if (opts.binary.empty()) return Status::refused("driver binary path is required");
     out = HarnessLaunchSpec{};
@@ -1463,6 +1472,8 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
             if (!opts.login) {
                 out.env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] =
                     std::to_string(clamp_max_subagents(opts.max_subagents));
+                const auto turn = claude_turn_flags(opts.wall.admin || opts.walled_by_engine);
+                inner.insert(inner.end(), turn.begin(), turn.end());
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }

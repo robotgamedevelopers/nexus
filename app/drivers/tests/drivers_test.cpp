@@ -6934,6 +6934,190 @@ void test_driver_env_allow_list_per_harness_and_seat() {
 #endif
 }
 
+// Row 1.13: Claude's permission bypass is given only behind the guard. claude_turn_flags' two lists exactly; the
+// launch spec of an admin seat and of a seat the engine's wall wraps carries the bypass, one with neither does not;
+// through start_driver, the admin seat starts with it and no wall, a walled seat starts with it only through the
+// wall wrapper (which sees walled_by_engine), a wrapper that refuses starts nothing, and with no wrapper at all a
+// non-admin Claude seat is refused and nothing is spawned.
+void test_claude_bypass_only_behind_the_wall() {
+    std::printf("  [drivers] test_claude_bypass_only_behind_the_wall\n");
+    const std::vector<std::string> always = {"--include-partial-messages", "--setting-sources=",
+                                             "--permission-prompts=none"};
+    std::vector<std::string> guarded = always;
+    guarded.push_back("--permission-mode=bypassPermissions");
+    guarded.push_back("--allow-dangerously-skip-permissions");
+    CHECK(claude_turn_flags(false) == always);
+    CHECK(claude_turn_flags(true) == guarded);
+
+    auto has = [](const std::vector<std::string>& argv, const std::string& a) {
+        return std::find(argv.begin(), argv.end(), a) != argv.end();
+    };
+    auto bypassed = [&](const std::vector<std::string>& argv) {
+        return has(argv, "--permission-mode=bypassPermissions") && has(argv, "--allow-dangerously-skip-permissions");
+    };
+    auto unbypassed = [&](const std::vector<std::string>& argv) {
+        return !has(argv, "--permission-mode=bypassPermissions") && !has(argv, "--allow-dangerously-skip-permissions") &&
+               !has(argv, "--dangerously-skip-permissions");
+    };
+    {
+        HarnessLaunchOptions o;
+        o.harness = Harness::Claude;
+        o.binary = "/opt/vendor/bin/claude";
+        o.account_home = "/srv/acct";
+        HarnessLaunchSpec spec;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv));
+        CHECK(has(spec.argv, "--include-partial-messages") && has(spec.argv, "--permission-prompts=none") &&
+              has(spec.argv, "--setting-sources="));
+        o.wall.admin = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(bypassed(spec.argv));
+        o.wall.admin = false;
+        o.walled_by_engine = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(bypassed(spec.argv));
+        // The version check and the sign-in take none of them.
+        o.check = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv) && !has(spec.argv, "--include-partial-messages"));
+        o.check = false;
+        o.login = true;
+        CHECK(build_launch_spec(o, spec).is_ok());
+        CHECK(unbypassed(spec.argv) && !has(spec.argv, "--include-partial-messages"));
+    }
+
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "claude-guard", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());  // no wall wrapper yet
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
+    auto claude_cfg = [](const char* sid, const char* ai) {
+        SessionConfig c;
+        c.session_id = sid;
+        c.ai_name = ai;
+        c.harness = Harness::Claude;
+        c.binary = "/opt/vendor/bin/claude";
+        c.account_home = "/srv/acct";
+        return c;
+    };
+
+    // No wall wrapper: a non-admin Claude seat never starts.
+    CHECK(mgr->create_or_update_session(claude_cfg("c-nowall", "walled-ai")).is_ok());
+    CHECK(mgr->start_driver("c-nowall").code() == st::Status::Code::Refused);
+    CHECK(host.spawned_specs().empty());
+
+    // The admin seat: unwalled by design, and bypassed.
+    CHECK(mgr->create_or_update_session(claude_cfg("c-admin", "admin-ai")).is_ok());
+    CHECK(mgr->start_driver("c-admin").is_ok());
+    CHECK(host.spawned_specs().size() == 1);
+    if (host.spawned_specs().size() == 1) CHECK(bypassed(host.spawned_specs()[0].argv));
+
+    // A walled seat: bypassed only because the wrapper wraps it.
+    int wraps = 0;
+    bool saw_walled_flag = false;
+    bool refuse = false;
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>& argv,
+                              std::vector<int>&) {
+        ++wraps;
+        saw_walled_flag = lo.walled_by_engine && !lo.wall.admin;
+        if (refuse) return Status::refused("wall refused: test");
+        argv.insert(argv.begin(), "/test/wall-exec");
+        return Status::ok();
+    });
+    CHECK(mgr->create_or_update_session(claude_cfg("c-walled", "walled-ai")).is_ok());
+    CHECK(mgr->start_driver("c-walled").is_ok());
+    CHECK(wraps == 1 && saw_walled_flag);
+    CHECK(host.spawned_specs().size() == 2);
+    if (host.spawned_specs().size() == 2) {
+        const auto& argv = host.spawned_specs()[1].argv;
+        CHECK(!argv.empty() && argv[0] == "/test/wall-exec");
+        CHECK(bypassed(argv));
+    }
+    // A wrapper that cannot build the wall: nothing starts.
+    refuse = true;
+    CHECK(mgr->create_or_update_session(claude_cfg("c-refused", "walled-ai")).is_ok());
+    CHECK(!mgr->start_driver("c-refused").is_ok());
+    CHECK(wraps == 2);
+    CHECK(host.spawned_specs().size() == 2);
+    CHECK(!mgr->session("c-refused")->driver_alive);
+    std::printf("  PASS test_claude_bypass_only_behind_the_wall\n");
+}
+
+// Row 1.13, partial messages through the session (the mock process seam, recorded stream-json lines): the deltas of
+// one reply arrive across three polls and the growing text grows in order; the complete assistant message and the
+// result that follow do not add it again, so the transcript holds the reply once. A turn cut mid-stream keeps what
+// had arrived.
+void test_claude_partial_messages_stream_through_session() {
+    std::printf("  [drivers] test_claude_partial_messages_stream_through_session\n");
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "claude-stream", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+    SessionConfig cfg;
+    cfg.session_id = "c-stream";
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/opt/vendor/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("c-stream", "say hello", nullptr, false).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 1);
+
+    auto delta = [](const char* text) {
+        return std::string(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":")") +
+               text + R"("}}})";
+    };
+    auto ai_texts = [&]() {
+        std::vector<std::string> out;
+        for (const auto& item : mgr->session("c-stream")->transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::AiText) out.push_back(item.text);
+        }
+        return out;
+    };
+    std::uint64_t now = 1000;
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"msg_1"}}})");
+    host.enqueue_stdout_all(delta("Hel"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hel");
+    host.enqueue_stdout_all(delta("lo, "));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hello, ");
+    host.enqueue_stdout_all(delta("world"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "Hello, world");
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}})");
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}})");
+    host.enqueue_stdout_all(R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","content":[{"type":"text","text":"Hello, world"}]}})");
+    host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"Hello, world"})");
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 0);
+    {
+        const auto texts = ai_texts();
+        CHECK(texts.size() == 1);
+        CHECK(!texts.empty() && texts[0] == "Hello, world");
+    }
+
+    // Cut mid-stream: what arrived stays.
+    CHECK(mgr->submit_prompt("c-stream", "and again", nullptr, false).is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 2);
+    host.enqueue_stdout_all(R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"msg_2"}}})");
+    host.enqueue_stdout_all(delta("half a "));
+    host.enqueue_stdout_all(delta("reply"));
+    CHECK(mgr->poll_session("c-stream", 0, ++now).is_ok());
+    CHECK(mgr->session("c-stream")->growing_text == "half a reply");
+    CHECK(mgr->handle_driver_crash("c-stream", "cut mid-stream").is_ok());
+    CHECK(mgr->session("c-stream")->open_turn == 0);
+    {
+        const auto texts = ai_texts();
+        CHECK(texts.size() == 2);
+        CHECK(texts.size() == 2 && texts[0] == "Hello, world" && texts[1] == "half a reply");
+    }
+    std::printf("  PASS test_claude_partial_messages_stream_through_session\n");
+}
+
 // PR #1270 clearing review, note 1: a Mock driver is never walled, so starting one for a non-admin session is
 // refused unless this library was built with NEXUS_DRIVERS_MOCK_HARNESS (the test variant, nexus_app_drivers_mock_on).
 // app_drivers_mock_refused runs this against the library as shipped (expect_allowed false); app_drivers_unit runs it
@@ -8071,6 +8255,8 @@ int main(int argc, char** argv) {
         test_swap_recovers_lost_or_refused_driver();
         test_driver_base_env_rules();
         test_driver_env_allow_list_per_harness_and_seat();
+        test_claude_bypass_only_behind_the_wall();
+        test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }

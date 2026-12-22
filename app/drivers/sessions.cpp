@@ -1103,6 +1103,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
     lopts.wall.admin = admin;
+    // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
+    // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
+    // build is the one unwalled case; it gets no Claude flags.)
+    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && static_cast<bool>(wall_wrapper_);
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
     lopts.wall.memory_dir = rt.snap.config.memory_dir;

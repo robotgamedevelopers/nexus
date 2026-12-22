@@ -148,6 +148,17 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents = kDefaultMaxSubagents);
 
+// Row 1.13: what Claude's command line adds so it runs as v1's Agent SDK query() did (drivers/claude/src/main.ts:184-215),
+// each the argument the SDK 0.3.322 itself passes for that option (its sdk.mjs ProcessTransport.initialize):
+//   --include-partial-messages      includePartialMessages: true, so replies stream as stream_event deltas
+//   --setting-sources=              settingSources: [] (v1's default): no settings file, so no hooks and no apiKeyHelper
+//   --permission-prompts=none       a call that would still ask is denied at once, never left waiting for an answer
+//                                   on stdin that v2 does not give yet (v1 allowed it through canUseTool; row 2.4)
+// and, only when `guarded` (the seat is the admin's, or the engine's wall wraps this driver; start_driver refuses
+// any other seat), what lets file edits and shell commands run with no prompt, the wall being the guard:
+//   --permission-mode=bypassPermissions, --allow-dangerously-skip-permissions
+std::vector<std::string> claude_turn_flags(bool guarded);
+
 // v1.0.41: Checks isolated Antigravity config/settings for useAiCredits / useG1Credits (default true).
 bool antigravity_use_g1_credits_enabled(std::string_view account_home);
 
@@ -176,6 +187,10 @@ struct HarnessLaunchOptions {
     bool include_project_tools = true;
     unsigned max_subagents = kDefaultMaxSubagents;
     std::optional<int> claude_token_fd;
+    // Set by start_driver when the engine's wall wrapper wraps this driver after the spec is built (a non-admin seat:
+    // with no wrapper it is refused before this, and a wrapper that fails stops the start). With wall.admin, the only
+    // condition under which Claude gets its permission bypass (claude_turn_flags).
+    bool walled_by_engine = false;
     WallOptions wall;
     std::map<std::string, std::string> base_env;
 };
