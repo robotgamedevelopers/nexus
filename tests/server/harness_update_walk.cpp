@@ -200,7 +200,9 @@ private:
             return r;
         };
         p.chain = [this](const std::string& path) {
-            return path == kProgram ? std::vector<Link>{Link{kProgram, link_}} : std::vector<Link>{};
+            std::vector<Link> out;
+            if (path == kProgram) out.push_back(Link{kProgram, link_});
+            return out;
         };
         p.real = [this](const std::string& path) { return path == kProgram ? link_ : path; };
         p.exists = [this](const std::string& path) { return files_.contains(path) || path == kProgram; };
