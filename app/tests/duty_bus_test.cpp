@@ -237,6 +237,7 @@ void test_peer_bus_native_with_helper_bridge_enabled() {
                                   R"({"to":"rowan","subject":"native-check","body":"via BusDutyHost"})", is_err);
     CHECK(!is_err && starts(text, "nx-" + std::to_string(e1) + "-"));
     CHECK(runner.calls.empty());
+    CHECK(engine.dispatch_session(r1).status.ok);
     CHECK(sink.delivered.size() == 1 && sink.delivered[0].session_id == r1 && sink.delivered[0].recipient_ai == "rowan");
 
     // Malformed non-"0" session_id is still refused.
