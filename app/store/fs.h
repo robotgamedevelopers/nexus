@@ -23,6 +23,20 @@ public:
     virtual Status sync() = 0;
 };
 
+// A file read by position, a piece at a time (a snapshot of any size is never read whole).
+class ReadFile {
+public:
+    virtual ~ReadFile() = default;
+    virtual std::uint64_t size() const = 0;
+    // Up to cap bytes at offset; got is 0 only at the end of the file.
+    virtual Status read_at(std::uint64_t offset, std::uint8_t* buf, std::size_t cap, std::size_t& got) = 0;
+};
+
+// Pieces of a file being written, in order, and of one being read.
+using PieceSink = std::function<Status(ByteSpan)>;
+using PieceProducer = std::function<Status(const PieceSink&)>;
+using PieceSource = std::function<Status(std::uint8_t* buf, std::size_t cap, std::size_t& got)>;
+
 class FileLock {
 public:
     virtual ~FileLock() = default;
@@ -60,6 +74,13 @@ public:
         if (!synced.is_ok()) return synced;
         return write_new(path, data);
     }
+    // write_new for a file handed over in pieces: `produce` gives each piece to the sink in order, and the file is
+    // synced only if it returns ok (else it is left unpublished, for the caller to remove). The default gathers the
+    // pieces and calls write_new, one buffer; PosixFs writes each piece as it comes, so its memory stays one piece.
+    virtual Status write_new_streamed(const std::string& path, const PieceProducer& produce);
+    // Opens a file to read by position. The default reads it whole through read_whole; PosixFs reads it piece by
+    // piece.
+    virtual Status open_read(const std::string& path, std::unique_ptr<ReadFile>& out);
     virtual Status rename(const std::string& from, const std::string& to) = 0;
     virtual Status remove(const std::string& path) = 0;
     virtual Status sync_dir(const std::string& dir) = 0;

@@ -46,12 +46,15 @@ add_library(nexus_app_store STATIC
     schema.h
     schema.cpp
     fs.h
+    fs.cpp
     mem_fs.cpp
     ${store_os_fs}
     journal.h
     journal.cpp
     store.h
     store.cpp
+    snapshot_stream.h
+    snapshot_stream.cpp
 )
 target_include_directories(nexus_app_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nexus_app_store PRIVATE ${app_store_warnings})

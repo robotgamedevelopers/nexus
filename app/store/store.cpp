@@ -1,6 +1,8 @@
 #include "store.h"
+#include "snapshot_stream.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace nexus::app::store {
 
@@ -21,6 +23,21 @@ void include_version(SchemaVersion& kind, const SchemaVersion& record) {
         kind = record;
     }
     kind.min_reader_major = floor;
+}
+
+// A snapshot's counts: 32 bits in SNA2, 64 in SNA3 (journal.h).
+template <class W>
+void put_count(W& w, std::size_t n, bool wide) {
+    if (wide) {
+        w.u64(static_cast<std::uint64_t>(n));
+    } else {
+        w.u32(static_cast<std::uint32_t>(n));
+    }
+}
+
+template <class R>
+std::uint64_t get_count(R& r, bool wide) {
+    return wide ? r.u64() : static_cast<std::uint64_t>(r.u32());
 }
 
 Status validate_name(const char* what, const std::string& s, std::size_t max_bytes) {
@@ -370,12 +387,26 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         return jo;
     }
 
-    if (!rec.snapshot_payload.empty()) {
-        Status ds = s->decode_snapshot(rec.snapshot_payload);
+    if (rec.snapshot_file != nullptr && rec.snapshot_payload_bytes > 0) {
+        // The payload a piece at a time: what is held is one piece and the field being read, not the snapshot.
+        ReadFile& file = *rec.snapshot_file;
+        std::uint64_t at = rec.snapshot_payload_offset;
+        StreamReader r(
+            [&file, &at](std::uint8_t* buf, std::size_t cap, std::size_t& got) {
+                Status rs = file.read_at(at, buf, cap, got);
+                if (rs.is_ok()) at += got;
+                return rs;
+            },
+            rec.snapshot_payload_bytes);
+        Status ds = s->read_snapshot_payload(r, rec.snapshot_wide);
         if (!ds.is_ok()) {
-            return ds;
+            return r.status().is_ok() ? ds : r.status();
+        }
+        if (r.crc() != rec.snapshot_payload_crc) {
+            return Status::failed("journal " + s->dir_ + ": corrupt snapshot payload CRC mismatch; restore from backup");
         }
     }
+    rec.snapshot_file.reset();
     s->seq_ = rec.snapshot_seq;
     Status mr = s->opts_.manifest.check_readable(rec.snapshot_min_reader_major, s->disk_kinds_);
     if (!mr.is_ok()) {
@@ -582,13 +613,36 @@ Status Store::compact() {
         }
     }
 
-    const Bytes snap = encode_snapshot();
     std::uint16_t min_reader = opts_.manifest.min_reader_major;
     for (const auto& [k, v] : disk_kinds_) {
         (void)k;
         min_reader = std::max(min_reader, v.min_reader_major);
     }
-    Status cs = journal_.compact(seq_, min_reader, snap);
+    // The snapshot is never held whole: a first pass measures its length and CRC (the header carries both), the second
+    // hands it to the journal a piece at a time. SNA3, with 64-bit counts, only when SNA2 cannot hold it.
+    constexpr std::size_t kNarrow = std::numeric_limits<std::uint32_t>::max();
+    bool wide = disk_kinds_.size() > kNarrow || records_.size() > kNarrow || history_.size() > kNarrow ||
+                floor_records_.size() > kNarrow;
+    std::uint64_t payload_bytes = 0;
+    std::uint32_t payload_crc = 0;
+    auto measure = [&] {
+        StreamWriter probe{PieceSink{}};
+        write_snapshot_payload(probe, wide);
+        (void)probe.finish();  // no sink: nothing to fail
+        payload_bytes = probe.written();
+        payload_crc = probe.crc();
+    };
+    measure();
+    if (!wide && payload_bytes > journal_.max_payload()) {
+        wide = true;
+        measure();
+    }
+    Status cs = journal_.compact_streamed(seq_, min_reader, payload_bytes, payload_crc, wide,
+                                          [this, wide](const PieceSink& sink) {
+                                              StreamWriter w(sink);
+                                              write_snapshot_payload(w, wide);
+                                              return w.finish();
+                                          });
     if (!cs.is_ok() && journal_.failed()) {
         failed_ = true;
     }
@@ -676,14 +730,14 @@ Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
     return Status::ok();
 }
 
-Bytes Store::encode_snapshot() const {
-    Writer w;
+template <class W>
+void Store::write_snapshot_payload(W& w, bool wide) const {
     w.u16(opts_.manifest.store_major);
     w.u16(opts_.manifest.min_reader_major);
     w.u64(next_history_seq_);
     w.u64(history_floor_seq_);
 
-    w.u32(static_cast<std::uint32_t>(disk_kinds_.size()));
+    put_count(w, disk_kinds_.size(), wide);
     for (const auto& [kind, sv] : disk_kinds_) {
         w.str(kind);
         w.u16(sv.major);
@@ -691,7 +745,7 @@ Bytes Store::encode_snapshot() const {
         w.u16(sv.min_reader_major);
     }
 
-    w.u32(static_cast<std::uint32_t>(records_.size()));
+    put_count(w, records_.size(), wide);
     for (const auto& [rk, rec] : records_) {
         (void)rk;
         w.str(rec.kind);
@@ -703,7 +757,7 @@ Bytes Store::encode_snapshot() const {
         w.bytes(rec.value);
     }
 
-    w.u32(static_cast<std::uint32_t>(history_.size()));
+    put_count(w, history_.size(), wide);
     for (const auto& h : history_) {
         w.u64(h.history_seq);
         w.u64(h.tx_seq);
@@ -717,7 +771,7 @@ Bytes Store::encode_snapshot() const {
         w.bytes(h.value);
     }
 
-    w.u32(static_cast<std::uint32_t>(floor_records_.size()));
+    put_count(w, floor_records_.size(), wide);
     for (const auto& [rk, rec] : floor_records_) {
         (void)rk;
         w.str(rec.kind);
@@ -728,21 +782,20 @@ Bytes Store::encode_snapshot() const {
         w.u16(rec.schema.min_reader_major);
         w.bytes(rec.value);
     }
-    return w.take();
 }
 
-Status Store::decode_snapshot(ByteSpan payload) {
-    Reader r(payload);
+template <class R>
+Status Store::read_snapshot_payload(R& r, bool wide) {
     (void)r.u16();
     (void)r.u16();
     next_history_seq_ = r.u64();
     history_floor_seq_ = r.u64();
 
-    const std::uint32_t kind_count = r.u32();
+    const std::uint64_t kind_count = get_count(r, wide);
     if (!r.ok() || kind_count > r.remaining()) {
         return Status::failed("corrupt snapshot body in " + dir_);
     }
-    for (std::uint32_t i = 0; i < kind_count && r.ok(); ++i) {
+    for (std::uint64_t i = 0; i < kind_count && r.ok(); ++i) {
         const std::string kind = r.str();
         SchemaVersion sv;
         sv.major = r.u16();
@@ -751,11 +804,11 @@ Status Store::decode_snapshot(ByteSpan payload) {
         disk_kinds_[kind] = sv;
     }
 
-    const std::uint32_t rec_count = r.u32();
+    const std::uint64_t rec_count = get_count(r, wide);
     if (!r.ok() || rec_count > r.remaining()) {
         return Status::failed("corrupt snapshot body in " + dir_);
     }
-    for (std::uint32_t i = 0; i < rec_count && r.ok(); ++i) {
+    for (std::uint64_t i = 0; i < rec_count && r.ok(); ++i) {
         Record rec;
         rec.kind = r.str();
         rec.key = r.str();
@@ -768,11 +821,11 @@ Status Store::decode_snapshot(ByteSpan payload) {
         records_.emplace(RecordKey{rec.kind, rec.key}, std::move(rec));
     }
 
-    const std::uint32_t hist_count = r.u32();
+    const std::uint64_t hist_count = get_count(r, wide);
     if (!r.ok() || hist_count > r.remaining()) {
         return Status::failed("corrupt snapshot body in " + dir_);
     }
-    for (std::uint32_t i = 0; i < hist_count && r.ok(); ++i) {
+    for (std::uint64_t i = 0; i < hist_count && r.ok(); ++i) {
         HistoryEntry h;
         h.history_seq = r.u64();
         h.tx_seq = r.u64();
@@ -801,11 +854,11 @@ Status Store::decode_snapshot(ByteSpan payload) {
     }
     floor_records_.clear();
     if (!r.done()) {
-        const std::uint32_t floor_count = r.u32();
+        const std::uint64_t floor_count = get_count(r, wide);
         if (!r.ok() || floor_count > r.remaining()) {
             return Status::failed("corrupt snapshot body in " + dir_);
         }
-        for (std::uint32_t i = 0; i < floor_count && r.ok(); ++i) {
+        for (std::uint64_t i = 0; i < floor_count && r.ok(); ++i) {
             Record frec;
             frec.kind = r.str();
             frec.key = r.str();
