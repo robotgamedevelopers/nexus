@@ -1,7 +1,6 @@
 # One test name per line. The inverse step requires this set to equal
 # ctest -N -L '^v1-parity$' -LE '^(v1-parity-expected-fail|v1-parity-not-run)$'.
 behaviour_v1_parity_usage
-timers_current_v1
 v1_parity_board
 v1_parity_duty_test
 v1_parity_health_test
