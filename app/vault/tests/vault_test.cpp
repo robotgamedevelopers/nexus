@@ -182,9 +182,9 @@ void test_crypto_mldsa_pins() {
     const std::string sk_hex = crypto::hex_encode(hsk.data(), 32);
     const std::string sig_hex = crypto::hex_encode(hsig.data(), 32);
     std::printf("PIN mldsa pk=%s sk=%s sig=%s\n", pk_hex.c_str(), sk_hex.c_str(), sig_hex.c_str());
-    CHECK(pk_hex == "PIN_PK");
-    CHECK(sk_hex == "PIN_SK");
-    CHECK(sig_hex == "PIN_SIG");
+    CHECK(pk_hex == "1a82136591ee5efd366157eb4baff78a5ea98faa79cd690af7888bf7ff585a18");
+    CHECK(sk_hex == "f966cd6e6f2cbf865a53129c051029e68c4fa6ad8327d0e219bd559d4eda12fa");
+    CHECK(sig_hex == "353a5b4ff0530709b32601d380115948eea08690a9a692d30346d49fa7fa6799");
 }
 
 void test_crypto_kats() {
