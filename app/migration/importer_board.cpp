@@ -39,6 +39,16 @@ const store::SchemaVersion kAttachmentSchema{1, 0, 1};  // app/broker/board_bus_
 
 std::string file_rel(const std::string& note, const std::string& name) { return "notes/files/" + note + "/" + name; }
 
+// A note's file is read only when it is the size the note gives, and never over v1's bound for one file: checked on
+// the open file, before a byte of it is read.
+V1ReadBounds file_bounds(const V1NoteFile& f) {
+    V1ReadBounds b;
+    b.max_bytes = bus::kMaxFileBytes;
+    b.exact = true;
+    b.size = f.size;
+    return b;
+}
+
 class BoardKind final : public ImportKind {
 public:
     std::string_view name() const noexcept override { return kKind; }
@@ -59,7 +69,10 @@ public:
                 }
                 std::string bytes;
                 bool exists = false;
-                if (const Status st = v1.read_file(file_rel(n.id, f.name), bytes, exists); !st.ok()) return st;
+                if (const Status st = v1.read_file(file_rel(n.id, f.name), bytes, exists, file_bounds(f));
+                    !st.ok()) {
+                    return st;
+                }
                 if (!exists || bytes.size() != f.size) {
                     return Status::Refused("import: board: note " + n.id + "'s file " + f.name +
                                            (exists ? " is not the size the note gives" : " is missing"));
@@ -100,7 +113,10 @@ public:
             for (const V1NoteFile& f : n.files) {
                 std::string bytes;
                 bool exists = false;
-                if (const Status st = v1.read_file(file_rel(n.id, f.name), bytes, exists); !st.ok()) return st;
+                if (const Status st = v1.read_file(file_rel(n.id, f.name), bytes, exists, file_bounds(f));
+                    !st.ok()) {
+                    return st;
+                }
                 const std::string key = n.id + "/" + f.name;
                 const std::string sha = sha256_hex_str(bytes);
                 if (!exists || sha != sha_[key]) {

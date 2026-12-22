@@ -62,6 +62,14 @@ inline constexpr const char* kV1PendingKind = "import.v1_pending";
 
 // ---- The v1 side: read only ----
 
+// What a read checks on the file it opened, by fstat, before a byte of it is read. A file v1 wrote under a bound is
+// never longer than it, so a longer one is refused here and never read whole (rows 5.2, 5.3).
+struct V1ReadBounds {
+    std::uint64_t max_bytes = ~std::uint64_t{0};  // refused when the file is longer
+    bool exact = false;                           // refused when the file is not `size` bytes
+    std::uint64_t size = 0;
+};
+
 // One file the importer read from v1, as it was read: the receipt lists these.
 struct V1ReadRecord {
     std::string rel_path;
@@ -94,8 +102,10 @@ public:
     int root_fd() const noexcept { return root_fd_; }
 
     // Reads a regular file whole. A missing file (or missing directory on the way) is exists = false and Ok; a
-    // symbolic link, a directory or any other non-regular file is refused. The read is recorded in reads().
-    [[nodiscard]] Status read_file(std::string_view rel, std::string& out, bool& exists);
+    // symbolic link, a directory or any other non-regular file is refused, and so is a file with more than one link
+    // (a hard link planted in v1 to a file outside it) or one outside `bounds`. The read is recorded in reads().
+    [[nodiscard]] Status read_file(std::string_view rel, std::string& out, bool& exists,
+                                   const V1ReadBounds& bounds = V1ReadBounds{});
 
     // Lists a directory ("" is the v1 directory itself). Missing: exists = false and Ok.
     [[nodiscard]] Status list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists);

@@ -10,6 +10,9 @@
 //                        a bus.board_attachment record in the board's layout, its bytes and SHA-256 whole; the
 //                        registry takes v1's epoch and next id
 //   board_bad_file       a note whose file is missing, or not the size the note gives, refuses before --to exists
+//   read_bounds          v1's files are read only within what v1 writes: a board file hard-linked to one outside
+//                        v1, a store log with a second link, and a snapshot longer than v1's header can name all
+//                        refuse before --to exists (the last without being read)
 //   timers               the timer and the wake are wake records held back from the live bus (kV1GatedWakeKind; none
 //                        in bus.wake): the timer to session 1 under v1's server id,
 //                        with its period, cadence and key; the wake to the AI
@@ -277,6 +280,47 @@ void board_bad_file() {
     check(!fs::exists(t.path + "/v2b"), "and --to is never made");
 }
 
+void read_bounds() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1_with_sessions(v1);
+    // A board file that is a hard link to a file outside v1, the right size.
+    const std::string file = v1 + "/notes/files/" + std::string(kSharedNoteId) + "/seeds.txt";
+    const std::string outside = t.path + "/outside.txt";
+    fixture_put(outside, kSeedsFile);
+    fs::remove(file);
+    check(::link(outside.c_str(), file.c_str()) == 0, "the planted link is made");
+    ImportReport rep;
+    Status st = import(v1, t.path + "/v2a", rep);
+    check(st.code == StatusCode::Refused && st.message.find("seeds.txt") != std::string::npos &&
+              st.message.find("links") != std::string::npos,
+          "a board file with a second link refuses: " + st.message);
+    check(!fs::exists(t.path + "/v2a"), "and --to is never made");
+    fs::remove(file);
+    fixture_put(file, kSeedsFile);
+    check(import(v1, t.path + "/v2b", rep).ok(), "with the file back as v1 wrote it, the import succeeds");
+
+    // The store's log with a second link (to a name outside v1).
+    const std::string log_link = t.path + "/log-link";
+    check(::link((v1 + "/store/log").c_str(), log_link.c_str()) == 0, "the second link to the log is made");
+    st = import(v1, t.path + "/v2c", rep);
+    check(st.code == StatusCode::Refused && st.message.find("store/log") != std::string::npos,
+          "a store log with a second link refuses: " + st.message);
+    check(!fs::exists(t.path + "/v2c"), "and --to is never made");
+    fs::remove(log_link);
+
+    // A snapshot one byte longer than v1's 24-byte header and 32-bit body length allow (sparse: nothing is written,
+    // and the refusal comes from its length on the open file, so nothing is read).
+    const std::string snap = v1 + "/store/snapshot";
+    const std::uint64_t over = 24 + (std::uint64_t{1} << 32);
+    check(::truncate(snap.c_str(), static_cast<off_t>(over)) == 0, "the snapshot is made over v1's bound");
+    st = import(v1, t.path + "/v2d", rep);
+    check(st.code == StatusCode::Refused && st.message.find("store/snapshot") != std::string::npos &&
+              st.message.find(std::to_string(over)) != std::string::npos,
+          "a snapshot over v1's bound refuses: " + st.message);
+    check(!fs::exists(t.path + "/v2d"), "and --to is never made");
+}
+
 void timers() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
@@ -348,6 +392,7 @@ int main() {
     header();
     board();
     board_bad_file();
+    read_bounds();
     timers();
     notes_without_store();
     counts();

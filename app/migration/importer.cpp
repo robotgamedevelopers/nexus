@@ -521,11 +521,12 @@ Status V1Source::open_parent(std::string_view rel, int& dir_fd, std::string& lea
 #endif
 }
 
-Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists) {
+Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists, const V1ReadBounds& bounds) {
     out.clear();
     exists = false;
 #if defined(_WIN32)
     (void)rel;
+    (void)bounds;
     return Status::Refused("import: not built for Windows");
 #else
     int parent_raw = -1;
@@ -553,6 +554,20 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
     if (!S_ISREG(st.st_mode) || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
         return Status::Refused("import: v1 file " + std::string(rel) + " changed while it was opened");
     }
+    // v1 never links one of its files twice: a second link is one planted to a file outside v1, read through it.
+    if (st.st_nlink != 1) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " has " + std::to_string(st.st_nlink) +
+                               " links; a file with more than one is not read");
+    }
+    const auto length = static_cast<std::uint64_t>(st.st_size);
+    if (length > bounds.max_bytes) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(length) +
+                               " bytes, over the " + std::to_string(bounds.max_bytes) + " v1 writes it within");
+    }
+    if (bounds.exact && length != bounds.size) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " is " + std::to_string(length) +
+                               " bytes, not the " + std::to_string(bounds.size) + " v1 recorded for it");
+    }
     char chunk[65536];
     for (;;) {
         const ssize_t got = ::read(fd.get(), chunk, sizeof(chunk));
@@ -561,7 +576,15 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
             return Status::IoError("import: read " + std::string(rel) + ": " + errno_text(errno));
         }
         if (got == 0) break;
+        // A file that grows past its bound while it is read is refused as one that was over it when opened.
+        if (static_cast<std::uint64_t>(got) > bounds.max_bytes - out.size()) {
+            return Status::Refused("import: v1 file " + std::string(rel) + " grew past the " +
+                                   std::to_string(bounds.max_bytes) + " bytes v1 writes it within while it was read");
+        }
         out.append(chunk, static_cast<std::size_t>(got));
+    }
+    if (bounds.exact && out.size() != bounds.size) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " changed size while it was read");
     }
     exists = true;
     reads_.push_back(V1ReadRecord{std::string(rel), out.size(), sha256_hex_str(out)});

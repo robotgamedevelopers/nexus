@@ -13,6 +13,9 @@ namespace nexus::app::migration {
 
 namespace {
 
+// v1.0.80 src/store/journal.h kSnapshotHeader.
+constexpr std::uint64_t kV1SnapshotHeaderBytes = 24;
+
 std::vector<std::uint8_t> bytes_of(const std::string& s) {
     return std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(s.data()),
                                      reinterpret_cast<const std::uint8_t*>(s.data()) + s.size());
@@ -28,7 +31,11 @@ Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& 
     out = V1StoreState{};
     std::string snap, log;
     bool has_snap = false, has_log = false;
-    if (const Status st = v1.read_file("store/snapshot", snap, has_snap); !st.ok()) return st;
+    // v1's snapshot is its 24-byte header and a body whose length the header holds in 32 bits (v1.0.80
+    // src/store/journal.cpp): a longer one is not v1's. Its log and its notes file have no bound in v1.
+    V1ReadBounds snap_bounds;
+    snap_bounds.max_bytes = kV1SnapshotHeaderBytes + std::uint64_t{0xffffffffu};
+    if (const Status st = v1.read_file("store/snapshot", snap, has_snap, snap_bounds); !st.ok()) return st;
     if (const Status st = v1.read_file("store/log", log, has_log); !st.ok()) return st;
     if (const Status st = parse_v1_store_bytes(bytes_of(snap), has_snap, bytes_of(log), has_log, out); !st.ok()) {
         return refused(kind, "v1's session store", st);
