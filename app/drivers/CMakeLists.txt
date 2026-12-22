@@ -58,6 +58,8 @@ add_library(nexus_app_drivers_base STATIC
     codex_images.cpp
     adapters.h
     adapters.cpp
+    hook_calls.h
+    hook_calls.cpp
     credits.h
     credits.cpp
     harness_update.h

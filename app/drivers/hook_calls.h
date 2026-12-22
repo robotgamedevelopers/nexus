@@ -1,0 +1,97 @@
+#pragma once
+
+// The admin AI's two shell guards reach Claude as v1.0.80's did: a PreToolUse hook callback registered in the stream
+// control protocol's initialize request (v1: the Agent SDK's hooks option, drivers/claude/src/wall.ts rootHooks and
+// wallHooks), so nothing on disk is the hook for the admin's shell to edit. Claude then asks before each tool call with
+// a control_request of subtype hook_callback and waits for its control_response.
+//
+// This file is the drivers' part: the wire (the registration, reading a call, writing its answer) and the ledger of
+// calls a session's running driver has asked and nexus has not yet answered. The judgement is the engine's, off its
+// loop (app/engine/admin_guard_jobs.h); its answer comes back through DriverSessionManager::answer_hook_call. The
+// ledger's life is models/HookCalls.tla, walked by tests/hook_calls_walk.cpp.
+
+#include "json.h"
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+
+namespace nexus::app::drivers {
+
+// The callback id nexus registers; a hook_callback naming another is not nexus's.
+inline constexpr std::string_view kGuardHookCallbackId = "nexus_admin_guards";
+
+// One PreToolUse call Claude waits on.
+struct HookCall {
+    std::string request_id;
+    std::string tool_name;
+    std::optional<std::string> command;  // tool_input.command when it is text
+    std::string cwd;
+};
+
+// What the engine judges: the call, and whose and which launch's it is.
+struct GuardCall {
+    std::string session_id;
+    std::string ai_name;
+    std::uint64_t launch = 0;
+    std::int64_t harness_pid = 0;
+    bool admin = false;  // the admin seat: both rules; else the kill rule alone
+    std::string fallback_cwd;
+    HookCall call;
+};
+
+// The engine's judge: called on the loop for each new call; it must answer (answer_hook_call) exactly once, later.
+using GuardJudge = std::function<void(GuardCall)>;
+
+// The hooks field of Claude's initialize request: every tool's PreToolUse goes to nexus's callback (v1 gave no
+// matcher, and read only a shell's command).
+JsonValue claude_guard_hooks();
+
+// A Claude control_request of subtype hook_callback naming nexus's callback: read into out, and true. False for any
+// other line (the line is then read as it was before).
+bool take_claude_hook_callback(const JsonValue& doc, HookCall& out);
+
+// The control_response to a hook call: an empty hook answer (the call goes on) or PreToolUse's deny with its reason.
+std::string claude_hook_answer_line(std::string_view request_id, const std::optional<std::string>& deny_reason);
+
+// The calls a session's running driver asked and nexus has not answered. A launch is one driver process; a call is
+// answered at most once, only to the launch that asked, and a launch's calls end with it.
+class HookCallLedger {
+public:
+    // A deliberate fault, for the walk's reversed witnesses only (tests/hook_calls_walk.cpp): never set otherwise.
+    struct Faults {
+        bool answer_any_launch = false;  // answer a call to whichever launch runs now
+        bool keep_old_calls = false;     // a new launch keeps the old one's unanswered calls
+        bool answer_twice = false;       // an answered call stays pending
+    };
+
+    void set_faults_for_walk(Faults f) { faults_ = f; }
+
+    // A driver launch begins; what an earlier launch asked is dropped, never answered to this one.
+    void begin_launch(std::uint64_t launch);
+    // The running launch ended (stopped, crashed, closed): its calls are dropped.
+    void end_launch();
+    // A call read from the running launch: true when it is new, to be judged. False with no launch running, or for a
+    // request id this launch already asked.
+    bool receive(const std::string& request_id);
+    // The judgement of (launch, request_id) came back: true when its answer is to be written now, the launch that
+    // asked still running and the call unanswered. The call is then answered.
+    bool answer(std::uint64_t launch, const std::string& request_id);
+
+    std::uint64_t launch() const { return launch_; }
+    bool running() const { return running_; }
+    const std::set<std::string>& pending() const { return pending_; }
+    const std::set<std::string>& answered() const { return answered_; }
+
+private:
+    Faults faults_;
+    std::uint64_t launch_ = 0;
+    bool running_ = false;
+    std::set<std::string> pending_;   // this launch's calls awaiting their answer
+    std::set<std::string> answered_;  // this launch's calls answered
+};
+
+} // namespace nexus::app::drivers

@@ -842,6 +842,7 @@ Status DriverSessionManager::recover_from_store(
         rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
+        if (rt.proc) begin_hook_launch(rt);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
     if (live_handovers) {
@@ -946,6 +947,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
+    begin_hook_launch(rt);
     if (state.continuation) {
         state.continuation->install(rt);
         configure_adapter_context(rt);
@@ -1220,6 +1222,11 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
+    // The shell guards (hook_calls.h): an admin Claude, or a Claude behind the engine's wall, asks nexus before each
+    // tool call when a judge is set (v1.0.80: rootHooks for the admin, wallHooks for the walled).
+    rt.adapter->set_guard_hooks(rt.snap.config.harness == Harness::Claude && static_cast<bool>(guard_judge_) &&
+                                (admin || lopts.walled_by_engine));
+    begin_hook_launch(rt);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.started_key = decision;
     rt.closing_since_ms.reset();
@@ -2538,6 +2545,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
+        dispatch_hook_calls(session_id, rt);
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -2692,7 +2700,51 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
     (void)persist_session(rt.snap);
 }
 
+void DriverSessionManager::begin_hook_launch(Runtime& rt) {
+    rt.hook_calls.begin_launch(++rt.launches);
+}
+
+void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Runtime& rt) {
+    if (!rt.adapter) return;
+    for (auto& call : rt.adapter->take_hook_calls()) {
+        if (!rt.hook_calls.receive(call.request_id)) continue;
+        GuardCall g;
+        g.session_id = session_id;
+        g.ai_name = rt.snap.config.ai_name;
+        g.launch = rt.hook_calls.launch();
+        g.harness_pid = rt.proc ? rt.proc->pid() : 0;
+        g.admin = seat_is_admin(rt.snap.config.ai_name);
+        g.fallback_cwd = rt.snap.config.project_dir;
+        g.call = std::move(call);
+        if (guard_judge_) {
+            guard_judge_(std::move(g));
+            continue;
+        }
+        // No judge (the engine registers the hook only with one): refused, never let through. The reason is the
+        // words' cause code, as no Starlark is reachable here.
+        (void)answer_hook_call(session_id, g.launch, g.call.request_id, std::string("unjudged"));
+    }
+}
+
+Status DriverSessionManager::answer_hook_call(const std::string& session_id, std::uint64_t launch,
+                                              const std::string& request_id,
+                                              const std::optional<std::string>& deny_reason) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    if (!rt.proc || !rt.hook_calls.answer(launch, request_id)) {
+        return Status::refused("no hook call " + request_id + " of this driver waits on an answer");
+    }
+    return rt.proc->write_line(claude_hook_answer_line(request_id, deny_reason));
+}
+
+const HookCallLedger* DriverSessionManager::hook_call_ledger(const std::string& session_id) const {
+    const auto it = sessions_.find(session_id);
+    return it == sessions_.end() ? nullptr : &it->second.hook_calls;
+}
+
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
+    rt.hook_calls.end_launch();
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.stopped_for_oversized_line = false;
@@ -3003,6 +3055,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         }
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
+        dispatch_hook_calls(session_id, rt);
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());

@@ -5,6 +5,7 @@
 #include "meter.h"
 #include "protocol.h"
 #include "codex_images.h"
+#include "hook_calls.h"
 #include "status.h"
 
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::drivers {
@@ -94,6 +96,13 @@ public:
     // Encodes control / turn JSON lines sent to the child CLI's stdin.
     std::string encode_initialize(std::uint64_t req_id, std::string_view startup_context = {}) const;
     std::string encode_initialized() const;
+
+    // The admin AI's shell guards (hook_calls.h): with set_guard_hooks, Claude's initialize registers nexus's
+    // PreToolUse callback. feed_vendor_line takes each hook_callback naming it, whatever was registered, before any
+    // other reading of the line; the session manager takes them to be judged.
+    void set_guard_hooks(bool on) { guard_hooks_ = on; }
+    bool guard_hooks() const { return guard_hooks_; }
+    std::vector<HookCall> take_hook_calls() { return std::exchange(hook_calls_, {}); }
     std::string encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                     std::string_view resume_id, bool include_mcp,
                                     std::string_view model = {}, std::string_view effort = {},
@@ -290,6 +299,10 @@ private:
     CodexGoalTracker goal_;
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
+
+    // The admin AI's shell guards (hook_calls.h).
+    bool guard_hooks_ = false;
+    std::vector<HookCall> hook_calls_;
 };
 
 struct HarnessAdapter::TurnContextSnapshot {

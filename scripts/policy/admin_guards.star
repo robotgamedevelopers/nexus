@@ -4,7 +4,8 @@ The guards decide in C++ (app/guards/ssh_identity.cpp, app/guards/nexus_kill.cpp
 with values; every sentence is v1.0.80's (drivers/claude/src/ssh-identity.ts and nexus-kill.ts), word for word.
 """
 
-# Where the server's own allow list of keys lives, as the refusal names it.
+# Where the server's own allow list of keys lives, as the refusal names it (the server passes its own: the file is
+# ssh-identities.json in its state directory, as v1's is in ~/.nexus/server).
 ALLOW_FILE = "~/.nexus/server/ssh-identities.json"
 
 # The compliant ssh a refusal shows.
@@ -17,9 +18,16 @@ SHOWN_MAX = 200
 HITS_SHOWN = 3
 HIT_ARGS_MAX = 80
 
-# Why nexus could not check a call, by code.
+# Why nexus could not check a call, by code. {file} is the allow list's file.
 CAUSES = {
-    "allow_list_shape": ALLOW_FILE + " is not {\"allow\": [paths under ~/.ssh]}",
+    "allow_list_shape": "{file} is not {{\"allow\": [paths under ~/.ssh]}}",
+    "allow_list_read": "{file} does not read",
+    "process_table": "the process table does not read",
+    "judge_failed": "its check failed",
+    "timeout": "its check took longer than nexus waits",
+    "cancelled": "its check was cancelled",
+    "stopped": "the AI was stopped while it was checked",
+    "unjudged": "nexus is not running its check",
 }
 
 def _where(code):
@@ -89,16 +97,16 @@ def _shown(words):
         return shown[:SHOWN_MAX] + "…"
     return shown
 
-def _ssh_refusal(words, why, allow):
+def _ssh_refusal(words, why, allow, allow_file):
     return ("nexus refuses `" + _shown(words) + "`: " + why + ". The rule: an AI never offers the person's own SSH keys " +
             "(~/.ssh/id_* and any key under ~/.ssh not on nexus's allow list), so every ssh, scp, sftp, rsync over ssh and " +
             "git over ssh names its config, its key and nothing else: " + EXAMPLE + " (git: `GIT_SSH_COMMAND=\"ssh -F " +
             "/dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes\" git fetch git@host:org/repo.git` or `git -c " +
             "core.sshCommand=\"…\" …`, with the URL itself, not a ~/.ssh/config alias; rsync: `rsync -e \"ssh -F " +
             "/dev/null -i … -o IdentitiesOnly=yes\" …`). No -A or ForwardAgent. Keys allowed under ~/.ssh: " +
-            ", ".join(allow) + " (" + ALLOW_FILE + ").")
+            ", ".join(allow) + " (" + allow_file + ").")
 
-def ssh_identity_words(refusal):
+def ssh_identity_words(refusal, allow_file = ALLOW_FILE):
     """The sentence for app/guards ssh_identity_refusal(): {"frames": [{"shown", "chain"}], "allow": [...]}.
 
     Each frame after the first is the whole refusal of the ProxyCommand its predecessor's chain ends in.
@@ -109,7 +117,7 @@ def ssh_identity_words(refusal):
         why = None
         for step in reversed(frame.get("chain", [])):
             why = _step_words(step, why, text)
-        text = _ssh_refusal(frame.get("shown", []), why or "", allow)
+        text = _ssh_refusal(frame.get("shown", []), why or "", allow, allow_file)
     return text or ""
 
 def kill_words(refusal):
@@ -124,9 +132,10 @@ def kill_words(refusal):
             "accounts on theirs. List yours first with `pgrep -fl <pattern>` and kill those pids, or narrow the pattern " +
             "until it matches only your own.")
 
-def unchecked_words(cause):
+def unchecked_words(cause, allow_file = ALLOW_FILE):
     """A call nexus could not judge is refused, never let through: why, by code (CAUSES) or as given."""
-    return "nexus could not check this call (" + CAUSES.get(cause, cause) + "), so it is refused"
+    why = CAUSES[cause].format(file = allow_file) if cause in CAUSES else cause
+    return "nexus could not check this call (" + why + "), so it is refused"
 
 def _expect(got, want):
     if got != want:
@@ -174,3 +183,11 @@ def test_admin_guards_words():
 
     _expect(unchecked_words("allow_list_shape"),
             "nexus could not check this call (~/.nexus/server/ssh-identities.json is not {\"allow\": [paths under ~/.ssh]}), so it is refused")
+    _expect(unchecked_words("allow_list_read", "/srv/n/ssh-identities.json"),
+            "nexus could not check this call (/srv/n/ssh-identities.json does not read), so it is refused")
+    _expect(unchecked_words("something new"), "nexus could not check this call (something new), so it is refused")
+    for cause in CAUSES:
+        if "{" in unchecked_words(cause).replace("{\"allow\"", ""):
+            fail("a cause's words keep a placeholder: " + cause)
+    if not ssh_identity_words({"frames": [{"shown": ["ssh", "h"], "chain": [{"code": "no_key"}]}], "allow": allow}, "/srv/n/x.json").endswith("rowan-pq, rowan (/srv/n/x.json)."):
+        fail("the allow list's file is the one the server names")

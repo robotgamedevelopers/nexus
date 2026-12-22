@@ -174,6 +174,15 @@ public:
                                              std::vector<std::string>&, std::vector<int>&)>;
     void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
 
+    // The admin AI's shell guards (hook_calls.h). With a judge set, an admin or walled Claude driver registers nexus's
+    // PreToolUse hook at its start and each hook call it asks is handed to the judge, on the loop; the judge answers
+    // later through answer_hook_call, which writes the answer only to the launch that asked, and at most once.
+    void set_guard_judge(GuardJudge judge) { guard_judge_ = std::move(judge); }
+    Status answer_hook_call(const std::string& session_id, std::uint64_t launch, const std::string& request_id,
+                            const std::optional<std::string>& deny_reason);
+    // The calls a session's driver asked and nexus has not answered (tests, the walk).
+    const HookCallLedger* hook_call_ledger(const std::string& session_id) const;
+
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
     // never goes through the wall, so in every other build a non-admin Mock session is refused at start.
@@ -372,6 +381,9 @@ private:
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
+        // The shell guards' hook calls of the running launch (hook_calls.h); launches counts this session's drivers.
+        HookCallLedger hook_calls;
+        std::uint64_t launches = 0;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -418,6 +430,8 @@ private:
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
+    void begin_hook_launch(Runtime& rt);
+    void dispatch_hook_calls(const std::string& session_id, Runtime& rt);
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.
     std::string launch_key(const SessionConfig& cfg) const;
     // A spawn records the same authority decision it used to build the launch.
@@ -442,6 +456,7 @@ private:
     std::map<std::string, Runtime> sessions_;
     bool closed_ = false;
     WallWrapper wall_wrapper_;
+    GuardJudge guard_judge_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

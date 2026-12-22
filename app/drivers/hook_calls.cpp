@@ -1,0 +1,80 @@
+#include "hook_calls.h"
+
+namespace nexus::app::drivers {
+
+JsonValue claude_guard_hooks() {
+    // The Agent SDK's initialize request (v1.0.80's @anthropic-ai/claude-agent-sdk): {event: [{matcher,
+    // hookCallbackIds, timeout}]}, matcher and timeout left out as v1 left them.
+    JsonValue::Object matcher;
+    matcher["hookCallbackIds"] = JsonValue(JsonValue::Array{JsonValue(std::string(kGuardHookCallbackId))});
+    JsonValue::Object hooks;
+    hooks["PreToolUse"] = JsonValue(JsonValue::Array{JsonValue(std::move(matcher))});
+    return JsonValue(std::move(hooks));
+}
+
+bool take_claude_hook_callback(const JsonValue& doc, HookCall& out) {
+    if (doc.get_str("type") != "control_request") return false;
+    const JsonValue* req = doc.get("request");
+    if (req == nullptr || !req->is_object() || req->get_str("subtype") != "hook_callback" ||
+        req->get_str("callback_id") != kGuardHookCallbackId) {
+        return false;
+    }
+    HookCall call;
+    call.request_id = doc.get_str("request_id").value_or("");
+    if (const JsonValue* input = req->get("input"); input != nullptr && input->is_object()) {
+        call.tool_name = input->get_str("tool_name").value_or("");
+        call.cwd = input->get_str("cwd").value_or("");
+        if (const JsonValue* tool_input = input->get("tool_input"); tool_input != nullptr && tool_input->is_object()) {
+            call.command = tool_input->get_str("command");
+        }
+    }
+    out = std::move(call);
+    return true;
+}
+
+std::string claude_hook_answer_line(std::string_view request_id, const std::optional<std::string>& deny_reason) {
+    JsonValue::Object answer;
+    if (deny_reason) {
+        JsonValue::Object specific;
+        specific["hookEventName"] = "PreToolUse";
+        specific["permissionDecision"] = "deny";
+        specific["permissionDecisionReason"] = *deny_reason;
+        answer["hookSpecificOutput"] = JsonValue(std::move(specific));
+    }
+    JsonValue::Object response;
+    response["subtype"] = "success";
+    response["request_id"] = std::string(request_id);
+    response["response"] = JsonValue(std::move(answer));
+    JsonValue::Object root;
+    root["type"] = "control_response";
+    root["response"] = JsonValue(std::move(response));
+    return JsonValue(std::move(root)).dump();
+}
+
+void HookCallLedger::begin_launch(std::uint64_t launch) {
+    launch_ = launch;
+    running_ = true;
+    if (!faults_.keep_old_calls) pending_.clear();
+    answered_.clear();
+}
+
+void HookCallLedger::end_launch() {
+    running_ = false;
+    pending_.clear();
+    answered_.clear();
+}
+
+bool HookCallLedger::receive(const std::string& request_id) {
+    if (!running_ || pending_.count(request_id) != 0 || answered_.count(request_id) != 0) return false;
+    pending_.insert(request_id);
+    return true;
+}
+
+bool HookCallLedger::answer(std::uint64_t launch, const std::string& request_id) {
+    if (!running_ || (launch != launch_ && !faults_.answer_any_launch) || pending_.count(request_id) == 0) return false;
+    if (!faults_.answer_twice) pending_.erase(request_id);
+    answered_.insert(request_id);
+    return true;
+}
+
+} // namespace nexus::app::drivers

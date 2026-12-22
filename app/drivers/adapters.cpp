@@ -1877,6 +1877,7 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             JsonValue::Object req;
             req["subtype"] = "initialize";
             if (!startup_context.empty()) req["appendSystemPrompt"] = std::string(startup_context);
+            if (guard_hooks_) req["hooks"] = claude_guard_hooks();
             JsonValue::Object root;
             root["type"] = "control_request";
             root["request_id"] = "init-" + std::to_string(req_id);
@@ -2205,6 +2206,14 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes);
     if (!ps.is_ok()) return ps;
     if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
+    // A guard's hook call Claude waits on (hook_calls.h): no event of the turn; the session manager has it judged.
+    if (harness_ == Harness::Claude) {
+        HookCall call;
+        if (take_claude_hook_callback(doc, call)) {
+            hook_calls_.push_back(std::move(call));
+            return Status::ok();
+        }
+    }
 
     if ((harness_ == Harness::Claude || harness_ == Harness::Codex) && active_turn != reply_turn_) {
         reply_turn_ = active_turn;
