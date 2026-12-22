@@ -144,6 +144,10 @@ public:
     // Waits up to `timeout_ms` on the local_pair wakeup handle (loop thread only).
     void wait_for_wakeup(int timeout_ms);
 
+    // The wakeup handle's read end, for a loop that waits on it among its other sources (invalid_handle when none);
+    // drain_completions empties it. Loop thread only.
+    [[nodiscard]] core::platform::native_handle wakeup_read_handle();
+
     // Deterministic manual executor hooks for unit tests and trace walks (zero real threads or sleeps).
     bool run_next_manual_work();
     bool finish_manual_worker(std::uint64_t job_id);

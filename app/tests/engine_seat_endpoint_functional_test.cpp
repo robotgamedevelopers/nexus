@@ -135,6 +135,7 @@ public:
     explicit ManualTestClock(std::uint64_t t) : now_(t) {}
     std::uint64_t now_ms() const override { return now_; }
     void advance_ms(std::uint64_t delta) { now_ += delta; }
+    void step_back_ms(std::uint64_t delta) { now_ -= delta; }  // a wall clock set back
 private:
     std::uint64_t now_ = 0;
 };
@@ -313,6 +314,24 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     SEM* seps = eng.seat_endpoints();
     auto clients_a = [&]() { return seps->active_client_count("51", false); };
 
+    // ---- (0) the loop's idle wait is one poll over every source it serves: a message on the loop's own connection
+    //          ends it at once, rather than waiting out the seat endpoints' slice first (rule 3: nothing blocks the
+    //          loop while any of its sources has work) ----
+    {
+        int lp[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM, 0, lp) == 0);
+        for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
+        CHECK(!eng.wait_for_seat_or_async_wakeup(5, lp[0]));  // nothing ready anywhere: the slice runs out
+        CHECK(::write(lp[1], "m", 1) == 1);
+        CHECK(eng.wait_for_seat_or_async_wakeup(5, lp[0]));
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(seps->wait_for_io(10'000, {lp[0]}));
+        const auto waited = std::chrono::steady_clock::now() - t0;
+        CHECK(waited < std::chrono::seconds(2));
+        ::close(lp[0]);
+        ::close(lp[1]);
+    }
+
     // ---- (a) 200 connections on one endpoint (a harness and its sub-agents each open one; the only count limit is
     //          1,024 children): every one is kept and answered, and Seat B is unaffected ----
     {
@@ -374,31 +393,39 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(clients_a() == 0u);
     }
 
-    // ---- (b) O(N) offset line parser: 256 KiB burst of bare newlines + trailing request in < 50 ms ----
+    // ---- (b) Empty lines, as v1: each is answered -32700 with id null (json.loads of a bare newline fails); a burst
+    //          of 64 Ki of them, then a request, is answered in order and in time linear in its length ----
     {
         const int cfd = connect_unix_stream(mcp_a->mcp_socket);
         CHECK(cfd >= 0);
         if (cfd >= 0) {
             eng.pump_seat_endpoints();
-            std::string burst(256u * 1024u, '\n');
+            constexpr std::size_t kEmpty = 64u * 1024u;
+            std::string burst = "\r\n";  // the first, with a carriage return: v1 says char 2
+            burst.append(kEmpty - 1u, '\n');
             burst += R"({"jsonrpc":"2.0","id":202,"method":"tools/list"})";
             burst.push_back('\n');
 
             const auto t0 = std::chrono::steady_clock::now();
             CHECK(write_raw_nonblocking_all(cfd, burst, eng));
-            std::string rx, reply;
-            for (int i = 0; i < 64 && reply.empty(); ++i) {
-                eng.pump_seat_endpoints();
-                (void)try_read_line_nonblocking(cfd, rx, reply);
-            }
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, cfd, rx, lines, kEmpty + 1u, 40000);
             const auto elapsed_ms =
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-            if (elapsed_ms >= 50) {
-                std::fprintf(stderr, "256 KiB newline burst took %lld ms (expected < 50 ms)\n",
+            if (elapsed_ms >= 2000) {
+                std::fprintf(stderr, "64 Ki empty lines took %lld ms (expected < 2000 ms)\n",
                              static_cast<long long>(elapsed_ms));
             }
-            CHECK(elapsed_ms < 50);
-            CHECK(reply.find("\"id\":202") != std::string::npos);
+            CHECK(elapsed_ms < 2000);
+            CHECK(lines.size() == kEmpty + 1u);
+            const std::string want_crlf =
+                R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"The request is not JSON (Expecting value: line 2 column 1 (char 2)), so it was not run."}})";
+            const std::string want_lf =
+                R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"The request is not JSON (Expecting value: line 2 column 1 (char 1)), so it was not run."}})";
+            CHECK(!lines.empty() && lines[0] == want_crlf);
+            CHECK(lines.size() > 2u && lines[1] == want_lf && lines[kEmpty - 1u] == want_lf);
+            CHECK(lines.size() == kEmpty + 1u && lines[kEmpty].find("\"id\":202") != std::string::npos);
             ::close(cfd);
             eng.pump_seat_endpoints();
         }
@@ -517,6 +544,28 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             CHECK(r80 != nullptr && r80->find("longer than") == std::string::npos);
             CHECK(clients_a() == 1u);
 
+            // The ids of refused requests, as v1 answers them (json.loads, then json.dumps): invalid UTF-8 is null;
+            // a surrogate encoded in UTF-8 passes (surrogatepass); other characters come back ASCII-escaped; JSON
+            // escapes are decoded; a number with a leading zero is not JSON, so null.
+            const std::vector<std::pair<std::string, std::string>> ids = {
+                {"\"bad\xff\"", "null"},
+                {"\"\xed\xa0\x80\"", "\"\\ud800\""},
+                {"\"caf\xc3\xa9-\xf0\x9f\x98\x80\"", "\"caf\\u00e9-\\ud83d\\ude00\""},
+                {"\"a\\/b\\u0041\"", "\"a/bA\""},
+                {"007", "null"},
+                {"-0", "0"},
+            };
+            for (const auto& [raw, want] : ids) {
+                CHECK(write_raw_nonblocking_all(cfd, padded_request(raw, 2u * lim) + "\n", eng));
+                std::vector<std::string> one;
+                pump_until_lines(eng, cfd, rx, one, 1, 400);
+                CHECK(one.size() == 1u && one[0].find("\"id\":" + want + ",") != std::string::npos &&
+                      one[0].find("-32600") != std::string::npos);
+                if (one.size() == 1u && one[0].find("\"id\":" + want + ",") == std::string::npos) {
+                    std::fprintf(stderr, "id %s answered as: %.120s\n", want.c_str(), one[0].c_str());
+                }
+            }
+
             // An over-long request whose stream ends before its newline is still refused (v1's next_line).
             CHECK(write_raw_nonblocking_all(cfd, padded_request("81", 2u * lim), eng));
             (void)::shutdown(cfd, SHUT_WR);
@@ -618,12 +667,18 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             const std::size_t room = kBudget - held_s;
             CHECK(room > 200u * 1024u && room < SEM::kMaxSeatRpcLineBytes);
 
-            // P1 starts a request it has not finished, 100 bytes short of the budget.
-            const std::string p1_req = padded_request("901", room - 100u + 64u * 1024u);
-            const std::string p1_head = p1_req.substr(0, room - 100u);
+            // P1 starts a request it has not finished: with P5's start below, the endpoint then holds 100 bytes
+            // less than the budget less S's next request line, so that request runs (under the budget) but its
+            // small answer does not fit.
+            const std::size_t s_line = batch_call(903).size() + 1u;
+            const std::string p5_start = R"({"jsonrpc":"2.0",)";
+            const std::size_t target = kBudget - s_line - 100u;
+            const std::size_t p1_len = target - held_s - p5_start.size();
+            const std::string p1_req = padded_request("901", p1_len + 64u * 1024u);
+            const std::string p1_head = p1_req.substr(0, p1_len);
             CHECK(write_raw_nonblocking_all(p1, p1_head, eng));
             for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
-            CHECK(seps->endpoint_held_bytes("51", false) == kBudget - 100u);
+            CHECK(seps->endpoint_held_bytes("51", false) == target - p5_start.size());
 
             // P2's unfinished request crosses the budget: passed over (its bytes given back) and refused at its end.
             CHECK(write_raw_nonblocking_all(p2, padded_request("902", 300u * 1024u), eng));
@@ -638,14 +693,13 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                   p2_lines[0].find("The request was not run: nexus already holds") != std::string::npos);
 
             // P5 begins a request with only its first bytes, before its id.
-            const std::string p5_start = R"({"jsonrpc":"2.0",)";
             CHECK(write_raw_nonblocking_all(p5, p5_start, eng));
             for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
-            CHECK(seps->endpoint_held_bytes("51", false) == kBudget - 100u + p5_start.size());
+            CHECK(seps->endpoint_held_bytes("51", false) == target);
 
             // S asks again for a small answer: there is no room for it, but the call ran, so it is delivered all the
             // same (held for S, who is not reading), which puts the endpoint at its budget.
-            answer_bytes = 200u;
+            answer_bytes = 400u;
             CHECK(write_line_fd(s_fd, batch_call(903)));
             for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
             CHECK(seps->endpoint_held_bytes("51", false) >= kBudget);
@@ -677,7 +731,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             // bytes given back) and refused at its end, and with the room that frees, P4's request is read and run;
             // its answer (1 MiB) is larger than the room left, so its error stands in for it.
             answer_bytes = 1024u * 1024u;
-            CHECK(write_raw_nonblocking_all(p1, p1_req.substr(room - 100u) + "\n", eng));
+            CHECK(write_raw_nonblocking_all(p1, p1_req.substr(p1_len) + "\n", eng));
             std::string p1_rx;
             std::vector<std::string> p1_lines;
             pump_until_lines(eng, p1, p1_rx, p1_lines, 1, 400);
@@ -759,11 +813,14 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(!woke);
         eng.pump_seat_endpoints();
         CHECK(clients_a() == 0u);  // still paused on the loop clock
-        clock.advance_ms(SEM::kAcceptPauseMs);
+        // The clock is set back an hour: the pause still ends within kAcceptPauseMs of the clock as it now reads,
+        // not an hour later.
+        clock.step_back_ms(3600000u);
         for (int p = 0; p < 4 && clients_a() < 2u; ++p) eng.pump_seat_endpoints();
 #if defined(__linux__)
         CHECK(clients_a() == 2u);
 #endif
+        clock.advance_ms(3600000u + SEM::kAcceptPauseMs);  // back to the clock before, past the pause
         const std::size_t before_new = clients_a();
         const int c3 = connect_unix_stream(mcp_a->mcp_socket);
         CHECK(c3 >= 0);
@@ -773,6 +830,60 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             if (fd >= 0) ::close(fd);
         }
         for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
+    }
+
+    // ---- (l) Growth at the budget is bounded: a peer that never reads sends tiny requests, each answered with a
+    //          small error that passes the bounds; once the endpoint is at its budget and the connection has more
+    //          than kAtBudgetDispatchStopBytes unsent, no more of its requests run and it is not read (not even to
+    //          pass over an unfinished line, whose refusal would be one more error owed) until it reads; then every
+    //          request is answered ----
+    {
+        constexpr std::size_t kBudget = 256u * 1024u;
+        constexpr int kRequests = 32768;  // 64 KiB of "x\n", each answered -32700 (about 90 bytes)
+        seps->set_endpoint_memory_budget_for_test(kBudget);
+        const int x = connect_small_rcvbuf(mcp_a->mcp_socket);
+        CHECK(x >= 0);
+        if (x >= 0) {
+            eng.pump_seat_endpoints();
+            // Then an unfinished "x", and a second wave of 32768 "\nx": at the budget, read, each newline would pass
+            // over and refuse an unfinished line, one error owed for every two bytes read.
+            std::string flood;
+            for (int i = 0; i < kRequests; ++i) flood += "x\n";
+            flood += "x";
+            for (int i = 0; i < kRequests; ++i) flood += "\nx";
+            std::size_t max_held = 0;
+            const int fl = ::fcntl(x, F_GETFL);
+            (void)::fcntl(x, F_SETFL, fl | O_NONBLOCK);
+            std::size_t off = 0;
+            for (int spins = 0; spins < 20000 && (off < flood.size() || spins < 2000); ++spins) {  // 64 a pass
+                if (off < flood.size()) {
+                    const ssize_t n = ::write(x, flood.data() + off, flood.size() - off);
+                    if (n > 0) off += static_cast<std::size_t>(n);
+                }
+                eng.pump_seat_endpoints();
+                max_held = std::max(max_held, seps->endpoint_held_bytes("51", false));
+            }
+            CHECK(off == flood.size());
+            CHECK(max_held >= kBudget);  // it reached the budget
+            // At most: the budget, the connection's kAtBudgetDispatchStopBytes, one more answer and one read.
+            const std::size_t bound =
+                kBudget + SEM::kAtBudgetDispatchStopBytes + SEM::kAlwaysQueuedAnswerBytes + 16384u;
+            if (max_held > bound) std::fprintf(stderr, "held %zu past the bound %zu\n", max_held, bound);
+            CHECK(max_held <= bound);
+            // The peer reads: every request is answered.
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, x, rx, lines, 2u * static_cast<std::size_t>(kRequests), 400000);
+            if (lines.size() != 2u * static_cast<std::size_t>(kRequests)) {
+                std::fprintf(stderr, "(l) %zu answers of %d, max held %zu, clients %zu, first '%s'\n", lines.size(),
+                             kRequests, max_held, clients_a(), lines.empty() ? "" : lines[0].c_str());
+            }
+            CHECK(lines.size() == 2u * static_cast<std::size_t>(kRequests));  // one answer for every line
+            CHECK(!lines.empty() && lines.back().find("\"error\"") != std::string::npos);
+            ::close(x);
+        }
+        for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
+        seps->set_endpoint_memory_budget_for_test(SEM::kEndpointMemoryBudgetBytes);
     }
 
     // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----
