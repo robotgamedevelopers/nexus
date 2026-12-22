@@ -144,12 +144,21 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(starlark)
     # The Prax window (row 4.3): v1's window carried into v2, over Prax at v1's pin (app/window_prax/CMakeLists.txt).
     # Prax builds with Clang only (its headers use Clang's builtins, such as __is_trivially_destructible, which GCC 15
-    # does not have), as v1's window always did: built with Clang and AppleClang, and left out of a GCC build.
-    option(NEXUS_WINDOW_PRAX "Build the Prax window layer (app/window_prax), which fetches Prax" ON)
-    if(NEXUS_WINDOW_PRAX AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # does not have), as v1's window always did. On by default with Clang and AppleClang, off by default with GCC; asked
+    # for with GCC, the configure stops. CI says which on every leg (-DNEXUS_PRAX_WINDOW=ON or OFF, v2-unified.yml).
+    set(prax_window_default OFF)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(prax_window_default ON)
+    endif()
+    option(NEXUS_PRAX_WINDOW "Build the Prax window layer (app/window_prax), which fetches Prax" ${prax_window_default})
+    if(NEXUS_PRAX_WINDOW AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "NEXUS_PRAX_WINDOW is ON with ${CMAKE_CXX_COMPILER_ID}: Prax builds with Clang only "
+            "(configure with -DNEXUS_PRAX_WINDOW=OFF, or with clang)")
+    endif()
+    if(NEXUS_PRAX_WINDOW)
         add_subdirectory(window_prax)
-    elseif(NEXUS_WINDOW_PRAX)
-        message(STATUS "nexus: the Prax window layer (app/window_prax) is left out: Prax builds with Clang only")
+    else()
+        message(STATUS "nexus: the Prax window layer (app/window_prax) is off (NEXUS_PRAX_WINDOW=OFF)")
     endif()
     add_subdirectory(ui_kit)
     add_subdirectory(migration)

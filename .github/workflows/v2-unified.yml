@@ -55,12 +55,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # prax: the Prax window layer (row 4.3), which builds with Clang only; said on each leg, never left to a default.
           - target: linux-gcc
             cc: gcc
             cxx: g++
+            prax: "OFF"
           - target: linux-clang
             cc: clang
             cxx: clang++
+            prax: "ON"
     name: v2-unified (${{ matrix.target }})
     # The heavy legs ask for the large machines (label nexus-pr-large; docs/ci-tiers.md, "The large runners"): on amd-1
     # (8C/16T) the build took 45 s and the tests 68 s or more, and 3 of its 6 runs were cut at 2 minutes (2026-12-22).
@@ -91,6 +94,7 @@ jobs:
         env:
           BUILD_CC: ${{ matrix.cc }}
           BUILD_CXX: ${{ matrix.cxx }}
+          PRAX_WINDOW: ${{ matrix.prax }}
         run: |
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
@@ -114,6 +118,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$BUILD_CC" \
             -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
+            -DNEXUS_PRAX_WINDOW="$PRAX_WINDOW" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           # Everything the unified build defines (all), and the link allow-list checks and test aggregates, which are
@@ -131,6 +136,8 @@ jobs:
           # memfd at --plan-fd, walled jobs, edges' run_walled_command and a walled driver). The list below is what the
           # build registers, with labels; the next step proves each test not labelled nightly ran.
           python3 -I .github/unified-tests.py list "$NEXUS_BUILD"
+          # With the Prax window on, its three tests are registered, by name: a layer silently left out fails here.
+          if [ "$PRAX_WINDOW" = ON ]; then bash .github/prax-window-tests.sh "$NEXUS_BUILD"; fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             --output-junit "$RUNNER_TEMP/unified-tests.xml"
       - name: Every registered test not labelled nightly ran (.github/unified-tests.py)
@@ -168,6 +175,7 @@ jobs:
           cmake -S . -B "$NEXUS_BUILD" -G Ninja -U '*_TESTS' \
             -DCMAKE_BUILD_TYPE=Release \
             "-DCMAKE_OSX_SYSROOT=$sdk_path" \
+            -DNEXUS_PRAX_WINDOW=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
@@ -179,6 +187,7 @@ jobs:
             app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_desktop_non_admin_first_turn_test app_engine_bridge_test engine_composer_checkpoint_test app_engine_roster_selection_test \
             app_migration_importer_test app_migration_importer_walk app_engine_import_gate_test
           python3 -I .github/unified-tests.py list "$NEXUS_BUILD"
+          bash .github/prax-window-tests.sh "$NEXUS_BUILD"
           # What the Mac adds over Linux. The Linux legs run every test of the unified build not labelled nightly; the
           # Mac cannot in its 2 minutes (#2166's run: 87 of its 326 finished in the first 58 s of tests, each desktop
           # end-to-end test taking 20 to 36 s here). So the Mac adds:

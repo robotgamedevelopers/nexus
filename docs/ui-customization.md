@@ -1,56 +1,88 @@
 # Changing the window while nexus runs
 
+**The window you see today is still the hand-drawn one.** Part 1 of roadmap row 4.3 builds the Prax window and tests
+it headless. The window child draws with it from part 2 on. Until then, nothing on this page changes what is on the
+screen.
+
 The goal: a new programmer changes any part of nexus's window (a view, a word, a layout, a colour, a font, a key, a
 timing) by editing Starlark or a setting, and sees it on the next frame. Nothing is rebuilt and nothing is restarted,
 neither the server nor the app.
 
-This page grows with the Prax window (roadmap row 4.3). Each view is listed here as it is ported. It says where the
-view lives and how to change it while nexus runs.
+This page grows with the Prax window. Each view is listed here as it is ported. It says where the view lives and how
+to change it while nexus runs.
 
 ## The two halves
 
 - **The game** is everything the person sees: what is shown, its order, its words, and every size, colour, font and
-  choice. It lives in Starlark under `scripts/views/`, and in the settings layer, which is data.
+  choice. It lives in Starlark under `scripts/views/`, and in the settings layer, which is data. That includes the
+  kit's own choices: a strip's control size and direction, a label's wrap and tone, the root's overflow and extent, and
+  the theme's variant and font families.
 - **The engine** is C++, in `app/window_prax/`. It draws what the game describes through Prax's kit, takes input and
   carries sync. It holds no word, colour, size or choice of its own. A value the game leaves out is Prax's own
-  default.
+  default. The engine does not trust the game's tree. It refuses a value it does not know, a size that is not finite
+  or is out of range, and a tab id that is empty or repeated. The last good tree then stays drawn.
 
 The game describes the window as a **kit tree**: a JSON-shaped dict whose nodes each name one Prax kit element. Each
 `kind` is a `panel`, a `row`, a `column`, a `tab_strip` or a `label`, and each node carries its values. It also
-describes a **kit theme**: the kit's palette slots and text roles (size, line height, weight, family).
+describes a **kit theme**: the variant, the kit's palette slots, the text roles (size, line height, weight, letter
+spacing, family) and the families. The window's own state (its tabs, their order, which is selected) comes from the
+engine. Synced facts the game reads itself, with `sync_facts(kind, key)` (#2287).
 
 ## Where to change what
 
 | What | Where | Live by |
 |---|---|---|
-| Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `theme_mode`, ...) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
-| The defaults of those values | `scripts/views/theme.star` (`FIXED_CHROME`, `TYPOGRAPHY`, `PALETTES`, `V1_LAYER_DEFAULTS`) | editing the file |
-| The tab strip: which tabs, their order, their text, which is selected and how it looks | `scripts/views/window_tabs.star` (`tab_view`, `tab_title`) | editing the file |
-| The kit's palette and text roles | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
-| The line shown when a script does not compile | `scripts/views/window_tabs.star` (`SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
+| Any value the settings layer holds (`tab_style`, `ui_colors`, `ui_palette`, `ui_style`, `ui_fonts`, `transcript_style`, `tab_labels`, `reorder_tabs`, `theme_mode`, ...) | your layer (`nexus_ui set`, or the file `~/.nexus/client/ui-layer.json`) | the next frame |
+| Defaults that `theme.star` carries | `scripts/views/theme.star` (`FIXED_CHROME`, `TYPOGRAPHY`, `PALETTES`, `V1_LAYER_DEFAULTS`) | editing the file |
+| The strip's other v1 defaults (body size, line pitch, weights, letter spacing, the selected tab's pulse and flash, control colours, tab labels) | `scripts/views/window_tabs.star` (`V1_UI_STYLE`, `V1_TRANSCRIPT_STYLE`, `V1_UI_COLORS`, `DEFAULT_TAB_LABELS`) | editing the file |
+| The tab strip: which tabs, their order, their text, which is selected, and how it looks (pill, pulse, reserved width) | `scripts/views/window_tabs.star` (`tab_view`, `tab_title`) | editing the file |
+| The kit's palette and text roles (v1's `windowTheme` mapping) | `scripts/views/window_tabs.star` (`kit_theme`) | editing the file |
+| The line shown when a script fails to compile or to run | `scripts/views/window_tabs.star` (`with_error`, `SCRIPT_ERROR_PREFIX`, `SCRIPT_ERROR_SUFFIX`) | editing the file |
+
+The palette works as in v1. The surface settings set their slots first: `ui_colors`, `tab_style.fill` and opacity,
+the transcript, prompt and message-card inks. Then the person's own `ui_palette` overrides any slot, last. To change
+one slot whatever the surface settings say, set it in `ui_palette`.
 
 ## What happens on an edit
 
-The window watches `scripts/`. When a `.star` file changes, the window compiles the whole game again (pull request #2224 moves that compile off
-the engine's loop).
+The window watches `scripts/`. When a `.star` file changes, the window compiles the whole game again. Pull request
+#2224 moves that compile off the engine's loop; it is not merged yet.
 
 - If the game compiles, the next frame is drawn from it.
-- If it does not compile, the last good game stays in force. The next frame is drawn from the last good game, with
+- If it does not compile, the last good game stays in force. The next frame is drawn from the last good view, with
   one line naming the error (`script error: <first line> - showing the last good version`). Fix the file and the
   line goes away on the next frame.
+- If it compiles but the view fails when it runs, the last good view is drawn with that line too.
 
-The settings layer is read on every frame. A setting the theme refuses leaves the defaults drawn. For example, a
-`tab_style.tab_height` above `tab_style.height` is refused.
+The settings layer is read on every frame. If a layer does not resolve, the view refuses it, and the window keeps
+drawing with the last good layer, not the defaults. For example, a `tab_style.tab_height` above `tab_style.height`
+does not resolve.
+
+The script-error line's words are in `window_tabs.star` for the Prax window. The hand-drawn window's panels still have
+their own copy in `app/engine/engine.cpp`. That copy goes when the hand-drawn window does (row 4.3, part 3).
 
 ## An example: the selected tab green
 
 Ask your AI to set it (the `nexus_ui` tool: action `set`, key `tab_style.selected_fill`, value `"#00ff00"`).
-
-The next frame draws the selected tab green. `app/window_prax/tests/prax_window_test.cpp` does exactly this, and a
-Starlark edit as well (the titles in capitals), and a broken edit, on every build.
+The next frame draws the selected tab green. `app/window_prax/tests/prax_window_test.cpp` does exactly this. It also
+covers a Starlark edit (the titles in capitals), an edit that does not compile, an edit that fails when it runs, and
+a broken layer, on every build.
 
 ## Status
 
-Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`). The engine draws it headless with
-Prax's CPU renderer. The window child draws with it once the next part of row 4.3 lands. Until then the window you
-see is the hand-drawn one.
+Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`):
+- its titles, order and selection;
+- the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
+- reserved widths, so the tabs do not move when the selection does;
+- reorderable when `reorder_tabs` is on, though a drag is not yet carried to the window's order;
+- its theme: palette and text roles, with letter spacing and the `ui_fonts` families.
+
+Not yet ported, from v1's `windowTheme` and the strip:
+- the text zoom factor `k` (every size is at zoom 1);
+- the overlay's faded `bg0` (`overlay_opacity`);
+- the prompt's selection colour (`textSelection` keeps the palette's);
+- the selected pill's HDR lift (only SDR);
+- the account control under the selected tab;
+- tab groups and their strips;
+- the keyboard's tab selection look;
+- dragging a tab into the window's order.
