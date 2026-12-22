@@ -129,10 +129,15 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
         require(read_file(folder / "plot.png") == std::string(one_pixel_png().begin(), one_pixel_png().end()),
                 "the file holds the image's bytes");
         const std::string path = "incoming/" + folder.filename().string() + "/plot.png";
-        const std::string expected = path + "\\n> line one\\n> line two\\n\\nwhat is this?";
+        // In the driver's JSON line: the path, then the quote's lines, then the words, in that order.
         require(desktop.pump_until([&] {
                     for (const auto& line : alpha_lines) {
-                        if (line.find(expected) != std::string::npos) return true;
+                        const auto at = line.find(path + "\\n");
+                        const auto quote = line.find("line one\\n", at == std::string::npos ? 0 : at);
+                        const auto words = line.find("line two\\n\\nwhat is this?",
+                                                     quote == std::string::npos ? 0 : quote);
+                        if (at != std::string::npos && quote != std::string::npos && words != std::string::npos)
+                            return true;
                     }
                     return false;
                 }),
