@@ -13,8 +13,9 @@ All data is synthetic (invented session and tool-call ids, `example.invalid` URL
 ## Files
 
 - `settings.v1.json`: v1's settings.json text, byte for byte: `json.dumps(_SETTINGS dict) + "\n"`, from
-  main 01058c7a `drivers/rpc/nexus_rpc/antigravity_account.py` lines 114-129 (`_SETTINGS`; the ask at line 127),
-  written to `<home>/.gemini/antigravity-cli/settings.json` at line 280.
+  release v1.0.80 `drivers/rpc/nexus_rpc/antigravity_account.py` lines 140-156 (`_SETTINGS`; the ask at line 154),
+  written to `<home>/.gemini/antigravity-cli/settings.json` at line 307 (main 01058c7a: lines 114-129, 127 and 280,
+  the same bytes).
 - `settings.before-1773.json`: the same before the PR (`mcp(*)` in deny), the negative control; it is what v2 renders
   today.
 - `cases.json`:
@@ -26,15 +27,17 @@ All data is synthetic (invented session and tool-call ids, `example.invalid` URL
     assertions it mirrors are lines 48-70 and 141-143.
   - `permission_cases` (9): a `session/request_permission` params object shaped like the recorded agy 1.5.16
     fixtures (main `drivers/rpc/fixtures/antigravity-1.5.16-subagent-{spawn,cancel,prompt-during}.json`), the
-    turn's session, the served tools, and nexus's exact answer from v1 `project_tools.permission` (main
-    `drivers/rpc/nexus_rpc/project_tools.py` lines 35-64):
-    `served-tool-own-session` and `resume-direct-name` (`mcp_nexus_project_project_shell`) allow;
-    `renamed-second-server`, `other-server`, `tool-not-served`, `other-session`, `no-session-yet`,
-    `rawinput-differs-from-args` select `deny` (reject_once, only that call); `refused-without-reject-option`
-    answers `{"outcome": "cancelled"}`.
+    turn's session, the served tools, and nexus's exact answer from v1 `project_tools.permission` (release v1.0.80
+    `drivers/rpc/nexus_rpc/project_tools.py` lines 43-86, with `SERVER_ALIAS`):
+    `served-tool-own-session`, `resume-direct-name` (`mcp_nexus_project_project_shell`) and `renamed-second-server`
+    (`nexus_project_49fd85b9`, answered as nexus's own server since 52c3cf58c, v1.0.77) allow; `other-server`,
+    `tool-not-served`, `other-session`, `no-session-yet`, `rawinput-differs-from-args` select `deny` (reject_once,
+    only that call); `refused-without-reject-option` (another server, with only an allow option) answers
+    `{"outcome": "cancelled"}`. At main 01058c7a `renamed-second-server` was denied, and `refused-without-reject-option`
+    named `nexus_project_49fd85b9`, which v1.0.80 allows, so it now names `some_other_server` to keep what it checks.
 - `gen_cases.py`: regenerates `cases.json`; the `expect` answers come from running v1's own `permission` function
-  extracted from main, not from hand-written values:
-  `python3 -I gen_cases.py <this dir> <nexus checkout with 01058c7a>`.
+  extracted from release v1.0.80, not from hand-written values:
+  `python3 -I gen_cases.py <this dir> <nexus checkout with v1.0.80>`.
 
 ## Test
 
