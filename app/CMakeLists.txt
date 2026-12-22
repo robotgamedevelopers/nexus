@@ -128,8 +128,12 @@ add_test(NAME app_broker_no_own_crypto
 add_test(NAME app_no_own_crypto_planted
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/../core/crypto
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
-set_tests_properties(app_no_own_crypto_planted PROPERTIES WILL_FAIL TRUE)
-set_tests_properties(app_broker_no_own_crypto app_no_own_crypto_planted PROPERTIES LABELS check)
+add_test(NAME app_no_own_crypto_planted_ed25519
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/../core/vendor/monocypher/src
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+set_tests_properties(app_no_own_crypto_planted app_no_own_crypto_planted_ed25519 PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(app_broker_no_own_crypto app_no_own_crypto_planted app_no_own_crypto_planted_ed25519
+                     PROPERTIES LABELS check)
 app_check_link_libraries(nexus_application)
 app_check_link_libraries(nexus_app_host)
 app_check_link_libraries(nexus_broker_host)
