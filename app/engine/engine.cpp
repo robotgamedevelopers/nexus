@@ -2844,6 +2844,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
             return store::Status::failed("invalid previous session status");
         }
     }
+    bool clean_success = false;
     if (!result || result->error_code == "dispatch_uncertain") {
         status.uncertain_dispatch = true;
         status.uncertain_request_id = row.request_id;
@@ -2853,10 +2854,8 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         status.error_code = "dispatch_failed";
         status.error_message = "The driver could not accept this prompt.";
         if (status.uncertain_dispatch) status.error_message += " A prior delivery is still unconfirmed.";
-    } else {
-        // The regular projection publishes a successful dispatch. Only a prior
-        // dispatch failure needs an immediate update before the outbox row is erased.
-        if (status.error_code != "dispatch_failed") return store::Status::ok();
+    } else if (status.error_code == "dispatch_failed") {
+        // Success clears a confirmed failure. An older unconfirmed delivery stays.
         if (status.uncertain_dispatch) {
             status.error_code = "dispatch_uncertain";
             status.error_message = "A prior prompt delivery could not be confirmed. Check the transcript before retrying.";
@@ -2864,16 +2863,22 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
             status.error_code.clear();
             status.error_message.clear();
         }
+    } else {
+        clean_success = true;
     }
-    // Publish the actual transcript and status together. A status assembled from
-    // the dispatch result alone can briefly show the live driver as stopped, and
-    // its returned turn ID is zero when a prompt was queued behind an open turn.
+    // Publish the post-submit snapshot in this tick. DriverPolling stops on a
+    // wall-clock budget, so the session just dispatched may not be visited
+    // before pump_sync returns. A later poll writes another version only when
+    // the snapshot changed. The projection is the live driver, not the dispatch
+    // result: a queued prompt's returned turn id is zero.
     if (window_session_allowed(row.session_id, window_prompt_routes())) {
         const auto* snap = drivers_->session(row.session_id);
+        if (snap == nullptr) return store::Status::failed("session missing after prompt dispatch");
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
         apply_dispatch_status(input, status);
         return sync::publish_session_projection(*store_, input);
     }
+    if (clean_success) return store::Status::ok();
     // Recovery can encounter an outbox row whose session is no longer available.
     status.has_terminal_error = status.uncertain_dispatch || status.error_code == "dispatch_failed";
     return sync::write_session_status_record(*store_, status);
