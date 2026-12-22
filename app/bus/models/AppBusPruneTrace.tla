@@ -13,7 +13,7 @@ Step(r) ==
       [] r.op = "archive"  -> Archive(r.sess, r.cont)
       [] r.op = "schedule" -> Schedule(r.wnum)
       [] r.op = "tick"     -> Tick
-      [] r.op = "none"     -> UNCHANGED vars
+      [] r.op = "none"     -> Idle
       [] OTHER             -> FALSE
 
 TraceInit == Init /\ cursor = 1
