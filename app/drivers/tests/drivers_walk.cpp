@@ -280,7 +280,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (snap->open_turn != 0 && !has_fallback) {
-                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, 1, clock + 1, "limit"));
+                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "limit"));
                     if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
                                                             trace.push_back(emit_state("quota_limit"));
                     continue;
@@ -307,7 +307,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (snap->open_turn != 0 && !has_fallback) {
-                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, 1, clock + 1, "0% quota"));
+                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "0% quota"));
                     if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
                                                             trace.push_back(emit_state("quota_limit"));
                     continue;
@@ -562,6 +562,13 @@ int main(int argc, char** argv) {
         if (faulty.empty() && trace.size() >= min_steps) {
             break;
         }
+    }
+
+    // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace.
+    if (!faulty.empty() && !fault_fired) {
+        std::fprintf(stderr, "app_drivers_walk: --faulty-%s: the fault was never reached in %zu records\n",
+                     faulty.c_str(), trace.size());
+        return 1;
     }
 
     std::ofstream out(out_path);
