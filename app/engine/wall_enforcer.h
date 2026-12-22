@@ -43,6 +43,13 @@ public:
         post_build_plan_hook_for_test_ = std::move(hook);
     }
 
+    using SiblingHomesProvider = std::function<std::vector<std::string>(std::string_view seat_name)>;
+    void set_sibling_homes_provider(SiblingHomesProvider fn);
+
+    // Operator-configured parent directories under which dedicated per-AI external account_home
+    // directories may live (default empty: only managed harness/<driver>/<seat> homes are accepted).
+    void set_allowed_external_account_roots(std::vector<std::string> roots);
+
     [[nodiscard]] core::platform::Status check_state_dir_allowlist(const std::string& seat_name,
                                                                    const std::string& c_path,
                                                                    const std::string& raw_label,
@@ -105,6 +112,9 @@ private:
                                                         std::vector<int>* driver_preserve_fds,
                                                         std::vector<std::string>* out_env = nullptr,
                                                         const std::string& own_account = {}) const;
+    void populate_sibling_homes(std::string_view seat_name, std::vector<std::string>& out) const;
+    [[nodiscard]] bool is_allowed_external_account_home(const std::string& c_raw,
+                                                        const std::string& exp_unres) const;
     [[nodiscard]] std::string resolve_wall_exec_bin(std::string* refusal_reason) const;
 
     std::string state_dir_;
@@ -120,6 +130,9 @@ private:
     mutable std::atomic<std::uint64_t> stale_seq_{0};
     mutable std::thread stale_reaper_;
     PlanPostBuildHookForTest post_build_plan_hook_for_test_;
+    mutable std::mutex config_mu_;
+    SiblingHomesProvider sibling_homes_provider_;
+    std::vector<std::string> allowed_external_account_roots_;
 };
 
 }  // namespace nexus::app::engine

@@ -827,6 +827,13 @@ void run_unit_tests() {
         CHECK(parse_v1_ais_json(R"({"version":2,"ais":[{"name":"emma","accounts":["work.1","work-2"]}]})", distinct_reg)
                   .ok());
         CHECK(validate_v1_registry(distinct_reg, "/Users/test").ok());
+        CHECK(canonical_vault_secret_name("work.1", "verified-claude.json") ==
+              canonical_vault_secret_name("WORK-1", "verified_claude.json"));
+        const std::string long_acc(90, 'a');
+        const std::string long_what(60, 'b');
+        const std::string trunc_key = canonical_vault_secret_name(long_acc, long_what);
+        CHECK(trunc_key.size() == 120);
+        CHECK(trunc_key == canonical_vault_secret_name(long_acc, long_what + "extra"));
     }
     {
         // Non-40-hex SHA in sprint card -> corrupt

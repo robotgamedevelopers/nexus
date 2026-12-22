@@ -734,29 +734,56 @@ bool read_saved_image(const std::string& saved_path, const CodexImageScope& scop
         }
     }
 
+    auto is_non_symlink_dir = [](const std::string& path) -> bool {
+        if (path.empty()) return false;
+#if !defined(_WIN32)
+        struct stat st{};
+        return ::lstat(path.c_str(), &st) == 0 && !S_ISLNK(st.st_mode) && S_ISDIR(st.st_mode);
+#else
+        return is_clean_dir_win32(path);
+#endif
+    };
+
+    auto has_prefix_parts = [](const std::vector<std::string>& parts,
+                               const std::vector<std::string>& prefix) -> bool {
+        if (parts.size() <= prefix.size()) return false;
+        for (std::size_t i = 0; i < prefix.size(); ++i) {
+            if (parts[i] != prefix[i]) return false;
+        }
+        return true;
+    };
+
     struct Candidate {
-        std::string dir;
+        std::string root_dir;
+        std::vector<std::string> required_prefix;
         bool is_cwd = false;
     };
     std::vector<Candidate> candidates;
-    if (!scope.cwd.empty()) candidates.push_back({scope.cwd, true});
+    if (!scope.cwd.empty()) {
+        candidates.push_back({scope.cwd, {}, true});
+    }
     if (!scope.account_home.empty()) {
-        candidates.push_back({join_path(scope.account_home, ".codex/generated_images"), false});
-        candidates.push_back({join_path(scope.account_home, "generated_images"), false});
+        candidates.push_back({scope.account_home, {".codex", "generated_images"}, false});
+        candidates.push_back({scope.account_home, {"generated_images"}, false});
     }
 
     for (const auto& cand : candidates) {
+        if (!is_non_symlink_dir(cand.root_dir)) continue;
         std::string real_base;
-        if (!posix_realpath(cand.dir, real_base).is_ok()) continue;
+        if (!posix_realpath(cand.root_dir, real_base).is_ok()) continue;
+        if (!path_within(real_src, real_base, false)) continue;
         auto real_rel = relative_parts_under(real_src, real_base);
         if (!real_rel) continue;
+        if (!cand.required_prefix.empty() && !has_prefix_parts(*real_rel, cand.required_prefix)) continue;
 
-        // If saved_path carries a direct suffix under cand.dir or real_base, walk that suffix
-        // so internal directory symlinks inside the root are also refused.
+        // Walk starting directly from the verified non-symlink root (`real_base`) so every intermediate
+        // component (including `.codex` and `generated_images`) is opened with O_NOFOLLOW.
         auto walk_parts = *real_rel;
-        if (auto raw_rel = relative_parts_under(saved_path, cand.dir)) {
+        if (auto raw_rel = relative_parts_under(saved_path, cand.root_dir)) {
+            if (!cand.required_prefix.empty() && !has_prefix_parts(*raw_rel, cand.required_prefix)) continue;
             walk_parts = std::move(*raw_rel);
         } else if (auto raw_rel2 = relative_parts_under(saved_path, real_base)) {
+            if (!cand.required_prefix.empty() && !has_prefix_parts(*raw_rel2, cand.required_prefix)) continue;
             walk_parts = std::move(*raw_rel2);
         }
 

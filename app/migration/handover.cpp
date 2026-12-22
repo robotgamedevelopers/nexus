@@ -755,22 +755,6 @@ Status stage_all_into_a2_store(const V1World& world,
     return Status::Ok();
 }
 
-std::string canonical_vault_secret_name(std::string_view account, std::string_view what) {
-    std::string out = "ACCT_";
-    auto append_norm = [&](std::string_view s) {
-        for (unsigned char c : s) {
-            if (c >= 'a' && c <= 'z') out.push_back(static_cast<char>(c - 'a' + 'A'));
-            else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(static_cast<char>(c));
-            else out.push_back('_');
-        }
-    };
-    append_norm(account);
-    out.push_back('_');
-    append_norm(what);
-    if (out.size() > 120) out.resize(120);
-    return out;
-}
-
 std::string resolve_seat_for_account(const V1Registry& reg, std::string_view account) {
     for (const V1Ai& ai : reg.ais) {
         if (std::find(ai.accounts.begin(), ai.accounts.end(), account) != ai.accounts.end()) {

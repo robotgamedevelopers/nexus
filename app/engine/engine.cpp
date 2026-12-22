@@ -1000,18 +1000,24 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.harness = *harness;
         config.account = roster.accounts[i];
         config.binary = binary->second;
-        config.account_home = (root / "accounts" / config.account).string();
+        const std::string legacy_account_home = (root / "accounts" / config.account).string();
+        config.account_home =
+            (root / "harness" / std::string(drivers::harness_name(config.harness)) / ai).string();
         config.project_dir = (root / "work" / ai).string();
         if (const auto* existing = manager.session(config.session_id)) {
             if (existing->config.ai_name != ai || existing->config.account != config.account ||
                 existing->config.harness != config.harness) {
                 return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
             }
-            if (!existing->config.binary.empty()) continue;
-            // Complete launch settings for an existing, matching placeholder while keeping its history.
+            const bool upgrade_legacy_home = (existing->config.account_home == legacy_account_home);
+            if (!existing->config.binary.empty() && !upgrade_legacy_home) continue;
+            // Complete launch settings (or upgrade retired shared accounts/<acct> default to per-AI harness/<drv>/<ai>)
+            // while keeping existing session history.
             auto completed = existing->config;
-            completed.binary = std::move(config.binary);
-            if (completed.account_home.empty()) completed.account_home = std::move(config.account_home);
+            if (completed.binary.empty()) completed.binary = std::move(config.binary);
+            if (completed.account_home.empty() || upgrade_legacy_home) {
+                completed.account_home = std::move(config.account_home);
+            }
             if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
             config = std::move(completed);
         }
@@ -1918,6 +1924,54 @@ Status UnifiedServerEngine::open_components(
         }
         platform_wall_ptr->schedule_tmp_cleanup(live_seats);
     }
+    platform_wall_ptr->set_sibling_homes_provider(
+        [this](std::string_view seat_name) -> std::vector<std::string> {
+            std::vector<std::string> out;
+            if (seat_name.empty()) return out;
+            std::set<std::string> other_seats;
+            for (const std::string& ai : roster_ais_) {
+                if (!ai.empty() && ai != seat_name && ai != "server") other_seats.insert(ai);
+            }
+            if (vault_) {
+                for (const auto& srec : vault_->list_seats()) {
+                    if (!srec.seat.empty() && srec.seat != seat_name && srec.seat != "server") {
+                        other_seats.insert(srec.seat);
+                    }
+                    if (!srec.ai_name.empty() && srec.ai_name != seat_name && srec.ai_name != "server") {
+                        other_seats.insert(srec.ai_name);
+                    }
+                }
+            }
+            const std::filesystem::path sroot(cfg_.state_dir);
+            auto push_if_abs = [&](const std::string& p) {
+                if (!p.empty() && p[0] == '/' && p != "/") out.push_back(p);
+            };
+            if (!cfg_.state_dir.empty()) {
+                for (const std::string& other : other_seats) {
+                    if (roster_name_unsafe(other)) continue;
+                    push_if_abs((sroot / "work" / other).string());
+                    push_if_abs((sroot / "tmp" / other).string());
+                    push_if_abs((sroot / "ais" / other).string());
+                    push_if_abs((sroot / "server" / "ais" / other).string());
+                    for (const char* drv : {"claude", "codex", "antigravity", "grok", "muse"}) {
+                        push_if_abs((sroot / "harness" / drv / other).string());
+                        push_if_abs((sroot / "server" / "harness" / drv / other).string());
+                    }
+                }
+            }
+            if (drivers_) {
+                for (const std::string& sid : drivers_->session_ids()) {
+                    const auto* snap = drivers_->session(sid);
+                    if (snap == nullptr || snap->config.ai_name.empty() || snap->config.ai_name == seat_name) {
+                        continue;
+                    }
+                    push_if_abs(snap->config.project_dir);
+                    push_if_abs(snap->config.memory_dir);
+                    push_if_abs(snap->config.account_home);
+                }
+            }
+            return out;
+        });
     drivers_->set_wall_env_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds,

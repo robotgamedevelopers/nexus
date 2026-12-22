@@ -1759,16 +1759,20 @@ int main(int argc, char** argv) {
         fs::remove_all(mroot);
         fs::create_directories(mroot / "home");
         fs::create_directories(mroot / "tmp");
-        fs::create_directories(mroot / ".nexus/server/harness/claude/acct1/other");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/emma/other");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/emma/tmp");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.claude");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.config/claude");
+        fs::create_directories(mroot / ".nexus/harness/claude/emma");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/acct1");
         fs::create_directories(mroot / ".nexus/server/harness/claude/other");
         fs::create_directories(mroot / ".nexus/server/harness/claude/rowan");
         fs::create_directories(mroot / ".nexus/server/harness/claude/stella");
         fs::create_directories(mroot / ".nexus/server/harness/claude/claude");
         fs::create_directories(mroot / ".nexus/server/harness/codex/codex");
-        fs::create_directories(mroot / ".nexus/server/HARNESS/claude/acct1");
+        fs::create_directories(mroot / ".nexus/server/HARNESS/claude/emma");
         fs::create_directories(mroot / ".nexus/accounts/acct1");
         fs::create_directories(mroot / ".nexus/accounts/acct2");
-        fs::create_directories(mroot / ".nexus-v2/accounts/acct1");
         fs::create_directories(mroot / ".nexus/server/accounts/acct1");
         fs::create_directories(mroot / ".nexus/server/builds/v2");
         fs::create_directories(mroot / ".nexus/server/keys");
@@ -1792,7 +1796,7 @@ int main(int argc, char** argv) {
             s.ai_home = (mroot / "home").string();
             s.tmp_dir = (mroot / "tmp").string();
             s.cwd = (mroot / "home").string();
-            s.own_harness_home = (mroot / ".nexus/server/harness/claude/acct1").string();
+            s.own_harness_home = (mroot / ".nexus/server/harness/claude/emma").string();
             s.net_deny = true;
             s.preflight_command = false;
             s.argv = {"/bin/sh"};
@@ -1806,11 +1810,12 @@ int main(int argc, char** argv) {
             return false;
         };
 
-        // 1) harness/<driver>/<seat> and builds/<child> read grants succeed on both macOS and Linux.
+        // 1) harness/<driver>/<seat> and builds/<child> read grants succeed on both macOS and Linux,
+        //    while builds/<child> write grants are refused (builds carve-out is strictly read-only).
         {
             WallPolicySpec s = make_base_spec();
             s.extra_read_dirs = {
-                (mroot / ".nexus/server/harness/claude/acct1").string(),
+                (mroot / ".nexus/server/harness/claude/emma").string(),
                 (mroot / ".nexus/server/builds/v2").string(),
             };
             const WallPlan pm = build_plan(s, mac);
@@ -1827,13 +1832,21 @@ int main(int argc, char** argv) {
             CHECK(last_deny_pos != std::string::npos);
             CHECK(first_deny_pos < last_allow_pos);
             CHECK(last_allow_pos < last_deny_pos);
+
+            WallPolicySpec s_bw = make_base_spec();
+            s_bw.extra_write_dirs = {(mroot / ".nexus/server/builds/v2").string()};
+            const WallPlan pm_bw = build_plan(s_bw, mac);
+            CHECK(!pm_bw.ok() && has_refusal(pm_bw.refusals, "grant_inside_deny"));
+            const WallPlan pl_bw = build_plan(s_bw, lin);
+            CHECK(!pl_bw.ok() && has_refusal(pl_bw.refusals, "grant_inside_deny"));
         }
 
-        // 2) Bare harness/, 1-component harness/<driver>, keys, accounts root, and builds root are refused.
+        // 2) Bare harness/, 1-component harness/<driver>, keys, accounts/*, and builds root are refused.
         for (const std::string& bad : {
                  (mroot / ".nexus/server/harness").string(),
                  (mroot / ".nexus/server/harness/claude").string(),
                  (mroot / ".nexus/server/accounts").string(),
+                 (mroot / ".nexus/accounts/acct1").string(),
                  (mroot / ".nexus/server/keys").string(),
                  (mroot / ".nexus/server/builds").string(),
              }) {
@@ -1846,18 +1859,18 @@ int main(int argc, char** argv) {
         // 3) Nested caller deny inside a grant is refused on BOTH macOS and Linux.
         {
             WallPolicySpec s = make_base_spec();
-            s.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/acct1").string()};
-            s.deny_dirs = {(mroot / ".nexus/server/harness/claude/acct1/other").string()};
+            s.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/emma").string()};
+            s.deny_dirs = {(mroot / ".nexus/server/harness/claude/emma/other").string()};
             const WallPlan pm = build_plan(s, mac);
             CHECK(!pm.ok() && has_refusal(pm.refusals, "deny_inside"));
             const WallPlan pl = build_plan(s, lin);
             CHECK(!pl.ok() && has_refusal(pl.refusals, "deny_inside"));
         }
 
-        // 4) Uppercase HARNESS/<driver>/<account> is refused on Linux (case-sensitive carve-out).
+        // 4) Uppercase HARNESS/<driver>/<seat> is refused on Linux (case-sensitive carve-out).
         {
             WallPolicySpec s = make_base_spec();
-            s.extra_read_dirs = {(mroot / ".nexus/server/HARNESS/claude/acct1").string()};
+            s.extra_read_dirs = {(mroot / ".nexus/server/HARNESS/claude/emma").string()};
             const WallPlan pl = build_plan(s, lin);
             CHECK(!pl.ok() && has_refusal(pl.refusals, "grant_inside_deny"));
         }
@@ -1866,21 +1879,24 @@ int main(int argc, char** argv) {
         {
             WallPolicySpec s = make_base_spec();
             s.deny_dirs = {(mroot / ".nexus/server").string()};
-            s.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/acct1").string()};
+            s.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/emma").string()};
             const WallPlan pm = build_plan(s, mac);
             CHECK(!pm.ok() && has_refusal(pm.refusals, "grant_inside_deny"));
         }
 
-        // 6) Cross-seat harness and empty own_harness_home are refused on both macOS and Linux.
+        // 6) Cross-seat harness, account-named harness/<driver>/<acct>, and empty own_harness_home are refused.
         {
-            WallPolicySpec s = make_base_spec();
-            s.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/other").string()};
-            CHECK(!build_plan(s, mac).ok());
-            CHECK(!build_plan(s, lin).ok());
+            for (const fs::path& bad_harn : {mroot / ".nexus/server/harness/claude/other",
+                                             mroot / ".nexus/server/harness/claude/acct1"}) {
+                WallPolicySpec s = make_base_spec();
+                s.extra_read_dirs = {bad_harn.string()};
+                CHECK(!build_plan(s, mac).ok());
+                CHECK(!build_plan(s, lin).ok());
+            }
 
             WallPolicySpec s_empty = make_base_spec();
             s_empty.own_harness_home.clear();
-            s_empty.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/acct1").string()};
+            s_empty.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/emma").string()};
             CHECK(!build_plan(s_empty, mac).ok());
             CHECK(!build_plan(s_empty, lin).ok());
         }
@@ -1908,14 +1924,14 @@ int main(int argc, char** argv) {
             }
         }
 
-        // 8) own_account_home RW grant under ~/.nexus/accounts/<acct>, ~/.nexus-v2/accounts/<acct>, and
-        //    ~/.nexus/server/harness/<drv>/<seat>: succeeds for own account, refuses v1 ~/.nexus/server/accounts/*,
-        //    refuses sibling ~/.nexus/accounts/acct2, refuses login_home and forbidden login_home subtrees, refuses
-        //    nested .ssh inside own_account_home, and emits Seatbelt file-write-unlink + ACCTDENY after carve-out allow.
+        // 8) own_account_home RW grant under per-seat ~/.nexus/{,server/}harness/<drv>/<seat>:
+        //    succeeds for own seat, refuses all shared accounts/* and cross-seat/account harness paths,
+        //    refuses login_home and forbidden login_home subtrees, refuses nested .ssh inside own_account_home,
+        //    emits Seatbelt file-write-unlink + ACCTDENY on macOS, and keeps $HOME + $HOME/.config read-only
+        //    under Landlock on Linux while granting handled_fs only to fixed safe harness subdirs.
         {
-            for (const fs::path& valid_oa : {mroot / ".nexus/accounts/acct1",
-                                             mroot / ".nexus-v2/accounts/acct1",
-                                             mroot / ".nexus/server/harness/claude/acct1"}) {
+            for (const fs::path& valid_oa : {mroot / ".nexus/server/harness/claude/emma",
+                                             mroot / ".nexus/harness/claude/emma"}) {
                 WallPolicySpec s = make_base_spec();
                 s.own_harness_home.clear();
                 s.own_account_home = valid_oa.string();
@@ -1931,31 +1947,60 @@ int main(int argc, char** argv) {
                 CHECK(carve_w != std::string::npos && unlink_d != std::string::npos && acct_d != std::string::npos);
                 CHECK(carve_w < unlink_d);
                 CHECK(unlink_d < acct_d);
+
+                if (valid_oa == mroot / ".nexus/server/harness/claude/emma") {
+                    const std::string c_oa = fs::weakly_canonical(valid_oa).generic_string();
+                    bool saw_ro_root = false;
+                    bool saw_rw_root = false;
+                    bool saw_rw_claude = false;
+                    bool saw_rw_cfg_claude = false;
+                    bool saw_rw_cfg_root = false;
+                    for (const auto& rule : pl.linux_plan.rules) {
+                        if (rule.path == c_oa) {
+                            if (rule.access == pl.linux_plan.handled_fs) saw_rw_root = true;
+                            else saw_ro_root = true;
+                        } else if (rule.path == c_oa + "/.claude" && rule.access == pl.linux_plan.handled_fs) {
+                            saw_rw_claude = true;
+                        } else if (rule.path == c_oa + "/.config/claude" && rule.access == pl.linux_plan.handled_fs) {
+                            saw_rw_cfg_claude = true;
+                        } else if (rule.path == c_oa + "/.config" && rule.access == pl.linux_plan.handled_fs) {
+                            saw_rw_cfg_root = true;
+                        }
+                    }
+                    CHECK(saw_ro_root && !saw_rw_root);
+                    CHECK(saw_rw_claude && saw_rw_cfg_claude && !saw_rw_cfg_root);
+                }
             }
 
             WallPolicySpec s = make_base_spec();
             s.own_harness_home.clear();
-            s.own_account_home = (mroot / ".nexus/accounts/acct1").string();
+            s.own_account_home = (mroot / ".nexus/server/harness/claude/emma").string();
             s.extra_write_dirs = {s.own_account_home};
 
-            // Sibling account acct2 and v1 ~/.nexus/server/accounts/acct1 refused on both OSes.
-            for (const fs::path& bad_rd : {mroot / ".nexus/accounts/acct2",
-                                           mroot / ".nexus/server/accounts/acct1"}) {
+            // Shared accounts/* and sibling harness paths refused on both OSes.
+            for (const fs::path& bad_rd : {mroot / ".nexus/accounts/acct1",
+                                           mroot / ".nexus/accounts/acct2",
+                                           mroot / ".nexus/server/accounts/acct1",
+                                           mroot / ".nexus/server/harness/claude/stella"}) {
                 WallPolicySpec s_sib = s;
                 s_sib.extra_read_dirs = {bad_rd.string()};
                 CHECK(!build_plan(s_sib, mac).ok());
                 CHECK(!build_plan(s_sib, lin).ok());
             }
 
-            // own_account_home == login_home, v1 ~/.nexus/server/accounts/*, or forbidden login_home/server paths refused.
+            // own_account_home == login_home, shared ~/.nexus/accounts/*, v1 ~/.nexus/server/accounts/*,
+            // account-named harness/<drv>/<acct>, or forbidden login_home/server paths refused.
             for (const fs::path& bad_oa : {mroot,
                                            mroot / "Library/LaunchAgents",
                                            mroot / ".aws",
                                            mroot / ".gnupg",
+                                           mroot / ".nexus/accounts/acct1",
                                            mroot / ".nexus/server/accounts/acct1",
+                                           mroot / ".nexus/server/harness/claude/acct1",
                                            mroot / ".nexus/server/store"}) {
                 fs::create_directories(bad_oa);
                 WallPolicySpec s_lh = make_base_spec();
+                s_lh.own_harness_home.clear();
                 s_lh.own_account_home = bad_oa.string();
                 s_lh.extra_write_dirs = {bad_oa.string()};
                 const WallPlan pm_lh = build_plan(s_lh, mac);
@@ -1965,7 +2010,7 @@ int main(int argc, char** argv) {
             }
 
             // Nested .ssh inside own_account_home refused closed on both OSes.
-            fs::create_directories(mroot / ".nexus/accounts/acct1/.ssh");
+            fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.ssh");
             const WallPlan pm_sec = build_plan(s, mac);
             CHECK(!pm_sec.ok() && has_refusal(pm_sec.refusals, "account_home_contains_secrets"));
             const WallPlan pl_sec = build_plan(s, lin);

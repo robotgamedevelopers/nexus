@@ -817,6 +817,103 @@ void PlatformWallEnforcer::wait_for_tmp_cleanup_for_test() const {
     if (stale_reaper_.joinable()) stale_reaper_.join();
 }
 
+void PlatformWallEnforcer::set_sibling_homes_provider(SiblingHomesProvider fn) {
+    std::lock_guard<std::mutex> lk(config_mu_);
+    sibling_homes_provider_ = std::move(fn);
+}
+
+void PlatformWallEnforcer::set_allowed_external_account_roots(std::vector<std::string> roots) {
+    static const char* const kDisallowedTopRoots[] = {
+        "/", "/Volumes", "/Users", "/home", "/tmp", "/private/tmp", "/var", "/private/var",
+    };
+    std::vector<std::string> cleaned;
+    for (const std::string& raw : roots) {
+        if (raw.empty() || raw[0] != '/' || raw == "/" || raw.find('\0') != std::string::npos) continue;
+        const std::string c = canonical_clean(raw);
+        if (c.empty() || c == "/") continue;
+        bool bad_top = false;
+        for (const char* top : kDisallowedTopRoots) {
+            if (fold_wall_path(c, true) == fold_wall_path(top, true)) {
+                bad_top = true;
+                break;
+            }
+        }
+        if (bad_top) continue;
+        if (std::find(cleaned.begin(), cleaned.end(), c) == cleaned.end()) {
+            cleaned.push_back(c);
+        }
+    }
+    std::lock_guard<std::mutex> lk(config_mu_);
+    allowed_external_account_roots_ = std::move(cleaned);
+}
+
+void PlatformWallEnforcer::populate_sibling_homes(std::string_view seat_name,
+                                                  std::vector<std::string>& out) const {
+    SiblingHomesProvider fn;
+    {
+        std::lock_guard<std::mutex> lk(config_mu_);
+        fn = sibling_homes_provider_;
+    }
+    if (!fn || seat_name.empty()) return;
+    const std::vector<std::string> raw_list = fn(seat_name);
+    for (const std::string& raw : raw_list) {
+        if (raw.empty() || raw[0] != '/' || raw == "/") continue;
+        if (raw.find('\0') != std::string::npos || raw.find('\n') != std::string::npos ||
+            raw.find('\r') != std::string::npos) {
+            continue;
+        }
+        const std::string c = canonical_clean(raw);
+        if (c.empty() || c == "/") continue;
+        if (std::find(out.begin(), out.end(), c) == out.end()) {
+            out.push_back(c);
+        }
+    }
+}
+
+bool PlatformWallEnforcer::is_allowed_external_account_home(const std::string& c_raw,
+                                                            const std::string& exp_unres) const {
+    if (c_raw.empty() || c_raw == "/" || exp_unres.empty() || exp_unres == "/") return false;
+    static const char* const kForbiddenSystemTrees[] = {
+        "/Applications", "/System", "/Library",
+        "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt",
+        "/proc", "/sys", "/dev",
+    };
+    static const char* const kNeverEncloseRoots[] = {
+        "/Volumes", "/Users", "/home", "/var", "/tmp", "/private/tmp", "/private/var",
+    };
+    const bool cf_raw = detect_path_case_fold(c_raw);
+    for (const char* sys_root : kForbiddenSystemTrees) {
+        const bool cf = cf_raw || detect_path_case_fold(sys_root);
+        if (overlaps_forbidden(c_raw, sys_root, cf) || overlaps_forbidden(exp_unres, sys_root, cf)) {
+            return false;
+        }
+    }
+    for (const char* top_root : kNeverEncloseRoots) {
+        const bool cf = cf_raw || detect_path_case_fold(top_root);
+        if (is_same_or_under(top_root, c_raw, cf) || is_same_or_under(top_root, exp_unres, cf)) {
+            return false;
+        }
+    }
+    std::vector<std::string> roots;
+    {
+        std::lock_guard<std::mutex> lk(config_mu_);
+        roots = allowed_external_account_roots_;
+    }
+    if (roots.empty()) return false;
+    for (const std::string& root_dir : roots) {
+        if (root_dir.empty() || root_dir == "/") continue;
+        const bool cf = cf_raw || detect_path_case_fold(root_dir);
+        const std::string f_root = fold_wall_path(root_dir, cf);
+        const std::string f_raw = fold_wall_path(c_raw, cf);
+        const std::string f_exp = fold_wall_path(exp_unres, cf);
+        if (f_raw != f_root && f_exp != f_root &&
+            is_same_or_under_raw(f_raw, f_root) && is_same_or_under_raw(f_exp, f_root)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void PlatformWallEnforcer::schedule_tmp_cleanup(const std::set<std::string>& live_seats) {
     if (state_dir_.empty()) return;
     stop_reaper_.store(true, std::memory_order_release);
@@ -1013,15 +1110,12 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
             return Status{Code::invalid, 0, "wall refused: invalid seat_name for state_dir path: " + raw_label};
         }
         const std::string f_seat = case_fold ? ascii_lower(seat_name) : seat_name;
-        bool ok = is_same_or_under_raw(f_path, f_state + "/work/" + f_seat) ||
-                  is_same_or_under_raw(f_path, f_state + "/tmp/" + f_seat) ||
-                  is_same_or_under_raw(f_path, f_state + "/ais/" + f_seat) ||
-                  is_same_or_under_raw(f_path, f_state + "/server/ais/" + f_seat + "/memory") ||
-                  (!is_write && is_same_or_under_raw(f_path, f_state + "/mcp/" + f_seat));
-        if (!ok && !own_account.empty() && is_valid_single_segment(own_account)) {
-            const std::string f_acct = case_fold ? ascii_lower(own_account) : own_account;
-            ok = is_same_or_under_raw(f_path, f_state + "/accounts/" + f_acct);
-        }
+        (void)own_account;
+        const bool ok = is_same_or_under_raw(f_path, f_state + "/work/" + f_seat) ||
+                        is_same_or_under_raw(f_path, f_state + "/tmp/" + f_seat) ||
+                        is_same_or_under_raw(f_path, f_state + "/ais/" + f_seat) ||
+                        is_same_or_under_raw(f_path, f_state + "/server/ais/" + f_seat + "/memory") ||
+                        (!is_write && is_same_or_under_raw(f_path, f_state + "/mcp/" + f_seat));
         if (!ok) {
             return Status{Code::invalid, 0,
                           "wall refused: path inside state_dir is outside seat allow-list: " + raw_label};
@@ -1045,34 +1139,25 @@ Status PlatformWallEnforcer::check_policy_state_dir_allowlist(const wall::WallPo
     Status s = check_state_dir_allowlist(pspec.seat_name, c_path, raw_label, own_account, state_case_fold_, is_write);
     if (s.ok()) return s;
 
-    // Never trust arbitrary pspec.own_account_home under state_dir (accounts/<own_account> is already
-    // handled by check_state_dir_allowlist). Only verified harness/<driver>/<seat_or_account> subtrees
-    // for a driver policy are permitted here.
+    (void)own_account;
     const std::string f_state = fold_wall_path(canonical_clean(state_dir_), state_case_fold_);
-    if (f_state.empty() || c_path.empty()) return s;
+    if (f_state.empty() || c_path.empty() || !is_valid_single_segment(pspec.seat_name)) return s;
     const std::string c_own_harn = fold_wall_path(canonical_clean(pspec.own_harness_home), state_case_fold_);
     const std::string c_own_acct = fold_wall_path(canonical_clean(pspec.own_account_home), state_case_fold_);
+    const std::string f_seat = state_case_fold_ ? ascii_lower(pspec.seat_name) : pspec.seat_name;
 
     std::vector<std::string> allowed_harness_roots;
     for (const char* raw_drv : {"claude", "codex", "antigravity", "grok", "muse"}) {
         const std::string drv = state_case_fold_ ? ascii_lower(raw_drv) : std::string(raw_drv);
-        if (!c_own_harn.empty() && is_valid_single_segment(pspec.seat_name)) {
-            const std::string f_seat = state_case_fold_ ? ascii_lower(pspec.seat_name) : pspec.seat_name;
-            const std::string suffix = "/harness/" + drv + "/" + f_seat;
-            if (c_own_harn.size() > suffix.size() &&
-                c_own_harn.compare(c_own_harn.size() - suffix.size(), suffix.size(), suffix) == 0) {
-                allowed_harness_roots.push_back(f_state + suffix);
-                allowed_harness_roots.push_back(f_state + "/server" + suffix);
-            }
-        }
-        if (!c_own_acct.empty() && !own_account.empty() && is_valid_single_segment(own_account)) {
-            const std::string f_acct = state_case_fold_ ? ascii_lower(own_account) : own_account;
-            for (const std::string& cand : {f_state + "/harness/" + drv + "/" + f_acct,
-                                            f_state + "/server/harness/" + drv + "/" + f_acct}) {
-                if (c_own_acct == cand) {
-                    allowed_harness_roots.push_back(cand);
-                }
-            }
+        const std::string suffix = "/harness/" + drv + "/" + f_seat;
+        const bool harn_matches =
+            !c_own_harn.empty() && c_own_harn.size() > suffix.size() &&
+            c_own_harn.compare(c_own_harn.size() - suffix.size(), suffix.size(), suffix) == 0;
+        const bool acct_matches =
+            !c_own_acct.empty() && (c_own_acct == f_state + suffix || c_own_acct == f_state + "/server" + suffix);
+        if (harn_matches || acct_matches) {
+            allowed_harness_roots.push_back(f_state + suffix);
+            allowed_harness_roots.push_back(f_state + "/server" + suffix);
         }
     }
     if (allowed_harness_roots.empty()) return s;
@@ -1183,6 +1268,14 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
             if (is_write && overlaps_forbidden(c, ch, ch_fold)) {
                 return Status{Code::invalid, 0,
                               "wall refused: write path overlaps supervisor core home: " + raw};
+            }
+        }
+        for (const std::string& sib : pspec.sibling_homes) {
+            if (sib.empty()) continue;
+            const bool sib_fold = path_fold || detect_path_case_fold(sib);
+            if (is_same_or_under(c, sib, sib_fold) || (is_write && overlaps_forbidden(c, sib, sib_fold))) {
+                return Status{Code::invalid, 0,
+                              "wall refused: path overlaps sibling AI directory: " + raw};
             }
         }
         if (is_write) {
@@ -1450,6 +1543,7 @@ Status PlatformWallEnforcer::build_job_policy(const jobs::WallSpec& spec,
 #else
     (void)inherit_environment;
 #endif
+    populate_sibling_homes(out_pspec.seat_name, out_pspec.sibling_homes);
     collect_core_homes(out_pspec.core_root, out_pspec.login_home, canonical_clean(state_dir_), {},
                        out_pspec.caller_env, out_pspec.deny_dirs);
     return validate_policy_paths(out_pspec, {});
@@ -1545,6 +1639,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
     // Never fall back to session_id for own_harness_home: empty ai_name leaves own_harness_home empty.
     pspec.own_harness_home = seat_harness_home(pspec.login_home, scfg.harness, scfg.ai_name);
+    populate_sibling_homes(pspec.seat_name, pspec.sibling_homes);
     pspec.extra_read_dirs = scfg.read_dirs;
     if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {
         pspec.extra_write_dirs.push_back(scfg.memory_dir);
@@ -1576,46 +1671,17 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         if (!c_ai.empty() && overlaps_forbidden(c_raw, c_ai)) {
             return drivers::Status::refused("wall refused: account_home cannot equal or overlap project_dir");
         }
+        for (const std::string& sib : pspec.sibling_homes) {
+            if (sib.empty()) continue;
+            const bool sib_cf = detect_path_case_fold(c_raw) || detect_path_case_fold(sib);
+            if (overlaps_forbidden(c_raw, sib, sib_cf) || overlaps_forbidden(exp_acct_unres, sib, sib_cf)) {
+                return drivers::Status::refused("wall refused: account_home overlaps sibling AI directory");
+            }
+        }
 
         std::string auto_parent_root;
         std::vector<std::string> auto_segments;
         bool matched_managed_home = false;
-        auto check_accounts_root = [&](const std::string& base_parent, const std::string& sub_name) -> drivers::Status {
-            if (base_parent.empty()) return drivers::Status::ok();
-            const std::string accts_root = base_parent + "/" + sub_name;
-            const bool cf = state_case_fold_ || detect_path_case_fold(c_raw) || detect_path_case_fold(base_parent);
-            if (!is_same_or_under(c_raw, accts_root, cf)) return drivers::Status::ok();
-            const std::string f_raw = fold_macos_firmlink(c_raw);
-            const std::string f_accts = fold_macos_firmlink(accts_root);
-            if (f_raw.size() <= f_accts.size() + 1) {
-                return drivers::Status::refused("wall refused: account_home cannot be accounts root");
-            }
-            const std::string seg = f_raw.substr(f_accts.size() + 1);
-            if (!is_valid_single_segment(seg)) {
-                return drivers::Status::refused("wall refused: invalid account segment under accounts/: " + seg);
-            }
-            if (scfg.account.empty() || !is_valid_single_segment(scfg.account)) {
-                return drivers::Status::refused(
-                    "wall refused: account_home under accounts/ requires a valid non-empty session account");
-            }
-            const bool acct_eq = cf ? (ascii_lower(seg) == ascii_lower(scfg.account)) : (seg == scfg.account);
-            if (!acct_eq) {
-                return drivers::Status::refused(
-                    "wall refused: account_home under accounts/ does not match session account");
-            }
-            auto_parent_root = base_parent;
-            auto_segments = {sub_name, seg};
-            matched_managed_home = true;
-            return drivers::Status::ok();
-        };
-        if (auto st = check_accounts_root(c_state, "accounts"); !st.is_ok()) return st;
-        if (!c_lh.empty()) {
-            if (auto st = check_accounts_root(c_lh + "/.nexus", "accounts"); !st.is_ok()) return st;
-        }
-        if (!c_real_lh.empty() && c_real_lh != c_lh) {
-            if (auto st = check_accounts_root(c_real_lh + "/.nexus", "accounts"); !st.is_ok()) return st;
-        }
-
         auto check_harness_root = [&](const std::string& base_parent, const std::string& sub_name) -> drivers::Status {
             if (base_parent.empty()) return drivers::Status::ok();
             const std::string harn_root = base_parent + "/" + sub_name;
@@ -1642,13 +1708,12 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
             if (!drv_eq) {
                 return drivers::Status::refused("wall refused: harness account_home driver mismatch");
             }
-            const bool match_seat = !scfg.ai_name.empty() &&
-                                    (cf ? (ascii_lower(leaf_seg) == ascii_lower(scfg.ai_name)) : (leaf_seg == scfg.ai_name));
-            const bool match_acct = !scfg.account.empty() &&
-                                    (cf ? (ascii_lower(leaf_seg) == ascii_lower(scfg.account)) : (leaf_seg == scfg.account));
-            if (!match_seat && !match_acct) {
+            const bool match_seat =
+                !scfg.ai_name.empty() && is_valid_single_segment(scfg.ai_name) &&
+                (cf ? (ascii_lower(leaf_seg) == ascii_lower(scfg.ai_name)) : (leaf_seg == scfg.ai_name));
+            if (!match_seat) {
                 return drivers::Status::refused(
-                    "wall refused: harness account_home does not match seat or account");
+                    "wall refused: harness account_home must match this AI seat");
             }
             auto_parent_root = base_parent;
             auto_segments = {sub_name, drv_seg, leaf_seg};
@@ -1656,11 +1721,16 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
             return drivers::Status::ok();
         };
         if (auto st = check_harness_root(c_state, "harness"); !st.is_ok()) return st;
+        if (!c_state.empty()) {
+            if (auto st = check_harness_root(c_state + "/server", "harness"); !st.is_ok()) return st;
+        }
         if (!c_lh.empty()) {
             if (auto st = check_harness_root(c_lh + "/.nexus/server", "harness"); !st.is_ok()) return st;
+            if (auto st = check_harness_root(c_lh + "/.nexus", "harness"); !st.is_ok()) return st;
         }
         if (!c_real_lh.empty() && c_real_lh != c_lh) {
             if (auto st = check_harness_root(c_real_lh + "/.nexus/server", "harness"); !st.is_ok()) return st;
+            if (auto st = check_harness_root(c_real_lh + "/.nexus", "harness"); !st.is_ok()) return st;
         }
 
         if (!matched_managed_home) {
@@ -1669,7 +1739,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
                 (is_same_or_under(c_raw, c_state, cf_state) ||
                  is_same_or_under(exp_acct_unres, c_state, cf_state))) {
                 return drivers::Status::refused(
-                    "wall refused: account_home inside state_dir must be accounts/<own_account> or harness/<driver>/<seat>");
+                    "wall refused: account_home inside state_dir must be harness/<driver>/<seat>");
             }
             for (const std::string& lh_root : {c_lh, c_real_lh}) {
                 if (lh_root.empty()) continue;
@@ -1677,8 +1747,13 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
                 if (is_same_or_under(c_raw, lh_root, cf_lh) ||
                     is_same_or_under(exp_acct_unres, lh_root, cf_lh)) {
                     return drivers::Status::refused(
-                        "wall refused: account_home inside login_home must be a managed .nexus accounts or harness path");
+                        "wall refused: account_home inside login_home must be harness/<driver>/<seat>");
                 }
+            }
+            if (!is_allowed_external_account_home(c_raw, exp_acct_unres)) {
+                return drivers::Status::refused(
+                    "wall refused: external account_home is outside allowed external account roots: " +
+                    scfg.account_home);
             }
         }
 
@@ -1712,15 +1787,77 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         if (Status ats = ensure_owned_0700_subdir(c_acct, "tmp", true, acct_tmp_canon); !ats.ok()) {
             return drivers::Status::refused(ats.what);
         }
-        if (scfg.harness == drivers::Harness::Grok) {
-            std::string grok_dir_canon;
-            if (Status gs = ensure_owned_0700_subdir(c_acct, ".grok", false, grok_dir_canon); !gs.ok()) {
-                return drivers::Status::refused(gs.what);
+        std::string cache_canon;
+        if (Status cs = ensure_owned_0700_subdir(c_acct, ".cache", false, cache_canon); !cs.ok()) {
+            return drivers::Status::refused(cs.what);
+        }
+        std::string local_canon;
+        if (Status ls = ensure_owned_0700_subdir(c_acct, ".local", false, local_canon); !ls.ok()) {
+            return drivers::Status::refused(ls.what);
+        }
+        std::string local_share_canon;
+        if (Status lss = ensure_owned_0700_subdir(local_canon, "share", false, local_share_canon); !lss.ok()) {
+            return drivers::Status::refused(lss.what);
+        }
+        std::string local_state_canon;
+        if (Status lts = ensure_owned_0700_subdir(local_canon, "state", false, local_state_canon); !lts.ok()) {
+            return drivers::Status::refused(lts.what);
+        }
+        std::string room_canon;
+        if (Status rs = ensure_owned_0700_subdir(c_acct, "room", false, room_canon); !rs.ok()) {
+            return drivers::Status::refused(rs.what);
+        }
+        std::string cfg_canon;
+        if (Status cfs = ensure_owned_0700_subdir(c_acct, ".config", false, cfg_canon); !cfs.ok()) {
+            return drivers::Status::refused(cfs.what);
+        }
+        const std::string hname_str(drivers::harness_name(scfg.harness));
+        if (is_valid_single_segment(hname_str)) {
+            std::string hcfg_canon;
+            if (Status hcs = ensure_owned_0700_subdir(cfg_canon, hname_str, false, hcfg_canon); !hcs.ok()) {
+                return drivers::Status::refused(hcs.what);
             }
-            std::string grok_tmp_canon;
-            if (Status gts = ensure_owned_0700_subdir(grok_dir_canon, "tmp", true, grok_tmp_canon); !gts.ok()) {
-                return drivers::Status::refused(gts.what);
+        }
+        switch (scfg.harness) {
+            case drivers::Harness::Claude: {
+                std::string cl_canon;
+                if (Status s = ensure_owned_0700_subdir(c_acct, ".claude", false, cl_canon); !s.ok()) {
+                    return drivers::Status::refused(s.what);
+                }
+                break;
             }
+            case drivers::Harness::Codex: {
+                std::string cx_canon;
+                if (Status s = ensure_owned_0700_subdir(c_acct, ".codex", false, cx_canon); !s.ok()) {
+                    return drivers::Status::refused(s.what);
+                }
+                break;
+            }
+            case drivers::Harness::Antigravity: {
+                std::string gm_canon;
+                if (Status s = ensure_owned_0700_subdir(c_acct, ".gemini", false, gm_canon); !s.ok()) {
+                    return drivers::Status::refused(s.what);
+                }
+                std::string gm_cfg_canon;
+                if (Status s = ensure_owned_0700_subdir(cfg_canon, "gemini", false, gm_cfg_canon); !s.ok()) {
+                    return drivers::Status::refused(s.what);
+                }
+                break;
+            }
+            case drivers::Harness::Grok: {
+                std::string grok_dir_canon;
+                if (Status gs = ensure_owned_0700_subdir(c_acct, ".grok", false, grok_dir_canon); !gs.ok()) {
+                    return drivers::Status::refused(gs.what);
+                }
+                std::string grok_tmp_canon;
+                if (Status gts = ensure_owned_0700_subdir(grok_dir_canon, "tmp", true, grok_tmp_canon); !gts.ok()) {
+                    return drivers::Status::refused(gts.what);
+                }
+                break;
+            }
+            case drivers::Harness::Muse:
+            case drivers::Harness::Mock:
+                break;
         }
 #else
         (void)exp_acct_unres;

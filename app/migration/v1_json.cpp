@@ -704,20 +704,23 @@ Status parse_v1_ais_json(std::string_view text, V1Registry& reg) {
     return Status::Ok();
 }
 
-Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
-    // Match canonical_vault_secret_name (handover.cpp): fold ASCII case and
-    // . / - / _ together so two accounts can neither alias on a
-    // case-insensitive filesystem nor share one ACCT_<ACCOUNT>_* vault entry.
-    auto fold_account_key = [](std::string_view name) {
-        std::string out;
-        out.reserve(name.size());
-        for (unsigned char c : name) {
+std::string canonical_vault_secret_name(std::string_view account, std::string_view what) {
+    std::string out = "ACCT_";
+    auto append_norm = [&](std::string_view sv) {
+        for (unsigned char c : sv) {
             if (c >= 'a' && c <= 'z') out.push_back(static_cast<char>(c - 'a' + 'A'));
             else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(static_cast<char>(c));
             else out.push_back('_');
         }
-        return out;
     };
+    append_norm(account);
+    out.push_back('_');
+    append_norm(what);
+    if (out.size() > 120) out.resize(120);
+    return out;
+}
+
+Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
     std::map<std::string, const V1Account*> acc_map;
     std::map<std::string, std::string> acc_folded_to_name;
     for (const V1Account& a : reg.accounts) {
@@ -733,7 +736,7 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
         if (!acc_map.emplace(a.name, &a).second) {
             return Status::Refused("accounts.json: duplicate account \"" + a.name + "\"");
         }
-        const std::string folded_name = fold_account_key(a.name);
+        const std::string folded_name = canonical_vault_secret_name(a.name, "verified-claude.json");
         if (const auto [it, inserted] = acc_folded_to_name.emplace(folded_name, a.name); !inserted) {
             return Status::Refused("accounts.json: account \"" + a.name +
                                    "\" collides with \"" + it->second +

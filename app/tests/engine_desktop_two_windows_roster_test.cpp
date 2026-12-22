@@ -280,6 +280,7 @@ void run_two_windows_roster_test(const char* repo_root) {
         const fs::path gamma_work = state.path / "ais" / "gamma";
         fs::create_directories(gamma_work);
         gamma_cfg.project_dir = gamma_work.string();
+        gamma_cfg.account_home = (state.path / "harness" / "claude" / "gamma").string();
         check(server.drivers().create_or_update_session(gamma_cfg).is_ok(),
               "register gamma driver session");
         check(server.cursor_engine().register_session("gamma", gamma_sid, true).is_ok(),

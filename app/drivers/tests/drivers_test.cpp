@@ -2864,6 +2864,51 @@ void test_codex_generated_image_staging_and_adapter() {
         CHECK(!handler.handle_item(item_obj("sy3", "completed", "", png_1x1_b64),
                                    CodexImageScope{sym_cwd.string(), home.string(), {}}).has_value());
         CHECK(!fs::exists(outside_inc / "generated"));
+
+        const fs::path outside_sec_dir = tmp.path / "outside-secrets";
+        fs::create_directories(outside_sec_dir);
+        const fs::path outside_sec_img = outside_sec_dir / "secret.png";
+        write_bytes_file(outside_sec_img, png_1x1);
+
+        // Directory symlink at <account_home>/generated_images -> outside_sec_dir must be refused
+        // whether saved_path names the symlinked path or the resolved target path directly.
+        const fs::path bad_home1 = tmp.path / "acct-sym-gen";
+        fs::create_directories(bad_home1);
+        fs::create_symlink(outside_sec_dir, bad_home1 / "generated_images");
+        const CodexImageScope bad_scope1{cwd.string(), bad_home1.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy4", "completed", (bad_home1 / "generated_images/secret.png").string(), ""),
+                                   bad_scope1).has_value());
+        CHECK(!handler.handle_item(item_obj("sy5", "completed", outside_sec_img.string(), ""),
+                                   bad_scope1).has_value());
+
+        // Directory symlink at <account_home>/.codex/generated_images -> outside_sec_dir must be refused.
+        const fs::path bad_home2 = tmp.path / "acct-sym-codex-gen";
+        fs::create_directories(bad_home2 / ".codex");
+        fs::create_symlink(outside_sec_dir, bad_home2 / ".codex" / "generated_images");
+        const CodexImageScope bad_scope2{cwd.string(), bad_home2.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy6", "completed",
+                                            (bad_home2 / ".codex/generated_images/secret.png").string(), ""),
+                                   bad_scope2).has_value());
+        CHECK(!handler.handle_item(item_obj("sy7", "completed", outside_sec_img.string(), ""),
+                                   bad_scope2).has_value());
+
+        // Directory symlink at <account_home>/.codex -> outside_dir_with_gen must be refused.
+        const fs::path outside_codex_tree = tmp.path / "outside-codex-tree";
+        fs::create_directories(outside_codex_tree / "generated_images");
+        write_bytes_file(outside_codex_tree / "generated_images" / "secret2.png", png_1x1);
+        const fs::path bad_home3 = tmp.path / "acct-sym-dotcodex";
+        fs::create_directories(bad_home3);
+        fs::create_symlink(outside_codex_tree, bad_home3 / ".codex");
+        const CodexImageScope bad_scope3{cwd.string(), bad_home3.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy8", "completed",
+                                            (bad_home3 / ".codex/generated_images/secret2.png").string(), ""),
+                                   bad_scope3).has_value());
+
+        // Symlinked account_home leaf itself must be refused.
+        const fs::path sym_acct_leaf = tmp.path / "acct-leaf-link";
+        fs::create_symlink(home, sym_acct_leaf);
+        const CodexImageScope bad_scope4{cwd.string(), sym_acct_leaf.string(), {}};
+        CHECK(!handler.handle_item(item_obj("sy9", "completed", gen_file.string(), ""), bad_scope4).has_value());
     }
 #endif
 
