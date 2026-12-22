@@ -272,6 +272,8 @@ struct Bench {
         cfg.harness = Harness::Grok;
         cfg.binary = "/opt/synthetic/grok";
         cfg.project_dir = "/srv/row09/project";
+        // v2 starts Grok only with an isolated account home (app/drivers/wall_spec.cpp); synthetic, as row-03's.
+        cfg.account_home = "/srv/row09/accounts/grok";
         SETUP(mgr->create_or_update_session(cfg).is_ok(), kase + ": Grok session is created");
         const Status started = mgr->start_driver(kSession);
         SETUP(started.is_ok(), kase + ": Grok driver starts on the mock harness: " + started.message());
