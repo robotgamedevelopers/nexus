@@ -323,7 +323,8 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
 
     if (need_compact) {
         // Optional post-commit auto-compaction failure never invalidates an already-durable transaction commit.
-        (void)store_.compact();
+        // With a compaction runner set, the snapshot is built off this thread (compaction.cpp).
+        (void)store_.auto_compact();
     }
     return Status::ok();
 }
@@ -412,6 +413,11 @@ Status Store::close() {
     std::lock_guard<std::mutex> g(mu_);
     if (closed_) {
         return Status::ok();
+    }
+    if (compaction_ != nullptr) {
+        // A build never takes the store's lock: ask it to stop and let it end before the files are let go.
+        if (!compaction_->abandon()) compaction_->wait_until_not_building();
+        compaction_.reset();
     }
     closed_ = true;
     watchers_.clear();
@@ -573,6 +579,9 @@ Status Store::compact() {
     }
     if (opts_.read_only) {
         return Status::refused("store " + dir_ + " is read-only");
+    }
+    if (!reclaim_compaction_unlocked()) {
+        return Status::refused("store " + dir_ + ": a compaction is already running");
     }
     if (lock_ != nullptr) {
         Status al = lock_->alive();

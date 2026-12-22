@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/store_compaction.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
@@ -2106,6 +2107,13 @@ Status UnifiedServerEngine::open_components(
     }
     default_async_conn_ = created_jobs->open_connection(0);
     active_async_conn_ = default_async_conn_;
+    // A commit past the store's compaction threshold builds the snapshot on a worker, never on this loop.
+    store_->set_compaction_runner(make_store_compaction_runner(
+        [this] { return shared_async_jobs(); }, default_async_conn_,
+        [this] { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; }, *store_,
+        [](const store::Status& st) {
+            if (!st.is_ok()) std::fprintf(stderr, "nexus engine: store compaction: %s\n", st.message().c_str());
+        }));
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);

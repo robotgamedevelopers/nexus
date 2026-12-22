@@ -40,6 +40,7 @@ public:
         SplitWrite,
         IgnoreMidCorrupt,
         AcceptBadMajor,
+        DropCompactionTail,  // publish_compaction writes an empty log, as an in-line compaction's swap does
     };
 
     struct Batch {
@@ -67,7 +68,23 @@ public:
     Status commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
                         ByteSpan payload);
     Status compact(std::uint64_t seq, std::uint16_t min_reader_major, ByteSpan payload);
-    void close() { log_.reset(); open_ = false; }
+    void close() { log_.reset(); open_ = false; clear_compaction_mark(); }
+
+    // Compaction off the owner's thread (compaction.cpp).
+    // Marks the durable end of the log; every batch committed after it is also kept in memory as the tail.
+    Status mark_compaction(std::uint64_t& seq, std::uint64_t& log_bytes);
+    void clear_compaction_mark() { marked_ = false; mark_seq_ = 0; tail_.clear(); }
+    bool compaction_marked() const { return marked_; }
+    std::uint64_t max_payload() const { return max_payload_; }
+    // Any thread, no Journal: the snapshot and the batches in the log's first log_bytes bytes, checked as open checks
+    // them, with the batches the snapshot already holds left out.
+    static Status read_compaction_base(Fs& fs, const std::string& dir, std::uint16_t reader_major,
+                                       std::uint64_t log_bytes, Recovery& out);
+    // Any thread, no Journal: writes the snapshot of the state at seq to snapshot.tmp, synced.
+    static Status write_snapshot_tmp(Fs& fs, const std::string& dir, std::uint64_t seq,
+                                     std::uint16_t min_reader_major, ByteSpan payload);
+    // Owner thread: snapshot.tmp (the state at the marked seq) becomes the snapshot, and the tail the new log.
+    Status publish_compaction(std::uint64_t seq);
 
     void set_max_payload_for_test(std::uint64_t n) { max_payload_ = n; }
     std::uint64_t last_seq() const { return last_seq_; }
@@ -100,6 +117,10 @@ private:
     std::uint64_t durable_bytes_ = 0;
     std::uint64_t max_payload_ = kMaxPayloadBytes;
     Bytes batch_scratch_;
+
+    bool marked_ = false;
+    std::uint64_t mark_seq_ = 0;
+    Bytes tail_;
 };
 
 } // namespace nexus::app::store

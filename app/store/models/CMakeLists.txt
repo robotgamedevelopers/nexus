@@ -48,3 +48,19 @@ app_store_tlc(app_store_tlc_trace_faulty_watch AppStoreTrace AppStoreTrace.cfg i
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY watchbefore)
 app_store_tlc(app_store_tlc_trace_faulty_ignoremid AppStoreTrace AppStoreTrace.cfg invariant PROPERTY Matches NODEADLOCK
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY ignoremid)
+
+# Compaction off the owner's thread (compaction.cpp): the protocol, its reversed witnesses, and the code bound to it.
+app_store_tlc(app_store_tlc_compaction AppStoreCompaction AppStoreCompaction.cfg pass NODEADLOCK)
+app_store_tlc(app_store_tlc_compaction_droptail AppStoreCompaction witnesses/WAppStoreCompactionDropTail.cfg invariant
+              PROPERTY NoAckedLost NODEADLOCK)
+app_store_tlc(app_store_tlc_compaction_keepfloor AppStoreCompaction witnesses/WAppStoreCompactionKeepFloor.cfg invariant
+              PROPERTY NoAckedLost NODEADLOCK)
+app_store_tlc(app_store_tlc_compaction_earlyreclaim AppStoreCompaction witnesses/WAppStoreCompactionEarlyReclaim.cfg
+              invariant PROPERTY OneWriter NODEADLOCK)
+foreach(seed 1 2 3)
+    app_store_tlc(app_store_tlc_compaction_trace_${seed} AppStoreCompactionTrace AppStoreCompactionTrace.cfg pass
+                  WALK app_store_compaction_walk DATA AppStoreCompactionTraceData SEED ${seed} STEPS 150)
+endforeach()
+app_store_tlc(app_store_tlc_compaction_trace_faulty_droptail AppStoreCompactionTrace AppStoreCompactionTrace.cfg invariant
+              PROPERTY Matches NODEADLOCK
+              WALK app_store_compaction_walk DATA AppStoreCompactionTraceData SEED 1 STEPS 150 FAULTY droptail)

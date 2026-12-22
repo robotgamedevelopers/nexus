@@ -513,6 +513,7 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     durable_seq_ = seq;
     log_bytes_ += batch_scratch_.size();
     durable_bytes_ = log_bytes_;
+    if (marked_) tail_.insert(tail_.end(), batch_scratch_.begin(), batch_scratch_.end());
     return Status::ok();
 }
 
@@ -580,6 +581,182 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
     }
     log_bytes_ = opened_size;
     durable_bytes_ = opened_size;
+    return Status::ok();
+}
+
+// ---- Compaction off the owner's thread (store's compaction.cpp holds the design) ----
+
+Status Journal::mark_compaction(std::uint64_t& seq, std::uint64_t& log_bytes) {
+    Status cw = check_writable();
+    if (!cw.is_ok()) return cw;
+    if (marked_) {
+        return Status::refused("journal " + dir_ + ": a compaction is already marked");
+    }
+    marked_ = true;
+    mark_seq_ = durable_seq_;
+    tail_.clear();
+    seq = durable_seq_;
+    log_bytes = durable_bytes_;
+    return Status::ok();
+}
+
+Status Journal::read_compaction_base(Fs& fs, const std::string& dir, std::uint16_t reader_major,
+                                     std::uint64_t log_bytes, Recovery& out) {
+    out = Recovery{};
+    std::vector<std::string> names;
+    Status ls = fs.list(dir, names);
+    if (!ls.is_ok()) return ls;
+
+    if (has_name(names, "snapshot")) {
+        Bytes snap;
+        Status rs = fs.read_whole(dir + "/snapshot", snap);
+        if (!rs.is_ok()) return rs;
+        if (snap.size() < kSnapshotHeaderBytes) {
+            return Status::failed("compaction of " + dir + ": snapshot header truncated");
+        }
+        const ParsedHeader sh = parse_header(snap.data(), kSnapshotMagic);
+        if (!sh.header_ok || sh.min_reader_major > reader_major ||
+            snap.size() != kSnapshotHeaderBytes + sh.payload_bytes) {
+            return Status::failed("compaction of " + dir + ": snapshot header does not check");
+        }
+        const ByteSpan body(snap.data() + kSnapshotHeaderBytes, sh.payload_bytes);
+        if (crc32c(body) != sh.payload_crc) {
+            return Status::failed("compaction of " + dir + ": snapshot payload CRC mismatch");
+        }
+        out.snapshot_seq = sh.seq;
+        out.snapshot_min_reader_major = sh.min_reader_major;
+        out.snapshot_payload.assign(body.begin(), body.end());
+    }
+
+    Bytes log;
+    if (has_name(names, "log")) {
+        Status rl = fs.read_whole(dir + "/log", log);
+        if (!rl.is_ok()) return rl;
+    }
+    // The log only grows past the mark while the compaction is marked: its first log_bytes bytes are what the
+    // store had when it began.
+    if (log.size() < log_bytes) {
+        return Status::failed("compaction of " + dir + ": log is " + std::to_string(log.size()) +
+                              " bytes, shorter than the " + std::to_string(log_bytes) + " marked");
+    }
+    std::size_t pos = 0;
+    std::uint64_t expected_seq = 0;
+    while (pos < log_bytes) {
+        if (log_bytes - pos < kBatchHeaderBytes) {
+            return Status::failed("compaction of " + dir + ": marked log ends inside a batch header");
+        }
+        const ParsedHeader bh = parse_header(log.data() + pos, kBatchMagic);
+        if (!bh.header_ok || bh.min_reader_major > reader_major || bh.seq == 0 ||
+            (expected_seq != 0 && bh.seq != expected_seq + 1) ||
+            bh.payload_bytes > log_bytes - pos - kBatchHeaderBytes) {
+            return Status::failed("compaction of " + dir + ": marked log does not check at byte " +
+                                  std::to_string(pos));
+        }
+        const ByteSpan body(log.data() + pos + kBatchHeaderBytes, bh.payload_bytes);
+        if (crc32c(body) != bh.payload_crc) {
+            return Status::failed("compaction of " + dir + ": batch " + std::to_string(bh.seq) + " CRC mismatch");
+        }
+        expected_seq = bh.seq;
+        if (bh.seq > out.snapshot_seq) {
+            if (out.batches.empty() && bh.seq != out.snapshot_seq + 1) {
+                return Status::failed("compaction of " + dir + ": log skips from snapshot seq " +
+                                      std::to_string(out.snapshot_seq) + " to " + std::to_string(bh.seq));
+            }
+            Batch b;
+            b.seq = bh.seq;
+            b.format_major = bh.format_major;
+            b.min_reader_major = bh.min_reader_major;
+            b.op_count = bh.aux;
+            b.payload.assign(body.begin(), body.end());
+            out.batches.push_back(std::move(b));
+        }
+        pos += kBatchHeaderBytes + bh.payload_bytes;
+    }
+    return Status::ok();
+}
+
+Status Journal::write_snapshot_tmp(Fs& fs, const std::string& dir, std::uint64_t seq,
+                                   std::uint16_t min_reader_major, ByteSpan payload) {
+    const std::string tmp = dir + "/snapshot.tmp";
+    Status wn = fs.write_new(tmp, encode_snapshot(seq, min_reader_major, payload));
+    if (!wn.is_ok()) (void)fs.remove(tmp);
+    return wn;
+}
+
+Status Journal::publish_compaction(std::uint64_t seq) {
+    // Every step below leaves files that open recovers to the same records: the old log keeps every batch until the
+    // new snapshot is durable, and the tail (the batches after seq) is durable as log.new before it replaces the log.
+    Status cw = check_writable();
+    if (!cw.is_ok()) {
+        clear_compaction_mark();
+        return cw;
+    }
+    if (!marked_ || mark_seq_ != seq) {
+        return Status::refused("journal " + dir_ + ": no compaction is marked at seq " + std::to_string(seq));
+    }
+    Bytes tail;
+    tail.swap(tail_);
+    const std::uint64_t last = durable_seq_;
+    clear_compaction_mark();
+    if (fault_ == Fault::DropCompactionTail) tail.clear();  // test-only: the trace walk's reversed witness
+
+    Status size = check_log_size();
+    if (!size.is_ok()) {
+        (void)fs_.remove(path("snapshot.tmp"));
+        return size;
+    }
+    // 1. The snapshot at seq replaces the old one. The old log still holds every batch.
+    Status rn = fs_.rename(path("snapshot.tmp"), path("snapshot"));
+    if (!rn.is_ok()) {
+        (void)fs_.remove(path("snapshot.tmp"));
+        return rn;
+    }
+    Status sd1 = fs_.sync_dir(dir_);
+    if (!sd1.is_ok()) return sd1;
+
+    // 2. The batches committed after seq, durable beside the log.
+    Status ln = fs_.write_new(path("log.new"), tail);
+    if (!ln.is_ok()) {
+        (void)fs_.remove(path("log.new"));
+        return ln;
+    }
+    // 3. The floor names the old log's length: it goes, durably, before the log it names is replaced.
+    if (has_floor_) {
+        Status removed = fs_.remove(floor_path_);
+        if (!removed.is_ok()) return removed;
+        has_floor_ = false;
+    }
+    Status sd2 = fs_.sync_dir(dir_);
+    if (!sd2.is_ok()) return sd2;
+
+    // 4. The tail becomes the log.
+    log_.reset();
+    Status rl = fs_.rename(path("log.new"), path("log"));
+    if (!rl.is_ok()) {
+        failed_ = true;
+        return rl;
+    }
+    Status sd3 = fs_.sync_dir(dir_);
+    if (!sd3.is_ok()) {
+        failed_ = true;
+        return sd3;
+    }
+    std::uint64_t opened_size = 0;
+    Status oa = fs_.open_append(path("log"), log_, &opened_size);
+    if (!oa.is_ok()) {
+        failed_ = true;
+        return oa;
+    }
+    if (opened_size != tail.size()) {
+        failed_ = true;
+        log_.reset();
+        return Status::failed("journal " + dir_ + ": new log is " + std::to_string(opened_size) + " bytes, not the " +
+                              std::to_string(tail.size()) + " written; reopen store before writing");
+    }
+    log_bytes_ = opened_size;
+    durable_bytes_ = opened_size;
+    // 5. A floor protects the new log's committed length again, as every commit's does.
+    if (!tail.empty()) return publish_floor(last, durable_bytes_);
     return Status::ok();
 }
 

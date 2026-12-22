@@ -52,6 +52,7 @@ add_library(nexus_app_store STATIC
     journal.cpp
     store.h
     store.cpp
+    compaction.cpp
 )
 target_include_directories(nexus_app_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nexus_app_store PRIVATE ${app_store_warnings})

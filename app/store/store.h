@@ -6,6 +6,8 @@
 #include "schema.h"
 #include "status.h"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -125,6 +127,64 @@ struct OpenOptions {
 };
 
 class Store;
+class Compaction;
+
+// Takes a compaction a commit began because the log passed auto_compact_bytes, and runs Compaction::run off the
+// store's owner thread; the owner later calls Store::finish_compaction (or abandon_compaction). Returns false when it
+// cannot take the job: the commit then abandons it, and a later commit begins another.
+using CompactionRunner = std::function<bool(std::shared_ptr<Compaction>)>;
+
+// A compaction whose snapshot is built away from the store's owner thread (compaction.cpp says how and why).
+//   Store::begin_compaction   owner thread, O(1): marks the durable end of the log at seq S.
+//   Compaction::run           any thread: rebuilds the state at S from the snapshot and the log's first bytes alone
+//                             (never the live Store), and writes it to snapshot.tmp. The store keeps committing.
+//   Store::finish_compaction  owner thread: publishes the snapshot; the commits made since S become the new log.
+// A run that fails, is stopped or is abandoned leaves the store's files and memory as they were.
+class Compaction {
+public:
+    enum class Phase : std::uint8_t { Queued, Building, Built, Failed, Stopped };
+
+    // At most once, on any thread. Stops early (Failed) when *cancel or the store's abandon asks.
+    Status run(const std::atomic<bool>* cancel = nullptr);
+
+    std::uint64_t seq() const { return seq_; }
+    Phase phase() const;
+    bool abandoned() const;
+    Status result() const;
+    std::uint64_t snapshot_bytes() const;
+
+private:
+    friend class Store;
+    struct Private {};
+
+public:
+    Compaction(Private, Fs& fs, std::string dir, OpenOptions opts, std::uint64_t seq, std::uint64_t log_bytes,
+               std::uint64_t max_payload);
+
+private:
+    Status build(const std::atomic<bool>* cancel);
+    bool stop_requested(const std::atomic<bool>* cancel) const;
+    // Marks the job abandoned and asks a running build to stop; true when no build is running (the slot is free).
+    bool abandon();
+    void wait_until_not_building();
+
+    Fs& fs_;
+    const std::string dir_;
+    const OpenOptions opts_;
+    const std::uint64_t seq_;
+    const std::uint64_t log_bytes_;
+    const std::uint64_t max_payload_;
+
+    mutable std::mutex mu_;
+    std::condition_variable idle_cv_;
+    Phase phase_ = Phase::Queued;
+    bool abandoned_ = false;
+    std::atomic<bool> stop_{false};
+    Status result_ = Status::ok();
+    std::uint64_t snapshot_bytes_ = 0;
+};
+
+const char* compaction_phase_name(Compaction::Phase phase);
 
 // Atomic multi-record read/write transaction over `(kind, key)` entries.
 // Stages optimistic version preconditions (`expect_version`, `put_if_version`, `erase_if_version`) and
@@ -209,6 +269,14 @@ public:
 
     Status compact();
 
+    // Compaction off the owner's thread (compaction.cpp). A commit that passes auto_compact_bytes hands its compaction
+    // to the runner when one is set, and compacts in place (compact()) when none is.
+    Status begin_compaction(std::shared_ptr<Compaction>& out);
+    Status finish_compaction(const std::shared_ptr<Compaction>& job);
+    void abandon_compaction(const std::shared_ptr<Compaction>& job);
+    std::shared_ptr<Compaction> current_compaction() const;
+    void set_compaction_runner(CompactionRunner runner);
+
     std::uint64_t seq() const;
     std::uint64_t history_floor_seq() const;
     std::uint64_t next_history_seq() const;
@@ -222,6 +290,7 @@ public:
 
 private:
     friend class Transaction;
+    friend class Compaction;
 
     struct Watcher {
         WatcherId id = 0;
@@ -239,6 +308,9 @@ private:
     void trim_history_unlocked();
     void dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,
                           const std::vector<WatchEvent>& events);
+    Status auto_compact();
+    // Drops an abandoned job whose build has ended; false while a compaction still holds the slot.
+    bool reclaim_compaction_unlocked();
 
     mutable std::mutex mu_;
     Fs& fs_;
@@ -262,6 +334,9 @@ private:
 
     std::uint64_t next_watcher_id_ = 1;
     std::vector<Watcher> watchers_;
+
+    std::shared_ptr<Compaction> compaction_;
+    CompactionRunner compaction_runner_;
 };
 
 } // namespace nexus::app::store

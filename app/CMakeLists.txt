@@ -166,7 +166,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/store_compaction.h
+        engine/store_compaction.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -542,6 +544,20 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_async_jobs_test COMMAND app_engine_async_jobs_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_test)
         set_tests_properties(app_engine_async_jobs_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_store_compaction_test tests/engine_store_compaction_test.cpp)
+        target_link_libraries(app_engine_store_compaction_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_store_compaction_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_store_compaction_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_store_compaction_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_store_compaction_test)
+        add_test(NAME app_engine_store_compaction_test COMMAND app_engine_store_compaction_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_store_compaction_test)
+        set_tests_properties(app_engine_store_compaction_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_async_jobs_functional_test tests/engine_async_jobs_functional_test.cpp)
         target_link_libraries(app_engine_async_jobs_functional_test PRIVATE nexus_app_engine)
