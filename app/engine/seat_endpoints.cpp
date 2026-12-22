@@ -116,23 +116,28 @@ bool verify_unix_stream_fd(int fd) {
 }
 #endif
 
-// Raises the soft open-file limit to the hard one (macOS: at most OPEN_MAX when the hard limit is unlimited, which
-// setrlimit refuses past) and returns the soft limit in force; 0 when it cannot be read.
+// Raises the soft open-file limit to the hard one and returns the soft limit in force (0 when it cannot be read). An
+// unlimited hard limit (macOS under launchd) is never asked for as the soft one: setrlimit may take it while the
+// kernel still holds the process to its own per-process maximum, so OPEN_MAX is asked for there.
 std::uint64_t raise_open_file_limit() {
     struct rlimit rl{};
     if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
-    if (rl.rlim_cur < rl.rlim_max) {
+    rlim_t target = rl.rlim_max;
+#if defined(OPEN_MAX)
+    if (target == RLIM_INFINITY) target = static_cast<rlim_t>(OPEN_MAX);
+#endif
+    if (target != RLIM_INFINITY && rl.rlim_cur < target) {
         struct rlimit want = rl;
-        want.rlim_cur = rl.rlim_max;
+        want.rlim_cur = target;
         if (::setrlimit(RLIMIT_NOFILE, &want) != 0) {
 #if defined(OPEN_MAX)
-            want.rlim_cur = rl.rlim_max < static_cast<rlim_t>(OPEN_MAX) ? rl.rlim_max : static_cast<rlim_t>(OPEN_MAX);
-            if (want.rlim_cur > rl.rlim_cur) (void)::setrlimit(RLIMIT_NOFILE, &want);
+            want.rlim_cur = static_cast<rlim_t>(OPEN_MAX);
+            if (want.rlim_cur > rl.rlim_cur && want.rlim_cur < target) (void)::setrlimit(RLIMIT_NOFILE, &want);
 #endif
         }
         if (::getrlimit(RLIMIT_NOFILE, &rl) != 0) return 0;
     }
-    return rl.rlim_cur == RLIM_INFINITY ? static_cast<std::uint64_t>(-1) : static_cast<std::uint64_t>(rl.rlim_cur);
+    return static_cast<std::uint64_t>(rl.rlim_cur);
 }
 
 bool out_of_descriptors(int err) { return err == EMFILE || err == ENFILE || err == ENOBUFS || err == ENOMEM; }

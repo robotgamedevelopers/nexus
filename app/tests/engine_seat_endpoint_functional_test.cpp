@@ -743,7 +743,8 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     }
 
     // ---- (k) Out of descriptors: accept fails, and the listener is not polled again for kAcceptPauseMs of loop
-    //          time (no spin); then the waiting connections are taken ----
+    //          time (no spin); then the waiting connections are taken (Linux keeps them queued; macOS's kernel
+    //          drops a connection whose accept had no descriptor), and a new one is kept ----
     {
         const int c1 = connect_unix_stream(mcp_a->mcp_socket);
         const int c2 = connect_unix_stream(mcp_a->mcp_socket);
@@ -765,8 +766,15 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(clients_a() == 0u);  // still paused on the loop clock
         clock.advance_ms(SEM::kAcceptPauseMs);
         for (int p = 0; p < 4 && clients_a() < 2u; ++p) eng.pump_seat_endpoints();
+#if defined(__linux__)
         CHECK(clients_a() == 2u);
-        for (int fd : {c1, c2}) {
+#endif
+        const std::size_t before_new = clients_a();
+        const int c3 = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(c3 >= 0);
+        for (int p = 0; p < 4 && clients_a() == before_new; ++p) eng.pump_seat_endpoints();
+        CHECK(clients_a() == before_new + 1u);
+        for (int fd : {c1, c2, c3}) {
             if (fd >= 0) ::close(fd);
         }
         for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
