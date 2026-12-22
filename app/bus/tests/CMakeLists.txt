@@ -4,6 +4,21 @@ target_compile_options(app_bus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_test COMMAND app_bus_test)
 set_tests_properties(app_bus_test PROPERTIES LABELS unit)
 
+# Swap row 3.1: what the bus forgets, case by case (app/bus/prune.h).
+add_executable(app_bus_prune_test prune_test.cpp)
+target_link_libraries(app_bus_prune_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_prune_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_prune_test COMMAND app_bus_prune_test)
+set_tests_properties(app_bus_prune_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# Swap row 3.1: the prune walked for app/bus/models/AppBusPrune.tla (through AppBusPruneTrace.tla).
+add_executable(app_bus_prune_walk prune_walk.cpp walk.h)
+target_link_libraries(app_bus_prune_walk PRIVATE nexus_app_bus)
+target_compile_options(app_bus_prune_walk PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_prune_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 add_executable(app_bus_walk bus_walk.cpp walk.h)
 target_link_libraries(app_bus_walk PRIVATE nexus_app_bus)
 target_compile_options(app_bus_walk PRIVATE ${app_bus_warnings})

@@ -1,4 +1,5 @@
 #include "bus.h"
+#include "prune.h"
 
 #include "common/stop_rule.h"
 
@@ -2097,6 +2098,8 @@ std::size_t BusEngine::tick() {
             // One-time wakes stay pending until their occurrence is given to a turn (v1: the notes keep a wake
             // until its turn takes it), so scheduled lists them and cancel or a key takes them back meanwhile.
             (void)sweep_spent_wakes(st);
+            // Forget finished mail of archived conversations and fired marks that can never recur (prune.h).
+            (void)prune_bus(st, fault_);
             const auto due = collect_due_wakes(st, now_ms);
             // Keep the original due times and stable firing order in the snapshot.
             // Consume all occurrences in one compaction within this transaction.
