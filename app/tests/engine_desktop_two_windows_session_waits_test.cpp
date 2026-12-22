@@ -1,4 +1,5 @@
 #include "desktop_test_harness.h"
+#include "app/engine/window_record_kinds.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -27,12 +28,9 @@ constexpr char kTurn2Full[] = "Turn 2 resumed partial completed.";
 
 sync::ServerOptions make_server_options() {
     sync::ServerOptions options;
-    options.expose_kind = [](std::string_view kind) {
-        return kind == "roster" || kind == sync::kKindSessionCursor ||
-               kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
-               kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
-               kind == sync::kKindSessionWaits;
-    };
+    // The server's own list (engine/window_record_kinds.h): a window never gets the raw wait ledger,
+    // only the cursor it makes.
+    options.expose_kind = engine::local_window_record_kind;
     return options;
 }
 
@@ -262,18 +260,19 @@ void test_desktop_two_windows_session_waits(const char* repo_root) {
 
         for (unsigned i = 0; i < 64; ++i) {
             pump_all(1);
-            if (win_a.replicated_wait_count() > 0 && win_b.replicated_wait_count() > 0 &&
+            if (!server.store().list(sync::kKindSessionWaits).empty() &&
                 win_a.cursor_state(alpha_id).cursor_state == sync::CursorState::Working &&
                 win_b.cursor_state(alpha_id).cursor_state == sync::CursorState::Working) {
                 break;
             }
         }
-        test::require(win_a.replicated_wait_count() > 0 && win_b.replicated_wait_count() > 0 &&
+        test::require(!server.store().list(sync::kKindSessionWaits).empty() &&
+                          win_a.replicated_wait_count() == 0 && win_b.replicated_wait_count() == 0 &&
                           win_a.cursor_state(alpha_id).cursor_state == sync::CursorState::Working &&
                           win_b.cursor_state(alpha_id).cursor_state == sync::CursorState::Working &&
                           win_a.cursor_state(alpha_id).look == sync::CursorLook::Pulse &&
                           win_b.cursor_state(alpha_id).look == sync::CursorLook::Pulse,
-                      "Phase 2: active session waits replicated identically to both windows (Working/Pulse)");
+                      "Phase 2: the server's active waits show Working/Pulse in both windows, which hold no raw wait records");
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 

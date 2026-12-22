@@ -167,7 +167,18 @@ void test_session_cursor_decoders_adversarial() {
         trail.push_back(static_cast<std::uint8_t>(1u));
         CHECK(!sync_ns::decode_session_meter_record(trail, out));
 
-        // Huge qw_cnt (129 and 0xFFFFFFFF)
+        // Any number of quota windows the record holds reads (v1 has no count cap): 200 round-trip.
+        {
+            sync_ns::SessionMeter many = m;
+            many.quota_windows.clear();
+            for (unsigned i = 0; i < 200u; ++i) {
+                many.quota_windows.push_back(sync_ns::QuotaWindow{"w" + std::to_string(i), 50, i});
+            }
+            CHECK(sync_ns::decode_session_meter_record(sync_ns::encode_session_meter_record(many), out));
+            CHECK(out.quota_windows.size() == 200u && out.quota_windows[199].label == "w199");
+        }
+
+        // A count the record's bytes cannot hold (129 and 0xFFFFFFFF windows, no bytes after) is refused.
         for (std::uint32_t bad_qw : {129u, 0xFFFFFFFFu}) {
             store_ns::Writer w;
             w.u8(1u);
