@@ -60,6 +60,13 @@ bool engine_refused(const std::string& r) {
     return r.find("REFUSED") != std::string::npos || r.find("\"error\":") != std::string::npos;
 }
 
+std::string dbg_show(const std::string& r) {
+    if (r.find("REFUSED") != std::string::npos || r.find("\"error\":") != std::string::npos) {
+        std::fprintf(stderr, "DBG refused: %s\n", r.c_str());
+    }
+    return r;
+}
+
 bool verb_succeeded(const std::string& r) {
     return r.rfind("{\"ok\":true,\"result\":{", 0) == 0 && r.find("\"ok\":false") == std::string::npos;
 }
@@ -791,7 +798,7 @@ int main() {
         // Hold stella so run_tick deals c1.w1 deterministically to emma.
         CHECK(verb_succeeded(rpc_starlark(
             eng, "rowan", kVerbs, "dispatch", R"(["hold",{"kind":"row","target":"stella","reason":"pin"}])")));
-        CHECK(!engine_refused(rpc_starlark(eng, "rowan", kRun, "run_tick", "[1000]")));
+        CHECK(!engine_refused(dbg_show(rpc_starlark(eng, "rowan", kRun, "run_tick", "[1000]"))));
         CHECK(sprint_val(eng, "sprint/consumer/c1.w1").find(R"("seat":"emma")") != std::string::npos);
 
         clock.set(1'796'000'042'000ULL);
@@ -900,7 +907,7 @@ int main() {
         CHECK(!unbound_claim.ok);
         CHECK(unbound_claim.error.find("REFUSED") != std::string::npos);
 
-        CHECK(!engine_refused(rpc_starlark(eng, "emma", kProbe, "claim", R"(["emma","c-emma"])")));
+        CHECK(!engine_refused(dbg_show(rpc_starlark(eng, "emma", kProbe, "claim", R"(["emma","c-emma"])"))));
         CHECK(engine_refused(rpc_starlark(eng, "emma", kProbe, "claim", R"(["stella","c-spoof"])")));
         CHECK(engine_refused(rpc_starlark(eng, "emma", kProbe, "claim", R"(["","c-empty"])")));
 
@@ -910,8 +917,8 @@ int main() {
 
         CHECK(!engine_refused(rpc_starlark(eng, "rowan", kProbe, "claim", R"(["stella","c-stella"])")));
         CHECK(engine_refused(rpc_starlark(eng, "emma", kProbe, "release", R"(["stella"])")));
-        CHECK(!engine_refused(rpc_starlark(eng, "emma", kProbe, "release", R"(["emma"])")));
-        CHECK(!engine_refused(rpc_starlark(eng, "rowan", kProbe, "release", R"(["stella"])")));
+        CHECK(!engine_refused(dbg_show(rpc_starlark(eng, "emma", kProbe, "release", R"(["emma"])"))));
+        CHECK(!engine_refused(dbg_show(rpc_starlark(eng, "rowan", kProbe, "release", R"(["stella"])"))));
     }
 
     // -------------------------------------------------------------------------
