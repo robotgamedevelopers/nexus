@@ -1717,6 +1717,10 @@ void test_real_os_subprocess_cli() {
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->start_driver("1").is_ok());
+    // Row 2.3: the real process answers its session open in its own time; a boot's poll does not wait, so wait here
+    // (bounded) for the id before the prompt.
+    wait_posix_session_open(*mgr, "1");
+    CHECK(mgr->session("1")->vendor_session_id == "fake-acp-sid-1");
 
     CHECK(mgr->submit_prompt("1", "real subprocess ping", nullptr, false).is_ok());
     // Row 2.3: the prompt waits in the queue until the session opens, then runs as a turn.
