@@ -53,6 +53,10 @@ namespace engine = nexus::app::engine;
 namespace broker = nexus::app::broker;
 namespace drivers = nexus::app::drivers;
 
+// A test's scratch lives in its own working directory (ctest gives each its run/<test> directory), never in the
+// system's temporary directory.
+fs::path scratch_dir(const std::string& name) { return fs::current_path() / name; }
+
 void write_file(const fs::path& p, const std::string& content) {
     std::error_code ec;
     if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
@@ -229,7 +233,7 @@ int connect_small_rcvbuf(const std::string& path) {
 
 void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
     const unsigned long pid = static_cast<unsigned long>(::getpid());
-    const fs::path root = fs::temp_directory_path() / ("nx_seat_ep_dos_" + std::to_string(pid));
+    const fs::path root = scratch_dir("nx_seat_ep_dos_" + std::to_string(pid));
     const fs::path state_dir = root / "state";
     std::error_code ec;
     fs::remove_all(root, ec);
@@ -737,7 +741,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 
 void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     const unsigned long pid = static_cast<unsigned long>(::getpid());
-    const fs::path root = fs::temp_directory_path() / ("nx_seat_ep_live_" + std::to_string(pid));
+    const fs::path root = scratch_dir("nx_seat_ep_live_" + std::to_string(pid));
     const fs::path state_dir = root / "state";
     setup_roster_dir(state_dir);
 
@@ -1065,7 +1069,7 @@ int walled_claude_dial_probe_main(int argc, char** argv) {
 
 void test_walled_driver_end_to_end_linux_and_macos() {
     const unsigned long pid = static_cast<unsigned long>(::getpid());
-    const fs::path root = fs::temp_directory_path() / ("nx_seat_ep_wall_" + std::to_string(pid));
+    const fs::path root = scratch_dir("nx_seat_ep_wall_" + std::to_string(pid));
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root, ec);

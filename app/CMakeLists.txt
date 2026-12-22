@@ -61,6 +61,14 @@ target_include_directories(nexus_app_async_jobs PUBLIC
 target_link_libraries(nexus_app_async_jobs PUBLIC nexus_core_platform)
 target_compile_options(nexus_app_async_jobs PRIVATE ${app_warnings})
 
+# Row 1.3: a seat endpoint's connections as buffers and steps (no sockets, no engine), so the trace walk of
+# engine/models/EngineSeatStreams.tla builds alone.
+add_library(nexus_app_seat_streams STATIC
+    engine/seat_streams.h
+    engine/seat_streams.cpp)
+target_include_directories(nexus_app_seat_streams PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_options(nexus_app_seat_streams PRIVATE ${app_warnings})
+
 add_library(nexus_app_broker STATIC
     broker/json.h
     broker/json.cpp
@@ -119,6 +127,7 @@ set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_async_jobs)
+app_check_link_libraries(nexus_app_seat_streams)
 app_check_link_libraries(nexus_app_broker)
 app_check_link_libraries(nexus_application)
 app_check_link_libraries(nexus_app_host)
@@ -187,6 +196,7 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
     target_link_libraries(nexus_app_engine PUBLIC
         nexus_app_async_jobs
+        nexus_app_seat_streams
         nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
