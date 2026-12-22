@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -94,6 +95,7 @@ public:
     WalledPreparedSpawn last;
     std::map<std::string, std::string> secrets;
     bool scratch_existed_during_run = false;
+    bool saw_staged = false;
     bool hold_for_cancel = false;
 
     Status execute(const WalledPreparedSpawn& prepared,
@@ -106,6 +108,10 @@ public:
         for (const auto& [k, v] : injected) secrets[k] = std::string(v.view_utf8());
         std::error_code ec;
         scratch_existed_during_run = !prepared.scratch_dir.empty() && fs::is_directory(prepared.scratch_dir, ec);
+        saw_staged = !prepared.scratch_dir.empty() && fs::exists(fs::path(prepared.scratch_dir) / "staged", ec);
+        if (!prepared.scratch_dir.empty()) {
+            std::ofstream(fs::path(prepared.scratch_dir) / "landed") << "landed-bytes";
+        }
         if (cb.on_spawned) cb.on_spawned();
         out.launched = true;
         if (cb.on_raw_chunk) cb.on_raw_chunk(WalledStreamKind::Stdout, "ran\n");
@@ -351,6 +357,73 @@ void test_dropped_run_leaves_no_scratch() {
     CHECK(rig.runs_left() == 0);
 }
 
+// broker_before fills the scratch directory before the program runs; broker_after reads what it left, before the
+// directory goes. Both run on the worker (the manual executor here), never on the loop.
+void test_hooks_fill_and_read_scratch() {
+    Rig rig;
+    WalledRunRequest req = rig.request();
+    std::string before_dir, landed;
+    req.broker_before = [&](const std::string& dir) {
+        before_dir = dir;
+        std::ofstream(fs::path(dir) / "staged") << "staged-bytes";
+        return Status{};
+    };
+    req.broker_after = [&](const std::string& dir, const WalledBackendOutcome& out) {
+        std::ifstream in(fs::path(dir) / "landed");
+        std::getline(in, landed);
+        return out.exit_code == 0 ? Status{} : Status{Code::invalid, 0, "nonzero"};
+    };
+    std::optional<WalledRunResult> got;
+    CHECK(rig.runner->submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+    CHECK(before_dir.empty());  // nothing ran at submit: the hooks are the worker's
+    CHECK(rig.coord.run_next_manual_work());
+    (void)rig.coord.drain_completions();
+    CHECK(got.has_value() && got->ok);
+    CHECK(rig.backend->saw_staged);
+    CHECK(landed == "landed-bytes");
+    CHECK(!before_dir.empty() && !fs::exists(before_dir));
+    CHECK(rig.runs_left() == 0);
+}
+
+// A before hook that fails spawns nothing; an after hook that fails fails the run. Scratch goes either way.
+void test_hook_failures() {
+    {
+        Rig rig;
+        WalledRunRequest req = rig.request();
+        req.broker_before = [](const std::string&) { return Status{Code::invalid, 0, "stage refused: fixture"}; };
+        std::optional<WalledRunResult> got;
+        CHECK(rig.runner->submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK(rig.coord.run_next_manual_work());
+        (void)rig.coord.drain_completions();
+        CHECK(rig.backend->calls == 0);
+        CHECK(got.has_value() && !got->ok && !got->launched && contains(got->error, "stage refused: fixture"));
+        CHECK(rig.runs_left() == 0);
+    }
+    {
+        Rig rig;
+        WalledRunRequest req = rig.request();
+        req.broker_after = [](const std::string&, const WalledBackendOutcome&) {
+            return Status{Code::invalid, 0, "commit refused: fixture"};
+        };
+        std::optional<WalledRunResult> got;
+        CHECK(rig.runner->submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK(rig.coord.run_next_manual_work());
+        (void)rig.coord.drain_completions();
+        CHECK(rig.backend->calls == 1);
+        CHECK(got.has_value() && !got->ok && contains(got->error, "commit refused: fixture"));
+        CHECK(rig.runs_left() == 0);
+    }
+    {
+        Rig rig;
+        WalledRunRequest req = rig.request();
+        req.mode = WalledRunMode::SeatWorkspace;
+        req.broker_grant = {};
+        req.server_env.clear();
+        req.broker_before = [](const std::string&) { return Status{}; };
+        CHECK(!rig.runner->submit(std::move(req), [](WalledRunResult) {}).ok());
+    }
+}
+
 #endif  // !_WIN32
 
 }  // namespace
@@ -369,6 +442,8 @@ int main() {
     test_broker_root_rules();
     test_fail_closed_wall_removes_scratch();
     test_dropped_run_leaves_no_scratch();
+    test_hooks_fill_and_read_scratch();
+    test_hook_failures();
 #endif
     if (g_failures != 0) {
         std::fprintf(stderr, "walled_runner_broker_test: %d check(s) failed\n", g_failures);

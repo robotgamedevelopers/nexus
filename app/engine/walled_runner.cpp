@@ -1363,7 +1363,8 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
     };
 
     if (req.mode != WalledRunMode::BrokerOwned &&
-        (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty())) {
+        (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty() || req.broker_before ||
+         req.broker_after)) {
         return Status{Code::invalid, 0, "walled runner refused: a broker grant is for BrokerOwned runs only"};
     }
 
@@ -1621,6 +1622,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         WalledPreparedSpawn prepared;
         std::shared_ptr<PreparedFdCloser> fd_owner;
         std::shared_ptr<ScratchDirOwner> scratch_owner;
+        std::function<Status(const std::string&)> broker_before;
+        std::function<Status(const std::string&, const WalledBackendOutcome&)> broker_after;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
         std::shared_ptr<vault::Redactor> per_run_redactor;
         const vault::Redactor* shared_redactor = nullptr;
@@ -1655,6 +1658,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->prepared = std::move(prepared);
     state->fd_owner = std::move(fd_owner);
     state->scratch_owner = std::move(scratch_owner);
+    state->broker_before = std::move(req.broker_before);
+    state->broker_after = std::move(req.broker_after);
     state->injected_secrets = std::move(req.injected_secrets);
     state->per_run_redactor = per_run_redactor;
     state->shared_redactor = effective_shared_redactor;
@@ -1761,9 +1766,16 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         };
 
         WalledBackendOutcome bout;
-        Status exec_st = state->backend->execute(
-            state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+        Status exec_st;
+        if (state->broker_before) exec_st = state->broker_before(state->prepared.scratch_dir);
+        if (exec_st.ok()) {
+            exec_st = state->backend->execute(
+                state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
+        }
         release_post_spawn();
+        if (exec_st.ok() && state->broker_after && bout.launched && !bout.timed_out && !bout.cancelled) {
+            exec_st = state->broker_after(state->prepared.scratch_dir, bout);
+        }
         // The program and its group have ended: a broker run's scratch directory goes now.
         if (state->scratch_owner) state->scratch_owner->remove();
 

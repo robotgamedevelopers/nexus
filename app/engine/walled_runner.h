@@ -251,6 +251,13 @@ struct WalledRunRequest {
         std::vector<std::string> read_dirs;
         std::vector<std::string> net_tcp;
     } broker_grant;
+    // BrokerOwned only (refused in every other mode), run on the worker thread, never on the loop:
+    // `broker_before` fills the scratch directory before the program is spawned (a copy_to's staged file); not ok:
+    // nothing is spawned and the run fails with its words. `broker_after` reads it once the program has ended and
+    // before the directory is removed (a copy_from's landed file); not ok: the run fails with its words.
+    std::function<core::platform::Status(const std::string& scratch_dir)> broker_before;
+    std::function<core::platform::Status(const std::string& scratch_dir, const WalledBackendOutcome& outcome)>
+        broker_after;
 
     // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
     std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;
