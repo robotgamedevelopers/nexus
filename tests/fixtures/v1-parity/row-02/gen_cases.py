@@ -42,7 +42,7 @@ perm_cases = [
  ("no-session-yet", call(), "", ["project_shell"]),
  ("rawinput-differs-from-args", call(raw_differs=True), "sess-row02-a", ["project_shell"]),
  ("resume-direct-name", call(name="mcp_nexus_project_project_shell"), "sess-row02-a", ["project_shell"]),
- ("refused-without-reject-option", call(server="nexus_project_49fd85b9", opts=[OPTS[0]]), "sess-row02-a", ["project_shell"]),
+ ("refused-without-reject-option", call(server="some_other_server", opts=[OPTS[0]]), "sess-row02-a", ["project_shell"]),
 ]
 pc = []
 for cid, params, session, tools in perm_cases:
