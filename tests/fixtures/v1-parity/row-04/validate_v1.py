@@ -1,4 +1,4 @@
-"""Replays tests/fixtures/v1-parity/row-04/cases.json through v1's own driver code (main 01058c7a, drivers/rpc),
+"""Replays tests/fixtures/v1-parity/row-04/cases.json through v1's own driver code (v1.0.80, drivers/rpc; first run at main 01058c7a),
 the way drivers/rpc/test_throttle.py:test_provider_limits does, and checks each case's expected outcome."""
 import json, sys
 from contextlib import nullcontext

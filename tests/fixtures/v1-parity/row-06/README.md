@@ -1,7 +1,7 @@
 # v1 parity fixture, PORTS row 6: one catalog-refresh rule for all five harnesses
 
 Source: v1.0.72, PR #1733 "Align model catalog refresh triggers across all five harnesses" (commit `91ebbe0de`),
-read on main `01058c7a`. v2 home: `app/drivers/adapters.cpp` (`ModelCatalogStore`).
+read on main `01058c7a`; the same at release v1.0.80 (`6f6b54693`). v2 home: `app/drivers/adapters.cpp` (`ModelCatalogStore`).
 
 `catalog_cases.json` is v1's own shared corpus `tests/driver/catalog_cases.json` (added by #1733), with times in
 milliseconds and the harness list made explicit. All synthetic: invented account names `one`/`two`, model `original`,
@@ -23,7 +23,7 @@ Plus: if the generation moved after the session captured it (an `/update` during
 reuses nor writes. It returns the last good model and leaves the row alone, so the next session refreshes. Case
 "update during start" (age 86400, but still no refresh).
 
-## Source lines (git show 01058c7a:<path>)
+## Source lines (git show 01058c7a:<path>; the same at v1.0.80)
 
 - `drivers/rpc/nexus_rpc/catalog.py:17` `CATALOG_FORMAT = 1`.
 - `drivers/rpc/nexus_rpc/catalog.py:122-127` `current_catalog`: generation == captured, format == CATALOG_FORMAT,

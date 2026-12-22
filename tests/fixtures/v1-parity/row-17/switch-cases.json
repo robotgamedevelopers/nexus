@@ -1,5 +1,5 @@
 {
- "v1": "01058c7a",
+ "v1": "6f6b54693",
  "prompt": "Switched to another account. Please continue",
  "prompt_source": "src/server/supervisor.h:107 (kSwitchedPrompt)",
  "shown_as_person_entry": false,

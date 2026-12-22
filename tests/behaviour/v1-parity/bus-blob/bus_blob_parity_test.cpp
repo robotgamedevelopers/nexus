@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "../common/overrides.h"
+#include "../common/work_dir.h"
 
 #include <filesystem>
 #include <iostream>
@@ -353,21 +354,149 @@ void Run::op(const std::string& line, int line_no) {
 }
 
 
-} // namespace
 
-#include "../common/parity_line.h"
-// cases.txt keeps v1.0.80's W1. The shared overrides loader is JSON, so this builds one
-// case object, applies overrides.json, and rewrites W1's lines from the patched object.
-bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const std::string& cases_path, int& named) {
+// A case id is the whole second word. "case W1" does not select "case W10".
+bool line_case_id(const std::string& line, std::string& id) {
+    const auto w = words(line);
+    if (w.size() < 2 || w[0] != "case") return false;
+    id = w[1];
+    return true;
+}
+
+bool case_line_is(const std::string& line, const std::string& id) {
+    std::string got;
+    return line_case_id(line, got) && got == id;
+}
+
+struct W1Recorded {
+    int wake_count = 0;
+    int expect_wakes = -1;
+    int growth_max = -1;
+    std::string refusal;
+};
+
+// The numbers and the refusal text are the fixture's recorded start, not a second copy.
+bool recorded_w1(const std::vector<std::pair<int, std::string>>& lines, W1Recorded& out) {
+    bool in = false;
+    bool saw_wake = false;
+    bool saw_expect = false;
+    for (const auto& item : lines) {
+        std::string id;
+        if (line_case_id(item.second, id)) {
+            if (in) break;
+            in = id == "W1";
+            continue;
+        }
+        if (!in) continue;
+        const auto w = words(item.second);
+        if (w.empty()) continue;
+        if (!saw_wake && w[0] == "wake" && w.size() >= 4) {
+            out.wake_count = std::stoi(w[3]);
+            saw_wake = true;
+        } else if (out.refusal.empty() && w[0] == "wake-refused") {
+            out.refusal = rest_after(item.second, 6);
+        } else if (!saw_expect && w[0] == "expect" && w.size() >= 3 && w[1] == "wakes") {
+            out.expect_wakes = std::stoi(w[2]);
+            saw_expect = true;
+        } else if (out.growth_max < 0 && w[0] == "expect" && w.size() >= 3 && w[1] == "growth-max") {
+            out.growth_max = std::stoi(w[2]);
+        }
+    }
+    return saw_wake && saw_expect && out.expect_wakes >= 0 && out.growth_max >= 0 && !out.refusal.empty();
+}
+
+bool w1_id_does_not_match_w10() {
+    if (!case_line_is("case W1 one-shot wakes", "W1")) return false;
+    if (case_line_is("case W10 one-shot wakes", "W1")) return false;
+    if (case_line_is("case W11 x", "W1")) return false;
+    if (!case_line_is("case W10 x", "W10")) return false;
+    using nexus::app::broker::JsonValue;
+    JsonValue a = JsonValue::make_object();
+    a.set("id", JsonValue::make_string("W1"));
+    JsonValue b = JsonValue::make_object();
+    b.set("id", JsonValue::make_string("W10"));
+    if (!nexus::v1_parity::case_key_is(a, "W1")) return false;
+    if (nexus::v1_parity::case_key_is(b, "W1")) return false;
+    if (nexus::v1_parity::case_key_is(a, "W10")) return false;
+    return true;
+}
+
+bool refused_override_fails_load() {
+    const auto dir = nexus::v1_parity::v1_parity_work_dir("bus-blob-override-refuse");
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    ec.clear();
+    if (!std::filesystem::create_directories(dir, ec) || ec) {
+        std::cerr << "override refuse check: cannot make a work directory" << std::endl;
+        return false;
+    }
+    const auto path = dir / "overrides.json";
+    {
+        std::ofstream out(path);
+        out << R"OV({
+  "about": "a refused override must fail the load",
+  "overrides": [{
+    "case": "W1",
+    "reason": "a patch may not replace steps",
+    "patch": {"steps": []}
+  }]
+}
+)OV";
+        if (!out) {
+            std::filesystem::remove_all(dir, ec);
+            std::cerr << "override refuse check: cannot write the bad file" << std::endl;
+            return false;
+        }
+    }
     using nexus::app::broker::JsonValue;
     JsonValue cases = JsonValue::make_array();
     JsonValue w1 = JsonValue::make_object();
     w1.set("id", JsonValue::make_string("W1"));
-    w1.set("wake_count", JsonValue::make_int(50));
-    w1.set("refusal", JsonValue::make_string(
-        "You have 50 timed messages pending, the most one AI may have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered."));
-    w1.set("expect_wakes", JsonValue::make_int(50));
-    w1.set("growth_max", JsonValue::make_int(51200));
+    cases.array_val.push_back(std::move(w1));
+    JsonValue w10 = JsonValue::make_object();
+    w10.set("id", JsonValue::make_string("W10"));
+    cases.array_val.push_back(std::move(w10));
+    std::string err;
+    int named = -1;
+    const bool accepted = nexus::v1_parity::apply_case_overrides(
+        cases, path, "v1-parity bus-blob", err, named, false);
+    std::filesystem::remove_all(dir, ec);
+    if (accepted || named != 0) {
+        std::cerr << "a patch that replaces steps was accepted" << std::endl;
+        return false;
+    }
+    if (err.find("may not replace steps") == std::string::npos) {
+        std::cerr << "refused override: " << err << std::endl;
+        return false;
+    }
+    std::string id;
+    if (cases.array_val.size() != 2 || !cases.array_val[1].get_string("id", id) || id != "W10") {
+        std::cerr << "refused override changed W10" << std::endl;
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+#include "../common/parity_line.h"
+// cases.txt keeps v1.0.80's W1. The loader is JSON, so this builds one case object from
+// W1's recorded lines (not a second copy of those numbers), applies overrides.json, and
+// rewrites those lines from the patched object. The case id is the whole second word.
+bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const std::string& cases_path, int& named) {
+    using nexus::app::broker::JsonValue;
+    W1Recorded start;
+    if (!recorded_w1(lines, start)) {
+        std::cerr << "W1 recorded start is missing from the fixture" << std::endl;
+        return false;
+    }
+    JsonValue cases = JsonValue::make_array();
+    JsonValue w1 = JsonValue::make_object();
+    w1.set("id", JsonValue::make_string("W1"));
+    w1.set("wake_count", JsonValue::make_int(start.wake_count));
+    w1.set("refusal", JsonValue::make_string(start.refusal));
+    w1.set("expect_wakes", JsonValue::make_int(start.expect_wakes));
+    w1.set("growth_max", JsonValue::make_int(start.growth_max));
     cases.array_val.push_back(std::move(w1));
     std::string err;
     const auto ov = std::filesystem::path(cases_path).parent_path() / "overrides.json";
@@ -376,17 +505,24 @@ bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const st
         return false;
     }
     const JsonValue& got = cases.array_val[0];
-    std::int64_t wake_count = 50, expect_wakes = 50, growth_max = 51200;
+    std::int64_t wake_count = start.wake_count;
+    std::int64_t expect_wakes = start.expect_wakes;
+    std::int64_t growth_max = start.growth_max;
     got.get_int("wake_count", wake_count);
     got.get_int("expect_wakes", expect_wakes);
     got.get_int("growth_max", growth_max);
     const bool drop_refusal = got.find("refusal") == nullptr;
+    const std::string from_wake = " alpha " + std::to_string(start.wake_count) + " ";
+    const std::string to_wake = " alpha " + std::to_string(wake_count) + " ";
+    const std::string from_expect = "expect wakes " + std::to_string(start.expect_wakes);
+    const std::string from_growth = "expect growth-max " + std::to_string(start.growth_max);
     bool in_w1 = false;
     std::vector<std::pair<int, std::string>> out;
     for (const auto& item : lines) {
         const std::string& line = item.second;
-        if (line.rfind("case ", 0) == 0) {
-            in_w1 = line.rfind("case W1", 0) == 0;
+        std::string id;
+        if (line_case_id(line, id)) {
+            in_w1 = id == "W1";
             out.push_back(item);
             continue;
         }
@@ -397,18 +533,16 @@ bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const st
         if (drop_refusal && line.rfind("wake-refused ", 0) == 0) continue;
         if (line.rfind("wake ", 0) == 0) {
             std::string rewritten = line;
-            const std::string from = " alpha 50 ";
-            const std::string to = " alpha " + std::to_string(wake_count) + " ";
-            const auto at = rewritten.find(from);
-            if (at != std::string::npos) rewritten.replace(at, from.size(), to);
+            const auto at = rewritten.find(from_wake);
+            if (at != std::string::npos) rewritten.replace(at, from_wake.size(), to_wake);
             out.emplace_back(item.first, std::move(rewritten));
             continue;
         }
-        if (line == "expect wakes 50") {
+        if (line == from_expect) {
             out.emplace_back(item.first, "expect wakes " + std::to_string(expect_wakes));
             continue;
         }
-        if (line == "expect growth-max 51200") {
+        if (line == from_growth) {
             out.emplace_back(item.first, "expect growth-max " + std::to_string(growth_max));
             continue;
         }
@@ -418,6 +552,14 @@ bool apply_w1_override(std::vector<std::pair<int, std::string>>& lines, const st
     return true;
 }
 int main(int argc, char** argv) {
+    if (!w1_id_does_not_match_w10()) {
+        std::cerr << "case W1 selected W10" << std::endl;
+        return 1;
+    }
+    if (!refused_override_fails_load()) {
+        std::cerr << "a refused override was loaded" << std::endl;
+        return 1;
+    }
     const std::string path = argc > 1 ? argv[1] : BUS_BLOB_CASES;
     std::ifstream in(path);
     if (!in) {

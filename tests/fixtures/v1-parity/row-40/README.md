@@ -1,6 +1,6 @@
 # v1 parity fixture: PORTS row 40 (header tabs beside the clock)
 
-PORTS row 40: v1 1.0.72, PR #1911 (main commit e91b17750, read at main 01058c7a). Behaviour: narrow header tabs stay
+PORTS row 40: v1 1.0.72, PR #1911 (main commit e91b17750, read at main 01058c7a; the same at v1.0.80, `6f6b54693`). Behaviour: narrow header tabs stay
 beside the clock, and the selected tab is revealed after resizing. v2 home: `app/window/chrome.cpp`
 (`TabStrip::compute_layout`). Done check: narrowing the window keeps the selected tab fully visible and none under the
 clock.
@@ -8,7 +8,7 @@ clock.
 All data is synthetic: AIs are named f1..f18 (titles F1..F18, v1 `aisNamed`/`titled`), the clock reads
 "Fri 27 Nov 10:45 AM", the account caption is "Work". No real names, ids or times.
 
-Source lines below are `git show 01058c7a:<path>`.
+Source lines below are `git show 01058c7a:<path>`; the cited code is the same at release v1.0.80 (`6f6b54693`).
 
 ## v1 behaviour (src/view.cpp)
 
