@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cancel CI runs that no longer test anything anyone will merge, so the fleet's three macOS runners serve current heads.
+"""Cancel CI runs that no longer test anything anyone will merge, so the fleet's two macOS runners serve current heads.
 
 Run by .github/workflows/cancel-stale.yml, on one of two events:
 
