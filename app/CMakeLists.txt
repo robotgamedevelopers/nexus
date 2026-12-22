@@ -537,8 +537,9 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
-        # The link's line channels: the limit a line may reach, and the channel closed past it. A link::Session pair
-        # joined in memory with a clock the test advances: no socket, no real time.
+        # The link's line channels: the limit a line may reach, a longer line answered with -32600 and passed over, and
+        # the channel kept open for the next. A link::Session pair joined in memory with a clock the test advances: no
+        # socket, no real time.
         add_executable(app_engine_channel_lines_test tests/engine_channel_lines_test.cpp)
         target_link_libraries(app_engine_channel_lines_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_channel_lines_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core

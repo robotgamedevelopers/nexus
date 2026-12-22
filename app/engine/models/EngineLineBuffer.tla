@@ -9,8 +9,8 @@ EXTENDS Naturals, Sequences
 
 CONSTANTS MaxLine, HeadBytes, MaxInput, Fault
 \* Fault: "none"; "unbounded" (keeps the bytes it passes over); "tail" (answers too long at the limit and then reads
-\* the rest of the line as a new one); "off-by-one" (refuses a line of exactly MaxLine); "close" (answers too long at
-\* the limit and closes the channel: nothing after it is answered, as #2217 first did; v1 keeps the connection)
+\* the rest of the line as a new one); "off-by-one" (refuses a line of exactly MaxLine); "close" (answers a line too long
+\* at its newline, then closes the channel: later lines go unanswered, as #2217 first did; v1 keeps the connection)
 
 ASSUME MaxLine \in Nat \ {0} /\ HeadBytes \in Nat /\ MaxInput \in Nat
 ASSUME Fault \in {"none", "unbounded", "tail", "off-by-one", "close"}
@@ -31,6 +31,7 @@ Byte(s, c) ==
                    !.lines = (IF c = "nl" THEN Append(@, s.lineLen) ELSE @)]
     ELSE IF c = "nl"
     THEN [s EXCEPT !.partial = 0, !.dropping = FALSE, !.lineLen = 0,
+                   !.closed = (s.dropping /\ Fault = "close"),
                    !.out = Append(@, IF s.dropping THEN LongEv(s.partial) ELSE LineEv(s.partial)),
                    !.lines = Append(@, s.lineLen)]
     ELSE IF s.dropping
@@ -38,8 +39,6 @@ Byte(s, c) ==
     ELSE IF s.partial >= Limit
     THEN (IF Fault = "tail"
           THEN [s EXCEPT !.out = Append(@, LongEv(Kept)), !.partial = 1, !.lineLen = @ + 1]
-          ELSE IF Fault = "close"
-          THEN [s EXCEPT !.out = Append(@, LongEv(Kept)), !.closed = TRUE, !.partial = 0, !.lineLen = @ + 1]
           ELSE [s EXCEPT !.dropping = TRUE, !.partial = Kept, !.lineLen = @ + 1])
     ELSE [s EXCEPT !.partial = @ + 1, !.lineLen = @ + 1]
 

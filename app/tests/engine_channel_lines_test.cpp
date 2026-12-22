@@ -1,6 +1,6 @@
 // The engine's line channels hold at most kMaxChannelLineBytes of one line (app/engine/channel_lines.h,
 // line_buffer.h): a line of the limit is read, a line one byte longer is answered with JSON-RPC -32600 and the id of
-// its head, as v1.0.80 answers it (drivers/rpc/nexus_rpc/project_tools.py:1003-1023), and the channel goes on with the
+// its head, as v1.0.80 answers it (drivers/rpc/nexus_rpc/project_tools.py, answer_each), and the channel goes on with the
 // next line; a peer that never sends a newline costs the limit and no more. The second half runs the reader over a
 // real link::Session pair, joined by queues in memory and a clock the test advances: no socket and no real time.
 #include "app/engine/channel_lines.h"

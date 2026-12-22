@@ -1,7 +1,7 @@
 // The engine's reader of a peer's line channel (the link's "nexus.mcp"): every line a peer sends is cut out of the
 // bytes its channel gives by a LineBuffer (line_buffer.h), which never holds more than the limit of one line,
 // whatever the peer sends. A line past the limit is answered as v1.0.80 answers it (JSON-RPC -32600 with the id read
-// from its head, drivers/rpc/nexus_rpc/project_tools.py:1003-1023) and passed over; the channel stays open for the
+// from its head, drivers/rpc/nexus_rpc/project_tools.py, answer_each) and passed over; the channel stays open for the
 // next request.
 //
 // The model is app/engine/models/EngineLineBuffer.tla; app/tests/engine_line_buffer_walk.cpp walks LineBuffer and
@@ -20,7 +20,7 @@
 namespace nexus::app::engine {
 
 // The longest line the engine reads from a peer's channel, in bytes before its newline: v1.0.80's bound on a line
-// from any peer (src/driver/protocol.h:32, kMaxLineBytes; project_tools.py:1309, asyncio limit=2**20).
+// from any peer (src/driver/protocol.h, kMaxLineBytes; project_tools.py, asyncio limit=2**20).
 inline constexpr std::size_t kMaxChannelLineBytes = kMaxRpcLineBytes;
 
 // How many bytes of a channel are read in one pass of the loop.

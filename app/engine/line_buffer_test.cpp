@@ -74,7 +74,7 @@ std::string pattern(std::size_t n, char seed) {
 
 void test_boundary_one_under_at_and_one_over() {
     const std::size_t L = kMaxRpcLineBytes;
-    LB_CHECK(L == 1048576u);  // v1.0.80: asyncio limit=2**20 (project_tools.py:1309)
+    LB_CHECK(L == 1048576u);  // v1.0.80: asyncio limit=2**20 (project_tools.py)
     const std::string under = pattern(L - 1, 'a');
     const std::string at = pattern(L, 'b');
     const std::string over = pattern(L + 1, 'c');
@@ -171,6 +171,19 @@ void test_request_id_as_v1_reads_it() {
     const std::string long_id = "\"" + std::string(129, 'z') + "\"";
     LB_CHECK(overlong_request_id("{\"id\": " + long_id + ", \"p\": {\"id\": 9}}") == "9");  // over 128: next "id"
     LB_CHECK(overlong_request_id("{\"id\": \"cut") == "null");  // a string the head cuts: no match
+
+    // A string id is given back in ASCII, as json.dumps gives it; bytes that are not UTF-8 give no id, as v1's failed
+    // json.loads (surrogates pass, as its surrogatepass decode lets them).
+    LB_CHECK(overlong_request_id("{\"id\": \"caf\xc3\xa9\"}") == "\"caf\\u00e9\"");
+    LB_CHECK(overlong_request_id("{\"id\": \"\xf0\x9f\x98\x80\"}") == "\"\\ud83d\\ude00\"");
+    LB_CHECK(overlong_request_id("{\"id\": \"\xed\xa0\x80\"}") == "\"\\ud800\"");
+    LB_CHECK(overlong_request_id("{\"id\": \"\xe2\x82\xac\"}") == "\"\\u20ac\"");
+    LB_CHECK(overlong_request_id("{\"id\": \"a\xff" "b\"}") == "null");          // not UTF-8 at all
+    LB_CHECK(overlong_request_id("{\"id\": \"\xc0\x80\"}") == "null");       // overlong NUL
+    LB_CHECK(overlong_request_id("{\"id\": \"\xe0\x80\xaf\"}") == "null");  // overlong slash
+    LB_CHECK(overlong_request_id("{\"id\": \"\xf4\x90\x80\x80\"}") == "null");  // past U+10FFFF
+    LB_CHECK(overlong_request_id("{\"id\": \"\xc3\"}") == "null");            // cut by the closing quote
+    LB_CHECK(overlong_request_id("{\"id\": \"\x80\"}") == "null");            // a lone continuation byte
 }
 
 void test_reply_is_json_rpc_and_names_the_limit() {
@@ -184,6 +197,13 @@ void test_reply_is_json_rpc_and_names_the_limit() {
     LB_CHECK(reply.find("\"code\":-32600") != std::string::npos);
     LB_CHECK(reply.find("longer than the 1048576 bytes nexus reads in one line") != std::string::npos);
     LB_CHECK(reply.find('\n') == std::string::npos);
+    // An id that is not UTF-8 never makes the reply invalid JSON.
+    const std::string bad_id = overlong_rpc_reply("{\"jsonrpc\":\"2.0\",\"id\":\"\xff\xfe\",", kMaxRpcLineBytes);
+    LB_CHECK(jl::parse_json(bad_id, v, err) && v.is_object());
+    LB_CHECK(bad_id.find("\"id\":null,") != std::string::npos);
+    const std::string utf8_id = overlong_rpc_reply("{\"id\":\"\xc3\xa9\",", kMaxRpcLineBytes);
+    LB_CHECK(jl::parse_json(utf8_id, v, err) && v.is_object());
+    LB_CHECK(utf8_id.find("\"id\":\"\\u00e9\",") != std::string::npos);
     const std::string no_id = overlong_rpc_reply("xxxx", 3);
     LB_CHECK(jl::parse_json(no_id, v, err) && v.is_object());
     LB_CHECK(no_id.find("\"id\":null,") != std::string::npos);
