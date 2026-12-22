@@ -397,13 +397,15 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
 
     core::platform::Process proc;
     const core::platform::Status sp = core::platform::Process::spawn(opts, proc);
+    // The child has its own copy now: this one, which can hold handed secrets, is wiped.
+    for (std::string& e : opts.environment) wipe_secret(e);
     in_b.reset(); out_b.reset(); err_b.reset();
     if (!sp.ok()) { out.spawn_error = sp.what; return out; }
 
     if (!stdin_data.empty()) (void)core::platform::write_all(in_a, stdin_data.data(), stdin_data.size());
     in_a.reset();
 
-    constexpr std::size_t kMaxCapture = 4u * 1024u * 1024u;
+    constexpr std::size_t kMaxCapture = kHostRunnerMaxCapture;
     auto read_chunk = [](const core::platform::Handle& h, std::string& dst, std::size_t cap, bool& open_f) {
         if (!open_f) return;
         char buf[4096]; std::size_t got = 0;
@@ -1283,21 +1285,34 @@ bool read_handed_secrets(const BrokerDirectory& dir, const std::vector<std::stri
 
 std::string mask_handed_secrets(std::string text, const std::vector<std::pair<std::string, std::string>>& values) {
     // v1's maskRun (tools/nova/record.go): each value as <NAME>, the longest first, since one value can hold another.
-    std::vector<const std::pair<std::string, std::string>*> order;
+    // Built in one pass (replace_values_one_pass): where two values start at one place, the longer wins.
+    std::vector<std::string> marks;
+    marks.reserve(values.size());
+    for (const auto& kv : values) marks.push_back("<" + kv.first + ">");
+    std::vector<std::pair<std::string_view, std::string_view>> pairs;
+    pairs.reserve(values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) pairs.emplace_back(values[i].second, marks[i]);
+    std::string masked = replace_values_one_pass(text, pairs);
+    wipe_secret(text);
+    return masked;
+}
+
+void drop_cut_value_tail(std::string& text, const std::vector<std::pair<std::string, std::string>>& values) {
+    std::size_t drop = 0;
     for (const auto& kv : values) {
-        if (!kv.second.empty()) order.push_back(&kv);
-    }
-    std::stable_sort(order.begin(), order.end(),
-                     [](const auto* a, const auto* b) { return a->second.size() > b->second.size(); });
-    for (const auto* kv : order) {
-        const std::string mark = "<" + kv->first + ">";
-        std::size_t pos = 0;
-        while ((pos = text.find(kv->second, pos)) != std::string::npos) {
-            text.replace(pos, kv->second.size(), mark);
-            pos += mark.size();
+        const std::string& v = kv.second;
+        // A tail of length n that equals the value's first n bytes, n shorter than the value (a whole value is masked).
+        const std::size_t most = std::min(v.size() - (v.empty() ? 0 : 1), text.size());
+        for (std::size_t n = most; n > drop; --n) {
+            if (text.compare(text.size() - n, n, v, 0, n) == 0) {
+                drop = n;
+                break;
+            }
         }
     }
-    return text;
+    if (drop == 0) return;
+    std::fill(text.end() - static_cast<std::ptrdiff_t>(drop), text.end(), '\0');
+    text.resize(text.size() - drop);
 }
 
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
@@ -1549,13 +1564,25 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         for (const auto& kv : handed) spec.env.push_back(kv.first + "=" + kv.second);
     }
 
-    const CommandOutput out = runner.run(spec, timeout_s, {});
+    CommandOutput out = runner.run(spec, timeout_s, {});
     if (!handed.empty()) {
         for (std::string& e : spec.env) wipe_secret(e);
+        // A stream cut at the runner's cap may end in the first bytes of a value, which masking cannot recognise.
+        for (std::string* stream : {&out.stdout_text, &out.stderr_text}) {
+            if (stream->size() >= kHostRunnerMaxCapture) drop_cut_value_tail(*stream, handed);
+        }
     }
+    // Masked, then the unmasked captures are wiped: they can hold the values.
+    const auto wipe_captures = [&out, &handed] {
+        if (handed.empty()) return;
+        wipe_secret(out.stdout_text);
+        wipe_secret(out.stderr_text);
+        wipe_secret(out.spawn_error);
+        for (auto& kv : handed) wipe_secret(kv.second);
+    };
     if (!out.spawn_error.empty()) {
         std::string err = mask_handed_secrets(out.spawn_error, handed);
-        for (auto& kv : handed) wipe_secret(kv.second);
+        wipe_captures();
         return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + err,
                                  dec.capability, bin_name, action, dec.domain, dec.key_names};
     }
@@ -1564,7 +1591,7 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         if (!text.empty() && text.back() != '\n') text.push_back('\n');
         text += mask_handed_secrets(out.stderr_text, handed);
     }
-    for (auto& kv : handed) wipe_secret(kv.second);
+    wipe_captures();
     return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
                              text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
                              dec.capability, bin_name, action, dec.domain, dec.key_names};

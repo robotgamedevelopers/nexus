@@ -182,6 +182,11 @@ private:
 
 void strip_control_and_bidi(std::string& text);
 
+// `text` with every occurrence of each `values[i].first` replaced by `values[i].second`, built in one pass: at each
+// place the occurrence that starts first wins, the longest when several start there. Empty values match nothing.
+std::string replace_values_one_pass(std::string_view text,
+                                    const std::vector<std::pair<std::string_view, std::string_view>>& values);
+
 class DefaultSecretRedactor final : public SecretRedactor {
 public:
     using ScrubFn = std::function<std::string(std::string_view)>;

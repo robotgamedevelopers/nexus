@@ -1702,7 +1702,44 @@ void DefaultSecretRedactor::register_secret(std::string value) {
         secrets_.push_back(std::move(value));
         std::sort(secrets_.begin(), secrets_.end(),
                   [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+    } else {
+        // Already held: this copy is not kept, so it is wiped before its memory goes back.
+        wipe_str(value);
     }
+}
+
+std::string replace_values_one_pass(std::string_view text,
+                                    const std::vector<std::pair<std::string_view, std::string_view>>& values) {
+    // next[i]: where values[i] next occurs at or after `at` (npos: no more). Each value is searched for again only
+    // after the place it was found has been passed, so the text is read once for each value, not once per match.
+    constexpr std::size_t npos = std::string_view::npos;
+    std::vector<std::size_t> next(values.size(), npos);
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (!values[i].first.empty()) next[i] = text.find(values[i].first);
+    }
+    std::string out;
+    out.reserve(text.size());
+    std::size_t at = 0;
+    while (true) {
+        std::size_t best = npos;
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (next[i] == npos) continue;
+            if (best == npos || next[i] < next[best] ||
+                (next[i] == next[best] && values[i].first.size() > values[best].first.size())) {
+                best = i;
+            }
+        }
+        if (best == npos) break;
+        const std::size_t start = next[best];
+        out.append(text.substr(at, start - at));
+        out.append(values[best].second);
+        at = start + values[best].first.size();
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            if (next[i] != npos && next[i] < at) next[i] = text.find(values[i].first, at);
+        }
+    }
+    out.append(text.substr(at));
+    return out;
 }
 
 void strip_control_and_bidi(std::string& text) { strip_control_and_bidi_impl(text); }
@@ -1718,13 +1755,13 @@ std::string DefaultSecretRedactor::redact(std::string_view input) const {
     {
         std::lock_guard<std::mutex> lock(mu_);
         ext = scrubber_;
-        for (const std::string& sec : secrets_) {
-            if (sec.empty()) continue;
-            std::size_t pos = 0;
-            while ((pos = out.find(sec, pos)) != std::string::npos) {
-                out.replace(pos, sec.size(), "<REDACTED>");
-                pos += 10;
-            }
+        if (!secrets_.empty()) {
+            std::vector<std::pair<std::string_view, std::string_view>> marks;
+            marks.reserve(secrets_.size());
+            for (const std::string& sec : secrets_) marks.emplace_back(sec, "<REDACTED>");
+            std::string masked = replace_values_one_pass(out, marks);
+            wipe_str(out);
+            out = std::move(masked);
         }
     }
     if (ext) {

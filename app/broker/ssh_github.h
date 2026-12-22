@@ -14,6 +14,9 @@
 
 namespace nexus::app::broker {
 
+// The most HostProcessRunner keeps of each of a program's stdout and stderr; the rest is read and dropped.
+inline constexpr std::size_t kHostRunnerMaxCapture = 4u * 1024u * 1024u;
+
 class HostProcessRunner final : public ProcessRunner {
 public:
     CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) override;
@@ -85,5 +88,9 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
 
 // `text` with each value of `values` (name, value) replaced by <name>, the longest value first (v1's maskRun).
 std::string mask_handed_secrets(std::string text, const std::vector<std::pair<std::string, std::string>>& values);
+
+// For a stream cut at kHostRunnerMaxCapture: drops the longest tail of `text` that is the start of one of the
+// values (name, value), so the cut never leaves half a value to be shown unmasked.
+void drop_cut_value_tail(std::string& text, const std::vector<std::pair<std::string, std::string>>& values);
 
 }  // namespace nexus::app::broker

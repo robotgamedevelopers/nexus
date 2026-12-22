@@ -5,11 +5,15 @@
 //
 // "unit" runs every check on a recording runner (no process). "functional" runs a stand-in nova-fleet, a shell script
 // in this test's own directory, through HostProcessRunner, to show the value reaches the program and not the answer.
+//
+// The values are made up, each of letters no other value and nothing else the tests write uses, so tests::LeakScan
+// (any run of 8 of a value's bytes, its hex or its base64) finding one in an answer is a leak and never chance.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
 #include "app/broker/ssh_github.h"
 #include "tests/check.h"
+#include "tests/leak_scan.h"
 
 #include <cstring>
 #include <filesystem>
@@ -63,15 +67,26 @@ std::size_t count_prefix(const std::vector<std::string>& v, const std::string& p
 
 bool contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
+// Made up, on disjoint alphabets: q z x v j w 7 9; m f b n g t 3 5; and a PEM-shaped value of k d l r h 0 2 with its
+// BEGIN and END lines, several lines long.
+constexpr const char* kPush = "qzxvjw79wjvxzq97zqxjvw97";
+constexpr const char* kOther = "mfbngt35tgnbfm53";
+constexpr const char* kPem = "-----BEGIN DKLR HDR-----\nkdlr02khdlr20dkhlr02rk\nhrdk20lkdrh02lkr\n-----END DKLR HDR-----\n";
+
 BrokerDirectory fixture_directory(const std::string& bin_dir) {
     BrokerDirectory d;
     d.nova_bin_dir = bin_dir;
     d.enable_host_nova_bridge = true;
-    d.raw_secrets_for_tests["PUSH_KEY"] = "fixture-push-value-123";
-    d.raw_secrets_for_tests["PUSH_KEY_LONG"] = "fixture-push-value-123-and-more";
-    d.raw_secrets_for_tests["OTHER"] = "fixture-other-value";
+    d.raw_secrets_for_tests["PUSH_KEY"] = kPush;
+    d.raw_secrets_for_tests["OTHER"] = kOther;
+    d.raw_secrets_for_tests["PEM_KEY"] = kPem;
     return d;
 }
+
+using nexus::test::LeakScan;
+
+// None of an answer's text gives `value` away.
+bool leaks(const std::string& text, const char* value) { return LeakScan(value).in(text); }
 
 struct Bridge {
     RecordingRunner runner;
@@ -115,28 +130,28 @@ CallerContext plain_ai() { return CallerContext{"emma", "owner-a", "robotgamedev
 // unchanged, and its output back with the value as <NAME>; stderr too.
 void test_a_play_is_handed_the_secrets_it_names() {
     Bridge b;
-    b.runner.next.stdout_text = "push with fixture-push-value-123 ok\n";
-    b.runner.next.stderr_text = "warning: fixture-push-value-123 seen\n";
+    b.runner.next.stdout_text = std::string("push with ") + kPush + " ok\n";
+    b.runner.next.stderr_text = std::string("warning: ") + kPush + " seen\n";
     bool err = true;
     const std::string out = b.call(admin_ai(), "nexus_fleet",
                                    R"({"action":"security-check","args":["--","-l","uptime"],"secrets":["PUSH_KEY","PUSH_KEY"]})",
                                    err);
     CHECK(!err);
     CHECK(out == "push with <PUSH_KEY> ok\nwarning: <PUSH_KEY> seen\n");
-    CHECK(!contains(out, "fixture-push-value-123"));
+    CHECK(!leaks(out, kPush));
     CHECK(b.runner.specs.size() == 1);
     if (b.runner.specs.size() == 1) {
         const CommandSpec& spec = b.runner.specs.back();
         CHECK((spec.argv == std::vector<std::string>{"/opt/nova/bin/nova-fleet", "security-check", "--as", "rowan", "--",
                                                      "-l", "uptime"}));
-        CHECK(has(spec.env, "PUSH_KEY=fixture-push-value-123"));
+        CHECK(has(spec.env, std::string("PUSH_KEY=") + kPush));
         CHECK(count_prefix(spec.env, "PUSH_KEY=") == 1);
         // Only the names asked for.
         CHECK(count_prefix(spec.env, "OTHER=") == 0);
-        CHECK(count_prefix(spec.env, "PUSH_KEY_LONG=") == 0);
+        CHECK(count_prefix(spec.env, "PEM_KEY=") == 0);
     }
     // Registered with the broker's redactor, as nexus_secrets exec registers what it hands.
-    CHECK(b.redactor.redact("x fixture-push-value-123 y") == "x <REDACTED> y");
+    CHECK(b.redactor.redact(std::string("x ") + kPush + " y") == "x <REDACTED> y");
     // A read verb (health) is a change once it names secrets; with none it is still a read.
     CHECK(b.policy->writes.size() == 1 && b.policy->writes.back());
     (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health","secrets":["PUSH_KEY"]})", err);
@@ -144,7 +159,7 @@ void test_a_play_is_handed_the_secrets_it_names() {
     const std::string unnamed = b.call(admin_ai(), "nexus_fleet", R"({"action":"health"})", err);
     CHECK(!err && b.policy->writes.size() == 3 && !b.policy->writes.back());
     // Not named this time, so not masked by name; the redactor that holds it since still keeps it out of the answer.
-    CHECK(!contains(unnamed, "fixture-push-value-123") && contains(unnamed, "<REDACTED>"));
+    CHECK(!leaks(unnamed, kPush) && contains(unnamed, "<REDACTED>"));
     if (b.runner.specs.size() == 3) CHECK(count_prefix(b.runner.specs.back().env, "PUSH_KEY=") == 0);
     // An empty list hands nothing and changes nothing.
     (void)b.call(admin_ai(), "nexus_fleet", R"({"action":"health","secrets":[]})", err);
@@ -214,7 +229,7 @@ void test_a_missing_secret_is_named_and_nothing_runs() {
     const std::string out =
         b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PUSH_KEY","NOT_STORED"]})", err);
     CHECK(err && contains(out, "secrets: not in the store: NOT_STORED"));
-    CHECK(!contains(out, "fixture-push-value-123"));
+    CHECK(!leaks(out, kPush));
     CHECK(b.runner.specs.empty());
 }
 
@@ -231,18 +246,68 @@ void test_mask_longest_first() {
     // A value that reads like its own mark is still masked once, not forever.
     CHECK(mask_handed_secrets("<V>", {{"V", "<V>"}}) == "<V>");
 
-    // Through the tool: a play printing both values gets each back as its own name.
+    // Built in one pass, the result is the same: where values overlap, the one starting first wins, and at one
+    // start the longest.
+    CHECK(mask_handed_secrets("xabcd", {{"A", "xab"}, {"B", "abcd"}}) == "<A>cd");
+    CHECK(mask_handed_secrets("abcdxab", {{"A", "xab"}, {"B", "abcd"}}) == "<B><A>");
+    // Many matches stay cheap: a 1 MiB run of one value's matches is masked whole.
+    std::string many;
+    for (int i = 0; i < 1 << 17; ++i) many += "s3cret!!";
+    const std::string masked_many = mask_handed_secrets(many, values);
+    CHECK(masked_many.size() == (std::size_t{1} << 17) * std::string("<K>!!").size());
+
+    // Through the tool: three values on disjoint alphabets, one of them several lines (a PEM), each back as its name.
     Bridge b;
-    b.runner.next.stdout_text = "a fixture-push-value-123-and-more b fixture-push-value-123\n";
+    b.runner.next.stdout_text = std::string("a ") + kPush + " b " + kOther + "\nkey:\n" + kPem + "done\n";
+    b.runner.next.stderr_text = std::string("again ") + kPem;
     bool err = true;
-    const std::string out =
-        b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PUSH_KEY","PUSH_KEY_LONG"]})", err);
-    CHECK(!err && out == "a <PUSH_KEY_LONG> b <PUSH_KEY>\n");
+    const std::string out = b.call(admin_ai(), "nexus_fleet",
+                                   R"({"action":"security-check","secrets":["PUSH_KEY","OTHER","PEM_KEY"]})", err);
+    CHECK(!err && out == "a <PUSH_KEY> b <OTHER>\nkey:\n<PEM_KEY>done\nagain <PEM_KEY>");
+    CHECK(!leaks(out, kPush) && !leaks(out, kOther) && !leaks(out, kPem));
     // And a spawn error that quoted a value.
     b.runner.next = CommandOutput{};
-    b.runner.next.spawn_error = "could not start with fixture-push-value-123";
-    const std::string spawn = b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PUSH_KEY"]})", err);
-    CHECK(err && contains(spawn, "<PUSH_KEY>") && !contains(spawn, "fixture-push-value-123"));
+    b.runner.next.spawn_error = std::string("could not start with ") + kPem;
+    const std::string spawn = b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PEM_KEY"]})", err);
+    CHECK(err && contains(spawn, "<PEM_KEY>") && !leaks(spawn, kPem));
+}
+
+// HostProcessRunner keeps at most kHostRunnerMaxCapture of a stream: when the cut falls inside a value, the part
+// before it is not the whole value and masking cannot see it, so the tail is dropped instead of shown.
+void test_a_value_cut_at_the_cap_is_not_shown() {
+    const std::string push(kPush);
+    for (const std::size_t kept : {std::size_t{1}, std::size_t{8}, push.size() - 1}) {
+        Bridge b;
+        b.runner.next.stdout_text = std::string(kHostRunnerMaxCapture - kept, '.') + push.substr(0, kept);
+        b.runner.next.stderr_text = std::string(kHostRunnerMaxCapture - kept, ',') + push.substr(0, kept);
+        bool err = true;
+        const std::string out =
+            b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PUSH_KEY"]})", err);
+        CHECK(!err);
+        CHECK(!leaks(out, kPush));
+        // The first byte of the value (q) is in no other text here: none of it is left.
+        CHECK(out.find('q') == std::string::npos);
+        CHECK(out.size() == 2 * (kHostRunnerMaxCapture - kept) + 1);
+    }
+    // A multi-line value cut on its second line.
+    const std::string pem(kPem);
+    Bridge b;
+    b.runner.next.stdout_text = std::string(kHostRunnerMaxCapture - 30, '.') + pem.substr(0, 30);
+    bool err = true;
+    const std::string out = b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PEM_KEY"]})", err);
+    CHECK(!err && !leaks(out, kPem) && out == std::string(kHostRunnerMaxCapture - 30, '.'));
+    // The helper itself: the longest tail that starts a value goes; a whole value at the end is masking's, and a text
+    // ending in no value's start is kept.
+    const std::vector<std::pair<std::string, std::string>> one = {{"PEM_KEY", pem}};
+    std::string tail = "ends in -----";
+    drop_cut_value_tail(tail, one);
+    CHECK(tail == "ends in ");
+    std::string whole = "ends in " + pem;
+    drop_cut_value_tail(whole, one);
+    CHECK(whole == "ends in " + pem);
+    std::string plain = "no value here";
+    drop_cut_value_tail(plain, one);
+    CHECK(plain == "no value here");
 }
 
 // v1's schema (drivers/rpc/nexus_rpc/tools.json nexus_fleet): a `secrets` list of strings, with v1's description.
@@ -267,7 +332,8 @@ void test_schema_names_secrets() {
 
 #if !defined(_WIN32)
 // Functional: a stand-in nova-fleet (a shell script in this test's own directory) run by HostProcessRunner prints the
-// value it was handed; the answer carries <PUSH_KEY>, never the value.
+// values it was handed, a multi-line one too, and then runs its stderr past the cap partway into a value; the answer
+// carries <PUSH_KEY> and <PEM_KEY>, never a value or part of one.
 void test_functional_stand_in_play_reads_its_secret(const std::string& work) {
     namespace fs = std::filesystem;
     const fs::path bin = fs::path(work) / "bin";
@@ -275,16 +341,24 @@ void test_functional_stand_in_play_reads_its_secret(const std::string& work) {
     const fs::path script = bin / "nova-fleet";
     {
         std::ofstream f(script);
-        f << "#!/bin/sh\nprintf 'play %s got [%s]\\n' \"$1\" \"$PUSH_KEY\"\n";
+        // The values, then (on fd 2) a run that ends exactly at the runner's cap partway into the push key.
+        f << "#!/bin/sh\nprintf 'play %s got [%s] and\\n%s' \"$1\" \"$PUSH_KEY\" \"$PEM_KEY\"\n"
+          << "head -c " << (kHostRunnerMaxCapture - 10) << " /dev/zero | tr '\\000' '.' >&2\n"
+          << "printf '%s' \"$PUSH_KEY\" >&2\n";
     }
     ::chmod(script.c_str(), 0700);
     HostProcessRunner real;
     Bridge b(fixture_directory(bin.string()), &real);
     bool err = true;
-    const std::string out = b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PUSH_KEY"]})", err);
+    const std::string out =
+        b.call(admin_ai(), "nexus_fleet", R"({"action":"security-check","secrets":["PUSH_KEY","PEM_KEY"]})", err);
     CHECK(!err);
-    CHECK(out == "play security-check got [<PUSH_KEY>]\n");
-    CHECK(!contains(out, "fixture-push-value-123"));
+    CHECK(out.rfind("play security-check got [<PUSH_KEY>] and\n<PEM_KEY>\n", 0) == 0);
+    CHECK(!leaks(out, kPush) && !leaks(out, kPem));
+    // stderr was cut at the cap 10 bytes into the push key: those 10 bytes are dropped, the dots kept.
+    CHECK(out.size() == std::string("play security-check got [<PUSH_KEY>] and\n<PEM_KEY>\n").size() +
+                            (kHostRunnerMaxCapture - 10));
+    CHECK(out.find('q') == std::string::npos);
 }
 #endif
 
@@ -299,6 +373,7 @@ int main(int argc, char** argv) {
         test_secrets_only_on_nexus_fleet();
         test_a_missing_secret_is_named_and_nothing_runs();
         test_mask_longest_first();
+        test_a_value_cut_at_the_cap_is_not_shown();
         test_schema_names_secrets();
         return check::finish("app_broker_fleet_secrets_test");
     }
