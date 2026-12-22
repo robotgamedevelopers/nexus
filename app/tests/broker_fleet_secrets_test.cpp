@@ -112,7 +112,8 @@ struct Bridge {
         JsonValue doc;
         std::string why;
         is_err = true;
-        if (!parse_json(reply, doc, why)) return reply;
+        // Room for an answer of two whole captures (2 x 4 MiB, escaped): the parser's default is 1 MiB.
+        if (!parse_json(reply, doc, why, false, 4 * kHostRunnerMaxCapture)) return reply;
         const JsonValue* res = doc.find("result");
         if (!res) return reply;
         res->get_bool("isError", is_err);
