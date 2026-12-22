@@ -113,6 +113,8 @@ struct WallPolicySpec {
     std::string ai_home;
     std::string tmp_dir;
     std::string cwd;
+    std::string own_harness_home;
+    std::string own_account_home;
     std::vector<std::string> sibling_homes;
     std::vector<std::string> extra_read_dirs;
     std::vector<std::string> extra_write_dirs;

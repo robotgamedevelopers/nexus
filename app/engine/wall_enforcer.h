@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -79,9 +80,20 @@ public:
     [[nodiscard]] drivers::Status wrap_driver(const drivers::SessionConfig& scfg,
                                               const drivers::HarnessLaunchOptions& lopts,
                                               std::vector<std::string>& argv,
-                                              std::vector<int>& preserve_fds) const;
+                                              std::vector<int>& preserve_fds,
+                                              std::map<std::string, std::string>* driver_env = nullptr) const;
+
+    // Per-seat harness home (~/.nexus/server/harness/<driver>/<seat>), keyed by seat name (never session_id).
+    [[nodiscard]] static std::string seat_harness_home(const std::string& login_home,
+                                                       drivers::Harness harness,
+                                                       const std::string& seat_name);
 
 private:
+    [[nodiscard]] core::platform::Status check_policy_state_dir_allowlist(const wall::WallPolicySpec& pspec,
+                                                                          const std::string& c_path,
+                                                                          const std::string& raw_label,
+                                                                          const std::string& own_account,
+                                                                          bool is_write) const;
     [[nodiscard]] core::platform::Status compute_expected_write_roots(const wall::WallPolicySpec& pspec,
                                                                       std::vector<std::string>& out_writes) const;
     [[nodiscard]] core::platform::Status validate_policy_paths(const wall::WallPolicySpec& pspec,

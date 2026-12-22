@@ -8441,6 +8441,33 @@ int main(int argc, char** argv) {
         test_no_keychain_git_env_rules();
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
+        {
+            // Walled non-admin TMPDIR contract across all 5 harnesses:
+            // - With account_home set: TMPDIR is <account_home>/tmp (<account_home>/.grok/tmp for Grok).
+            // - With account_home empty and wall_tmp_dir set: TMPDIR is wall_tmp_dir (never /tmp).
+            // - With account_home empty, wall_tmp_dir empty, and admin=false: TMPDIR is never /tmp.
+            const std::map<std::string, std::string> base = {{"PATH", "/usr/bin:/bin"}};
+            for (const Harness h : {Harness::Claude, Harness::Codex, Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+                const auto env_acct = build_process_env(h, "/srv/accounts/seat1", base, false, std::nullopt, "/srv/state/tmp/seat1");
+                CHECK(env_acct.at("HOME") == "/srv/accounts/seat1");
+                const std::string want_acct_tmp = (h == Harness::Grok) ? "/srv/accounts/seat1/.grok/tmp" : "/srv/accounts/seat1/tmp";
+                CHECK(env_acct.at("TMPDIR") == want_acct_tmp);
+                CHECK(env_acct.at("TMPPREFIX") == want_acct_tmp + "/zsh");
+                CHECK(env_acct.at("PYTHONPYCACHEPREFIX") == want_acct_tmp + "/pycache");
+                CHECK(env_acct.at("GOCACHE") == want_acct_tmp + "/go-build");
+                CHECK(env_acct.at("npm_config_cache") == want_acct_tmp + "/npm");
+
+                const auto env_wall_tmp = build_process_env(h, "", base, false, std::nullopt, "/srv/state/tmp/seat1");
+                CHECK(env_wall_tmp.at("TMPDIR") == "/srv/state/tmp/seat1");
+                CHECK(env_wall_tmp.at("TMPDIR") != "/tmp");
+
+                const auto env_no_home = build_process_env(h, "", base, false);
+                CHECK(env_no_home.find("TMPDIR") == env_no_home.end());
+            }
+            const auto env_admin = build_process_env(Harness::Claude, "", base, true);
+            CHECK(env_admin.at("TMPDIR") == "/tmp");
+            std::printf("  PASS test_walled_driver_tmpdir_contract\n");
+        }
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }

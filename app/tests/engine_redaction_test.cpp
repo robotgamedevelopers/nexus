@@ -725,7 +725,7 @@ void test_driver_env_allow_list_from_engine() {
     const fs::path base = tmp_guard.path;
     std::error_code ec;
     fs::create_directories(base, ec);
-    const std::string acct = (base / "acct").string();
+    const std::string acct = (base / "accounts").string();
     fs::create_directories(acct, ec);
 
     vault::PqIdentity emma_id;
@@ -774,6 +774,7 @@ void test_driver_env_allow_list_from_engine() {
         scfg.ai_name = "emma";
         scfg.harness = h;
         scfg.binary = std::string("/opt/vendor/bin/") + id;
+        scfg.account = id;
         scfg.account_home = acct + "/" + id;
         fs::create_directories(scfg.account_home, ec);
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
@@ -853,7 +854,8 @@ void test_driver_env_from_real_process_env() {
         scfg.ai_name = "emma";
         scfg.harness = drv::Harness::Claude;
         scfg.binary = "/opt/vendor/bin/claude";
-        scfg.account_home = (base / "acct").string();
+        scfg.account = "acct";
+        scfg.account_home = (base / "accounts" / "acct").string();
         fs::create_directories(scfg.account_home, ec);
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const std::size_t before = mock_host.spawned_specs().size();

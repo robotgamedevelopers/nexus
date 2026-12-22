@@ -706,6 +706,7 @@ Status parse_v1_ais_json(std::string_view text, V1Registry& reg) {
 
 Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
     std::map<std::string, const V1Account*> acc_map;
+    std::map<std::string, std::string> acc_lower_to_name;
     for (const V1Account& a : reg.accounts) {
         if (!is_v1_name(a.name)) {
             return Status::Refused("accounts.json: invalid account name \"" + a.name + "\"");
@@ -718,6 +719,14 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
         }
         if (!acc_map.emplace(a.name, &a).second) {
             return Status::Refused("accounts.json: duplicate account \"" + a.name + "\"");
+        }
+        std::string lower_name = a.name;
+        for (char& ch : lower_name) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        if (const auto [it, inserted] = acc_lower_to_name.emplace(lower_name, a.name); !inserted) {
+            return Status::Refused("accounts.json: account \"" + a.name +
+                                   "\" collides case-insensitively with \"" + it->second + "\"");
         }
     }
 

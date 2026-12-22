@@ -27,6 +27,8 @@ struct WallOptions {
     bool admin = false;    // --no-sandbox for admin seat (main session)
     bool limited = true;   // --limit cwd for non-admin sessions
     std::string cwd;
+    std::string tmp_dir;
+    std::string own_harness_home;
     std::string memory_dir;
     std::vector<std::string> read_dirs;
     std::vector<std::string> write_dirs;
@@ -54,7 +56,7 @@ struct EagerToolDef {
 };
 
 struct AntigravityRoomConfig {
-    std::string home_dir;       // isolated account home (~/.nexus/server/harness/antigravity/<acct>)
+    std::string home_dir;       // isolated driver home (currently account_home; per-seat migration tracked in L3b)
     std::string project_dir;    // assigned project directory (passed into instructions, NOT chat room)
     std::string instructions;   // committed standing instructions (HEAD^{commit} + MEMORY.md)
     std::string mcp_socket;     // optional MCP socket
@@ -137,7 +139,8 @@ inline constexpr std::uint64_t kGrokMcpOutputBytes = 2u * 64u * 1024u;
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin = false,
-                                                     std::optional<int> claude_token_fd = std::nullopt);
+                                                     std::optional<int> claude_token_fd = std::nullopt,
+                                                     std::string_view wall_tmp_dir = {});
 
 // Validates AI memory dir (matches memory.py / memory.ts): rejects /, home/ancestors, ~/.ssh,
 // ~/.nexus/* except ~/.nexus/server/ais/<AI>/memory, and overlaps with keep_out.

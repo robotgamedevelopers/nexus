@@ -798,6 +798,18 @@ void run_unit_tests() {
         CHECK(is_v1_name("con"));
     }
     {
+        // Case-insensitive account collision ("Main" vs "main") -> refused so case-insensitive filesystems never alias two accounts
+        V1Registry reg;
+        CHECK(parse_v1_accounts_json(
+                  R"({"version":2,"accounts":[{"name":"Main","provider":"claude"},{"name":"main","provider":"claude"}]})",
+                  reg)
+                  .ok());
+        CHECK(parse_v1_ais_json(R"({"version":2,"ais":[{"name":"emma","accounts":["Main"]}]})", reg).ok());
+        const Status st = validate_v1_registry(reg, "/Users/test");
+        CHECK(st.code == StatusCode::Refused);
+        CHECK(st.message.find("collides case-insensitively") != std::string::npos);
+    }
+    {
         // Non-40-hex SHA in sprint card -> corrupt
         V1SprintState sp;
         CHECK(parse_v1_sprint_bundle_json(

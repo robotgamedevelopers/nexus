@@ -538,7 +538,8 @@ void add_no_keychain_git_env(std::map<std::string, std::string>& env) {
 
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
-                                                     bool admin, std::optional<int> claude_token_fd) {
+                                                     bool admin, std::optional<int> claude_token_fd,
+                                                     std::string_view wall_tmp_dir) {
     std::map<std::string, std::string> env = scrub_api_key_vars(base_env);
     if (!admin) {
         env = strip_credential_vars(env);
@@ -554,36 +555,40 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
     env["LANG"] = "en_US.UTF-8";
     env["BROWSER"] = "/usr/bin/false";
 
+    const std::string empty_home_tmp =
+        !wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : (admin ? std::string("/tmp") : std::string{});
     std::string tmp_dir;
     switch (harness) {
         case Harness::Claude:
             if (!home.empty()) env["CLAUDE_CONFIG_DIR"] = home + "/.claude";
-            tmp_dir = home.empty() ? std::string("/tmp") : (home + "/tmp");
+            tmp_dir = home.empty() ? empty_home_tmp : (home + "/tmp");
             if (claude_token_fd.has_value()) {
                 env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = std::to_string(*claude_token_fd);
             }
             break;
         case Harness::Codex:
             if (!home.empty()) env["CODEX_HOME"] = home + "/.codex";
-            tmp_dir = home.empty() ? std::string("/tmp") : (home + "/tmp");
+            tmp_dir = home.empty() ? empty_home_tmp : (home + "/tmp");
             break;
         case Harness::Antigravity:
             env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1";
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
         case Harness::Grok:
             if (!home.empty()) {
                 env["GROK_HOME"] = home + "/.grok";
                 tmp_dir = home + "/.grok/tmp";
+            } else if (!wall_tmp_dir.empty()) {
+                tmp_dir = std::string(wall_tmp_dir);
             }
             env["GROK_MAX_MCP_OUTPUT_BYTES"] = std::to_string(kGrokMcpOutputBytes);
             break;
         case Harness::Muse:
             env["TBH_CREDENTIAL_BACKEND"] = "file";
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
         case Harness::Mock:
-            if (!home.empty()) tmp_dir = home + "/tmp";
+            tmp_dir = !home.empty() ? (home + "/tmp") : (!wall_tmp_dir.empty() ? std::string(wall_tmp_dir) : std::string{});
             break;
     }
 
@@ -1594,7 +1599,7 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
     out.harness = opts.harness;
     out.cwd = opts.wall.cwd.empty() ? opts.account_home : opts.wall.cwd;
     out.env = build_process_env(opts.harness, opts.account_home, opts.base_env, opts.wall.admin,
-                                opts.claude_token_fd);
+                                opts.claude_token_fd, opts.wall.tmp_dir);
 
     std::vector<std::string> inner;
     switch (opts.harness) {

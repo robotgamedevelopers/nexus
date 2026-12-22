@@ -1918,10 +1918,11 @@ Status UnifiedServerEngine::open_components(
         }
         platform_wall_ptr->schedule_tmp_cleanup(live_seats);
     }
-    drivers_->set_wall_wrapper(
+    drivers_->set_wall_env_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
-                            std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
-            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
+                            std::vector<std::string>& argv, std::vector<int>& preserve_fds,
+                            std::map<std::string, std::string>& env) {
+            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds, &env);
         });
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
