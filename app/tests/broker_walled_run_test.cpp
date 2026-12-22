@@ -985,7 +985,7 @@ void test_ssh_run_agent_holds_callers_key_only() {
     // The broker wall wraps /bin/sh, which starts ssh-agent on a socket in the scratch dir, then ssh.
     CHECK(argv.size() > 6 && argv[0] == "/fake/broker-wall" && argv[1] == "/bin/sh" && argv[2] == "-c");
     CHECK(argv[3] == kRunAgentOuterScript && argv[5] == kRunAgentInnerScript);
-    CHECK(contains(argv[3], "/usr/bin/ssh-agent -a \"$(pwd)/agent.sock\""));
+    CHECK(contains(argv[3], "/usr/bin/ssh-agent -a agent.sock "));
     CHECK(argv[6] == "/usr/bin/ssh" && argv.back() == "uptime");
     CHECK(any_holds(argv, "IdentityAgent=SSH_AUTH_SOCK") && any_holds(argv, "IdentitiesOnly=no") &&
           any_holds(argv, "IdentityFile=none"));

@@ -98,7 +98,7 @@ engine::WalledRunResult run_with_key(engine::UnifiedServerEngine& eng, engine::A
     broker::CommandSpec inner;
     inner.program = "/bin/sh";
     inner.argv = {"/bin/sh", "-c",
-                  "echo \"sock=$SSH_AUTH_SOCK\"; echo \"pid=$SSH_AGENT_PID\"; "
+                  "echo \"sock=$SSH_AUTH_SOCK\"; echo \"pwd=$(pwd)\"; echo \"pid=$SSH_AGENT_PID\"; "
                   "if [ -t 0 ] || read -r _; then echo STDIN_NOT_EOF; fi; /usr/bin/ssh-add -l"};
     const broker::CommandSpec wrapped = broker::ssh_agent_run(inner);
 
@@ -170,9 +170,11 @@ void run_suite() {
     }
     CHECK_F(res.ok && res.exit_code == 0);
     const std::string& out = res.stdout_text;
-    const std::string sock = line_value(out, "sock");
-    CHECK_F(sock.find("/broker/runs/bo-") != std::string::npos);
-    CHECK_F(sock.size() > 11 && sock.substr(sock.size() - 11) == "/agent.sock");
+    // The socket is agent.sock in the run's scratch directory (its working directory), named relative to it.
+    CHECK_F(line_value(out, "sock") == "agent.sock");
+    const std::string scratch = line_value(out, "pwd");
+    CHECK_F(scratch.find("/broker/runs/bo-") != std::string::npos);
+    const fs::path sock = fs::path(scratch) / "agent.sock";
     CHECK_F(out.find("nexus-fixture-key") != std::string::npos);
     CHECK_F(out.find("STDIN_NOT_EOF") == std::string::npos);
     // ssh-add -l prints one line per key: exactly one.
@@ -190,8 +192,8 @@ void run_suite() {
         if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     CHECK_F(gone);
-    CHECK_F(!fs::exists(fs::path(sock), ec));
-    CHECK_F(!fs::exists(fs::path(sock).parent_path(), ec));
+    CHECK_F(!fs::exists(sock, ec));
+    CHECK_F(!fs::exists(fs::path(scratch), ec));
 
     // A key ssh-add cannot load: the command never runs, exit 255 with the wrapper's words.
     res = run_with_key(eng, conn, "-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-key-at-all-fixture\n-----END OPENSSH PRIVATE KEY-----\n");

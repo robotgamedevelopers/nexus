@@ -111,10 +111,12 @@ struct BrokerRunPlan {
 inline constexpr const char* kScratchCopyFile = "payload";
 
 // Part 5 (row 1.12): v1's own login key for the caller (<ai_login_key_dir>/<ai>-pq, v1 policy/ai_login.py
-// pq_key_path), served by an ssh-agent of the run's own. ssh names the agent through SSH_AUTH_SOCK.
+// pq_key_path), served by an ssh-agent of the run's own. ssh names the agent through SSH_AUTH_SOCK. The socket is
+// named relative to the run's working directory (its scratch directory), so no path length limit of a unix socket
+// is ever met however deep the state directory lies.
 inline constexpr const char* kRunAgentEnv = "SSH_AUTH_SOCK";
 inline constexpr const char* kRunAgentOuterScript =
-    "inner=$1; shift; exec /usr/bin/ssh-agent -a \"$(pwd)/agent.sock\" /bin/sh -c \"$inner\" nexus-ssh \"$@\"";
+    "inner=$1; shift; exec /usr/bin/ssh-agent -a agent.sock /bin/sh -c \"$inner\" nexus-ssh \"$@\"";
 inline constexpr const char* kRunAgentInnerScript =
     "/usr/bin/ssh-add -q - >/dev/null || { /usr/bin/ssh-agent -k >/dev/null 2>&1; "
     "echo 'nexus_ssh: the login key could not be loaded into the run agent' >&2; exit 255; }; "
