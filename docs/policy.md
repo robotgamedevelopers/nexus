@@ -501,10 +501,10 @@ slot in the host's one ledger, counted with every other build on the machine, an
   for each start (owner only, removed at the end) inside the temporary directory the server made for that AI and named
   as its `TMPDIR` (`codex_account.temp_parent`): its parent is then a directory no command in Codex's profile writes
   (the profile writes the new directory, not the one around it), in the server's own temporary directory. Where the
-  server names none, or names one inside `/tmp` or `/var/tmp` (a server whose own `TMPDIR` is `/tmp`, as on most Linux
-  machines; Codex's `:minimal` writes those whatever the profile says), it is made inside the AI's work dir as before
+  server names none, or names one inside `/tmp` or `/var/tmp` (Codex's `:minimal` writes those whatever the profile says), it is made inside the AI's work dir as before
   (in its `.git` when that is a directory, so git never shows it: `codex_account.work_temp_parent`); the work dir is
-  the AI's to write, so there the check at each start is all that keeps it at its name. Its profile writes the work dir and nothing of the shared temporary
+  the AI's to write, so there the check at each start is all that keeps it at its name. One the server made that is
+  not the directory itself refuses the start; the work dir never stands in for it. Its profile writes the work dir and nothing of the shared temporary
   directories (owner, 2026-12-03: sandboxes write only their own work dir). Codex's `:minimal` grants `/tmp`,
   `/private/tmp`, `/var/tmp` and `/private/var/tmp` read and write whatever a plain `none` says (codex 0.153.4,
   measured on mini-m5 and the studio), so each real root is denied by two globs Codex does enforce, `/private/tm[p]`
@@ -544,7 +544,7 @@ slot in the host's one ledger, counted with every other build on the machine, an
   one holding them), and never strictly inside a directory an AI writes, whose writer could rename it. The floor is
   one list, `policy/wall_floor.txt`, which `policy/wall_floor_gen.py` writes into every layer (a test fails while a
   copy differs). Who writes what is one list too, `NEXUS_AI_WRITERS`: the server names each AI's `ais.json` directory,
-  its instances' and the temporary directories, and the launcher adds the registry's homes and `writable_dirs` and
+  its instances', each AI's memory directory and the temporary directories, and the launcher adds the registry's homes and `writable_dirs` and
   hands the whole on to the driver. `policy/ai_identity.py` refuses the driver's start on a bad registry directory;
   the server starts a driver without a refused `ais.json` read directory (`policy::withoutRefusedDirs`) and says so in
   the session; the Claude and RPC drivers check each one again before they grant it. On macOS a real path is taken in
@@ -574,8 +574,12 @@ slot in the host's one ledger, counted with every other build on the machine, an
   --write A/x/y`) does not, since the outer grant writes the directories that hold it, and there the check at the next
   start is what holds. Claude and Codex write their own sandbox profiles, which nexus cannot edit: for them the check
   at each start is the guard. A directory whose parent another wall writes (an AI's directory inside one that a second
-  AI is granted) can be moved by that wall's commands; the check at each start refuses it then, and
-  `ConfiguredDirs.tla`'s writers lists keep a configured directory out of such a place. `models/ConfiguredDirs.tla` adds the AI that moves a directory it is granted and
+  AI is granted) can be moved by that wall's commands; the check at each start refuses it then. A configured
+  directory is kept out of such a place for the writers `NEXUS_AI_WRITERS` names (each AI's directory, its instances',
+  its memory directory and its configured write directories, the registry's homes, the temporary directories), and
+  `ConfiguredDirs.tla` checks that rule for those lists; a directory some wall writes that is on none of them is
+  outside it. The process wall's read list (`NEXUS_WALL_READ`) is read as each name is found once, and one found on the
+  floor is not read, whatever its name. `models/ConfiguredDirs.tla` adds the AI that moves a directory it is granted and
   leaves a link at its name (`MoveOwn`), while another session of the same AI starts, and holds that every grant is
   still of the name itself because a start grants the name its check found; its reversed witnesses (the start, or a
   wall built while the AI runs, resolving the name and granting the result, or a start that looks the name up again
