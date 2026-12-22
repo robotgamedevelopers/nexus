@@ -338,12 +338,12 @@ BusPrompted(C, a) ==
 BusDispatch(C, t, k) ==
     LET a == AiOf[t]
         x == C.s[t]
+        S == x.bh \cup x.bq
         \* The prompt is in the driver's queue: the bus is done with it; or (QueuedIsBusy) it keeps it, and the
         \* tick's other dispatch, which still sees the tab as the tick's poll left it (bus.cpp on_driver_poll: no
         \* turn open), puts another copy in the queue unless the first opened a turn.
         Keep(D) == IF ~Is("QueuedIsBusy") THEN [D EXCEPT !.s[t].bq = {}]
                    ELSE IF k = 1 \/ D.s[t].turn # "none" THEN D ELSE [D EXCEPT !.s[t].q = Append(@, S)]
-        S == x.bh \cup x.bq
     IN
     IF C.busStop[a] \/ C.busAwait[a] THEN [C EXCEPT !.s[t] = HoldTab(x)]
     ELSE LET C1 == [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S]
