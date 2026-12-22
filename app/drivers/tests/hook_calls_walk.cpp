@@ -78,7 +78,29 @@ int main(int argc, char** argv) {
         records.push_back(r.str());
     };
 
-    for (int s = 0; s < steps; ++s) {
+    // A fixed opening plays the case the ledger exists for, so every walk has it: a call asked, its driver gone and a
+    // new one asking the same id, then the old judgement coming back (dropped: never written to the new driver), then
+    // the new one's (written).
+    ledger.begin_launch(++launches);
+    record("start", "", 0, "none");
+    (void)ledger.receive("r1");
+    jobs.emplace_back(ledger.launch(), "r1");
+    record("receive", "r1", 0, "none");
+    ledger.end_launch();
+    record("end", "", 0, "none");
+    ledger.begin_launch(++launches);
+    record("start", "", 0, "none");
+    (void)ledger.receive("r1");
+    jobs.emplace_back(ledger.launch(), "r1");
+    record("receive", "r1", 0, "none");
+    for (int k = 0; k < 2; ++k) {
+        const auto [l, req] = jobs.front();
+        jobs.erase(jobs.begin());
+        const bool wrote = ledger.answer(l, req);
+        record("judge", req, l, !wrote ? "dropped" : (l == ledger.launch() ? "wrote" : "crossed"));
+    }
+
+    for (int s = static_cast<int>(records.size()); s < steps; ++s) {
         const int roll = pick(20);
         if (roll < 2 || launches == 0) {
             ledger.begin_launch(++launches);
