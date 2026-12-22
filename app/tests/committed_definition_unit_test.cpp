@@ -266,8 +266,9 @@ void every_refusal() {
             "README.md exceeds the startup context limit", 4);
     refused("empty", [&](Rig& r) { k(r).files["README.md"].second = " \n"; }, "must be non-empty UTF-8 text", 5);
     refused("timed-out", [&](Rig& r) { r.backend->time_out_next = true; }, "could not be read in its wall: git it timed out", 1);
-    // An answer cut at the runner's bound is never taken as whole.
-    refused("cut", [&](Rig& r) { r.backend->cut_next = true; }, "is not a git repository", 1);
+    // An answer past the runner's bound is never taken as whole: refused at once (in whichever words the reader
+    // gives for what reached it), with no next run.
+    refused("cut", [&](Rig& r) { r.backend->cut_next = true; }, "nova", 1);
     // The wall refuses an unknown seat before anything runs.
     refused("no-seat", [&](Rig& r) { r.seat_known = false; }, "could not be read in its wall", 0);
 }
