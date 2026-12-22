@@ -332,32 +332,39 @@ BusPrompted(C, a) ==
 \* dispatch_session and the wake sink, for one tab: held while the AI is stopped or awaits the person; else every
 \* waiting message goes to the tab's driver as one prompt: a steer of the open turn, a turn of its own, or a
 \* prompt in the driver's queue. A prompt the driver only queued is taken (the bus is done with it), unless
-\* QueuedIsBusy: then the bus keeps it and gives it again at its next dispatch.
-BusDispatch(C, t) ==
+\* QueuedIsBusy: then the bus keeps it and gives it again at its next dispatch. k is how many dispatches of the
+\* tab this is in a row with nothing else between (a tick has two: the bus's own tick, then dispatch_all); they
+\* do what one does, but that under QueuedIsBusy the driver's queue takes a copy at each.
+BusDispatch(C, t, k) ==
     LET a == AiOf[t]
         x == C.s[t]
-        Taken(D) == IF Is("QueuedIsBusy") THEN D ELSE [D EXCEPT !.s[t].bq = {}]
+        \* The prompt is in the driver's queue: the bus is done with it; or (QueuedIsBusy) it keeps it, and the
+        \* tick's other dispatch, which still sees the tab as the tick's poll left it (bus.cpp on_driver_poll: no
+        \* turn open), puts another copy in the queue unless the first opened a turn.
+        Keep(D) == IF ~Is("QueuedIsBusy") THEN [D EXCEPT !.s[t].bq = {}]
+                   ELSE IF k = 1 \/ D.s[t].turn # "none" THEN D ELSE [D EXCEPT !.s[t].q = Append(@, S)]
+        S == x.bh \cup x.bq
     IN
     IF C.busStop[a] \/ C.busAwait[a] THEN [C EXCEPT !.s[t] = HoldTab(x)]
-    ELSE LET S == x.bh \cup x.bq
-             C1 == [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S]
+    ELSE LET C1 == [C EXCEPT !.s[t].bh = {}, !.s[t].bq = S]
          IN IF S = {} THEN C1
             ELSE IF x.stopped \/ x.awaitP \/ (x.turn = "none" /\ x.q # <<>> /\ Head(x.q) = {}) THEN C1
             ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN C1
             ELSE IF x.turn # "none" THEN
                  IF x.intr # "no" \/ x.wr # "ok" \/ x.closing THEN C1
                  ELSE [Write(C1, t, S) EXCEPT !.s[t].bq = {}]
-            ELSE IF x.closing THEN Taken([C1 EXCEPT !.s[t].q = Append(@, S)])
-            ELSE IF x.q # <<>> THEN Taken(Drain([C1 EXCEPT !.s[t].q = Append(@, S)], t).c)
+            ELSE IF x.closing THEN Keep([C1 EXCEPT !.s[t].q = Append(@, S)])
+            ELSE IF x.q # <<>> THEN Keep(Drain([C1 EXCEPT !.s[t].q = Append(@, S)], t).c)
             ELSE LET R == OpenTurn(C1, t, S) IN
                  IF R.r = "open" THEN [R.c EXCEPT !.s[t].bq = {}]
-                 ELSE IF R.r = "queued" THEN Taken(R.c)
+                 ELSE IF R.r = "queued" THEN Keep(R.c)
                  ELSE R.c
 
 -----------------------------------------------------------------------------
 (* The engine's tick (engine.cpp tick_bus): each tab's driver is polled, then *)
-(* the bus dispatches twice (its own tick, then dispatch_all); again until    *)
-(* nothing changes, or 64 ticks, as the walk's settle does.                   *)
+(* the bus dispatches twice (its own tick, then dispatch_all: BusDispatch     *)
+(* with k = 2); again until nothing changes, or 64 ticks, as the walk's       *)
+(* settle does.                                                               *)
 
 \* The session of a driver that has exited is reset; a turn it had open leaves it down; what waits in its queue is
 \* tried on a fresh driver (poll_session's closing branch).
@@ -381,8 +388,8 @@ PollTab(C, t) ==
 TickHold(C, t) ==
     IF C.s[t].awaitP /\ ~C.s[t].stopped /\ C.busStop[AiOf[t]] THEN HoldForPerson(C, AiOf[t]) ELSE C
 
-Dispatch(C) == OverAll(BusDispatch, C)
-Round(C) == Dispatch(Dispatch(OverAll(TickHold, OverAll(PollTab, C))))
+Dispatch2(C, t) == BusDispatch(C, t, 2)
+Round(C) == OverAll(Dispatch2, OverAll(TickHold, OverAll(PollTab, C)))
 
 RECURSIVE SettleN(_, _)
 SettleN(C, k) == LET N == Round(C) IN IF N = C \/ k <= 1 THEN N ELSE SettleN(N, k - 1)
@@ -467,7 +474,7 @@ DoMail(C, t) ==
         C1 == IF C.busStop[a] \/ C.busAwait[a] \/ C.s[t].bh # {}
                 THEN [C EXCEPT !.s[t].bh = @ \cup {i}]
                 ELSE [C EXCEPT !.s[t].bq = @ \cup {i}]
-    IN Round(BusDispatch(C1, t))
+    IN Round(BusDispatch(C1, t, 1))
 
 -----------------------------------------------------------------------------
 (* The outside world: the driver, and time.                                   *)
@@ -655,9 +662,10 @@ Init ==
     /\ ghost = Ghost0
 
 \* The step (op, t).
+\* (\E N \in {...} makes TLC compute the step's state once, where a LET in an action is computed at each use.)
 Step(op, t) ==
     /\ Can(Cur, op, t)
-    /\ LET N == After(Cur, op, t) IN
+    /\ \E N \in {After(Cur, op, t)} :
         /\ tab' = N.s
         /\ busStop' = N.busStop
         /\ busAwait' = N.busAwait
