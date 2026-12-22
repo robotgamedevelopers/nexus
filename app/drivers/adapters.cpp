@@ -3461,13 +3461,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 codex_last_closed_id_ = *id;
             const auto* failure = turn_obj ? turn_obj->get("error") : nullptr;
             // Error closes the manager turn and lets the existing driver serve the next prompt.
+            // A usage limit says when the credits come back as the snapshot read before it said, or not at all.
+            const auto with_reset = [this](proto::Error e) {
+                if (e.code == proto::ErrorCode::UsageLimit && !e.resets_at) e.resets_at = codex_used_resets_at_;
+                return e;
+            };
             if (failure && failure->is_object()) {
-                events_out.push_back(codex_turn_failure(failure, active_turn));
+                events_out.push_back(with_reset(codex_turn_failure(failure, active_turn)));
                 codex_error_notice_.reset();
                 return Status::ok();
             }
             if (codex_error_notice_) {
-                events_out.push_back(std::move(*codex_error_notice_));
+                events_out.push_back(with_reset(std::move(*codex_error_notice_)));
                 codex_error_notice_.reset();
                 return Status::ok();
             }
@@ -3504,19 +3509,39 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         events_out.push_back(std::move(mu));
     } else if (method == "account/rateLimits/updated" && params) {
         const JsonValue* lim = params->get("rateLimits");
-        if (lim && lim->is_object()) {
+        // Only Codex's own limits (v1 codex_quota: limitId absent or "codex").
+        const auto limit_id = lim && lim->is_object() ? lim->get_str("limitId") : std::nullopt;
+        if (lim && lim->is_object() && (!limit_id || *limit_id == "codex")) {
             const JsonValue* cr = lim->get("credits");
             const bool has_fb = cr && (cr->get_bool("hasCredits").value_or(false) ||
                                        cr->get_bool("unlimited").value_or(false));
+            // v1's verdict on the whole snapshot (src/sync/hub.cpp:4044-4060): any window used up is out, unless the
+            // account runs on past it (credits); a snapshot that read a window and none used up is available.
+            bool used = false;
+            bool read = false;
+            std::optional<std::uint64_t> used_resets;
+            const std::size_t first_row = events_out.size();
             for (const char* k : {"primary", "secondary"}) {
                 if (const JsonValue* w = lim->get(k); w && w->is_object()) {
+                    const double pct = w->get_double("usedPercent").value_or(-1.0);
+                    const auto at = w->get_u64("resetsAt");
+                    if (pct >= 0.0 && pct <= 100.0) read = true;
+                    if (pct >= 100.0) {
+                        used = true;
+                        if (at && *at > 0 && *at <= proto::kMaxInteger && (!used_resets || *at > *used_resets))
+                            used_resets = at;
+                    }
                     proto::Quota q;
                     q.minutes = static_cast<unsigned>(w->get_u64("windowDurationMins").value_or(0));
                     q.used_percent = static_cast<unsigned>(w->get_u64("usedPercent").value_or(0));
-                    q.resets_at = w->get_u64("resetsAt");
+                    q.resets_at = at;
                     q.has_fallback_credits = has_fb;
                     if (q.minutes > 0) events_out.push_back(std::move(q));
                 }
+            }
+            codex_used_resets_at_ = used_resets;
+            if (events_out.size() > first_row && (used || read)) {
+                if (auto* last = std::get_if<proto::Quota>(&events_out.back())) last->account_available = !used || has_fb;
             }
         }
     } else if ((method == "thread/goal/updated" || method == "thread/goal/cleared") && params) {

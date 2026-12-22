@@ -164,7 +164,10 @@ Init ==
     /\ tooLargeKept = FalseMap
     /\ noticed = ZeroMap
 
-IsHeld(s) == creditsOut[s] /\ resetAt[s] > clock /\ ~hasFallback[s]
+\* Held (v1.0.80 src/server/credits.h:86-112): out of credits with a reset time ahead. Nothing but the person's own
+\* prompt goes to the account then; with no reset time (resetAt = 0) nothing is held. Fallback credits play no part:
+\* v1 reads them only for the admin start's 0% check (src/sync/hub.cpp:5490-5506).
+IsHeld(s) == creditsOut[s] /\ resetAt[s] > clock
 QuietAll == \A s \in Sessions: openTurns[s] = 0
 
 \* A turn that opens starts with no steer records and nothing awaited.
@@ -201,12 +204,12 @@ SetFallback(s, val) ==
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
 
+\* The person's own prompt: never held or refused for credits or a 0% window, held or not, fallback or not; it is
+\* the check, and it lifts nothing (v1 supervisor.cpp:867 and 927-932). Only a sign-in hold refuses it.
 OpenHumanTurn(s) ==
     /\ turnsTotal < MaxTurns
     /\ OpenFailures => (queueLen[s] = 0 \/ Fault = "submitskips")
     /\ ~signInHeld[s]
-    /\ ~IsHeld(s)
-    /\ ~((quotaZero[s] \/ creditsOut[s]) /\ ~hasFallback[s])
     /\ IF Fault = "overlappingturns" THEN openTurns[s] <= 1 ELSE openTurns[s] = 0
     /\ turnsTotal' = turnsTotal + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
@@ -282,15 +285,18 @@ CompleteTurnOk(s) ==
                  cliVerified, cliCanaryOk, cliUpdating>>
     /\ TurnEndsSteers(s)
 
-HitQuotaLimit(s) ==
+\* The open turn's usage limit, with a reset time ahead (timed) or none: out of credits, fallback credits or not. A
+\* report with no time keeps the time already known (v1 Credits::limitReported, ResetKept). With the reset ahead the
+\* start is held (driverDown, v1 held_); with none nothing is held (v1 Supervisor::rotationExhausted).
+HitQuotaLimit(s, timed) ==
     /\ openTurns[s] = 1
     /\ clock < MaxTime
     /\ openTurns' = [openTurns EXCEPT ![s] = 0]
-    /\ creditsOut' = [creditsOut EXCEPT ![s] = ~hasFallback[s]]
+    /\ creditsOut' = [creditsOut EXCEPT ![s] = TRUE]
     /\ UNCHANGED quotaZero
-    /\ resetAt' = [resetAt EXCEPT ![s] = IF hasFallback[s] THEN 0 ELSE clock + 1]
+    /\ resetAt' = [resetAt EXCEPT ![s] = IF timed THEN clock + 1 ELSE @]
     /\ wakePending' = [wakePending EXCEPT ![s] = TRUE]
-    /\ driverDown' = [driverDown EXCEPT ![s] = ~hasFallback[s]]
+    /\ driverDown' = [driverDown EXCEPT ![s] = IF resetAt'[s] > clock THEN TRUE ELSE @]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
@@ -323,9 +329,7 @@ LiftCreditHoldWake(s) ==
             /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
             /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
             /\ driverDown' = [driverDown EXCEPT ![s] = FALSE]
-            /\ creditsOut' = [creditsOut EXCEPT ![s] = FALSE]
-            /\ UNCHANGED quotaZero
-            /\ resetAt' = [resetAt EXCEPT ![s] = 0]
+            /\ UNCHANGED <<creditsOut, quotaZero, resetAt>>
             /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
             /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
             /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
@@ -336,21 +340,23 @@ LiftCreditHoldWake(s) ==
     /\ UNCHANGED <<queuedTotal, fromQueue>>
     /\ UNCHANGED qVars
 
+\* A quota row is a reading: it is recorded (the admin start's 0% check reads it) and never makes the AI out of credits
+\* or brings the credits back (v1 supervisor.cpp:1299-1306).
 MeterUpdate(s, isZero) ==
     /\ driverAlive[s]
     /\ openTurns[s] = 0
     /\ quotaZero' = [quotaZero EXCEPT ![s] = isZero /\ ~hasFallback[s]]
-    /\ creditsOut' = [creditsOut EXCEPT ![s] = isZero /\ ~hasFallback[s]]
-    /\ driverDown' = [driverDown EXCEPT ![s] = IF ~(isZero /\ ~hasFallback[s]) /\ ~signInHeld[s] THEN FALSE ELSE @]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
-                 queueLen, children, hasFallback, resetAt, wakePending,
+                 queueLen, children, creditsOut, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
 
+\* An admin start: refused while out of credits, fallback credits or not, and at a 0% window unless the account has
+\* fallback credits (v1 Supervisor::adminStartable, supervisor.cpp:999-1004; Hub::zeroQuotaWindow).
 AdminStart(s) ==
     /\ driverDown[s]
-    /\ IF (creditsOut[s] \/ quotaZero[s]) /\ ~hasFallback[s]
+    /\ IF creditsOut[s] \/ (quotaZero[s] /\ ~hasFallback[s])
        THEN IF Fault = "adminstartzero"
             THEN driverDown' = [driverDown EXCEPT ![s] = FALSE]
             ELSE UNCHANGED driverDown
@@ -443,14 +449,14 @@ BackToBackSteer(s) ==
                  cliCanaryOk, cliUpdating, mcpWait>>
     /\ UNCHANGED steerVars
 
-\* Done, or an admin start, opens a turn with the queue's oldest prompt (drain_queue_internal).
+\* Done, or an admin start, opens a turn with the queue's oldest prompt (drain_queue_internal). The queue here is the
+\* person's: credits never hold it, only a held start does (driverDown after a timed limit, v1 held_).
 TakeQueued(s) ==
     /\ openTurns[s] = 0
     /\ queueLen[s] > 0
     /\ turnsTotal < MaxTurns
     /\ ~driverDown[s]
     /\ ~signInHeld[s]
-    /\ ~IsHeld(s)
     /\ ~Head(q[s]).big
     /\ q' = [q EXCEPT ![s] = Tail(@)]
     /\ openedId' = [openedId EXCEPT ![s] = Head(q[s]).id]
@@ -558,7 +564,8 @@ Next ==
         \/ SpawnChild(s)
         \/ FinishChild(s)
         \/ CompleteTurnOk(s)
-        \/ HitQuotaLimit(s)
+        \/ HitQuotaLimit(s, TRUE)
+        \/ HitQuotaLimit(s, FALSE)
         \/ MeterUpdate(s, TRUE)
         \/ MeterUpdate(s, FALSE)
         \/ LiftCreditHoldWake(s)
@@ -581,8 +588,10 @@ Spec == Init /\ [][Next]_vars
 
 \* Pure real-state safety invariants (zero shadow fields, zero fault flags):
 OneTurn == \A s \in Sessions: openTurns[s] <= 1
-NothingSentWhileHeld == \A s \in Sessions: IsHeld(s) => openTurns[s] = 0
-AdminStartRespectsZeroQuota == \A s \in Sessions: ((quotaZero[s] \/ creditsOut[s]) /\ ~hasFallback[s] /\ ~driverAlive[s]) => driverDown[s]
+\* While held nothing but the person's own prompt goes: the wake the limit owes is not spent before the reset.
+NothingSentWhileHeld == \A s \in Sessions: IsHeld(s) => wakePending[s]
+AdminStartRespectsZeroQuota == \A s \in Sessions:
+    ((creditsOut[s] \/ (quotaZero[s] /\ ~hasFallback[s])) /\ ~driverAlive[s]) => driverDown[s]
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]
 SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
 ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0

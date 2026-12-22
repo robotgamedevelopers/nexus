@@ -254,6 +254,9 @@ private:
     std::optional<std::uint64_t> muse_retry_status_;
     std::set<std::string> muse_open_items_;
     std::optional<proto::Error> codex_error_notice_;
+    // The latest reset time of the windows used up in Codex's last rate-limit snapshot (v1 drivers/rpc/nexus_rpc/
+    // backends.py:698-711 codex_quota): what a usage limit then says of when the credits come back.
+    std::optional<std::uint64_t> codex_used_resets_at_;
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
     bool turn_active_ = false;

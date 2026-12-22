@@ -50,6 +50,7 @@ struct TraceStep {
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
 
+// reset_at 0: the limit says no reset time (AppDrivers.tla HitQuotaLimit(s, FALSE)).
 std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t reset_at, const char* msg) {
     if (h == Harness::Antigravity) {
         return std::string(R"({"jsonrpc":"2.0","error":{"code":-32029,"message":")") + msg +
@@ -60,7 +61,7 @@ std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t r
     e.fix = "wait";
     e.turn = turn;
     e.code = proto::ErrorCode::UsageLimit;
-    e.resets_at = reset_at;
+    if (reset_at != 0) e.resets_at = reset_at;
     return proto::encode_driver_message(e);
 }
 
@@ -261,13 +262,13 @@ int main(int argc, char** argv) {
     bool fault_fired = false;
     for (std::uint64_t step = 0; trace.size() < min_steps + 40 && step < 1200; ++step) {
         const SessionSnapshot* snap = mgr->session("s1");
-        const bool is_held = snap->credits.out() && snap->credits.reset_at() > clock && !has_fallback;
+        const bool is_held = snap->credits.out() && snap->credits.reset_at() > clock;
 
         // Deterministic fault trigger past halfway point so clean prefix + violation trace are captured cleanly.
         if (!faulty.empty() && !fault_fired && trace.size() >= min_steps) {
             if (faulty == "wakewhilethrottled") {
                 if (drain_and_switch(false, Harness::Mock)) continue;
-                if (snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
+                if (snap->driver_down && !snap->credits.out()) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                         trace.push_back(emit_state("admin_start"));
                         continue;
@@ -441,14 +442,10 @@ int main(int argc, char** argv) {
         }
 
         const std::uint32_t c = next_rand() % 100u;
-        const bool is_quota_zero =
-            snap->meter.has_value() &&
-            !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
-                               snap->meter->quota, snap->config.model).empty();
-        const bool can_human_open = (!snap->credits.out() && !is_quota_zero) || has_fallback;
+        // The person's prompt opens whatever the credits or the quota say (AppDrivers.tla OpenHumanTurn).
         const bool want_person_wake =
-            faulty.empty() && !person_woke_down && snap->driver_down && snap->open_turn == 0 && can_human_open;
-        if ((c < 18 || want_person_wake) && snap->open_turn == 0 && can_human_open) {
+            faulty.empty() && !person_woke_down && snap->driver_down && snap->open_turn == 0;
+        if ((c < 18 || want_person_wake) && snap->open_turn == 0) {
             const bool was_down = snap->driver_down;
             if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
                 if (was_down) person_woke_down = true;
@@ -466,15 +463,17 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(make_meter_quota_json(next_qz));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             trace.push_back(emit_state("meter_quota", next_qz));
-        } else if (c < 46 && snap->open_turn != 0 && !snap->credits.out() && !has_fallback) {
-            host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "usage limit"));
+        } else if (c < 46 && snap->open_turn != 0 && !has_fallback) {
+            const bool untimed = cfg.harness == Harness::Mock && next_rand() % 3u == 0;
+            host.enqueue_stdout_all(
+                make_usage_limit_json(cfg.harness, snap->open_turn, untimed ? 0 : clock + 1, "usage limit"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                                    trace.push_back(emit_state("quota_limit"));
+            trace.push_back(emit_state("quota_limit", untimed));
         } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held) {
             if (mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
                                                 trace.push_back(emit_state("wake"));
             }
-        } else if (c < 66 && snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
+        } else if (c < 66 && snap->driver_down && !snap->credits.out()) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                 trace.push_back(emit_state("admin_start"));
             }

@@ -29,7 +29,7 @@ TraceStep(r) ==
       [] r.op = "spawn_child"  -> M!SpawnChild(r.s)
       [] r.op = "finish_child" -> M!FinishChild(r.s)
       [] r.op = "complete_ok"  -> M!CompleteTurnOk(r.s)
-      [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s)
+      [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s, ~r.val)
       [] r.op = "meter_quota"  -> M!MeterUpdate(r.s, r.val)
       [] r.op = "wake"         -> M!LiftCreditHoldWake(r.s)
       [] r.op = "admin_start"  -> M!AdminStart(r.s)

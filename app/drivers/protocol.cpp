@@ -246,6 +246,7 @@ std::string encode_driver_message(const DriverMessage& msg) {
         if (!q->model.empty()) o["model"] = q->model;
         if (q->resets_at) o["resetsAt"] = JsonValue(*q->resets_at);
         if (q->has_fallback_credits) o["hasFallbackCredits"] = true;
+        if (q->account_available) o["accountAvailable"] = *q->account_available;
     } else if (const auto* ca = std::get_if<ChildAgents>(&msg)) {
         o["kind"] = "child-agents";
         o["count"] = JsonValue(static_cast<std::uint64_t>(ca->count));
@@ -449,6 +450,7 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
         q.model = doc.get_str("model").value_or("");
         q.resets_at = doc.get_u64("resetsAt");
         q.has_fallback_credits = doc.get_bool("hasFallbackCredits").value_or(false);
+        q.account_available = doc.get_bool("accountAvailable");
         out = std::move(q);
     } else if (*kind == "child-agents") {
         auto cnt = doc.get_u64("count");

@@ -46,15 +46,21 @@ public:
     const std::string& out_account() const { return out_account_; }
     std::uint64_t last_woke_reset_at() const { return last_woke_reset_at_; }
 
-    bool held_out(std::uint64_t now_ms, bool has_fallback = false) const;
-    bool waits(std::uint64_t now_ms, bool has_fallback = false) const;
-    bool holds(std::uint64_t now_ms, bool has_fallback = false) const;
+    // Held (v1.0.80 src/server/credits.h:86-112): out with a reset time the harness gave that has not come, or a
+    // provider's stated wait not yet passed. Then nothing but the person's own prompt goes to the account. With no
+    // reset time nothing is held: a prompt or a wake is the check. Fallback credits play no part in the hold (v1
+    // reads them only for the admin start's 0% check, hub.cpp:5490-5506).
+    bool held_out(std::uint64_t now_ms) const;
+    bool waits(std::uint64_t now_ms) const;
+    bool holds(std::uint64_t now_ms) const;
 
-    // Automated sends (wakes, bus deliveries, recoveries) MUST check `can_auto_send`: false while held.
+    // Automated sends (wakes, bus deliveries, recoveries) MUST check `can_auto_send`: false while held. The harness
+    // and the account's fallback credits are not read (see holds); the arguments stay for the callers' sake.
     bool can_auto_send(std::uint64_t now_ms, Harness harness, bool account_has_fallback) const;
 
-    // Deterministic `LiftCreditHold`: wakes session automatically once `now_ms >= reset_at * 1000` (or fallback).
-    bool check_reset_auto_wake(std::uint64_t now_ms, Harness harness, bool account_has_fallback);
+    // The reset time has come (v1 Supervisor::liftCreditsHold): true once per reset time, so what waited goes then.
+    // The out itself stays until a turn answers (v1 credits.h:91-94, "the bubble stays until Done(Ok)").
+    bool check_reset_auto_wake(std::uint64_t now_ms);
 
     // Restores state across swap/restart from persistent book (`outAtStart`).
     void restore(bool out, std::uint64_t reset_at_s, std::string account, std::uint64_t last_woke_reset_at = 0);
