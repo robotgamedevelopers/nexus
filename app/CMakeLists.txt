@@ -248,19 +248,15 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(nexus-engine)
 
         add_executable(nexus_unified_client_app MACOSX_BUNDLE engine/macos_client_main.mm)
-        set(unified_icon "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/nexus.icns")
-        set_source_files_properties("${unified_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-        target_sources(nexus_unified_client_app PRIVATE "${unified_icon}")
+        # The icon and the scripts go in by nexus_core_bundle_resources (core/cmake/macos_signing.cmake), in the link
+        # step before the signing, never as bundle sources: a parallel build copied those beside the signing.
+        nexus_core_bundle_resources(nexus_unified_client_app Resources "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/nexus.icns")
 
         # The Starlark loader expects scripts/<area>/<module>.star relative to its root.
         set(unified_game_root "${CMAKE_CURRENT_SOURCE_DIR}/../scripts")
         foreach(game_area IN ITEMS prelude policy tools fleet sprint views)
             file(GLOB game_modules LIST_DIRECTORIES false CONFIGURE_DEPENDS "${unified_game_root}/${game_area}/*.star")
-            foreach(game_module IN LISTS game_modules)
-                set_source_files_properties("${game_module}" PROPERTIES
-                    MACOSX_PACKAGE_LOCATION "Resources/scripts/${game_area}")
-                target_sources(nexus_unified_client_app PRIVATE "${game_module}")
-            endforeach()
+            nexus_core_bundle_resources(nexus_unified_client_app "Resources/scripts/${game_area}" ${game_modules})
         endforeach()
         target_link_libraries(nexus_unified_client_app PRIVATE
             nexus_app_engine
@@ -277,6 +273,8 @@ if(NEXUS_UNIFIED_ENGINE)
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
             BUNDLE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         add_dependencies(nexus_unified_client_app application)
+        # A rebuilt application.dylib relinks Nexus, so the copy below and the signing after it run again over it.
+        set_property(TARGET nexus_unified_client_app APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:application>")
         add_custom_command(TARGET nexus_unified_client_app POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:application>"
@@ -285,6 +283,12 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
+            # The bundle as this build made it, icon, scripts and application.dylib sealed by its signature.
+            add_test(NAME macos_nexus_app_signature
+                COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2
+                    "$<TARGET_BUNDLE_DIR:nexus_unified_client_app>")
+            set_tests_properties(macos_nexus_app_signature PROPERTIES LABELS "functional" TIMEOUT 60)
+
             add_test(NAME macos_nexus_app_text_client
                 COMMAND ${CMAKE_COMMAND}
                     "-DNEXUS_APP=$<TARGET_FILE:nexus_unified_client_app>"
