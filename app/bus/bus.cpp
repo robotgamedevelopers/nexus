@@ -1602,6 +1602,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             // A CAS retry may find that another dispatcher claimed this batch.
             // Never submit a request assembled from a previous, uncommitted snapshot.
             scratch.req.message_ids.clear();
+            scratch.req.new_mail = false;
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
             release_held_if_ready_locked(st, now_ms);
             const auto* sess = find_session(st, session_id);
