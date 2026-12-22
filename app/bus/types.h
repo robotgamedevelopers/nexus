@@ -14,8 +14,10 @@
 
 namespace nexus::app::bus {
 
-// A message's subject and body, as v1.0.80 bounds them (drivers/rpc/nexus_rpc/bus_tool.py:253): the subject
-// is at most 4096 characters (Python len, code points), the body at most 1 MiB of UTF-8 and may be empty.
+// A message's subject and body. The body is at most 1 MiB of UTF-8 and may be empty, as v1.0.80's
+// (drivers/rpc/nexus_rpc/bus_tool.py:253). The subject is at most 4096 characters: v1's native bus counts
+// 4096 bytes (src/sync/hub.cpp:1662, bus_tool.py:57) and its nova-bus path 4096 characters (bus_tool.py:253);
+// characters is deliberately the looser of the two.
 inline constexpr std::size_t kMaxSubjectChars = 4096;
 inline constexpr std::size_t kMaxBodyBytes = 1024u * 1024u;
 inline constexpr std::size_t kMaxReplyToBytes = 256;

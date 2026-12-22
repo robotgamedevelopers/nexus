@@ -554,7 +554,7 @@ std::string build_return_summary(const BusState& state, std::uint64_t session_id
     }
     if (!sent_pending.empty()) {
         out += "\nWhat you sent that is not yet given:";
-        // The newest are named, as v1 names them (src/sync/ledger.cpp:307); the older ones are counted.
+        // The newest are named, as v1 names them (src/sync/ledger.cpp:307, at most kMaxLedgerMail, ledger.h:61); the older ones are counted.
         const std::size_t first = sent_pending.size() > kMaxReturnMail ? sent_pending.size() - kMaxReturnMail : 0;
         if (first > 0) out += "\n- " + std::to_string(first) + " older, not named here";
         for (std::size_t i = first; i < sent_pending.size(); ++i) out += "\n- " + sent_pending[i];
