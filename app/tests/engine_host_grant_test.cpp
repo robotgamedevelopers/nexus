@@ -367,6 +367,7 @@ int main() {
                 "bus.wake",
                 "bus.board",
                 "bus.quarantine",
+                "bus.aside_owed",
                 "bus_state",
                 "client.ui_layer",
                 "engine_grant",

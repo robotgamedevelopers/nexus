@@ -155,10 +155,15 @@ public:
     // Set-aside records (AppBus.tla SetAside, Revive, NoticeAside). settle_set_aside makes the one commit that
     // moves every record this load sets aside into bus.quarantine and drops the quarantine copy of every record
     // it revives; with nothing to move, or a read-only home, it commits nothing. Any other commit moves them too.
+    // The moving commit also writes, durably, that a notice is owed for each record (bus.aside_owed); a revival
+    // drops its record's owed notice in its own commit.
     Status settle_set_aside();
-    // The records moved into bus.quarantine by commits since the last call, in commit order, then forgotten:
-    // what the person is told, once (the engine takes them on its bus tick).
-    std::vector<SetAsideMove> take_set_aside_moves();
+    // The notices owed, from the store: what the person is still to be told. Cheap when none can be owed (none
+    // written since this engine last found none), so the engine asks on every bus tick.
+    std::vector<SetAsideMove> owed_set_aside_notices();
+    // The person has been told of these (the notice is saved): their owed marks are erased in one commit. Called
+    // only after the notice is saved, so a restart in between tells again, never never.
+    Status told_set_aside(const std::vector<SetAsideMove>& told);
 
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
@@ -179,7 +184,7 @@ private:
     BusOptions opts_;
 
     mutable std::mutex mu_;
-    std::vector<SetAsideMove> aside_moves_;  // moved by a commit, not yet taken (take_set_aside_moves)
+    bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     // #1919: per-session pip (colour, since it last changed, why), observed in who().

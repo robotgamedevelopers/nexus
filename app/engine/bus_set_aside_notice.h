@@ -2,9 +2,10 @@
 
 // What the person is told when bus records are set aside (row 3.5, AppBus.tla NoticeAside): a commit moved
 // messages, timers or board notes into bus.quarantine because this build could not read them (damaged, or
-// written by a newer build). The bus reports each move once (BusEngine::take_set_aside_moves); the engine
-// gathers them and, on its bus tick, puts one notice into the transcript of the admin AI's sessions, the
-// conversation the person reads, with words from scripts/views/bus_notices.star.
+// written by a newer build). The moving commit writes a durable owed mark per record (bus.aside_owed,
+// BusEngine::owed_set_aside_notices); the engine, at open and on its bus tick, puts one notice into the transcript
+// of the admin AI's sessions, the conversation the person reads, with words from scripts/views/bus_notices.star,
+// and only then erases the marks (BusEngine::told_set_aside).
 
 #include "app/bus/types.h"
 #include "app/drivers/sessions.h"

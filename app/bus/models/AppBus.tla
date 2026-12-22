@@ -44,7 +44,7 @@ VARIABLES
     lostOnMigrate,          \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
     \* Set aside (row 3.5): a message record this build cannot read (damaged, or written by a newer build) is
     \* moved, bytes untouched, into bus.quarantine by a commit, and the person is told (BusEngine::settle_set_aside,
-    \* take_set_aside_moves; the engine's announce_bus_set_aside).
+    \* the durable owed marks in bus.aside_owed, which Crash keeps; the engine's announce_bus_set_aside).
     asideFrom,              \* [1..MaxMsgs -> MsgStates]: the stage its stored record holds while set aside
     asideOwed,              \* SUBSET 1..MaxMsgs: moved by a commit, the person not yet told
     asideNotice             \* SUBSET 1..MaxMsgs: set aside, and the person told

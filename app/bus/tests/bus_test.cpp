@@ -67,6 +67,7 @@ void plant_record(MemoryStoreBackend& store, const char* kind, const std::string
     if (std::string(kind) == "wake") delta.wake_puts[key] = bytes;
     if (std::string(kind) == "board") delta.board_puts[key] = bytes;
     if (std::string(kind) == "quarantine") delta.quarantine_puts[key] = bytes;
+    if (std::string(kind) == "aside_owed") delta.aside_owed_puts[key] = bytes;
     check(store.commit_keyed(snap.meta_version, delta).ok, "plant: commit");
 }
 
@@ -110,13 +111,15 @@ void test_bus_quarantine() {
                       [](const QuarantinedRecord& q) { return !q.error.empty(); }),
           "quarantine: each set-aside record carries its decode error");
 
-    check(bus2.take_set_aside_moves().empty(), "quarantine: a load alone moves nothing and tells no one");
+    check(bus2.owed_set_aside_notices().empty(), "quarantine: a load alone moves nothing and owes no notice");
     const auto second = bus2.send(SendRequest{emma, {}, "aurora", "Second", "move them", {}, {}});
     check(second.status.ok, "quarantine: send after load commits");
     {
-        // The commit that moves them reports each once: the engine tells the person.
-        const auto moved = bus2.take_set_aside_moves();
-        check(moved.size() == 4, "quarantine: the moving commit reports the four records it moved");
+        // The commit that moves them owes the person a notice of each, durably: an engine
+        // that starts again on the same store still owes it.
+        BusEngine restarted(store, clock, scanner, sink, lax_opts);
+        const auto moved = restarted.owed_set_aside_notices();
+        check(moved.size() == 4, "quarantine: the moving commit owes a notice of the four records it moved");
         const auto has = [&](const char* kind, const char* key, bool newer) {
             return std::any_of(moved.begin(), moved.end(), [&](const SetAsideMove& mv) {
                 return mv.kind == kind && mv.key == key && mv.newer == newer;
@@ -125,7 +128,13 @@ void test_bus_quarantine() {
         check(has("msg", "corrupt1", false) && has("msg", "newer1", true) && has("wake", "badwake", false) &&
                   has("board", "badnote", false),
               "quarantine: each move names its kind, key and whether a newer build wrote it");
-        check(bus2.take_set_aside_moves().empty(), "quarantine: a move is reported once");
+        KeyedSnapshot owed_snap;
+        check(store.load_keyed(owed_snap).ok && owed_snap.aside_owed.size() == 4,
+              "quarantine: the owed notices are in the store, written by the moving commit");
+        check(bus2.owed_set_aside_notices().size() == 4, "quarantine: still owed until told");
+        check(restarted.told_set_aside(moved).ok, "quarantine: told");
+        check(bus2.owed_set_aside_notices().empty() && restarted.owed_set_aside_notices().empty(),
+              "quarantine: once told, nothing is owed");
     }
     KeyedSnapshot snap1;
     check(store.load_keyed(snap1).ok, "quarantine: snapshot after commit");
@@ -139,7 +148,7 @@ void test_bus_quarantine() {
 
     BusEngine bus3(store, clock, scanner, sink, lax_opts);
     check(bus3.snapshot().quarantined.size() == 4, "quarantine: later loads still count them");
-    check(bus3.settle_set_aside().ok && bus3.take_set_aside_moves().empty(),
+    check(bus3.settle_set_aside().ok && bus3.owed_set_aside_notices().empty(),
           "quarantine: records already moved are not moved or told again");
 
     BusMessage revived;
@@ -150,6 +159,7 @@ void test_bus_quarantine() {
     revived.subject = "back";
     revived.body = "revived";
     plant_record(store, "quarantine", "msg/revived1", encode_message(revived));
+    plant_record(store, "aside_owed", "msg/revived1", "corrupt");
     BusEngine bus4(store, clock, scanner, sink, lax_opts);
     const auto revived_loaded = bus4.snapshot();
     check(std::any_of(revived_loaded.messages.begin(), revived_loaded.messages.end(),
@@ -161,6 +171,8 @@ void test_bus_quarantine() {
     check(store.load_keyed(snap2).ok, "quarantine: snapshot after revival commit");
     check(snap2.messages.count("revived1") == 1, "quarantine: revived record is home again");
     check(snap2.quarantine.count("msg/revived1") == 0, "quarantine: revived copy removed");
+    check(snap2.aside_owed.count("msg/revived1") == 0,
+          "quarantine: a revival drops its owed notice in the same commit (nothing is aside to tell of)");
 
     check(bus3.snapshot().session_notices.empty(), "quarantine: nothing is written into the meta record");
 
@@ -250,16 +262,19 @@ void test_bus_quarantine() {
               after_settle.quarantine.count("msg/longhdr") == 1 && after_settle.quarantine.count("msg/newer9") == 1,
           "settle: one commit moved both records into bus.quarantine");
     {
-        const auto moved = lax3.take_set_aside_moves();
-        check(moved.size() == 2, "settle: the move is reported for both records");
+        const auto moved = lax3.owed_set_aside_notices();
+        check(moved.size() == 2, "settle: a notice is owed for both records");
         check(std::count_if(moved.begin(), moved.end(), [](const SetAsideMove& mv) { return mv.newer; }) == 1,
-              "settle: the newer build's record is reported as such");
+              "settle: the newer build's record is owed as such");
+        check(lax3.told_set_aside(moved).ok, "settle: told");
     }
+    KeyedSnapshot after_told;
+    check(store5.load_keyed(after_told).ok && after_told.aside_owed.empty(), "settle: told marks erased");
     check(lax3.settle_set_aside().ok, "settle: again with nothing to move");
     KeyedSnapshot idle_settle;
-    check(store5.load_keyed(idle_settle).ok && idle_settle.meta_version == after_settle.meta_version,
+    check(store5.load_keyed(idle_settle).ok && idle_settle.meta_version == after_told.meta_version,
           "settle: nothing to move commits nothing");
-    check(lax3.take_set_aside_moves().empty(), "settle: nothing moved is nothing told");
+    check(lax3.owed_set_aside_notices().empty(), "settle: nothing moved is nothing owed");
     check(lax3.set_read_only(true).ok, "settle: home made read-only");
     plant_record(store5, "msg", "rodamage", "bad");
     check(lax3.settle_set_aside().ok, "settle: read-only home");
@@ -267,7 +282,7 @@ void test_bus_quarantine() {
     check(store5.load_keyed(ro_after).ok && ro_after.messages.count("rodamage") == 1 &&
               ro_after.quarantine.count("msg/rodamage") == 0,
           "settle: a read-only home keeps the record where it is");
-    check(lax3.snapshot().quarantined.size() == 3 && lax3.take_set_aside_moves().empty(),
+    check(lax3.snapshot().quarantined.size() == 3 && lax3.owed_set_aside_notices().empty(),
           "settle: it is still set aside at every load, and nothing was told of a move that did not happen");
 
     // The meta record itself still refuses: everything else hangs off it.

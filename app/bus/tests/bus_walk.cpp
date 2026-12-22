@@ -304,12 +304,28 @@ int main(int argc, char** argv) {
                 aside_index = static_cast<int>(pick->seq);
                 if (!engine->settle_set_aside().ok) return 1;
                 snapshot_rec("set_aside", true, 0, {aside_index});
-                const std::vector<SetAsideMove> moved = engine->take_set_aside_moves();
-                for (const auto& mv : moved) {
+                // The second time, the server restarts between the move and the notice (AppBus Crash keeps the
+                // owed notice: it is in the store, bus.aside_owed), as op 9 restarts, when nothing is pending.
+                if (asides_done == 1) {
+                    const BusState now = engine->snapshot();
+                    if (std::none_of(now.messages.begin(), now.messages.end(), [](const BusMessage& m) {
+                            return m.stage == MessageStage::TakenPending;
+                        })) {
+                        engine = make_engine(false);
+                        turn_open[1] = false;
+                        turn_open[2] = false;
+                        if (!engine->simulate_restart_recovery().ok) return 1;
+                        snapshot_rec("crash", true);
+                    }
+                }
+                // The engine's notice step: what is owed is told, then marked told.
+                const std::vector<SetAsideMove> owed = engine->owed_set_aside_notices();
+                for (const auto& mv : owed) {
                     if (mv.kind == "msg") told_ids.insert(mv.key);
                 }
+                if (!engine->told_set_aside(owed).ok) return 1;
                 // skipnotice's fault is a move no one is told of.
-                if (args.faulty == "skipnotice" && moved.empty()) fault_reached = true;
+                if (args.faulty == "skipnotice" && owed.empty()) fault_reached = true;
                 snapshot_rec("notice_aside", true);
                 ++asides_done;
                 continue;

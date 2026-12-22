@@ -499,6 +499,76 @@ void test_set_aside_notice_reaches_the_conversation() {
     eng.close();
 }
 
+// The owed notice survives a restart between the move and the notice, both with a session waiting (the
+// server stops before its tick) and with none yet (the wait for a first session spans a restart): exactly one
+// notice either way, and none on a later start.
+void test_set_aside_notice_survives_restart() {
+    namespace drivers = nexus::app::drivers;
+    const ScopedUniqueTempDir dir_guard("nexus_bus_set_aside_restart");
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir_guard.path.string();
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    const auto notices = [](engine::UnifiedServerEngine& eng, const std::string& sid) {
+        std::size_t n = 0;
+        if (const auto* snap = eng.drivers().session(sid)) {
+            for (const auto& item : snap->transcript) {
+                if (item.kind == drivers::SessionSnapshot::TranscriptItem::Kind::Notice) ++n;
+            }
+        }
+        return n;
+    };
+    const auto plant_and_move = [](engine::UnifiedServerEngine& eng, const char* key) {
+        CHECK(eng.store().transact([&](store::Transaction& tx) {
+            return tx.put("bus.msg", key, to_bytes("bad"));
+        }).is_ok());
+        CHECK(eng.bus().settle_set_aside().ok);
+        store::Record owed;
+        CHECK(eng.store().get_into("bus.aside_owed", std::string("msg/") + key, owed));
+    };
+    {
+        // No conversation yet: the move is made, the notice waits, the server stops.
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open(false).ok());
+        plant_and_move(eng, "bad1");
+        CHECK(eng.announce_bus_set_aside() == 0);
+        eng.close();
+    }
+    {
+        // Started again: a first session opens and is told, once.
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open(false).ok());
+        drivers::SessionConfig c;
+        c.session_id = "61";
+        c.ai_name = "emma";
+        CHECK(eng.drivers().create_or_update_session(c).is_ok());
+        CHECK(eng.announce_bus_set_aside() == 1);
+        CHECK(notices(eng, "61") == 1);
+        store::Record owed;
+        CHECK(!eng.store().get_into("bus.aside_owed", "msg/bad1", owed));
+        // A session is there; the server stops between the next move and its tick.
+        plant_and_move(eng, "bad2");
+        eng.close();
+    }
+    {
+        // Started again: told at open, once.
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open(false).ok());
+        CHECK(notices(eng, "61") == 2);
+        CHECK(eng.announce_bus_set_aside() == 0);
+        store::Record owed;
+        CHECK(!eng.store().get_into("bus.aside_owed", "msg/bad2", owed));
+        eng.close();
+    }
+    {
+        // And never again.
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open(false).ok());
+        (void)eng.tick_bus();
+        CHECK(notices(eng, "61") == 2);
+        eng.close();
+    }
+}
+
 // Who is told: an admin AI's sessions when it has any, else every session; never an archived one.
 void test_set_aside_notice_recipients() {
     namespace drivers = nexus::app::drivers;
@@ -532,6 +602,7 @@ int main() {
     test_quarantine_survives_engine_reopen();
     test_set_aside_notice_reaches_the_conversation();
     test_set_aside_notice_recipients();
+    test_set_aside_notice_survives_restart();
     std::printf("app_engine_bus_per_record_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

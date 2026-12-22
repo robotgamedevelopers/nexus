@@ -1230,6 +1230,9 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
         out.quarantine[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()),
                                        rec.value.size());
     }
+    for (const auto& rec : store_.list("bus.aside_owed")) {
+        out.aside_owed[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+    }
     return bus::Status::Ok();
 }
 
@@ -1269,6 +1272,12 @@ bus::Status A2StoreBusBackend::commit_keyed(
         }
         for (const auto& id : delta.quarantine_dels) {
             if (const auto s = tx.erase("bus.quarantine", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.aside_owed_puts) {
+            if (const auto s = tx.put("bus.aside_owed", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.aside_owed_dels) {
+            if (const auto s = tx.erase("bus.aside_owed", id); !s.is_ok()) return s;
         }
         if (delta.delete_legacy) {
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
@@ -2391,14 +2400,17 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
 }
 
 std::size_t UnifiedServerEngine::announce_bus_set_aside() {
-    if (!bus_) return 0;
-    for (auto& mv : bus_->take_set_aside_moves()) pending_set_aside_.push_back(std::move(mv));
-    if (pending_set_aside_.empty() || !starlark_ || !drivers_) return 0;
+    // No conversation yet: nothing to tell into, and no store read on this tick.
+    if (!bus_ || !starlark_ || !drivers_ || drivers_->session_ids().empty()) return 0;
+    // Owed notices are durable (bus.aside_owed, written by the moving commit): a restart, or a wait for a first
+    // session, keeps them. They are erased only after the notice is saved: at worst one repeated notice.
+    const std::vector<bus::SetAsideMove> owed = bus_->owed_set_aside_notices();
+    if (owed.empty()) return 0;
     const auto targets = set_aside_notice_sessions(
         *drivers_, bus_->snapshot(), [this](const std::string& ai) { return seat_is_admin(ai); });
     if (targets.empty()) return 0;  // no conversation yet: told when one opens
     const auto words = starlark_->call("scripts/views/bus_notices.star", "set_aside_notice",
-                                       set_aside_notice_args(pending_set_aside_));
+                                       set_aside_notice_args(owed));
     std::string text;
     starlark::detail::JsonValue value;
     std::string why;
@@ -2415,7 +2427,11 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
     for (const auto& sid : targets) {
         if (drivers_->append_mid_turn_notice(sid, text).is_ok()) ++told;
     }
-    if (told > 0) pending_set_aside_.clear();
+    if (told > 0) {
+        if (const auto ts = bus_->told_set_aside(owed); !ts.ok) {
+            std::fprintf(stderr, "nexus engine: set-aside notice told, not yet marked told: %s\n", ts.message.c_str());
+        }
+    }
     return told;
 }
 

@@ -433,7 +433,11 @@ KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after,
             const bool live = kind == "msg"    ? seen_msgs.count(key) != 0
                               : kind == "wake" ? seen_wakes.count(key) != 0
                                                : seen_board.count(key) != 0;
-            if (live) d.quarantine_dels.push_back(kv.first);
+            if (live) {
+                d.quarantine_dels.push_back(kv.first);
+                // Revived before the person was told: nothing is aside to tell of (AppBus Revive).
+                if (before.aside_owed.count(kv.first)) d.aside_owed_dels.push_back(kv.first);
+            }
         }
     }
     return d;
@@ -490,25 +494,27 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
             BusState st;
             if (const Status ds = decode_keyed_snapshot(snap, st, opts_.strict_quarantine); !ds.ok) return ds;
             if (const Status fs = fn(st); !fs.ok) return fs;
-            // The records this commit moves into bus.quarantine (set aside by this
-            // load, not there yet). Once the commit lands they are reported, once, to
-            // take_set_aside_moves: the engine tells the person (AppBus NoticeAside).
-            // Nothing is written into the meta record for them.
-            std::vector<SetAsideMove> moving;
-            for (const auto& q : st.quarantined) {
-                if (snap.quarantine.count(q.kind + "/" + q.key)) continue;
-                moving.push_back(SetAsideMove{q.kind, q.key, q.newer});
-            }
             KeyedDelta delta = build_keyed_delta(migrating ? KeyedSnapshot{} : snap, st, migrating);
+            // The records this commit moves into bus.quarantine (set aside by this
+            // load, not there yet) are owed a notice to the person: written in the
+            // same commit, durably (bus.aside_owed), so a restart before the engine
+            // tells still tells (AppBus SetAside adds to asideOwed; Crash keeps it).
+            // Nothing is written into the meta record for them.
+            bool owes = false;
+            for (const auto& q : st.quarantined) {
+                const std::string qkey = q.kind + "/" + q.key;
+                if (snap.quarantine.count(qkey)) continue;
+                if (fault_ == BusFault::SkipAsideNotice) continue;
+                delta.aside_owed_puts[qkey] = q.newer ? "newer" : "corrupt";
+                owes = true;
+            }
             if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
                 delta.msg_puts.erase(st.messages.back().id);
             }
             const Status cs = commit ? commit(snap.meta_version, delta) :
                                        store_.commit_keyed(snap.meta_version, delta);
             if (cs.ok) {
-                if (fault_ != BusFault::SkipAsideNotice) {
-                    for (auto& mv : moving) aside_moves_.push_back(std::move(mv));
-                }
+                if (owes) aside_owed_maybe_ = true;
                 return Status::Ok();
             }
             if (cs.code != "cas_conflict") return cs;
@@ -559,11 +565,36 @@ Status BusEngine::settle_set_aside() {
     return mutate([](BusState&) { return Status::Ok(); });
 }
 
-std::vector<SetAsideMove> BusEngine::take_set_aside_moves() {
+std::vector<SetAsideMove> BusEngine::owed_set_aside_notices() {
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<SetAsideMove> out;
-    out.swap(aside_moves_);
+    if (!aside_owed_maybe_ || !store_.supports_keyed()) return out;
+    KeyedSnapshot snap;
+    if (!store_.load_keyed(snap).ok) return out;  // asked again on the next tick
+    for (const auto& kv : snap.aside_owed) {
+        const auto slash = kv.first.find('/');
+        if (slash == std::string::npos) continue;
+        out.push_back(SetAsideMove{kv.first.substr(0, slash), kv.first.substr(slash + 1), kv.second == "newer"});
+    }
+    if (out.empty()) aside_owed_maybe_ = false;
     return out;
+}
+
+Status BusEngine::told_set_aside(const std::vector<SetAsideMove>& told) {
+    if (told.empty()) return Status::Ok();
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!store_.supports_keyed()) return Status::Ok();
+    std::vector<std::string> keys;
+    for (const auto& mv : told) keys.push_back(mv.kind + "/" + mv.key);
+    return mutate([](BusState&) { return Status::Ok(); },
+                  [&](std::uint64_t version, const KeyedDelta& delta) {
+                      KeyedDelta d = delta;
+                      for (const auto& k : keys) {
+                          // Set aside again by this very commit: that move is owed its own notice.
+                          if (!d.aside_owed_puts.count(k)) d.aside_owed_dels.push_back(k);
+                      }
+                      return store_.commit_keyed(version, d);
+                  });
 }
 
 Status BusEngine::mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit) {
