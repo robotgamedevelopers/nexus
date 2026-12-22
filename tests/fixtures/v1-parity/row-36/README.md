@@ -5,7 +5,8 @@ in plain; a person's bubble draws headings as the prompt did; nothing draws unde
 for `/` lines; the Disconnected outline holds still; the overlay is fully opaque. The v2 home is `app/window/transcript.cpp`
 and `app/window/window_shell.cpp`, with spec sections `docs/ui-spec/05-prompt-entry.md` and `04-transcript.md`.
 
-Every case is v1's behaviour on `main` at `01058c7a` (v1.0.73), read from the merged PRs below with `git show`. Data
+Every case is v1's behaviour at release v1.0.80 (`6f6b54693`), the same as on `main` at `01058c7a` (v1.0.73), read
+from the merged PRs below with `git show`. Data
 is synthetic: invented text, `example.com` links, no names, ids or secrets. The test that drives v2 with it is
 `tests/behaviour/v1-parity/row-36/`.
 
@@ -25,7 +26,7 @@ Fields use C escapes (`\n`, `\r`, `\t`, `\\`), and `<x*N>` stands for N `x` char
 cites where in v1 the case comes from: a v1 test (file, function, and the PR's merge commit), or a v1 source line at
 `01058c7a` for cases derived from the code.
 
-## Sources at 01058c7a
+## Sources at 01058c7a (the same at v1.0.80)
 
 - Paste: `src/view.cpp:10339` `quoteIntoPrompt`; `:10368` `plainPastedLink` (trimmed of ` \t\r\n`, one line, one
   `chatLinks` link spanning the whole text); `:10380` `pasteAsQuote` (flag on, AI tab, not a link, first line past any
