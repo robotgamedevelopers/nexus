@@ -58,6 +58,8 @@ add_library(nexus_app_drivers_base STATIC
     codex_images.cpp
     adapters.h
     adapters.cpp
+    agent_requests.h
+    agent_requests.cpp
     login_words.h
     login_words.cpp
     credits.h
