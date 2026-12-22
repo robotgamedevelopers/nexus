@@ -5,6 +5,7 @@
 #include "v1_parsers.h"
 
 #include "../store/fs.h"
+#include "../../core/crypto/pq_sign.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -420,6 +421,9 @@ std::string receipt_text(const ImportReport& rep) {
     for (const auto& r : rep.v1_reads) {
         out += "read\t" + r.rel_path + "\t" + std::to_string(r.size) + "\t" + r.sha256 + "\n";
     }
+    for (const auto& l : rep.v1_links) {
+        out += "link\t" + l.rel_path + "\t" + l.target + "\n";
+    }
     return out;
 }
 
@@ -500,9 +504,22 @@ Status V1Source::open_parent(std::string_view rel, int& dir_fd, std::string& lea
 
 Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists) {
     out.clear();
+    return stream_file(
+        rel,
+        [&out](std::string_view piece) {
+            out.append(piece.data(), piece.size());
+            return Status::Ok();
+        },
+        exists);
+}
+
+Status V1Source::stream_file(std::string_view rel, const std::function<Status(std::string_view)>& piece, bool& exists,
+                             std::uint64_t limit) {
     exists = false;
 #if defined(_WIN32)
     (void)rel;
+    (void)piece;
+    (void)limit;
     return Status::Refused("import: not built for Windows");
 #else
     int parent_raw = -1;
@@ -528,20 +545,152 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
     struct stat st{};
     if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
     if (!S_ISREG(st.st_mode) || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
-        return Status::Refused("import: v1 file " + std::string(rel) + " changed while it was opened");
+        return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " changed while it was opened",
+                                            "run the import again");
     }
-    char chunk[65536];
-    for (;;) {
-        const ssize_t got = ::read(fd.get(), chunk, sizeof(chunk));
+    // The length at the open: what a running v1 appends from here on is not part of this read.
+    const std::uint64_t length = std::min<std::uint64_t>(static_cast<std::uint64_t>(st.st_size), limit);
+    nexus::core::crypto::Sha256Stream sum;
+    std::string buf(static_cast<std::size_t>(std::min<std::uint64_t>(kV1StreamPiece, length)), '\0');
+    std::uint64_t done = 0;
+    while (done < length) {
+        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(buf.size(), length - done));
+        const ssize_t got = ::read(fd.get(), buf.data(), want);
         if (got < 0) {
             if (errno == EINTR) continue;
             return Status::IoError("import: read " + std::string(rel) + ": " + errno_text(errno));
         }
-        if (got == 0) break;
-        out.append(chunk, static_cast<std::size_t>(got));
+        if (got == 0) {
+            return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " ended at " +
+                                                    std::to_string(done) + " of the " + std::to_string(length) +
+                                                    " bytes it had when opened: it was cut while it was read",
+                                                "run the import again");
+        }
+        const std::string_view chunk(buf.data(), static_cast<std::size_t>(got));
+        sum.update(chunk);
+        done += static_cast<std::uint64_t>(got);
+        if (const Status s2 = piece(chunk); !s2.ok()) return s2;
     }
     exists = true;
-    reads_.push_back(V1ReadRecord{std::string(rel), out.size(), sha256_hex_str(out)});
+    reads_.push_back(V1ReadRecord{std::string(rel), done, sum.finish_hex()});
+    return Status::Ok();
+#endif
+}
+
+Status V1Source::open_dir_parts(const std::vector<std::string>& parts, int& dir_fd, bool& exists) const {
+    dir_fd = -1;
+    exists = false;
+#if defined(_WIN32)
+    (void)parts;
+    return Status::Refused("import: not built for Windows");
+#else
+    Fd cur(::fcntl(root_fd_, F_DUPFD_CLOEXEC, 0));
+    if (cur.get() < 0) return Status::IoError("import: dup: " + errno_text(errno));
+    for (const auto& part : parts) {
+        const int next = ::openat(cur.get(), part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) {
+            if (errno == ENOENT) return Status::Ok();
+            return Status::IoError("import: open " + part + ": " + errno_text(errno));
+        }
+        Fd replaced(next);
+        std::swap(cur, replaced);
+    }
+    dir_fd = cur.release();
+    exists = true;
+    return Status::Ok();
+#endif
+}
+
+Status V1Source::resolve(std::string_view rel, std::string& out, bool& exists) {
+    out.clear();
+    exists = false;
+#if defined(_WIN32)
+    (void)rel;
+    return Status::Refused("import: not built for Windows");
+#else
+    std::vector<std::string> start;
+    if (!split_rel(rel, start) || start.empty()) {
+        return Status::Refused("import: refusing v1 path \"" + std::string(rel) + "\"");
+    }
+    const std::string what = "import: v1 path " + std::string(rel);
+    std::vector<std::string> done;                                // resolved: real directories (and a last entry)
+    std::vector<std::string> todo(start.rbegin(), start.rend());  // still to walk, the next one last
+    int hops = 0;
+    bool followed = false;
+    while (!todo.empty()) {
+        const std::string part = todo.back();
+        todo.pop_back();
+        if (part.empty() || part == ".") continue;
+        if (part == "..") {
+            if (done.empty()) return Status::Refused(what + " leads out of the v1 directory (\"..\" above it)");
+            done.pop_back();
+            continue;
+        }
+        int dir_raw = -1;
+        bool dir_exists = false;
+        if (const Status st = open_dir_parts(done, dir_raw, dir_exists); !st.ok()) return st;
+        if (!dir_exists) {
+            if (followed) return Status::Refused(what + " is a symbolic link to nothing");
+            return Status::Ok();
+        }
+        Fd dir(dir_raw);
+        struct stat st{};
+        if (::fstatat(dir.get(), part.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno != ENOENT) return Status::IoError(what + ": stat " + part + ": " + errno_text(errno));
+            if (followed) return Status::Refused(what + " is a symbolic link to nothing");
+            return Status::Ok();
+        }
+        if (S_ISLNK(st.st_mode)) {
+            if (++hops > kV1MaxLinkHops) {
+                return Status::Refused(what + " passes through more than " + std::to_string(kV1MaxLinkHops) +
+                                       " symbolic links (a loop)");
+            }
+            std::string target(static_cast<std::size_t>(st.st_size > 0 ? st.st_size : 0) + 256, '\0');
+            const ssize_t n = ::readlinkat(dir.get(), part.c_str(), target.data(), target.size());
+            if (n < 0) return Status::IoError(what + ": readlink " + part + ": " + errno_text(errno));
+            if (static_cast<std::size_t>(n) >= target.size()) {
+                return Status::ConcurrentV1Mutation(what + ": the link " + part + " changed while it was read",
+                                                    "run the import again");
+            }
+            target.resize(static_cast<std::size_t>(n));
+            std::string link_rel;
+            for (const auto& d : done) link_rel += d + "/";
+            links_.push_back(V1LinkRecord{link_rel + part, target});
+            followed = true;
+            if (target.empty() || target.find('\0') != std::string::npos) {
+                return Status::Refused(what + ": the link " + link_rel + part + " has no target");
+            }
+            std::string_view rest(target);
+            if (rest.front() == '/') {
+                // An absolute target is taken only when it names a place inside the v1 directory.
+                if (!lexically_within(root_, target) || target == root_) {
+                    return Status::Refused(what + ": the link " + link_rel + part + " points outside the v1 directory (" +
+                                           target + ")");
+                }
+                rest.remove_prefix(root_ == "/" ? 1 : root_.size() + 1);
+                done.clear();
+            }
+            // The target's parts go first, in order, before what was still to walk.
+            std::vector<std::string> parts;
+            std::size_t at = 0;
+            while (at <= rest.size()) {
+                const std::size_t slash = rest.find('/', at);
+                const std::size_t end = slash == std::string_view::npos ? rest.size() : slash;
+                parts.emplace_back(rest.substr(at, end - at));
+                if (slash == std::string_view::npos) break;
+                at = slash + 1;
+            }
+            for (auto it = parts.rbegin(); it != parts.rend(); ++it) todo.push_back(*it);
+            continue;
+        }
+        if (!S_ISDIR(st.st_mode) && !todo.empty()) {
+            return Status::Refused(what + ": " + part + " is not a directory");
+        }
+        done.push_back(part);
+    }
+    if (done.empty()) return Status::Refused(what + " names the v1 directory itself");
+    for (std::size_t i = 0; i < done.size(); ++i) out += (i == 0 ? "" : "/") + done[i];
+    exists = true;
     return Status::Ok();
 #endif
 }
@@ -665,6 +814,38 @@ Status ImportSink::write_file(std::string_view rel, std::string_view bytes) {
     if (const Status st = from_store(fs_.write_new(path, span), "import: write " + path); !st.ok()) return st;
     const std::size_t slash = path.rfind('/');
     return from_store(fs_.sync_dir(path.substr(0, slash)), "import: sync " + path.substr(0, slash));
+}
+
+ImportFile::ImportFile(std::unique_ptr<store::AppendFile> file, store::Fs& fs, std::string path, std::string dir)
+    : file_(std::move(file)), fs_(fs), path_(std::move(path)), dir_(std::move(dir)) {}
+
+ImportFile::~ImportFile() = default;
+
+Status ImportFile::append(std::string_view bytes) {
+    if (bytes.empty()) return Status::Ok();
+    const store::ByteSpan span{reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()};
+    return from_store(file_->append(span), "import: write " + path_);
+}
+
+Status ImportFile::finish() {
+    if (const Status st = from_store(file_->sync(), "import: sync " + path_); !st.ok()) return st;
+    return from_store(fs_.sync_dir(dir_), "import: sync " + dir_);
+}
+
+Status ImportSink::create_file(std::string_view rel, std::unique_ptr<ImportFile>& out) {
+    out.reset();
+    std::string path;
+    if (const Status st = abs_path(rel, path); !st.ok()) return st;
+    // Made new and empty first (refused if anything is there), then opened to append to.
+    if (const Status st = from_store(fs_.write_new(path, store::ByteSpan{}), "import: make " + path); !st.ok()) {
+        return st;
+    }
+    std::unique_ptr<store::AppendFile> file;
+    std::uint64_t size = 0;
+    if (const Status st = from_store(fs_.open_append(path, file, &size), "import: open " + path); !st.ok()) return st;
+    if (size != 0) return Status::IoError("import: " + path + " was not empty when opened to write");
+    out = std::make_unique<ImportFile>(std::move(file), fs_, path, path.substr(0, path.rfind('/')));
+    return Status::Ok();
 }
 
 // ---- The state of a directory ----
@@ -863,6 +1044,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         tell(opts.observer, "write_kind", k->name());
     }
     report.v1_reads = v1->reads();
+    report.v1_links = v1->links();
 
     if (const Status st = sink.write_file(kImportReceiptName, receipt_text(report)); !st.ok()) return st;
     tell(opts.observer, "seal");

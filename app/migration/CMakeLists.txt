@@ -128,6 +128,8 @@ add_library(nexus_app_importer STATIC
     importer.cpp
     importer_kinds.cpp
     importer_roster.cpp
+    importer_build.cpp
+    importer_house.cpp
 )
 target_include_directories(nexus_app_importer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nexus_app_importer PUBLIC
