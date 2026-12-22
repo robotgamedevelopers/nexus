@@ -1758,6 +1758,7 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
 }
 
 Status HandoverEngine::rollback_to_v1(const HandoverOptions& opts, std::string_view reason) {
+    if (!cutover_enabled_in_build()) return cutover_not_built().status;
     // Allow rollback from staged, probation, or committed (t-v2-cutover-h4); refuse absent/rolled_back without touching disk.
     std::string marker;
     if (!nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker).ok() ||

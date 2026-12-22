@@ -521,7 +521,7 @@ bool refused_for_build(const Status& st) {
            st.message.find("NEXUS_ENABLE_CUTOVER") != std::string::npos;
 }
 
-// A host that never cut over has nothing to roll back: rollback_to_v1 refuses and writes nothing, built either way.
+// Even with cutover enabled, a host that never cut over has nothing to roll back.
 void check_rollback_refused_without_cutover(const std::string& root, HostKind host) {
     auto fx = build_realistic_v1039_tree(root, host);
     DryRunServiceController ctrl;
@@ -1538,7 +1538,18 @@ void run_refused_tests() {
         CHECK(ctrl.activate_calls() == 0 && ctrl.restore_calls() == 0);
         CHECK(tree_bytes(root) == before);
         CHECK(!fs::exists(fx.opts.v2_root_dir + "/cutover.marker"));
-        check_rollback_refused_without_cutover(root + "_rollback", host);
+
+        // An earlier build may have left a marker that would ordinarily permit a live restore.
+        for (const std::string_view marker : {"", "staged\n", "probation\n", "committed\n"}) {
+            if (!marker.empty()) write_file_mode(fx.opts.v2_root_dir + "/cutover.marker", marker);
+            const auto seeded = tree_bytes(root);
+            HandoverEngine rollback;
+            CHECK(refused_for_build(rollback.rollback_to_v1(fx.opts, "manual rollback")));
+            CHECK(rollback.phase() == HandoverPhase::V1Running);
+            CHECK(rollback.cutover_marker() == CutoverMarker::Absent);
+            CHECK(ctrl.activate_calls() == 0 && ctrl.restore_calls() == 0);
+            CHECK(tree_bytes(root) == seeded);
+        }
     }
     std::printf("[PASS] cutover refused: built without NEXUS_ENABLE_CUTOVER, nothing touched\n");
 }
