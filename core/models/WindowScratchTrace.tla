@@ -34,6 +34,6 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches ==
     /\ holder = Trace[cursor].held
-    /\ [s \in Slots |-> pc[s] = "using"] = Trace[cursor].using
+    /\ [s \in Slots |-> pc[s] = "using"] = Trace[cursor].leased
     /\ cap[Shared] = Trace[cursor].cap
 =============================================================================

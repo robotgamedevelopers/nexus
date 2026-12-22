@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> records;
     auto emit = [&](const std::string& op, int s, unsigned n) {
         records.push_back("[op |-> \"" + op + "\", s |-> " + std::to_string(s) + ", n |-> " + std::to_string(n) +
-                          ", held |-> " + std::to_string(held_by()) + ", using |-> <<" + walk::boolean(using_(0)) + ", " +
+                          ", held |-> " + std::to_string(held_by()) + ", leased |-> <<" + walk::boolean(using_(0)) + ", " +
                           walk::boolean(using_(1)) + ", " + walk::boolean(using_(2)) + ">>, cap |-> " +
                           std::to_string(scratch.capacity()) + "]");
     };
