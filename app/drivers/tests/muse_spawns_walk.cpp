@@ -11,7 +11,9 @@
 // answer or in a later turn; a sub-agent's own child; turn/completed), as JSON lines fed to
 // HarnessAdapter::feed_vendor_line in order; the session manager (the turn it opens, and the stuck line it says into
 // it: muse_stuck_said); and the host's end (the adapter dropped and a new one made, as the session manager does when a
-// driver exits). Two task names, so calls of one name meet often.
+// driver exits). Three task names, so calls of one name meet often. Muse's recorded order (a call's item before its
+// answer: drivers/rpc/fixtures/muse-1.4.25-subagent-wait.json) is the likelier; an answer before its item, an item
+// after its call's turn ended, and a refused call that made none are rarer.
 //
 // A pure function of its arguments: the random numbers come from the seed; no clock, no files but its output.
 //
@@ -41,7 +43,7 @@ namespace {
 using namespace nexus::app::drivers;
 
 constexpr int kPool = 100000;  // bounds the walk never reaches: children, calls, turns, hosts and steps
-const std::vector<std::string> kTasks = {"t1", "t2"};
+const std::vector<std::string> kTasks = {"t1", "t2", "t3"};
 const std::string kNoRoot = "-";
 
 std::string q(const std::string& s) { return "\"" + s + "\""; }
@@ -184,14 +186,15 @@ private:
 
     void step() {
         struct Choice {
-            std::string op;
+            std::string op, sub;
             double weight;
         };
         std::vector<Choice> choices;
-        std::vector<std::string> open_calls, makers, waiting_kids, runnable, alive;
+        std::vector<std::string> open_made, open_bare, makers_open, makers_late, waiting_kids, runnable, alive;
         for (const auto& [c, call] : calls_) {
-            if (call.state == "open") open_calls.push_back(c);
-            if ((call.state == "open" || call.state == "late") && !made(c)) makers.push_back(c);
+            if (call.state == "open") (made(c) ? open_made : open_bare).push_back(c);
+            if (call.state == "open" && !made(c)) makers_open.push_back(c);
+            if (call.state == "late" && !made(c)) makers_late.push_back(c);
         }
         for (const auto& a : life_in({"wait"})) {
             waiting_kids.push_back(a);
@@ -199,17 +202,21 @@ private:
             if (m == kNoRoot || !calls_[m].failed) runnable.push_back(a);
         }
         alive = life_in({"wait", "run"});
-        if (!open_ && !in_turn_) choices.push_back({"send", 3});
-        if (in_turn_) choices.push_back({"call", 4});
-        choices.push_back({"item", makers.empty() ? 0.3 : 4});
-        if (!open_calls.empty()) choices.push_back({"callend", 4});
-        if (!runnable.empty()) choices.push_back({"run", 1});
-        if (!waiting_kids.empty()) choices.push_back({"same", 1.5});
-        if (!alive.empty()) choices.push_back({"end", 0.6});
-        if (in_turn_) choices.push_back({"done", 1.2});
-        if (!hq_.empty()) choices.push_back({"read", 6});
-        if (open_ && adapter_->muse_stuck_owed()) choices.push_back({"tell", 2});
-        choices.push_back({"restart", faulty_ == "unseen" ? 0.6 : 0.25});
+        if (!open_ && !in_turn_) choices.push_back({"send", "", 3});
+        if (in_turn_) choices.push_back({"call", "", 3});
+        if (!makers_open.empty()) choices.push_back({"item", "open", 5});
+        if (!makers_late.empty()) choices.push_back({"item", "late", 0.5});
+        choices.push_back({"item", "root", 0.3});
+        if (!open_made.empty()) choices.push_back({"callend", "made", 4});
+        if (!open_bare.empty()) choices.push_back({"callend", "bare", 0.5});
+        if (!runnable.empty()) choices.push_back({"run", "", 1});
+        if (!waiting_kids.empty()) choices.push_back({"same", "", 1.5});
+        if (!alive.empty()) choices.push_back({"end", "", 0.6});
+        // A turn completes once its tool calls are answered, as a rule: one that ends with a call open is rare.
+        if (in_turn_) choices.push_back({"done", "", open_made.empty() && open_bare.empty() ? 1.2 : 0.1});
+        if (!hq_.empty()) choices.push_back({"read", "", 6});
+        if (open_ && adapter_->muse_stuck_owed()) choices.push_back({"tell", "", 2});
+        choices.push_back({"restart", "", faulty_ == "unseen" ? 0.6 : 0.25});
         double total = 0;
         for (const auto& c : choices) total += c.weight;
         double x = std::uniform_real_distribution<double>(0, total)(rng_);
@@ -221,6 +228,7 @@ private:
         Record r;
         r.op = choices[k].op;
         const std::string& op = r.op;
+        const std::string& sub = choices[k].sub;
         if (op == "send") {
             ++turns_;
             in_turn_ = open_ = true;
@@ -233,7 +241,7 @@ private:
             r.t = t;
         } else if (op == "item") {
             const std::string a = "a" + std::to_string(++next_agent_);
-            const std::string c = (makers.empty() || chance(0.12)) ? kNoRoot : pick(makers);
+            const std::string c = sub == "open" ? pick(makers_open) : sub == "late" ? pick(makers_late) : kNoRoot;
             std::string task;
             if (c == kNoRoot) {
                 paths_[a] = "main/" + pick(kTasks) + "/" + std::to_string(next_agent_) + "/" + a;  // a child's own
@@ -253,7 +261,7 @@ private:
             r.c = c;
             r.w = w;
         } else if (op == "callend") {
-            const std::string c = pick(open_calls);
+            const std::string c = pick(sub == "made" ? open_made : open_bare);
             Call& call = calls_[c];
             bool may_fail = true;
             for (const auto& [a, m] : maker_) {
