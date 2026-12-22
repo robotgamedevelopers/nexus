@@ -34,6 +34,7 @@ class CountingStore final : public StoreBackend {
 public:
     MemoryStoreBackend inner;
     bool versioned = true;
+    bool fail_next_commit = false;  // the next commit fails as a disk error would, writing nothing
     std::size_t records_read = 0;
     std::size_t records_written = 0;
 
@@ -55,6 +56,11 @@ public:
         return inner.commit_keyed(v, d);
     }
     Status commit_keyed_versioned(std::uint64_t v, const KeyedDelta& d, std::uint64_t& out) override {
+        if (fail_next_commit) {
+            fail_next_commit = false;
+            out = 0;
+            return Status::Refused("store_io", "injected disk error", "retry");
+        }
         records_written += d.msg_puts.size() + d.wake_puts.size() + d.board_puts.size();
         return inner.commit_keyed_versioned(v, d, out);
     }
@@ -136,6 +142,44 @@ void test_one_post_with_10000_notes() {
     store.reset();
     check(bus.board("a", true).find("from a cold bus") != std::string::npos, "post: an outside write is seen");
     check(store.records_read == kNotes + 2, "post: and read in full once");
+}
+
+// A commit that fails drops the kept state: the next operation reads the store whole, and finds only what was
+// written. Both a CAS conflict (another writer won) and a disk error.
+void test_failed_commit_drops_kept_state() {
+    CountingStore store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    Sink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("a").ok, "failed: home");
+    BoardPostRequest req;
+    req.author_ai = "a";
+    req.text = "kept";
+    check(bus.board_post(req).status.ok, "failed: a first post (the bus now keeps its state)");
+    store.reset();
+    req.text = "warm";
+    check(bus.board_post(req).status.ok && store.records_read == 0, "failed: a warm post reads nothing");
+
+    // A conflict: the first commit is refused; the retry must not trust what it kept.
+    store.inner.inject_conflict_once();
+    store.reset();
+    req.text = "after a conflict";
+    check(bus.board_post(req).status.ok, "failed: the post succeeds on its retry");
+    check(store.records_read == 2, "failed: a conflict drops the kept state (the retry reads the store whole)");
+    store.reset();
+    check(bus.board("a", true).find("after a conflict") != std::string::npos && store.records_read == 0,
+          "failed: the retry's own commit is kept again");
+
+    // A disk error: the post fails, nothing is written, and nothing the failed post built is kept.
+    store.fail_next_commit = true;
+    req.text = "never written";
+    check(!bus.board_post(req).status.ok, "failed: a disk error fails the post");
+    store.reset();
+    const std::string all = bus.board("a", true);
+    check(store.records_read == 3, "failed: after a disk error the next read reads the store whole");
+    check(all.find("never written") == std::string::npos && all.find("after a conflict") != std::string::npos,
+          "failed: the board holds what was written and not the failed post");
 }
 
 bool same_state(const BusState& a, const BusState& b) {
@@ -266,6 +310,7 @@ int main() {
     test_same_record_matches_the_encoders();
     test_one_post_with_10000_notes();
     test_kept_state_is_a_fresh_load();
+    test_failed_commit_drops_kept_state();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
