@@ -240,6 +240,11 @@ public:
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
+    // Row 3.5: tells the person, once, of bus records a commit moved into bus.quarantine (AppBus NoticeAside):
+    // one notice in each admin AI session's transcript, words from scripts/views/bus_notices.star. Runs at open
+    // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
+    // restarts. Returns the sessions told.
+    std::size_t announce_bus_set_aside();
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
@@ -322,6 +327,10 @@ public:
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    // The drain core asks for (swap row 3.10): the one entry the L6 drain handler ("nexus.runtime.drain") and the tests
+    // call. Async jobs in flight refuse it first (async_drain_refusal), then save_handover decides. A refusal is
+    // Code::busy and the build serves on; an answer is the handover payload.
+    [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
@@ -398,6 +407,7 @@ private:
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
+    bool set_aside_words_missing_ = false;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
@@ -462,6 +472,10 @@ public:
                                              bool await_handover = false);
     [[nodiscard]] std::string starlark_last_error() const;
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
+    // Calls a function of the window's game (its loaded Starlark, with the window's capabilities). It does not
+    // reload the game first: reload_starlark_if_changed does that.
+    [[nodiscard]] starlark::CallResult call_view(const std::string& module, const std::string& fn,
+                                                 const std::string& args_json = "[]") const;
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
@@ -491,6 +505,11 @@ public:
 
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
+
+    // Test hook: checkpoint the composers and wait for the checkpoint thread's write. The window sends a command
+    // only once its checkpoint holds it (tick_window_sync, allow_checkpointed_commands), so a test that submits
+    // and then pumps a fixed number of rounds waits on this instead of on how fast those rounds run.
+    [[nodiscard]] core::platform::Status flush_composer_checkpoint_for_test() { return flush_composer_checkpoint(); }
 
 private:
     void checkpoint_roster_selection();
