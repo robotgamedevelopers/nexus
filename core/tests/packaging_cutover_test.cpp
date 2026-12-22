@@ -20,6 +20,9 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
 
 #include "boot/boot.h"
 #include "check.h"
@@ -202,12 +205,95 @@ bool stop_boot_graceful(platform::Process& boot_proc, const std::string& core_ho
 #endif
 }
 
+// A run's root is cutover-<pid>-<random> in the test's working directory, beside the lock <root>.lock, which the run
+// holds from before it makes the root until it has removed it. Two runs that share the working directory (two ctest
+// runs of one build tree, or a ctest --repeat) never share a root, an install, a service file or a cleanup, and the
+// random part keeps them apart even when two PID namespaces give both runs one PID.
+constexpr const char* run_prefix = "cutover-";
+constexpr const char* run_lock_suffix = ".lock";
+
+// What a run killed part way left running: `boot` (its own process group, so it outlives the run on POSIX) and the
+// `core run` it started, each holding one of the core's locks in the dead run's root. Each holder gets SIGTERM, which
+// `boot` answers by stopping and reaping its `core run`, then SIGKILL if it still holds a lock after 10 s. A lock
+// holder's PID is the one it wrote when it took the lock, and only a live holder keeps the lock, so these are the
+// dead run's own processes. Windows has nothing to stop: a run's job objects kill what it started when it dies.
+bool stop_dead_run_holders(const std::string& core_home) {
+#if defined(_WIN32)
+    (void)core_home;
+    return true;
+#else
+    std::vector<std::int64_t> live;
+    auto holders = [&]() {
+        live.clear();
+        for (const char* lk : {"/boot.lock", "/service.lock", "/supervisor.lock"}) {
+            bool held = false;
+            std::int64_t pid = 0;
+            if (!platform::read_lock_holder_pid(core_home + lk, held, pid).ok() || !held) continue;
+            live.push_back(pid);
+        }
+        return live.empty();
+    };
+    if (holders()) return true;
+    for (const int sig : {SIGTERM, SIGKILL}) {
+        for (const std::int64_t pid : live) {
+            if (pid > 0) (void)::kill(static_cast<pid_t>(pid), sig);
+        }
+        if (wait_until_ms(10000, holders)) return true;
+    }
+    return false;
+#endif
+}
+
+// Removes the roots of runs that died part way (a crash, a SIGKILL, ctest's timeout). A root is a dead run's when its
+// lock can be taken: the OS drops a run's lock when the run ends, however it ends. A live run's lock is busy, and its
+// root is left alone. Each removal is reported; one that cannot be finished is left, with its lock, for a later run.
+void sweep_dead_runs(const fs::path& dir) {
+    std::vector<std::string> entries;
+    if (!platform::list_directory(dir.string(), entries).ok()) return;
+    const std::string prefix = run_prefix, suffix = run_lock_suffix;
+    for (const std::string& entry : entries) {
+        if (entry.size() <= prefix.size() + suffix.size() || entry.compare(0, prefix.size(), prefix) != 0 ||
+            entry.compare(entry.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            continue;
+        }
+        const fs::path lock_path = dir / entry;
+        platform::Lock dead;
+        if (!platform::Lock::try_acquire(lock_path.string(), dead).ok()) continue;
+        const fs::path root = dir / entry.substr(0, entry.size() - suffix.size());
+        if (!stop_dead_run_holders((root / "home" / ".nexus" / "core").string())) {
+            std::fprintf(stderr, "sweep: %s still has a lock holder after SIGTERM and SIGKILL; left for a later run\n",
+                         root.string().c_str());
+            continue;
+        }
+        const platform::Status rs = platform::remove_tree(root.string());
+        if (!rs.ok()) {
+            std::fprintf(stderr, "sweep: removing %s: %s; left for a later run\n", root.string().c_str(), rs.what.c_str());
+            continue;
+        }
+        dead.release();
+        (void)platform::remove_file(lock_path.string());
+        std::printf("sweep: removed %s, left by a run that died\n", root.string().c_str());
+    }
+}
+
+std::string new_run_name() {
+    unsigned char r[4] = {};
+    CHECK_OK(platform::random_bytes(r, sizeof r));
+    char hex[2 * sizeof r + 1] = {};
+    for (std::size_t i = 0; i < sizeof r; ++i) std::snprintf(hex + 2 * i, 3, "%02x", static_cast<unsigned>(r[i]));
+    return run_prefix + std::to_string(platform::current_process_id()) + "-" + hex;
+}
+
 }  // namespace
 
 int main() {
-    // Concurrent runs can share a working directory. Keep their installs, service files and cleanup disjoint.
-    const fs::path work = fs::current_path() / ("cutover-" + std::to_string(platform::current_process_id()));
-    (void)platform::remove_tree(work.string());
+    const fs::path here = fs::current_path();
+    const std::string run_name = new_run_name();
+    const fs::path work = here / run_name;
+    const std::string run_lock_path = (here / (run_name + run_lock_suffix)).string();
+    platform::Lock run_lock;
+    CHECK_OK(platform::Lock::try_acquire(run_lock_path, run_lock));
+    sweep_dead_runs(here);
     const std::string temp_home = (work / "home").string();
     const std::string core_home = temp_home + "/.nexus/core";
     CHECK_OK(platform::durable_make_directory(work.string()));
@@ -461,6 +547,12 @@ int main() {
     CmdResult re_bad = run_cmd({cli_bin, "install", "--executable", bad_v201}, clean_env);
     CHECK(!re_bad.status.signaled && re_bad.status.code == 1);
 
-    CHECK(wait_until_ms(2000, [&]() { return platform::remove_tree(work.string()).ok(); }));
+    // The lock goes only with the root: a root left behind keeps its lock file, so a later run's sweep removes it.
+    const bool removed = wait_until_ms(2000, [&]() { return platform::remove_tree(work.string()).ok(); });
+    CHECK(removed);
+    if (removed) {
+        run_lock.release();
+        CHECK_OK(platform::remove_file(run_lock_path));
+    }
     return check::finish("packaging_cutover_test");
 }

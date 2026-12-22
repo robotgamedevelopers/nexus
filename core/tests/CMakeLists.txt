@@ -154,6 +154,8 @@ if(NOT IOS)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
     add_test(NAME packaging_cutover_test COMMAND packaging_cutover_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
+    # Not serial: each run installs into a root of its own under this directory (cutover-<pid>-<random>, held by a lock
+    # beside it), with its own HOME, service file and control socket, and calls no launchctl or systemctl.
     set_tests_properties(packaging_cutover_test PROPERTIES LABELS functional TIMEOUT 90)
 endif()
 
