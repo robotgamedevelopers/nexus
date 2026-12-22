@@ -164,6 +164,15 @@ void run_suite() {
 
     // The key loads into the run's own agent; the command sees it alone, on a socket in the scratch directory.
     engine::WalledRunResult res = run_with_key(eng, conn, key_text);
+    // Expected to fail until the broker wall admits the run's own unix socket: its seccomp program refuses
+    // socket(AF_UNIX) (app/wall/policy.cpp build_seccomp) for every walled run, so ssh-agent cannot listen and ssh
+    // cannot reach it. Only that refusal, at this one point, prints the expected line; anything else fails plainly.
+    if (!res.ok && res.exit_code == 1 && res.stdout_text.empty() &&
+        res.stderr_text.find("unix_listener: socket: Operation not permitted") != std::string::npos) {
+        eng.close();
+        std::printf("APP_ENGINE_SSH_AGENT agent_in_broker_wall V1-NOT-MET\n");
+        std::exit(1);
+    }
     if (!res.ok || res.exit_code != 0) {
         std::fprintf(stderr, "run failed: exit=%d err=%s\nstdout:\n%s\nstderr:\n%s\n", res.exit_code,
                      res.error.c_str(), res.stdout_text.c_str(), res.stderr_text.c_str());
