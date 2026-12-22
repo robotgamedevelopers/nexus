@@ -97,7 +97,7 @@ public:
                      "------------------------ MODULE JobSweepTraceData ------------------------\n"
                      "\\* Written by app/tests/ssh_job_sweep_walk.cpp: a trace of the real sweeper over the real\n"
                      "\\* owned-work ledger, for JobSweepTrace.tla.\n"
-                     "EXTENDS TLC\n"
+                     "EXTENDS Integers, TLC\n"
                      "TraceDecls == {1, 2, 3}\nTraceHosts == {\"a\", \"b\"}\n"
                      "TraceHostOf == [d \\in {1, 2, 3} |-> IF d = 3 THEN \"b\" ELSE \"a\"]\n"
                      "TraceMost == %zu\nTraceEvery == 1\nTraceLongest == %lld\nTraceMaxTurns == %d\n"

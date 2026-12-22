@@ -22,7 +22,7 @@
 (* held, the ask order (fresh, order), todo and the ask are read off the   *)
 (* code and the ledger; wait is read in units of the code's Every.         *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences, TLC, JobSweepTraceData
+EXTENDS Integers, Sequences, TLC, JobSweepTraceData
 
 VARIABLES held, job, fresh, order, phase, todo, unreached, ask, wait, before, quiet, turn, turns, wrong, i
 

@@ -52,7 +52,7 @@
 (*                  b7ceed2eb: 18 refused waits every ten minutes):        *)
 (*                  Backoff                                                *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences, FiniteSets
+EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS Decls, Hosts, HostOf, Most, Every, Longest, MaxTurns, Fault
 
