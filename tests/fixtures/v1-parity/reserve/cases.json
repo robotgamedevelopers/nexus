@@ -1,6 +1,6 @@
 {
  "feature": "nexus_reserve",
- "v1_source": "main 01058c7a (v1.0.73): tools/reserve/main.go, tools/reserve/run.go, tools/capabilities/grants.go, drivers/claude/src/tool-helper.ts:86-91, drivers/rpc/nexus_rpc/tools.json:440",
+ "v1_source": "release v1.0.80 (6f6b54693), lines at main 01058c7a (v1.0.73): tools/reserve/main.go, tools/reserve/run.go, tools/capabilities/grants.go, drivers/claude/src/tool-helper.ts:86-91, drivers/rpc/nexus_rpc/tools.json:440",
  "clock": {
   "start_unix": 1767225600,
   "about": "fake clock; a step's at is seconds after start (it carries over to later steps until changed); every scenario starts at 0"
