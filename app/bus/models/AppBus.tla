@@ -42,7 +42,7 @@ VARIABLES
     closed,                 \* ghost SUBSET Tabs: closed and not since explicitly restored
     legacyBlob,             \* BOOLEAN: TRUE while legacy single-blob bus_state has not been migrated
     lostOnMigrate,          \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
-    msgBatch                \* history [1..MaxMsgs -> 0..MaxMsgs]: the batch a pending message was taken in, else 0
+    msgBatch                \* history [1..MaxMsgs -> SUBSET 1..MaxMsgs]: the batch a pending message was taken in, else {}
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
@@ -68,7 +68,7 @@ TypeOK ==
     /\ closed \subseteq Tabs
     /\ legacyBlob \in BOOLEAN
     /\ lostOnMigrate \in BOOLEAN
-    /\ msgBatch \in [1..MaxMsgs -> 0..MaxMsgs]
+    /\ msgBatch \in [1..MaxMsgs -> SUBSET (1..MaxMsgs)]
 
 Init ==
     /\ duty = [a \in AIs |-> "on"]
@@ -89,7 +89,7 @@ Init ==
     /\ closed = {}
     /\ legacyBlob = TRUE
     /\ lostOnMigrate = FALSE
-    /\ msgBatch = [m \in 1..MaxMsgs |-> 0]
+    /\ msgBatch = [m \in 1..MaxMsgs |-> {}]
 
 SendClean(s) ==
     /\ msgCount < MaxMsgs
@@ -304,15 +304,17 @@ MigrateLegacy ==
 
 Stutter == UNCHANGED vars
 
-\* msgBatch is a history variable: no action reads it. The step that takes a batch names it by its least message
-\* (two batches unconfirmed at once are disjoint, so their names differ); a message no longer pending goes back
-\* to 0, so the name adds no states beyond the grouping itself. It is set here, beside Next, so that no action
-\* carries it: a message becomes pending only by being taken (DispatchSet).
+\* msgBatch is a history variable: no action reads it. The step that makes messages pending names their batch by
+\* the set it took, and a message no longer pending goes back to {}. The name is unique among live batches: a
+\* message named S is in S, so a later batch with the same set S retook every one of them (a least-message name
+\* was not: take {1,2}, requeue 1, take {1}, and both live batches were named 1). The name adds states only where a
+\* batch was partly settled; most of what this guard's change added to the state space is Next's multi-message
+\* DispatchSet, as it should be. It is set here, beside Next, so that no action carries it.
 NewlyTaken == {m \in 1..MaxMsgs : msgState[m] # "pending" /\ msgState'[m] = "pending"}
 BatchStep ==
     msgBatch' = [m \in 1..MaxMsgs |->
-                    IF msgState'[m] # "pending" THEN 0
-                    ELSE IF m \in NewlyTaken THEN CHOOSE k \in NewlyTaken : \A j \in NewlyTaken : k <= j
+                    IF msgState'[m] # "pending" THEN {}
+                    ELSE IF m \in NewlyTaken THEN NewlyTaken
                     ELSE msgBatch[m]]
 
 Next ==

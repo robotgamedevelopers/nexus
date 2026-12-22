@@ -291,6 +291,9 @@ int main(int argc, char** argv) {
                             std::any_of(st.messages.begin(), st.messages.end(), [&](const BusMessage& m) {
                                 return m.to_session == sid && m.stage == MessageStage::TakenPending;
                             })) {
+                            // The dispatch record below is the trace's next; the trace check must stop just before it.
+                            if (!fault_reached)
+                                std::fprintf(stderr, "app_bus_walk: fault at record %zu\n", records.size() + 1);
                             fault_reached = true;
                         }
                         turn_open[sid] = true;
