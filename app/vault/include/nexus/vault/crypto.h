@@ -60,12 +60,6 @@ public:
 private:
     std::unique_ptr<::nexus::core::crypto::Shake> impl_;
 };
-    std::array<std::uint8_t, 168> buf_{};
-    std::size_t rate_ = 168;
-    std::size_t pos_ = 0;
-    std::uint8_t pad_ = 0x1F;
-    bool finalized_ = false;
-};
 
 // Authenticated symmetric encryption: 256-bit keys REQUIRED (32 bytes).
 inline constexpr std::size_t kAeadKeyBytes = 32;
