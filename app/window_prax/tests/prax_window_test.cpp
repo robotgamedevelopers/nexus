@@ -421,13 +421,73 @@ int main() {
         Pixels kept_view{kW, kH, frame};
         check(count_near(kept_view, band_box, kRatio, Rgb{255, 0, 255}, 0) == 0, "the last good view fills the band");
 
-        // A tab whose AI works shows the pip the game asks for (tab_style.show_tab_pips).
+        // v1's strip has no dot for work or unread messages: a working tab draws none (the hand-drawn pip's blue).
         fill_magenta();
-        paint.state_json = R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada","working":1,"unread":0},)"
-                           R"({"id":"3","kind":"ai","ai":"bo","title":"bo","working":0,"unread":0}],"selected":"3"})";
-        check(painter->paint(paint, paint_error), "tabs with a pip are drawn: " + paint_error);
-        Pixels with_pip{kW, kH, frame};
-        check(count_near(with_pip, band_box, kRatio, Rgb{0x5c, 0xb4, 0xef}, 10) > 0, "the working tab's pip is drawn");
+        paint.state_json = R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"},)"
+                           R"({"id":"3","kind":"ai","ai":"bo","title":"bo"}],"selected":"3"})";
+        check(painter->paint(paint, paint_error), "the two tabs are drawn: " + paint_error);
+        Pixels no_pip{kW, kH, frame};
+        check(count_near(no_pip, band_box, kRatio, Rgb{0x5c, 0xb4, 0xef}, 10) == 0, "no tab draws a pip");
+        check(!window.box("tab:2:pip"), "and the tree has none");
+
+        // A click on the selected tab chooses nothing new but is reported (the shell opens its session menu there);
+        // a press on it that is dragged off is not a click; a click on another tab is a choice, not this.
+        nexus::app::engine::WindowPointerResult sel_down, sel_up;
+        const float bx = second->x + second->w / 2.0f;
+        check(painter->pointer({Kind::Down, bx, cy}, 12.0, sel_down) && painter->pointer({Kind::Up, bx, cy}, 12.1, sel_up),
+              "a click on the selected tab is the painter's");
+        check(!sel_up.chosen_tab && sel_up.clicked_selected && *sel_up.clicked_selected == "3",
+              "a click on the selected tab is reported as such: " + sel_up.clicked_selected.value_or("(none)"));
+        nexus::app::engine::WindowPointerResult off;
+        check(painter->pointer({Kind::Down, bx, cy}, 12.2, off), "a press on the selected tab");
+        (void)painter->pointer({Kind::Move, bx, 150.0f}, 12.3, off);
+        (void)painter->pointer({Kind::Up, bx, 150.0f}, 12.4, off);
+        check(!off.clicked_selected, "a press dragged off the selected tab is no click on it");
+        nexus::app::engine::WindowPointerResult other_down, other_up;
+        check(painter->pointer({Kind::Down, cx, cy}, 12.5, other_down) &&
+                  painter->pointer({Kind::Up, cx, cy}, 12.6, other_up),
+              "a click on the other tab");
+        check(!other_up.clicked_selected && !other_down.clicked_selected, "is not a click on the selected tab");
+        check((other_up.chosen_tab ? *other_up.chosen_tab : other_down.chosen_tab.value_or("")) == "2",
+              "and chooses it, once");
+
+        // cancel: a held press goes (a drag back), no click is reported, and the band stays drawn and takes the next.
+        fill_magenta();
+        check(painter->paint(paint, paint_error), "drawn again: " + paint_error);
+        nexus::app::engine::WindowPointerResult held;
+        check(painter->pointer({Kind::Down, bx, cy}, 13.0, held), "a press");
+        check(painter->cancel(13.1), "cancel says a press was held");
+        check(!painter->pointer({Kind::Up, bx, cy}, 13.2, held) && !held.clicked_selected,
+              "its release is not the painter's and clicks nothing");
+        check(!painter->cancel(13.3), "with no press held, cancel says so");
+        check(painter->pointer({Kind::Down, bx, cy}, 13.4, held) && painter->pointer({Kind::Up, bx, cy}, 13.5, held),
+              "after a cancel the band still takes a press");
+
+        // The band is the box of the game's node wherever the game puts it, here below a line of its own: the pixels
+        // above it are the frame's, and a press there is not the painter's.
+        write_file(game_dir / "scripts" / "views" / "window_low_entry.star",
+                   "load(\"scripts/views/window.star\", \"frame_of_window\" = \"frame\", \"with_error\")\n"
+                   "def frame(state, layer = {}):\n"
+                   "    out = frame_of_window(state, layer)\n"
+                   "    view = dict(out[\"view\"])\n"
+                   "    view[\"children\"] = [{\"kind\": \"column\", \"key\": \"stack\", \"children\": [\n"
+                   "        {\"kind\": \"label\", \"key\": \"above\", \"text\": \"above\", \"role\": \"body\"}] +\n"
+                   "        out[\"view\"][\"children\"]}]\n"
+                   "    return {\"theme\": out[\"theme\"], \"view\": view, \"band\": out[\"band\"]}\n");
+        const auto low = game.host.reload_game_tree_if_changed(game.root, &changed);
+        check(low.ok, "the low band's entry compiles: " + low.error);
+        fill_magenta();
+        paint.view_module = "scripts/views/window_low_entry.star";
+        check(painter->paint(paint, paint_error), "the low band is drawn: " + paint_error);
+        Pixels low_frame{kW, kH, frame};
+        const NodeBox top_line{"top", 0.0f, 0.0f, 640.0f, 8.0f, {}};
+        check(count_near(low_frame, top_line, kRatio, Rgb{255, 0, 255}, 0) == area(top_line, kRatio),
+              "above the game's band the frame is left as it was");
+        check(count_near(low_frame, band_box, kRatio, Rgb{99, 145, 188}, 8) > 0, "the band below it holds the pill");
+        nexus::app::engine::WindowPointerResult top;
+        check(!painter->pointer({Kind::Down, 10.0f, 2.0f}, 14.0, top), "a press above the band is not the painter's");
+        (void)painter->pointer({Kind::Up, 10.0f, 2.0f}, 14.1, top);
+        paint.view_module = "scripts/views/window.star";
     }
 
     // 7. The engine trusts nothing in the game's tree or theme.

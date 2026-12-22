@@ -74,12 +74,17 @@ public:
     bool refresh(double time_s, std::string& error);
 
     // The game's id of the tab the person chose (a click the kit took), if it is not the one the game's tree selects.
-    // A new tree (frame) clears it: the game has the choice from then on.
+    // Each round (frame or refresh) clears it first: a choice is reported once, on the event that made it.
     std::optional<std::string> chosen_tab() const;
 
+    // The game's id of the tab under a point (logical px), and whether the tree selects it.
+    std::optional<std::pair<std::string, bool>> tab_at(float x, float y) const;
+
     // The game's id of a tab the person dragged to another place in its strip, and that place (counted in the tree's
-    // order without the tab). A new tree clears it.
+    // order without the tab). Each round clears it first, as chosen_tab.
     std::optional<std::pair<std::string, std::size_t>> moved_tab() const;
+    // The moved tab's strip, its tabs in the tree's order (empty when no tab moved).
+    std::vector<std::string> moved_strip() const;
 
     // How many tab strips the window holds kit state for: those the last tree declared.
     std::size_t strip_count() const noexcept;
