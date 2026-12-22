@@ -203,8 +203,10 @@ enum class TranscriptView : std::uint8_t { Full, HideBus, FoldPeers };
 struct ServerOptions {
     SyncVersion version;
     std::size_t max_chunk_bytes = kDefaultChunkBytes;
+    // Acks past this many move from the recent list to the spillover list; neither list drops an
+    // ack by count (row 3.9). An ack leaves only once the window's watermark is at or above its
+    // seq (apply_watermark_unlocked), so a retried command always gets its real outcome.
     std::size_t max_cmd_history_per_client = 64;
-    std::size_t max_spillover_acks_per_client = 4096;
     // Durable dedup records kept, one per (client_id, client_epoch). A record is erased only once
     // it is drained: its window reported (by hello or CommandWatermark) a watermark at or above the
     // record's last seq, so every outcome in it was delivered and none can be asked for again.
@@ -213,9 +215,8 @@ struct ServerOptions {
     // only undrained ones are left over the cap, dedup_cap_overflows() counts it. 0 = no cap.
     std::size_t max_durable_dedup_records = 256;
     // Commands held per client while their epoch waits for its hello (see handle_command), by
-    // count and by bytes (one command is always held, whatever its size). Past either bound the
-    // server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
-    std::size_t max_parked_cmds_per_client = 1024;
+    // bytes, not by count (row 3.9; one command is always held, whatever its size). Past the bound
+    // the server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
     std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
     // channels together. It reads no hello or resync request while sync.state frames wait, so a

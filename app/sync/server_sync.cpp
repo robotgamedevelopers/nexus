@@ -186,12 +186,7 @@ bool ServerSync::decode_dedup_record(store::ByteSpan data, ClientSession& out) c
         while (out.recent_acks.size() > opts_.max_cmd_history_per_client) {
             CommandResult ev = std::move(out.recent_acks.front());
             out.recent_acks.pop_front();
-            if (opts_.max_spillover_acks_per_client > 0) {
-                out.spillover_acks.push_back(std::move(ev));
-                while (out.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
-                    out.spillover_acks.pop_front();
-                }
-            }
+            out.spillover_acks.push_back(std::move(ev));
         }
     }
     out.touch = r.u64();
@@ -874,14 +869,13 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
         // The epoch was entered by a command, before its hello (sync.state and sync.cmd are not
         // ordered against each other). The record may lag the window's watermark, so this is not
         // known to be out of order: hold it unanswered and judge it once the hello's watermark is
-        // in (handle_hello). Past the bound (count or bytes) it is not taken at all: the caller
+        // in (handle_hello). Past the byte bound it is not taken at all: the caller
         // stops reading sync.cmd here, and this command and all behind it wait in the transport
         // until the hello lets them be judged in order. Nothing is dropped or answered early, and
         // the window, whose hello is already on its way, has nothing to resend. (A wire-1 window
         // has no watermark, so its commands are judged at once, as wire 1 did.)
         const std::size_t sz = body.size();
-        const bool room = client.parked.size() < opts_.max_parked_cmds_per_client &&
-                          (client.parked.empty() || client.parked_bytes + sz <= opts_.max_parked_bytes_per_client);
+        const bool room = client.parked.empty() || client.parked_bytes + sz <= opts_.max_parked_bytes_per_client;
         if (!room && stalled != nullptr) {
             *stalled = true;
             return Status::ok();
@@ -899,12 +893,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             while (cs.recent_acks.size() > opts_.max_cmd_history_per_client) {
                 CommandResult evicted = std::move(cs.recent_acks.front());
                 cs.recent_acks.pop_front();
-                if (opts_.max_spillover_acks_per_client > 0) {
-                    cs.spillover_acks.push_back(std::move(evicted));
-                    while (cs.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
-                        cs.spillover_acks.pop_front();
-                    }
-                }
+                cs.spillover_acks.push_back(std::move(evicted));
             }
         };
         // Single atomic transaction: command effect + per-(client_id, client_epoch) durable dedup record.
@@ -1235,12 +1224,7 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
             while (cs.recent_acks.size() > opts_.max_cmd_history_per_client) {
                 CommandResult ev = std::move(cs.recent_acks.front());
                 cs.recent_acks.pop_front();
-                if (opts_.max_spillover_acks_per_client > 0) {
-                    cs.spillover_acks.push_back(std::move(ev));
-                    while (cs.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
-                        cs.spillover_acks.pop_front();
-                    }
-                }
+                cs.spillover_acks.push_back(std::move(ev));
             }
         }
         restored_clients.emplace(cs.client_id, std::move(cs));
