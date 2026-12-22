@@ -8,6 +8,7 @@
 #include "muse_spawns.h"
 
 #include <cstdio>
+#include <map>
 #include <initializer_list>
 #include <set>
 #include <string>
@@ -116,6 +117,7 @@ struct Session {
 };
 
 using Names = std::set<std::string>;
+using Owing = std::map<std::string, long>;
 
 void test_a_failed_spawn_ends_its_item_at_once() {
     Session s;
@@ -198,7 +200,8 @@ void test_a_failed_call_with_no_item_beside_a_same_name_sibling_ends_nothing() {
     s.fail("B", "worker");  // its sibling is still tied after the first completed
     CHECK(s.count == 1 && s.stalled().empty());
     CHECK(s.spawns().calls().empty() && s.spawns().tied().empty());
-    CHECK((s.spawns().pending() == Names{"worker"}));
+    // Two answered, one item seen: one may still come, so the name stays tied until it does.
+    CHECK((s.spawns().owing() == Owing{{"worker", 1}}));
 }
 
 void test_three_calls_of_one_task_name_open_at_once_end_nothing() {
@@ -246,17 +249,68 @@ void test_a_childs_item_that_starts_late_inside_a_later_call_of_its_name_is_not_
 void test_a_childs_item_late_in_the_next_turn_is_not_ended() {
     // The third thing #2149's last read recorded: v1 forgot a turn's task names at its end, so a child's item that
     // came late in the next turn joined a later call of its name, whose failure ended it (WMuseSpawnsCrossed). Here
-    // the name stays pending on the host: the later call is tied.
+    // the name stays owed an item on the host until it comes: the later call is tied.
     Session s;
     s.call("A", "worker");
     s.succeed("A", "worker");
     s.turn_ends();
-    CHECK(s.spawns().named().empty() && (s.spawns().pending() == Names{"worker"}));
+    CHECK(s.spawns().named().empty() && (s.spawns().owing() == Owing{{"worker", 1}}));
     s.call("B", "worker");
     CHECK((s.spawns().tied() == Names{"call-B"}));
     s.child("A", "accepted", "item/started", "main/worker/1");
     s.fail("B", "worker");
     CHECK(s.count == 1 && s.stalled().empty());
+    // B made none: one answered call of the name may still report its item.
+    CHECK((s.spawns().owing() == Owing{{"worker", 1}}));
+}
+
+void test_a_tied_pair_that_reported_both_items_releases_its_name() {
+    // The cold read of #2247: a tied pair in one turn must not tie its name for the host's life. Both calls report
+    // their items and are answered: two answered, two items seen, nothing still to come. The next turn's conflict
+    // failure of that name hides its child.
+    Session s;
+    s.call("A", "worker");
+    s.call("B", "worker");
+    CHECK((s.spawns().tied() == Names{"call-A", "call-B"}));
+    s.child("A", "running", "item/started", "main/worker/1");
+    s.child("B", "running", "item/started", "main/worker/2");
+    s.succeed("A", "worker");
+    s.succeed("B", "worker");
+    CHECK(s.spawns().owing().empty());
+    s.turn_ends();
+    s.call("C", "worker");
+    CHECK(s.spawns().tied().empty());
+    s.child("C", "accepted", "item/started", "main/worker/3");
+    s.fail("C", "worker");
+    CHECK(s.count == 2 && (s.stalled() == Names{"item-C"}));
+    CHECK(s.spawns().owing().empty());
+}
+
+void test_a_late_item_releases_its_name_when_it_comes() {
+    // A call answered before its item ties its name; the item coming, late, releases it.
+    Session s;
+    s.call("A", "worker");
+    s.succeed("A", "worker");
+    CHECK((s.spawns().owing() == Owing{{"worker", 1}}));
+    s.child("A", "running", "item/started", "main/worker/1");
+    CHECK(s.spawns().owing().empty());
+    s.call("B", "worker");
+    CHECK(s.spawns().tied().empty());
+    s.child("B", "accepted", "item/started", "main/worker/2");
+    s.fail("B", "worker");
+    CHECK(s.count == 1 && (s.stalled() == Names{"item-B"}));
+}
+
+void test_an_item_first_seen_on_an_update_joins_no_window() {
+    // As in v1 (backends.py _spawned), only a subagent's item/started is a spawn's item: one the driver first sees on
+    // an item/updated, inside a failed call's window, is not stalled by it, nor counted for its name.
+    Session s;
+    s.call("a");
+    s.child("a", "accepted", "item/updated");
+    CHECK(s.count == 1 && s.spawns().calls().at("call-a").items.empty());
+    s.fail("a");
+    CHECK(s.count == 1 && s.stalled().empty());
+    CHECK((s.spawns().owing() == Owing{{"a", 1}}));
 }
 
 void test_a_call_after_one_that_had_its_own_item_is_not_tied() {
@@ -268,7 +322,7 @@ void test_a_call_after_one_that_had_its_own_item_is_not_tied() {
     s.child("A", "running", "item/started", "main/worker/1");
     s.succeed("A", "worker");
     s.turn_ends();
-    CHECK(s.spawns().pending().empty() && s.spawns().named().empty());
+    CHECK(s.spawns().owing().empty() && s.spawns().named().empty());
     s.call("B", "worker");
     CHECK(s.spawns().tied().empty());
     s.child("B", "accepted", "item/started", "main/worker/2");
@@ -286,7 +340,7 @@ void test_a_childs_item_started_twice_is_one_item_and_joins_no_later_call() {
     s.call("a");
     s.child("a", "accepted", "item/started");
     s.child("a", "accepted", "item/started");
-    CHECK(s.spawns().calls().at("call-a").items == std::vector<std::string>{"item-a"});
+    CHECK(s.spawns().calls().at("call-a").items == Names{"item-a"});
     s.fail("a");
     CHECK(s.count == 0 && (s.stalled() == Names{"item-a"}));
     // Sent again inside a later call of its name: an item already counted starts in no window.
@@ -306,7 +360,7 @@ void test_a_calls_item_started_twice_keeps_its_window_and_ties_nothing() {
     s.call("a");
     s.child("a", "accepted", "item/started");
     s.call("a");
-    CHECK(s.spawns().calls().at("call-a").items == std::vector<std::string>{"item-a"});
+    CHECK(s.spawns().calls().at("call-a").items == Names{"item-a"});
     CHECK(s.spawns().tied().empty());
     s.fail("a");
     CHECK(s.count == 0 && (s.stalled() == Names{"item-a"}));
@@ -333,11 +387,12 @@ void test_open_calls_hold_only_their_own_items_and_drop_at_turn_end() {
     s.call("b");
     s.child("c", "accepted", "item/started");
     s.child("a", "accepted", "item/started");
-    CHECK(s.spawns().calls().at("call-a").items == std::vector<std::string>{"item-a"});
+    CHECK(s.spawns().calls().at("call-a").items == Names{"item-a"});
     CHECK(s.spawns().calls().at("call-b").items.empty());
     s.turn_ends();  // their completions never came
     CHECK(s.spawns().calls().empty() && s.spawns().tied().empty() && s.spawns().named().empty());
-    CHECK((s.spawns().pending() == Names{"a", "b"}));
+    // Both dropped, and a's item came: b may still report one. c's item came with no call of its name (none here).
+    CHECK((s.spawns().owing() == Owing{{"b", 1}, {"c", -1}}));
     s.fail("a");  // a completion after the turn's end ends nothing
     CHECK(s.stalled().empty() && s.count == 2);
 }
@@ -428,6 +483,14 @@ void test_the_conflict_owes_the_line_once_a_host() {
     CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Said);
 }
 
+void test_a_conflict_needs_no_item_id() {
+    // v1's conflicted reads no itemId: a failed spawn with none still says the session is stuck.
+    Session s;
+    s.feed(notify("item/completed", R"({"kind":"toolCall","tool":"subagent_spawn","status":"failed",)"
+                                    R"("failureReason":)" + js(kConflictText) + "}"));
+    CHECK(s.spawns().stuck() == MuseSpawns::Stuck::Owed);
+}
+
 void test_a_new_host_owes_it_again_only_when_a_spawn_fails_on_it() {
     // What a host saw of a stuck session is that host's: the session manager makes a new adapter for a new driver. A
     // line still owed is lost with its host; the next host's first such failure owes it again.
@@ -483,6 +546,9 @@ int main() {
     test_a_third_call_after_a_tied_pair_ended_is_tied_too();
     test_a_childs_item_that_starts_late_inside_a_later_call_of_its_name_is_not_ended();
     test_a_childs_item_late_in_the_next_turn_is_not_ended();
+    test_a_tied_pair_that_reported_both_items_releases_its_name();
+    test_a_late_item_releases_its_name_when_it_comes();
+    test_an_item_first_seen_on_an_update_joins_no_window();
     test_a_call_after_one_that_had_its_own_item_is_not_tied();
     test_a_childs_item_started_twice_is_one_item_and_joins_no_later_call();
     test_a_calls_item_started_twice_keeps_its_window_and_ties_nothing();
@@ -492,6 +558,7 @@ int main() {
     test_a_stalled_child_that_ends_leaves_nothing();
     test_only_a_failed_spawn_carries_the_conflict();
     test_the_conflict_owes_the_line_once_a_host();
+    test_a_conflict_needs_no_item_id();
     test_a_new_host_owes_it_again_only_when_a_spawn_fails_on_it();
     test_a_failed_shell_command_that_prints_the_words_does_nothing();
     test_the_faults_the_walk_plants();

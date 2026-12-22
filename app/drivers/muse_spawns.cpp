@@ -9,15 +9,19 @@ namespace {
 // Muse's control statuses of a child it admitted and has not started.
 bool waits(std::string_view status) { return status == "accepted" || status == "starting"; }
 
-// Whether `path` is main/<task>/<n>: the item a call of that task name made, never a child's own child
-// (main/<task>/<n>/...).
-bool own_path(std::string_view path, const std::string& task) {
-    const std::string prefix = "main/" + task + "/";
-    if (path.size() <= prefix.size() || path.compare(0, prefix.size(), prefix) != 0) return false;
-    for (std::size_t i = prefix.size(); i < path.size(); ++i) {
-        if (path[i] < '0' || path[i] > '9') return false;
+// The task name of `path` when it is main/<task>/<n>: the item a call of that task name made, never a child's own
+// child (main/<task>/<n>/...). Else "".
+std::string own_task(std::string_view path) {
+    constexpr std::string_view kMain = "main/";
+    if (path.size() <= kMain.size() || path.compare(0, kMain.size(), kMain) != 0) return {};
+    const std::size_t slash = path.rfind('/');
+    if (slash <= kMain.size() || slash + 1 >= path.size()) return {};
+    const std::string_view task = path.substr(kMain.size(), slash - kMain.size());
+    if (task.find('/') != std::string_view::npos) return {};
+    for (std::size_t i = slash + 1; i < path.size(); ++i) {
+        if (path[i] < '0' || path[i] > '9') return {};
     }
-    return true;
+    return std::string(task);
 }
 
 // The task name of a subagent_spawn call's args (a JSON text), when the driver can use it: a non-empty name holding
@@ -48,7 +52,8 @@ bool muse_spawn_conflicted(std::string_view method, const JsonValue& item) {
 
 MuseSpawns::MuseSpawns(Faults faults) : faults_(faults), stuck_(faults.owed_at_start ? Stuck::Owed : Stuck::No) {}
 
-bool MuseSpawns::child_seen(const std::string& id, std::string_view path, bool first, std::string_view status) {
+bool MuseSpawns::child_seen(const std::string& id, std::string_view path, bool first, bool started,
+                            std::string_view status) {
     bool changed = false;
     const auto it = status_.find(id);
     // Only a controlStatus that changed is a step: Muse sends an item again unchanged, and that brings no stalled
@@ -62,9 +67,15 @@ bool MuseSpawns::child_seen(const std::string& id, std::string_view path, bool f
         }
     }
     status_[id] = std::string(status);
-    if (first) {
-        for (auto& [_, call] : calls_) {
-            if (!call.task.empty() && own_path(path, call.task)) call.items.push_back(id);
+    // A spawn's item, its first report (models/MuseSpawns.tla ReadAgent): it joins the window of every open call of
+    // its name, and is one more item of that name seen on this host.
+    if (first && started) {
+        const std::string task = own_task(path);
+        if (!task.empty()) {
+            owe(task, -1);
+            for (auto& [_, call] : calls_) {
+                if (call.task == task) call.items.insert(id);
+            }
         }
     }
     return changed;
@@ -80,8 +91,10 @@ bool MuseSpawns::tie(const std::string& task) const {
     bool open = false;
     for (const auto& [_, call] : calls_) open = open || call.task == task;
     switch (faults_.ties) {
-        case Ties::Host:
-            return open || pending_.count(task) != 0;
+        case Ties::Count: {
+            const auto it = owing_.find(task);
+            return open || (it != owing_.end() && it->second > 0);
+        }
         case Ties::Turn:
             return named_.count(task) != 0;
         case Ties::Open:
@@ -92,8 +105,16 @@ bool MuseSpawns::tie(const std::string& task) const {
     return false;
 }
 
+void MuseSpawns::owe(const std::string& task, long by) {
+    const long n = (owing_[task] += by);
+    if (n == 0) owing_.erase(task);
+}
+
 bool MuseSpawns::call_seen(std::string_view method, const JsonValue& item) {
     if (!item.is_object() || !is_spawn_call(item)) return false;
+    // The one trigger of the stuck line (models/MuseSpawns.tla ReadCallEnd): the first such failure on this host,
+    // whether or not the call can be told apart from another (it needs no itemId).
+    if (muse_spawn_conflicted(method, item) && (stuck_ == Stuck::No || faults_.every_conflict)) stuck_ = Stuck::Owed;
     const auto key = item.get_str("itemId");
     if (!key || key->empty()) return false;
     if (method == "item/started") {
@@ -112,24 +133,22 @@ bool MuseSpawns::call_seen(std::string_view method, const JsonValue& item) {
         return false;
     }
     if (method != "item/completed") return false;
-    // The one trigger of the stuck line (models/MuseSpawns.tla ReadCallEnd): the first such failure on this host.
-    if (muse_spawn_conflicted(method, item) && (stuck_ == Stuck::No || faults_.every_conflict)) stuck_ = Stuck::Owed;
     const auto it = calls_.find(*key);
     if (it == calls_.end()) return false;  // dropped at its turn's end, or never seen open: nothing to stall
     const Call call = std::move(it->second);
     calls_.erase(it);
     const bool was_tied = tied_.erase(*key) > 0;
     if (call.task.empty()) return false;
-    if (was_tied || call.items.size() != 1) pending_.insert(call.task);
+    owe(call.task, 1);
     if (was_tied || call.items.size() != 1 || item.get_str("status") != "failed") return false;
-    const std::string& child = call.items.front();
+    const std::string& child = *call.items.begin();
     if (waiting_.count(child) == 0) return false;
     return stalled_.insert(child).second;
 }
 
 void MuseSpawns::turn_ended() {
     for (const auto& [_, call] : calls_) {
-        if (!call.task.empty()) pending_.insert(call.task);
+        if (!call.task.empty()) owe(call.task, 1);
     }
     calls_.clear();
     tied_.clear();

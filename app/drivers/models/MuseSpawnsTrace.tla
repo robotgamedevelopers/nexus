@@ -19,14 +19,14 @@
 (*   the session manager does when a driver exits (op "restart").         *)
 (* reported is the count of the last ChildAgents line the adapter wrote.   *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences, TLC, MuseSpawnsTraceData
+EXTENDS Integers, Sequences, TLC, MuseSpawnsTraceData
 
-VARIABLES turns, inTurn, hosts, steps, calls, maker, life, hq, open, known, waiting, stalled, spawns, tied, pending,
+VARIABLES turns, inTurn, hosts, steps, calls, maker, life, hq, open, known, waiting, stalled, spawns, tied, owing,
           named, reported, stuck, blamed, seen, lines, i
 
 M == INSTANCE MuseSpawns WITH Agents <- TraceAgents, Calls <- TraceCalls, Tasks <- TraceTasks,
                               MaxTurn <- TraceMaxTurn, MaxHosts <- TraceMaxHosts, MaxSteps <- TraceMaxSteps,
-                              Ties <- "host", Once <- TRUE, Seen <- TRUE
+                              Ties <- "count", Once <- TRUE, Seen <- TRUE
 
 ASSUME Len(Trace) >= 1
 
@@ -48,11 +48,12 @@ Step(r) ==
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ open = r.open /\ known = r.known /\ waiting = r.waiting /\ stalled = r.stalled
-             /\ spawns = r.spawns /\ tied = r.tied /\ pending = r.pending /\ named = r.named
+             /\ spawns = r.spawns /\ tied = r.tied /\ named = r.named
+             /\ {[task |-> t, n |-> owing[t]] : t \in {x \in TraceTasks : owing[x] # 0}} = r.owing
              /\ reported = r.reported /\ stuck = r.stuck
 
 traceVars == <<turns, inTurn, hosts, steps, calls, maker, life, hq, open, known, waiting, stalled, spawns, tied,
-               pending, named, reported, stuck, blamed, seen, lines, i>>
+               owing, named, reported, stuck, blamed, seen, lines, i>>
 
 TraceInit == M!Init /\ i = 1
 
