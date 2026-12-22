@@ -8,6 +8,7 @@ use starlark::eval::{Evaluator, ReturnFileLoader};
 use starlark::starlark_module;
 use starlark::syntax::{AstModule, Dialect};
 use starlark::values::dict::Dict;
+use starlark::values::none::NoneType;
 use starlark::values::{FrozenHeapName, Heap, Value};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};

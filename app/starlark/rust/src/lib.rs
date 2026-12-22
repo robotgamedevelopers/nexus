@@ -2278,10 +2278,9 @@ fn bundle_call_impl_inner(
             .get(module_name)
             .ok_or_else(|| format!("unknown module '{}'", module_name))?;
         if require_exported {
-            let exports_owned = frozen
-                .get_option("__exports__")
-                .map_err(|e| format!("lookup '__exports__' in '{}' failed: {}", module_name, e))?
-                .ok_or_else(|| format!("REFUSED: module '{}' exports no RPC functions", module_name))?;
+            let (exports_owned, _vis) = frozen
+                .get_any_visibility("__exports__")
+                .map_err(|_| format!("REFUSED: module '{}' exports no RPC functions", module_name))?;
             let allowed = Module::with_temp_heap(|chk_mod| -> Result<bool, String> {
                 let exp_val = unsafe { exports_owned.owned_frozen_value(chk_mod.frozen_heap()).to_value() };
                 let exp_json = starlark_to_plain_json(exp_val, 0)
