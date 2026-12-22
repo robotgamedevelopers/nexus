@@ -11,6 +11,7 @@
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
+#include "app/engine/async_jobs.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
@@ -49,6 +50,15 @@ namespace nexus::core::window { struct TextCaret; }
 namespace nexus::app::store { class Reader; }
 
 namespace nexus::app::engine {
+
+struct AsyncMcpToolPlan {
+    std::uint64_t timeout_ms = 0;
+    std::function<broker::BrokerInfraResult(const std::atomic<bool>& cancel_requested)> work;
+    AsyncJobSpec::CancelFn on_cancel;
+    std::function<void(std::uint64_t job_id)> on_submitted;
+};
+using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
+    const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
 
 struct EngineConfig {
     std::string state_dir;
@@ -111,6 +121,9 @@ struct EngineConfig {
     // Of those extra exports, the ones treated as sprint verbs for test fixtures exercising sprint_store_cas_tx.
     std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
 #endif
+    // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
+    bool async_jobs_manual_executor = false;
+    AsyncMcpToolPlanner async_mcp_planner;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -229,6 +242,37 @@ public:
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
     // structured Engine/Starlark commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] std::string handle_rpc_async(const std::string& caller_ai, std::string_view request_json,
+                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+
+    using AsyncMcpToolPlan = engine::AsyncMcpToolPlan;
+    using AsyncMcpToolPlanner = engine::AsyncMcpToolPlanner;
+    void set_async_mcp_tool_planner(AsyncMcpToolPlanner planner);
+
+    struct ChildBatchHooks {
+        std::function<bool(const broker::CallerContext&)> visible;
+        std::function<std::optional<broker::BrokerInfraResult>(const broker::CallerContext&, const broker::JsonValue&)> tool;
+        std::function<bool(const broker::CallerContext&, const broker::JsonValue&, std::uint64_t, AsyncJobSpec::CancelFn&)> wait;
+    };
+    void set_child_batch_hooks(ChildBatchHooks hooks);
+    bool complete_child_batch_wait(std::uint64_t job_id, const broker::BrokerInfraResult& result);
+    [[nodiscard]] std::size_t pending_batch_wait_count() const;
+
+    [[nodiscard]] std::shared_ptr<AsyncJobCoordinator> shared_async_jobs() const;
+    AsyncJobCoordinator& async_jobs() noexcept { return *async_jobs_; }
+    const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
+    AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
+    AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
+    void on_async_connection_closed(std::uint64_t connection_id);
+    void stop_ai_async_jobs(std::string_view ai_name);
+    void resume_ai_async_jobs(std::string_view ai_name);
+    std::size_t check_async_deadlines();
+    std::size_t drain_async_completions();
+    void wait_for_async_wakeup(int timeout_ms);
+    [[nodiscard]] std::size_t running_async_job_count() const;
+    [[nodiscard]] bool has_active_async_work() const;
+    [[nodiscard]] bool has_pending_async_completions() const;
+    [[nodiscard]] std::string async_drain_refusal() const;
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
     // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
@@ -253,6 +297,8 @@ public:
     [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
     [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
+    [[nodiscard]] std::string handle_driver_rpc_async(std::string_view credential, std::string_view request_json,
+                                                      AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
@@ -285,7 +331,8 @@ private:
 
     EngineConfig cfg_;
     bool open_ = false;
-    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
+                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -344,6 +391,14 @@ private:
     std::unique_ptr<broker::DutyHost> duty_host_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
     std::unique_ptr<broker::McpServer> broker_;
+    mutable std::mutex async_jobs_ptr_mu_;
+    std::shared_ptr<AsyncJobCoordinator> async_jobs_;
+    AsyncConnectionTag default_async_conn_;
+    AsyncConnectionTag active_async_conn_;
+    AsyncMcpToolPlanner async_mcp_planner_;
+    ChildBatchHooks child_batch_hooks_;
+    mutable std::mutex pending_batch_mu_;
+    std::map<std::uint64_t, std::shared_ptr<broker::BrokerInfraResult>> pending_batch_results_;
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;

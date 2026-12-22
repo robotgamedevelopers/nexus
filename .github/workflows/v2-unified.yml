@@ -226,6 +226,82 @@ jobs:
           fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure -R "^app_engine_tlc_grant"
 
+  async-jobs-models:
+    name: v2-unified (async-jobs models)
+    if: ${{ !inputs.prime }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Java and the pinned TLC jar from the runner's machine
+        shell: bash
+        run: |
+          set -euo pipefail
+          java=""
+          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /opt/nova/sdk/jdk-*/bin/java /usr/bin/java; do
+            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
+          done
+          if [ -z "$java" ]; then
+            echo "::error::no working java on $(hostname -s): install JDK 21 on this runner"
+            exit 1
+          fi
+          echo "JAVA=$java" >> "$GITHUB_ENV"
+          jar=""
+          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar /opt/nova/sdk/tla/tla2tools.jar; do
+            if [ -f "$c" ]; then jar=$c; break; fi
+          done
+          if [ -z "$jar" ]; then
+            echo "::error::no TLC jar on $(hostname -s): place tla2tools.jar v1.7.4 there"
+            exit 1
+          fi
+          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
+          have=$(sha256sum "$jar" | cut -d' ' -f1)
+          if [ "$want" != "$have" ]; then
+            echo "::error::$jar on $(hostname -s) sha256 $have != pinned $want"
+            exit 1
+          fi
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-unified-async-jobs-models
+          rust: "true"
+      - name: Build app_engine_async_jobs_walk and run EngineAsyncJobs TLC model, 3 witnesses, trace walk, and loop guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          if [ ! -d "$NEXUS_CARGO_TARGET_DIR/release/deps" ]; then
+            for warm in "$NEXUS_BUILD_ROOT/cargo-target-v2-unified-linux-clang" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-v2-unified-linux-gcc" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-linux-release" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-app-cutover-linux-clang" \
+                        "$NEXUS_BUILD_ROOT/cargo-target-app-starlark-linux"; do
+              if [ -d "$warm/release/deps" ]; then
+                cp -a --reflink=auto "$warm/release" "$NEXUS_CARGO_TARGET_DIR/"
+                break
+              fi
+            done
+          fi
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DNEXUS_ENGINE_MODELS=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk
+          n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_async_' | sed -n 's/^Total Tests: //p')
+          if [ -z "$n" ] || [ "$n" -lt 7 ]; then
+            echo "::error::expected >= 7 EngineAsyncJobs TLC checks, ctest lists ${n:-none}"
+            exit 1
+          fi
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -V -R '^(app_engine_tlc_async_|app_engine_no_loop_spawn_or_sleep)' -j 2 --output-on-failure
+          trace_data="$NEXUS_BUILD/app/models/work/app_engine_tlc_async_trace/EngineAsyncJobsTraceData.tla"
+          echo "=== Verified cancel_req & conn_closed trace steps in EngineAsyncJobsTraceData.tla ==="
+          grep -n 'op |-> "cancel_req"' "$trace_data"
+          grep -n '"conn_closed"' "$trace_data"
+
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -236,7 +312,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   v2-unified-everywhere-legs:
     name: v2-unified-everywhere-legs
-    needs: [linux, macos, engine-grant-models]
+    needs: [linux, macos, engine-grant-models, async-jobs-models]
     if: ${{ !cancelled() && !inputs.prime }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
