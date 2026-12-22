@@ -1,9 +1,11 @@
+#include <filesystem>
 #include "wall_spec.h"
 
 #include "common/ai_name.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <sstream>
 
 #include "json.h"
@@ -135,14 +137,17 @@ std::string join_root(std::string_view norm_root, std::string_view rel) {
 }
 
 bool is_default_memory_place(std::string_view norm_mem, std::string_view norm_home) {
-    const std::string ais_top = join_root(norm_home, "/.nexus/server/ais/");
-    if (!path_prefix_match(norm_mem, ais_top)) return false;
-    const std::string_view rest = norm_mem.substr(ais_top.size());
-    const std::size_t slash = rest.find('/');
-    if (slash == std::string_view::npos) return false;
-    const std::string_view ai = rest.substr(0, slash);
-    const std::string_view tail = rest.substr(slash + 1);
-    return is_valid_ai_name(ai) && tail == "memory";
+    for (const char* rel_ais : {"/.nexus/server/ais/", "/.nexus/ais/"}) {
+        const std::string ais_top = join_root(norm_home, rel_ais);
+        if (!path_prefix_match(norm_mem, ais_top)) continue;
+        const std::string_view rest = norm_mem.substr(ais_top.size());
+        const std::size_t slash = rest.find('/');
+        if (slash == std::string_view::npos) continue;
+        const std::string_view ai = rest.substr(0, slash);
+        const std::string_view tail = rest.substr(slash + 1);
+        if (is_valid_ai_name(ai) && tail == "memory") return true;
+    }
+    return false;
 }
 
 #if !defined(_WIN32)
@@ -496,6 +501,41 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
     return env;
 }
 
+void add_no_keychain_git_env(std::map<std::string, std::string>& env) {
+    env["GIT_TERMINAL_PROMPT"] = "0";
+    env["GIT_ASKPASS"] = "/usr/bin/false";
+    env["SSH_ASKPASS"] = "/usr/bin/false";
+    std::size_t count = 0;
+    if (const auto it = env.find("GIT_CONFIG_COUNT"); it != env.end()) {
+        const std::string& c = it->second;
+        const bool digits = !c.empty() && c.size() <= 4 &&
+                            std::all_of(c.begin(), c.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+        if (digits) {
+            count = static_cast<std::size_t>(std::stoul(c));
+        } else {
+            for (auto e = env.begin(); e != env.end();) {
+                if (e->first.rfind("GIT_CONFIG_KEY_", 0) == 0 || e->first.rfind("GIT_CONFIG_VALUE_", 0) == 0) {
+                    e = env.erase(e);
+                } else {
+                    ++e;
+                }
+            }
+            env.erase("GIT_CONFIG_COUNT");
+        }
+    }
+    std::optional<std::string> last_helper;
+    for (std::size_t n = 0; n < count; ++n) {
+        const auto key = env.find("GIT_CONFIG_KEY_" + std::to_string(n));
+        if (key == env.end() || key->second != "credential.helper") continue;
+        const auto value = env.find("GIT_CONFIG_VALUE_" + std::to_string(n));
+        last_helper = value == env.end() ? std::string() : value->second;
+    }
+    if (last_helper.has_value() && last_helper->empty()) return;
+    env["GIT_CONFIG_KEY_" + std::to_string(count)] = "credential.helper";
+    env["GIT_CONFIG_VALUE_" + std::to_string(count)] = "";
+    env["GIT_CONFIG_COUNT"] = std::to_string(count + 1);
+}
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin, std::optional<int> claude_token_fd) {
@@ -536,6 +576,7 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
                 env["GROK_HOME"] = home + "/.grok";
                 tmp_dir = home + "/.grok/tmp";
             }
+            env["GROK_MAX_MCP_OUTPUT_BYTES"] = std::to_string(kGrokMcpOutputBytes);
             break;
         case Harness::Muse:
             env["TBH_CREDENTIAL_BACKEND"] = "file";
@@ -545,6 +586,10 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
             if (!home.empty()) tmp_dir = home + "/tmp";
             break;
     }
+
+    // Every vendor harness's git and ssh, as v1's: no prompt, no credential helper (row 1.20). Not Mock, which is
+    // no vendor's and runs no git.
+    if (harness != Harness::Mock) add_no_keychain_git_env(env);
 
     if (!tmp_dir.empty()) {
         env["TMPDIR"] = tmp_dir;
@@ -559,28 +604,117 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
 }
 
 Status validate_memory_dir(std::string_view memory_dir, std::string_view server_home,
-                           const std::vector<std::string>& keep_out) {
+                           const std::vector<std::string>& keep_out,
+                           std::string_view core_root) {
     if (!is_abs_path(memory_dir) || !is_abs_path(server_home)) {
         return Status::refused("AI memory directory and server HOME must be absolute paths");
     }
-    const std::string mem = normalize_abs(memory_dir);
-    const std::string home = normalize_abs(server_home);
-    if (is_fs_root(mem) || is_under_or_equal(home, mem)) {
-        return Status::refused("AI memory directory cannot be root, HOME, or an ancestor of HOME: " + mem);
-    }
-    const std::string ssh_dir = join_root(home, "/.ssh");
-    if (is_under_or_equal(mem, ssh_dir)) {
-        return Status::refused("AI memory directory cannot reside inside ~/.ssh: " + mem);
-    }
-    const std::string nexus_dir = join_root(home, "/.nexus");
-    if (is_under_or_equal(mem, nexus_dir) && !is_default_memory_place(mem, home)) {
-        return Status::refused("AI memory directory inside ~/.nexus must match ~/.nexus/server/ais/<AI>/memory: " + mem);
-    }
+    auto fold_firmlink = [](std::string p) -> std::string {
+        static constexpr std::string_view kFirmlink = "/System/Volumes/Data";
+        if (p == kFirmlink) return "/";
+        if (p.size() > kFirmlink.size() &&
+            std::string_view(p).substr(0, kFirmlink.size()) == kFirmlink &&
+            p[kFirmlink.size()] == '/') {
+            return p.substr(kFirmlink.size());
+        }
+        return p;
+    };
+    auto detect_case_fold = [&](const std::string& p) -> bool {
+#if !defined(_WIN32) && defined(_PC_CASE_SENSITIVE)
+        std::string cur = fold_firmlink(p);
+        for (int depth = 0; depth < 64 && !cur.empty(); ++depth) {
+            errno = 0;
+            const long cs = ::pathconf(cur.c_str(), _PC_CASE_SENSITIVE);
+            if (cs == 1) return false;
+            if (cs == 0) return true;
+            if (cur == "/") break;
+            const std::size_t slash = cur.rfind('/');
+            if (slash == std::string::npos) break;
+            cur = (slash == 0) ? std::string("/") : cur.substr(0, slash);
+        }
+#else
+        (void)p;
+#endif
+#if defined(__APPLE__)
+        return true;
+#else
+        return false;
+#endif
+    };
+    auto fold_path = [&](std::string p, bool cf) -> std::string {
+        p = fold_firmlink(std::move(p));
+        if (cf) {
+            for (char& ch : p) {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+        }
+        return p;
+    };
+    auto canon_or_norm = [](std::string_view raw) -> std::string {
+        std::error_code ec;
+        std::filesystem::path p = std::filesystem::weakly_canonical(std::filesystem::path(raw), ec);
+        if (!ec && !p.empty()) return normalize_abs(p.generic_string());
+        return normalize_abs(raw);
+    };
+    const std::string raw_lex_mem = fold_firmlink(normalize_abs(memory_dir));
+    const std::string raw_lex_home = fold_firmlink(normalize_abs(server_home));
+    const std::string raw_canon_mem = fold_firmlink(canon_or_norm(memory_dir));
+    const std::string raw_canon_home = fold_firmlink(canon_or_norm(server_home));
+    const bool cf = detect_case_fold(raw_canon_mem) || detect_case_fold(raw_canon_home);
+
+    const std::string lex_mem = fold_path(raw_lex_mem, cf);
+    const std::string lex_home = fold_path(raw_lex_home, cf);
+    const std::string canon_mem = fold_path(raw_canon_mem, cf);
+    const std::string canon_home = fold_path(raw_canon_home, cf);
+
+    auto check_pair = [&](const std::string& mem, const std::string& home,
+                          const std::string& exact_mem, const std::string& exact_home) -> Status {
+        if (is_fs_root(mem) || is_under_or_equal(home, mem)) {
+            return Status::refused("AI memory directory cannot be root, HOME, or an ancestor of HOME: " + exact_mem);
+        }
+        const std::string ssh_dir = join_root(home, "/.ssh");
+        if (is_under_or_equal(mem, ssh_dir)) {
+            return Status::refused("AI memory directory cannot reside inside ~/.ssh: " + exact_mem);
+        }
+        const std::string nova_secrets_dir = join_root(home, "/.config/nova-secrets");
+        if (is_under_or_equal(mem, nova_secrets_dir) || is_under_or_equal(nova_secrets_dir, mem)) {
+            return Status::refused("AI memory directory cannot touch ~/.config/nova-secrets: " + exact_mem);
+        }
+        const std::string nova_bus_dir = join_root(home, "/.config/nova-bus");
+        if (is_under_or_equal(mem, nova_bus_dir) || is_under_or_equal(nova_bus_dir, mem)) {
+            return Status::refused("AI memory directory cannot touch ~/.config/nova-bus: " + exact_mem);
+        }
+        const std::string nexus_dir = join_root(home, "/.nexus");
+        if (is_under_or_equal(mem, nexus_dir) && !is_default_memory_place(exact_mem, exact_home)) {
+            return Status::refused("AI memory directory inside ~/.nexus must match ~/.nexus/server/ais/<AI>/memory: " + exact_mem);
+        }
+        auto check_core_overlap = [&](std::string_view raw_core) -> Status {
+            if (raw_core.empty() || !is_abs_path(raw_core)) return Status::ok();
+            const std::string lex_core = fold_path(normalize_abs(raw_core), cf);
+            const std::string can_core = fold_path(canon_or_norm(raw_core), cf);
+            if ((!is_fs_root(lex_core) && (is_under_or_equal(mem, lex_core) || is_under_or_equal(lex_core, mem))) ||
+                (!is_fs_root(can_core) && (is_under_or_equal(mem, can_core) || is_under_or_equal(can_core, mem)))) {
+                return Status::refused("AI memory directory cannot overlap supervisor core root: " + exact_mem);
+            }
+            return Status::ok();
+        };
+        if (Status cs = check_core_overlap(core_root); !cs.is_ok()) return cs;
+        for (const char* var : {"NEXUS_CORE_HOME", "NEXUS_APP_ROOT"}) {
+            if (const char* env_core = std::getenv(var); env_core != nullptr && *env_core != '\0') {
+                if (Status cs = check_core_overlap(env_core); !cs.is_ok()) return cs;
+            }
+        }
+        return Status::ok();
+    };
+    if (Status s = check_pair(lex_mem, lex_home, raw_lex_mem, raw_lex_home); !s.is_ok()) return s;
+    if (Status s = check_pair(canon_mem, canon_home, raw_canon_mem, raw_canon_home); !s.is_ok()) return s;
     for (const auto& k : keep_out) {
         if (!is_abs_path(k)) continue;
-        const std::string norm_k = normalize_abs(k);
-        if (is_under_or_equal(mem, norm_k) || is_under_or_equal(norm_k, mem)) {
-            return Status::refused("AI memory directory overlaps kept-out path: " + norm_k);
+        const std::string norm_k = fold_path(normalize_abs(k), cf);
+        const std::string canon_k = fold_path(canon_or_norm(k), cf);
+        if (is_under_or_equal(lex_mem, norm_k) || is_under_or_equal(norm_k, lex_mem) ||
+            is_under_or_equal(canon_mem, canon_k) || is_under_or_equal(canon_k, canon_mem)) {
+            return Status::refused("AI memory directory overlaps kept-out path: " + k);
         }
     }
     return Status::ok();
@@ -1434,6 +1568,26 @@ Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vecto
     return Status::ok();
 }
 
+std::vector<std::string> claude_turn_flags(ClaudePermissionGuard guard) {
+    std::vector<std::string> flags = {"--include-partial-messages", "--setting-sources=", "--permission-prompts=none"};
+    switch (guard) {
+        case ClaudePermissionGuard::none:
+            flags.push_back("--permission-mode=dontAsk");
+            break;
+        case ClaudePermissionGuard::admin_seat:
+        case ClaudePermissionGuard::engine_wall:
+            flags.push_back("--permission-mode=bypassPermissions");
+            flags.push_back("--allow-dangerously-skip-permissions");
+            break;
+    }
+    return flags;
+}
+
+bool wraps_command(const std::vector<std::string>& bare, const std::vector<std::string>& wrapped) {
+    if (bare.empty() || wrapped.size() <= bare.size() || wrapped.front() == bare.front()) return false;
+    return std::equal(bare.begin() + 1, bare.end(), wrapped.end() - static_cast<std::ptrdiff_t>(bare.size() - 1));
+}
+
 Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& out) {
     if (opts.binary.empty()) return Status::refused("driver binary path is required");
     out = HarnessLaunchSpec{};
@@ -1463,6 +1617,11 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
             if (!opts.login) {
                 out.env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] =
                     std::to_string(clamp_max_subagents(opts.max_subagents));
+                // Prompts are off only behind the wall: see claude_turn_flags (wall_spec.h) for what that rests on.
+                const auto turn = claude_turn_flags(opts.wall.admin        ? ClaudePermissionGuard::admin_seat
+                                                    : opts.walled_by_engine ? ClaudePermissionGuard::engine_wall
+                                                                            : ClaudePermissionGuard::none);
+                inner.insert(inner.end(), turn.begin(), turn.end());
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
@@ -1538,6 +1697,10 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                                             (opts.include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md");
                 inner = {opts.binary, "agent", "--no-leader", "--agent-profile", profile, "stdio"};
                 out.env["GROK_MAX_CONCURRENT_SUBAGENTS"] = std::to_string(clamp_max_subagents(opts.max_subagents));
+                // The conversation's agent, by the name of the profile it runs (render_grok_agent_md), as v1's
+                // conversation host gives it (drivers/rpc/nexus_rpc/driver.py:1814-1815). v1's GROK_MEMORY=0 with
+                // no_memory (:1816-1819) waits for the roster's memory setting to reach the driver (row 1.16).
+                out.env["GROK_AGENT"] = "nexus-conversation";
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }

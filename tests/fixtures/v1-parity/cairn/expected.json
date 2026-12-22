@@ -1,6 +1,6 @@
 {
  "tool": "nexus_cairn",
- "source": "main 01058c7a5 (release 1.0.73)",
+ "source": "release v1.0.80 (6f6b54693); lines cited at main 01058c7a5 (release 1.0.73)",
  "helper": "nexus-cairn mcp-call",
  "scenarios": [
   {
@@ -249,7 +249,7 @@
      "name": "stats-files",
      "isError": false,
      "exit": 0,
-     "text": "STATS OK schema=nova-memory/2 files=2 entries=0 skipped=0 chunks=2 bytes=143 vocab=16 avg-terms=9.0 build=153.154µs\nSTATS OK class=notes chunks=2\n"
+     "text": "STATS OK schema=nova-memory/2 files=2 entries=0 skipped=0 chunks=2 bytes=143 vocab=16 avg-terms=9.0 build=222.671µs\nSTATS OK class=notes chunks=2\n"
     },
     {
      "name": "document-search-files",
@@ -333,13 +333,13 @@
      "name": "stats-own-notes",
      "isError": false,
      "exit": 0,
-     "text": "STATS OK schema=nova-memory/2 files=0 entries=1 skipped=0 chunks=1 bytes=156 vocab=6 avg-terms=6.0 build=207.325µs\nSTATS OK class=entries chunks=1\n"
+     "text": "STATS OK schema=nova-memory/2 files=0 entries=1 skipped=0 chunks=1 bytes=156 vocab=6 avg-terms=6.0 build=289.948µs\nSTATS OK class=entries chunks=1\n"
     },
     {
      "name": "document-search-own-notes",
      "isError": false,
      "exit": 0,
-     "text": "SEARCH OK hits=1 k=20 channels=bm25 files=0 entries=1 skipped=0 chunks=1: query=\"amber lantern\"\nSEARCH CAL score=- score-channel=- probe=unrelated-control\nSEARCH HIT rank=1 score=0.58 score-channel=bm25 class=entries name=- type=- root=<corpus> store=<corpus> session=notes entry=harbour-1 stamp=2026-12-15T14:26:12.018907284Z: entries/notes/harbour-1.json:1 \"Amber lantern by the north quay.\"\n"
+     "text": "SEARCH OK hits=1 k=20 channels=bm25 files=0 entries=1 skipped=0 chunks=1: query=\"amber lantern\"\nSEARCH CAL score=- score-channel=- probe=unrelated-control\nSEARCH HIT rank=1 score=0.58 score-channel=bm25 class=entries name=- type=- root=<corpus> store=<corpus> session=notes entry=harbour-1 stamp=2026-12-22T14:13:34.215434811Z: entries/notes/harbour-1.json:1 \"Amber lantern by the north quay.\"\n"
     }
    ]
   },

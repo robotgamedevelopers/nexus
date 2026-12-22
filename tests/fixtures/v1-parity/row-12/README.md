@@ -1,14 +1,15 @@
 # v1 parity fixture: PORTS row 12 (v1.0.21, PR #1010 "Johnny's walls")
 
-v1 behaviour from main `01058c7a`, PR #1010 (merge `faa9628c3`, change `0cf946381`). Every expected value was produced
-by calling main's own Python (`drivers/rpc/nexus_rpc`, extracted with `git archive 01058c7a drivers/rpc`) on synthetic
-inputs; the hub's C++ status answer was emulated byte for byte from the lines cited. No live server, no secrets.
+v1 behaviour at release v1.0.80 (`6f6b54693`; first recorded at main `01058c7a`), PR #1010 (merge `faa9628c3`, change
+`0cf946381`). Every expected value was produced by calling main's own Python (`drivers/rpc/nexus_rpc`, extracted
+with `git archive 01058c7a drivers/rpc`, and for `grok_tools_line.json` v1.0.80's) on synthetic inputs; the hub's C++
+status answer was emulated byte for byte from the lines cited. No live server, no secrets.
 
-| File | Cases | v1 source (main 01058c7a) |
+| File | Cases | v1 source (main 01058c7a; the same at v1.0.80 unless a v1.0.80 line is named) |
 |---|---|---|
 | `grok_mcp_output.json` | 7 env cases, 3 other harnesses, 6 payload sizes | `drivers/rpc/nexus_rpc/account_runtime.py` 180-191 (`grok_mcp_output_bytes`), 215-220 (`process_env`, Grok only); `result_cap.py` 26-61 (`CAP`, `limits_from`); test `drivers/rpc/test_harness_tools.py` 75 |
 | `refused_calls.json` | 16 (3 allowed: no line; 13 refused: named) | `drivers/rpc/nexus_rpc/driver.py` 49-71 (`refused_line`), 283 (printed to the server log); `project_tools.py` 35-64 (`permission`, gives the outcomes); test `test_harness_tools.py` 59 |
-| `grok_tools_line.json` | 1 required sentence | `drivers/rpc/nexus_rpc/driver.py` 38-43 (`GROK_TOOLS_LINE`) |
+| `grok_tools_line.json` | 2 required sentences | v1.0.80 `drivers/rpc/nexus_rpc/driver.py` 38-42 (`GROK_TOOLS_LINE`, rewritten after 01058c7a by 71334bca5, v1.0.74), written by `gen_grok_tools_line.py` |
 | `status_and_landed.json` | 7 driver queries, 4 hub answers, 3-step landed sequence | `drivers/rpc/nexus_rpc/bus_tool.py` 95-99, 101-103 (`STATUS_TEXT_LIMIT`, `STATUS_SET_REFUSAL`, `refusal`) and `status_line`; `src/sync/hub.cpp` 1039-1057 (200-byte cut, never mid-character, and its sentence); `src/sync/friend_notes.cpp` 294-301 (stuck and landed lines); tests `tests/store/durable_test.cpp` 1056, 1474 |
 
 ## What v1 does
@@ -25,7 +26,9 @@ inputs; the hub's C++ status answer was emulated byte for byte from the lines ci
    spaces, then the name is cut to 160 characters. "for a sub-agent" when `toolCall._meta["x.ai/requestingSessionId"]`
    is a string differing from `sessionId`. The arguments are never shown. An allowed call (selected `allow_once` or
    `allow_always`) gives no line.
-3. **Grok's startup line** says: "Call no other tool (open_page): nexus refuses it and Grok ends that agent's turn, so tell each sub-agent."
+3. **Grok's startup line** says: "Only use_tool with listed names." and "A refused call can cancel all children. Tell
+   workers too." (v1.0.80; at 01058c7a it said "Call no other tool (open_page): nexus refuses it and Grok ends that
+   agent's turn, so tell each sub-agent.")
 4. **Status text** takes any words and punctuation up to 65536 characters (blank and empty refused, with the
    status-specific refusal); the hub keeps the first 200 bytes as one line (tabs and newlines become spaces), never
    cutting inside a UTF-8 character, and its answer then adds
@@ -39,5 +42,8 @@ The row's done check reads "A 30 KB tool result to Grok arrives cut at 20 KB wit
 behaviour #1010 removed, not v1's: in v1 a 30 KB result arrives whole (fixture `payloads`, 30000). The fixture follows
 v1; the done check should read "arrives whole; a result over nexus's answer limit is cut by nexus with its note".
 
-Regenerate: `python3 -I gen.py <main drivers/rpc> <this dir>` (generators were run from a scratch directory, not kept
-in the tree; their logic is the case list above).
+Regenerate `grok_tools_line.json`: `python3 -I gen_grok_tools_line.py <v1.0.80 drivers/rpc/nexus_rpc/driver.py> <this dir>`.
+The other three files: `python3 -I gen.py <main drivers/rpc> <this dir>` (generators were run from a scratch directory,
+not kept in the tree; their logic is the case list above). Their answers are the same at v1.0.80 (the cited code is
+unchanged, only moved).
+
