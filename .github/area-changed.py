@@ -30,8 +30,15 @@ CASES = os.path.join(HERE, "..", "tests", "ci", "area-paths", "cases.txt")
 API_CAP = 3000  # the pull request files API lists at most this many
 
 
+class Absent(str):
+    """A pattern for a path the build looks for that the tree does not have (cargo's search for a .cargo/config.toml
+    above its manifest): adding one changes the build, so it is an area's path, but the lint cannot ask it to name a
+    tracked file."""
+
+
 def areas(text):
-    """{area: [patterns]} from areas.txt: `area NAME`, then one pattern a line; `use NAME` takes another area's lines."""
+    """{area: [patterns]} from areas.txt: `area NAME`, then one pattern a line; `use NAME` takes another area's lines;
+    `absent PATTERN` is a path the build looks for that names no tracked file today (Absent)."""
     out, cur = {}, None
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -47,6 +54,8 @@ def areas(text):
             if other not in out:
                 raise ValueError(f"areas.txt: area {cur} uses {other}, which is not defined above it")
             out[cur].extend(out[other])
+        elif line.startswith("absent "):
+            out[cur].append(Absent(line[7:].strip()))
         else:
             out[cur].append(line)
     return out
@@ -133,11 +142,21 @@ def lint(table):
         return [f"cannot list the tracked files ({e})"]
     for area, pats in table.items():
         for p in pats:
-            if not any(match(f, p) for f in tracked if f):
+            if not isinstance(p, Absent) and not any(match(f, p) for f in tracked if f):
                 bad.append(f"{area}: {p} names no tracked file")
         own = f".github/workflows/{area}.yml"
         if own in tracked and not any(match(own, p) for p in pats):
             bad.append(f"{area}: its own workflow {own} is not among its paths")
+    # Every workflow that asks for an area names one that is here: a name missing from areas.txt runs the area on
+    # every pull request (fail open), which would hide a typo for good.
+    for wf in sorted(f for f in tracked if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", f)):
+        try:
+            text = open(os.path.join(HERE, "..", wf)).read()
+        except OSError:
+            continue
+        for asked in re.findall(r"area-changed\.py ([A-Za-z0-9][A-Za-z0-9_-]*)", text):
+            if asked not in table:
+                bad.append(f"{wf} asks for the area {asked}, which .github/areas.txt does not have")
     return bad
 
 
@@ -156,16 +175,25 @@ def selftest():
                   f"({why})")
             bad = 1
     print(f"area-changed: {n} planted cases" + (" give what they should" if not bad else ": some failed"))
+    if n == 0:
+        print(f"::error title=area-changed self-test::no planted case read from {CASES}")
+        bad = 1
     problems = lint(table)
     for p in problems:
         print(f"::error title=area-changed lint::{p}")
     if not problems:
-        print(f"area-changed: lint passes ({len(table)} areas, every pattern names a tracked file)")
-    # The planted refusal: a typo'd pattern must fail the lint.
-    if lint({"planted": ["app/no-such-layer/**", ".github/workflows/planted.yml"]}):
+        absent = len({p for pats in table.values() for p in pats if isinstance(p, Absent)})
+        print(f"area-changed: lint passes ({len(table)} areas; every pattern names a tracked file but the {absent} "
+              "absent lines; every workflow asks for an area that is here)")
+    # The planted refusals: a typo'd pattern fails the lint, and the same pattern as an absent line does not.
+    planted = dict(table, planted=["app/no-such-layer/**"])
+    if any("planted: app/no-such-layer/**" in p for p in lint(planted)):
         print("area-changed, planted typo (app/no-such-layer/**): refused, as planted")
     else:
         print("::error title=area-changed self-test::the planted typo passed the lint")
+        bad = 1
+    if lint(dict(table, planted=[Absent("app/no-such-layer/**")])):
+        print("::error title=area-changed self-test::an absent line was refused by the lint")
         bad = 1
     return 1 if bad or problems else 0
 

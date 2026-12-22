@@ -10,13 +10,23 @@
 #    build and tests) named in a file call under strace -f on vision, found or not, each reduced to its directory
 #    (app/<layer>/**, scripts/<area>/**, tests/<area>/**, a top-level directory's **), unioned with the directories their
 #    macOS and Windows legs build that Linux does not (from the workflow files and their sparse lists).
+#    A path the build looked for and did not find is in too (a file added there would change the build): within an
+#    area's directories it is covered; elsewhere (cargo's search for .cargo/config.toml and a workspace Cargo.toml above
+#    each manifest) it is an `absent` line, which the lint does not ask to name a tracked file. A directory only
+#    stat'ed on the way to a file in it (a path walk) does not count; one listed (a glob, a test that walks it) does.
+#    The traces of the full-checkout areas: vision, 2026-12-22 13:10-13:35Z, v2 at f9ce65c3c, fresh build directories.
 #  - Every area: the .github files its jobs run (the top-level scripts, the actions) and its own workflow file.
 # When in doubt a path is in. To add a path to an area, add a line; the lint (--selftest) refuses one that names no
-# tracked file.
+# tracked file, unless it is an `absent` line.
 
 area github
 .github/*
 .github/actions/**
+
+# Every area with a Rust build: cargo looks for these above its manifest, and none is in the tree.
+area cargo
+absent .cargo/**
+absent Cargo.toml
 
 area core
 use github
@@ -94,3 +104,109 @@ app/common/**
 app/store/**
 app/sync/**
 app/window/**
+
+# Full checkout: traced (app/cutover's CMake reaches the other layers, core and schema/gen through ../ paths; its
+# end-to-end test reads the Starlark scripts).
+area app-cutover
+use github
+use cargo
+.github/workflows/app-cutover.yml
+app/CMakeLists.txt
+app/application/**
+app/broker/**
+app/bus/**
+app/cmake/**
+app/cutover/**
+app/drivers/**
+app/engine/**
+app/runtime/**
+app/starlark/**
+app/store/**
+app/sync/**
+app/ui_kit/**
+app/wall/**
+app/window/**
+cmake/**
+core/**
+schema/**
+scripts/prelude/**
+scripts/sprint/**
+scripts/views/**
+
+# Full checkout: traced (its test loads every script tree it ships a prelude for).
+area app-starlark
+use github
+use cargo
+.github/workflows/app-starlark.yml
+app/starlark/**
+cmake/**
+scripts/fleet/**
+scripts/policy/**
+scripts/prelude/**
+scripts/sprint/**
+scripts/tools/**
+scripts/views/**
+
+# Full checkout: traced.
+area app-ui-kit
+use github
+use cargo
+.github/workflows/app-ui-kit.yml
+app/starlark/**
+app/ui_kit/**
+cmake/**
+scripts/prelude/**
+
+# Full checkout: traced. scripts/* is cmake -S scripts's own files and its include directory: the compiler looked
+# there for every system header first (and cmake for its Platform modules), so a header added at the top of scripts/,
+# or in one of the subdirectories below that it looked in, changes the build.
+area game
+use github
+use cargo
+absent scripts/Cargo.toml
+absent scripts/Platform/**
+absent scripts/asm/**
+absent scripts/asm-generic/**
+absent scripts/backward/**
+absent scripts/bits/**
+absent scripts/debug/**
+absent scripts/ext/**
+absent scripts/gnu/**
+absent scripts/linux/**
+absent scripts/pstl/**
+absent scripts/sys/**
+absent scripts/tbb/**
+.github/workflows/game.yml
+cmake/**
+scripts/*
+scripts/policy/**
+scripts/runner/**
+scripts/tests/**
+scripts/tools/**
+
+# Full checkout: traced.
+area game-fleet
+use github
+use cargo
+absent scripts/Cargo.toml
+.github/workflows/game-fleet.yml
+cmake/**
+scripts/fleet/**
+
+# Full checkout: traced.
+area game-sprint
+use github
+use cargo
+absent scripts/Cargo.toml
+.github/workflows/game-sprint.yml
+cmake/**
+scripts/sprint/**
+
+# Full checkout on Linux and macOS: traced; Windows checks out scripts/views, scripts/sprint and cmake.
+area game-views
+use github
+use cargo
+.github/workflows/game-views.yml
+cmake/**
+scripts/sprint/**
+scripts/views/**
