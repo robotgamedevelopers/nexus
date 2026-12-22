@@ -64,4 +64,4 @@ v1parity_row32_views_test	4	A refused live UI edit is not said back as v1 says i
 v1parity_row32_window_test	1	Rig: the window draw fails on unknown host capability sprint_store_prefix, so that behaviour is never reached. One server-applier check passes. Unblock is that capability.	4.16 (sp-ui-keys); rig sprint_store_prefix
 v1parity_row41_mouse_reports	0	v2 has no server terminal tab behind make_row41_terminal, so the mouse-report steps never run.	4.19 (sp-terminals)
 v1parity_row46	1	Output window state does not go with the session.	4.4 (sp-window-data)
-v1_parity_boot_gate	54	Grok, Antigravity and Muse write the first prompt before their session id and have no boot deadline; Muse resumes with session/start, not session/resume with excludeItems; Codex gives up at 30 s, not 45.	2.3 (sp-boot-gate)
+v1_parity_boot_gate	80	Muse resumes with session/start, not session/resume with excludeItems (it waits on row 2.4's choice of Muse's approval mode).	2.3 (sp-boot-gate)

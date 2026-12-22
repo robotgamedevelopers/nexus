@@ -177,7 +177,8 @@ struct Rig {
             r.fail("submit_prompt " + quoted(prompt) + " refused: " + s.message());
             return false;
         }
-        for (int i = 0; i < 8 && mgr->session(sid)->open_turn != 0; ++i) {
+        // A prompt may wait in the queue while the harness opens its session (row 2.3): poll until it has run.
+        for (int i = 0; i < 8 && (mgr->session(sid)->open_turn != 0 || !mgr->session(sid)->queue.empty()); ++i) {
             if (!poll().is_ok()) break;
         }
         if (mgr->session(sid)->open_turn != 0) {
