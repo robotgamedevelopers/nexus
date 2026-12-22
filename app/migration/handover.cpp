@@ -1672,12 +1672,11 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     service_owner_ = ServiceOwner::V2Staged;
     emit("stage_units");
 
-    auto abort_activation = [&](Status st, bool force_svc, bool dirty,
-                                std::string_view op = "fail_activation") -> HandoverReport {
+    auto abort_activation = [&](Status st, bool force_svc, bool dirty) -> HandoverReport {
         v2_health_ = "fail";
         (void)perform_rollback_internal(opts, &world, /*from_health_fail=*/true, force_svc, dirty,
                                         st.message, rep.service_actions, rep.rescue_banner);
-        emit(op);
+        emit("fail_activation");
         rep.v1_byte_identical = !dirty && (phase_ == HandoverPhase::RolledBackToV1
             ? verify_v1_manifest(opts.v1, &world.registry, captured_manifest_).ok() : false);
         rep.status = std::move(st);
@@ -1710,27 +1709,34 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     emit("l3_commit");
 
     // The cutover is committed only when cutover.marker says "committed\n": recover_interrupted reads nothing else,
-    // and rolls back any other marker on the next boot. So the fence comes off first, then the marker is written, and
-    // only then is the cutover reported committed. A failure of either is the state a crash at that point leaves,
-    // and is settled now as the next boot would settle it: rolled back to v1, with the failure reported by name
-    // (row 3.8, JOBS-1). Never Ok with a marker that a boot would roll back, and so never a v2 write lost to it.
+    // and rolls any other marker back on the next boot. So the fence comes off first, then the marker is written,
+    // and only then is the cutover committed and reported Ok. A failed write of either fails stop (row 3.8, JOBS-1):
+    // the failure is reported by name, memory stays as the disk now is (probation, never committed, so v1 and v2
+    // both refuse live writes), nothing more is written, and the next boot's recover_interrupted rolls back a v2
+    // that never took a write. Never Ok with a marker a boot would roll back.
+    auto fail_stop = [&](Status st, std::string_view op) -> HandoverReport {
+        emit(op);
+        rep.status = std::move(st);
+        fill_rep();
+        return rep;
+    };
     const std::string fence_path = opts.v2_root_dir + "/v2.fenced";
     std::error_code fence_ec;
     fs::remove(fence_path, fence_ec);
     if (fence_ec)
-        return abort_activation(
-            Status::IoError("cannot remove " + fence_path + " (" + fence_ec.message() + "); the cutover is rolled back",
-                            "remove what blocks v2.fenced, then run the cutover again"),
-            true, false, "fence_remove_failed");
+        return fail_stop(Status::IoError("cannot remove " + fence_path + " (" + fence_ec.message() +
+                                             "); the cutover is not committed and stops here",
+                                         "remove what blocks v2.fenced, then restart: the boot's recovery rolls back"),
+                         "fence_remove_failed");
     v2_fenced_ = false;
     emit("unfence");
 
     if (Status mst = write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n"); !mst.ok())
-        return abort_activation(
-            Status::IoError("the committed cutover.marker was not written (" + mst.message +
-                                "); the cutover is rolled back, as the next boot would roll it back",
-                            "clear what blocks " + opts.v2_root_dir + "/cutover.marker, then run the cutover again"),
-            true, false, "marker_write_failed");
+        return fail_stop(Status::IoError("the committed cutover.marker was not written (" + mst.message +
+                                             "); the cutover is not committed and stops here",
+                                         "clear what blocks " + opts.v2_root_dir +
+                                             "/cutover.marker, then restart: the boot's recovery rolls back"),
+                         "marker_write_failed");
 
     phase_ = HandoverPhase::V2Committed;
     active_engine_ = ActiveEngine::V2;

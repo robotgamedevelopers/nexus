@@ -32,12 +32,15 @@ VARIABLES
     v2Fenced,          \* TRUE when v2 directory is fenced against serving writes
     v1EpochWrites,     \* Post-snapshot live writes accepted by v1 (only after rollback)
     v2LiveWrites,      \* Post-cutover live writes accepted by v2 (only after commit)
-    attempts           \* Number of handover attempts started
+    attempts,          \* Number of handover attempts started
+    stopped            \* TRUE once the engine failed stop on a failed commit write: only a boot runs next
 
-vars == <<phase, activeEngine, serviceOwner, v1DiskHash, v1BaselineHash, v1Quiesced,
-          v1Bootable, v1ConcurrentDirty, imported, a2Committed, l3LastGood,
-          l3Probation, l3Shun, cutoverMarker, v2Health, v2Fenced,
-          v1EpochWrites, v2LiveWrites, attempts>>
+\* Every variable but stopped: the steps of a running engine name these, and Next keeps stopped for them.
+state == <<phase, activeEngine, serviceOwner, v1DiskHash, v1BaselineHash, v1Quiesced,
+           v1Bootable, v1ConcurrentDirty, imported, a2Committed, l3LastGood,
+           l3Probation, l3Shun, cutoverMarker, v2Health, v2Fenced,
+           v1EpochWrites, v2LiveWrites, attempts>>
+vars == <<state, stopped>>
 
 Phases == {
     "V1Running", "DryRunOk", "Quiesced", "Snapshotted", "Importing",
@@ -69,6 +72,7 @@ Init ==
     /\ v1EpochWrites = 0
     /\ v2LiveWrites = 0
     /\ attempts = 0
+    /\ stopped = FALSE
 
 DryRunVerify ==
     /\ phase = "V1Running"
@@ -254,8 +258,8 @@ StageServiceUnits ==
 \* The commit after activation is three durable steps, in the order execute_cutover takes them
 \* (app/migration/handover.cpp): the L3 commit, the fence's removal, then cutover.marker "committed".
 \* recover_interrupted reads only the marker, so the cutover is committed (and reported Ok) only once the
-\* marker says so. A failed fence removal or marker write is settled at once as a boot would settle the
-\* state it leaves: rolled back (row 3.8, JOBS-1).
+\* marker says so. A failed fence removal or marker write fails stop (FailStop): the state it leaves, never
+\* committed, is the next boot's to roll back (row 3.8, JOBS-1).
 L3Commit ==
     /\ phase = "CutoverProbation"
     /\ v2Health = "pass"
@@ -311,11 +315,17 @@ RemoveFence ==
                    v1Bootable, v1ConcurrentDirty, imported, a2Committed, l3LastGood,
                    l3Probation, l3Shun, cutoverMarker, v2Health, v1EpochWrites, v2LiveWrites, attempts>>
 
+\* A failed commit write fails stop: the failure is reported, nothing in memory or on disk changes, and
+\* nothing but a boot (RecoverCommitted, RecoverRollback) runs next.
+FailStop ==
+    /\ stopped' = TRUE
+    /\ UNCHANGED state
+
 \* RemoveFence's twin: v2.fenced could not be removed.
 FenceRemovalFails ==
     /\ AfterL3Commit
     /\ v2Fenced
-    /\ RollbackActivated
+    /\ FailStop
 
 \* cutover.marker says "committed": only now is the cutover committed and reported Ok.
 CommitMarker ==
@@ -342,8 +352,9 @@ MarkerWriteFails ==
             /\ serviceOwner' = "v2"
             /\ UNCHANGED <<v1DiskHash, v1BaselineHash, v1Quiesced, v1Bootable,
                            v1ConcurrentDirty, imported, a2Committed, l3LastGood, l3Probation, l3Shun,
-                           cutoverMarker, v2Health, v2Fenced, v1EpochWrites, v2LiveWrites, attempts>>
-       ELSE RollbackActivated
+                           cutoverMarker, v2Health, v2Fenced, v1EpochWrites, v2LiveWrites, attempts,
+                           stopped>>
+       ELSE FailStop
 
 FaultyPromoteUnhealthy ==
     /\ Bug = "promote_unhealthy"
@@ -428,6 +439,7 @@ FaultySplitBrainWrite ==
 \* L9 Rescue when v1 cannot come back.
 RecoverCommitted ==
     /\ cutoverMarker = "committed"
+    /\ stopped' = FALSE
     /\ phase' = "V2Committed"
     /\ activeEngine' = "v2"
     /\ serviceOwner' = "v2"
@@ -439,6 +451,7 @@ RecoverCommitted ==
 
 RecoverRollback ==
     /\ cutoverMarker # "committed"
+    /\ stopped' = FALSE
     /\ v2Fenced' = TRUE
     /\ l3LastGood' = "v1"
     /\ l3Probation' = "none"
@@ -462,7 +475,8 @@ Stutter ==
     /\ phase \in {"V1Running", "V2Committed", "RolledBackToV1", "L9Rescue"}
     /\ UNCHANGED vars
 
-Next ==
+\* The steps of a running engine; a failed-stop engine takes none of them.
+Running ==
     \/ DryRunVerify
     \/ FinishDryRun
     \/ BeginQuiesce
@@ -478,18 +492,21 @@ Next ==
     \/ StageServiceUnits
     \/ L3Commit
     \/ RemoveFence
-    \/ FenceRemovalFails
     \/ CommitMarker
-    \/ MarkerWriteFails
     \/ FailActivationAndRollback
     \/ FaultyPromoteUnhealthy
     \/ FailHealthGateAndRollback
     \/ V1AcceptLiveWrite
     \/ V2AcceptLiveWrite
     \/ FaultySplitBrainWrite
+    \/ Stutter
+
+Next ==
+    \/ ~stopped /\ Running /\ UNCHANGED stopped
+    \/ ~stopped /\ FenceRemovalFails
+    \/ ~stopped /\ MarkerWriteFails
     \/ RecoverCommitted
     \/ RecoverRollback
-    \/ Stutter
 
 Spec == Init /\ [][Next]_vars
 
@@ -514,6 +531,7 @@ TypeOK ==
     /\ v1EpochWrites \in 0..MaxWrites
     /\ v2LiveWrites \in 0..MaxWrites
     /\ attempts \in 0..MaxAttempts
+    /\ stopped \in BOOLEAN
 
 V1ByteIdenticalPreserved ==
     /\ v1DiskHash = 1

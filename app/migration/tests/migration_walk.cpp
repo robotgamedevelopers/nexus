@@ -87,8 +87,8 @@ public:
 // One failed durable write in the commit after activation (row 3.8, JOBS-1), planted the way the after-commit check
 // plants it: activate_v2 succeeds and on the way blocks the next write of cutover.marker (a non-empty directory at
 // its temporary path, which core::platform::durable_replace refuses) or the removal of v2.fenced (the fence turned
-// into a non-empty directory). The fault is one-shot: restore_v1, which the rollback calls before it writes the
-// rolled_back marker, takes the blocker away again (and puts the fence file back for the fence fault).
+// into a non-empty directory). The fault is one-shot: restore_v1, which the boot's rollback calls before it writes
+// the rolled_back marker, takes the blocker away again (and puts the fence file back for the fence fault).
 enum class CommitFault { Marker, Fence };
 
 class CommitFaultController final : public ServiceController {
@@ -268,7 +268,8 @@ int main(int argc, char** argv) {
             (void)eng.dry_run(opts);
         }
         // The commit faults (row 3.8, JOBS-1) come before a seeded attempt (slot 0 to 4, before attempts 1 to 5):
-        // the cutover must report the failure by name and end rolled back, as the next boot would leave it.
+        // the cutover must report the failure by name and fail stop, never committed; the boot after it
+        // (recover_interrupted) rolls back to v1.
         const unsigned marker_slot = static_cast<unsigned>(rng() % 5);
         const unsigned fence_slot = static_cast<unsigned>(rng() % 5);
         auto commit_fault = [&](CommitFault fault) -> bool {
@@ -285,12 +286,20 @@ int main(int argc, char** argv) {
                 return false;
             }
             if (rep.status.ok() || rep.status.message.find(ctrl.name()) == std::string::npos ||
-                eng.phase() != HandoverPhase::RolledBackToV1) {
+                eng.phase() != HandoverPhase::CutoverProbation) {
                 std::fprintf(stderr,
                              "app_migration_walk: seed %lu: the %s fault was reported as %s (%s), phase %s; want a "
-                             "failure naming %s and a rollback to v1\n",
+                             "failure naming %s and a stop in probation\n",
                              seed, ctrl.name(), status_code_name(rep.status.code), rep.status.message.c_str(),
                              phase_tla_name(eng.phase()), ctrl.name());
+                return false;
+            }
+            opts.service_controller = &ctrl;
+            (void)eng.recover_interrupted(opts);
+            opts.service_controller = nullptr;
+            if (eng.phase() != HandoverPhase::RolledBackToV1) {
+                std::fprintf(stderr, "app_migration_walk: seed %lu: the boot after the %s fault left phase %s\n",
+                             seed, ctrl.name(), phase_tla_name(eng.phase()));
                 return false;
             }
             (void)eng.accept_v1_live_write();

@@ -696,8 +696,9 @@ void check_rollback_staged_and_retry_h4(const std::string& root) {
 // Row 3.8 (JOBS-1): after the L3 commit the cutover removes v2.fenced and writes cutover.marker "committed\n", and is
 // reported Ok only when both landed. A double activates v2 and plants a non-empty directory where the next of those
 // writes goes (the marker's temporary path, or the fence itself), which core::platform::durable_replace and
-// fs::remove refuse. With clear_on_restore the fault is one-shot: restore_v1, called by the rollback before it writes
-// rolled_back, takes the blocker away (and puts the fence file back).
+// fs::remove refuse. The cutover then fails stop; the boot's recover_interrupted rolls back. With clear_on_restore the
+// fault is one-shot: restore_v1, which that rollback calls before it writes rolled_back, takes the blocker away (and
+// puts the fence file back).
 class CommitBlockingController final : public ServiceController {
 public:
     CommitBlockingController(bool fence, bool clear_on_restore) : fence_(fence), clear_(clear_on_restore) {}
@@ -736,8 +737,9 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
     };
     const auto healthy = [](const std::string&, std::string&) { return true; };
 
-    // 1. The "committed" marker write fails once: the failure is reported by name, and the cutover is rolled back
-    //    as the next boot would roll back the "probation" marker it left; a boot after that keeps v1.
+    // 1. The "committed" marker write fails: the failure is reported by name and the cutover fails stop, never
+    //    committed: the marker on disk still says "probation", nothing is rolled back in place, and neither v1 nor v2
+    //    takes a live write. The boot after it (a fresh engine) rolls back to v1.
     {
         auto fx = build_realistic_v1039_tree(root + "_marker_once", HostKind::Linux);
         CommitBlockingController ctrl(/*fence=*/false, /*clear_on_restore=*/true);
@@ -747,19 +749,21 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
         CHECK(ctrl.planted);
         CHECK(!rep.status.ok());
         CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
-        CHECK(rep.phase == HandoverPhase::RolledBackToV1 && rep.v2_fenced);
-        CHECK(ctrl.restore_calls == 1);
-        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
-        CHECK(fs::exists(fx.opts.v2_root_dir + "/v2.fenced"));
-        CHECK(eng.l3_last_good() == "v1");
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.marker == CutoverMarker::Probation);
+        CHECK(ctrl.restore_calls == 0);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
         CHECK(!eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        CHECK(!eng.accept_v1_live_write().ok());
         HandoverEngine booted;
         const HandoverReport rec = booted.recover_interrupted(fx.opts);
         CHECK(rec.phase == HandoverPhase::RolledBackToV1 && rec.v2_fenced);
+        CHECK(ctrl.restore_calls == 1);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
+        CHECK(fs::exists(fx.opts.v2_root_dir + "/v2.fenced"));
     }
 
-    // 2. The marker stays unwritable (the rollback's rolled_back write fails too): never Ok, the marker on disk still
-    //    says "probation", and the boot after the blocker is gone rolls back to v1, never to V2Committed.
+    // 2. The marker stays unwritable through the first boot too: that boot cannot write rolled_back and ends in L9
+    //    Rescue with "probation" still on disk; the boot after the blocker is gone rolls back to v1. Never committed.
     {
         auto fx = build_realistic_v1039_tree(root + "_marker_stuck", HostKind::Linux);
         CommitBlockingController ctrl(/*fence=*/false, /*clear_on_restore=*/false);
@@ -769,19 +773,21 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
         CHECK(ctrl.planted);
         CHECK(!rep.status.ok());
         CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
-        CHECK(rep.phase != HandoverPhase::V2Committed && rep.v2_fenced);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation);
+        HandoverEngine first_boot;
+        const HandoverReport rec1 = first_boot.recover_interrupted(fx.opts);
+        CHECK(rec1.phase != HandoverPhase::V2Committed && rec1.v2_fenced);
         CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
-        CHECK(!eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
         std::error_code ec;
         fs::remove_all(fx.opts.v2_root_dir + "/cutover.marker.tmp", ec);
-        HandoverEngine booted;
-        const HandoverReport rec = booted.recover_interrupted(fx.opts);
-        CHECK(rec.phase == HandoverPhase::RolledBackToV1 && rec.v2_fenced);
+        HandoverEngine second_boot;
+        const HandoverReport rec2 = second_boot.recover_interrupted(fx.opts);
+        CHECK(rec2.phase == HandoverPhase::RolledBackToV1 && rec2.v2_fenced);
         CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
     }
 
-    // 3. v2.fenced cannot be removed: reported by name and rolled back before any marker says committed (a cutover
-    //    told Ok with the fence still on disk would refuse every v2 write).
+    // 3. v2.fenced cannot be removed: reported by name, failed stop before any marker says committed (a cutover told
+    //    Ok with the fence still on disk would refuse every v2 write); the boot rolls back.
     {
         auto fx = build_realistic_v1039_tree(root + "_fence", HostKind::Linux);
         CommitBlockingController ctrl(/*fence=*/true, /*clear_on_restore=*/true);
@@ -791,7 +797,11 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
         CHECK(ctrl.planted);
         CHECK(!rep.status.ok());
         CHECK(rep.status.message.find("v2.fenced") != std::string::npos);
-        CHECK(rep.phase == HandoverPhase::RolledBackToV1 && rep.v2_fenced);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.v2_fenced);
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "probation\n");
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::RolledBackToV1 && rec.v2_fenced);
         CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
     }
 
