@@ -47,7 +47,7 @@ VARIABLES
     store,        \* [Ids -> StoreValues]: what the store outside the state dir holds
     files,        \* [Seats -> FileStates]: each seat's key file, plaintext or wrapped under a key
     usedIds,      \* history: ids ever chosen (an id is never reused)
-    firstCheck,   \* history: the check the marker first became active with
+    firstCheck,   \* history: [Ids -> Keys \cup {NoKey}], the check each id's marker first became active with
     refusedWith,  \* history: what the store held under the id when the last open was refused
     savedId,      \* the environment: the id of a marker it took away (NoId when none was)
     savedCheck    \* the environment: that marker's check
@@ -62,7 +62,7 @@ TypeOK ==
     /\ store \in [Ids -> StoreValues]
     /\ files \in [Seats -> FileStates]
     /\ usedIds \subseteq Ids
-    /\ firstCheck \in Keys \cup {NoKey}
+    /\ firstCheck \in [Ids -> Keys \cup {NoKey}]
     /\ refusedWith \in StoreValues
     /\ savedId \in Ids \cup {NoId}
     /\ savedCheck \in Keys \cup {NoKey}
@@ -79,7 +79,7 @@ Init ==
     /\ store = [i \in Ids |-> NoKey]
     /\ files = [s \in Seats |-> IF s \in InitPlain THEN "plain" ELSE "absent"]
     /\ usedIds = {}
-    /\ firstCheck = NoKey
+    /\ firstCheck = [i \in Ids |-> NoKey]
     /\ refusedWith = NoKey
     /\ savedId = NoId
     /\ savedCheck = NoKey
@@ -116,7 +116,8 @@ Activate ==
     /\ store[markerId] \in Keys
     /\ marker' = "active"
     /\ markerCheck' = store[markerId]
-    /\ firstCheck' = IF firstCheck = NoKey THEN store[markerId] ELSE firstCheck
+    /\ firstCheck' = IF firstCheck[markerId] = NoKey THEN [firstCheck EXCEPT ![markerId] = store[markerId]]
+                                                ELSE firstCheck
     /\ UNCHANGED <<phase, markerId, store, files, usedIds, refusedWith, savedId, savedCheck>>
 
 WrapOne(s) ==
@@ -245,9 +246,12 @@ WrappedOnlyUnderActive ==
         \/ marker = "active" /\ files[s] = markerCheck
         \/ marker = "absent" /\ files[s] = savedCheck
 
-\* An active marker never changes its key: a missing key is refused, never made again.
+\* An active marker never changes its key: a missing key is refused, never made again. Per id: a marker lost before
+\* any seat key was wrapped under it (a crash between Activate and the first WrapOne, then a partial restore) is
+\* rightly followed by a new id and key, as nothing is sealed under the old one (WritePending's guard; the remint
+\* witness breaks that guard and WrappedOnlyUnderActive refuses it).
 CheckNeverChanges ==
-    marker = "active" => markerCheck = firstCheck
+    marker = "active" => markerCheck = firstCheck[markerId]
 
 \* An open vault has no plaintext seat key left.
 OpenMeansWrapped ==
