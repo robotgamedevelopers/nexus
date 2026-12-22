@@ -124,6 +124,14 @@ void test_usage_and_child_agents_reach_the_window(const char* repo_root) {
         require(info.ai == "alpha" && info.harness == "claude" && info.account == cfg.account &&
                     info.model == cfg.model && info.effort == cfg.effort,
                 "the session info is the driver's own AI, harness, account, model and effort");
+        // Ticks that change nothing write nothing: the record's version stays.
+        const auto info_version = [&] {
+            const auto rec = server.store().get(sync::kKindSessionInfo, std::to_string(alpha_id));
+            return rec ? rec->version : 0u;
+        };
+        const auto before_idle = info_version();
+        desktop.pump(16);
+        require(before_idle != 0 && info_version() == before_idle, "idle ticks do not rewrite the session info");
 
         // 2. One child ends: the window follows.
         host.enqueue_stdout("alpha", tool_result("tu-1"));
@@ -161,6 +169,16 @@ void test_usage_and_child_agents_reach_the_window(const char* repo_root) {
         host.enqueue_stdout("alpha", tool_result("tu-2"));
         require(desktop.pump_until([&] { return desktop.shell().agents_for_session(alpha_id) == nullptr; }),
                 "the window holds no agents at work once the last child ended");
+
+        // /model changes what the session is: the info record is rewritten and the window follows.
+        const auto before_model = info_version();
+        desktop.type_and_submit(alpha, "/model m2 high");
+        require(desktop.pump_until([&] {
+                    const auto i = sync::read_replicated_session_info(*desktop.window_sync(), alpha_id);
+                    return i && i->model == "m2" && i->effort == "high";
+                }),
+                "/model reached the window's session info");
+        require(info_version() > before_model, "/model rewrote the session info");
     }
 
     // 5. A window that connects afresh gets the same facts from the server's records.
