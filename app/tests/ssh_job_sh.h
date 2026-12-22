@@ -42,10 +42,13 @@ inline pid_t start(const std::string& line, const std::map<std::string, std::str
     const pid_t pid = ::fork();
     if (pid != 0) return pid;
     ::setsid();
-    const int null_fd = ::open("/dev/null", O_RDWR);
+    // Only 0, 1 and 2 go to the shell: a descriptor it inherited past them (the pipe's own ends, another call's pipe
+    // in a test that runs calls at once) would be held open by the job it detaches, and its call would never end.
+    const int null_fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
     ::dup2(null_fd, 0);
     ::dup2(out_fd >= 0 ? out_fd : null_fd, 1);
     ::dup2(out_fd >= 0 ? out_fd : null_fd, 2);
+    for (int fd = 3; fd < 1024; ++fd) ::close(fd);
     if (::chdir(cwd.c_str()) != 0) ::_exit(126);
     const char* argv[] = {"/bin/sh", "-c", line.c_str(), nullptr};
     ::execve("/bin/sh", const_cast<char* const*>(argv), envp.data());
