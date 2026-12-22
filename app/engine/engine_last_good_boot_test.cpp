@@ -5,12 +5,15 @@
 //      carries the refusal of the tree on disk, and starlark.status says it started on the kept bundle, in its words.
 //   3. The fixed tree goes live on reload and replaces the kept bundle.
 //   4. With no kept bundle (a fresh state directory) a broken tree at boot refuses, by name, and the server is up.
+//   5. A damaged kept record is refused by name: nothing is live, and no count of an earlier open survives.
 #include "engine/engine.h"
+#include "app/store/fs.h"
 
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #if defined(_WIN32)
@@ -23,6 +26,7 @@ namespace {
 
 namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
+namespace store = nexus::app::store;
 
 bool write_file(const fs::path& p, const std::string& content) {
     std::error_code ec;
@@ -140,6 +144,35 @@ int main() {
         if (const auto st = srv.open(false); !st.ok()) return fail(17, "open on a broken tree again", st.what);
         const std::string call = srv.handle_rpc("emma", kCall);
         if (!has(call, "pong-fixed")) return fail(18, "the reloaded tree was not kept", call);
+        if (srv.loaded_starlark_modules() == 0) return fail(22, "no counts on the kept bundle", "");
+        srv.close();
+
+        // 5. The kept record is damaged while the server is down: the next boot refuses it by name, nothing is live,
+        //    and the same engine object holds none of the previous open's counts.
+        {
+            auto disk = store::make_os_fs();
+            std::unique_ptr<store::Store> st;
+            if (!store::Store::open(*disk, (state_dir / "store").string(), store::OpenOptions{}, st).is_ok()) {
+                return fail(23, "open the server's store", state_dir.string());
+            }
+            const auto record = st->get(engine::kLastGoodKind, engine::kLastGoodKey);
+            if (!record) return fail(24, "no kept record to damage", "");
+            store::Bytes damaged = record->value;
+            damaged[damaged.size() / 2] ^= 0x5a;
+            if (!st->transact([&](store::Transaction& tx) {
+                    return tx.put(engine::kLastGoodKind, engine::kLastGoodKey, damaged);
+                }).is_ok()) {
+                return fail(25, "damage the kept record", "");
+            }
+            (void)st->close();
+        }
+        if (const auto st = srv.open(false); !st.ok()) return fail(26, "open with a damaged kept record", st.what);
+        const std::string status = srv.handle_rpc("emma", R"({"op":"starlark.status"})");
+        if (!has(status, "\"has_live\":false") || !has(status, "\"told\":\"no_kept\"") ||
+            !has(status, "hash is not its content") || srv.loaded_starlark_modules() != 0 ||
+            srv.passed_starlark_tests() != 0) {
+            return fail(27, "status with a damaged kept record", status);
+        }
         srv.close();
     }
 

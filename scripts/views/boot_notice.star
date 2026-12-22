@@ -2,10 +2,9 @@
 
 The server calls this on the kept bundle itself: it compiled and passed its checks when it was kept, so it can say
 this while the scripts on disk cannot. fact is {"disk_error": the first line of why the scripts on disk were refused,
-"kept_sha256": the kept bundle's hash, "modules": how many modules it has}.
+"kept_sha256": the kept bundle's hash, "modules": how many modules it has}. It is the server's own call, never an
+RPC export (no __exports__).
 """
-
-__exports__ = ("kept_bundle_notice",)
 
 def kept_bundle_notice(fact):
     why = fact.get("disk_error", "")
