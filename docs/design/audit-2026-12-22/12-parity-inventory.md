@@ -2,7 +2,7 @@
 
 From the cold review of PR #2146 (the parity CI job), which read the base checkout at `e78f32ba9` and the PR's own CI run 50990446697 on hetzner-3-2 (configure 1 s, build 59 s, tests 4 s). The suites live under `tests/behaviour/v1-parity` and are built only with `-DNEXUS_V1_PARITY_TESTS=ON`. Until #2146 no CI job built or ran them.
 
-Counts: 66 suites and split tests in the table. 8 pass. 24 fail with no mark saying they are expected to. About 32 are marked expected to fail in CMake and were not run in that CI run. 2 never run (row-41 is skipped at configure; row-67 has no CMakeLists.txt). One marked suite, health, is recorded as passing 147/147 in `docs/v2-v1-coverage.md`, so its mark is probably stale.
+Counts: the table has 68 rows. 5 pass, 20 fail with no mark saying they are expected to, and 3 are split between a passing and a failing test (so 8 tests pass and 24 fail). 38 are marked expected to fail in CMake and were not run in that CI run. 2 never run (row-41 is skipped at configure; row-67 has no CMakeLists.txt). One marked suite, health, is recorded as passing 147/147 in `docs/v2-v1-coverage.md`, so its mark is probably stale.
 
 State key:
 - **passes** / **FAILS, unmarked**: measured in run 50990446697.

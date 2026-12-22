@@ -1,13 +1,13 @@
 # 11. core_all_layers_integration_test flake at :588 (macOS)
 
 Base read: e78f32ba9. core/ is unchanged up to v2 f16107399.
-Fix: PR #2150, branch `rowan/v2-core-all-layers-flake`, commit fde1e868a. **Not run.**
+Fix: PR #2150, branch `rowan/v2-core-all-layers-flake`, commit fde1e868a. Not run when this was written. On the pull request's own CI the test then passed on macOS in 8.9 s (v2-unified, macos-arm64, 2026-12-22T07:20Z).
 
 ## Verdict
 
 The test's deadline is too tight. There is no race, in core or in the test. The test gave `core run` 5 s from spawn
 to write `cores/<id>/good`. Core's own contract is 60 s (`core/boot/boot.h:58`, `LaunchOptions::deadline_ms`). On the
-shared mini-m5 runners, core's startup took longer than 5 s, mostly in disk-heavy survival-storage setup plus a
+shared mini-m5 runners, core's startup took longer than 5 s, probably mostly in disk-heavy survival-storage setup plus a
 deliberate 1 s settle. The mark came late, but it was never wrong.
 
 ## 1. What the test does (all_layers_integration_test.cpp, phase 4, lines 547-598 at e78f32ba9)
@@ -97,5 +97,5 @@ ballast after start. I did not change it.
 
 - How the delay splits between exec of the new binary (macOS first-launch assessment of a fresh file) and
   survival-storage F_FULLFSYNC. The failure line now shows that split.
-- The fix has not been compiled or run, because this machine does not allow it. CI must show the test green on
+- When this was written the fix had not been compiled or run: builds and tests run on the fleet's benches and in CI, not on the machine it was written on. CI must show the test green on
   `core (macos)` and `v2-unified (macos-arm64)` several times, and green on Linux and Windows.

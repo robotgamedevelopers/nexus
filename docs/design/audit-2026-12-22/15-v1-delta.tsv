@@ -1,0 +1,70 @@
+hash	release	class	area	description	v2 status	swap row
+0499dc578	1.0.74	T	docs	How the team works page (doc only)	not applicable	none
+71334bca5	1.0.74	B	grok driver	A Grok cancel after nexus refused one tool call ends that turn with the refused tool named, not the session; later cancels after a resume are told apart	absent (no equivalent of backends.grok_cancel_after_refusal in app/drivers)	needs a row
+71334bca5	1.0.74	B	grok driver	Grok gets a help-only nexus_board tool that runs nothing and points at nexus_bus_status; its startup tools line is reworded	absent (no nexus_board; app/drivers/memory_loader.cpp:514 has the 1.0.73 tools line)	needs a row
+71334bca5	1.0.74	B	grok child batch	A batch refills its queue when a native child ends and frees a slot	present (app/drivers/grok_batch.cpp:1196 set_native_running refills)	1.17 (child batch suite)
+71334bca5	1.0.74	B	grok driver	Grok child results survive the parent's completion and idle reader changes; queued result prompts kept without a wake flag	not checked (no matching code found by name in app/drivers; the wake path was not read)	2.7 (partly)
+5696c8466	1.0.75	B	claude driver, server messages	A turn drawing on paid extra usage carries on and nothing is shown (log line only)	absent, which matches: v2 has no extra_usage message, so it shows nothing	none needed
+b82e11fca	1.0.76	T	models, tests	Finger-scroll TLA+ model and trace walk (adds a friend declaration to src/finger_scroll.h for the test)	not applicable	none
+9649e4b3a	1.0.76	T	tests	Linux desktop notification test fixture fix	not applicable	none
+7c65ce372	1.0.76	T	tests	Supervisor safety check heap limit	not applicable	none
+f9d705315	1.0.76	T	policy tests	Test that pins the shipped Starlark load order (policy/native/src/lib.rs)	not applicable	none
+7ec911b36	1.0.76	T	roadmap	Config repository restore points kept without cutoff (roadmap text only)	not applicable	none
+b8713e11d	1.0.76	B	housekeeping	A .nexus-keep file anywhere inside a cleanup candidate keeps the whole candidate (and an unreadable subfolder counts as one)	different (app/jobs/housekeep.cpp:516 checks the mark only at the candidate's top; sum_tree_at at :383 has no keep flag)	needs a row
+0d159ce01	1.0.76	T	CI	linux-window job builds at -O0	not applicable	none
+6ed214d39	1.0.76	T	CI	Nightly Linux window at -O3	not applicable	none
+002fa39c7	1.0.76	T	CI	GitRoutes model walks sharded with the Claude driver	not applicable	none
+278bc74f7	1.0.76	T	models	GoalQueue trace checks the ended-work notice on resumed sends	not applicable	none
+c9e7d8d99	1.0.76	T	models	Login switch trace extended	not applicable	none
+cf3aa85d3	1.0.76	B	iOS link gate	The iPhone/iPad ssh key's forced command accepts only the link's exact command shapes and never --dir	absent (no ios gate or SSH_ORIGINAL_COMMAND handling in app/ or core/)	4.20
+0fa29e036	1.0.76	T	CI	Nightly first conversation of a new Mock user	not applicable	none
+2789cc01c	1.0.76	B	sessions, window	Closing a session always works, even while the AI works or mail is held; held mail moves to the AI's next session; /clear reaches the server when signed out	different (app/sync/session_cursor.cpp:811 close_session drops the record with no held-mail move, and nothing in app/ calls it)	4.15 (by its words only)
+c7c0f4807	1.0.76	B	nexus_ssh	New nexus_ssh action login: an AI sends a command to its own forced-command deploy login, no default deadline	absent (app/broker/mcp_server.cpp:192 enum run, wait, copy_to, copy_from)	needs a row (or extend 1.12)
+e93de2594	1.0.76	T	release	Version bump	not applicable	none
+cf0baa87b	1.0.77	T	CI, install	Fleet-scheduled nightlies 01:00-07:00 Eastern, nexus-nightly helper; install recognises its own child under a private procfs	present for the install part (carried to v2 by 62d018bcc)	0.2
+8230030c8	1.0.77	T	iOS link	Optional ML-DSA-44+Ed25519 signing for the in-app ssh, off by default (dormant)	absent	4.20
+b74f35a7e	1.0.77	B	nexus_ssh, policy	Each non-admin AI signs fleet ssh with its own post-quantum key as its own login; hosts in a never list are refused	different (app/broker/ssh_github.cpp:746 logs in as the AI's name through the broker agent; no never list or admin-only list)	1.12 (partly)
+a82f511e5	1.0.77	B	grok child batch	Workers get the project tools; a worker turn that did not end end_turn is refused with its reason, never finished	absent (app/drivers/grok_batch.cpp:1041 marks any prompt result Finished)	needs a row
+6ee2ae5f3	1.0.77	F	v1 Python install layout	nexus_ssh finds policy/ai_login.py in an installed build	not applicable (v1 Python packaging)	none
+1cddd98de	1.0.77	B	grok child batch	A worker has no deadline; a timeout says its length; an empty error is named by its type	present (app/drivers/grok_batch.h:355 task_timeout_ unset by default; grok_batch.cpp:1263 names the limit)	none needed
+8bab24bcf	1.0.77	T	tests	Real-binary Grok child acceptance test	not applicable	none
+b49725b23	1.0.77	B	claude driver hook, supervisor	A pkill/killall/kill that would hit nexus's own processes is refused; a driver ended by a signal nexus did not send is said so	absent (no pkill or killall rule in app/; app/drivers/restart.cpp:41 says only "was ended by signal N")	needs a row
+6ae51a5ae	1.0.77	B	window keys	Tab switching runs once per press; a held key no longer races through tabs (repeating_keys default is now empty)	different (v2's legacy policy/rules/client/window.star:1344 and docs/ui-configuration.md:333 still repeat tab switching)	4.3 and 4.7 (port from main, not the legacy copy)
+99989672d	1.0.77	B	grok permissions	A served tool's bare name through use_tool is let through instead of cancelling the worker	absent (app/drivers/grok_batch.cpp:927 needs nexus_project__ prefix)	needs a row
+a6a3c4b83	1.0.77	B	git environment	Every AI's git has an empty credential.helper and prompts off, so the person's keychain is never asked	different (app/wall/policy.cpp:353 strips GIT_ASKPASS and SSH_ASKPASS; :1316 adds only core.hooksPath; no empty credential.helper, no GIT_TERMINAL_PROMPT=0 for AIs)	needs a row
+09215b643	1.0.77	B	muse driver	The driver finds and decides Muse approvals it was never asked about (sweep of approval/listPending)	absent (no listPending or approval/requested in app/)	2.4 (partly)
+4a7f49823	1.0.77	B	claude driver hook	The admin AI's shell ssh, scp, rsync and git-over-ssh must prove their key; the person's keys and agent forwarding are refused	absent (no PreToolUse hook in app/; v2's own nexus_ssh command line is safe, app/broker/ssh_github.cpp:767)	needs a row
+86902f63b	1.0.77	B	bus tools, supervisor	nexus_bus_status restart for fleet-admin AIs; a turn quiet 20 min with 2+ unanswered messages shows stalled and wakes the admin	absent (app/broker/mcp_server.cpp:104 actions who, pending, show; no stall watch)	1.6 (restart); needs a row (stall)
+279cf3c1e	1.0.77	B	nexus_secrets	exec reads a name the store lacks from the calling AI's own vault	absent	1.7
+631d774b5	1.0.77	T	CI	Main CI green: fonts for window tests, lint fixes	not applicable	none
+749a6e8f5	1.0.77	T	roadmap	nexus_forgejo idea	not applicable	none
+e6ded74b0	1.0.77	B	codex driver, jobs	A failed Codex turn says why (status, code, message, cyber-policy fix text); unknown nexus_ssh jobs in a return summary are checked	different (app/drivers/adapters.cpp:139 gives code and message, no redaction, cut, cyber-policy text or last event; no job reconcile)	needs a row
+836949580	1.0.77	B	children	Children on any model at any effort, medium by default, for Claude, Codex, Grok and Muse	absent (no child-choice text, no default_subagent_reasoning_effort, no effort in app/broker/batch_tool.h)	needs a row
+b7ceed2eb	1.0.77	B	jobs	A nexus_ssh job its machine has no record of is released; the sweep backs off between turns	absent	1.9 (partly)
+72e298024	1.0.77	B	antigravity driver	/agents guesses gemini-helium at xhigh for a pro child	absent (no helium in app/)	2.11 (partly)
+22b34c2c2	1.0.77	B	codex driver, supervisor	A turn Codex refused keeps the harness and its children running; the recovery says nothing was ended	not checked (v2 roadmap t-v2-codex claims the adapter keeps direct children; code not read)	needs a row
+9aa0d3be4	1.0.77	B	bus receipts, stall	A message written to a driver but not taken in by the harness is WRITTEN, not DELIVERED; a turn holding untaken messages is stalled	absent (app/bus/codec.cpp:417 has no written stage)	2.10 (partly)
+bcdcbcf04	1.0.77	B	friend notes	A delayed friend note says the children running now, with the earlier count beside it	present (app/bus/presence.cpp:29 live_line)	none needed
+bb0874249	1.0.77	B	bus tools	nexus_bus_status works from the live session after the turn ended, so background children can use the board	different (v2 bus refuses only a stopped sender, app/bus/scheduler.cpp:283; broker not yet connected to seats)	1.6
+076cbed36	1.0.77	B	nexus_fleet	nexus_fleet takes a secrets list handed to the play like nexus_secrets exec only	absent (app/broker/mcp_server.cpp:200 schema has action, args, timeoutSeconds)	1.5 (partly)
+605aae250	1.0.77	B	nexus_ssh jobs	A remote job's out file is capped so a job reading its own output cannot fill a disk	absent	1.12 (partly)
+7a71968ca	1.0.77	B	fleet plays	Packaged plays pinned to nova-tools v2.0.152 (security-check keeps push.conf; new ports)	different (v2's tools/fleet/stage.py REV is 082ba5ca77, v2.0.123)	needs a row
+47f7583de	1.0.77	T	docs	Rough edges list	not applicable	none
+680436fea	1.0.77	F	window sprint board	Board settled() is false until the step that takes an offer has published (test flake)	not applicable until the window port (src/board.cpp)	4.3 (port from main)
+891ecba74	1.0.77	B	wall	The wall lets walled AIs read the Metal Toolchain cryptex mount (xcrun metal works)	absent (no /private/var/run/com.apple.security.cryptexd/mnt in app/wall/policy.cpp)	needs a row
+d978f002c	1.0.77	B	claude driver children	A Claude workflow counts as the agents it runs in the child count	absent	2.11 (partly)
+d4e62d673	1.0.77	B	wall root rule	An awk program or sed script (incl. --expression=, --file=) is text, not a path, for the root rule	absent (app/wall/policy.cpp:473 tokenizer has no awk or sed handling)	needs a row
+8bd9b5b54	1.0.77	T	docs	Rough edges list	not applicable	none
+b5f7bab6c	1.0.77	B	policy ai logins	No AI shell login on hetzner-1 or crash (superseded for hetzner-1 by 1f4d53edf)	absent (no never list)	1.12 (partly)
+52c3cf58c	1.0.77	B	antigravity driver	The renamed nexus_project_<8 hex> alias is answered as nexus's own server	absent (v2 accepts only the exact name, app/drivers/grok_batch.cpp:917)	1.16 (partly)
+772c9ba61	1.0.77	T	release	Version bump	not applicable	none
+b39265209	1.0.78	B	nexus_secrets	A granted non-admin AI's exec runs under the server's wall; a grant can name single secrets (secrets.exec-name.NAME)	different (v2 refuses exec to every non-admin, app/vault/src/vault_seat.cpp:1183)	5.7
+f7da68f79	1.0.78	T	release	Version bump	not applicable	none
+018b40f0d	1.0.79	B	antigravity driver	The room's MCP config is written just after the session opens, so nexus_project is listed once	different (app/drivers/wall_spec.cpp:640-646 writes it at room setup, before the session; adapters.cpp:1926 also passes it in session/new: the 1.0.73 order that duplicated the tools)	1.16 (partly)
+8208ed488	1.0.79	T	release	Version bump	not applicable	none
+1f4d53edf	1.0.80	B	policy ai logins	hetzner-1 takes AI shell logins again; crash stays refused	absent (no never list)	1.12 (partly)
+6f6b54693	1.0.80	T	release	Version bump	not applicable	none
+71006c6cd	after 1.0.80	T	roadmap	Fleet child placement as a v2 area	not applicable	none
+e4d62886f	after 1.0.80	B	muse driver	Muse's host-command admission refusal waits and resends, never ends the turn; no 4096 cap on kept notifications	absent (no admission or overloaded handling in app/)	2.13 (amend: v1 now waits, not only says it)
+73f5e722b	after 1.0.80	B	limits	Removed caps: 256 tasks per batch, 32 declarations, 50 pending timers, 50 open board notes, 4096 kept notifications	different (batch cap removed, app/broker/batch_tool.h:11; still 50 and 50 at app/bus/types.h:23-24 and 32 at app/jobs/jobs.h:489)	3.9
+ce84b33be	after 1.0.80	B	claude login, harness update	Claude login renewal reads Claude Code 2.1.353; the update check finds the auth helper from the program's path	absent (no nexus-claude-auth or renewal in app/; v2 hands a token by file descriptor, app/drivers/wall_spec.cpp:383)	2.12 (update check); needs a row (renewal)
