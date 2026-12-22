@@ -76,9 +76,10 @@ def is_own_real_path(named, real, platform=None):
 
 def case_link_in(named, real):
     """Where `named` resolves to `real` only by macOS's aliases and the case of its letters (is_own_real_path), the
-    first component of the name whose case differs from the real path's and that is a symbolic link, or None. A volume
-    that ignores case holds one entry for both spellings, which no link can be; a volume that tells case apart
-    (case-sensitive APFS) can hold a link x to X, which the compare alone would take for X."""
+    first component of the name that is a symbolic link (or is not there), or None. Every component is looked at, not
+    only those whose case differs: on a volume that tells case apart (case-sensitive APFS) a link in a component of the
+    same case can lead into a directory spelled in another case (p/q a link to P/q), which the case-blind compare alone
+    would take for the name. A name with no link in it is the directory itself, in whatever case the volume holds it."""
     named, real = str(named), str(real)
     aliased = named
     if real.startswith("/private/") and any(named == a or named.startswith(a + "/") for a in DARWIN_ALIASES):
@@ -87,8 +88,6 @@ def case_link_in(named, real):
     if len(a) != len(b):
         return aliased
     for i in range(1, len(a)):
-        if a[i] == b[i]:
-            continue
         prefix = "/".join(a[:i + 1])
         try:
             if stat.S_ISLNK(os.lstat(prefix).st_mode):

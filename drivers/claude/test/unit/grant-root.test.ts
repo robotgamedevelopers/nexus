@@ -82,7 +82,7 @@ void test('a grant root is the directory itself: a link, a path that resolves el
     assert.deepEqual(grantRoot('/w/roots', fs), { why: 'belongs to another user (uid 0), not the person nexus runs as' });
     assert.deepEqual(grantRoot('/w/gone', fs), { missing: true });
     // macOS: the system's own links are the same directory, and what is granted is the real path.
-    const mac = made({ '/tmp': { kind: 'link', to: '/private/tmp' }, '/private/tmp': { kind: 'dir', uid: 0 }, '/private/tmp/job': { kind: 'dir' },
+    const mac = made({ '/tmp': { kind: 'link', to: '/private/tmp' }, '/private': { kind: 'dir', uid: 0 }, '/private/tmp': { kind: 'dir', uid: 0 }, '/private/tmp/job': { kind: 'dir' },
         '/private/tmp/l': { kind: 'link', to: '/Users/u' }, '/Users/u': { kind: 'dir' } }, 'darwin');
     assert.deepEqual(grantRoot('/tmp/job', mac), { real: '/private/tmp/job' });
     assert.deepEqual(grantRoot('/tmp/l', mac), { why: 'is a symbolic link (to /Users/u)' });
@@ -98,6 +98,12 @@ void test('what stands at the name is looked at first: a link to the same name i
     const path = made({ '/w': { kind: 'dir' }, '/w/X': { kind: 'dir' }, '/w/X/own': { kind: 'dir' }, '/w/x': { kind: 'link', to: '/w/X' },
         '/w/Y': { kind: 'dir' }, '/w/Y/own': { kind: 'dir' } }, 'darwin');
     assert.deepEqual(grantRoot('/w/x/own', path), { why: 'is not its own real path (it is /w/X/own: a link stands in its path)' });
+    // A link in a component of the same case that leads into a directory spelled in another case: /w/p is a directory,
+    // /w/p/q a link to /w/P/q, so /w/p/q/r is not its own real path either.
+    const same = made({ '/w': { kind: 'dir' }, '/w/p': { kind: 'dir' }, '/w/P': { kind: 'dir' }, '/w/P/q': { kind: 'dir' },
+        '/w/P/q/r': { kind: 'dir' }, '/w/p/q': { kind: 'link', to: '/w/P/q' } }, 'darwin');
+    assert.deepEqual(grantRoot('/w/p/q/r', same), { why: 'is not its own real path (it is /w/P/q/r: a link stands in its path)' });
+    assert.deepEqual(grantRoot('/w/P/q/r', same), { real: '/w/P/q/r' });
     // On a volume that ignores case the name in another case is the same entry, no link: granted as its real path.
     const blind: RootFs = { ...path, lstat: (p) => path.lstat(p.replace('/w/y', '/w/Y')),
         realpath: (p) => path.realpath(p.replace('/w/y', '/w/Y')) };
