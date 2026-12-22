@@ -225,6 +225,11 @@ private:
     std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
+    // Every task_started tool_use_id, including background. parent_tool_use_id on a
+    // sub-agent message is the tool id; the child key is the task id after task_started.
+    std::map<std::string, std::string> claude_tool_to_task_;
+    // Model learned from a sub-agent message, keyed by tool id, even before a child matches.
+    std::map<std::string, std::string> claude_tool_models_;
     std::map<std::string, AgyInvokeMeta> agy_invoked_;   // invoke_subagent toolCallId -> {Role, Model, TypeName}
     std::map<std::string, std::string> agy_roles_;       // subagent cid -> Role (running or idle)
     std::map<std::string, std::pair<std::string, std::string>> agy_models_; // subagent cid -> {model, effort}

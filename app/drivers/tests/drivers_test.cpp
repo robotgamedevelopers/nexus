@@ -7902,26 +7902,29 @@ static void test_claude_nested_agent_is_not_a_child_of_the_main_ai() {
     HarnessAdapter claude(Harness::Claude);
     std::vector<proto::DriverMessage> evs;
 
-    // Main thread (parent_tool_use_id null): an Agent tool_use counts as a child.
+    // Real stream order: Agent tool_use, then task_started moves the key to the task id,
+    // then the sub-agent's own message. Claude sends task_started first (bgwake fixture).
     CHECK(claude.feed_vendor_line(
         R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m-main","content":[{"type":"tool_use","id":"tu_main","name":"Agent","input":{"description":"main audit"}}]}})",
         1, evs).is_ok());
     CHECK(claude.active_child_count() == 1);
-    CHECK(claude.active_child_labels().size() == 1);
-    CHECK(claude.active_child_labels()[0] == "main audit");
-
-    // The sub-agent's own message. Its Agent and Task tool_use must not add another child.
-    evs.clear();
-    // The same message carries the model the child runs. Nested Agent and Task tool_use
-    // still must not add a child. v1 learns the model here and does not call assistant().
     CHECK(claude.feed_vendor_line(
-        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"tu_nested_ag","name":"Agent","input":{"description":"nested agent"}},{"type":"tool_use","id":"tu_nested_task","name":"Task","input":{"description":"nested task"}}]}})",
+        R"({"type":"system","subtype":"task_started","task_id":"task_main","run_id":"r1","tool_use_id":"tu_main","task_type":"local_agent","is_backgrounded":true,"description":"main audit"})",
         1, evs).is_ok());
     CHECK(claude.active_child_count() == 1);
     CHECK(claude.active_child_labels().size() == 1);
     CHECK(claude.active_child_labels()[0] == "main audit");
     CHECK(claude.active_child_runs().size() == 1);
-    CHECK(claude.active_child_runs()[0].first == "claude-sonnet-4-5");
+    CHECK(claude.active_child_runs()[0].first.empty());
+
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"tu_nested_ag","name":"Agent","input":{"description":"nested agent"}},{"type":"tool_use","id":"tu_nested_task","name":"Task","input":{"description":"nested task"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_labels().size() == 1);
+    CHECK(claude.active_child_runs().size() == 1);
+    CHECK(claude.active_child_runs()[0].first == "claude-opus-5-5");
     bool saw_model = false;
     for (const auto& ev : evs) {
         if (!std::holds_alternative<proto::ChildAgents>(ev)) continue;
@@ -7929,25 +7932,42 @@ static void test_claude_nested_agent_is_not_a_child_of_the_main_ai() {
         CHECK(children.count == 1);
         if (!children.models.empty()) {
             CHECK(children.models.size() == 1);
-            CHECK(children.models[0] == "claude-sonnet-4-5");
+            CHECK(children.models[0] == "claude-opus-5-5");
             saw_model = true;
         }
     }
     CHECK(saw_model);
-    // The same model again is not a new reading.
+
     evs.clear();
     CHECK(claude.feed_vendor_line(
-        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub-2","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"tu_nested_again","name":"Agent","input":{"description":"again"}}]}})",
+        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub-2","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"tu_again","name":"Agent","input":{"description":"again"}}]}})",
         1, evs).is_ok());
     CHECK(claude.active_child_count() == 1);
-    CHECK(claude.active_child_runs()[0].first == "claude-sonnet-4-5");
+    CHECK(claude.active_child_runs()[0].first == "claude-opus-5-5");
     CHECK(evs.empty());
-    // A later message with a different model replaces it.
+
+    // A model that arrives before task_started is applied when the key moves.
+    evs.clear();
     CHECK(claude.feed_vendor_line(
-        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub-3","model":"claude-opus-4-5","content":[]}})",
+        R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m-early","content":[{"type":"tool_use","id":"tu_early","name":"Agent","input":{"description":"early audit"}}]}})",
         1, evs).is_ok());
-    CHECK(claude.active_child_count() == 1);
-    CHECK(claude.active_child_runs()[0].first == "claude-opus-4-5");
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"tu_early","message":{"id":"m-early-sub","model":"claude-haiku-4-5","content":[]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_early","run_id":"r2","tool_use_id":"tu_early","task_type":"local_agent","is_backgrounded":true,"description":"early audit"})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    bool saw_early = false;
+    for (const auto& run : claude.active_child_runs()) {
+        if (run.first == "claude-haiku-4-5") saw_early = true;
+        CHECK(run.first == "claude-opus-5-5" || run.first == "claude-haiku-4-5");
+    }
+    CHECK(saw_early);
+
     std::printf("  PASS test_claude_nested_agent_is_not_a_child_of_the_main_ai\n");
 }
 

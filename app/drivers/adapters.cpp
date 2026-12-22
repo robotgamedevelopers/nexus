@@ -1620,6 +1620,14 @@ void HarnessAdapter::record_child_start(const std::string& id, std::string_view 
 }
 
 bool HarnessAdapter::record_child_end(const std::string& id) {
+    for (auto it = claude_tool_to_task_.begin(); it != claude_tool_to_task_.end();) {
+        if (it->second == id) {
+            claude_tool_models_.erase(it->first);
+            it = claude_tool_to_task_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     if (active_children_.erase(id) == 0) return false;
     child_runs_.erase(id);
     child_order_.erase(std::remove(child_order_.begin(), child_order_.end(), id), child_order_.end());
@@ -2262,11 +2270,20 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         claude_fg_tool_to_task_[*tuid] = task_id;
                     }
                     record_child_start(task_id, doc.get_str("description").value_or(""));
+                    // record_child_start stores an empty model. A sub-agent message may
+                    // already have named one under the tool id.
+                    if (tuid && !tuid->empty()) {
+                        if (auto mit = claude_tool_models_.find(*tuid);
+                            mit != claude_tool_models_.end() && !mit->second.empty()) {
+                            child_runs_[task_id].first = mit->second;
+                        }
+                    }
                 } else {
                     (void)record_child_end(task_id);
                     claude_task_run_id_.erase(task_id);
                     claude_foreground_[task_id] = run_id;
                 }
+                if (tuid && !tuid->empty()) claude_tool_to_task_[*tuid] = task_id;
                 if (active_children_.size() != before || migrated) {
                     events_out.push_back(make_child_agents_msg());
                 }
@@ -2399,13 +2416,27 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const std::string parent_tool = doc.get_str("parent_tool_use_id").value_or("");
             if (!parent_tool.empty()) {
                 if (const JsonValue* msg = doc.get("message")) {
-                    if (auto model = msg->get_str("model"); model && !model->empty() &&
-                        active_children_.find(parent_tool) != active_children_.end()) {
+                    if (auto model = msg->get_str("model"); model && !model->empty()) {
                         const std::string clean = proto::sanitize_child_model(*model);
-                        auto& run = child_runs_[parent_tool];
-                        if (!clean.empty() && run.first != clean) {
-                            run.first = clean;
-                            events_out.push_back(make_child_agents_msg());
+                        if (!clean.empty()) {
+                            // Kept by tool id even when task_started has not run, or has
+                            // already moved the child onto the task id.
+                            if (!claude_tool_models_.count(parent_tool) && claude_tool_models_.size() >= 256) {
+                                claude_tool_models_.erase(claude_tool_models_.begin());
+                            }
+                            claude_tool_models_[parent_tool] = clean;
+                            std::string child_id = parent_tool;
+                            if (auto mapped = claude_tool_to_task_.find(parent_tool);
+                                mapped != claude_tool_to_task_.end()) {
+                                child_id = mapped->second;
+                            }
+                            if (active_children_.find(child_id) != active_children_.end()) {
+                                auto& run = child_runs_[child_id];
+                                if (run.first != clean) {
+                                    run.first = clean;
+                                    events_out.push_back(make_child_agents_msg());
+                                }
+                            }
                         }
                     }
                 }
