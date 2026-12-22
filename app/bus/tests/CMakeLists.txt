@@ -4,6 +4,13 @@ target_compile_options(app_bus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_test COMMAND app_bus_test)
 set_tests_properties(app_bus_test PROPERTIES LABELS unit)
 
+# Swap row 3.1: an idle bus writes nothing (store writes counted across 1,000 idle ticks, time an argument).
+add_executable(app_bus_idle_writes_test idle_writes_test.cpp)
+target_link_libraries(app_bus_idle_writes_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_idle_writes_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_idle_writes_test COMMAND app_bus_idle_writes_test)
+set_tests_properties(app_bus_idle_writes_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_bus_walk bus_walk.cpp walk.h)
 target_link_libraries(app_bus_walk PRIVATE nexus_app_bus)
 target_compile_options(app_bus_walk PRIVATE ${app_bus_warnings})
@@ -77,3 +84,19 @@ if(MSVC)
 endif()
 add_test(NAME app_bus_order_test COMMAND app_bus_order_test)
 set_tests_properties(app_bus_order_test PROPERTIES LABELS unit TIMEOUT 60)
+
+# The bridge to the outside message bus (bridge.h, models/BusBridge.tla): its unit tests, and the walk that binds it
+# to its model (models/CMakeLists.txt).
+add_executable(app_bus_bridge_test bridge_test.cpp)
+target_link_libraries(app_bus_bridge_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_bridge_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_bridge_test COMMAND app_bus_bridge_test)
+set_tests_properties(app_bus_bridge_test PROPERTIES LABELS unit TIMEOUT 30)
+
+add_executable(app_bus_bridge_walk bridge_walk.cpp walk.h)
+target_link_libraries(app_bus_bridge_walk PRIVATE nexus_app_bus)
+target_compile_options(app_bus_bridge_walk PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_bridge_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(app_bus_bridge_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
