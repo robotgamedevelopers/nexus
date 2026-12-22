@@ -112,7 +112,7 @@ ToolSpec bus_status_tool(bool bridge, bool timers, bool board, bool peer = false
             "show agents, show codex-agents and show codex-wake say where peer messages go and whether a turn is open; "
             "status sets what friends read (text and taking); notify turns friend notes on or off; "
             "start and restart, for an AI with fleet admin, start a driver; name names this session; "
-            "show sessions lists open sessions. "
+            "show sessions lists open sessions. ";
         add_actions({"who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
                      "notify", "start", "restart", "name", "show sessions"});
         props.set("name", text);

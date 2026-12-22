@@ -155,13 +155,13 @@ inline DutyAnswer BusDutyHost::peer_query(const CallerContext& caller, const Pee
                                ", not to this one; a wake you set here for yourself comes back to this session. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying.";
             return {true, line};
         }
-        return {true, "nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying. In a turn another AI" + "'s message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing any text you write to the person: answer that AI with nexus_bus_send, write text when the person should see what you are doing or asking, and you may end a routine peer turn with no text when nothing needs to be reported to the person."};
+        return {true, std::string("nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID when replying. In a turn another AI" + "'s message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing any text you write to the person: answer that AI with nexus_bus_send, write text when the person should see what you are doing or asking, and you may end a routine peer turn with no text when nothing needs to be reported to the person."};
     }
     if (query.action == "show codex-wake") {
         if (mine == nullptr) return not_live();
         const auto reported = bus_.driver_state(mine->id);
         if (!reported) {
-            return {false, "The session manager has not reported this session" + "'s driver, so show codex-wake cannot say whether a turn is open."};
+            return {false, std::string("The session manager has not reported this session") + "'s driver, so show codex-wake cannot say whether a turn is open."};
         }
         std::string line = reported->turn_open ? "Active turn" : "Idle";
         line.push_back('\n');
@@ -314,7 +314,7 @@ public:
         std::stable_sort(rows.begin(), rows.end(), [](const bus::SessionEndpoint* a, const bus::SessionEndpoint* b) {
             return a->id < b->id;
         });
-        std::string out = "ID" + "\t" + "AI" + "\t" + "Tab name" + "\t" + "Address" + "\t" + "Model" + "\t" + "Effort";
+        std::string out = std::string("ID") + "\t" + "AI" + "\t" + "Tab name" + "\t" + "Address" + "\t" + "Model" + "\t" + "Effort";
         std::uint64_t last = cursor;
         unsigned count = 0;
         for (const auto* session : rows) {
