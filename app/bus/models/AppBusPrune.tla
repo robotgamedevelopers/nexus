@@ -137,12 +137,18 @@ Tick ==
        /\ lastFired' = Cardinality(due)
        /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom>>
 
+\* A step that changes nothing the model holds (a dispatch that took nothing, a refused send): it fired nothing.
+Idle ==
+    /\ lastFired' = 0
+    /\ UNCHANGED <<arch, msgCount, msgTo, msgFrom, stage, wake, mark, fires, prunedLive>>
+
 Next ==
     \/ \E f, t \in Sess : Send(f, t)
     \/ \E M \in SUBSET Msgs, W \in SUBSET Wakes : Take(M, W) \/ Deliver(M, W)
     \/ \E s, c \in Sess : Archive(s, c)
     \/ \E w \in Wakes : Schedule(w)
     \/ Tick
+    \/ Idle
 
 Spec == Init /\ [][Next]_vars
 
