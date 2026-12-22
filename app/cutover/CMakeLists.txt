@@ -177,10 +177,20 @@ endif()
 
 if(NEXUS_CUTOVER_TESTS)
     enable_testing()
-    foreach(t service t1 t2 t3 t4)
+    foreach(t service t2 t3 t4)
         add_test(NAME cutover_${t} COMMAND nexus_cutover_e2e --test ${t})
         set_tests_properties(cutover_${t} PROPERTIES TIMEOUT 45)
     endforeach()
+    # T1 on every pull request: the wire, the blob and five live Starlark edits each seen within 2 s, with the round
+    # trip printed but not held to its 100 ms budget, which failed loaded pull-request runners for changes that never
+    # touched it. cutover_t1_rtt, labelled nightly, holds the budget: the nightly's v2-nightly-tier runs it.
+    add_test(NAME cutover_t1 COMMAND nexus_cutover_e2e --test t1 --no-rtt-budget)
+    set_tests_properties(cutover_t1 PROPERTIES TIMEOUT 45)
+    add_test(NAME cutover_t1_rtt COMMAND nexus_cutover_e2e --test t1)
+    set_tests_properties(cutover_t1_rtt PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE LABELS "perf;nightly")
+    if(NEXUS_TLC_UNCAPPED)
+        set_tests_properties(cutover_t1_rtt PROPERTIES TIMEOUT 0)
+    endif()
     add_test(NAME cutover_packaging_and_swap_e2e_test COMMAND nexus_cutover_e2e --test packaging_and_swap)
     set_tests_properties(cutover_packaging_and_swap_e2e_test PROPERTIES TIMEOUT 60)
 endif()

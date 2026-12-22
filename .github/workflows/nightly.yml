@@ -224,7 +224,9 @@ jobs:
             -j "$(( JOBS > 2 ? JOBS / 2 : 1 ))" --output-on-failure
 
   # v2's nightly tier (label nightly; per-commit CI runs -LE '^nightly$'): core's torture, chaos and load runs, the
-  # packaging cutover, the full-stack end to end and ui_kit's wall-clock bench, with no time limit, on Linux and macOS.
+  # packaging cutover, the full-stack end to end and the wall-clock benches (ui_kit's, the window's frame time, the A13,
+  # scripts and fleet Starlark reloads', and app/cutover's T1 live-edit round trip), with no time limit, on Linux and
+  # macOS.
   v2-nightly-tier:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-nightly-tier '))
     strategy:
@@ -258,6 +260,18 @@ jobs:
       - name: The nightly tier
         shell: bash
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^nightly$' -j "$TEST_JOBS" --output-on-failure
+      # app/cutover is a project of its own (app-cutover.yml), outside the unified build: its nightly test,
+      # cutover_t1_rtt (T1's live Starlark edit held to 100 ms), is built and run here, in a build directory of its own.
+      - name: The cutover suite's nightly tier
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S app/cutover -B "$NEXUS_BUILD/cutover-nightly" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DNEXUS_TLC_UNCAPPED=ON -DNEXUS_CUTOVER_TESTS=ON -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD/cutover-nightly" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD/cutover-nightly" -L '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   # The nightly tier on Windows, where the top-level build is core alone: core's torture, chaos and load runs, and
   # ui_kit's wall-clock bench (red per commit on Windows at a 7.5 ms median, the v2 review H2: reported here, every

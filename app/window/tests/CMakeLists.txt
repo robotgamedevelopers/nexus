@@ -19,8 +19,14 @@ set_tests_properties(app_window_roster_test PROPERTIES LABELS "unit" TIMEOUT 30)
 add_executable(app_window_bench_test window_bench_test.cpp)
 target_link_libraries(app_window_bench_test PRIVATE nexus_app_window)
 target_compile_options(app_window_bench_test PRIVATE ${app_window_warnings})
+# The frame's work, counted with no clock (allocations, draw commands, arena bytes): every pull request.
+add_test(NAME app_window_frame_work_test COMMAND app_window_bench_test --work)
+set_tests_properties(app_window_frame_work_test PROPERTIES LABELS "unit" TIMEOUT 60)
+# The frame-time budget (mean and p99 under 500 us) is a performance measurement, not a per-commit gate: label nightly,
+# so per-commit CI (-LE '^nightly$') leaves it to the nightly's v2-nightly-tier; app_window_frame_work_test holds the
+# pull request by count.
 add_test(NAME app_window_bench_test COMMAND app_window_bench_test)
-set_tests_properties(app_window_bench_test PROPERTIES LABELS "functional;perf" TIMEOUT 60)
+set_tests_properties(app_window_bench_test PROPERTIES LABELS "functional;perf;nightly" TIMEOUT 60 RUN_SERIAL TRUE)
 
 add_executable(app_window_walk window_walk.cpp)
 target_link_libraries(app_window_walk PRIVATE nexus_app_window)

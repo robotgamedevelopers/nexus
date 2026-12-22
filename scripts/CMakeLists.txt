@@ -105,8 +105,15 @@ endif()
 
 if(NEXUS_GAME_TESTS)
     enable_testing()
+    # Every self-test under scripts/, on every pull request, with no time limit: each call is held by the evaluator's
+    # tick cap (scripts/runner HostEvalLimits, a count, not a time), so a runaway test fails on any runner.
     add_test(NAME game_starlark_tests
+             COMMAND "${GAME_RUNNER_BIN}" test "${CMAKE_CURRENT_SOURCE_DIR}")
+    # The same load + test held to 100 ms is a wall-clock measurement, not a per-commit gate: label nightly, so
+    # per-commit CI (-LE '^nightly$') leaves it to the nightly's v2-nightly-tier.
+    add_test(NAME game_starlark_tests_time
              COMMAND "${GAME_RUNNER_BIN}" test "${CMAKE_CURRENT_SOURCE_DIR}" 100)
+    set_tests_properties(game_starlark_tests_time PROPERTIES RUN_SERIAL TRUE LABELS "perf;nightly")
     add_test(NAME game_starlark_eval_smoke
              COMMAND "${GAME_RUNNER_BIN}" eval "${CMAKE_CURRENT_SOURCE_DIR}" "policy/credentials.star" "resolve_credentials" [==[{"ai":"emma","owner":"patrick","workspace_org":"mas-bandwidth","op":"ssh","target":"vision"}]==])
 

@@ -585,31 +585,70 @@ def test_fail():
                 static_cast<unsigned long long>(reads.load()));
 }
 
+// The S1 prelude and five user modules, each with one self-test; `ver` makes each bundle's sources its own.
+std::vector<ModuleSource> make_reload_bundle(const std::vector<ModuleSource>& base, int ver) {
+    std::vector<ModuleSource> mods = base;
+    for (int i = 0; i < 5; ++i) {
+        std::string src =
+            "load(\"testing.star\", \"assert_eq\")\n"
+            "load(\"schema.star\", \"define_schema\", \"field_spec\", \"validate_record\")\n"
+            "RULE_" + std::to_string(i) + " = define_schema(\"m" + std::to_string(i) +
+            ".card\", {\"id\": field_spec(\"str\"), \"prio\": field_spec(\"int\", False, " +
+            std::to_string(ver) + ")}, version = 1)\n"
+            "def score_" + std::to_string(i) + "(n):\n"
+            "    return n * " + std::to_string(i + ver) + "\n"
+            "def test_mod_" + std::to_string(i) + "():\n"
+            "    res = validate_record(RULE_" + std::to_string(i) + ", {\"id\": \"c1\"})\n"
+            "    assert_eq(res[\"ok\"], True)\n"
+            "    assert_eq(score_" + std::to_string(i) + "(3), " +
+            std::to_string(3 * (i + ver)) + ")\n";
+        mods.push_back(ModuleSource{"mod_" + std::to_string(i) + ".star", std::move(src)});
+    }
+    return mods;
+}
+
+// The reload's work, counted with no clock (a13_starlark_unit, every pull request): ten reloads of new bundles are
+// each one compile and one new generation, each compiles exactly the prelude's six modules and the five user modules,
+// and each runs exactly the self-tests the first load ran (the prelude's and the five user modules' one each). A
+// reload that compiled a module twice, ran the self-tests twice or skipped them, or did not publish, fails here on any
+// runner, however loaded; a self-test that runs away is stopped by the evaluator's step cap. The 100 ms wall-clock
+// budget is test_reload_benchmark_under_100ms, run alone by a13_starlark_reload_bench in the nightly.
+void test_reload_work_counts() {
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+    const auto base = load_s1_prelude_modules();
+
+    auto first = host.load_modules(make_reload_bundle(base, 1));
+    CHECK(first.ok);
+    CHECK(first.module_count == base.size() + 5u);
+    const size_t prelude_tests = [&] {
+        CapabilityHost c;
+        StarlarkHost h(c);
+        auto r = h.load_modules(base);
+        CHECK(r.ok);
+        return r.test_count;
+    }();
+    CHECK(first.test_count == prelude_tests + 5u);
+    const uint64_t gen0 = host.live_generation();
+    CHECK(first.generation == gen0);
+    for (int i = 0; i < 10; ++i) {
+        auto r = host.load_modules(make_reload_bundle(base, 2 + i));
+        CHECK(r.ok);
+        CHECK(r.generation == gen0 + static_cast<uint64_t>(i) + 1u);
+        CHECK(host.live_generation() == r.generation);
+        CHECK(r.module_count == first.module_count);
+        CHECK(r.test_count == first.test_count);
+    }
+    std::printf("[PASS] test_reload_work_counts (10 reloads: %zu modules and %zu self-tests each, one generation each)\n",
+                first.module_count, first.test_count);
+}
+
 void test_reload_benchmark_under_100ms() {
     CapabilityHost cap_host;
     StarlarkHost host(cap_host);
 
     auto base = load_s1_prelude_modules();
-    auto make_bundle = [&](int ver) {
-        std::vector<ModuleSource> mods = base;
-        for (int i = 0; i < 5; ++i) {
-            std::string src =
-                "load(\"testing.star\", \"assert_eq\")\n"
-                "load(\"schema.star\", \"define_schema\", \"field_spec\", \"validate_record\")\n"
-                "RULE_" + std::to_string(i) + " = define_schema(\"m" + std::to_string(i) +
-                ".card\", {\"id\": field_spec(\"str\"), \"prio\": field_spec(\"int\", False, " +
-                std::to_string(ver) + ")}, version = 1)\n"
-                "def score_" + std::to_string(i) + "(n):\n"
-                "    return n * " + std::to_string(i + ver) + "\n"
-                "def test_mod_" + std::to_string(i) + "():\n"
-                "    res = validate_record(RULE_" + std::to_string(i) + ", {\"id\": \"c1\"})\n"
-                "    assert_eq(res[\"ok\"], True)\n"
-                "    assert_eq(score_" + std::to_string(i) + "(3), " +
-                std::to_string(3 * (i + ver)) + ")\n";
-            mods.push_back(ModuleSource{"mod_" + std::to_string(i) + ".star", std::move(src)});
-        }
-        return mods;
-    };
+    auto make_bundle = [&](int ver) { return make_reload_bundle(base, ver); };
 
     // Warmup
     CHECK(host.load_modules(make_bundle(1)).ok);
@@ -1765,7 +1804,15 @@ void test_c3_empty_dir_sentinel_and_concurrent_reload() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // --reload-bench: the wall-clock reload budget alone (a13_starlark_reload_bench, label nightly). A wall-clock
+    // budget in per-commit CI failed loaded runners for changes with nothing wrong, so the unit run holds the reload
+    // by count (test_reload_work_counts) and the nightly holds the time.
+    if (argc >= 2 && std::strcmp(argv[1], "--reload-bench") == 0) {
+        test_reload_benchmark_under_100ms();
+        std::printf("A13 RELOAD BENCH PASSED\n");
+        return 0;
+    }
     test_s1_prelude_load_and_self_tests();
     test_reload_failure_rollback_exact_location();
     test_step_deadline_heap_recursion_bounds();
@@ -1773,7 +1820,7 @@ int main() {
     test_custom_dispatcher_enforces_capability_policy_h2();
     test_trace_emission_ndjson_and_tla();
     test_concurrent_readers_during_live_reload();
-    test_reload_benchmark_under_100ms();
+    test_reload_work_counts();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
     test_unhandled_capability_fails_closed_no_silent_mock();
