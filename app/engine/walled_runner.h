@@ -139,6 +139,8 @@ struct WalledPreparedSpawn {
     std::vector<std::string> base_environment;
     std::string working_directory;
     std::vector<int> preserve_fds;
+    std::string stdin_data;
+    std::vector<std::string> net_tcp;
 };
 
 struct WalledBackendCallbacks {
@@ -204,6 +206,12 @@ struct WalledRunRequest {
     // Default false denies all outbound TCP (`net_tcp = {}`); true inherits at most the session's
     // configured `net_tcp` egress ports and never opens unrestricted network access.
     bool inherit_session_net_tcp = false;
+    // Server-derived TCP egress ports (`"5432"`, `"6379"`, `"443"`) for non-admin walled PinnedHelper runs ONLY;
+    // refused if non-empty on SeatWorkspace or AdminUnwalled.
+    std::vector<std::string> pinned_helper_net_tcp;
+
+    // Optional stdin bytes fed non-blockingly to the child's stdin pipe (empty binds stdin to /dev/null).
+    std::string stdin_data;
 
     // Untrusted/caller environment (`NAME=VALUE`), scanned by `wall::EnvArgvGuard` before plan build.
     std::vector<std::string> untrusted_env;

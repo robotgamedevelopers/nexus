@@ -65,6 +65,9 @@ struct BrokerConfig {
     // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
     // thread before destroying the broker; returns false for synchronous tools.
     std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
+    // Off-loop helper-bridge dispatcher (`WalledProcessRunner` `PinnedHelper`), invoked after native board/timer/bus
+    // branches and synchronous validation/grant checks (`prepare_nova_bridge_call`).
+    std::function<bool(const CallerContext&, const std::string&, NovaBridgePreparedCall, AsyncToolAnswer)> async_nova_bridge;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;

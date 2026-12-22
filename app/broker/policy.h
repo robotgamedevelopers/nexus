@@ -71,6 +71,9 @@ struct BrokerDirectory {
     // read or write; the one exception is the caller's own work dir inside state_dir.
     std::vector<std::string> protected_trees;
     std::string ai_work_root_base;
+    // Optional engine hook returning the caller session's configured project directory (when a driver session has a
+    // project_dir other than <ai_work_root_base>/<ai>), keeping helper paths aligned with WalledProcessRunner.
+    std::function<std::string(const CallerContext&)> resolve_ai_project_dir;
     std::string nova_bin_dir;
     // The server directory (v1: ~/.nexus/server): its tool-grants file holds "<ai> <capability>" lines
     // (nexus_registry, nexus_config writes). Empty: <HOME>/.nexus/server, v1's on the cutover host.
