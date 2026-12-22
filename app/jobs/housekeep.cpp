@@ -380,15 +380,21 @@ bool run_git(const std::string& dir, const std::vector<std::string>& args, std::
     return !es.signaled && es.code == 0;
 }
 
+// The tree's newest time and size, and whether a keep mark is anywhere in it (`keep`; any owner, any type: a mark is
+// never missed for being someone else's). A directory of its own that cannot be read counts as holding one: erase
+// opens such a directory up and empties it, so a mark it could not see would go. Links are not followed and no other
+// file system is entered. As v1.0.80's sumTreeAt (src/server/housekeeping_posix.cpp:177, docs/housekeeping.md, "What
+// a person marks").
 void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid_t uid,
-                 std::int64_t& newest, std::int64_t& bytes) {
+                 std::int64_t& newest, std::int64_t& bytes, bool& keep) {
     bytes += static_cast<std::int64_t>(root_st.st_blocks) * 512;
     DIR* d = ::fdopendir(raw_fd);
-    if (!d) { ::close(raw_fd); return; }
+    if (!d) { ::close(raw_fd); keep = true; return; }
     const int d_fd = ::dirfd(d);
     std::vector<std::string> subdirs;
     while (dirent* e = ::readdir(d)) {
         if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+        if (std::strcmp(e->d_name, kKeepMark) == 0) keep = true;
         struct stat st{};
         if (::fstatat(d_fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || st.st_uid != uid) continue;
         if (S_ISDIR(st.st_mode)) {
@@ -401,8 +407,12 @@ void sum_tree_at(int raw_fd, const struct stat& root_st, dev_t expected_dev, uid
     for (const std::string& sub : subdirs) {
         struct stat st{};
         ScopedFd child(::openat(d_fd, sub.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        if (!child || ::fstat(child.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid || st.st_dev != expected_dev) continue;
-        sum_tree_at(child.release(), st, expected_dev, uid, newest, bytes);
+        if (!child) {
+            if (errno == EACCES) keep = true;
+            continue;
+        }
+        if (::fstat(child.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid || st.st_dev != expected_dev) continue;
+        sum_tree_at(child.release(), st, expected_dev, uid, newest, bytes, keep);
     }
     ::closedir(d);
 }
@@ -525,9 +535,11 @@ public:
             const int dup_fd = ::fcntl(target_fd.fd, F_DUPFD_CLOEXEC, 0);
             if (dup_fd >= 0) {
                 std::int64_t newest = 0, bytes = 0;
-                sum_tree_at(dup_fd, st, st.st_dev, uid_, newest, bytes);
+                bool keep = false;
+                sum_tree_at(dup_fd, st, st.st_dev, uid_, newest, bytes, keep);
                 f.newest_mtime = newest > 0 ? newest : st.st_mtime;
                 f.bytes = bytes;
+                f.keep_inside = keep;
             }
         }
         const std::string resolved = f.resolved;
@@ -687,6 +699,13 @@ bool is_kept_path(const std::string& p, const std::vector<std::string>& keep) {
     return false;
 }
 
+// A kept path inside `p` keeps `p` whole, as v1.0.80's managed() (src/server/housekeeping.cpp:181-184): a build tree
+// with a pin below its top is neither a candidate nor searched. Roots are exempt (a root holding a pin is still walked).
+bool holds_kept_path(const std::string& p, const std::vector<std::string>& keep) {
+    for (const std::string& k : keep) if (!k.empty() && within(normalize_abs(k), p)) return true;
+    return false;
+}
+
 bool classify_dir(const std::string& path, const HkFacts& f, const HkSettings& s, bool under_temp, bool under_jobs,
                   HkKind& kind_out) {
     const std::string name = base_name(path);
@@ -746,7 +765,7 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
             if (cur.depth >= settings.max_depth) continue;
             for (const std::string& sub : fs_.dirs(cur.path)) {
                 const std::string child = cur.path + "/" + sub;
-                if (is_kept_path(child, settings.keep)) continue;
+                if (is_kept_path(child, settings.keep) || holds_kept_path(child, settings.keep)) continue;
                 const HkFacts f = fs_.facts(child, false, false);
                 if (!f.exists || f.symlink_or_escape || f.keep_mark) continue;
                 HkKind kind;
@@ -771,6 +790,13 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         if (!f.exists || f.symlink_or_escape || f.keep_mark || f.busy) {
             results.push_back({c.path, c.kind, "kept",
                                f.symlink_or_escape ? "symlink or outside root" : (f.busy ? "in use" : "changed"), f.bytes});
+            continue;
+        }
+        if (f.keep_inside || holds_kept_path(c.path, settings.keep)) {
+            results.push_back({c.path, c.kind, "kept",
+                               std::string("a ") + kKeepMark +
+                                   " is inside it, or a part of it could not be searched for one",
+                               f.bytes});
             continue;
         }
         HkKind rekind;

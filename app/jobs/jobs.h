@@ -655,6 +655,7 @@ struct HkFacts {
     bool go_cache = false;
     bool is_git = false;
     bool keep_mark = false;
+    bool keep_inside = false;  // deep facts only: a .nexus-keep anywhere below, links not followed, or a part unreadable
     bool lock_beside = false;
     bool clean_git = false;
     bool pushed_git = false;
