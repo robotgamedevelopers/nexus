@@ -7,7 +7,10 @@
 // The world: the vendor publishes versions 1.0.1 to 1.0.<MaxVersion> in order; the harness's program links to its
 // versions/ file, flipped by a fake updater (`install <version>` for a harness that can check, `update` for its newest
 // for one that cannot), which may fail or leave a broken link (no version at all); on some seeds the install has
-// Codex's shape (the program links to current/bin/h, and current to a release directory, kept whole); the clock
+// Codex's shape (the program links to current/bin/h, and current to a release directory, kept whole); on seeds from 100
+// (mod 4620) it is nexus's own copy (own_copy: no program runs; the fake fetch places version v at own/h-<v>/h, and
+// update() switches the program's link to it; on even ones the program starts as a file of its own, made a link by the
+// first switch, and starts are pinned to the copy kept once there is one, pin_for, as the server does); the clock
 // ticks; two AIs start and end turns, on the version their start ran; an AI's start is refused as too old; the fake
 // canary says the AIs are not ready on the versions in Breaks; the server may stop in the middle of a step: while
 // the copy is kept (a half-written copy is left under its temporary name), in the install (before or after it flips
@@ -122,7 +125,9 @@ public:
         // A harness updated in place (Antigravity's shape) on seeds 2 mod 3, and always for the busy fault (one updated
         // beside its old version may begin while turns run); else beside, Codex's shape on some seeds.
         beside_ = seed % 3 != 2 && fault_ != Fault::Busy;
-        codex_ = beside_ && (seed / 2) % 2 == 1;
+        own_ = beside_ && seed % 4620 >= 100;
+        ownFile_ = own_ && seed % 2 == 0;
+        codex_ = beside_ && !own_ && (seed / 2) % 2 == 1;
         harness_ = canCheck_ ? "claude" : "grok";
         Updater u;
         u.harness = harness_;
@@ -135,6 +140,10 @@ public:
         }
         if (ceiling_ > 0) u.ceiling = ver(ceiling_);
         u.beside = beside_;
+        if (own_) {
+            u.install.clear();   // as own_copy(): nexus's own fetch installs
+            u.places = true;
+        }
         table_ = {u};
         engine_ = Engine(table_);
         policy_.every_ms = fault_ == Fault::Rate ? 1 : kInterval * kTick;
@@ -143,7 +152,7 @@ public:
         for (const std::string& a : kAIs) turns_[a] = 0;
         // The server's first step on a harness: its version read, nothing else (FirstLook).
         Ports p = ports();
-        engine_.use(harness_, kProgram, !p.chain(kProgram).empty());   // as the server reads it from the machine
+        engine_.use(harness_, kProgram, !p.chain(kProgram).empty(), own_);   // as the server reads it from the machine
         const auto s = engine_.next(harness_, 0, policy_, true);
         if (!s || s->kind != StepKind::Look) fail("the first step of a harness is not a look");
         engine_.checked(harness_, 0, look(kProgram, p));
@@ -192,7 +201,17 @@ private:
     // Where version v's program file is, and the link the updater flips to it.
     std::string unitOf(int v) const { return codex_ ? "/h/releases/" + ver(v) : "/h/versions/" + ver(v); }
     std::string flipped() const { return codex_ ? "/h/current" : kProgram; }
+    static std::string ownUnit(int v) { return "/h/own/h-" + ver(v) + "/h"; }
     void place(int v) {
+        if (own_) {
+            // Version 1, as nexus placed it: a file of its own (the program itself), or a link to its own/ file.
+            if (ownFile_) files_[kProgram] = v;
+            else {
+                links_[kProgram] = ownUnit(v);
+                files_[ownUnit(v)] = v;
+            }
+            return;
+        }
         if (!beside_) {
             files_[kProgram] = v;   // replaced in place
             return;
@@ -291,6 +310,20 @@ private:
             return !under(files_, path).empty() || !under(kept_, path).empty() || links_.count(path) != 0;
         };
         p.relink = [this](const std::string& link, const std::string& target, std::string* detail) {
+            if (own_ && placing_) {
+                // update()'s switch to the version its fetch placed (a program that is a file becomes a link).
+                placing_ = false;
+                maybeStop();   // placed, not yet switched
+                const int was = installed();
+                files_.erase(link);
+                links_[link] = target;
+                if (installed() != was) {
+                    installedNow_ = true;
+                    record("install");
+                }
+                maybeStop();   // after it switched the link
+                return true;
+            }
             if (links_.count(link) == 0) {
                 *detail = "not a link";
                 return false;
@@ -324,12 +357,24 @@ private:
                 *detail = "no kept copy";
                 return false;
             }
+            links_.erase(at);   // renamed over `at`: a link there is gone
             for (const std::string& rel : inside) files_[at + rel] = kept_[k + rel];   // copied: the kept copy stays
             return true;
         };
-        p.prune = [this](const std::string& dir, const std::string& name) {
-            for (auto it = kept_.begin(); it != kept_.end();) {
-                const bool in = starts(it->first, dir + "/");
+        p.fetch = [this](const std::string&, const std::string& version, std::string* placed, Note* why) {
+            // nexus's own fetch (own_ only): it may fail, or place a file that answers no version.
+            if (!own_) fail("a fetch for an updater that does not place");
+            if (installFails_) {
+                *why = Note{"fetch-archive", {{"fault", "truncated"}}};
+                return false;
+            }
+            maybeStop();   // before anything was placed
+            const int v = version.empty() ? latest_ : num(version);
+            *placed = breakNow_ ? "/h/own/broken/h" : ownUnit(v);
+            if (!breakNow_) files_[ownUnit(v)] = v;
+            placing_ = true;
+            return true;
+        };
                 const bool spared = starts(it->first, dir + "/" + name + "/");
                 it = in && !spared ? kept_.erase(it) : std::next(it);
             }
@@ -379,7 +424,13 @@ private:
             if (!beside_ && held != nullptr && held->phase == Phase::Updating && !held->interrupted) return;
             // The start runs the program, pinned while a step runs and after a stop in the middle of one.
             const auto pin = pins_.find(kProgram);
-            const int v = versionAt(pin == pins_.end() ? kProgram : pin->second);
+            std::string runs = pin == pins_.end() ? kProgram : pin->second;
+            if (own_ && pin != pins_.end()) {
+                // A program that is its own file is switched to a link by name: the server pins to the copy kept.
+                Ports q = ports();
+                if (const std::string k = pin_for(*engine_.book(harness_), kKeep, q); !k.empty()) runs = k;
+            }
+            const int v = versionAt(runs);
             if (v == 0) return;   // a start on a program that answers nothing does not open a turn
             turns_[a] = v;
             const Book* b = engine_.book(harness_);
@@ -462,7 +513,7 @@ private:
                 if (s->kind == StepKind::Update) {
                     Ports q = ports();
                     const Kept k = kept_paths(kProgram, b.from, kKeep, q);
-                    engine_.begin_step(harness_, k.unit, k.program);
+                    engine_.begin_step(harness_, k.unit, k.program, k.was);
                     if (fault_ != Fault::NoPin) pins_[kProgram] = end(kProgram);   // its real file, as now
                 }
                 pending_ = true;
@@ -478,7 +529,7 @@ private:
         Ports p = ports();
         Book& b = *engine_.book(harness_);
         if (b.interrupted) {
-            const Result r = recover(kProgram, b.from, b.kept_unit, kKeep, p);
+            const Result r = recover(kProgram, b.from, b.kept_unit, kKeep, p, b.kept_was);
             if (r.end == Result::End::RolledBack || r.end == Result::End::Nothing) recovered_ = !r.back_failed;
             engine_.updated(harness_, now_ * kTick, r);
             pins_.clear();
@@ -486,6 +537,7 @@ private:
             return;
         }
         installFails_ = chance(5);
+        placing_ = false;
         breakNow_ = !installFails_ && wantDead_ && chance(3);
         Result r;
         try {
@@ -568,6 +620,9 @@ private:
     int latest_ = 1;
     bool beside_ = true;             // its updater installs beside the old version (else in place)
     bool codex_ = false;             // the install has Codex's shape
+    bool own_ = false;               // nexus's own copy: its fetch places, update() switches the link
+    bool ownFile_ = false;           // ... and the program starts as a file of its own
+    bool placing_ = false;           // the fetch placed a version: the next relink is update()'s switch to it
     std::map<std::string, std::string> links_;
     std::map<std::string, int> files_;
     std::map<std::string, int> kept_;

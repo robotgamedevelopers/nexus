@@ -100,10 +100,16 @@ foreach(pair Busy:NeverCut Keep:NoBreakerKept NoBack:AlwaysAVersion Retry:Broken
     app_drivers_tlc(app_drivers_tlc_vendor_update_witness_${lower} VendorUpdate witnesses/WVendorUpdate${fault}.cfg
                     invariant PROPERTY ${invariant})
 endforeach()
-foreach(seed 1 2 3 4 5 6 7 8)
+# Seeds from 100 walk nexus's own copy of Codex (own_copy: its fetch places, update() switches the link): 102, 112 and
+# 118 with the program a file of its own at first (102 also stops mid-step and leaves no version once, 112 stops), 103
+# a link that goes back from a version once.
+foreach(seed 1 2 3 4 5 6 7 8 102 103 112 118)
     app_drivers_tlc(app_drivers_tlc_vendor_update_trace_${seed} VendorUpdateTrace VendorUpdateTrace.cfg pass
                     WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED ${seed} STEPS 200)
 endforeach()
+# nopin on nexus's own copy whose program is a file: unpinned, a start runs the version on trial through the new link.
+app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_nopin_own VendorUpdateTrace VendorUpdateTrace.cfg deadlock
+                WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 102 STEPS 200 FAULTY nopin)
 # Faulty C++ walks: the un-faulted model must reject each (a step it cannot take to the code's state).
 foreach(fault busy keep nopin rate crashpin)
     app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_${fault} VendorUpdateTrace VendorUpdateTrace.cfg deadlock
