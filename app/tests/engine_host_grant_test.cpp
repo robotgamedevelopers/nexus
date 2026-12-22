@@ -161,10 +161,12 @@ int main() {
         CHECK(eng.roster_org() == "pat-org");
         CHECK(eng.transport_caller() != "quinn");
 
+        // Row 5.9: the owner may grant, but every grant names the row's version it was made against (expect).
         const std::string owner_grant = eng.handle_rpc(
             "pat",
             "{\"op\":\"capability.grant\",\"actor\":\"ada\",\"grant\":\"registry.machine.add\"}");
         CHECK(owner_grant.find("REFUSED") != std::string::npos);
+        CHECK(owner_grant.find("needs expect") != std::string::npos);
         const std::string member_grant = eng.handle_rpc(
             "ada",
             "{\"op\":\"capability.grant\",\"actor\":\"ada\",\"grant\":\"registry.machine.add\"}");
@@ -177,7 +179,7 @@ int main() {
 
         const std::string admin_grant = eng.handle_rpc(
             "quinn",
-            "{\"op\":\"capability.grant\",\"actor\":\"ada\",\"grant\":\"registry.machine.add\"}");
+            "{\"op\":\"capability.grant\",\"actor\":\"ada\",\"grant\":\"registry.machine.add\",\"expect\":0}");
         CHECK(admin_grant.find("\"ok\":true") != std::string::npos);
         CHECK(eng.has_grant("ada", "registry.machine.add"));
         CHECK(!eng.has_grant("quinn", "registry.machine.add"));

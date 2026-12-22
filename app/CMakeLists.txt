@@ -160,6 +160,7 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/engine_grants.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/ui_layer_store.h
@@ -519,6 +520,29 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        add_executable(app_engine_grant_path_test tests/engine_grant_path_test.cpp)
+        target_link_libraries(app_engine_grant_path_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_grant_path_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_grant_path_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_grant_path_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_grant_path_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_grant_path_test)
+        add_test(NAME app_engine_grant_path_test COMMAND app_engine_grant_path_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_grant_path_test)
+        set_tests_properties(app_engine_grant_path_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_grant_path_walk tests/engine_grant_path_walk.cpp)
+        target_link_libraries(app_engine_grant_path_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_grant_path_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_definitions(app_engine_grant_path_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_grant_path_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_grant_path_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -622,6 +646,24 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_store_nonowner EngineGrant witnesses/WEngineGrantStoreNonOwner.cfg invariant PROPERTY StoreAllowListOnly NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
                        WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 24)
+
+            # Row 5.9: the grant and revoke path (EngineGrantPath.tla), its reversed witnesses, and its trace walk.
+            engine_tlc(app_engine_tlc_grant_path EngineGrantPath EngineGrantPath.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_aiself EngineGrantPath witnesses/WEngineGrantPathAISelf.cfg
+                       invariant PROPERTY NoUnrightfulHold NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_member EngineGrantPath witnesses/WEngineGrantPathMember.cfg
+                       invariant PROPERTY NoUnrightfulHold NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_cached EngineGrantPath witnesses/WEngineGrantPathCached.cfg
+                       invariant PROPERTY NoUseAfterRevoke NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_erase EngineGrantPath witnesses/WEngineGrantPathErase.cfg
+                       invariant PROPERTY AtMostOnce NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_toctou EngineGrantPath witnesses/WEngineGrantPathToctou.cfg
+                       invariant PROPERTY NoStaleApply NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_path_trace EngineGrantPathTrace EngineGrantPathTrace.cfg pass
+                       WALK app_engine_grant_path_walk DATA EngineGrantPathTraceData SEED 1 STEPS 48)
+            engine_tlc(app_engine_tlc_grant_path_trace_bad EngineGrantPathTrace EngineGrantPathTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_grant_path_walk DATA EngineGrantPathTraceData SEED 1 STEPS 48 FAULTY skip-revoke)
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg

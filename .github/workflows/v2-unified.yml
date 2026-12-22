@@ -182,7 +182,7 @@ jobs:
   engine-grant-models:
     name: v2-unified (engine-grant models)
     # Not when priming (it warms its own directory, not the Linux legs'). On the ordinary nexus-pr runners, not the
-    # large ones: it builds app_engine_grant_walk alone and runs in about 30 s.
+    # large ones: it builds the two grant walks alone and runs in about 30 s.
     if: ${{ !inputs.prime }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -223,7 +223,7 @@ jobs:
             exit 1
           fi
           echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
-      - name: Build app_engine_grant_walk and run EngineGrant TLC model, reversed witnesses, and trace walk
+      - name: Build the grant walks and run the EngineGrant and EngineGrantPath TLC models, reversed witnesses, and trace walks
         shell: bash
         run: |
           set -euo pipefail
@@ -248,10 +248,10 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DNEXUS_ENGINE_MODELS=ON
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_grant_walk
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_grant_walk app_engine_grant_path_walk
           n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_grant' | sed -n 's/^Total Tests: //p')
-          if [ "$n" != 6 ]; then
-            echo "::error::expected 6 EngineGrant TLC checks, ctest lists ${n:-none}"
+          if [ "$n" != 14 ]; then
+            echo "::error::expected 14 EngineGrant and EngineGrantPath TLC checks, ctest lists ${n:-none}"
             exit 1
           fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure -R "^app_engine_tlc_grant"

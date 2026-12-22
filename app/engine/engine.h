@@ -185,6 +185,9 @@ void rasterize_rendered_frame(
     std::uint32_t canvas_rgba = 0x13161bffu);
 
 // Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
+// Whether an "engine_grant" row's value says held: "1", or "1 <by>" (engine_grants.cpp). "0 <by>" is a revoked row.
+[[nodiscard]] bool grant_row_held(const store::Bytes& value);
+
 class UnifiedServerEngine {
 public:
     explicit UnifiedServerEngine(EngineConfig cfg);
@@ -287,8 +290,11 @@ public:
     [[nodiscard]] std::string async_drain_refusal() const;
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
-    // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
-    // covers any other grant for that same actor. No seat name is special.
+    // An empty actor, an empty grant, a missing row or a revoked row is a deny. A stored "admin" grant
+    // covers any other grant for that same actor. No seat name is special. grant_capability and
+    // revoke_capability write without a caller (EngineConfig::initial_grants, tests); in a running server
+    // a grant is given and taken back only through capability.grant and capability.revoke
+    // (handle_capability_rpc). A revoke writes a revoked row, never an erase, so a row's version only grows.
     [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
     [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
@@ -346,6 +352,10 @@ private:
     std::string server_guid_;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
                                                AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+    // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
+    [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] bool may_change_grant(const std::string& caller_ai, const std::string& actor,
+                                        const std::string& grant) const;
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
