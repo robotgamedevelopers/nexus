@@ -53,6 +53,7 @@ window::ReplyImageSlot ask(Desktop& desktop, engine::UnifiedServerEngine& server
                                   const std::string& path, bool job, std::uint64_t frame) {
     auto& cache = desktop.shell().image_cache();
     const std::string key = "test:" + blob_id;
+    std::cerr << "ask: " << blob_id << "\n";
     (void)cache.want(key, path, blob_id, "", frame);
     desktop.pump();
     const auto* slot = cache.find(key);
@@ -104,9 +105,12 @@ void run(const char* repo_root) {
     config.async_jobs_manual_executor = true;
 
     engine::UnifiedServerEngine server(config);
+    std::cerr << "step: open\n";
     const auto opening = server.open();
     if (!opening.ok()) throw std::runtime_error("server open: " + opening.what);
+    std::cerr << "step: desktop\n";
     Desktop desktop(server, config);
+    std::cerr << "step: tabs\n";
     const std::uint64_t alpha = desktop.tab("alpha").session_id;
     const std::uint64_t bravo = desktop.tab("bravo").session_id;
     require(alpha != 0 && bravo != 0 && alpha != bravo, "alpha and bravo have their own sessions");
