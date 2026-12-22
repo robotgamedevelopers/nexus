@@ -1,6 +1,6 @@
 # v1 parity fixture: PORTS row 41 (server terminal mouse reports)
 
-PORTS row 41: v1 1.0.72, PR #1909 (main commit 97ff7bd25, read at main 01058c7a). Behaviour: a server terminal tab sends
+PORTS row 41: v1 1.0.72, PR #1909 (main commit 97ff7bd25, read at main 01058c7a; the same at v1.0.80, `6f6b54693`). Behaviour: a server terminal tab sends
 mouse reports to the server program when the program asks for them. Reports use SGR encoding with server-grid
 coordinates, and orphan releases are dropped. Done check: a terminal with `?1006h` gets SGR reports with grid
 coordinates for a click.

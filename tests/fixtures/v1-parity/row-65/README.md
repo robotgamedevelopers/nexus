@@ -1,6 +1,6 @@
 # v1 parity fixture, PORTS row 65: one Linux hotkey owner for setup and the window
 
-PORTS row 65 (v1.0.72, main PR #1859, commit 416a61f2a; read at main 01058c7a): "Linux: setup and the window agree
+PORTS row 65 (v1.0.72, main PR #1859, commit 416a61f2a; read at main 01058c7a, the same at v1.0.80, `6f6b54693`): "Linux: setup and the window agree
 on the global hotkey's owner". The done check is "setup taking the hotkey makes the window not register it, and
 the reverse". v2 home: `core/window/linux.cpp` and setup.
 
