@@ -194,19 +194,44 @@ void secret_forms(const vault::SecretBytes& secret, std::vector<vault::SecretByt
     }
 }
 
-// Replaces every form of the secret in `text` with <name>, in place (the text never held more than it shows).
+// Wipes all a string ever held in its present buffer (its whole capacity), then empties it.
+void wipe_all(std::string& s) {
+    s.resize(s.capacity());
+    if (!s.empty()) vault::wipe_memory(&s[0], s.size());
+    s.clear();
+}
+
+// Replaces every form of the secret in `text` with <name>. Every occurrence is wiped where it lies before the text is
+// rebuilt, so the buffer the text gives up holds none of them.
 void scrub(std::string& text, const std::vector<vault::SecretBytes>& forms, std::string_view name) {
-    const std::string label = "<" + std::string(name) + ">";
+    std::vector<std::pair<std::size_t, std::size_t>> hits;  // [begin, end)
     for (const auto& form : forms) {
         if (form.empty()) continue;
         const std::string_view needle = form.view_utf8();
-        std::size_t at = 0;
-        while ((at = std::string_view(text).find(needle, at)) != std::string_view::npos) {
-            vault::wipe_memory(&text[at], needle.size());
-            text.replace(at, needle.size(), label);
-            at += label.size();
+        for (std::size_t at = 0; (at = std::string_view(text).find(needle, at)) != std::string_view::npos; ++at) {
+            hits.emplace_back(at, at + needle.size());
         }
     }
+    if (hits.empty()) return;
+    std::sort(hits.begin(), hits.end());
+    std::vector<std::pair<std::size_t, std::size_t>> merged;
+    for (const auto& h : hits) {
+        if (!merged.empty() && h.first <= merged.back().second) merged.back().second = std::max(merged.back().second, h.second);
+        else merged.push_back(h);
+    }
+    for (const auto& m : merged) vault::wipe_memory(&text[m.first], m.second - m.first);
+    const std::string label = "<" + std::string(name) + ">";
+    std::string out;
+    out.reserve(text.size() + merged.size() * label.size());
+    std::size_t from = 0;
+    for (const auto& m : merged) {
+        out.append(text, from, m.first - from);
+        out += label;
+        from = m.second;
+    }
+    out.append(text, from, std::string::npos);
+    text.swap(out);
+    wipe_all(out);
 }
 
 bool is_controlled_header(std::string_view name) {
@@ -220,6 +245,12 @@ class ChunkedDecoder {
 public:
     enum class Feed { more, done, bad };
 
+    ChunkedDecoder() = default;
+    ChunkedDecoder(const ChunkedDecoder&) = delete;
+    ChunkedDecoder& operator=(const ChunkedDecoder&) = delete;
+    // A trailer line may carry what the server echoed: its buffer never grows (reserved once) and is wiped.
+    ~ChunkedDecoder() { wipe_all(line_); }
+
     Feed feed(std::string_view in, std::string& out, std::size_t cap, std::size_t& decoded_total) {
         for (std::size_t i = 0; i < in.size();) {
             switch (state_) {
@@ -230,6 +261,7 @@ public:
                         line_.clear();
                         state_ = remaining_ == 0 ? State::trailer : State::data;
                     } else {
+                        if (line_.capacity() < kMaxHeadBytes + 1) line_.reserve(kMaxHeadBytes + 1);
                         line_.push_back(c);
                         if (line_.size() > 1024) return Feed::bad;
                     }
@@ -255,9 +287,11 @@ public:
                     const char c = in[i++];
                     if (c == '\n') {
                         const bool empty = line_.empty() || line_ == "\r";
+                        vault::wipe_memory(line_.data(), line_.size());
                         line_.clear();
                         if (empty) { state_ = State::finished; return Feed::done; }
                     } else {
+                        if (line_.capacity() < kMaxHeadBytes + 1) line_.reserve(kMaxHeadBytes + 1);
                         line_.push_back(c);
                         if (line_.size() > kMaxHeadBytes) return Feed::bad;
                     }
@@ -478,7 +512,8 @@ private:
         std::size_t off = 0;
         while (off < wire_.size()) {
             if (const auto late = stopped()) return finish(*late, stop_words(*late));
-            const IoResult r = stream_->write(wire_.data() + off, wire_.size() - off, deadline_, cancel_);
+            IoResult r = stream_->write(wire_.data() + off, wire_.size() - off, deadline_, cancel_);
+            scrub_now(r.error);
             if (const auto late = stopped()) return finish(*late, stop_words(*late));
             if (r.io != Io::ok || r.bytes == 0) return finish(io_outcome(r.io), "sending failed: " + io_words(r));
             off += std::min(r.bytes, wire_.size() - off);
@@ -553,7 +588,9 @@ private:
                     why = "malformed response header";
                     return Head::bad;
                 }
-                answer_.headers.emplace_back(lower(line.substr(0, colon)), std::string(trim(line.substr(colon + 1))));
+                std::string value(trim(line.substr(colon + 1)));
+                scrub_now(value);
+                answer_.headers.emplace_back(lower(line.substr(0, colon)), std::move(value));
             }
             body_from = end + 4;
             return Head::done;
@@ -626,7 +663,10 @@ private:
     std::optional<HttpsAnswer> receive() {
         std::string why;
         bool head_done = false, complete = false;
-        std::vector<std::uint8_t> buf(16384);
+        // What the server sends may echo the credential: the read buffer is wiped, and the head and the body are
+        // reserved once at their bounds so that they never move (a move would free a copy unwiped).
+        vault::SecretBytes buf(16384);
+        head_.reserve(kMaxHeadBytes + buf.size());
         for (;;) {
             if (const auto late = stopped()) return finish(*late, stop_words(*late));
             // Before the head is in, room for the rest of the head; after, for the rest of the bound.
@@ -635,7 +675,8 @@ private:
                 const std::size_t cap = call_.max_response_bytes + 1;
                 want = std::min(want, cap > answer_.body.size() ? cap - answer_.body.size() : std::size_t(1));
             }
-            const IoResult r = stream_->read(buf.data(), want, deadline_, cancel_);
+            IoResult r = stream_->read(buf.data(), want, deadline_, cancel_);
+            scrub_now(r.error);
             if (const auto late = stopped()) return finish(*late, stop_words(*late));
             if (r.io == Io::closed) {
                 if (!head_done) return finish(Outcome::failed, "the peer closed before a complete response head");
@@ -655,9 +696,9 @@ private:
                 if (h == Head::done) {
                     head_done = true;
                     if (!frame_body(why)) return finish(Outcome::failed, why);
+                    answer_.body.reserve(call_.max_response_bytes + 1);
                     take_body(std::string_view(head_).substr(body_from), complete, bad);
-                    vault::wipe_memory(head_.data(), head_.size());
-                    head_.clear();
+                    wipe_all(head_);
                     if (framing_ == Framing::length && length_ > call_.max_response_bytes) {
                         state_.received = answer_.body.size();
                         step("read", Phase::reading);
@@ -675,6 +716,11 @@ private:
         }
     }
 
+    // Scrubs the leased credential from a text as soon as it arrives, before anything copies it.
+    void scrub_now(std::string& text) const {
+        if (call_.credential && !forms_.empty()) scrub(text, forms_, call_.credential->name);
+    }
+
     HttpsAnswer too_large() {
         return finish(Outcome::too_large,
                       "response larger than " + std::to_string(call_.max_response_bytes) + " bytes");
@@ -684,8 +730,7 @@ private:
         wire_.clear();
         secret_.clear();
         forms_.clear();
-        if (!head_.empty()) vault::wipe_memory(head_.data(), head_.size());
-        head_.clear();
+        wipe_all(head_);
         state_.secret_held = false;
         stream_.reset();
     }
@@ -696,7 +741,7 @@ private:
             answer_.error.clear();
         } else {
             answer_.error = std::move(why);
-            answer_.body.clear();  // a call that is not ok has no answer to read
+            wipe_all(answer_.body);  // a call that is not ok has no answer to read
         }
         if (call_.credential) {
             scrub(answer_.error, forms_, call_.credential->name);

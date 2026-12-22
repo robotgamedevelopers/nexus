@@ -18,6 +18,8 @@ endfunction()
 
 outbound_test(app_outbound_test outbound_test.cpp unit)
 outbound_test(app_outbound_secret_scan_test outbound_secret_scan_test.cpp unit)
+# Under a sanitizer the scan cannot run; the program exits 77, counted as skipped, never as passed.
+set_tests_properties(app_outbound_secret_scan_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # Expected to fail (row 1.11: no TLS library is linked). It passes only on its own line saying so; once a library is
 # linked that line is gone and the test fails by name until its local TLS server is written.
