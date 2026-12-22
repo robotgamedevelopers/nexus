@@ -418,11 +418,12 @@ private:
             if (s == "running") {
                 for (int c : kCodes) add("finish", j, c, 1);
                 if (faulty_ != "attached") add("write", j, 0, 4);
-            }
-            if (piped_[j] && s != "running") {
-                add("drain", j, 0, 2);
+                // A call given up is one on a running job (SshJob.tla GiveUp). v1.0.80's walk offers it under the
+                // drain instead (drivers/rpc/ssh_job_walk.py, since 605aae250), where GiveUp is never enabled, so
+                // its traces end in a deadlock; it was offered here before that change, as now.
                 if (told_[j] != "nothing") add("giveup", j, 0, 3);
             }
+            if (piped_[j] && s != "running") add("drain", j, 0, 2);
             if (told_[j] != "nothing") add("wait", j, 0, 1);
             if ((s == "exited" || s == "collected") && !aged_[j] && faulty_ != "attached") add("age", j, 0, 2);
         }
