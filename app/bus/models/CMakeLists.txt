@@ -61,8 +61,10 @@ app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg inv
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
 app_bus_tlc(app_bus_tlc_trace_faulty_finishforget AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY finishforget)
+# Seed 2: its walk restarts with a kept finish of the authoritative tab (seed 1's restart is of tab 2, which is never
+# probed); the walk fails by name if the fault is not reached.
 app_bus_tlc(app_bus_tlc_trace_faulty_probebyliveness AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
-            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY probebyliveness)
+            WALK app_bus_walk DATA AppBusTraceData SEED 2 STEPS 300 FAULTY probebyliveness)
 
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
