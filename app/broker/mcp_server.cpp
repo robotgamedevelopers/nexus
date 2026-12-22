@@ -167,6 +167,19 @@ bool route_native_bus(const BrokerConfig& cfg, std::string_view tool, const Json
            action == "show codex-agents" || action == "show codex-wake";
 }
 
+// Board and timer verbs keep the broker sentence that names caller identity. The native bus tools use their own.
+bool keeps_caller_identity_sentence(const BrokerConfig& cfg, std::string_view tool, const JsonValue& args) {
+    if (tool == "nexus_bus_status" && cfg.board_host != nullptr) {
+        const JsonValue* action = args.find("action");
+        if (action != nullptr && action->is_string() && is_board_action(action->string_val)) return true;
+    }
+    const bool timed = cfg.timer_port != nullptr || cfg.directory.enable_host_nova_bridge;
+    if (!timed) return false;
+    if (tool == "nexus_bus_send") return is_timer_send(args);
+    if (tool == "nexus_bus_status") return is_timer_status(args);
+    return false;
+}
+
 bool has_caller_spoof_key(const JsonValue& params) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
@@ -506,7 +519,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     PqTlsTransport& tls = config_.tls_transport != nullptr ? *config_.tls_transport : null_tls;
 
     if (has_caller_spoof_key(tool_args)) {
-        const bool native_bus = tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status";
+        const bool native_bus = (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status") &&
+                               !keeps_caller_identity_sentence(config_, tool_name, tool_args);
         const char* spoof_msg =
             native_bus ? kIdentityRefusal
                        : "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session";
