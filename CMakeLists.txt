@@ -924,6 +924,13 @@ if(NEXUS_WINDOW)
     endif()
 endif()
 
+# The Prax window tracer (roadmap row 4.2, throwaway): v1's window drawn inside v2's application window process, as one
+# dylib v2's launcher loads with --window-dylib (tracer/prax_window/NOTES.md). Off unless asked for.
+option(NEXUS_PRAX_WINDOW_TRACER "Build the throwaway Prax window tracer dylib (tracer/prax_window)" OFF)
+if(NEXUS_PRAX_WINDOW_TRACER AND NEXUS_WINDOW)
+    add_subdirectory(tracer/prax_window)
+endif()
+
 if(NEXUS_LINK)
     # The link over mosh's transport: its sessions (both ends), the ssh bootstrap, and the window's link thread.
     add_library(nexus_link STATIC src/link/mosh_link.cpp src/link/bootstrap.cpp src/link/client.cpp)

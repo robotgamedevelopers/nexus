@@ -156,11 +156,14 @@ cp::Status child_status(ci::Side side, cp::Status status) {
 
 class LocalApplicationPair {
 public:
-    cp::Status start(const EngineConfig& cfg, const std::string& dylib_path) {
+    // window_dylib_path (--window-dylib): the module the window child loads in place of dylib_path. Empty: the same
+    // module as the server child. The server child always loads dylib_path.
+    cp::Status start(const EngineConfig& cfg, const std::string& dylib_path, const std::string& window_dylib_path) {
         std::string exe;
         if (auto st = cp::self_path(exe); !st.ok()) return st;
+        const std::string& window_module = window_dylib_path.empty() ? dylib_path : window_dylib_path;
         if (auto st = server_.start(cfg, exe, dylib_path); !st.ok()) return child_status(ci::Side::server, st);
-        if (auto st = window_.start(cfg, exe, dylib_path); !st.ok()) return child_status(ci::Side::window, st);
+        if (auto st = window_.start(cfg, exe, window_module); !st.ok()) return child_status(ci::Side::window, st);
         if (auto st = server_.accept_ready(); !st.ok()) return child_status(ci::Side::server, st);
         return child_status(ci::Side::window, window_.accept_ready());
     }
@@ -393,7 +396,8 @@ cp::Status resolve_desktop_state(const std::string& given, const std::filesystem
     return {};
 }
 
-int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once) {
+int run_live_window(EngineConfig cfg, const std::string& dylib_path, const std::string& window_dylib_path,
+                    bool headless, bool overlay, bool once) {
     const auto failure = [](const cp::Status& st) {
         std::fprintf(stderr, "Nexus.app: %s\n", st.what.c_str());
         return 1;
@@ -417,7 +421,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     if (auto st = presenter.activate_initial(kWindowOwner); !st.ok()) return failure(st);
 
     auto pair = std::make_unique<LocalApplicationPair>();
-    auto status = pair->start(cfg, dylib_path);
+    auto status = pair->start(cfg, dylib_path, window_dylib_path);
     const auto once_deadline = Clock::now() + kFrameBudget;
     for (;;) {
         @autoreleasepool {
@@ -472,6 +476,7 @@ int main(int argc, char** argv) {
             return run_travel_client(argc, argv, cfg);
         }
         std::string dylib_path = default_dylib_beside_exe(argc > 0 ? argv[0] : nullptr);
+        std::string window_dylib_path;
         std::string server_host = "127.0.0.1";
         std::string connect_file;
         std::uint16_t port = 0;
@@ -494,6 +499,7 @@ int main(int argc, char** argv) {
             }
             else if (arg == "--state-dir") cfg.state_dir = next_val();
             else if (arg == "--dylib") dylib_path = next_val();
+            else if (arg == "--window-dylib") window_dylib_path = next_val();
             else if (arg == "--host") server_host = next_val();
             else if (arg == "--fold-peer-talk") cfg.fold_peer_talk = true;
             else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
@@ -541,7 +547,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "Nexus.app: --once requires --headless\n");
                 return 2;
             }
-            return run_live_window(cfg, dylib_path, headless, overlay, once);
+            return run_live_window(cfg, dylib_path, window_dylib_path, headless, overlay, once);
         }
 
         if (mode == "ssp-client") {
