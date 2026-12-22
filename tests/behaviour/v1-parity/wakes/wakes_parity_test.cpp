@@ -56,24 +56,6 @@ namespace proto = nexus::app::drivers::proto;
 
 // The cases v2 fails today, each with why (file and line in v2, and the audit finding when there is one).
 const std::map<std::string, std::string> kExpectedFail = {
-    {"wake-in-open-turn-dropped",
-     "a wake that comes while a turn is open is queued behind it and opens a turn of its own after it "
-     "(app/drivers/sessions.cpp:2389-2392; app/drivers/tests/drivers_test.cpp:4811 asserts it)"},
-    {"child-end-wakes-idle-ai",
-     "ChildAgents{wakeRequired} only sets wake_pending; nothing sends the wake (sessions.cpp:2247-2249; audit "
-     "02-drivers F-H9)"},
-    {"stopped-wake-opens-nothing",
-     "the proto::Wake handler opens a turn with no stop check (sessions.cpp:2381-2387; open_turn_internal checks "
-     "none either; audit 02-drivers F-M2)"},
-    {"throttled-person-turn-takes-wake",
-     "the person's prompt is queued behind the held wake (sessions.cpp:1629-1643) and the drain stops at the wake "
-     "while the wait holds (sessions.cpp:1513-1517)"},
-    {"signed-out-wake-dropped",
-     "a wake while signed out is queued with wake_pending, and resume_after_sign_in opens a turn for it "
-     "(sessions.cpp:2389-2392, 2106-2120)"},
-    {"usage-limit-wake-one-turn-at-reset",
-     "at the reset, check_session_credit_reset opens a wake turn of its own words (sessions.cpp:2741-2744) and the "
-     "wake's prompt waits in the queue for a second turn"},
     {"wake-for-another-starts-its-driver",
      "the bus sink answers FailedStart when the driver is not running and never starts it (app/engine/engine.cpp:89-93; "
      "audit 02-drivers, a peer message cannot start a driver)"},
