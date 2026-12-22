@@ -876,9 +876,8 @@ engine::AsyncJobSpec make_mail_job(MailClient& client, std::string ai, MailAccou
         ended.error = std::move(kind);
         (*answer)(std::move(ended));
     };
-    spec.make_timeout_reply = [tool, timeout_ms]() {
-        return "TIMEOUT: " + tool + " timed out after " + std::to_string(timeout_ms) + " ms";
-    };
+    const std::string timeout_words = " timed out after " + std::to_string(timeout_ms) + " ms";
+    spec.make_timeout_reply = [tool, timeout_words]() { return "TIMEOUT: " + tool + timeout_words; };
     spec.make_cancel_reply = [tool]() { return "CANCELLED: " + tool + " was cancelled"; };
     spec.make_stop_reply = [tool]() { return "STOPPED: the AI stopped while " + tool + " ran"; };
     spec.make_error_reply = [tool](const std::string& err) { return "ERROR: " + tool + " failed: " + err; };
