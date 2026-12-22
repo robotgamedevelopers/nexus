@@ -254,13 +254,13 @@ private:
         if (caller.session_id != "0") return 0;
         for (const auto& ai : st.ais) {
             if (ai.removed || !same_ai(ai.name, caller.ai_name)) continue;
-            if (const auto cit = st.continuing_sessions.find(ai.uid); cit != st.continuing_sessions.end()) {
+            if (const auto cit = st.continuing_sessions.find(ai.ai_uid); cit != st.continuing_sessions.end()) {
                 for (const auto& sess : st.sessions) {
                     if (sess.id == cit->second && !sess.archived) return sess.id;
                 }
             }
             for (const auto& sess : st.sessions) {
-                if (!sess.archived && (sess.ai_uid == ai.uid || same_ai(sess.ai_name, caller.ai_name))) {
+                if (!sess.archived && (sess.ai_uid == ai.ai_uid || same_ai(sess.ai_name, caller.ai_name))) {
                     return sess.id;
                 }
             }

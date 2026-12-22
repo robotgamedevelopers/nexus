@@ -171,8 +171,91 @@ void test_duty_through_broker_into_bus() {
 
 }  // namespace
 
+
+struct RecordingProcessRunner final : public broker::ProcessRunner {
+    std::vector<broker::CommandSpec> calls;
+    broker::CommandOutput run(const broker::CommandSpec& spec, int, std::string_view) override {
+        calls.push_back(spec);
+        broker::CommandOutput out;
+        out.exit_code = 0;
+        out.stdout_text = "HELPER_RAN:" + spec.program;
+        return out;
+    }
+};
+
+std::string call_named(broker::McpServer& srv, const broker::CallerContext& caller, int id, const std::string& tool,
+                       const std::string& args_json, bool& is_error) {
+    const std::string req = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
+                            ",\"method\":\"tools/call\",\"params\":{\"name\":\"" + tool + "\",\"arguments\":" +
+                            args_json + "}}";
+    const std::string raw = srv.handle_json(caller, req);
+    broker::JsonValue doc;
+    std::string why;
+    CHECK(broker::parse_json(raw, doc, why));
+    const broker::JsonValue* res = doc.find("result");
+    CHECK(res != nullptr && res->is_object());
+    is_error = false;
+    (void)res->get_bool("isError", is_error);
+    const broker::JsonValue* content = res->find("content");
+    CHECK(content != nullptr && content->is_array() && !content->array_val.empty());
+    std::string text;
+    (void)content->array_val[0].get_string("text", text);
+    return text;
+}
+
+void test_peer_bus_native_with_helper_bridge_enabled() {
+    bus::MemoryStoreBackend store;
+    bus::ManualClock clock(1'796'000'500'000ull);
+    bus::BuiltinSecretScanner scanner;
+    AcceptingSink sink;
+    bus::BusEngine engine(store, clock, scanner, sink);
+    CHECK(engine.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a5").ok);
+    CHECK(engine.add_ai("emma").ok);
+    CHECK(engine.add_ai("rowan").ok);
+    std::uint64_t e1 = 0, r1 = 0;
+    CHECK(engine.open_session("emma", e1, "main", "local", true).ok);
+    CHECK(engine.open_session("rowan", r1, "main", "local", true).ok);
+
+    RecordingProcessRunner runner;
+    broker::BusDutyHost host(engine, clock);
+    broker::BrokerConfig cfg;
+    cfg.directory.owner = "glenn";
+    cfg.directory.nova_bin_dir = "/opt/nova-helpers/bin";
+    cfg.directory.enable_host_nova_bridge = true;
+    cfg.directory.enable_host_nova_bus_bridge = false;
+    cfg.process_runner = &runner;
+    cfg.duty_host = &host;
+    cfg.peer_bus_host = &host;
+    cfg.clock_ms = [&] { return clock.now_ms(); };
+    broker::McpServer srv(std::move(cfg));
+
+    // Seat-bound RPC caller (session_id="0") resolves emma's continuing session natively and never touches runner.
+    broker::CallerContext emma_seat{"emma", "glenn", "robotgamedevelopers", true, "0", false, {}, {}, ""};
+    bool is_err = true;
+    int id = 100;
+    std::string text = call_named(srv, emma_seat, id++, "nexus_bus_send",
+                                  R"({"to":"rowan","subject":"native-check","body":"via BusDutyHost"})", is_err);
+    CHECK(!is_err && starts(text, "nx-" + std::to_string(e1) + "-"));
+    CHECK(runner.calls.empty());
+    CHECK(sink.delivered.size() == 1 && sink.delivered[0].to == r1);
+
+    // Malformed non-"0" session_id is still refused.
+    broker::CallerContext bad_sess = emma_seat;
+    bad_sess.session_id = "s-emma-bad";
+    text = call_named(srv, bad_sess, id++, "nexus_bus_send",
+                      R"({"to":"rowan","subject":"bad","body":"refused"})", is_err);
+    CHECK(is_err && text == "Ask from a configured nexus AI's conversation.");
+    CHECK(runner.calls.empty());
+
+    // Bridged non-bus helper tool on the same McpServer uses runner + nova_bin_dir.
+    text = call_named(srv, emma_seat, id++, "nexus_cairn", R"({"action":"index"})", is_err);
+    CHECK(!is_err && has(text, "HELPER_RAN:/opt/nova-helpers/bin/nova-cairn"));
+    CHECK(runner.calls.size() == 1 && runner.calls[0].program == "/opt/nova-helpers/bin/nova-cairn");
+}
+
 int main() {
     test_duty_through_broker_into_bus();
+    test_peer_bus_native_with_helper_bridge_enabled();
     std::printf("duty_bus_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
