@@ -2,6 +2,12 @@
 # On a v2 pull request closing (merged or not): that PR's queued and in-progress runs. On a push to v2: queued push runs
 # on older v2 commits, which the new merge supersedes. Never main, never a run on the pushed commit, never a run in
 # progress on v2. Linux fleet runner, stdlib Python, the run's own token with actions: write and nothing else.
+#
+# It runs on the nexus-build runners (vision's eight), which carry no pull request job, and never on nexus-pr: on
+# nexus-pr it waited in the queue it is there to shorten. On 2026-12-22, with every nexus-pr runner busy and over a
+# hundred runs queued, the push runs of this workflow started 3 to 5 minutes after the merge (10:03:50Z to 10:08:44Z,
+# 10:28:57Z to 10:32:45Z, 10:34:22Z to 10:39:06Z), and for those minutes the runs it would have cancelled took
+# runners. If nexus-build ever carries pull request jobs again, give this job a label of its own.
 
 name: cancel-stale
 
@@ -19,7 +25,7 @@ permissions:
 jobs:
   cancel:
     name: cancel-stale
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    runs-on: [self-hosted, nexus-build, Linux, X64]
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
