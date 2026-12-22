@@ -13,7 +13,7 @@
    for a closed session) is refused. Waits aimed at the primary land on the primary that is open.
    Row 3.8 (after commit): an edit commits first and becomes memory only after the commit. goalDisk, wakeDisk
    and stoppedDisk are the store's copies of the goal (a set_session_state field), the self-wake and the person's
-   stop; each edit has a refused twin (Failed*) that leaves memory and the store as they were. A commit whose
+   stop; each edit has a refused twin (a Failed action) that leaves memory and the store as they were. A commit whose
    outcome is uncertain (UncertainToggleGoal: the batch is durable, the caller is told failed) leaves memory behind
    the store, so the engine fails stop (storeFailed: it serves nothing) and FailStop reloads memory from the store,
    as v1 does (src/server/pass.h). A handover's bytes (hoGoal) are the old process's memory; the new engine reads
