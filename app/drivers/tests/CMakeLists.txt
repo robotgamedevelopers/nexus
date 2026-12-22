@@ -17,7 +17,29 @@ add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
 target_compile_options(app_drivers_grok_batch_walk PRIVATE ${app_drivers_test_warnings})
 
+# Muse's spawn calls' trace walk (models/MuseSpawnsTrace.tla).
+add_executable(app_drivers_muse_spawns_walk muse_spawns_walk.cpp)
+target_link_libraries(app_drivers_muse_spawns_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_spawns_walk PRIVATE ${app_drivers_test_warnings})
+
 if(APP_DRIVERS_TESTS)
+    # Muse's spawn calls (muse_spawns.h): a failed spawn's child, tied calls, the stuck line, through the adapter.
+    add_executable(app_drivers_muse_spawns_test muse_spawns_test.cpp)
+    target_link_libraries(app_drivers_muse_spawns_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_spawns_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_muse_spawns COMMAND app_drivers_muse_spawns_test)
+    set_tests_properties(app_drivers_muse_spawns PROPERTIES LABELS unit TIMEOUT 60)
+    # Each seed the trace checks run (models/CMakeLists.txt) reaches every case the passing trace must hold. Each runs
+    # in a directory of its own, where it writes its trace.
+    foreach(seed 1 2 3)
+        set(walk_dir ${CMAKE_CURRENT_BINARY_DIR}/muse_spawns_walk_reach_${seed})
+        file(MAKE_DIRECTORY ${walk_dir})
+        add_test(NAME app_drivers_muse_spawns_walk_reach_${seed}
+                 COMMAND app_drivers_muse_spawns_walk ${seed} 600 MuseSpawnsTraceData.tla --reach
+                 WORKING_DIRECTORY ${walk_dir})
+        set_tests_properties(app_drivers_muse_spawns_walk_reach_${seed} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+
     add_executable(muse_terminal_test muse_terminal_test.cpp)
     target_link_libraries(muse_terminal_test PRIVATE nexus_app_drivers)
     target_compile_options(muse_terminal_test PRIVATE ${app_drivers_test_warnings})

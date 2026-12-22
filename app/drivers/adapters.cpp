@@ -1818,8 +1818,17 @@ std::vector<std::string> HarnessAdapter::active_child_labels() const {
     std::vector<std::string> out;
     for (const auto& cid : child_order_) {
         if (out.size() >= proto::kMaxChildLabels) break;
+        if (muse_spawns_.is_stalled(cid)) continue;
         auto it = active_children_.find(cid);
         if (it != active_children_.end()) out.push_back(it->second);
+    }
+    return out;
+}
+
+std::vector<std::string> HarnessAdapter::active_child_ids() const {
+    std::vector<std::string> out;
+    for (const auto& cid : child_order_) {
+        if (active_children_.find(cid) != active_children_.end()) out.push_back(cid);
     }
     return out;
 }
@@ -1828,7 +1837,7 @@ std::vector<std::pair<std::string, std::string>> HarnessAdapter::active_child_ru
     std::vector<std::pair<std::string, std::string>> out;
     for (const auto& cid : child_order_) {
         if (out.size() >= proto::kMaxChildLabels) break;
-        if (active_children_.find(cid) == active_children_.end()) continue;
+        if (active_children_.find(cid) == active_children_.end() || muse_spawns_.is_stalled(cid)) continue;
         auto rit = child_runs_.find(cid);
         if (rit != child_runs_.end()) out.push_back(rit->second);
         else out.emplace_back("", "");
@@ -1850,7 +1859,10 @@ std::string HarnessAdapter::active_mcp_title() const {
 
 proto::ChildAgents HarnessAdapter::make_child_agents_msg(bool wake_required) const {
     proto::ChildAgents msg;
-    msg.count = static_cast<std::uint32_t>(active_children_.size());
+    // A child a failed Muse spawn plainly made is stalled: still known here, and no running child (muse_spawns.h).
+    std::size_t live = active_children_.size();
+    for (const auto& id : muse_spawns_.stalled()) live -= active_children_.count(id);
+    msg.count = static_cast<std::uint32_t>(live);
     msg.labels = active_child_labels();
     msg.wake_required = wake_required;
     const auto runs = active_child_runs();
@@ -3370,6 +3382,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         live = (cs == "accepted" || cs == "starting" || cs == "running" || cs == "closing");
                     }
                     if (live) {
+                        const bool first = active_children_.find(key) == active_children_.end();
                         std::string prev_lbl;
                         if (auto lit = active_children_.find(key); lit != active_children_.end()) prev_lbl = lit->second;
                         std::pair<std::string, std::string> prev_run{"", ""};
@@ -3386,11 +3399,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                              (rit == child_runs_.end()) ||
                                              (rit->second != clean_run);
                         record_child_start(key, lbl, run.first, run.second);
-                        if (changed) events_out.push_back(make_child_agents_msg());
-                    } else if (record_child_end(key)) {
-                        events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
+                        const std::string status =
+                            ikind == "subagent" ? item->get_str("controlStatus").value_or("") : std::string();
+                        const bool shown = muse_spawns_.child_seen(key, item->get_str("agentPath").value_or(""),
+                                                                   first, status);
+                        if (changed || shown) events_out.push_back(make_child_agents_msg());
+                    } else {
+                        (void)muse_spawns_.child_gone(key);
+                        if (record_child_end(key)) {
+                            events_out.push_back(
+                                make_child_agents_msg(active_children_.empty() && active_turn == 0));
+                        }
                     }
                 }
+            } else if (muse_spawns_.call_seen(method, *item)) {
+                events_out.push_back(make_child_agents_msg());
             }
         }
     } else if (method == "item/completed" && params && harness_ == Harness::Codex) {
@@ -3432,6 +3455,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const auto retry_status = muse_retry_status_;
             muse_retry_status_.reset();
             muse_open_items_.clear();
+            muse_spawns_.turn_ended();
             if (st == "failed") {
                 const auto* failure = params->get("error");
                 const auto* quota = failure ? failure->get("quota") : nullptr;

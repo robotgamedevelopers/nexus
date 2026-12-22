@@ -1,0 +1,458 @@
+// Drives the real C++ Muse adapter (app/drivers/adapters.cpp, Muse's items, with app/drivers/muse_spawns.h
+// MuseSpawns) with a seeded random walk, and writes its trace as a TLA+ module (MuseSpawnsTraceData.tla) for
+// models/MuseSpawnsTrace.tla, under which TLC checks the trace is a behaviour of models/MuseSpawns.tla. Ported from
+// v1's drivers/rpc/child_agents_walk.py and spawn_slots_walk.py (their Muse spawn calls and stuck session; main at
+// e83970d9a, #2149).
+//
+//   app_drivers_muse_spawns_walk <seed> <steps> <out.tla> [--faulty-<fault>] [--reach]
+//
+// The walk plays Muse (its spawn calls' items, started and answered: succeeded, failed, failed with the admission
+// conflict; its children's items: admitted, running, sent again unchanged, ended; a child's item late, after its call's
+// answer or in a later turn; a sub-agent's own child; turn/completed), as JSON lines fed to
+// HarnessAdapter::feed_vendor_line in order; the session manager (the turn it opens, and the stuck line it says into
+// it: muse_stuck_said); and the host's end (the adapter dropped and a new one made, as the session manager does when a
+// driver exits). Two task names, so calls of one name meet often.
+//
+// A pure function of its arguments: the random numbers come from the seed; no clock, no files but its output.
+//
+// Faults, each of which TLC must reject (models/witnesses/WMuseSpawns*.cfg are the same drivers in the model):
+// untied (no call is tied), forgot (only calls open at once are tied), crossed (calls of one turn are tied: v1 as
+// merged), twice (every spawn that fails with the conflict owes the line again), unseen (a new host owes the line at
+// its start). --reach exits 1 unless the walk reached each case the passing trace must hold (a tied call's failure, a
+// failure that stalls its child, an unchanged report of a stalled child, a child's item late in a later turn, a call
+// tied by a pending name alone, the stuck line said, a host ended after it was stuck).
+
+#include "adapters.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <fstream>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+
+constexpr int kPool = 100000;  // bounds the walk never reaches: children, calls, turns, hosts and steps
+const std::vector<std::string> kTasks = {"t1", "t2"};
+const std::string kNoRoot = "-";
+
+std::string q(const std::string& s) { return "\"" + s + "\""; }
+const char* b(bool v) { return v ? "TRUE" : "FALSE"; }
+
+template <class C>
+std::string set_of(const C& items) {
+    std::string out = "{";
+    bool first = true;
+    for (const auto& s : items) {
+        out += (first ? "" : ", ") + q(s);
+        first = false;
+    }
+    return out + "}";
+}
+
+// A JSON string literal (the walk's own text: letters, digits and the punctuation below).
+std::string js(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + "\"";
+}
+
+std::string notify(const std::string& method, const std::string& item) {
+    return R"({"jsonrpc":"2.0","method":")" + method + R"(","params":{"sessionId":"walk","item":)" + item + "}}";
+}
+
+struct Msg {
+    std::string kind, who, task;  // as models/MuseSpawns.tla Msg
+    bool conflict = false;
+    std::string line;             // the JSON line Muse writes
+};
+
+struct Call {
+    std::string state = "open", task;
+    bool failed = false;
+    int turn = 0;
+};
+
+struct Record {
+    std::string op, a, c, t;
+    bool w = false, ok = false, conflict = false;
+    bool open = false;
+    std::vector<std::string> known;
+    std::set<std::string> waiting, stalled, tied, pending, named;
+    std::map<std::string, MuseSpawns::Call> spawns;
+    std::uint32_t reported = 0;
+    std::string stuck;
+};
+
+std::string stuck_name(MuseSpawns::Stuck s) {
+    switch (s) {
+        case MuseSpawns::Stuck::No:
+            return "no";
+        case MuseSpawns::Stuck::Owed:
+            return "owed";
+        case MuseSpawns::Stuck::Said:
+            return "said";
+    }
+    return "?";
+}
+
+class Walk {
+public:
+    Walk(std::uint64_t seed, int steps, std::string faulty)
+        : rng_(seed), steps_(steps), faulty_(std::move(faulty)) {
+        new_host();
+    }
+
+    void run() {
+        for (int i = 0; i < steps_; ++i) step();
+    }
+
+    const std::vector<Record>& records() const { return records_; }
+    const std::map<std::string, int>& reached() const { return reached_; }
+    int agents() const { return next_agent_; }
+    int calls() const { return next_call_; }
+
+private:
+    MuseSpawns::Faults faults() const {
+        MuseSpawns::Faults f;
+        if (faulty_ == "untied") f.ties = MuseSpawns::Ties::None;
+        if (faulty_ == "forgot") f.ties = MuseSpawns::Ties::Open;
+        if (faulty_ == "crossed") f.ties = MuseSpawns::Ties::Turn;
+        f.every_conflict = faulty_ == "twice";
+        f.owed_at_start = faulty_ == "unseen";
+        return f;
+    }
+
+    void new_host() {
+        adapter_ = std::make_unique<HarnessAdapter>(Harness::Muse);
+        adapter_->set_muse_spawn_faults(faults());
+        in_turn_ = open_ = false;
+        calls_.clear();
+        maker_.clear();
+        life_.clear();
+        hq_.clear();
+        reported_ = 0;
+    }
+
+    template <class T>
+    const T& pick(const std::vector<T>& v) {
+        return v[std::uniform_int_distribution<std::size_t>(0, v.size() - 1)(rng_)];
+    }
+    bool chance(double p) { return std::uniform_real_distribution<double>(0, 1)(rng_) < p; }
+
+    bool made(const std::string& c) const {
+        for (const auto& [_, m] : maker_) {
+            if (m == c) return true;
+        }
+        return false;
+    }
+
+    std::vector<std::string> life_in(std::initializer_list<const char*> states) const {
+        std::vector<std::string> out;
+        for (const auto& [a, l] : life_) {
+            for (const char* s : states) {
+                if (l == s) out.push_back(a);
+            }
+        }
+        return out;
+    }
+
+    // Muse's item of child a, with its controlStatus.
+    std::string child_line(const std::string& method, const std::string& a, const std::string& status) const {
+        return notify(method, R"({"itemId":)" + js(a) + R"(,"kind":"subagent","status":"inProgress","agentPath":)" +
+                                  js(paths_.at(a)) + R"(,"subagentId":)" + js("subagent-" + a) +
+                                  R"(,"role":"worker","controlStatus":)" + js(status) + "}");
+    }
+
+    std::string call_item(const std::string& c, const std::string& status, const std::string& extra) const {
+        const std::string args = R"({"command_id":"spawn-)" + c + R"(","role":"worker","task_name":")" +
+                                 calls_.at(c).task + R"(","objective":"work"})";
+        return R"({"itemId":)" + js(c) + R"(,"kind":"toolCall","tool":"subagent_spawn","callId":)" +
+               js("call_" + c) + R"(,"status":)" + js(status) + R"(,"args":)" + js(args) + extra + "}";
+    }
+
+    void step() {
+        struct Choice {
+            std::string op;
+            double weight;
+        };
+        std::vector<Choice> choices;
+        std::vector<std::string> open_calls, makers, waiting_kids, runnable, alive;
+        for (const auto& [c, call] : calls_) {
+            if (call.state == "open") open_calls.push_back(c);
+            if ((call.state == "open" || call.state == "late") && !made(c)) makers.push_back(c);
+        }
+        for (const auto& a : life_in({"wait"})) {
+            waiting_kids.push_back(a);
+            const auto& m = maker_[a];
+            if (m == kNoRoot || !calls_[m].failed) runnable.push_back(a);
+        }
+        alive = life_in({"wait", "run"});
+        if (!open_ && !in_turn_) choices.push_back({"send", 3});
+        if (in_turn_) choices.push_back({"call", 4});
+        choices.push_back({"item", makers.empty() ? 0.3 : 4});
+        if (!open_calls.empty()) choices.push_back({"callend", 4});
+        if (!runnable.empty()) choices.push_back({"run", 1});
+        if (!waiting_kids.empty()) choices.push_back({"same", 1.5});
+        if (!alive.empty()) choices.push_back({"end", 0.6});
+        if (in_turn_) choices.push_back({"done", 1.2});
+        if (!hq_.empty()) choices.push_back({"read", 6});
+        if (open_ && adapter_->muse_stuck_owed()) choices.push_back({"tell", 2});
+        choices.push_back({"restart", faulty_ == "unseen" ? 0.6 : 0.25});
+        double total = 0;
+        for (const auto& c : choices) total += c.weight;
+        double x = std::uniform_real_distribution<double>(0, total)(rng_);
+        std::size_t k = 0;
+        for (; k + 1 < choices.size(); ++k) {
+            if (x < choices[k].weight) break;
+            x -= choices[k].weight;
+        }
+        Record r;
+        r.op = choices[k].op;
+        const std::string& op = r.op;
+        if (op == "send") {
+            ++turns_;
+            in_turn_ = open_ = true;
+        } else if (op == "call") {
+            const std::string c = "c" + std::to_string(++next_call_);
+            const std::string t = pick(kTasks);
+            calls_[c] = Call{"open", t, false, turns_};
+            hq_.push_back({"call", c, t, false, notify("item/started", call_item(c, "inProgress", ""))});
+            r.c = c;
+            r.t = t;
+        } else if (op == "item") {
+            const std::string a = "a" + std::to_string(++next_agent_);
+            const std::string c = (makers.empty() || chance(0.12)) ? kNoRoot : pick(makers);
+            std::string task;
+            if (c == kNoRoot) {
+                paths_[a] = "main/" + pick(kTasks) + "/" + std::to_string(next_agent_) + "/" + a;  // a child's own
+            } else {
+                Call& call = calls_[c];
+                task = call.task;
+                paths_[a] = "main/" + task + "/" + std::to_string(next_agent_);
+                if (call.turn != turns_) ++reached_["late-next-turn"];
+                if (call.state == "late") call.state = "over";
+            }
+            const bool w = (c != kNoRoot && calls_[c].failed) || chance(0.7);
+            maker_[a] = c;
+            life_[a] = w ? "wait" : "run";
+            hq_.push_back({w ? "wait" : "start", a, task, false,
+                           child_line("item/started", a, w ? "accepted" : "running")});
+            r.a = a;
+            r.c = c;
+            r.w = w;
+        } else if (op == "callend") {
+            const std::string c = pick(open_calls);
+            Call& call = calls_[c];
+            bool may_fail = true;
+            for (const auto& [a, m] : maker_) {
+                if (m == c && life_[a] != "wait") may_fail = false;
+            }
+            const bool ok = !may_fail || chance(0.4);
+            const bool conflict = !ok && chance(0.6);
+            call.state = made(c) ? "over" : "late";
+            call.failed = !ok;
+            std::string extra;
+            if (ok) {
+                extra = R"(,"visibleOutput":"{\"status\":\"accepted\"}")";
+            } else {
+                const std::string why = std::string("background task failed: ") +
+                                        (conflict ? std::string(kMuseAdmissionConflict) : "root_capacity_exhausted");
+                extra = R"(,"failureReason":)" + js(why) + R"(,"visibleOutput":)" + js("tool failed: " + why);
+            }
+            hq_.push_back({ok ? "callok" : "callfail", c, "", conflict,
+                           notify("item/completed", call_item(c, ok ? "completed" : "failed", extra))});
+            r.c = c;
+            r.ok = ok;
+            r.conflict = conflict;
+        } else if (op == "run") {
+            const std::string a = pick(runnable);
+            life_[a] = "run";
+            hq_.push_back({"start", a, "", false, child_line("item/updated", a, "running")});
+            r.a = a;
+        } else if (op == "same") {
+            const std::string a = pick(waiting_kids);
+            hq_.push_back({"wait", a, "", false, child_line("item/updated", a, "accepted")});
+            r.a = a;
+        } else if (op == "end") {
+            const std::string a = pick(alive);
+            life_[a] = "ended";
+            hq_.push_back({"end", a, "", false, child_line("item/updated", a, "resultReady")});
+            r.a = a;
+        } else if (op == "done") {
+            in_turn_ = false;
+            for (auto& [c, call] : calls_) {
+                if (call.state == "open") call.state = made(c) ? "over" : "late";
+            }
+            hq_.push_back({"done", "", "", false,
+                           R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"walk",)"
+                           R"("terminal":"completed"}})"});
+        } else if (op == "read") {
+            read();
+        } else if (op == "tell") {
+            adapter_->muse_stuck_said();
+            ++reached_["said"];
+        } else if (op == "restart") {
+            if (adapter_->muse_spawns().stuck() != MuseSpawns::Stuck::No) ++reached_["restart-after-stuck"];
+            ++hosts_;
+            new_host();
+        }
+        snapshot(r);
+        records_.push_back(std::move(r));
+    }
+
+    void read() {
+        const Msg m = hq_.front();
+        hq_.pop_front();
+        const MuseSpawns& s = adapter_->muse_spawns();
+        const bool was_stalled = s.is_stalled(m.who);
+        const bool was_tied = s.tied().count(m.who) != 0;
+        bool open_same = false;
+        for (const auto& [_, call] : s.calls()) open_same = open_same || call.task == m.task;
+        const auto stalled_before = s.stalled().size();
+        const auto stuck_before = s.stuck();
+        std::vector<proto::DriverMessage> events;
+        const Status st = adapter_->feed_vendor_line(m.line, open_ ? turns_ : 0, events);
+        if (!st.is_ok()) {
+            std::fprintf(stderr, "muse_spawns_walk: the adapter refused %s\n", m.line.c_str());
+            std::exit(1);
+        }
+        for (const auto& e : events) {
+            if (const auto* ca = std::get_if<proto::ChildAgents>(&e)) reported_ = ca->count;
+        }
+        if (m.kind == "done") open_ = false;
+        const MuseSpawns& after = adapter_->muse_spawns();
+        if (m.kind == "callfail" && was_tied) ++reached_["tied-fail"];
+        if (m.kind == "callfail" && after.stalled().size() > stalled_before) ++reached_["stall"];
+        if (m.kind == "wait" && was_stalled && after.is_stalled(m.who)) ++reached_["same-stalled"];
+        if (m.kind == "call" && after.tied().count(m.who) != 0 && !open_same) ++reached_["pending-tie"];
+        if (m.kind == "callfail" && m.conflict && stuck_before != MuseSpawns::Stuck::No) ++reached_["conflict-again"];
+    }
+
+    void snapshot(Record& r) const {
+        const MuseSpawns& s = adapter_->muse_spawns();
+        r.open = open_;
+        r.known = adapter_->active_child_ids();
+        r.waiting = s.waiting();
+        r.stalled = s.stalled();
+        r.tied = s.tied();
+        r.pending = s.pending();
+        r.named = s.named();
+        r.spawns = s.calls();
+        r.reported = reported_;
+        r.stuck = stuck_name(s.stuck());
+    }
+
+    std::mt19937_64 rng_;
+    int steps_;
+    std::string faulty_;
+    std::unique_ptr<HarnessAdapter> adapter_;
+    int turns_ = 0, hosts_ = 0, next_agent_ = 0, next_call_ = 0;
+    bool in_turn_ = false, open_ = false;
+    std::map<std::string, Call> calls_;
+    std::map<std::string, std::string> maker_, life_, paths_;
+    std::deque<Msg> hq_;
+    std::uint32_t reported_ = 0;
+    std::vector<Record> records_;
+    std::map<std::string, int> reached_;
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: %s <seed> <steps> <out.tla> [--faulty-<fault>] [--reach]\n", argv[0]);
+        return 2;
+    }
+    const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
+    const int steps = std::atoi(argv[2]);
+    const std::string out = argv[3];
+    std::string faulty;
+    bool reach = false;
+    static const std::set<std::string> kFaults = {"untied", "forgot", "crossed", "twice", "unseen"};
+    for (int i = 4; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg.rfind("--faulty-", 0) == 0 && kFaults.count(arg.substr(9))) {
+            faulty = arg.substr(9);
+        } else if (arg == "--reach") {
+            reach = true;
+        } else {
+            std::fprintf(stderr, "muse_spawns_walk: unknown argument %s\n", arg.c_str());
+            return 2;
+        }
+    }
+    Walk walk(seed, steps, faulty);
+    walk.run();
+
+    std::ofstream f(out);
+    f << "------------------------- MODULE MuseSpawnsTraceData -------------------------\n"
+         "\\* Written by app/drivers/tests/muse_spawns_walk.cpp: a trace of the C++ Muse adapter's spawn calls, for\n"
+         "\\* MuseSpawnsTrace.tla.\n"
+         "EXTENDS TLC\n";
+    std::vector<std::string> agents, calls;
+    for (int i = 1; i <= walk.agents(); ++i) agents.push_back("a" + std::to_string(i));
+    for (int i = 1; i <= walk.calls(); ++i) calls.push_back("c" + std::to_string(i));
+    f << "TraceAgents == " << set_of(agents) << "\nTraceCalls == " << set_of(calls) << "\nTraceTasks == "
+      << set_of(kTasks) << "\nTraceMaxTurn == " << kPool << "\nTraceMaxHosts == " << kPool
+      << "\nTraceMaxSteps == " << kPool << "\nTrace == <<\n";
+    const auto& recs = walk.records();
+    std::map<std::string, int> kinds;
+    for (std::size_t i = 0; i < recs.size(); ++i) {
+        const Record& r = recs[i];
+        std::string spawns = "{";
+        bool first = true;
+        for (const auto& [c, call] : r.spawns) {
+            spawns += (first ? "" : ", ") + std::string("[call |-> ") + q(c) + ", task |-> " + q(call.task) +
+                      ", items |-> " + set_of(call.items) + "]";
+            first = false;
+        }
+        spawns += "}";
+        f << "    [op |-> " << q(r.op) << ", a |-> " << q(r.a) << ", c |-> " << q(r.c) << ", t |-> " << q(r.t)
+          << ", w |-> " << b(r.w) << ", ok |-> " << b(r.ok) << ", conflict |-> " << b(r.conflict)
+          << ", open |-> " << b(r.open) << ", known |-> " << set_of(r.known) << ", waiting |-> " << set_of(r.waiting)
+          << ", stalled |-> " << set_of(r.stalled) << ", spawns |-> " << spawns << ", tied |-> " << set_of(r.tied)
+          << ", pending |-> " << set_of(r.pending) << ", named |-> " << set_of(r.named)
+          << ", reported |-> " << r.reported << ", stuck |-> " << q(r.stuck) << "]"
+          << (i + 1 < recs.size() ? ",\n" : "\n");
+        ++kinds[r.op];
+    }
+    f << ">>\n=============================================================================\n";
+    f.close();
+    std::printf("{\"faulty\": \"%s\", \"steps\": {", faulty.c_str());
+    bool first = true;
+    for (const auto& [k, n] : kinds) {
+        std::printf("%s\"%s\": %d", first ? "" : ", ", k.c_str(), n);
+        first = false;
+    }
+    std::printf("}, \"reached\": {");
+    first = true;
+    for (const auto& [k, n] : walk.reached()) {
+        std::printf("%s\"%s\": %d", first ? "" : ", ", k.c_str(), n);
+        first = false;
+    }
+    std::printf("}}\nrecords %zu\n", recs.size());
+    if (reach) {
+        int missing = 0;
+        for (const char* want : {"tied-fail", "stall", "same-stalled", "late-next-turn", "pending-tie", "said",
+                                 "restart-after-stuck"}) {
+            if (walk.reached().count(want) == 0) {
+                std::fprintf(stderr, "muse_spawns_walk: seed %llu did not reach %s\n",
+                             static_cast<unsigned long long>(seed), want);
+                ++missing;
+            }
+        }
+        if (missing != 0) return 1;
+    }
+    return 0;
+}

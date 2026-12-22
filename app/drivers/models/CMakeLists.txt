@@ -82,3 +82,23 @@ foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# Muse's spawn calls (app/drivers/muse_spawns.h), ported with v1's models (main e83970d9a, #2149): a failed spawn's
+# child is no running child, a failed call stalls only its own, and the stuck line is said once a host on a failure seen.
+app_drivers_tlc(app_drivers_tlc_muse_spawns MuseSpawns MuseSpawns.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_pair MuseSpawns MuseSpawnsPair.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_untied MuseSpawns witnesses/WMuseSpawnsUntied.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_forgot MuseSpawns witnesses/WMuseSpawnsForgot.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_crossed MuseSpawns witnesses/WMuseSpawnsCrossed.cfg invariant PROPERTY OwnChildOnly)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_twice MuseSpawns witnesses/WMuseSpawnsTwice.cfg invariant PROPERTY SaidOnce)
+app_drivers_tlc(app_drivers_tlc_muse_spawns_unseen MuseSpawns witnesses/WMuseSpawnsUnseen.cfg invariant PROPERTY SaidOnSight)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_muse_spawns_trace_${seed} MuseSpawnsTrace MuseSpawnsTrace.cfg pass
+                    WALK app_drivers_muse_spawns_walk DATA MuseSpawnsTraceData SEED ${seed} STEPS 600)
+endforeach()
+# Faulty C++ walks: the un-faulted model must reject each (TraceMatches).
+foreach(fault untied forgot crossed twice unseen)
+    app_drivers_tlc(app_drivers_tlc_muse_spawns_trace_faulty_${fault} MuseSpawnsTrace MuseSpawnsTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_muse_spawns_walk DATA MuseSpawnsTraceData SEED 1 STEPS 600 FAULTY ${fault})
+endforeach()

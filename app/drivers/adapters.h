@@ -5,6 +5,7 @@
 #include "meter.h"
 #include "protocol.h"
 #include "codex_images.h"
+#include "muse_spawns.h"
 #include "status.h"
 
 #include <cstdint>
@@ -179,6 +180,15 @@ public:
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
+    // Every child the adapter counts, in order, a stalled one among them (active_child_labels leaves those out).
+    std::vector<std::string> active_child_ids() const;
+
+    // Muse's spawn calls (muse_spawns.h, models/MuseSpawns.tla): a child a failed spawn plainly made is stalled, no
+    // running child; the stuck line this host owes the AI, which the session manager says into a turn it has open.
+    const MuseSpawns& muse_spawns() const { return muse_spawns_; }
+    void set_muse_spawn_faults(MuseSpawns::Faults faults) { muse_spawns_ = MuseSpawns(faults); }
+    bool muse_stuck_owed() const { return muse_spawns_.stuck() == MuseSpawns::Stuck::Owed; }
+    void muse_stuck_said() { muse_spawns_.stuck_said(); }
 
 private:
     struct AgyManageOp {
@@ -253,6 +263,7 @@ private:
     std::string muse_closed_turn_id_;
     std::optional<std::uint64_t> muse_retry_status_;
     std::set<std::string> muse_open_items_;
+    MuseSpawns muse_spawns_;
     std::optional<proto::Error> codex_error_notice_;
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
