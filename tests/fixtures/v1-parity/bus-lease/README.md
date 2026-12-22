@@ -1,15 +1,18 @@
 # v1 parity fixture: bus-lease (at-most-once delivery across the delivery lease)
 
-v1's behaviour (main `01058c7a`) for a message from one AI to another whose recipient's turn runs long, as data, for
+v1's behaviour (release v1.0.80, `6f6b54693`) for a message from one AI to another whose recipient's turn runs long, as data, for
 the v2 behaviour test in `tests/behaviour/v1-parity/bus-lease/`. It is the contract v2's `state.md` H3 breaks: in v2 a
 message the driver was given but has not confirmed is put back and given again once `BusOptions::pending_lease_ms`
 (600000 ms, `app/bus/bus.h:24`) has passed (`BusEngine::requeue_expired_pending_locked`, `app/bus/bus.cpp:552-562`,
 called from `dispatch_session` and `tick`, `app/bus/bus.cpp:1215` and `:1631`), and the first attempt's confirmation is then refused as
 `unknown_attempt` (`app/bus/bus.cpp:1428-1434`). v1 has no lease: time alone never gives a message again.
 
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
+
 Synthetic data only: AIs `alpha` (sender) and `beta` (recipient), invented subjects and bodies, a fake clock.
 
-## v1's rules, with the lines they come from (all at `01058c7a`)
+## v1's rules, with the lines they come from (all at `01058c7a`, the same at v1.0.80)
 
 1. A message written to the recipient's driver in a turn is delivered, and is never written again.
    `models/BusMail.tla:13-15` ("delivered  written to the driver in a turn ... Never written again"),

@@ -1,6 +1,6 @@
 # Set up nexus for your human
 
-> **Branch `v2` status:** `v2` does **not yet build an interactive app by default**, and the v2 fresh-Mac install/setup flow is still in progress (L4–L5 in [ROADMAP.md](ROADMAP.md)). See [Setting up nexus v2 on a fresh Mac](#setting-up-nexus-v2-on-a-fresh-mac-in-progress) below for the current `v2` build and explicit signing trust-root steps, or use branch `main` (v1) to install the interactive app today.
+> **Branch `v2` status:** `v2` is not ready for daily use. Its default build makes `Nexus.app` on macOS, but the live desktop checks with real providers and the v2 install are still open (gates 0 to 6 in [ROADMAP.md](ROADMAP.md#swap-v1-for-v2-the-fixes-required-in-order)). See [Setting up nexus v2 on a fresh Mac](#setting-up-nexus-v2-on-a-fresh-mac-in-progress) below for the current `v2` build and explicit signing trust-root steps, or use branch `main` (v1) to install nexus today.
 
 You are the AI the person already uses. Follow this page in the terminal you already have; the person never needs
 one. At the end nexus runs on this machine with one AI, you (your own harness and subscription), and the person does
@@ -20,8 +20,8 @@ If nexus is already installed and you want a newer build, use the [update proced
 ## Setting up nexus v2 on a fresh Mac (in progress)
 
 > **Truthful `v2` status:** `v2` is under active development toward the Patrick L1–L6 delivery milestones ([ROADMAP.md](ROADMAP.md)).
-> - **Implemented on `v2` today:** `core/` kernel targets, `app/` engine libraries, `scripts/` Starlark modules, explicit pinned app-signing (`nexus-core keygen`, `sign-app`, `trust-key`, `install --trusted-keys`, zero TOFU), and unit/mock-backed verification tests.
-> - **Still in progress (marked below):** Config-driven roster & owner identity (L2), live window-to-server `WindowSync` and real Claude/Codex CLI turns with sign-in (L3), real interactive `Nexus.app` window & hotkey overlay (L4), automated TCC reset/preflight & install audit fixes (L5b), and cold-start acceptance (L6).
+> - **Implemented on `v2` today:** `core/` kernel targets, `app/` engine libraries and `nexus-engine`, `scripts/` Starlark modules, `Nexus.app` (built by default on macOS), the roster and owner read from the state directory's `nexus-config/accounts.json` and `ais.json` (`app/engine/engine.cpp`), the window fed from the server through `WindowSync`, explicit pinned app-signing (`nexus-core keygen`, `sign-app`, `trust-key`, `install --trusted-keys`, zero TOFU), and unit/mock-backed verification tests.
+> - **Still open (marked below):** real Claude/Codex CLI turns with sign-in, checked live (every v2 driver test so far runs against scripted or fake vendor CLIs: [the live desktop checks](v2-desktop-acceptance.md#live-desktop)), the window and hotkey overlay at v1's behaviour (gate 4 of [ROADMAP.md](ROADMAP.md#swap-v1-for-v2-the-fixes-required-in-order)), automated TCC reset/preflight & install audit fixes (L5b), and cold-start acceptance (L6).
 
 ### 1. Prerequisites
 

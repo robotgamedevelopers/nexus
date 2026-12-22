@@ -5,7 +5,8 @@ PORTS row 34 (v1.0.22 to 1.0.25): "Command-L and `/load` open the standard selec
 `docs/ui-spec/07-cards-menus-bars-b.md` 7.17 (Load) and `07-cards-menus-bars-a.md` 7.10 (archive modal). Done check:
 `/load` and Command-L open the same selector; loading an archived session brings it back into the tab.
 
-Every expected value is v1's, read from main at `01058c7a` (`git show 01058c7a:<path>`). The data is invented (AI
+Every expected value is v1.0.80's (`6f6b54693`), read from main at `01058c7a` (`git show 01058c7a:<path>`), where
+the cited code is the same. The data is invented (AI
 `rowan`, sessions "first", "second", "third", "fourth", "Fix the CI", "Release notes"). Nothing secret, no credentials,
 no remote access, no roster or identity.
 
@@ -20,7 +21,7 @@ no remote access, no roster or identity.
 | #1045 | e28660c7a | Load is the standard selector (the model picker's), for the current AI only, wrapping |
 | #1052 | f6db6d072 | its heading reads "Load Session" |
 
-## Cases and where each comes from (paths at 01058c7a)
+## Cases and where each comes from (paths at 01058c7a, the same at v1.0.80)
 
 `cases.json` holds 35 cases plus the selection sound's values.
 
@@ -29,7 +30,8 @@ Keys (`keys`, K1-K5)
   `:1272-1273`.
 - K2, K3: the same lines: the binding is under `if state["tab"] == "ai"`, so terminal and sprint tabs leave it unbound.
 - K4: `window.star:1344`: `repeating_keys` is every `select_tab` chord only, so a held Command-L opens nothing more (and
-  `:855` "One step a press"). In v2's dispatcher that is the `noop` intent.
+  `:855` "One step a press"). At v1.0.80 (6ae51a5ae) `repeating_keys` is empty by default (`window.star:1346`), so no
+  chord repeats; Command-L still opens nothing more. In v2's dispatcher that is the `noop` intent.
 - K5: the Alt column of `docs/ui-spec/10-keys-behaviour-a.md` (Command-L / Alt-L), in v2's chord translation.
 
 Help row (`help_row`, H1): `window.star:79` (`(["/load"], "/load", "Load session")`), `:674`

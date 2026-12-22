@@ -4,10 +4,11 @@ Row 24 of the PORTS list (v1.0.66, PR #1316, merge 95cf7d0ab, change e0d6d181b; 
 v2 home: `app/bus/scheduler.cpp` / `app/bus/bus.cpp` (`BusEngine::tick` builds the wake's prompt with
 `format_wake_prompt`, `app/bus/codec.cpp`). Driven by `tests/behaviour/v1-parity/row-24/`.
 
-All text below is v1's at main 01058c7a; data is synthetic (AI `ada`, invented subjects, times from
+All text below is v1's at release v1.0.80 (`6f6b54693`), the same as at main 01058c7a, where the lines are
+cited; data is synthetic (AI `ada`, invented subjects, times from
 2026-12-01T18:00:00Z).
 
-## v1 rules the cases come from (main 01058c7a)
+## v1 rules the cases come from (main 01058c7a, the same at v1.0.80)
 
 - `src/sync/notes.h:142-147`: a one-shot wake is overdue when delivered at least `kOverdueMs` = 60 000 ms after its
   due time; a timer (`every` > 0) never is. `src/sync/notes.cpp:403` `overdue()`.

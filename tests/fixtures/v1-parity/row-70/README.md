@@ -1,6 +1,6 @@
 # v1 parity fixture: PORTS row 70 (renderer update library validation)
 
-PORTS row 70: v1.0.72, PR #1778 (main commit `7a0e67300`, read at main `01058c7a`). Behaviour: team-signed
+PORTS row 70: v1.0.72, PR #1778 (main commit `7a0e67300`, read at main `01058c7a`; the same at v1.0.80, `6f6b54693`). Behaviour: team-signed
 renderer updates require macOS library validation. The mapped CodeDirectory is checked before activation, and an
 unvalidated reload is refused. v2 home: A1 `app/runtime/loader.cpp` and `core/cmake/macos_signing.cmake`. Done
 check: a reload of a module signed by another team, or with validation off, is refused and the old module stays.
@@ -11,7 +11,7 @@ identity names. Nothing is signed and no keychain, certificate or key is read. S
 
 ## Files and the v1 source lines behind them
 
-All paths are `git show 01058c7a:<path>`.
+All paths are `git show 01058c7a:<path>`; the cited code is the same at release v1.0.80.
 
 - `reload-cases.tsv`: 9 cases, the reload gate's decision table. Sources:
   - `src/client_module_checks.h` 46-53 (`attemptModule`): a team build with no verified hash is refused before anything

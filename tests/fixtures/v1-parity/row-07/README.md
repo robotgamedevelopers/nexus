@@ -3,14 +3,14 @@
 Row 7 of PORTS.md (v1.0.72, #1747, roadmap `t-fn-parity-images`): Muse image delivery on prompts, steers and MCP
 results, with one typed input shared by turns and steers. v2 home: `app/drivers/adapters.cpp` (Muse `encode_steer`).
 
-Source: `main` at `01058c7a` (v1.0.73); the change is `6fce5a641` (#1747). All data is synthetic: two invented PNGs
+Source: release v1.0.80 (`6f6b54693`), lines at `main` `01058c7a` (v1.0.73); the change is `6fce5a641` (#1747). All data is synthetic: two invented PNGs
 (1x1 and 2x1, from `drivers/rpc/test_muse_images.py:16-19`), invented ids (`session`, `turn`, `/fixture/mcp`,
 `/work/answer`). Nothing secret, credential or remote.
 
 `cases.json` holds the images (base64, media type, extent) and six cases. `"@pixel"` / `"@pair"` in an expected value
 stand for that image's base64; `"<uuid7>"` means a fresh UUIDv7 that must be present (its value is not fixed).
 
-| case | v1 behaviour | v1 source (git show 01058c7a:...) |
+| case | v1 behaviour | v1 source (git show 01058c7a:...; the same at v1.0.80) |
 |---|---|---|
 | prompt-fresh | turn/start `input` = `[text(instructions+"\n\n")] + [text(prompt)] + [image parts]`; `displayText` = prompt; `commandId` | `drivers/rpc/nexus_rpc/backends.py:2815-2835` (muse_prompt), `:2803-2812` (muse_input, muse_image); test `drivers/rpc/test_muse_images.py:60-63` |
 | prompt-resumed | the same without the instructions part | `backends.py:2830-2831` (take_instructions); test `:61` |
