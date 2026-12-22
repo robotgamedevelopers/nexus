@@ -1113,6 +1113,24 @@ void test_session_meter_replication() {
     CHECK(rep->total_cached_tokens() == 96000);
     CHECK(rep->quota_windows.size() == 2 && rep->quota_windows[0].label == "Cloud Code");
     CHECK(rep->quota_windows[1].remaining_percent == 62);
+
+    // No usage known: the meter goes, from the store, memory and the window (v1 erases an empty
+    // SessionUsage, src/sync/hub.cpp:3312). Clearing what is not there is no error.
+    CHECK(engine.clear_session_meter(77).is_ok());
+    CHECK(!engine.meter_for(77).has_value());
+    CHECK(!store->get(sync_ns::kKindSessionMeter, "77").has_value());
+    CHECK(engine.clear_session_meter(77).is_ok());
+    pump(srv, win);
+    CHECK(!sync_ns::read_replicated_session_meter(win, 77).has_value());
+
+    // A closed session's meter goes too (v1 Hub drops a closed session's usage, src/sync/hub.cpp:719).
+    CHECK(engine.set_session_meter(meter).is_ok());
+    CHECK(store->get(sync_ns::kKindSessionMeter, "77").has_value());
+    CHECK(engine.close_session(77).is_ok());
+    CHECK(!engine.meter_for(77).has_value());
+    CHECK(!store->get(sync_ns::kKindSessionMeter, "77").has_value());
+    pump(srv, win);
+    CHECK(!sync_ns::read_replicated_session_meter(win, 77).has_value());
     srv.stop();
 }
 
