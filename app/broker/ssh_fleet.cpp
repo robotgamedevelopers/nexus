@@ -144,15 +144,17 @@ const SshHostEntry* find_ssh_host(const std::map<std::string, SshHostEntry>& hos
     return nullptr;
 }
 
-std::map<std::string, SshHostEntry> ssh_hosts_from_rows(const std::vector<FleetRow>& rows) {
+std::map<std::string, SshHostEntry> ssh_hosts_from_rows(const std::vector<FleetRow>& rows,
+                                                        std::map<std::string, std::string>* os_out) {
     std::map<std::string, SshHostEntry> out;
+    if (os_out != nullptr) os_out->clear();
     for (const FleetRow& row : rows) {
         if (row.name.empty() || out.count(row.name) != 0) continue;
         SshHostEntry e;
         e.host = row.name;
         e.address = row.address;
-        e.os = row.os;
         out.emplace(row.name, std::move(e));
+        if (os_out != nullptr) (*os_out)[row.name] = row.os;
     }
     return out;
 }

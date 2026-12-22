@@ -594,7 +594,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                                                     {}};
                     now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
                 } else {
-                    std::map<std::string, SshHostEntry> hosts = ssh_hosts_from_rows(snap.rows);
+                    std::map<std::string, std::string> os_by_name;
+                    std::map<std::string, SshHostEntry> hosts = ssh_hosts_from_rows(snap.rows, &os_by_name);
                     const SshHostEntry* entry = find_ssh_host(hosts, snap.host);
                     if (entry != nullptr && snap.here) {
                         const BrokerInfraResult refused{false, true, this_machine_words(snap.host), "ssh", snap.host,
@@ -602,6 +603,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                         now = make_tool_response(&request_id, tool_name, refused, caller, start_ms);
                     } else {
                         config_.directory.ssh_hosts = hosts;
+                        config_.directory.ssh_host_os = std::move(os_by_name);
                         default_policy_.set_ssh_hosts(std::move(hosts));
                         if (!snap.key_types.empty()) config_.directory.supported_ssh_key_algorithms = snap.key_types;
                         now = plan_and_run_broker_call(caller, tool_name, tool_args, request_id, start_ms, shared_reply);

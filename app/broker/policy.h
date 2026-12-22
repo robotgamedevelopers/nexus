@@ -31,8 +31,6 @@ struct SshHostEntry {
     std::string host_key_alias;
     std::string user_override;
     AccessDomain domain = AccessDomain::robotgamedevelopers;
-    // The registry record's os ("" when it names none): a non-admin AI has no login on a Darwin machine (row 1.12).
-    std::string os;
 };
 
 // The entry `host` names (v1 fleet_endpoint, row 1.12): the key itself, else an entry's name, `<name>.<tailnet>.ts.net`
@@ -91,6 +89,8 @@ struct BrokerDirectory {
     std::string config_sidecar;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
+    // Each ssh_hosts entry's registry os, by its name (row 1.12: a non-admin AI has no login on a Darwin machine).
+    std::map<std::string, std::string> ssh_host_os;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
     std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;

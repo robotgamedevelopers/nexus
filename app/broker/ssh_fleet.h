@@ -41,8 +41,9 @@ bool parse_fleet_rows(std::string_view json_text, std::vector<FleetRow>& rows, s
 bool fleet_host_matches(std::string_view host, std::string_view name, std::string_view address);
 
 // The SshHostEntry map the broker plans with: one entry per row, keyed by its name. Rows the registry holds twice
-// keep the first, as v1's first match does.
-std::map<std::string, SshHostEntry> ssh_hosts_from_rows(const std::vector<FleetRow>& rows);
+// keep the first, as v1's first match does. `os_out`, when given, gets each kept row's os by its name.
+std::map<std::string, SshHostEntry> ssh_hosts_from_rows(const std::vector<FleetRow>& rows,
+                                                        std::map<std::string, std::string>* os_out = nullptr);
 
 // v1 policy/ai_login.py ai_shell_login_refusal: why a non-admin AI has no shell login on the machine `name` (its
 // registry os `os`), or "".
