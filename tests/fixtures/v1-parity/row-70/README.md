@@ -27,7 +27,7 @@ All paths are `git show 01058c7a:<path>`.
     follows from the same lines: the file check applies without a team too.
   - `opens` and `activations` count `dlopen` and entry-point calls. On a refused team reload with validation off or no
     verified hash, nothing is opened.
-- `code-directory.tsv`: 73 cases for the bounded parse of the embedded signature that yields the primary SHA-256
+- `code-directory.tsv`: 72 cases for the bounded parse of the embedded signature that yields the primary SHA-256
   CodeDirectory, which is hashed and compared with the verified hash. Source: `src/client_module_checks.h` 21-43
   (`moduleDirectory`). The valid blob, the 64 truncations, `directory-size-past-blob` and `blob-length-past-bytes` are
   v1's `boundedSignature` test (`tests/model/reload_attempts_test.cpp` 105-121). The other five cases (wrong blob magic,

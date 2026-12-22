@@ -51,6 +51,6 @@ corpus, guarded by `tests/server/usage_card_test.cpp`), taken after the server's
 - The lookup itself (when it runs, the five-minute rule, the 20 s wait for a running lookup): v1 server timing, not
   the answer's text; v2 has no lookup helper. A port that adds one must keep `AGENTS.md:293`.
 - The driver-level `extra_usage` notice ("... is now using paid extra usage ...", `policy/rules/config.json:107`,
-  `src/server/driver_messages.cpp:45`): still in main 01058c7a, but Glenn ruled it out on 2026-12-12 ("I don't even
+  `src/server/driver_messages.cpp:45`): still in main 01058c7a, but the person ruled it out on 2026-12-12 ("I don't even
   want to see this in nexus"). It is not part of `/usage` and is not a parity target.
 - Window 0 (the limit mark a usage-limit stop leaves): its interplay with a running lookup is hub timing.
