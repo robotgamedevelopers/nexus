@@ -11,6 +11,7 @@ v1_parity_child_batch	15	v2 has not added the effort field v1.0.80 put on each t
 v1_parity_merge	0	v2 has no /merge.	4.15 (sp-slash-commands)
 v1_parity_notices	4	Notify and friend notices are not v1's.	1.6 (sp-bus-tools)
 v1_parity_own	0	nexus_own does not keep its ledger across restarts as v1 does.	1.9 (sp-own-ledger)
+v1_parity_peer_start_test	103	Another AI's message does not start a driver that is merely not running (never started, exited idle, crashed, out of credits with no reset time), the bus's holds are not fed from driver state, and a message it cannot deliver is tried again on every pass.	2.6 (sp-peer-start)
 v1_parity_reserve	0	nexus_reserve is not v1's helper. The broker's nova-reserve comes from this suite's directory, not the runner home, and the scripted commands still do not match.	1.5 (sp-helper-tools)
 v1_parity_restart	8	/restart is not v1's stop path then a fresh driver.	2.9 (sp-stop-restart)
 v1_parity_rough_edge_test	0	nexus_rough_edge is not ported.	1.8 (sp-tools-missing)
