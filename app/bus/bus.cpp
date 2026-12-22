@@ -1587,7 +1587,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             // Keep each session's next batch behind its unconfirmed batch. Do this
             // inside the CAS, without holding mu_ across deliver().
             for (const auto& m : st.messages) {
-                if (m.to_session == session_id && m.stage == MessageStage::TakenPending)
+                if (m.to_session == session_id && m.stage == MessageStage::TakenPending &&
+                    fault_ != BusFault::DispatchBehind)
                     return Status::Ok();
             }
 

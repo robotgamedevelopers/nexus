@@ -27,6 +27,7 @@ TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ Step(Trace[cursor'])
+         /\ BatchStep
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 

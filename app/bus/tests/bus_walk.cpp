@@ -84,6 +84,7 @@ int main(int argc, char** argv) {
         if (!reset_fault && args.faulty == "deliverwhileoff") eng->set_fault_for_test(BusFault::DeliverWhileOff);
         if (!reset_fault && args.faulty == "stackscheduled") eng->set_fault_for_test(BusFault::StackScheduled);
         if (!reset_fault && args.faulty == "migratedrop") eng->set_fault_for_test(BusFault::MigrateDrop);
+        if (!reset_fault && args.faulty == "dispatchbehind") eng->set_fault_for_test(BusFault::DispatchBehind);
         return eng;
     };
 
@@ -285,6 +286,13 @@ int main(int argc, char** argv) {
                     if (took == Took::Wrong) return 1;
                     // Behind an unconfirmed batch there is nothing to record, and the step is a filler.
                     if (took == Took::Batch) {
+                        // dispatchbehind's fault is a batch taken while the session still holds an unconfirmed one.
+                        if (args.faulty == "dispatchbehind" &&
+                            std::any_of(st.messages.begin(), st.messages.end(), [&](const BusMessage& m) {
+                                return m.to_session == sid && m.stage == MessageStage::TakenPending;
+                            })) {
+                            fault_reached = true;
+                        }
                         turn_open[sid] = true;
                         engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
                         if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {

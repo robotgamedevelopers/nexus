@@ -741,6 +741,32 @@ void test_concurrent_queued_fifo() {
           "FIFO same timestamp ordered by committed sequence");
 }
 
+// Negative control for "FIFO newer batch waits behind pending delivery" (AppBus.tla Mode "dispatchbehind"): with
+// the guard off, the same steps take a second batch while the first is unconfirmed, so the FIFO check above is not
+// vacuous.
+void test_fifo_dispatch_behind_fault() {
+    std::printf("-- fifo_dispatch_behind_fault\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    bus.set_fault_for_test(BusFault::DispatchBehind);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "FIFO fault init");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "FIFO fault roster");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("emma", from).ok && bus.open_session("rowan", to).ok, "FIFO fault sessions");
+    const auto send = [&](const char* body) {
+        return bus.send(SendRequest{from, {}, "rowan." + std::to_string(to), "fifo", body, {}, {}});
+    };
+    check(send("first").status.ok, "FIFO fault first queued");
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.dispatch_session(to).attempted_messages == 1, "FIFO fault first awaiting confirmation");
+    check(send("second").status.ok, "FIFO fault second queued");
+    check(bus.dispatch_session(to).attempted_messages == 1 && sink.delivered.size() == 2,
+          "fault witness: without the guard, a second batch is taken behind the unconfirmed one");
+}
+
 void test_reconcile_and_wake_failures() {
     std::printf("-- reconcile_and_wake_failures\n");
     MemoryStoreBackend store;
@@ -2016,6 +2042,7 @@ int main() {
     test_archive_during_delivery();
     test_copied_bus_restart();
     test_concurrent_queued_fifo();
+    test_fifo_dispatch_behind_fault();
     test_reconcile_and_wake_failures();
     test_scheduled_list_by_due_time();
     test_wake_schedule_bounds();

@@ -12,7 +12,7 @@ EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs
 
-Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop"}
+Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop", "dispatchbehind"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
@@ -41,11 +41,12 @@ VARIABLES
     archived,               \* [Tabs -> BOOLEAN], SessionEndpoint.archived
     closed,                 \* ghost SUBSET Tabs: closed and not since explicitly restored
     legacyBlob,             \* BOOLEAN: TRUE while legacy single-blob bus_state has not been migrated
-    lostOnMigrate           \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
+    lostOnMigrate,          \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
+    msgBatch                \* history [1..MaxMsgs -> 0..MaxMsgs]: the batch a message was last taken in (BatchStep)
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed, legacyBlob, lostOnMigrate>>
+          archived, closed, legacyBlob, lostOnMigrate, msgBatch>>
 tabVars == <<archived, closed, legacyBlob, lostOnMigrate>>
 migVars == <<legacyBlob, lostOnMigrate>>
 
@@ -67,6 +68,7 @@ TypeOK ==
     /\ closed \subseteq Tabs
     /\ legacyBlob \in BOOLEAN
     /\ lostOnMigrate \in BOOLEAN
+    /\ msgBatch \in [1..MaxMsgs -> 0..MaxMsgs]
 
 Init ==
     /\ duty = [a \in AIs |-> "on"]
@@ -87,6 +89,7 @@ Init ==
     /\ closed = {}
     /\ legacyBlob = TRUE
     /\ lostOnMigrate = FALSE
+    /\ msgBatch = [m \in 1..MaxMsgs |-> 0]
 
 SendClean(s) ==
     /\ msgCount < MaxMsgs
@@ -112,10 +115,16 @@ SendSecret(s) ==
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
                  midTurnDeliveredAvail, deliveredWhileOff>>
 
+\* The messages of session s taken in a batch whose turn is not yet confirmed (TakenPending).
+Unconfirmed(s) == {m \in 1..msgCount : msgTo[m] = s /\ msgState[m] = "pending"}
+
 DispatchSet(s, M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
     /\ \A m \in M : msgTo[m] = s /\ msgState[m] \in {"queued", "wake_failed"}
+    \* BusEngine::dispatch_session: "Keep each session's next batch behind its unconfirmed batch" (bus_test
+    \* "FIFO newer batch waits behind pending delivery"). Mode "dispatchbehind" is its reversed witness.
+    /\ (Unconfirmed(s) = {} \/ Mode = "dispatchbehind")
     /\ LET a == Owner[s]
            isOff == duty[a] = "off"
            isMidAvail == (duty[a] = "available" /\ turn[s])
@@ -295,9 +304,19 @@ MigrateLegacy ==
 
 Stutter == UNCHANGED vars
 
+\* msgBatch is a history variable: no action reads it, and the step that takes a batch names it, by its least
+\* message (two batches unconfirmed at once are disjoint, so their names differ). It is set here, beside Next,
+\* so that no action carries it: a message becomes pending only by being taken (DispatchSet).
+NewlyTaken == {m \in 1..MaxMsgs : msgState[m] # "pending" /\ msgState'[m] = "pending"}
+BatchStep ==
+    msgBatch' = IF NewlyTaken = {} THEN msgBatch
+                ELSE LET b == CHOOSE k \in NewlyTaken : \A j \in NewlyTaken : k <= j
+                     IN [m \in 1..MaxMsgs |-> IF m \in NewlyTaken THEN b ELSE msgBatch[m]]
+
 Next ==
     \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
+    \/ \E s \in Sessions, M \in SUBSET (1..MaxMsgs) : DispatchSet(s, M)
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
     \/ \E a \in AIs, k \in Keys : Schedule(a, k) \/ CancelScheduled(a, k)
     \/ \E n \in BoardNotes : BoardPost(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)
@@ -306,7 +325,7 @@ Next ==
     \/ Crash
     \/ Stutter
 
-Spec == Init /\ [][Next]_vars
+Spec == Init /\ [][Next /\ BatchStep]_vars
 
 NeverSilentlyLost == \A m \in 1..MaxMsgs : (m <= msgCount) => msgState[m] # "lost"
 OneTaker == \A n \in BoardNotes : Cardinality(boardTakers[n]) <= 1
@@ -318,5 +337,7 @@ OneTurnPerMessage == \A m \in 1..MaxMsgs : msgTurns[m] <= 1
 \* A session archived stays archived unless an explicit Restore: no close brings one back.
 ArchivedStaysArchived == \A t \in closed : archived[t]
 NoMessageLostOnMigrate == ~lostOnMigrate
+\* At most one unconfirmed batch per session: every message of a session awaiting confirmation was taken together.
+OneUnconfirmedBatch == \A s \in Sessions : \A m, k \in Unconfirmed(s) : msgBatch[m] = msgBatch[k]
 
 =============================================================================
