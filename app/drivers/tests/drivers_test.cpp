@@ -4284,6 +4284,69 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
             1, evs).is_ok());
         CHECK(agy.active_child_runs()[2] == std::make_pair(std::string("gemini-4-hydrogen"), std::string("medium")));
 
+#if !defined(_WIN32)
+        // Intermediate symlink at <account_home>/.gemini/antigravity-cli (even when brain/ itself is a real directory)
+        // must be refused by O_NOFOLLOW component walk!
+        {
+            const fs::path sym_home = btmp.path / "agy-acct-home";
+            const fs::path outside_cli = btmp.path / "outside-cli";
+            const fs::path outside_logs = outside_cli / "brain" / "cid-sym" / ".system_generated" / "logs";
+            fs::create_directories(sym_home / ".gemini");
+            fs::create_directories(outside_logs);
+            write_text_file(outside_logs / "transcript.jsonl",
+                            R"({"stepIndex":1,"type":"model","model":"gemini-4-neon-tiered-low"})" "\n");
+            fs::create_symlink(outside_cli, sym_home / ".gemini" / "antigravity-cli");
+
+            HarnessAdapter agy_sym(Harness::Antigravity);
+            AgentParentContext sctx;
+            sctx.model = "gemini-4-carbon";
+            sctx.effort = "high";
+            sctx.offered_models = {"gemini-4-neon", "gemini-4-carbon"};
+            sctx.account_home = sym_home.string();
+            sctx.brain_dir = (sym_home / ".gemini" / "antigravity-cli" / "brain").string();
+            agy_sym.set_agent_parent_context(std::move(sctx));
+            std::vector<proto::DriverMessage> sevs;
+            CHECK(agy_sym.feed_vendor_line(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"root"}})", 1, sevs).is_ok());
+
+            JsonValue::Object raw_in;
+            raw_in["Role"] = "SymProbe";
+            raw_in["TypeName"] = "nexus-worker";
+            JsonValue::Object u1, p1, r1;
+            u1["sessionUpdate"] = "tool_call";
+            u1["toolCallId"] = "sc1";
+            u1["name"] = "invoke_subagent";
+            u1["rawInput"] = JsonValue(raw_in);
+            u1["status"] = "in_progress";
+            p1["sessionId"] = "root";
+            p1["update"] = JsonValue(u1);
+            r1["jsonrpc"] = "2.0";
+            r1["method"] = "session/update";
+            r1["params"] = JsonValue(p1);
+            CHECK(agy_sym.feed_vendor_line(JsonValue(r1).dump(), 1, sevs).is_ok());
+
+            JsonValue::Object out_o;
+            out_o["conversationId"] = "cid-sym";
+            JsonValue::Object u2, p2, r2;
+            u2["sessionUpdate"] = "tool_call_update";
+            u2["toolCallId"] = "sc1";
+            u2["status"] = "completed";
+            u2["rawOutput"] = JsonValue(out_o).dump();
+            p2["sessionId"] = "root";
+            p2["update"] = JsonValue(u2);
+            r2["jsonrpc"] = "2.0";
+            r2["method"] = "session/update";
+            r2["params"] = JsonValue(p2);
+            CHECK(agy_sym.feed_vendor_line(JsonValue(r2).dump(), 1, sevs).is_ok());
+
+            CHECK(agy_sym.feed_vendor_line(
+                R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"usage_update","used":10,"size":100}}})",
+                1, sevs).is_ok());
+            // Transcript under symlinked antigravity-cli was NOT read; run keeps inherited carbon/high!
+            CHECK(agy_sym.active_child_runs().size() == 1);
+            CHECK(agy_sym.active_child_runs()[0] == std::make_pair(std::string("gemini-4-carbon"), std::string("high")));
+        }
+#endif
+
         // manage_subagents(list) marks cid-flash idle & adopts cid-adopted while preserving cid-flash's bound model/effort across parent switch.
         agy.set_parent_model_effort("gemini-4-neon", "low");
         CHECK(agy.feed_vendor_line(
@@ -6973,7 +7036,8 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
     // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
     const std::set<std::string> common = {
-        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
+        "BROWSER", "CARGO_HOME", "GOCACHE", "GOENV", "GOMODCACHE", "GOPATH", "HOME", "LANG", "PATH",
+        "PIP_CACHE_DIR", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
         "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
     };
@@ -8499,8 +8563,13 @@ int main(int argc, char** argv) {
                 CHECK(env_acct.at("TMPDIR") == want_acct_tmp);
                 CHECK(env_acct.at("TMPPREFIX") == want_acct_tmp + "/zsh");
                 CHECK(env_acct.at("PYTHONPYCACHEPREFIX") == want_acct_tmp + "/pycache");
-                CHECK(env_acct.at("GOCACHE") == want_acct_tmp + "/go-build");
-                CHECK(env_acct.at("npm_config_cache") == want_acct_tmp + "/npm");
+                CHECK(env_acct.at("GOCACHE") == "/srv/accounts/seat1/.cache/go-build");
+                CHECK(env_acct.at("GOPATH") == "/srv/accounts/seat1/.cache/go");
+                CHECK(env_acct.at("GOMODCACHE") == "/srv/accounts/seat1/.cache/go/pkg/mod");
+                CHECK(env_acct.at("GOENV") == "/srv/accounts/seat1/.cache/go/env");
+                CHECK(env_acct.at("CARGO_HOME") == "/srv/accounts/seat1/.cache/cargo");
+                CHECK(env_acct.at("PIP_CACHE_DIR") == "/srv/accounts/seat1/.cache/pip");
+                CHECK(env_acct.at("npm_config_cache") == "/srv/accounts/seat1/.cache/npm");
 
                 const auto env_wall_tmp = build_process_env(h, "", base, false, std::nullopt, "/srv/state/tmp/seat1");
                 CHECK(env_wall_tmp.at("TMPDIR") == "/srv/state/tmp/seat1");

@@ -600,9 +600,18 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
         env["TMPDIR"] = tmp_dir;
         env["TMPPREFIX"] = tmp_dir + "/zsh";
         env["PYTHONPYCACHEPREFIX"] = tmp_dir + "/pycache";
-        if (env.find("GOCACHE") == env.end()) env["GOCACHE"] = tmp_dir + "/go-build";
+    }
+    const std::string cache_dir =
+        !home.empty() ? (home + "/.cache") : (!tmp_dir.empty() ? (tmp_dir + "/cache") : std::string{});
+    if (!cache_dir.empty()) {
+        if (env.find("GOCACHE") == env.end()) env["GOCACHE"] = cache_dir + "/go-build";
+        if (env.find("GOPATH") == env.end()) env["GOPATH"] = cache_dir + "/go";
+        if (env.find("GOMODCACHE") == env.end()) env["GOMODCACHE"] = cache_dir + "/go/pkg/mod";
+        if (env.find("GOENV") == env.end()) env["GOENV"] = cache_dir + "/go/env";
+        if (env.find("CARGO_HOME") == env.end()) env["CARGO_HOME"] = cache_dir + "/cargo";
+        if (env.find("PIP_CACHE_DIR") == env.end()) env["PIP_CACHE_DIR"] = cache_dir + "/pip";
         if (env.find("npm_config_cache") == env.end() && env.find("NPM_CONFIG_CACHE") == env.end()) {
-            env["npm_config_cache"] = tmp_dir + "/npm";
+            env["npm_config_cache"] = cache_dir + "/npm";
         }
     }
     return env;

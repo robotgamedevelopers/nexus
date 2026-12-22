@@ -834,6 +834,49 @@ void run_unit_tests() {
         const std::string trunc_key = canonical_vault_secret_name(long_acc, long_what);
         CHECK(trunc_key.size() == 120);
         CHECK(trunc_key == canonical_vault_secret_name(long_acc, long_what + "extra"));
+
+        // Pairwise (account, what) vault key collisions:
+        // - Cross-boundary split ("a", "b-token") vs ("a-b", "token") -> ACCT_A_B_TOKEN
+        // - Same-account file fold ("acct", "oauth-token") vs ("acct", "oauth_token") -> ACCT_ACCT_OAUTH_TOKEN
+        // - 120-char truncation clash -> refused naming both paths without leaking secret values!
+        {
+            const auto make_sec = [](std::string acc, std::string what, std::string path, std::string_view val) {
+                V1SecretFile sf;
+                sf.account = std::move(acc);
+                sf.what = std::move(what);
+                sf.full_path = std::move(path);
+                sf.value.assign(val.begin(), val.end());
+                return sf;
+            };
+
+            std::vector<V1SecretFile> cross_pair;
+            cross_pair.push_back(make_sec("a", "b-token", "/v1/accounts/a/b-token", "SEC1"));
+            cross_pair.push_back(make_sec("a-b", "token", "/v1/accounts/a-b/token", "SEC2"));
+            const Status cs1 = check_vault_secret_names_distinct(cross_pair);
+            CHECK(cs1.code == StatusCode::Refused);
+            CHECK(cs1.message.find("accounts/a/b-token") != std::string::npos);
+            CHECK(cs1.message.find("accounts/a-b/token") != std::string::npos);
+            CHECK(cs1.message.find("SEC1") == std::string::npos && cs1.message.find("SEC2") == std::string::npos);
+
+            std::vector<V1SecretFile> same_acct_pair;
+            same_acct_pair.push_back(make_sec("acct", "oauth-token", "/v1/accounts/acct/oauth-token", "A"));
+            same_acct_pair.push_back(make_sec("acct", "oauth_token", "/v1/accounts/acct/oauth_token", "B"));
+            const Status cs2 = check_vault_secret_names_distinct(same_acct_pair);
+            CHECK(cs2.code == StatusCode::Refused);
+            CHECK(cs2.message.find("accounts/acct/oauth-token") != std::string::npos);
+            CHECK(cs2.message.find("accounts/acct/oauth_token") != std::string::npos);
+
+            std::vector<V1SecretFile> trunc_pair;
+            trunc_pair.push_back(make_sec(long_acc, long_what + "1", "/v1/1", "X"));
+            trunc_pair.push_back(make_sec(long_acc, long_what + "2", "/v1/2", "Y"));
+            const Status cs3 = check_vault_secret_names_distinct(trunc_pair);
+            CHECK(cs3.code == StatusCode::Refused);
+
+            std::vector<V1SecretFile> ok_pair;
+            ok_pair.push_back(make_sec("acct-1", "oauth-token", "/v1/accounts/acct-1/oauth-token", "A"));
+            ok_pair.push_back(make_sec("acct-2", "oauth-token", "/v1/accounts/acct-2/oauth-token", "B"));
+            CHECK(check_vault_secret_names_distinct(ok_pair).ok());
+        }
     }
     {
         // Non-40-hex SHA in sprint card -> corrupt

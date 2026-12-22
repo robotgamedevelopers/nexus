@@ -95,6 +95,15 @@ public:
                                                        drivers::Harness harness,
                                                        const std::string& seat_name);
 
+    // One-time upgrade copy of allow-listed vendor login files (Codex, Grok, Antigravity, Muse;
+    // never Claude) from an old shared accounts/<account> or harness/<driver>/<account> directory
+    // into the AI's per-AI harness/<driver>/<seat> home using O_NOFOLLOW + uid/regular-file/1MiB checks.
+    static void seed_harness_login_once(const std::string& state_dir,
+                                        const std::string& login_home,
+                                        drivers::Harness harness,
+                                        const std::string& account,
+                                        const std::string& dst_account_home);
+
 private:
     [[nodiscard]] core::platform::Status check_policy_state_dir_allowlist(const wall::WallPolicySpec& pspec,
                                                                           const std::string& c_path,

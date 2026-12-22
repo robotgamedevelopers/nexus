@@ -768,6 +768,7 @@ Status stage_secrets_into_a3_vault(const V1World& world,
                                    const std::string& vault_dir,
                                    HandoverCounts& counts) {
     using namespace nexus::app::vault;
+    if (Status cst = check_vault_secret_names_distinct(world.secrets); !cst.ok()) return cst;
     VaultStore vault(vault_dir);
     auto vst = vault.load();
     if (!vst.ok()) {
@@ -802,7 +803,12 @@ Status stage_secrets_into_a3_vault(const V1World& world,
     for (const V1SecretFile& sec : world.secrets) {
         const std::string seat = resolve_seat_for_account(world.registry, sec.account);
         const std::string key_name = canonical_vault_secret_name(sec.account, sec.what);
-        per_seat[seat].emplace(key_name, SecretBytes(sec.value.data(), sec.value.size()));
+        const auto [it_ins, inserted] =
+            per_seat[seat].emplace(key_name, SecretBytes(sec.value.data(), sec.value.size()));
+        (void)it_ins;
+        if (!inserted) {
+            return Status::Refused("duplicate vault secret key " + key_name + " for seat " + seat);
+        }
     }
 
     for (const auto& [seat, entries] : per_seat) {
@@ -1254,6 +1260,7 @@ HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
     }
 
     rep.status = stage_all_into_a2_store(world, *mem_store, rep.counts, "", /*write_disk_blobs=*/false);
+    if (rep.status.ok()) rep.status = check_vault_secret_names_distinct(world.secrets);
     if (rep.status.ok()) {
         rep.counts.vault_secrets = world.secrets.size();
         A2BusStoreBackend bus_backend(*mem_store);

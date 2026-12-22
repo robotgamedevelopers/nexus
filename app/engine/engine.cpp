@@ -1021,6 +1021,8 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
             config = std::move(completed);
         }
+        PlatformWallEnforcer::seed_harness_login_once(
+            state_dir, {}, config.harness, config.account, config.account_home);
         if (const auto created = manager.create_or_update_session(config); !created.is_ok()) {
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
         }

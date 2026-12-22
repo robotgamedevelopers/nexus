@@ -1582,6 +1582,287 @@ std::string PlatformWallEnforcer::seat_harness_home(const std::string& login_hom
     return canonical_clean(login_home) + "/.nexus/server/harness/" + hname + "/" + seat_name;
 }
 
+void PlatformWallEnforcer::seed_harness_login_once(const std::string& state_dir,
+                                                   const std::string& login_home,
+                                                   drivers::Harness harness,
+                                                   const std::string& account,
+                                                   const std::string& dst_account_home) {
+#if !defined(_WIN32)
+    std::vector<std::string> rel_dirs;
+    const char* leaf_file = nullptr;
+    switch (harness) {
+        case drivers::Harness::Codex:
+            rel_dirs = {".codex"};
+            leaf_file = "auth.json";
+            break;
+        case drivers::Harness::Grok:
+            rel_dirs = {".grok"};
+            leaf_file = "auth.json";
+            break;
+        case drivers::Harness::Antigravity:
+            rel_dirs = {".gemini", "antigravity-cli"};
+            leaf_file = "antigravity-oauth-token";
+            break;
+        case drivers::Harness::Muse:
+            rel_dirs = {".config", "muse"};
+            leaf_file = "auth.json";
+            break;
+        case drivers::Harness::Claude:
+        case drivers::Harness::Mock:
+            return;
+    }
+    if (leaf_file == nullptr || !is_valid_single_segment(account) || dst_account_home.empty() ||
+        dst_account_home[0] != '/') {
+        return;
+    }
+    const std::string drv_name(drivers::harness_name(harness));
+    if (!is_valid_single_segment(drv_name)) return;
+
+    const std::string eff_lh = !login_home.empty() ? canonical_clean(login_home) : resolve_os_login_home();
+    const std::string c_state = canonical_clean(state_dir);
+    const std::string c_dst = canonical_clean(dst_account_home);
+    if (c_dst.empty() || c_dst == "/") return;
+
+    // Verify dst_account_home is a managed harness/<driver>/<seat> path under state_dir or eff_lh.
+    std::string auto_parent;
+    std::vector<std::string> auto_segs;
+    auto match_managed = [&](const std::string& base_parent, const std::string& sub_name) -> bool {
+        if (base_parent.empty()) return false;
+        const std::string hroot = base_parent + "/" + sub_name;
+        const bool cf = detect_path_case_fold(c_dst) || detect_path_case_fold(base_parent);
+        if (!is_same_or_under(c_dst, hroot, cf)) return false;
+        const std::string f_dst = fold_macos_firmlink(c_dst);
+        const std::string f_hr = fold_macos_firmlink(hroot);
+        if (f_dst.size() <= f_hr.size() + 1) return false;
+        const std::string rel = f_dst.substr(f_hr.size() + 1);
+        const std::size_t sl = rel.find('/');
+        if (sl == std::string::npos || sl == 0 || sl + 1 >= rel.size() || rel.find('/', sl + 1) != std::string::npos) {
+            return false;
+        }
+        const std::string dseg = rel.substr(0, sl);
+        const std::string lseg = rel.substr(sl + 1);
+        if (!is_valid_single_segment(dseg) || !is_valid_single_segment(lseg)) return false;
+        const bool deq = cf ? (ascii_lower(dseg) == ascii_lower(drv_name)) : (dseg == drv_name);
+        if (!deq) return false;
+        auto_parent = base_parent;
+        auto_segs = {sub_name, dseg, lseg};
+        return true;
+    };
+    const bool managed =
+        match_managed(c_state, "harness") ||
+        (!c_state.empty() && match_managed(c_state + "/server", "harness")) ||
+        (!eff_lh.empty() && match_managed(eff_lh + "/.nexus/server", "harness")) ||
+        (!eff_lh.empty() && match_managed(eff_lh + "/.nexus", "harness"));
+    if (!managed) return;
+
+    int dflags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    dflags |= O_CLOEXEC;
+#endif
+    const uid_t me = ::geteuid();
+
+    // Check if .local/state/.v1-login-seeded already exists inside dst_account_home.
+    bool dst_exists = false;
+    {
+        struct stat dst_lst{};
+        if (::lstat(dst_account_home.c_str(), &dst_lst) == 0) {
+            if (S_ISLNK(dst_lst.st_mode) || !S_ISDIR(dst_lst.st_mode)) return;
+            dst_exists = true;
+            const int root_fd = ::open(dst_account_home.c_str(), dflags);
+            if (root_fd < 0) return;
+            struct stat rfst{};
+            if (::fstat(root_fd, &rfst) != 0 || !S_ISDIR(rfst.st_mode) || rfst.st_uid != me) {
+                ::close(root_fd);
+                return;
+            }
+            const int loc_fd = ::openat(root_fd, ".local", dflags);
+            ::close(root_fd);
+            if (loc_fd >= 0) {
+                struct stat lfst{};
+                const int st_fd = (::fstat(loc_fd, &lfst) == 0 && S_ISDIR(lfst.st_mode) && lfst.st_uid == me)
+                                      ? ::openat(loc_fd, "state", dflags)
+                                      : -1;
+                ::close(loc_fd);
+                if (st_fd >= 0) {
+                    struct stat sfst{};
+                    struct stat mfst{};
+                    const bool seeded = (::fstat(st_fd, &sfst) == 0 && S_ISDIR(sfst.st_mode) && sfst.st_uid == me &&
+                                         ::fstatat(st_fd, ".v1-login-seeded", &mfst, AT_SYMLINK_NOFOLLOW) == 0);
+                    ::close(st_fd);
+                    if (seeded) return;
+                }
+            }
+        }
+    }
+
+    auto read_owned_regular_nofollow = [&](const std::string& src_root, std::string& out_bytes) -> bool {
+        out_bytes.clear();
+        if (src_root.empty() || src_root[0] != '/') return false;
+        const std::string c_src = canonical_clean(src_root);
+        if (c_src.empty() || c_src == "/" ||
+            fold_wall_path(c_src, detect_path_case_fold(c_src)) ==
+                fold_wall_path(c_dst, detect_path_case_fold(c_dst))) {
+            return false;
+        }
+        struct stat rlst{};
+        if (::lstat(src_root.c_str(), &rlst) != 0 || S_ISLNK(rlst.st_mode) || !S_ISDIR(rlst.st_mode)) {
+            return false;
+        }
+        int cur_fd = ::open(src_root.c_str(), dflags);
+        if (cur_fd < 0) return false;
+        struct stat cfst{};
+        if (::fstat(cur_fd, &cfst) != 0 || !S_ISDIR(cfst.st_mode) || cfst.st_uid != me) {
+            ::close(cur_fd);
+            return false;
+        }
+        for (const std::string& part : rel_dirs) {
+            const int nxt = ::openat(cur_fd, part.c_str(), dflags);
+            ::close(cur_fd);
+            cur_fd = nxt;
+            if (cur_fd < 0) return false;
+            if (::fstat(cur_fd, &cfst) != 0 || !S_ISDIR(cfst.st_mode) || cfst.st_uid != me) {
+                ::close(cur_fd);
+                return false;
+            }
+        }
+        struct stat flst{};
+        if (::fstatat(cur_fd, leaf_file, &flst, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISREG(flst.st_mode) || flst.st_uid != me || flst.st_nlink != 1 ||
+            flst.st_size <= 0 || flst.st_size > 1048576) {
+            ::close(cur_fd);
+            return false;
+        }
+        int fflags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+#ifdef O_CLOEXEC
+        fflags |= O_CLOEXEC;
+#endif
+        const int ffd = ::openat(cur_fd, leaf_file, fflags);
+        ::close(cur_fd);
+        if (ffd < 0) return false;
+        struct stat ffst{};
+        if (::fstat(ffd, &ffst) != 0 || !S_ISREG(ffst.st_mode) || ffst.st_uid != me ||
+            ffst.st_nlink != 1 || ffst.st_dev != flst.st_dev || ffst.st_ino != flst.st_ino ||
+            ffst.st_size != flst.st_size) {
+            ::close(ffd);
+            return false;
+        }
+        out_bytes.resize(static_cast<std::size_t>(ffst.st_size));
+        std::size_t off = 0;
+        while (off < out_bytes.size()) {
+            const ssize_t nr = ::read(ffd, out_bytes.data() + off, out_bytes.size() - off);
+            if (nr < 0) {
+                if (errno == EINTR) continue;
+                ::close(ffd);
+                out_bytes.clear();
+                return false;
+            }
+            if (nr == 0) break;
+            off += static_cast<std::size_t>(nr);
+        }
+        ::close(ffd);
+        if (off != out_bytes.size()) {
+            out_bytes.clear();
+            return false;
+        }
+        return true;
+    };
+
+    std::vector<std::string> candidates;
+    if (!c_state.empty()) {
+        candidates.push_back(c_state + "/harness/" + drv_name + "/" + account);
+        candidates.push_back(c_state + "/accounts/" + account);
+    }
+    if (!eff_lh.empty() && eff_lh != "/") {
+        candidates.push_back(eff_lh + "/.nexus/server/harness/" + drv_name + "/" + account);
+        candidates.push_back(eff_lh + "/.nexus/server/accounts/" + account);
+        candidates.push_back(eff_lh + "/.nexus/accounts/" + account);
+    }
+
+    std::string login_bytes;
+    bool found_login = false;
+    for (const std::string& cand : candidates) {
+        if (read_owned_regular_nofollow(cand, login_bytes)) {
+            found_login = true;
+            break;
+        }
+    }
+    if (!found_login && !dst_exists) return;
+
+    if (!dst_exists) {
+        struct stat pst{};
+        if (auto_parent.empty() || ::lstat(auto_parent.c_str(), &pst) != 0 || !S_ISDIR(pst.st_mode)) return;
+        std::string cur = auto_parent;
+        for (const std::string& seg : auto_segs) {
+            std::string next;
+            if (!ensure_owned_0700_subdir(cur, seg, false, next).ok()) return;
+            cur = std::move(next);
+        }
+    }
+    if (!verify_real_dir_nofol(dst_account_home, false).ok()) return;
+    const std::string dst_canon = canonical_clean(dst_account_home);
+
+    auto write_excl_0600 = [&](const std::string& dir_path, const char* fname, std::string_view content) {
+        const int dfd = ::open(dir_path.c_str(), dflags);
+        if (dfd < 0) return;
+        int wflags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+        wflags |= O_CLOEXEC;
+#endif
+        const int wfd = ::openat(dfd, fname, wflags, 0600);
+        if (wfd >= 0) {
+            std::size_t off = 0;
+            bool ok = true;
+            while (off < content.size()) {
+                const ssize_t nw = ::write(wfd, content.data() + off, content.size() - off);
+                if (nw < 0) {
+                    if (errno == EINTR) continue;
+                    ok = false;
+                    break;
+                }
+                off += static_cast<std::size_t>(nw);
+            }
+            if (ok) {
+                (void)::fsync(wfd);
+                ::close(wfd);
+                (void)::fsync(dfd);
+            } else {
+                ::close(wfd);
+                (void)::unlinkat(dfd, fname, 0);
+            }
+        }
+        ::close(dfd);
+    };
+
+    if (found_login) {
+        std::string cur_dir = dst_canon;
+        bool dirs_ok = true;
+        for (const std::string& part : rel_dirs) {
+            std::string next_dir;
+            if (!ensure_owned_0700_subdir(cur_dir, part, false, next_dir).ok()) {
+                dirs_ok = false;
+                break;
+            }
+            cur_dir = std::move(next_dir);
+        }
+        if (dirs_ok) {
+            write_excl_0600(cur_dir, leaf_file, login_bytes);
+        }
+    }
+
+    std::string loc_canon, state_canon;
+    if (ensure_owned_0700_subdir(dst_canon, ".local", false, loc_canon).ok() &&
+        ensure_owned_0700_subdir(loc_canon, "state", false, state_canon).ok()) {
+        write_excl_0600(state_canon, ".v1-login-seeded", "1\n");
+    }
+#else
+    (void)state_dir;
+    (void)login_home;
+    (void)harness;
+    (void)account;
+    (void)dst_account_home;
+#endif
+}
+
 drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& scfg,
                                                   const drivers::HarnessLaunchOptions& lopts,
                                                   std::vector<std::string>& argv,
@@ -1859,6 +2140,9 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
             case drivers::Harness::Mock:
                 break;
         }
+        if (matched_managed_home && !scfg.account.empty()) {
+            seed_harness_login_once(state_dir_, pspec.login_home, scfg.harness, scfg.account, c_acct);
+        }
 #else
         (void)exp_acct_unres;
         (void)auto_parent_root;
@@ -1871,12 +2155,23 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         (*driver_env)["TMPDIR"] = pspec.tmp_dir;
         (*driver_env)["TMPPREFIX"] = pspec.tmp_dir + "/zsh";
         (*driver_env)["PYTHONPYCACHEPREFIX"] = pspec.tmp_dir + "/pycache";
-        if (driver_env->find("GOCACHE") == driver_env->end()) {
-            (*driver_env)["GOCACHE"] = pspec.tmp_dir + "/go-build";
+        const std::string fallback_cache = pspec.tmp_dir + "/cache";
+        if (driver_env->find("XDG_CACHE_HOME") == driver_env->end()) {
+            (*driver_env)["XDG_CACHE_HOME"] = fallback_cache;
+        }
+        if (driver_env->find("GOCACHE") == driver_env->end()) (*driver_env)["GOCACHE"] = fallback_cache + "/go-build";
+        if (driver_env->find("GOPATH") == driver_env->end()) (*driver_env)["GOPATH"] = fallback_cache + "/go";
+        if (driver_env->find("GOMODCACHE") == driver_env->end()) {
+            (*driver_env)["GOMODCACHE"] = fallback_cache + "/go/pkg/mod";
+        }
+        if (driver_env->find("GOENV") == driver_env->end()) (*driver_env)["GOENV"] = fallback_cache + "/go/env";
+        if (driver_env->find("CARGO_HOME") == driver_env->end()) (*driver_env)["CARGO_HOME"] = fallback_cache + "/cargo";
+        if (driver_env->find("PIP_CACHE_DIR") == driver_env->end()) {
+            (*driver_env)["PIP_CACHE_DIR"] = fallback_cache + "/pip";
         }
         if (driver_env->find("npm_config_cache") == driver_env->end() &&
             driver_env->find("NPM_CONFIG_CACHE") == driver_env->end()) {
-            (*driver_env)["npm_config_cache"] = pspec.tmp_dir + "/npm";
+            (*driver_env)["npm_config_cache"] = fallback_cache + "/npm";
         }
     }
     pspec.deny_dirs = scfg.keep_out;

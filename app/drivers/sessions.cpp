@@ -691,6 +691,7 @@ void DriverSessionManager::configure_adapter_context(Runtime& rt) {
     ctx.model = rt.snap.config.model;
     ctx.effort = rt.snap.config.effort;
     if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
+        ctx.account_home = rt.snap.config.account_home;
         ctx.brain_dir = rt.snap.config.account_home + "/.gemini/antigravity-cli/brain";
     }
     rt.adapter->set_agent_parent_context(std::move(ctx));

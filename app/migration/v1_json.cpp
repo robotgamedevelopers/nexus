@@ -720,6 +720,22 @@ std::string canonical_vault_secret_name(std::string_view account, std::string_vi
     return out;
 }
 
+Status check_vault_secret_names_distinct(const std::vector<V1SecretFile>& secrets) {
+    std::map<std::string, std::string> first;
+    for (const V1SecretFile& sec : secrets) {
+        const std::string key = canonical_vault_secret_name(sec.account, sec.what);
+        const std::string here = "accounts/" + sec.account + "/" + sec.what;
+        const auto [it, fresh] = first.emplace(key, here);
+        if (!fresh) {
+            return Status::Refused(
+                "v1 secrets " + it->second + " and " + here + " both map to vault key " + key +
+                    ", and one would be overwritten",
+                "rename one account or secret file in v1 so their folded vault names are distinct");
+        }
+    }
+    return Status::Ok();
+}
+
 Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
     std::map<std::string, const V1Account*> acc_map;
     std::map<std::string, std::string> acc_folded_to_name;

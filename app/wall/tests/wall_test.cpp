@@ -1763,7 +1763,9 @@ int main(int argc, char** argv) {
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/tmp");
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.claude");
         fs::create_directories(mroot / ".nexus/server/harness/claude/emma/.config/claude");
-        fs::create_directories(mroot / ".nexus/harness/claude/emma");
+        fs::create_directories(mroot / ".nexus/harness/claude/emma/tmp");
+        fs::create_directories(mroot / ".nexus/harness/claude/emma/.claude");
+        fs::create_directories(mroot / ".nexus/harness/claude/emma/.config/claude");
         fs::create_directories(mroot / ".nexus/server/harness/claude/acct1");
         fs::create_directories(mroot / ".nexus/server/harness/claude/other");
         fs::create_directories(mroot / ".nexus/server/harness/claude/rowan");
@@ -1945,15 +1947,56 @@ int main(int argc, char** argv) {
                 const WallPlan pl = build_plan(s, lin);
                 CHECK(pl.ok());
 
-                const std::size_t carve_w = pm.darwin.profile_text.rfind("(allow file-read* file-write* (subpath (param \"WRITE");
-                const std::size_t unlink_d = pm.darwin.profile_text.rfind("(deny file-write-unlink (literal (param \"WRITE");
+                const std::string c_oa = fs::weakly_canonical(valid_oa).generic_string();
+                std::string home_write_param;
+                bool saw_hs_tmp = false;
+                bool saw_hs_claude = false;
+                bool saw_hs_cfg_claude = false;
+                bool saw_hs_cfg_root = false;
+                for (const std::string& kv : pm.darwin.params) {
+                    if (kv.rfind("WRITE", 0) == 0) {
+                        const std::size_t eq = kv.find('=');
+                        if (eq != std::string::npos && kv.substr(eq + 1) == c_oa) {
+                            home_write_param = kv.substr(0, eq);
+                        }
+                    } else if (kv.rfind("HOMESUB", 0) == 0) {
+                        const std::size_t eq = kv.find('=');
+                        if (eq == std::string::npos) continue;
+                        const std::string hname = kv.substr(0, eq);
+                        const std::string hval = kv.substr(eq + 1);
+                        if (hval == c_oa + "/tmp") saw_hs_tmp = true;
+                        if (hval == c_oa + "/.claude") saw_hs_claude = true;
+                        if (hval == c_oa + "/.config/claude") saw_hs_cfg_claude = true;
+                        if (hval == c_oa + "/.config") saw_hs_cfg_root = true;
+                        CHECK(pm.darwin.profile_text.find(
+                                  "(allow file-read* file-write* (subpath (param \"" + hname + "\")))") !=
+                              std::string::npos);
+                        CHECK(pm.darwin.profile_text.find(
+                                  "(deny file-write-unlink (literal (param \"" + hname + "\")))") !=
+                              std::string::npos);
+                    }
+                }
+                CHECK(!home_write_param.empty());
+                // macOS Seatbelt matches Linux: driver home root is read-only (NEVER file-write*),
+                // .config root has no write grant, and only pre-created vendor subdirs get HOMESUB file-write*!
+                CHECK(pm.darwin.profile_text.find(
+                          "(allow file-read* (subpath (param \"" + home_write_param + "\")))") !=
+                      std::string::npos);
+                CHECK(pm.darwin.profile_text.find(
+                          "(allow file-read* file-write* (subpath (param \"" + home_write_param + "\")))") ==
+                      std::string::npos);
+                CHECK(saw_hs_tmp && saw_hs_claude && saw_hs_cfg_claude && !saw_hs_cfg_root);
+
+                const std::size_t hs_w =
+                    pm.darwin.profile_text.rfind("(allow file-read* file-write* (subpath (param \"HOMESUB");
+                const std::size_t unlink_d =
+                    pm.darwin.profile_text.rfind("(deny file-write-unlink (literal (param \"HOMESUB");
                 const std::size_t acct_d = pm.darwin.profile_text.rfind("ACCTDENY");
-                CHECK(carve_w != std::string::npos && unlink_d != std::string::npos && acct_d != std::string::npos);
-                CHECK(carve_w < unlink_d);
+                CHECK(hs_w != std::string::npos && unlink_d != std::string::npos && acct_d != std::string::npos);
+                CHECK(hs_w < unlink_d);
                 CHECK(unlink_d < acct_d);
 
                 if (valid_oa == mroot / ".nexus/server/harness/claude/emma") {
-                    const std::string c_oa = fs::weakly_canonical(valid_oa).generic_string();
                     bool saw_ro_root = false;
                     bool saw_rw_root = false;
                     bool saw_rw_claude = false;

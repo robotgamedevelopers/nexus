@@ -2191,6 +2191,46 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     if (observer != nullptr) observer->on_step(WallStep::preflight, &plan);
 
     // 11. Build OS-specific kernel plan even for pure cross-OS unit verification.
+    // On both macOS Seatbelt and Linux Landlock, a driver's own_account_home / own_harness_home root
+    // and its .config directory stay read-only while only verified non-symlink vendor subdirectories
+    // receive write access (preventing folder swaps, .SSH case-fold creation, and self-DoS).
+    const std::string r_ai_home_split = spec.ai_home.empty() ? std::string{} : real_if_exists(spec.ai_home);
+    auto is_protected_driver_home = [&](const std::string& wd) -> bool {
+        if (wd.empty() || eq_os_path(wd, r_ai_home_split)) return false;
+        const std::string wd_cmp = (host.os == TargetOS::macos) ? fold_firmlink(wd) : wd;
+        for (const std::string& oa : own_account_forms) {
+            if (eq_os_path(wd_cmp, oa)) return true;
+        }
+        for (const std::string& oh : own_harness_forms) {
+            if (eq_os_path(wd_cmp, oh)) return true;
+        }
+        return false;
+    };
+    auto collect_driver_home_writable_subdirs = [](const std::string& wd) -> std::vector<std::string> {
+        auto is_real_non_symlink_dir = [](const std::string& dir_path) -> bool {
+#if !defined(_WIN32)
+            struct stat st{};
+            return ::lstat(dir_path.c_str(), &st) == 0 && !S_ISLNK(st.st_mode) && S_ISDIR(st.st_mode);
+#else
+            return exists_dir(dir_path);
+#endif
+        };
+        std::vector<std::string> out;
+        for (const char* sub : {"/tmp", "/.cache", "/.local", "/room",
+                                "/.claude", "/.codex", "/.gemini", "/.grok"}) {
+            const std::string sp = wd + sub;
+            if (is_real_non_symlink_dir(sp)) out.push_back(sp);
+        }
+        const std::string cfg_root = wd + "/.config";
+        if (is_real_non_symlink_dir(cfg_root)) {
+            for (const char* csub : {"/claude", "/codex", "/antigravity", "/gemini", "/grok", "/muse"}) {
+                const std::string csp = cfg_root + csub;
+                if (is_real_non_symlink_dir(csp)) out.push_back(csp);
+            }
+        }
+        return out;
+    };
+
     if (!plan.unwalled && host.os == TargetOS::macos) {
         std::ostringstream sb;
         sb << "(version 1)\n(deny default (with no-report))\n"
@@ -2245,13 +2285,32 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 sb << "(allow file-read* (literal \"" << lk << "\"))\n";
             }
         }
+        struct DarwinHomeSub {
+            std::size_t idx = 0;
+            std::size_t parent_write_idx = 0;
+            std::string path;
+        };
+        std::vector<DarwinHomeSub> darwin_home_subs;
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
-            if (sbpl_path_ok(plan.write_dirs[i], "write dir")) {
+            if (!sbpl_path_ok(plan.write_dirs[i], "write dir")) continue;
+            plan.darwin.params.push_back("WRITE" + std::to_string(i) + "=" + plan.write_dirs[i]);
+            if (is_protected_driver_home(plan.write_dirs[i])) {
+                sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n";
+                for (const std::string& sub : collect_driver_home_writable_subdirs(plan.write_dirs[i])) {
+                    if (!sbpl_path_ok(sub, "driver home write subdir")) continue;
+                    const std::size_t k = darwin_home_subs.size();
+                    darwin_home_subs.push_back({k, i, sub});
+                    plan.darwin.params.push_back("HOMESUB" + std::to_string(k) + "=" + sub);
+                    sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << k << "\")))\n";
+                    if (!plan.no_unix_in_writes) {
+                        sb << "(allow network-outbound (subpath (param \"HOMESUB" << k << "\")))\n";
+                    }
+                }
+            } else {
                 sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n";
                 if (!plan.no_unix_in_writes) {
                     sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
                 }
-                plan.darwin.params.push_back("WRITE" + std::to_string(i) + "=" + plan.write_dirs[i]);
             }
         }
         sb << "(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n";
@@ -2297,13 +2356,24 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
             if (is_nexus_server_carveout(plan.write_dirs[i], false) && !under_non_implicit_deny(plan.write_dirs[i])) {
-                sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n";
-                if (!plan.no_unix_in_writes) {
-                    sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
+                if (is_protected_driver_home(plan.write_dirs[i])) {
+                    sb << "(allow file-read* (subpath (param \"WRITE" << i << "\")))\n";
+                    for (const DarwinHomeSub& hs : darwin_home_subs) {
+                        if (hs.parent_write_idx != i || under_non_implicit_deny(hs.path)) continue;
+                        sb << "(allow file-read* file-write* (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
+                        if (!plan.no_unix_in_writes) {
+                            sb << "(allow network-outbound (subpath (param \"HOMESUB" << hs.idx << "\")))\n";
+                        }
+                    }
+                } else {
+                    sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n";
+                    if (!plan.no_unix_in_writes) {
+                        sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
+                    }
                 }
             }
         }
-        // 3) Deny unlink on every write grant root (including re-allowed carve-out write roots).
+        // 3) Deny unlink/rename on every write grant root and every driver home writable subdir root.
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
             if (sbpl_path_ok(plan.write_dirs[i], "write dir")) {
                 sb << "(deny file-write-unlink (literal (param \"WRITE" << i << "\")))\n";
@@ -2311,6 +2381,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 if (folded != plan.write_dirs[i] && sbpl_path_ok(folded, "write dir")) {
                     sb << "(deny file-write-unlink (literal \"" << folded << "\"))\n";
                 }
+            }
+        }
+        for (const DarwinHomeSub& hs : darwin_home_subs) {
+            sb << "(deny file-write-unlink (literal (param \"HOMESUB" << hs.idx << "\")))\n";
+            const std::string folded = fold_firmlink(hs.path);
+            if (folded != hs.path && sbpl_path_ok(folded, "driver home write subdir")) {
+                sb << "(deny file-write-unlink (literal \"" << folded << "\"))\n";
             }
         }
         // 4) Emit all non-implicit denies and defense-in-depth account-home secret subpaths LAST.
@@ -2429,48 +2506,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.linux_plan.rules.push_back({wf, file_mask, false});
         }
         plan.linux_plan.rules.push_back({"/dev/shm", plan.linux_plan.handled_fs & ~kFsReadDir, false});
-        const std::string r_ai_linux = spec.ai_home.empty() ? std::string{} : real_if_exists(spec.ai_home);
-        auto is_protected_driver_home_linux = [&](const std::string& wd) -> bool {
-            if (wd.empty() || wd == r_ai_linux) return false;
-            for (const std::string& oa : own_account_forms) {
-                if (wd == oa) return true;
-            }
-            for (const std::string& oh : own_harness_forms) {
-                if (wd == oh) return true;
-            }
-            return false;
-        };
-        auto is_real_non_symlink_dir = [](const std::string& dir_path) -> bool {
-#if !defined(_WIN32)
-            struct stat st{};
-            return ::lstat(dir_path.c_str(), &st) == 0 && !S_ISLNK(st.st_mode) && S_ISDIR(st.st_mode);
-#else
-            return exists_dir(dir_path);
-#endif
-        };
         for (const std::string& rd : plan.read_dirs) {
             if (std::find(plan.write_dirs.begin(), plan.write_dirs.end(), rd) == plan.write_dirs.end()) {
                 plan.linux_plan.rules.push_back({rd, read_mask, true});
             }
         }
         for (const std::string& wd : plan.write_dirs) {
-            if (is_protected_driver_home_linux(wd)) {
+            if (is_protected_driver_home(wd)) {
                 plan.linux_plan.rules.push_back({wd, read_mask, true});
-                for (const char* sub : {"/tmp", "/.cache", "/.local", "/room",
-                                        "/.claude", "/.codex", "/.gemini", "/.grok"}) {
-                    const std::string sp = wd + sub;
-                    if (is_real_non_symlink_dir(sp)) {
-                        plan.linux_plan.rules.push_back({sp, plan.linux_plan.handled_fs, true});
-                    }
-                }
-                const std::string cfg_root = wd + "/.config";
-                if (is_real_non_symlink_dir(cfg_root)) {
-                    for (const char* csub : {"/claude", "/codex", "/antigravity", "/gemini", "/grok", "/muse"}) {
-                        const std::string csp = cfg_root + csub;
-                        if (is_real_non_symlink_dir(csp)) {
-                            plan.linux_plan.rules.push_back({csp, plan.linux_plan.handled_fs, true});
-                        }
-                    }
+                for (const std::string& sp : collect_driver_home_writable_subdirs(wd)) {
+                    plan.linux_plan.rules.push_back({sp, plan.linux_plan.handled_fs, true});
                 }
             } else {
                 plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});

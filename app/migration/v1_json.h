@@ -60,6 +60,9 @@ std::string encode_json_canonical(const JsonValue& v);
 // The vault name a v1 account secret is imported under (accounts/<account>/<what>): ACCT_, the account, _, the file's
 // name, each folded to upper-case letters, digits and '_', the whole cut at 120 bytes.
 std::string canonical_vault_secret_name(std::string_view account, std::string_view what);
+// Refuses, naming both, two v1 account secrets that canonical_vault_secret_name would import under one vault name
+// (including case, '.', '-' and '_' folds across account or file names, and 120-byte truncation collisions).
+[[nodiscard]] Status check_vault_secret_names_distinct(const std::vector<V1SecretFile>& secrets);
 
 [[nodiscard]] Status parse_v1_accounts_json(std::string_view text, V1Registry& reg);
 [[nodiscard]] Status parse_v1_ais_json(std::string_view text, V1Registry& reg);

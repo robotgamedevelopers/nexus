@@ -543,6 +543,89 @@ void device_leaf_not_opened() {
     check(!fs::exists(t.path + "/v2"), "a refused v1 leaves --to absent");
 }
 
+void vendor_logins_seeded_per_ai() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1(v1, false);
+    const std::string acc_json =
+        R"({"version":3,"owner":"casey","accounts":[)"
+        R"({"name":"claude-main","provider":"claude","billing":"subscription"},)"
+        R"({"name":"codex-main","provider":"codex","billing":"subscription"},)"
+        R"({"name":"grok-main","provider":"grok","billing":"subscription"},)"
+        R"({"name":"agy-main","provider":"antigravity","billing":"subscription"},)"
+        R"({"name":"muse-main","provider":"muse","billing":"subscription"}]})"
+        "\n";
+    const std::string ais_json =
+        R"({"version":2,"ais":[)"
+        R"({"name":"rowan","accounts":["claude-main"],"admin":true},)"
+        R"({"name":"stella","accounts":["codex-main"]},)"
+        R"({"name":"aurora","accounts":["codex-main","muse-main"]},)"
+        R"({"name":"johnny","accounts":["grok-main"]},)"
+        R"({"name":"emma","accounts":["agy-main"]}]})"
+        "\n";
+    put(v1 + "/nexus-config/accounts.json", acc_json);
+    put(v1 + "/nexus-config/ais.json", ais_json);
+
+    // Populate v1 shared vendor login files PLUS non-login files (which must NOT be copied)
+    // and Claude's verified-claude.json (which stays in the vault and must NOT be copied to harness/claude/*).
+    put(v1 + "/accounts/claude-main/verified-claude.json", R"({"email":"c@example.test"})");
+    put(v1 + "/harness/codex/codex-main/.codex/auth.json", R"({"auth_mode":"chatgpt"})");
+    put(v1 + "/harness/codex/codex-main/.codex/config.toml", "model = \"gpt-5\"\n");
+    put(v1 + "/harness/grok/grok-main/.grok/auth.json", R"({"oidc":"xai"})");
+    put(v1 + "/harness/grok/grok-main/nexus-agent.md", "old profile\n");
+    put(v1 + "/harness/antigravity/agy-main/.gemini/antigravity-cli/antigravity-oauth-token",
+        R"({"access_token":"ya29.test"})");
+    put(v1 + "/harness/antigravity/agy-main/.gemini/antigravity-cli/settings.json", R"({"deny":[]})");
+    put(v1 + "/harness/antigravity/agy-main/.gemini/antigravity-cli/brain/cid/logs.txt", "transcript");
+    put(v1 + "/accounts/muse-main/.config/muse/auth.json", R"({"providers":{"meta":{"mechanism":"oauth"}}})");
+
+    ImportReport rep;
+    const Status st = import(v1, to, rep);
+    check(st.ok(), "vendor login seeding import succeeds: " + st.message);
+
+    // Both stella and aurora share codex-main and each gets her own 0600 .codex/auth.json + .v1-login-seeded!
+    for (const char* seat : {"stella", "aurora"}) {
+        const std::string p = to + "/harness/codex/" + seat + "/.codex/auth.json";
+        check(slurp(p) == R"({"auth_mode":"chatgpt"})", std::string(seat) + " received codex auth.json");
+        struct stat fst{};
+        check(::lstat(p.c_str(), &fst) == 0 && S_ISREG(fst.st_mode) && (fst.st_mode & 0777) == 0600,
+              std::string(seat) + " codex auth.json is regular 0600");
+        check(!fs::exists(to + "/harness/codex/" + seat + "/.codex/config.toml"),
+              std::string(seat) + " did not receive non-login config.toml");
+        check(fs::exists(to + "/harness/codex/" + seat + "/.local/state/.v1-login-seeded"),
+              std::string(seat) + " marked .v1-login-seeded");
+    }
+    check(slurp(to + "/harness/muse/aurora/.config/muse/auth.json") ==
+              R"({"providers":{"meta":{"mechanism":"oauth"}}})",
+          "aurora received muse auth.json from accounts/ fallback");
+    check(slurp(to + "/harness/grok/johnny/.grok/auth.json") == R"({"oidc":"xai"})",
+          "johnny received grok auth.json");
+    check(!fs::exists(to + "/harness/grok/johnny/nexus-agent.md"),
+          "johnny did not receive non-login nexus-agent.md");
+    check(slurp(to + "/harness/antigravity/emma/.gemini/antigravity-cli/antigravity-oauth-token") ==
+              R"({"access_token":"ya29.test"})",
+          "emma received antigravity-oauth-token");
+    check(!fs::exists(to + "/harness/antigravity/emma/.gemini/antigravity-cli/settings.json") &&
+              !fs::exists(to + "/harness/antigravity/emma/.gemini/antigravity-cli/brain"),
+          "emma did not receive settings.json or brain/");
+    check(!fs::exists(to + "/harness/claude/rowan"),
+          "Claude login stays out of writable harness/claude/rowan");
+
+    // Symlinked vendor login file in v1 is refused by O_NOFOLLOW before writing --to.
+    const std::string v1_sym = t.path + "/v1-sym", to_sym = t.path + "/v2-sym";
+    make_v1(v1_sym, false);
+    put(v1_sym + "/nexus-config/accounts.json", acc_json);
+    put(v1_sym + "/nexus-config/ais.json", ais_json);
+    put(t.path + "/outside-secret.json", "SECRET");
+    fs::create_directories(v1_sym + "/harness/codex/codex-main/.codex");
+    fs::create_symlink(t.path + "/outside-secret.json",
+                       v1_sym + "/harness/codex/codex-main/.codex/auth.json");
+    ImportReport sym_rep;
+    const Status sym_st = import(v1_sym, to_sym, sym_rep);
+    check(sym_st.code == StatusCode::Refused, "symlinked vendor login file in v1 is refused");
+    check(!fs::exists(to_sym), "refused symlinked login leaves --to absent");
+}
+
 void no_roster() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
@@ -573,6 +656,7 @@ int main() {
     existing_below_root_refused();
     marker_race();
     device_leaf_not_opened();
+    vendor_logins_seeded_per_ai();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_test: %d check(s) failed\n", failures);
         return 1;
