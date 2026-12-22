@@ -3,6 +3,7 @@
 // (numbers, flags, names, lists; no words made in C++). A script edited while nexus runs sees new facts on
 // its next call, and a fact that changes on the server is seen with no script change and no restart.
 #include "desktop_test_harness.h"
+#include "app/sync/session_info.h"
 #include "app/engine/ui_layer_store.h"
 
 #include <chrono>
@@ -145,7 +146,9 @@ void test_sync_facts_live(const char* repo_root) {
                 "def names():\n"
                 "    return sync_facts(\"session_name\")\n"
                 "def statuses():\n"
-                "    return sync_facts(\"session_status\")\n",
+                "    return sync_facts(\"session_status\")\n"
+                "def infos():\n"
+                "    return [r[\"facts\"][\"ai\"] + \"/\" + r[\"facts\"][\"model\"] for r in sync_facts(\"session_info\")]\n",
                 2);
     bool changed = false;
     const auto reload = desktop.window().reload_starlark_if_changed(&changed);
@@ -197,6 +200,16 @@ void test_sync_facts_live(const char* repo_root) {
             "the status's error code reaches the script");
     require(!has(call(desktop, "statuses"), "error_message") && !has(call(desktop, "statuses"), "sentence made"),
             "no C++ sentence reaches the script");
+
+    // 8. What a session is reaches a script too.
+    sync::SessionInfoRecord info;
+    info.session_id = alpha;
+    info.ai = "alpha";
+    info.harness = "claude";
+    info.model = "model-a";
+    put(server.store(), sync::kKindSessionInfo, alpha, sync::encode_session_info_record(info));
+    require(desktop.pump_until([&] { return has(call(desktop, "infos"), "alpha/model-a"); }),
+            "the script reads the session's AI and model");
 }
 
 }  // namespace
@@ -205,7 +218,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_sync_facts_live(argv[1]);
-        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 7/7 phases passed\n";
+        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 8/8 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
