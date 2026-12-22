@@ -18,6 +18,13 @@ endif()
 target_compile_options(app_bus_fuzz_corpus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_fuzz_corpus_test COMMAND app_bus_fuzz_corpus_test)
 set_tests_properties(app_bus_fuzz_corpus_test PROPERTIES LABELS check TIMEOUT 30)
+# Fable H17: the secret scan of a 1 MiB body built to defeat it ends in its length, not its square. The ctest
+# TIMEOUT is the bound (before the fix each flood took minutes), so it is functional.
+add_executable(app_bus_scanner_flood_test scanner_flood_test.cpp)
+target_link_libraries(app_bus_scanner_flood_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_scanner_flood_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_scanner_flood_test COMMAND app_bus_scanner_flood_test)
+set_tests_properties(app_bus_scanner_flood_test PROPERTIES LABELS functional TIMEOUT 60)
 if(MSVC)
     target_compile_definitions(app_bus_test PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_definitions(app_bus_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
