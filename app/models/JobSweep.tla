@@ -202,11 +202,11 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* The machine answers in the end: an ask always comes back (the coordinator's deadline at worst), and one that comes
-\* back with the truth, again and again possible, does in the end; the turn ends; a due sweep runs.
-TrueAnswer == ask.d # None /\ ask.live /\ Answer(Truth(job[ask.d]), TRUE)
+\* The machine answers in the end: an ask always comes back (the coordinator's deadline at worst), and each job's
+\* machine, asked of it again and again, answers it with the truth in the end; the turn ends; a due sweep runs.
+TrueAnswer(d) == ask.d = d /\ ask.live /\ Answer(Truth(job[d]), TRUE)
 FairSpec == Spec /\ WF_vars(TurnEnd) /\ WF_vars(Due) /\ WF_vars(\E says \in Says, ok \in BOOLEAN: Answer(says, ok))
-                 /\ SF_vars(TrueAnswer)
+                 /\ \A d \in Decls: SF_vars(TrueAnswer(d))
 
 \* ---- Safety ----
 
