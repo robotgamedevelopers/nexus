@@ -108,7 +108,7 @@ public:
                 return bus_->notice(ai, subject, body);
             });
         bridge_->set_fault_for_test(fault_);
-        if (!bridge_->recover(clock_.now_ms()).ok) fail("recover refused");
+        if (!bridge_->recover(clock_.now_ms(), RecoverCause::Restart).ok) fail("recover refused");
     }
 
     // The model's variables, read back.
@@ -144,6 +144,7 @@ public:
             return quoted("?");
         };
         std::string r = "[accepted |-> " + set_lit(accepted_);
+        r += ", refused |-> " + set_lit(refused_);
         r += ", outbox |-> " + tuple_lit(kOut, outbox);
         r += ", attempt |-> " + tuple_lit(kOut, attempt);
         r += ", strays |-> " + set_lit(strays_);
@@ -214,6 +215,7 @@ public:
         if (!bridge_->finish(out_key(o), RelayOutcome::Refused, clock_.now_ms(), "nova-bus: walk refusal").ok) {
             return fail("refuse refused");
         }
+        refused_.insert(o);
         attempt_[o] = Attempt::Idle;
         return true;
     }
@@ -242,7 +244,7 @@ public:
             orphan = orphan || (kv.second.stage == OutboxStage::Sending && !bridge_->in_flight(kv.first));
         }
         if (!orphan) return false;
-        if (!bridge_->recover(clock_.now_ms()).ok) return fail("recover refused");
+        if (!bridge_->recover(clock_.now_ms(), RecoverCause::AnswerNotSaved).ok) return fail("recover refused");
         return true;
     }
 
@@ -368,6 +370,7 @@ private:
     bool ok_ = false;
 
     std::set<int> accepted_;
+    std::set<int> refused_;  // the model's ghost: messages an attempt of which ended Refused
     std::map<int, Attempt> attempt_;
     std::set<int> strays_;
     std::map<int, int> out_applied_;
@@ -388,6 +391,8 @@ int main(int argc, char** argv) {
     else if (args.faulty == "resend") fault = BridgeFault::ResendUnknown;
     else if (args.faulty == "nodedupe") fault = BridgeFault::NoDedupe;
     else if (args.faulty == "keywithoutinbox") fault = BridgeFault::KeyWithoutInbox;
+    else if (args.faulty == "recoverinflight") fault = BridgeFault::RecoverInFlight;
+    else if (args.faulty == "refusedrequeued") fault = BridgeFault::RefusedRequeued;
     else if (!args.faulty.empty()) {
         std::fprintf(stderr, "unknown fault %s\n", args.faulty.c_str());
         return 1;
@@ -438,9 +443,13 @@ int main(int argc, char** argv) {
         w.advance(1000);
         (void)(step(w.start(), "start 2 again") && step(w.wire(2), "wire 2") &&
                step(w.finish(2, RelayOutcome::Relayed), "ack 2"));
-        (void)(step(w.accept(4), "accept 4") && step(w.start(), "start 4") && step(w.wire(4), "wire 4") &&
-               step(w.lose_answer(4), "lose 4's answer") && step(w.recover(), "recover 4") &&
-               step(w.accept(5), "accept 5") && step(w.start(), "start 5") && step(w.refuse(5), "refuse 5"));
+        // A lost answer recovered on the tick while another attempt still runs (recover in flight), then a
+        // refusal (refused requeued).
+        (void)(step(w.accept(4), "accept 4") && step(w.accept(6), "accept 6") && step(w.start(), "start 4 and 6") &&
+               step(w.wire(4), "wire 4") && step(w.lose_answer(4), "lose 4's answer") &&
+               step(w.recover(), "recover 4, not 6") && step(w.wire(6), "wire 6") &&
+               step(w.finish(6, RelayOutcome::Relayed), "ack 6") && step(w.accept(5), "accept 5") &&
+               step(w.start(), "start 5") && step(w.refuse(5), "refuse 5"));
     }();
 
     // Each step picks a kind of action, then an instance of it; a pick that is not enabled now is tried again.

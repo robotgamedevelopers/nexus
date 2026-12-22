@@ -32,7 +32,9 @@ struct NovaBusSend {
     std::vector<std::string> args;
     std::string stdin_text;
 };
-NovaBusSend nova_bus_send(const OutboundMail& mail, bool prefixed);
+// Refused bad_name, with the words its sender is told (finish Refused), for a recipient or sender that is not an
+// outside bus name, or that begins with '-' and would be read as a flag (v1 src/sync/hub.cpp sendBus).
+Status nova_bus_send(const OutboundMail& mail, bool prefixed, NovaBusSend& out);
 
 // How a nova-bus send ended, as the runner reports it.
 struct NovaBusSendEnd {

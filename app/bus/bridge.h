@@ -9,12 +9,14 @@
 // marks each due message as sending, durably, BEFORE handing it to the transport (v1 notes a nonce before its send);
 // finish ends the attempt:
 //   Relayed  the transport took it: the key is recorded relayed, only now (BusBridge.tla RecordedAfterRelay);
-//   NotSent  refused before anything was appended (the outside bus down, nova-bus refused): pending again, tried
-//            after a backoff, so the outside bus being down for a long time only keeps messages pending;
+//   NotSent  only v1's spawn failure: the runner could not start the send at all, so nothing ran ("the server
+//            could not start the send. Send it again shortly", v1 BusRelay::ask), left to the runner to report:
+//            pending again, tried after a backoff. sort_nova_bus_send never returns it;
 //   Unknown  cut before its answer, appended or not: settled as unknown, never sent again; the sending AI is told,
 //            in v1's words, that it may or may not have reached its addressee (tell);
-//   Refused  nova-bus refused it for good, or it could not be run (nova_bus.h sort_nova_bus_send): settled as not
-//            sent, never retried, and the sending AI is told why, in v1's words.
+//   Refused  any other end that is not a success, a timeout or a signal (nova_bus.h sort_nova_bus_send, as v1):
+//            nova-bus refused it, the outside bus was down, or nova-secrets and nova-bus could not be run. Settled
+//            as not sent, never retried (v1 never retries a send), and the sending AI is told why, in v1's words.
 // A message still marked sending that no attempt of this image runs (a crash between the mark and its answer, or a
 // finish whose save failed) is unknown too (recover, at start and on every tick): never resent blindly. Settled keys
 // are kept for settled_kept_ms, then forgotten.
@@ -84,9 +86,9 @@ struct BridgeState {
 
 enum class RelayOutcome : std::uint8_t {
     Relayed = 0,  // the transport took the message (nova-bus send exited 0)
-    NotSent = 1,  // refused before anything was appended, for now (the transport could not start it): tried again
+    NotSent = 1,  // only the runner's own failure to start the send (nothing ran): tried again after a backoff
     Unknown = 2,  // cut before its answer: it may or may not have been appended
-    Refused = 3   // refused for good (nova-bus refused it, or it could not be run): never tried again
+    Refused = 3   // any other failure, an outage included (as v1): not sent, never tried again, its sender told
 };
 
 // One message the outside bus delivered on one of v2's inboxes.
@@ -118,7 +120,15 @@ enum class BridgeFault : std::uint8_t {
     RecordBeforeRelay = 1,  // the key recorded relayed when its attempt starts
     ResendUnknown = 2,      // an attempt cut before its answer (or by a crash) is sent again
     NoDedupe = 3,           // inbound keys made unique per delivery, so no redelivery is ever a duplicate
-    KeyWithoutInbox = 4     // the inbound key is the outside bus's id alone
+    KeyWithoutInbox = 4,    // the inbound key is the outside bus's id alone
+    RecoverInFlight = 5,    // recover settles a message an attempt of this image still runs
+    RefusedRequeued = 6     // a refused message is made pending again, and so sent again
+};
+
+// Why recover finds a message sending that no attempt of this image runs: it says so to the message's sender.
+enum class RecoverCause : std::uint8_t {
+    Restart = 0,        // at start: the last image ended between the mark and its answer
+    AnswerNotSaved = 1  // on the tick: an attempt ended, but its answer could not be saved
 };
 
 struct BridgeOptions {
@@ -152,7 +162,7 @@ public:
     // At start and on every tick: every message the store says is sending, which no attempt of this image runs (the
     // last image ended between its mark and its answer, or a finish could not save its answer), is settled unknown,
     // never resent.
-    Status recover(std::uint64_t now_ms);
+    Status recover(std::uint64_t now_ms, RecoverCause cause);
     // Tells each sending AI of its messages that ended unknown or not sent and were not yet told; the count told. A
     // sender no longer on the bus (removed: the notice is refused unknown_ai) has no one to tell: marked told, so its
     // key ages out.

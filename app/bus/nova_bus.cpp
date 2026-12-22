@@ -50,15 +50,26 @@ std::string outside_bus_name(std::string_view ai, bool prefixed) {
     return (prefixed ? std::string("nexus/") : std::string()) + std::string(ai);
 }
 
-NovaBusSend nova_bus_send(const OutboundMail& mail, bool prefixed) {
-    NovaBusSend s;
+Status nova_bus_send(const OutboundMail& mail, bool prefixed, NovaBusSend& out) {
+    out = NovaBusSend{};
+    if (!bus_peer_name(mail.endpoint) || mail.endpoint.front() == '-') {
+        // v1's words for a recipient that is not a name (src/sync/hub.cpp sendBus).
+        return Status::Refused("bad_name",
+                               "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never "
+                               "holds '/', but for nexus/<name>, an AI of this nexus",
+                               "name an outside AI");
+    }
+    if (!bus_peer_name(mail.from_ai) || mail.from_ai.front() == '-') {
+        return Status::Refused("bad_name", "the sending AI's name is not a message bus name", "send as a named AI");
+    }
+    NovaBusSend& s = out;
     s.args = {"send", "--as", outside_bus_name(mail.from_ai, prefixed)};
     if (prefixed) s.args.emplace_back("--nexus-server");
     s.args.insert(s.args.end(), {"--to", mail.endpoint});
     if (outside_bus_id(mail.reply_to)) s.args.insert(s.args.end(), {"--re", mail.reply_to});
     s.args.insert(s.args.end(), {"--", mail.subject, "-"});
     s.stdin_text = mail.body + "\n";
-    return s;
+    return Status::Ok();
 }
 
 RelayVerdict sort_nova_bus_send(const OutboundMail& mail, const NovaBusSendEnd& end, std::uint64_t deadline_s) {

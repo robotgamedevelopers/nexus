@@ -24,29 +24,52 @@ void check(bool cond, const char* msg) {
 
 const OutboundMail kMail{"k", "rowan-code", "emma", "hello there", "line one\nline two", {}};
 
+NovaBusSend built(const OutboundMail& mail, bool prefixed) {
+    NovaBusSend s;
+    check(nova_bus_send(mail, prefixed, s).ok, "the command is built");
+    return s;
+}
+
 void test_command() {
     std::printf("-- command\n");
-    const NovaBusSend bare = nova_bus_send(kMail, false);
+    const NovaBusSend bare = built(kMail, false);
     check(bare.args == std::vector<std::string>{"send", "--as", "emma", "--to", "rowan-code", "--", "hello there", "-"},
           "bare names: send --as <ai> --to <to> -- <subject> -, as v1");
     check(bare.stdin_text == "line one\nline two\n", "the body on standard input, with a newline");
-    const NovaBusSend prefixed = nova_bus_send(kMail, true);
+    const NovaBusSend prefixed = built(kMail, true);
     check(prefixed.args == std::vector<std::string>{"send", "--as", "nexus/emma", "--nexus-server", "--to",
                                                      "rowan-code", "--", "hello there", "-"},
           "prefixed names: --as nexus/<ai> --nexus-server, as v1 outsideBusAs");
     OutboundMail re = kMail;
     re.reply_to = "1796003830024-0";
-    const NovaBusSend with_re = nova_bus_send(re, false);
+    const NovaBusSend with_re = built(re, false);
     check(with_re.args == std::vector<std::string>{"send", "--as", "emma", "--to", "rowan-code", "--re",
                                                     "1796003830024-0", "--", "hello there", "-"},
           "an outside reply id goes as --re");
     re.reply_to = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4.7";
-    check(nova_bus_send(re, false).args.size() == bare.args.size(), "a v2 id is never passed as --re");
+    check(built(re, false).args.size() == bare.args.size(), "a v2 id is never passed as --re");
     OutboundMail dashy = kMail;
     dashy.subject = "--to someone-else";
-    const NovaBusSend d = nova_bus_send(dashy, false);
+    const NovaBusSend d = built(dashy, false);
     check(d.args[d.args.size() - 3] == "--" && d.args[d.args.size() - 2] == "--to someone-else",
           "a subject that looks like a flag stays after --");
+}
+
+void test_names_refused() {
+    std::printf("-- names_refused\n");
+    for (const char* to : {"-rowan", "--re", "nexus/rowan", "two words", ""}) {
+        OutboundMail m = kMail;
+        m.endpoint = to;
+        NovaBusSend s;
+        const Status st = nova_bus_send(m, false, s);
+        check(!st.ok && st.code == "bad_name" && s.args.empty(),
+              "a recipient that is not a bus name, or reads as a flag, is refused (v1 hub.cpp sendBus)");
+        check(st.message.rfind("Name the recipient as an AI is named", 0) == 0, "in v1's words");
+    }
+    OutboundMail m = kMail;
+    m.from_ai = "-emma";
+    NovaBusSend s;
+    check(nova_bus_send(m, true, s).code == "bad_name", "a sender that reads as a flag is refused");
 }
 
 NovaBusSendEnd exited(int code, std::string out = {}, std::string err = {}) {
@@ -118,6 +141,7 @@ void test_names_and_ids() {
 
 int main() {
     test_command();
+    test_names_refused();
     test_sorting();
     test_names_and_ids();
     std::printf("nova_bus_test: %d checks, %d failed\n", g_checks, g_failed);

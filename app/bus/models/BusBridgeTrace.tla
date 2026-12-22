@@ -21,18 +21,18 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, BusBridgeTraceData
 
-VARIABLES accepted, outbox, attempt, strays, outApplied, published, handling, acked, inApplied, up, crashes,
+VARIABLES accepted, refused, outbox, attempt, strays, outApplied, published, handling, acked, inApplied, up, crashes,
           outages, l
 
 R == INSTANCE BusBridge WITH Out <- TraceOut, InMsgs <- TraceInMsgs, InboxOf <- TraceInboxOf, IdOf <- TraceIdOf,
                              MaxCrashes <- TraceMaxCrashes, MaxOutages <- TraceMaxOutages, Mode <- "ok"
 
-traceVars == <<accepted, outbox, attempt, strays, outApplied, published, handling, acked, inApplied, up, crashes,
+traceVars == <<accepted, refused, outbox, attempt, strays, outApplied, published, handling, acked, inApplied, up, crashes,
                outages, l>>
 
 Is(k) ==
     LET s == Trace[k] IN
-    /\ accepted = s.accepted /\ outbox = s.outbox /\ attempt = s.attempt /\ strays = s.strays
+    /\ accepted = s.accepted /\ refused = s.refused /\ outbox = s.outbox /\ attempt = s.attempt /\ strays = s.strays
     /\ outApplied = s.outApplied /\ published = s.published /\ handling = s.handling /\ acked = s.acked
     /\ inApplied = s.inApplied /\ up = s.up /\ crashes = s.crashes /\ outages = s.outages
 
@@ -40,7 +40,7 @@ TraceMatches == Is(l)
 
 Becomes(k) ==
     LET s == Trace[k] IN
-    /\ accepted' = s.accepted /\ outbox' = s.outbox /\ attempt' = s.attempt /\ strays' = s.strays
+    /\ accepted' = s.accepted /\ refused' = s.refused /\ outbox' = s.outbox /\ attempt' = s.attempt /\ strays' = s.strays
     /\ outApplied' = s.outApplied /\ published' = s.published /\ handling' = s.handling /\ acked' = s.acked
     /\ inApplied' = s.inApplied /\ up' = s.up /\ crashes' = s.crashes /\ outages' = s.outages
 
@@ -61,6 +61,8 @@ TypeOK == R!TypeOK
 NothingLost == R!NothingLost
 AppliedOnce == R!AppliedOnce
 RecordedAfterRelay == R!RecordedAfterRelay
+WatchedIsSending == R!WatchedIsSending
+RefusedStaysNotSent == R!RefusedStaysNotSent
 \* The walk ends with the bus up and everything drained: every accepted message settled (relayed, unknown or not sent),
 \* every published one applied and acknowledged.
 Drained == l = Len(Trace) =>

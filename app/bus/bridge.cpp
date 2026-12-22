@@ -13,6 +13,7 @@ constexpr std::string_view kMagic = "NXBRIDGE2";
 // How an attempt ended unknown, when its transport did not say (v1's words for each, src/server/bus_relay.cpp).
 constexpr std::string_view kCutHow = "it was cut before its answer";
 constexpr std::string_view kStoppedHow = "the server stopped while it ran";
+constexpr std::string_view kNotSavedHow = "it ended, but the server could not save its answer";
 
 void put_u64(std::string& out, std::uint64_t v) {
     for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>((v >> (8 * i)) & 0xffu));
@@ -293,6 +294,12 @@ Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::
                 drop_text(e);
                 break;
             case RelayOutcome::Refused:
+                if (fault_ == BridgeFault::RefusedRequeued) {
+                    // The reversed witness: a refused message made pending, and so sent again.
+                    e.stage = OutboxStage::Pending;
+                    e.next_attempt_ms = now_ms + retry_after(1, opts_);
+                    break;
+                }
                 // Refused for good: never tried again, and its sender is told why (tell).
                 e.stage = OutboxStage::NotSent;
                 e.settled_at_ms = now_ms;
@@ -325,12 +332,16 @@ Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::
     });
 }
 
-Status OutsideBridge::recover(std::uint64_t now_ms) {
+Status OutsideBridge::recover(std::uint64_t now_ms, RecoverCause cause) {
     std::lock_guard<std::mutex> lock(mu_);
     return mutate(now_ms, [&](BridgeState& s, bool& changed) {
         for (auto& kv : s.entries) {
             OutboxEntry& e = kv.second;
-            if (e.stage != OutboxStage::Sending || in_flight_.count(kv.first) != 0) continue;
+            // A message an attempt of this image still runs is that attempt's (the RecoverInFlight witness takes it).
+            if (e.stage != OutboxStage::Sending ||
+                (fault_ != BridgeFault::RecoverInFlight && in_flight_.count(kv.first) != 0)) {
+                continue;
+            }
             if (fault_ == BridgeFault::ResendUnknown) {
                 e.stage = OutboxStage::Pending;
                 e.next_attempt_ms = now_ms;
@@ -338,7 +349,7 @@ Status OutsideBridge::recover(std::uint64_t now_ms) {
                 e.stage = OutboxStage::Unknown;
                 e.settled_at_ms = now_ms;
                 e.told = false;
-                e.detail = std::string(kStoppedHow);
+                e.detail = std::string(cause == RecoverCause::Restart ? kStoppedHow : kNotSavedHow);
             }
             changed = true;
         }
@@ -418,7 +429,9 @@ InboundResult OutsideBridge::receive(const InboundMail& mail) {
             }
             case BridgeFault::None:
             case BridgeFault::RecordBeforeRelay:
-            case BridgeFault::ResendUnknown: key = inbound_key(mail.inbox, mail.outside_id); break;
+            case BridgeFault::ResendUnknown:
+            case BridgeFault::RecoverInFlight:
+            case BridgeFault::RefusedRequeued: key = inbound_key(mail.inbox, mail.outside_id); break;
         }
     }
     if (!apply_) {

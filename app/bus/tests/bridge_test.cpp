@@ -65,7 +65,7 @@ struct Rig {
             [this](const std::string& ai, const std::string& subject, const std::string& body) {
                 return bus->notice(ai, subject, body);
             });
-        check(bridge->recover(clock.now_ms()).ok, "recover");
+        check(bridge->recover(clock.now_ms(), RecoverCause::Restart).ok, "recover");
     }
     BridgeState state() {
         BridgeState st;
@@ -431,7 +431,7 @@ void test_outbound_store_failure() {
     check(bridge.load(st).ok && st.entries.at("k").stage == OutboxStage::Sending, "the store still says sending");
     check(bridge.take_due(0).empty(), "it is not resent");
     OutsideBridge next(store, {});  // the next start
-    check(next.recover(0).ok && next.load(st).ok && st.entries.at("k").stage == OutboxStage::Unknown,
+    check(next.recover(0, RecoverCause::Restart).ok && next.load(st).ok && st.entries.at("k").stage == OutboxStage::Unknown,
           "and the next start settles it unknown: it may have been appended");
 }
 
@@ -523,6 +523,25 @@ void test_faults_do_what_the_witnesses_say() {
               "no-dedupe: a redelivery is applied twice");
     }
     {
+        FailingStore store;
+        OutsideBridge bridge(store, {});
+        bridge.set_fault_for_test(BridgeFault::RecoverInFlight);
+        check(bridge.enqueue(OutboundMail{"k", "rowan-code", "emma", "s", "b", {}}, 0).ok && bridge.take_due(0).size() == 1,
+              "in flight");
+        BridgeState st;
+        check(bridge.recover(0, RecoverCause::AnswerNotSaved).ok && bridge.load(st).ok &&
+                  st.entries.at("k").stage == OutboxStage::Unknown,
+              "recover-in-flight: a message its attempt still runs is taken from it");
+    }
+    {
+        Rig rig;
+        rig.bridge->set_fault_for_test(BridgeFault::RefusedRequeued);
+        check(rig.bridge->enqueue(OutboundMail{"k", "rowan-code", "emma", "s", "b", {}}, 0).ok, "queued");
+        check(rig.bridge->take_due(0).size() == 1 && rig.bridge->finish("k", RelayOutcome::Refused, 0, "no").ok,
+              "refused");
+        check(rig.bridge->take_due(1000).size() == 1, "refused-requeued: a refused message is sent again");
+    }
+    {
         Rig rig;
         rig.bridge->set_fault_for_test(BridgeFault::KeyWithoutInbox);
         (void)rig.bridge->receive(InboundMail{"nexus/emma", "1-0", "x-code", "first", "b", {}});
@@ -577,10 +596,12 @@ void test_recover_on_tick_after_a_failed_save() {
     store.fail_code = "store_io";
     check(!bridge.finish("a", RelayOutcome::Relayed, 0).ok, "a's answer could not be saved");
     store.fail_code.clear();
-    check(bridge.recover(5).ok, "the tick's recover");
+    check(bridge.recover(5, RecoverCause::AnswerNotSaved).ok, "the tick's recover");
     BridgeState st;
     check(bridge.load(st).ok && st.entries.at("a").stage == OutboxStage::Unknown,
           "a, sending with no attempt, is unknown: never resent");
+    check(st.entries.at("a").detail == "it ended, but the server could not save its answer",
+          "its sender is told the answer was not saved, not that the server stopped");
     check(st.entries.at("b").stage == OutboxStage::Sending && bridge.in_flight("b"),
           "b, still in flight in this image, is left to its attempt");
 }
