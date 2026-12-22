@@ -71,6 +71,18 @@ struct UpdateResult {
     bool rollback_failed = false;
 };
 
+struct UpdatePorts;
+namespace claude_renewal {
+UpdatePorts with_claude_renewal_check(UpdatePorts ports);
+}
+
+// Proof that a set of update ports runs the Claude renewal check (claude_renewal.h with_claude_renewal_check): only
+// that function can make one, and the updater refuses to update the harness "claude" through ports without it.
+class ClaudeRenewalSeal {
+    explicit ClaudeRenewalSeal(int) {}
+    friend UpdatePorts claude_renewal::with_claude_renewal_check(UpdatePorts ports);
+};
+
 struct UpdatePorts {
     // Checks vendor release metadata and returns latest version string.
     std::function<Status(const std::string& harness, std::string& latest_version)> check_latest;
@@ -87,6 +99,8 @@ struct UpdatePorts {
     // Runs `--check` canary across every active AI configured on `harness`.
     std::function<Status(const std::string& harness, const std::string& candidate_program,
                          std::vector<CanaryAiResult>& ais_out)> run_canary;
+    // Set by claude_renewal::with_claude_renewal_check alone; required for the harness "claude".
+    std::optional<ClaudeRenewalSeal> claude_renewal_checked;
 };
 
 // Engine Layer A8 vendor CLI auto-updater (`HarnessUpdate.tla` + post-quantum hybrid verification).

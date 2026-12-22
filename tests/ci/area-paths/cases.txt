@@ -1,0 +1,56 @@
+# Planted cases for .github/area-changed.py --selftest: AREA | changed files, comma-separated | run or skip.
+# Each would catch a wrong list or a wrong match: a layer's own file, another layer's, the shared .github files, an
+# area's own workflow and another's, a path the build looks for that is not in the tree, and the fail-open answers.
+
+# A layer's own file runs it; a file of a layer it does not build skips it.
+app-store | app/store/store.cpp | run
+app-store | app/engine/engine.cpp | skip
+app-store | docs/ci-tiers.md | skip
+# Its own workflow runs it; another area's workflow does not (.github/* stays within .github).
+app-store | .github/workflows/app-store.yml | run
+app-store | .github/workflows/app-bus.yml | skip
+# The shared .github files and actions run every area: everywhere.py, this script, its list, the fleet-build action.
+app-store | .github/everywhere.py | run
+app-bus | .github/areas.txt | run
+game-views | .github/area-changed.py | run
+app-vault | .github/actions/fleet-build/action.yml | run
+# A layer another one builds from.
+app-sync | app/store/store.h | run
+app-window | app/sync/sync.cpp | run
+app-migration | core/crypto/pq_sign.cpp | run
+app-security | app/engine/engine.cpp | skip
+# One file of many is enough; none of many is not.
+app-store | docs/a.md,app/engine/engine.cpp,app/store/x.cpp | run
+app-store | docs/a.md,app/engine/engine.cpp,scripts/views/theme.star | skip
+# Rename: the old name counts (pr_files adds it), so moving a file out of an area runs that area.
+app-store | app/engine/moved.cpp,app/store/moved.cpp | run
+# The full-checkout areas, from their traces.
+app-cutover | app/engine/engine.cpp | run
+app-cutover | app/CMakeLists.txt | run
+app-cutover | app/edges/edges.cpp | skip
+app-starlark | scripts/views/theme.star | run
+app-starlark | app/engine/engine.cpp | skip
+app-ui-kit | scripts/prelude/prelude.star | run
+app-ui-kit | scripts/views/theme.star | skip
+game | scripts/host_bridge.h | run
+game | scripts/views/theme.star | skip
+game-fleet | scripts/fleet/fleet.star | run
+game-fleet | scripts/sprint/schema.star | skip
+game-sprint | scripts/sprint/schema.star | run
+game-views | scripts/sprint/schema.star | run
+game-views | app/engine/engine.cpp | skip
+# A path the build looked for and the tree does not have: adding it changes the build.
+game-fleet | .cargo/config.toml | run
+game | scripts/Cargo.toml | run
+game | scripts/bits/c++config.h | run
+app-store | .cargo/config.toml | skip
+# core is the kernel alone; app builds core and every layer.
+core | app/engine/engine.cpp | skip
+core | core/supervisor/supervisor.cpp | run
+app | app/engine/engine.cpp | run
+app | core/supervisor/supervisor.cpp | run
+# Fail open: an area not in areas.txt runs; a pull request that lists no file runs.
+not-an-area | docs/a.md | run
+app-store |  | run
+# .gitattributes sets the line endings and filters of every file every build reads.
+core | .gitattributes | run

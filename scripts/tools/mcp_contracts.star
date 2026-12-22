@@ -67,7 +67,7 @@ MCP_TOOL_SCHEMAS = {
         "required": ["action"],
         "props": {
             "action": {"type": "string", "enum": ["acquire", "renew", "release"]},
-            "slots": {"type": "int", "min": 1, "max": 64},
+            "slots": {"type": "int", "min": 1, "max": 1024},  # v1 tools/reserve: 1..1024, the host capacity's range
             "exclusive": {"type": "bool"},
             "minutes": {"type": "int", "min": 1, "max": 180},
             "waitSeconds": {"type": "int", "min": 0, "max": 600},
@@ -270,6 +270,12 @@ def test_mcp_contracts_r241():
         fail("nexus_bus_send subject over 4096 must refuse")
     if validate_mcp_tool_call(caller, "nexus_bus_send", {"to": "ada", "subject": "s", "body": "b" * 1048577})["ok"]:
         fail("nexus_bus_send body over 1 MiB must refuse")
+
+    # Row 3.9: a reserve request may name any slot count up to the host capacity's range (v1: 1..1024), not 64.
+    if not validate_mcp_tool_call(caller, "nexus_reserve", {"action": "acquire", "slots": 200})["ok"]:
+        fail("nexus_reserve must take 200 slots, past the old 64")
+    if validate_mcp_tool_call(caller, "nexus_reserve", {"action": "acquire", "slots": 1025})["ok"]:
+        fail("nexus_reserve slots stay within v1's 1..1024")
 
     # nexus_session_open is retired: absent from the schema, so the call is an unknown tool.
     retired = validate_mcp_tool_call(caller, "nexus_session_open", {"name": "hydrogen pro", "brief": "Audit cold-path memory bounds"})
