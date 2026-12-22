@@ -145,6 +145,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
+    # The admin AI's two shell guards: its words are scripts/policy/admin_guards.star (swap row t-sp-admin-guards).
+    add_subdirectory(guards)
 
     # The board's BoardHost over the A9 bus and the A2 store (app/broker/board_bus_host.h): the engine hands it to the
     # broker as BrokerConfig::board_host.

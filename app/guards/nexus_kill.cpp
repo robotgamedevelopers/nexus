@@ -1,0 +1,309 @@
+// v1.0.80 drivers/claude/src/nexus-kill.ts, ported function by function; each function names its v1 original.
+#include "nexus_kill.h"
+
+#include <regex.h>
+
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <memory>
+
+#include "shell_words.h"
+#include "ssh_identity.h"
+
+namespace nexus::guards {
+
+namespace {
+
+using Words = std::vector<std::string>;
+using Selects = std::function<bool(const ProcRow&)>;
+
+bool starts_with(const std::string& s, std::string_view p) { return s.compare(0, p.size(), p) == 0; }
+
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string at_or_empty(const Words& w, size_t i) { return i < w.size() ? w[i] : std::string(); }
+
+/**
+ * v1 regexOf: a pattern as pkill and killall read it, a POSIX extended regular expression (v1 used JavaScript's, the
+ * nearest it had). A pattern that does not compile is taken as text, which errs toward refusing, as in v1.
+ */
+std::function<bool(const std::string&)> regex_of(const std::string& pattern, bool ignore_case) {
+    auto raw = std::make_unique<regex_t>();
+    const int flags = REG_EXTENDED | REG_NOSUB | (ignore_case ? REG_ICASE : 0);
+    if (regcomp(raw.get(), pattern.c_str(), flags) == 0) {
+        // Compiled: freed with regfree. One that did not compile holds nothing to free.
+        auto re = std::shared_ptr<regex_t>(raw.release(), [](regex_t* r) {
+            regfree(r);
+            delete r;
+        });
+        return [re](const std::string& s) { return regexec(re.get(), s.c_str(), 0, nullptr, 0) == 0; };
+    }
+    const std::string p = ignore_case ? lower(pattern) : pattern;
+    return [p, ignore_case](const std::string& s) { return (ignore_case ? lower(s) : s).find(p) != std::string::npos; };
+}
+
+/** v1 kPkillValued: pkill's options that take a value (macOS and procps); their value is not the pattern. */
+bool pkill_valued(const std::string& w) {
+    static const Words k{"-F", "-G", "-g", "-J", "-M", "-N", "-P", "-s", "-t", "-U", "-u", "-c", "--signal",
+                         "--pidfile", "--group", "--pgroup", "--parent", "--session", "--terminal", "--euid", "--uid",
+                         "--ns", "--nslist"};
+    return std::find(k.begin(), k.end(), w) != k.end();
+}
+
+/** v1: /^-[0-9]+$/ or /^-[A-Z][A-Z0-9]*$/, a signal such as -9 or -TERM. */
+bool is_signal_word(const std::string& w) {
+    if (w.size() < 2 || w[0] != '-') return false;
+    if (std::all_of(w.begin() + 1, w.end(), [](char c) { return c >= '0' && c <= '9'; })) return true;
+    if (!(w[1] >= 'A' && w[1] <= 'Z')) return false;
+    return std::all_of(w.begin() + 2, w.end(), [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); });
+}
+
+/** v1 pkillSelects (also pgrep's, for a kill it feeds). */
+std::optional<Selects> pkill_selects(const Words& words) {
+    bool full = false;
+    bool ignore_case = false;
+    bool exact = false;
+    Words patterns;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (patterns.empty() && starts_with(w, "-") && w != "-") {
+            if (w == "--") {
+                patterns.insert(patterns.end(), words.begin() + static_cast<std::ptrdiff_t>(i + 1), words.end());
+                break;
+            }
+            if (pkill_valued(w)) {
+                ++i;
+                continue;
+            }
+            if (starts_with(w, "--")) {
+                full = full || w == "--full";
+                ignore_case = ignore_case || w == "--ignore-case";
+                exact = exact || w == "--exact";
+                continue;
+            }
+            // A cluster such as -fi, or a signal such as -9 or -TERM.
+            if (is_signal_word(w)) continue;
+            for (size_t j = 1; j < w.size(); ++j) {
+                if (w[j] == 'f') full = true;
+                else if (w[j] == 'i') ignore_case = true;
+                else if (w[j] == 'x') exact = true;
+            }
+            continue;
+        }
+        patterns.push_back(w);
+    }
+    if (patterns.empty()) return std::nullopt;
+    std::vector<std::function<bool(const std::string&)>> tests;
+    for (const auto& p : patterns) tests.push_back(regex_of(exact ? "^(" + p + ")$" : p, ignore_case));
+    return Selects([tests, full](const ProcRow& r) {
+        return std::any_of(tests.begin(), tests.end(), [&](const auto& t) { return t(full ? r.args : r.name); });
+    });
+}
+
+/** v1 killallSelects. */
+std::optional<Selects> killall_selects(const Words& words) {
+    bool regex = false;
+    bool ignore_case = false;
+    Words names;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (names.empty() && starts_with(w, "-") && w != "-") {
+            if (w == "--") {
+                names.insert(names.end(), words.begin() + static_cast<std::ptrdiff_t>(i + 1), words.end());
+                break;
+            }
+            if (w == "-u" || w == "-t" || w == "-c") {
+                ++i;
+                continue;
+            }
+            if (w == "-m" || w == "-r" || w == "--regexp") regex = true;
+            if (w == "-I" || w == "--ignore-case") ignore_case = true;
+            continue;
+        }
+        names.push_back(w);
+    }
+    if (names.empty()) return std::nullopt;
+    std::vector<std::function<bool(const std::string&)>> tests;
+    for (const auto& n : names) {
+        if (regex) {
+            tests.push_back(regex_of(n, ignore_case));
+        } else {
+            tests.push_back([n, ignore_case](const std::string& s) { return ignore_case ? lower(s) == lower(n) : s == n; });
+        }
+    }
+    return Selects([tests](const ProcRow& r) {
+        return std::any_of(tests.begin(), tests.end(), [&](const auto& t) { return t(r.name); });
+    });
+}
+
+/** v1: /^-?[0-9]+$/. */
+bool is_pid_word(const std::string& w) {
+    const size_t d = !w.empty() && w[0] == '-' ? 1 : 0;
+    return w.size() > d && std::all_of(w.begin() + static_cast<std::ptrdiff_t>(d), w.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+/**
+ * v1 killSelects: `kill`'s first word that starts with a dash is the signal (-9, -TERM, -s TERM), the rest are pids, a
+ * negative one a process group; `kill -TERM -1` selects every process this login may signal. A pid is taken as itself
+ * and as the leader of its group.
+ */
+std::optional<Selects> kill_selects(const Words& words) {
+    size_t i = 1;
+    const std::string first = at_or_empty(words, 1);
+    if (first == "-l" || first == "-L") return std::nullopt;
+    if (first == "-s" || first == "-n") {
+        i = 3;
+    } else if (words.size() > 1 && first != "--" && starts_with(first, "-")) {
+        i = 2;
+    }
+    if (at_or_empty(words, i) == "--" && i < words.size()) ++i;
+    std::vector<std::int64_t> pids;
+    for (size_t k = i; k < words.size(); ++k) {
+        if (!is_pid_word(words[k])) continue;
+        // A pid too long to be one names no process (v1's Number() of such a word matches none either).
+        if (words[k].size() > 18) continue;
+        pids.push_back(std::stoll(words[k]));
+    }
+    if (std::find(pids.begin(), pids.end(), -1) != pids.end()) return Selects([](const ProcRow&) { return true; });
+    if (pids.empty()) return std::nullopt;
+    return Selects([pids](const ProcRow& r) {
+        return std::find(pids.begin(), pids.end(), r.pid) != pids.end() ||
+               std::find(pids.begin(), pids.end(), -r.pid) != pids.end();
+    });
+}
+
+/** v1 commandWords: the words after a prefix that runs the next word (sudo, env, nice, nohup, command, exec, ...). */
+Words command_words(const Words& words) {
+    static const Words kPrefixes{"sudo", "env", "nice", "nohup", "command", "exec", "time", "xargs"};
+    size_t i = 0;
+    while (i < words.size()) {
+        const std::string name = basename_posix(words[i]);
+        if (std::find(kPrefixes.begin(), kPrefixes.end(), name) != kPrefixes.end()) {
+            ++i;
+            // v1: /^-|=/
+            while (i < words.size() && (starts_with(words[i], "-") || words[i].find('=') != std::string::npos)) ++i;
+            continue;
+        }
+        if (name == "timeout") {
+            i += 2;
+            continue;
+        }
+        break;
+    }
+    return Words(words.begin() + static_cast<std::ptrdiff_t>(std::min(i, words.size())), words.end());
+}
+
+std::optional<Selects> selects_of(const Words& words) {
+    const Words rest = command_words(words);
+    const std::string name = basename_posix(at_or_empty(rest, 0));
+    if (name == "pkill") return pkill_selects(rest);
+    if (name == "killall") return killall_selects(rest);
+    if (name == "kill") return kill_selects(rest);
+    return std::nullopt;
+}
+
+/**
+ * The simple commands of a line and of every command substitution in it, `...` and "$(...)" inside a word (an
+ * unquoted $( is split by the tokenizer already). v1 read the line's own simple commands only, so it let a kill fed
+ * by a pgrep in backquotes, or in a quoted "$(pgrep -f p)", through; here they are the kills fed by pgrep they are.
+ */
+void commands_of(const std::string& text, int depth, std::vector<SimpleCommand>& out) {
+    constexpr int kMaxDepth = 64;  // past this the ssh rule refuses the line whole (ssh_identity.cpp kMaxDepth)
+    for (auto& s : simple_commands(text)) {
+        out.push_back(s);
+        if (depth >= kMaxDepth) continue;
+        std::string joined;
+        for (const auto& w : s.words) joined += (joined.empty() ? "" : " ") + w;
+        for (size_t b = joined.find('`'); b != std::string::npos;) {
+            const size_t e = joined.find('`', b + 1);
+            if (e == std::string::npos) break;
+            commands_of(joined.substr(b + 1, e - b - 1), depth + 1, out);
+            b = joined.find('`', e + 1);
+        }
+        for (const auto& w : s.words) {
+            const size_t open = w.find("$(");
+            const size_t close = w.rfind(')');
+            if (open != std::string::npos && close != std::string::npos && close >= open + 2) {
+                commands_of(w.substr(open + 2, close - open - 2), depth + 1, out);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+std::set<std::int64_t> nexus_own_pids(const std::vector<ProcRow>& table, std::int64_t server, std::int64_t harness) {
+    std::map<std::int64_t, std::vector<std::int64_t>> children;
+    for (const auto& r : table) children[r.ppid].push_back(r.pid);
+    const auto kids = [&](std::int64_t p) {
+        const auto it = children.find(p);
+        return it == children.end() ? std::vector<std::int64_t>{} : it->second;
+    };
+    // The harness's own children and below are the AI's: they are left out.
+    std::set<std::int64_t> mine;
+    std::vector<std::int64_t> stack = kids(harness);
+    while (!stack.empty()) {
+        const std::int64_t p = stack.back();
+        stack.pop_back();
+        if (!mine.insert(p).second) continue;
+        const auto more = kids(p);
+        stack.insert(stack.end(), more.begin(), more.end());
+    }
+    std::set<std::int64_t> own{server};
+    stack = kids(server);
+    while (!stack.empty()) {
+        const std::int64_t p = stack.back();
+        stack.pop_back();
+        if (own.count(p) != 0 || mine.count(p) != 0) continue;
+        own.insert(p);
+        const auto more = kids(p);
+        stack.insert(stack.end(), more.begin(), more.end());
+    }
+    return own;
+}
+
+std::optional<KillRefusal> nexus_kill_refusal(const std::string& command,
+                                              const std::function<std::vector<ProcRow>()>& table,
+                                              std::int64_t server, std::int64_t harness) {
+    std::vector<SimpleCommand> simple;
+    commands_of(command, 0, simple);
+    // A kill fed by pgrep (`kill $(pgrep -f p)`, `pgrep -f p | xargs kill`): the pgrep selects what the kill ends.
+    const bool fed = std::any_of(simple.begin(), simple.end(), [](const SimpleCommand& s) {
+        const Words rest = command_words(s.words);
+        return basename_posix(at_or_empty(rest, 0)) == "kill" && !kill_selects(rest).has_value();
+    });
+    std::vector<std::pair<Words, Selects>> kills;
+    for (const auto& s : simple) {
+        const Words rest = command_words(s.words);
+        const auto selects = fed && basename_posix(at_or_empty(rest, 0)) == "pgrep" ? pkill_selects(rest) : selects_of(s.words);
+        if (selects) kills.emplace_back(s.words, *selects);
+    }
+    if (kills.empty()) return std::nullopt;
+    const std::vector<ProcRow> rows = table();
+    const auto own = nexus_own_pids(rows, server, harness);
+    for (const auto& [words, selects] : kills) {
+        KillRefusal refusal{words, {}};
+        for (const auto& r : rows) {
+            if (own.count(r.pid) != 0 && selects(r)) refusal.hits.push_back(r);
+        }
+        if (!refusal.hits.empty()) return refusal;
+    }
+    return std::nullopt;
+}
+
+std::string to_json(const KillRefusal& refusal) {
+    std::string out = "{\"shown\":[";
+    for (size_t i = 0; i < refusal.shown.size(); ++i) out += (i > 0 ? "," : "") + json_quote(refusal.shown[i]);
+    out += "],\"hits\":[";
+    for (size_t i = 0; i < refusal.hits.size(); ++i) {
+        out += (i > 0 ? "," : "") + std::string("{\"pid\":") + std::to_string(refusal.hits[i].pid) +
+               ",\"args\":" + json_quote(refusal.hits[i].args) + "}";
+    }
+    return out + "]}";
+}
+
+}  // namespace nexus::guards
