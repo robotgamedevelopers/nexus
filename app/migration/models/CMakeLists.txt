@@ -54,3 +54,16 @@ app_migration_tlc(app_migration_tlc_trace_faulty_unhealthy V1ToV2HandoverTrace V
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY unhealthy)
 app_migration_tlc(app_migration_tlc_trace_faulty_early_swap V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg invariant PROPERTY Matches
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY early_swap)
+
+# The side-by-side importer (row 5.1): its own state machine, its reversed witnesses, and its trace walk.
+app_migration_tlc(app_migration_tlc_import V1Import V1Import.cfg pass)
+app_migration_tlc(app_migration_tlc_import_open_incomplete V1Import witnesses/WImpOpenIncomplete.cfg invariant PROPERTY NoOpenIncomplete)
+app_migration_tlc(app_migration_tlc_import_marker_late V1Import witnesses/WImpMarkerLate.cfg invariant PROPERTY NoOpenPartial)
+app_migration_tlc(app_migration_tlc_import_rerun_overwrites V1Import witnesses/WImpRerunOverwrites.cfg invariant PROPERTY CompleteStays)
+app_migration_tlc(app_migration_tlc_import_write_v1 V1Import witnesses/WImpWriteV1.cfg invariant PROPERTY V1Untouched)
+foreach(seed 1 2 3)
+    app_migration_tlc(app_migration_tlc_import_trace_${seed} V1ImportTrace V1ImportTrace.cfg pass
+                      WALK app_migration_importer_walk DATA V1ImportTraceData SEED ${seed} STEPS 150)
+endforeach()
+app_migration_tlc(app_migration_tlc_import_trace_faulty_open V1ImportTrace V1ImportTrace.cfg deadlock
+                  WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY open-incomplete)
