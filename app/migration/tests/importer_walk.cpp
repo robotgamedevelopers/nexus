@@ -21,6 +21,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -132,16 +133,19 @@ public:
     }
 
     void import(bool good, std::uint64_t fail_at) {
-        nexus::app::migration::testing::FaultFs fault(*os_, fail_at);
+        std::optional<nexus::app::migration::testing::FaultFs> fault;
         ImportOptions o;
         o.from = good ? good_ : bad_;
         o.to = to_;
-        o.v2_fs = &fault;
+        o.wrap_v2_fs = [&fault, fail_at](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+            fault.emplace(pinned, fail_at);
+            return &*fault;
+        };
         o.observer = this;
         ImportReport rep;
         const Status st = run_import(o, rep);
         if (!st.ok() && run_ != "refused") {
-            if (!fault.failed) {
+            if (!fault || !fault->failed) {
                 std::fprintf(stderr, "importer_walk: a run failed without a fault: %s\n", st.message.c_str());
                 std::exit(3);
             }

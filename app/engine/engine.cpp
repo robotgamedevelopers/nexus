@@ -5669,6 +5669,10 @@ Status resolve_state_dir(const std::string& given, const char* env_dir, const ch
         return Status{Code::invalid, 0, from + " must be an absolute path that is not a filesystem root, not '" +
                                             p.string() + "'"};
     out = q.string();
+    // Every opener resolves its state dir here: an import that did not finish is refused before anything opens it.
+    if (const migration::Status gate = migration::check_state_dir_openable(out); !gate.ok()) {
+        return Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)};
+    }
     return Status{};
 }
 

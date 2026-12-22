@@ -111,13 +111,237 @@ Status canonical_dir(const std::string& path, std::string& out, bool& exists) {
     if (::lstat(out.c_str(), &lst) == 0) return Status::Refused(path + " is a symbolic link to nothing");
     return Status::Ok();
 }
-#endif
 
-bool lexically_within(const std::string& root, const std::string& path) {
-    if (path == root) return true;
-    if (root == "/") return true;
-    return path.size() > root.size() && path.compare(0, root.size(), root) == 0 && path[root.size()] == '/';
+// Is the directory (dev, ino) the directory open at `start`, or one of its ancestors? Walks ".." by descriptor up to
+// the file system's root, so every spelling of a directory (a link, a macOS firmlink such as
+// /System/Volumes/Data/Users for /Users, a bind mount) is compared by what it is, not by its name.
+Status is_self_or_ancestor(int start, dev_t dev, ino_t ino, bool& found) {
+    found = false;
+    Fd cur(::fcntl(start, F_DUPFD_CLOEXEC, 0));
+    if (cur.get() < 0) return Status::IoError("import: dup: " + errno_text(errno));
+    for (;;) {
+        struct stat st{};
+        if (::fstat(cur.get(), &st) != 0) return Status::IoError("import: fstat: " + errno_text(errno));
+        if (st.st_dev == dev && st.st_ino == ino) {
+            found = true;
+            return Status::Ok();
+        }
+        Fd up(::openat(cur.get(), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        if (up.get() < 0) return Status::IoError("import: open ..: " + errno_text(errno));
+        struct stat ust{};
+        if (::fstat(up.get(), &ust) != 0) return Status::IoError("import: fstat ..: " + errno_text(errno));
+        if (ust.st_dev == st.st_dev && ust.st_ino == st.st_ino) return Status::Ok();  // the root: its .. is itself
+        cur = std::move(up);
+    }
 }
+
+Status sync_fd(int fd, const std::string& what) {
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+    if (::fcntl(fd, F_FULLFSYNC) == 0) return Status::Ok();
+#endif
+    if (::fsync(fd) != 0) return Status::IoError("import: fsync " + what + ": " + errno_text(errno));
+    return Status::Ok();
+}
+
+store::Status store_os(const char* what, const std::string& path) {
+    const int e = errno;
+    const std::string msg = std::string(what) + " " + path + ": " + errno_text(e);
+    if (e == ENOENT) return store::Status::not_found(msg);
+    if (e == EEXIST) return store::Status::refused(msg + " (it already exists; an import makes everything new)");
+    if (e == ELOOP || e == ENOTDIR) return store::Status::refused(msg + " (a symbolic link is never followed)");
+    return store::Status::failed(msg);
+}
+
+class PinnedAppend final : public store::AppendFile {
+public:
+    PinnedAppend(Fd fd, std::string path) : fd_(std::move(fd)), path_(std::move(path)) {}
+    store::Status size(std::uint64_t& bytes) const override {
+        struct stat st{};
+        if (::fstat(fd_.get(), &st) != 0) return store_os("fstat", path_);
+        bytes = static_cast<std::uint64_t>(st.st_size);
+        return store::Status::ok();
+    }
+    store::Status append(store::ByteSpan data) override {
+        std::size_t done = 0;
+        while (done < data.size()) {
+            const ssize_t w = ::write(fd_.get(), data.data() + done, data.size() - done);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                return store_os("write", path_);
+            }
+            done += static_cast<std::size_t>(w);
+        }
+        return store::Status::ok();
+    }
+    store::Status sync() override {
+        const Status st = sync_fd(fd_.get(), path_);
+        return st.ok() ? store::Status::ok() : store::Status::failed(st.message);
+    }
+
+private:
+    Fd fd_;
+    std::string path_;
+};
+
+// The v2 side's real file system in a run: --to opened once, O_DIRECTORY | O_NOFOLLOW, and every operation made
+// relative to that descriptor, each directory below it opened O_DIRECTORY | O_NOFOLLOW in turn. A link or a rename
+// put in place of --to, or of any directory under it, after the run opened it cannot redirect an operation. Below
+// --to, a directory that already exists is refused (the run checked --to empty) and files are created O_EXCL. The
+// one operation not made by descriptor is the store's lock (lock), handed to the OS file system by path.
+class PinnedFs final : public store::Fs {
+public:
+    PinnedFs(std::string root, Fd root_fd, store::Fs& locks)
+        : root_(std::move(root)), root_fd_(std::move(root_fd)), locks_(locks) {}
+
+    store::Status make_dir(const std::string& dir) override {
+        if (dir == root_) return store::Status::ok();
+        Fd parent;
+        std::string leaf;
+        if (auto st = parent_of(dir, parent, leaf); !st.is_ok()) return st;
+        if (::mkdirat(parent.get(), leaf.c_str(), 0700) != 0) return store_os("mkdir", dir);
+        return store::Status::ok();
+    }
+    store::Status list(const std::string& dir, std::vector<std::string>& names) override {
+        names.clear();
+        Fd d;
+        if (auto st = open_dir(dir, d); !st.is_ok()) return st;
+        DIR* listing = ::fdopendir(d.get());
+        if (listing == nullptr) return store_os("fdopendir", dir);
+        (void)d.release();
+        while (struct dirent* e = ::readdir(listing)) {
+            if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+            names.emplace_back(e->d_name);
+        }
+        ::closedir(listing);
+        std::sort(names.begin(), names.end());
+        return store::Status::ok();
+    }
+    store::Status read_whole(const std::string& path, store::Bytes& out) override {
+        out.clear();
+        Fd f;
+        if (auto st = open_leaf(path, O_RDONLY | O_NONBLOCK, 0, f); !st.is_ok()) return st;
+        struct stat st{};
+        if (::fstat(f.get(), &st) != 0) return store_os("fstat", path);
+        if (!S_ISREG(st.st_mode)) return store::Status::refused(path + " is not a regular file");
+        std::uint8_t chunk[65536];
+        for (;;) {
+            const ssize_t got = ::read(f.get(), chunk, sizeof(chunk));
+            if (got < 0) {
+                if (errno == EINTR) continue;
+                return store_os("read", path);
+            }
+            if (got == 0) break;
+            out.insert(out.end(), chunk, chunk + got);
+        }
+        return store::Status::ok();
+    }
+    store::Status write_new(const std::string& path, store::ByteSpan data) override {
+        Fd f;
+        if (auto st = open_leaf(path, O_WRONLY | O_CREAT | O_EXCL, 0600, f); !st.is_ok()) return st;
+        PinnedAppend file(std::move(f), path);
+        if (auto st = file.append(data); !st.is_ok()) return st;
+        return file.sync();
+    }
+    store::Status rename(const std::string& from, const std::string& to) override {
+        Fd from_dir, to_dir;
+        std::string from_leaf, to_leaf;
+        if (auto st = parent_of(from, from_dir, from_leaf); !st.is_ok()) return st;
+        if (auto st = parent_of(to, to_dir, to_leaf); !st.is_ok()) return st;
+        if (::renameat(from_dir.get(), from_leaf.c_str(), to_dir.get(), to_leaf.c_str()) != 0) {
+            return store_os("rename", from + " -> " + to);
+        }
+        return store::Status::ok();
+    }
+    store::Status remove(const std::string& path) override {
+        Fd parent;
+        std::string leaf;
+        if (auto st = parent_of(path, parent, leaf); !st.is_ok()) return st;
+        if (::unlinkat(parent.get(), leaf.c_str(), 0) != 0) return store_os("unlink", path);
+        return store::Status::ok();
+    }
+    store::Status sync_dir(const std::string& dir) override {
+        Fd d;
+        if (auto st = open_dir(dir, d); !st.is_ok()) return st;
+        const Status st = sync_fd(d.get(), dir);
+        return st.ok() ? store::Status::ok() : store::Status::failed(st.message);
+    }
+    store::Status open_append(const std::string& path, std::unique_ptr<store::AppendFile>& out,
+                              std::uint64_t* size_out) override {
+        out.reset();
+        Fd f;
+        if (auto st = open_leaf(path, O_WRONLY | O_CREAT | O_APPEND, 0600, f); !st.is_ok()) return st;
+        auto file = std::make_unique<PinnedAppend>(std::move(f), path);
+        if (size_out != nullptr) {
+            if (auto st = file->size(*size_out); !st.is_ok()) return st;
+        }
+        out = std::move(file);
+        return store::Status::ok();
+    }
+    store::Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
+        Fd f;
+        if (auto st = open_leaf(path, O_WRONLY, 0, f); !st.is_ok()) return st;
+        if (::ftruncate(f.get(), static_cast<off_t>(bytes)) != 0) return store_os("ftruncate", path);
+        const Status st = sync_fd(f.get(), path);
+        return st.ok() ? store::Status::ok() : store::Status::failed(st.message);
+    }
+    store::Status lock(const std::string& dir, store::LockMode mode, std::unique_ptr<store::FileLock>& out) override {
+        Fd d;
+        if (auto st = open_dir(dir, d); !st.is_ok()) return st;  // it must be a real directory under --to
+        return locks_.lock(dir, mode, out);
+    }
+    store::Status adopt_lock(const std::string& dir, int, std::unique_ptr<store::FileLock>&) override {
+        return store::Status::refused("import: no adopted lock under " + dir);
+    }
+
+private:
+    // `path` relative to --to, in components; the root itself is no components.
+    store::Status components(const std::string& path, std::vector<std::string>& parts) const {
+        if (!path_within_root(root_, path)) return store::Status::refused("import: " + path + " is outside " + root_);
+        parts.clear();
+        if (path == root_) return store::Status::ok();
+        if (!split_rel(std::string_view(path).substr(root_.size() + 1), parts)) {
+            return store::Status::refused("import: refusing " + path);
+        }
+        return store::Status::ok();
+    }
+    store::Status walk(const std::vector<std::string>& parts, std::size_t count, const std::string& path, Fd& out) const {
+        Fd cur(::fcntl(root_fd_.get(), F_DUPFD_CLOEXEC, 0));
+        if (cur.get() < 0) return store_os("dup", root_);
+        for (std::size_t i = 0; i < count; ++i) {
+            Fd next(::openat(cur.get(), parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (next.get() < 0) return store_os("open", path);
+            cur = std::move(next);
+        }
+        out = std::move(cur);
+        return store::Status::ok();
+    }
+    store::Status open_dir(const std::string& dir, Fd& out) const {
+        std::vector<std::string> parts;
+        if (auto st = components(dir, parts); !st.is_ok()) return st;
+        return walk(parts, parts.size(), dir, out);
+    }
+    store::Status parent_of(const std::string& path, Fd& parent, std::string& leaf) const {
+        std::vector<std::string> parts;
+        if (auto st = components(path, parts); !st.is_ok()) return st;
+        if (parts.empty()) return store::Status::refused("import: " + path + " is --to itself");
+        leaf = parts.back();
+        return walk(parts, parts.size() - 1, path, parent);
+    }
+    store::Status open_leaf(const std::string& path, int flags, mode_t mode, Fd& out) const {
+        Fd parent;
+        std::string leaf;
+        if (auto st = parent_of(path, parent, leaf); !st.is_ok()) return st;
+        Fd f(::openat(parent.get(), leaf.c_str(), flags | O_NOFOLLOW | O_CLOEXEC, mode));
+        if (f.get() < 0) return store_os("open", path);
+        out = std::move(f);
+        return store::Status::ok();
+    }
+
+    std::string root_;
+    Fd root_fd_;
+    store::Fs& locks_;
+};
+#endif
 
 // ---- The root guard ----
 
@@ -287,18 +511,25 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
     if (const Status st = open_parent(rel, parent_raw, leaf, parent_exists); !st.ok()) return st;
     if (!parent_exists) return Status::Ok();
     Fd parent(parent_raw);
-    const int raw = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (raw < 0) {
+    // What the leaf is, before anything opens it: only a regular file is opened (never a device or a pipe, whose
+    // open alone can act), and it must still be the same file once open.
+    struct stat before{};
+    if (::fstatat(parent.get(), leaf.c_str(), &before, AT_SYMLINK_NOFOLLOW) != 0) {
         if (errno == ENOENT) return Status::Ok();
-        if (errno == ELOOP) {
-            return Status::Refused("import: v1 file " + std::string(rel) + " is a symbolic link; it is not followed");
-        }
-        return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
+        return Status::IoError("import: lstat " + std::string(rel) + ": " + errno_text(errno));
     }
+    if (S_ISLNK(before.st_mode)) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " is a symbolic link; it is not followed");
+    }
+    if (!S_ISREG(before.st_mode)) return Status::Refused("import: v1 path " + std::string(rel) + " is not a regular file");
+    const int raw = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (raw < 0) return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
     Fd fd(raw);
     struct stat st{};
     if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
-    if (!S_ISREG(st.st_mode)) return Status::Refused("import: v1 path " + std::string(rel) + " is not a regular file");
+    if (!S_ISREG(st.st_mode) || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
+        return Status::Refused("import: v1 file " + std::string(rel) + " changed while it was opened");
+    }
     char chunk[65536];
     for (;;) {
         const ssize_t got = ::read(fd.get(), chunk, sizeof(chunk));
@@ -333,15 +564,19 @@ Status V1Source::list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bo
         if (const Status st = open_parent(rel, parent_raw, leaf, parent_exists); !st.ok()) return st;
         if (!parent_exists) return Status::Ok();
         Fd parent(parent_raw);
-        const int raw = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (raw < 0) {
+        struct stat before{};
+        if (::fstatat(parent.get(), leaf.c_str(), &before, AT_SYMLINK_NOFOLLOW) != 0) {
             if (errno == ENOENT) return Status::Ok();
-            if (errno == ELOOP || errno == ENOTDIR) {
-                return Status::Refused("import: v1 path " + std::string(rel) + " is not a directory");
-            }
-            return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
+            return Status::IoError("import: lstat " + std::string(rel) + ": " + errno_text(errno));
         }
+        if (!S_ISDIR(before.st_mode)) return Status::Refused("import: v1 path " + std::string(rel) + " is not a directory");
+        const int raw = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (raw < 0) return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
         Fd opened(raw);
+        struct stat st{};
+        if (::fstat(opened.get(), &st) != 0 || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
+            return Status::Refused("import: v1 directory " + std::string(rel) + " changed while it was opened");
+        }
         std::swap(dir, opened);
     }
     const int listing_fd = ::fcntl(dir.get(), F_DUPFD_CLOEXEC, 0);
@@ -416,7 +651,9 @@ Status ImportSink::make_dirs(std::string_view rel) {
     std::string path = root_;
     for (const auto& p : parts) {
         path += "/" + p;
+        if (std::find(made_.begin(), made_.end(), path) != made_.end()) continue;
         if (const Status st = from_store(fs_.make_dir(path), "import: make " + path); !st.ok()) return st;
+        made_.push_back(path);
     }
     return Status::Ok();
 }
@@ -505,7 +742,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         }
     }
 
-    // --from and --to: both canonical, and neither may hold the other.
+    // --from and --to: neither may be, or hold, the other, compared by (device, inode) up the parent chain.
     std::unique_ptr<V1Source> v1;
     if (const Status st = V1Source::open(opts.from, v1); !st.ok()) {
         tell(opts.observer, "refuse");
@@ -517,21 +754,50 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         tell(opts.observer, "refuse");
         return Status::Refused("import: --to " + opts.to + ": " + st.message);
     }
-    if (lexically_within(v1->root(), to) || lexically_within(to, v1->root())) {
-        tell(opts.observer, "refuse");
-        return Status::Refused("import: --to " + to + " and --from " + v1->root() +
-                               " overlap; the v2 state directory must be separate from v1's");
-    }
     report.from = v1->root();
     report.to = to;
-
-    std::unique_ptr<store::Fs> os_fs;
-    store::Fs* base = opts.v2_fs;
-    if (base == nullptr) {
-        os_fs = store::make_os_fs();
-        base = os_fs.get();
+    const std::size_t slash = to.rfind('/');
+    const std::string to_parent = slash == 0 ? "/" : to.substr(0, slash);
+    const std::string to_leaf = to.substr(slash + 1);
+    Fd parent(::open(to_parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (parent.get() < 0) {
+        tell(opts.observer, "refuse");
+        return Status::Refused("import: --to's directory " + to_parent + ": " + errno_text(errno));
     }
-    const std::unique_ptr<store::Fs> rooted = make_rooted_fs(*base, to);
+    struct stat v1_st{};
+    if (::fstat(v1->root_fd(), &v1_st) != 0) {
+        tell(opts.observer, "refuse");
+        return Status::IoError("import: fstat " + v1->root() + ": " + errno_text(errno));
+    }
+    const Status overlap = Status::Refused("import: --to " + to + " and --from " + v1->root() +
+                                           " overlap; the v2 state directory must be separate from v1's");
+    {
+        // --to inside v1 (or v1 itself): v1's root is --to's parent or one of its ancestors, or --to itself.
+        bool found = false;
+        if (const Status st = is_self_or_ancestor(parent.get(), v1_st.st_dev, v1_st.st_ino, found); !st.ok()) {
+            tell(opts.observer, "refuse");
+            return st;
+        }
+        struct stat to_st{};
+        if (!found && to_exists) {
+            if (::fstatat(parent.get(), to_leaf.c_str(), &to_st, AT_SYMLINK_NOFOLLOW) != 0) {
+                tell(opts.observer, "refuse");
+                return Status::IoError("import: lstat " + to + ": " + errno_text(errno));
+            }
+            found = to_st.st_dev == v1_st.st_dev && to_st.st_ino == v1_st.st_ino;
+            // v1 inside --to: --to is v1's root or one of its ancestors.
+            if (!found) {
+                if (const Status st = is_self_or_ancestor(v1->root_fd(), to_st.st_dev, to_st.st_ino, found); !st.ok()) {
+                    tell(opts.observer, "refuse");
+                    return st;
+                }
+            }
+        }
+        if (found) {
+            tell(opts.observer, "refuse");
+            return overlap;
+        }
+    }
 
     // Read every kind first: bad v1 data refuses with --to untouched.
     for (auto& k : *kinds) {
@@ -541,13 +807,35 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         }
     }
 
-    // --to must be absent or empty; nothing has been written yet.
+    // Pin --to: made (if absent) and opened through the descriptor of its parent, O_DIRECTORY | O_NOFOLLOW, once.
+    // Another run making it first is fine here: the emptiness check and the exclusive marker decide between them.
+    if (!to_exists && ::mkdirat(parent.get(), to_leaf.c_str(), 0700) != 0 && errno != EEXIST) {
+        tell(opts.observer, "refuse");
+        return Status::IoError("import: make " + to + ": " + errno_text(errno));
+    }
+    Fd to_fd(::openat(parent.get(), to_leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (to_fd.get() < 0) {
+        tell(opts.observer, "refuse");
+        return Status::Refused("import: open " + to + ": " + errno_text(errno) + " (a symbolic link is never followed)");
+    }
+    struct stat pinned_st{};
+    if (::fstat(to_fd.get(), &pinned_st) != 0 || (pinned_st.st_dev == v1_st.st_dev && pinned_st.st_ino == v1_st.st_ino)) {
+        tell(opts.observer, "refuse");
+        return overlap;
+    }
+    const std::unique_ptr<store::Fs> os_fs = store::make_os_fs();
+    PinnedFs pinned(to, std::move(to_fd), *os_fs);
+    store::Fs* base = &pinned;
+    if (opts.wrap_v2_fs) {
+        if (store::Fs* wrapped = opts.wrap_v2_fs(pinned)) base = wrapped;
+    }
+    const std::unique_ptr<store::Fs> rooted = make_rooted_fs(*base, to);
+
+    // --to must be empty; nothing has been written yet.
     ImportState state = ImportState::NotStarted;
-    if (to_exists) {
-        if (const Status st = import_state_of(*rooted, to, state); !st.ok()) {
-            tell(opts.observer, "refuse");
-            return st;
-        }
+    if (const Status st = import_state_of(*rooted, to, state); !st.ok()) {
+        tell(opts.observer, "refuse");
+        return st;
     }
     if (state != ImportState::NotStarted) {
         tell(opts.observer, "refuse");
@@ -556,12 +844,17 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                                "name a directory that does not exist yet");
     }
 
-    // From here every failure leaves the marker: the directory is in progress until the marker goes, last.
-    if (!to_exists) {
-        if (const Status st = from_store(rooted->make_dir(to), "import: make " + to); !st.ok()) return st;
-    }
+    // The marker, created O_EXCL: of two runs into one empty --to, only one gets here. From here every failure
+    // leaves the marker: the directory is in progress until the marker goes, last.
     ImportSink sink(*rooted, to);
-    if (const Status st = sink.write_file(kImportMarkerName, "nexus-import in progress\n"); !st.ok()) return st;
+    if (const Status st = sink.write_file(kImportMarkerName, "nexus-import in progress\n"); !st.ok()) {
+        if (st.code == StatusCode::Refused) {
+            tell(opts.observer, "refuse");
+            return Status::Refused("import: --to " + to + " already holds an import's marker: another import is "
+                                   "writing it (" + st.message + ")");
+        }
+        return st;
+    }
     tell(opts.observer, "start");
 
     for (auto& k : *kinds) {
