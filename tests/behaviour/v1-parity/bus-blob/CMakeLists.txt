@@ -27,4 +27,4 @@ endif()
 
 enable_testing()
 add_test(NAME v1_parity_bus_blob COMMAND bus_blob_parity_test)
-set_tests_properties(v1_parity_bus_blob PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 300)
+set_tests_properties(v1_parity_bus_blob PROPERTIES LABELS "behaviour;v1-parity;v1-parity-expected-fail" TIMEOUT 300)

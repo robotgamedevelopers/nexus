@@ -1,6 +1,8 @@
 # v1 parity fixture: `nexus_child_batch` for Grok
 
-v1's behaviour, as data, for the Grok child-batch tool as fixed in main 1.0.72/1.0.73 (main `01058c7a5`): #2044
+v1's behaviour, as data. The record follows current v1 (`ce84b33be`, v1.0.80): the tool description, the `effort`
+field, and a submit of 257 tasks, which v1 accepts. v2's schema gap is `overrides.json`, not a change to this record.
+The 1.0.73 capture (`01058c7a5`) is where the rest of the cases were generated: #2044
 (the dispatcher), #2046 (served without a ceiling), #2051 (a child worker's `session/new` is the parent's, with the
 McpServer `name` and `env`), #2054 (batches survive a driver restart and end with their real cause).
 

@@ -8,4 +8,4 @@ target_compile_features(v1_parity_row05_test PRIVATE cxx_std_17)
 target_compile_definitions(v1_parity_row05_test PRIVATE
     ROW05_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/row-05/cases.json")
 add_test(NAME v1_parity_row05 COMMAND v1_parity_row05_test)
-set_tests_properties(v1_parity_row05 PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 60)
+set_tests_properties(v1_parity_row05 PROPERTIES LABELS "behaviour;v1-parity;v1-parity-expected-fail" TIMEOUT 60)

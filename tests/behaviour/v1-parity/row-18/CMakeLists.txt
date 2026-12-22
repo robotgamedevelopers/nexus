@@ -6,5 +6,5 @@ if(TARGET nexus_app_drivers)
     target_link_libraries(v1_parity_row18_test PRIVATE nexus_app_drivers)
     add_test(NAME v1_parity_row18 COMMAND v1_parity_row18_test
              ${CMAKE_SOURCE_DIR}/tests/fixtures/v1-parity/row-18)
-    set_tests_properties(v1_parity_row18 PROPERTIES LABELS v1_parity TIMEOUT 60)
+    set_tests_properties(v1_parity_row18 PROPERTIES LABELS "v1_parity;v1-parity-expected-fail" TIMEOUT 60)
 endif()

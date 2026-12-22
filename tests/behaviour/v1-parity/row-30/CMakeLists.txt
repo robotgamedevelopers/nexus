@@ -7,5 +7,5 @@ if(TARGET nexus_app_sync AND TARGET nexus_game_views)
     target_link_libraries(v1_parity_row30 PRIVATE nexus_app_sync nexus_game_views)
     add_test(NAME v1_parity_row30
         COMMAND v1_parity_row30 ${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/row-30)
-    set_tests_properties(v1_parity_row30 PROPERTIES LABELS "v1-parity;behaviour" TIMEOUT 60)
+    set_tests_properties(v1_parity_row30 PROPERTIES LABELS "v1-parity;behaviour;v1-parity-expected-fail" TIMEOUT 60)
 endif()

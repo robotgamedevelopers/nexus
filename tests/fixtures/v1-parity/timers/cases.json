@@ -1526,10 +1526,10 @@
   },
   {
    "id": "pending-limit",
-   "title": "at most 50 pending per author; a key already held still replaces at the limit",
+   "title": "a 51st pending message is accepted; a key already held still replaces",
    "v1": [
-    "src/sync/notes.h:35",
-    "src/sync/notes.cpp:280-286"
+    "984a1acd4",
+    "src/sync/notes.h"
    ],
    "steps": [
     {
@@ -1581,8 +1581,8 @@
       }
      },
      "expect": {
-      "isError": true,
-      "text": "You have 50 timed messages pending, the most one AI may have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered."
+      "isError": false,
+      "text": "Scheduled {w51} for 2026-12-03T19:00:00Z, to yourself. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id {w51} takes it back."
      }
     },
     {

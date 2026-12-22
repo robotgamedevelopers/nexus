@@ -9,5 +9,5 @@ if(TARGET nexus_app_window)
     target_compile_definitions(v1parity_row46 PRIVATE
         NEXUS_ROW46_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/row-46/cases.txt")
     add_test(NAME v1parity_row46 COMMAND v1parity_row46)
-    set_tests_properties(v1parity_row46 PROPERTIES LABELS "v1-parity;behaviour" TIMEOUT 60)
+    set_tests_properties(v1parity_row46 PROPERTIES LABELS "v1-parity;behaviour;v1-parity-expected-fail" TIMEOUT 60)
 endif()

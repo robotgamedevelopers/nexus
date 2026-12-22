@@ -329,17 +329,13 @@ void run_call(World& world, const JsonValue& step, Vars& vars, const std::string
     std::string want, prefix;
     const bool exact = expect->get_string("text", want);
     expect->get_string("prefix", prefix);
-    // main 984a1acd4 removed the per-author count cap after 01058c7a.
-    // Keep the frozen refusal identifiable and exercise the entire successful
-    // MCP receipt and persisted queue instead. A refusal must fail this test.
-    if (current_v1 && where == "pending-limit step 4" && want_error && exact &&
-        want == "You have 50 timed messages pending, the most one AI may have; cancel one "
-                "(nexus_bus_status scheduled lists them) or wait for one to be delivered.") {
-        std::puts("   current v1 984a1acd4: the 51st timed message is accepted (01058c7a refused it)");
-        const std::string receipt =
-            "Scheduled {w51} for 2026-12-03T19:00:00Z, to yourself. It arrives as a turn then (never inside one). "
-            "nexus_bus_status scheduled lists it; cancel with id {w51} takes it back.";
-        check(!r.is_error && matches(receipt, r.text, vars), where, "expected " + receipt + ", got " + clip(r.text));
+    // The fixture records current v1 (984a1acd4): the 51st timed message is accepted.
+    // --current-v1 still selects this same fixture; it does not hide a refusal.
+    const bool text_ok = exact ? matches(want, r.text, vars) : matches(prefix, r.text, vars, true);
+    check(r.is_error == want_error && text_ok, where,
+          std::string("expected ") + (want_error ? "a refusal" : "an answer") + ":\n    " + clip(exact ? want : prefix + "...") +
+              "\n  got " + (r.is_error ? "a refusal" : "an answer") + ":\n    " + clip(r.text));
+    if (where == "pending-limit step 4" && text_ok && !r.is_error) {
         const auto wakes = world.pending();
         bool saved = false;
         for (const auto& wake : wakes) {
@@ -347,12 +343,7 @@ void run_call(World& world, const JsonValue& step, Vars& vars, const std::string
                 wake.due_at_ms == utc_ms("2026-12-03T19:00:00Z")) saved = true;
         }
         check(wakes.size() == 51 && saved, where, "the 51st message must persist alongside the previous 50");
-        return;
     }
-    const bool text_ok = exact ? matches(want, r.text, vars) : matches(prefix, r.text, vars, true);
-    check(r.is_error == want_error && text_ok, where,
-          std::string("expected ") + (want_error ? "a refusal" : "an answer") + ":\n    " + clip(exact ? want : prefix + "...") +
-              "\n  got " + (r.is_error ? "a refusal" : "an answer") + ":\n    " + clip(r.text));
 }
 
 void run_turns(World& world, const JsonValue& step, Vars& vars, const std::string& where) {

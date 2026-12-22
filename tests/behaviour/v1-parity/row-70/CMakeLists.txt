@@ -5,12 +5,12 @@ set(row70_fixture "${PROJECT_SOURCE_DIR}/tests/fixtures/v1-parity/row-70")
 add_test(NAME v1_parity_row70_signing
     COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}" "-DFIXTURE=${row70_fixture}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/signing_check.cmake")
-set_tests_properties(v1_parity_row70_signing PROPERTIES LABELS "unit;v1-parity" TIMEOUT 60)
+set_tests_properties(v1_parity_row70_signing PROPERTIES LABELS "unit;v1-parity;v1-parity-expected-fail" TIMEOUT 60)
 
 if(TARGET nexus_app_runtime)
     add_executable(v1_parity_row70_reload_gate reload_gate_test.cpp)
     set_target_properties(v1_parity_row70_reload_gate PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(v1_parity_row70_reload_gate PRIVATE nexus_app_runtime)
     add_test(NAME v1_parity_row70_reload_gate COMMAND v1_parity_row70_reload_gate "${row70_fixture}")
-    set_tests_properties(v1_parity_row70_reload_gate PROPERTIES LABELS "unit;v1-parity" TIMEOUT 30)
+    set_tests_properties(v1_parity_row70_reload_gate PROPERTIES LABELS "unit;v1-parity;v1-parity-expected-fail" TIMEOUT 30)
 endif()

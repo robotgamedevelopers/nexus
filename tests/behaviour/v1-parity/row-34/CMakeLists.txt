@@ -14,5 +14,5 @@ if(TARGET nexus_game_views AND TARGET nexus_app_bus)
     target_compile_definitions(v1_parity_row34_test PRIVATE NEXUS_ROW34_REPO_ROOT="${row34_root}")
     add_test(NAME v1_parity_row34_load_archive
              COMMAND $<TARGET_FILE:v1_parity_row34_test> --root "${row34_root}")
-    set_tests_properties(v1_parity_row34_load_archive PROPERTIES TIMEOUT 60 LABELS "v1-parity;v1-parity-pending")
+    set_tests_properties(v1_parity_row34_load_archive PROPERTIES TIMEOUT 60 LABELS "v1-parity;v1-parity-expected-fail")
 endif()

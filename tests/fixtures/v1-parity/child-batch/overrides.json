@@ -1,0 +1,23 @@
+{
+  "about": "v2's listed nexus_child_batch schema is current v1 without maxItems and without effort.",
+  "overrides": [
+    {
+      "case": "tool/listed-for-grok-with-v1-schema",
+      "reason": "v2 does not advertise maxItems: the per-batch count is gone, and a queue must submit. v2 has not added the effort field v1.0.80 put on each task.",
+      "patch": {
+        "inputSchema": {
+          "properties": {
+            "tasks": {
+              "maxItems": null,
+              "items": {
+                "properties": {
+                  "effort": null
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
