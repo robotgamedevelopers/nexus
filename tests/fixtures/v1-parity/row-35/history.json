@@ -1,5 +1,5 @@
 {
-  "source": "main 01058c7a src/prompt_history.h (promptHistoryOf 35-46, PromptCommands 50-106, PromptHistory 109-170; PR #1056); tests/window/test_prompt_history.cpp 498-572",
+  "source": "release v1.0.80 (6f6b54693), lines at main 01058c7a: src/prompt_history.h (promptHistoryOf 35-46, PromptCommands 50-106, PromptHistory 109-170; PR #1056); tests/window/test_prompt_history.cpp 498-572",
   "shape": "tab = {transcript: person entries oldest first [{text, origin}], queue: oldest first}; commands = submitted window commands in order [{at: {through, ahead}, text, echo?}], where at is PromptCommands::position at submit time (through = origin of the newest person entry with an origin, ahead = person entries with no origin + queue size + in-flight); history = newest first",
   "lists": [
     {"id": "last-command-recalled",
