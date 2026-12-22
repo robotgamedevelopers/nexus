@@ -115,7 +115,7 @@ Reclaimable(j) == jobs[j].abandoned /\ (jobs[j].phase # "building" \/ Bug = "ear
 
 Begin ==
     /\ up /\ pub = 0 /\ nextJob <= MaxJobs
-    /\ cur = 0 \/ Reclaimable(cur)
+    /\ IF cur = 0 THEN TRUE ELSE Reclaimable(cur)  \* an IF: TLC splits an action's \/ and would read jobs[0]
     /\ jobs' = [jobs EXCEPT ![nextJob] = [phase |-> "queued", seq |-> mem, mark |-> Len(log), abandoned |-> FALSE]]
     /\ cur' = nextJob
     /\ nextJob' = nextJob + 1
