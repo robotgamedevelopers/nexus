@@ -296,9 +296,11 @@ HeldBounded ==
     HeldAll <= Budget + Cardinality(Conns) *
                         (ReadChunk + HeadBytes + AtBudgetStop + Max(AlwaysQueued, OwedSize) + OwedSize)
 
-\* Liveness: once every peer has ended its stream, every connection closes, whether or not its peers read and its
-\* calls are answered.
-AllShutCloses == (\A c \in Conns : shut[c]) ~> (\A c \in Conns : ~st[c].open)
+\* Liveness: once every peer has ended its stream and everything it sent has been taken in, every connection closes,
+\* whether or not its peers read their answers and its calls are ever answered (a call with no deadline included).
+\* (A request still waiting in the kernel behind a budget that the connection's own unanswered calls fill is not
+\* covered: its stream's end cannot be seen past it without reading it.)
+AllShutCloses == (\A c \in Conns : shut[c] /\ Len(inq[c]) = 0) ~> (\A c \in Conns : ~st[c].open)
 
 StallConstraint == \A c \in Conns : st[c].stall <= StallLimit + 1 /\ st[c].eofWait <= EofWaitLimit + 1
 =================================================================================================================
