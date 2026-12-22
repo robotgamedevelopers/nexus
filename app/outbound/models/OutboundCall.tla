@@ -113,6 +113,8 @@ ReadTo(v) ==
 
 Finish(o) ==
     /\ phase # "done"
+    \* After a handshake that failed the check the code refuses at once: nothing else can end it.
+    /\ (handshook /\ ~pqOk) => o = "refused"
     /\ (CASE o = "ok"        -> (phase = "reading" /\ sentAll /\ received <= Bound /\ OnTime)
           [] o = "refused"   -> (phase = "idle" \/ (phase = "dialing" /\ handshook /\ ~pqOk))
           [] o = "too_large" -> phase = "reading"
