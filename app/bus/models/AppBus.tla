@@ -42,7 +42,7 @@ VARIABLES
     closed,                 \* ghost SUBSET Tabs: closed and not since explicitly restored
     legacyBlob,             \* BOOLEAN: TRUE while legacy single-blob bus_state has not been migrated
     lostOnMigrate,          \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
-    msgBatch                \* history [1..MaxMsgs -> 0..MaxMsgs]: the batch a message was last taken in (BatchStep)
+    msgBatch                \* history [1..MaxMsgs -> 0..MaxMsgs]: the batch a pending message was taken in, else 0
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
@@ -304,14 +304,16 @@ MigrateLegacy ==
 
 Stutter == UNCHANGED vars
 
-\* msgBatch is a history variable: no action reads it, and the step that takes a batch names it, by its least
-\* message (two batches unconfirmed at once are disjoint, so their names differ). It is set here, beside Next,
-\* so that no action carries it: a message becomes pending only by being taken (DispatchSet).
+\* msgBatch is a history variable: no action reads it. The step that takes a batch names it by its least message
+\* (two batches unconfirmed at once are disjoint, so their names differ); a message no longer pending goes back
+\* to 0, so the name adds no states beyond the grouping itself. It is set here, beside Next, so that no action
+\* carries it: a message becomes pending only by being taken (DispatchSet).
 NewlyTaken == {m \in 1..MaxMsgs : msgState[m] # "pending" /\ msgState'[m] = "pending"}
 BatchStep ==
-    msgBatch' = IF NewlyTaken = {} THEN msgBatch
-                ELSE LET b == CHOOSE k \in NewlyTaken : \A j \in NewlyTaken : k <= j
-                     IN [m \in 1..MaxMsgs |-> IF m \in NewlyTaken THEN b ELSE msgBatch[m]]
+    msgBatch' = [m \in 1..MaxMsgs |->
+                    IF msgState'[m] # "pending" THEN 0
+                    ELSE IF m \in NewlyTaken THEN CHOOSE k \in NewlyTaken : \A j \in NewlyTaken : k <= j
+                    ELSE msgBatch[m]]
 
 Next ==
     \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
