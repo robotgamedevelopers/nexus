@@ -2729,19 +2729,15 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         drain_stderr(rt, session_id, true);
         const std::string said = stderr_ends(rt);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
-<<<<<<< HEAD
             if (rt.snap.config.harness != Harness::Codex) {
                 // v1's words for a harness that ended its stream, and how it ended (driver.py:386, 1860-1863).
                 const std::string how = ex.signal ? "it was ended by signal " + std::to_string(*ex.signal)
                                       : ex.status ? "it exited with status " + std::to_string(*ex.status)
                                                   : std::string("it closed its output");
-                return fail_codex_boot(rt, "The harness closed its RPC stream: " + how + ".");
+                return fail_codex_boot(rt, "The harness closed its RPC stream: " + how + said + ".");
             }
-            return fail_codex_boot(rt, "Codex exited before its thread was ready. Restart the driver to retry.");
-=======
             return fail_codex_boot(rt, "Codex exited before its thread was ready" + said +
                                            ". Restart the driver to retry.");
->>>>>>> 22dc2fe4c3deac002d1dd79dc43b29d0261ae8cc
         }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
