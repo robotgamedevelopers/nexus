@@ -441,11 +441,15 @@ Revive(S) ==
                    fresh, falseNotice, toldEnded>>
     /\ UNCHANGED callVars
 
-\* The harness's own steps with its agents and spawn calls: with none (Calls empty), a start as before.
+\* The harness's own steps with its agents and spawn calls: with none (Calls empty), a start as before. The calls a
+\* step could be of are picked by their state first: a trace check holds two hundred call ids and as many agents, and
+\* asks of every step of the trace whether it is one of these (four minutes a trace when each pair was tried).
 Spawning ==
-    \/ \E a \in Agents : \E c \in Calls \cup {NoCall} : \E w \in (IF Calls = {} THEN {FALSE} ELSE BOOLEAN) :
+    \/ \E a \in Agents : \E w \in (IF Calls = {} THEN {FALSE} ELSE BOOLEAN) : StartAs(a, NoCall, w)
+    \/ \E c \in {x \in Calls : calls[x].state \in {"open", "late"}} : \E a \in Agents : \E w \in BOOLEAN :
            StartAs(a, c, w)
-    \/ \E c \in Calls : (\E t \in Tasks : CallStart(c, t)) \/ (\E ok \in BOOLEAN : CallEnd(c, ok))
+    \/ \E c \in {x \in Calls : calls[x].state = "new"} : \E t \in Tasks : CallStart(c, t)
+    \/ \E c \in {x \in Calls : calls[x].state = "open"} : \E ok \in BOOLEAN : CallEnd(c, ok)
 
 \* note: the driver adds its note to a new host's prompt when it is owed (this driver), or never (the one before it).
 NextNote(see, zero, park, note) ==

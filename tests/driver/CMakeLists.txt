@@ -272,13 +272,14 @@ tlc_test(tlc_rpc_child_agents_witness_stall_counted WRpcStallCounted WRpcStallCo
          PROPERTY CountIsLive)
 # Muse's spawn calls (CallStart, CallEnd, ReadCall): a spawn call that fails stalls the one waiting item it made, and
 # never another call's (OwnChildOnly); off a harness that parks only a waiting agent is ever stalled (StalledWaits).
-# Per commit: two calls of one task name or of two; two calls over two turns; one call beside an agent it did not
-# make. Nightly: three calls of one name. A reversed witness each for the driver that tied no calls (a refused call
-# stalled the healthy child of the admitted call beside it) and the one that tied only calls open at once (a child's
-# item late inside a later call of its name).
+# Per commit: two calls of one task name; one call beside an agent it did not make. Nightly (their temporal property
+# takes minutes): two task names; two turns; three calls of one name. A reversed witness each for the driver that tied
+# no calls (a refused call stalled the healthy child of the admitted call beside it) and the one that tied only calls
+# open at once (a child's item late inside a later call of its name).
 tlc_test(tlc_rpc_child_agents_spawn RpcChildAgents RpcChildAgentsSpawn.cfg pass)
-tlc_test(tlc_rpc_child_agents_spawn_turns RpcChildAgents RpcChildAgentsSpawnTurns.cfg pass)
 tlc_test(tlc_rpc_child_agents_spawn_pair RpcChildAgents RpcChildAgentsSpawnPair.cfg pass)
+tlc_test(tlc_rpc_child_agents_spawn_names RpcChildAgents RpcChildAgentsSpawnNames.cfg pass NIGHTLY)
+tlc_test(tlc_rpc_child_agents_spawn_turns RpcChildAgents RpcChildAgentsSpawnTurns.cfg pass NIGHTLY)
 tlc_test(tlc_rpc_child_agents_spawn_three RpcChildAgents RpcChildAgentsSpawnThree.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_rpc_child_agents_witness_spawn_untied WRpcSpawnUntied WRpcSpawnUntied.cfg invariant
          PROPERTY OwnChildOnly)
