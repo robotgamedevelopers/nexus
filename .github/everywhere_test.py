@@ -1223,33 +1223,36 @@ PRIME = ("${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' &
 def limit_problems(text, limit_minutes, job_minutes):
     """Each job-level timeout-minutes in a workflow's text that is not the per-commit limit, as (line, value), and
     each job that runs steps with no timeout-minutes at all, as (its line, "no timeout-minutes"): GitHub's default is
-    360 minutes. A job that calls a workflow (uses:) takes none; the called workflow is checked itself."""
+    360 minutes. A job that calls a workflow (uses:) takes none; the called workflow is checked itself. A job that runs
+    only on a manual dispatch (`if: github.event_name == 'workflow_dispatch'`) is no per-commit job: the fleet does not
+    time it, and its limit is its own (prax-upstream.yml's build, 7200)."""
     allowed = {PER_COMMIT % (limit_minutes, job_minutes), PRIME % (limit_minutes, job_minutes)}
-    out, job, has, calls, in_jobs = [], None, False, False, False
-
-    def end():
-        if job is not None and not has and not calls:
-            out.append((job, "no timeout-minutes"))
-
+    out, jobs, in_jobs = [], [], False
     for n, line in enumerate(text.splitlines(), 1):
         if re.match(r"^\S", line):
-            end()
-            in_jobs, job = line.rstrip() == "jobs:", None
+            in_jobs = line.rstrip() == "jobs:"
+            if not in_jobs:
+                jobs.append(None)
             continue
         if in_jobs and re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
-            end()
-            job, has, calls = n, False, False
+            jobs.append({"line": n, "limits": [], "calls": False, "dispatch": False})
             continue
+        job = jobs[-1] if jobs else None
         if job is None:
             continue
         if re.match(r"^    uses:", line):
-            calls = True
+            job["calls"] = True
+        if re.match(r"^    if:\s*github\.event_name == 'workflow_dispatch'\s*$", line):
+            job["dispatch"] = True
         m = re.match(r"^    timeout-minutes:\s*(.*?)\s*$", line)
         if m:
-            has = True
-            if m.group(1) not in allowed:
-                out.append((n, m.group(1)))
-    end()
+            job["limits"].append((n, m.group(1)))
+    for job in jobs:
+        if job is None or job["dispatch"]:
+            continue
+        if not job["limits"] and not job["calls"]:
+            out.append((job["line"], "no timeout-minutes"))
+        out.extend((n, v) for n, v in job["limits"] if v not in allowed)
     return sorted(out)
 
 
@@ -1301,8 +1304,10 @@ class WorkflowLimits(unittest.TestCase):
     def test_witness_a_job_without_a_limit_is_refused(self):
         text = ("on:\n  push:\njobs:\n  a:\n    runs-on: [self-hosted]\n    steps:\n      - run: true\n"
                 "  b:\n    uses: ./.github/workflows/x.yml\n  c:\n    runs-on: [self-hosted]\n    timeout-minutes: "
-                + PER_COMMIT % (2, 6) + "\n")
-        self.assertEqual(limit_problems(text, 2, 6), [(4, "no timeout-minutes")])
+                + PER_COMMIT % (2, 6) + "\n  d:\n    if: github.event_name == 'workflow_dispatch'\n"
+                "    timeout-minutes: 7200\n  e:\n    if: github.event_name != 'workflow_dispatch'\n"
+                "    timeout-minutes: 7200\n")
+        self.assertEqual(limit_problems(text, 2, 6), [(4, "no timeout-minutes"), (18, "7200")])
 
 
 if __name__ == "__main__":
