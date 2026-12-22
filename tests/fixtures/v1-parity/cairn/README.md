@@ -1,7 +1,10 @@
 # v1 parity fixture: nexus_cairn
 
-v1's answers to `nexus_cairn` calls, taken from main `01058c7a5` (release 1.0.73), for the v2 port to match.
+v1's answers to `nexus_cairn` calls, taken from release v1.0.80 (`6f6b54693`), for the v2 port to match.
 The data is synthetic: invented note IDs and text, no real AI, session or store.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 | File | What it is |
 |---|---|

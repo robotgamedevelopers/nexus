@@ -2,8 +2,11 @@
 
 What an AI sees from v1's `nexus_roadmap`, as data: each case is the tool's arguments (and, for path cases, the files
 in the AI's project before the call) mapped to the exact MCP result (`isError` and the text) and to the files the call
-leaves behind. The source is `main` at `01058c7a`. All data is synthetic (an invented lighthouse project, invented
+leaves behind. The source is release v1.0.80 (`6f6b54693`). All data is synthetic (an invented lighthouse project, invented
 task ids); nothing is secret or remote.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 The behaviour test that drives v2's MCP surface with these cases is `tests/behaviour/v1-parity/roadmap/`.
 
@@ -52,7 +55,7 @@ skipped by the behaviour test.
 
 ## Regenerating
 
-Not on the Studio. On a bench, from `main`'s `tools/roadmap` and `drivers/rpc/nexus_rpc/tools.json`:
+Not on the Studio. On a bench, from v1.0.80's `tools/roadmap` and `drivers/rpc/nexus_rpc/tools.json`:
 
     (cd tools/roadmap && go build -trimpath -buildvcs=false -o /tmp/nexus-roadmap .)
     python3 -I tests/fixtures/v1-parity/roadmap/gen_v1_roadmap_fixture.py \

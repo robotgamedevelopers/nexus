@@ -1,8 +1,11 @@
 # v1 parity fixture: `nexus_asked`
 
-v1's behaviour for `nexus_asked` (show the open round, answer it, round names, refusals), as data, from main at
-`01058c7a`. The v2 acceptance test that drives v2's MCP surface with it is
+v1's behaviour for `nexus_asked` (show the open round, answer it, round names, refusals), as data, from release
+v1.0.80 (`6f6b54693`). The v2 acceptance test that drives v2's MCP surface with it is
 `tests/behaviour/v1-parity/asked/asked_parity_test.cpp`. All names, ids, builds and times are invented.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 ## Files
 
