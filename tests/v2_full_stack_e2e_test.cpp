@@ -292,28 +292,32 @@ void run_whole_stack_3tier_e2e(
         "\"actor\":\"pat\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"macos\",\"arch\":\"arm64\",\"cores\":18,\"roles\":[\"bench\"]}}]}");
     E2E_CHECK(s5_fleet_2.find("\"ok\":true") != std::string::npos);
 
-    E2E_CHECK(l6_rpc(
+    const auto sprint_rpc_ok = [](const std::string& resp) {
+        return resp.find("\"ok\":true") != std::string::npos &&
+               resp.find("\"ok\":false") == std::string::npos;
+    };
+    const std::string s7_ident = l6_rpc(
         eng1, 6,
         "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
-        "\"args\":[\"identity\",{\"name\":\"Emma Antigravity\",\"email\":\"emma@mas-bandwidth.com\",\"reason\":\"cutover\"}]}")
-                  .find("\"ok\":false") == std::string::npos);
-    E2E_CHECK(l6_rpc(
+        "\"args\":[\"identity\",{\"name\":\"Emma Antigravity\",\"email\":\"emma@mas-bandwidth.com\",\"reason\":\"cutover\"}]}");
+    E2E_CHECK(sprint_rpc_ok(s7_ident));
+    const std::string s7_hook = l6_rpc(
         eng1, 7,
         "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
-        "\"args\":[\"hook\",{\"role\":\"worker\",\"session\":\"live-pat\"}]}")
-                  .find("\"ok\":false") == std::string::npos);
-    E2E_CHECK(l6_rpc(
+        "\"args\":[\"hook\",{\"role\":\"worker\",\"session\":\"live-pat\"}]}");
+    E2E_CHECK(sprint_rpc_ok(s7_hook));
+    const std::string s7_stream = l6_rpc(
         eng1, 8,
         "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
         "\"args\":[\"stream add\",{\"stream\":\"v2-unified\",\"repo\":\"robotgamedevelopers/nexus\",\"base\":\"v2\","
-        "\"base_sha\":\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"}]}")
-                  .find("\"ok\":false") == std::string::npos);
-    E2E_CHECK(l6_rpc(
+        "\"base_sha\":\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"}]}");
+    E2E_CHECK(sprint_rpc_ok(s7_stream));
+    const std::string s7_add = l6_rpc(
         eng1, 9,
         "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
         "\"args\":[\"add\",{\"stream\":\"v2-unified\",\"card\":\"card-31-layers\",\"paths\":[\"app/\",\"core/\",\"scripts/\"],"
-        "\"done_when\":[\"ctest --output-on-failure\"]}]}")
-                  .find("\"ok\":false") == std::string::npos);
+        "\"done_when\":[\"ctest --output-on-failure\"]}]}");
+    E2E_CHECK(sprint_rpc_ok(s7_add));
 
     const std::string s8_tick = l6_rpc(
         eng1, 10,

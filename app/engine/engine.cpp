@@ -242,15 +242,6 @@ constexpr StarlarkRpcExport kStarlarkRpcExports[] = {
     {"scripts/fleet/orchestrator.star", "api_cancel", kNoCallerArg, "", false},
     {"scripts/fleet/orchestrator.star", "api_teardown", kNoCallerArg, "", false},
     {"scripts/policy/credentials.star", "classify_domain", kNoCallerArg, "", false},
-    {"scripts/policy/credentials.star", "resolve_credentials", kNoCallerArg, "", false},
-    {"scripts/policy/ssh_github.star", "decide_ssh_call", kNoCallerArg, "", false},
-    {"scripts/policy/ssh_github.star", "decide_github_call", kNoCallerArg, "", false},
-    {"scripts/policy/ssh_github.star", "decide_git_push", kNoCallerArg, "", false},
-    {"scripts/policy/wall.star", "resolve_wall", kNoCallerArg, "", false},
-    {"scripts/policy/wall.star", "narrow_child_wall", kNoCallerArg, "", false},
-    {"scripts/policy/housekeeping.star", "plan_housekeeping", kNoCallerArg, "", false},
-    {"scripts/policy/fleet_hooks.star", "decide_fleet_play", kNoCallerArg, "", false},
-    {"scripts/policy/fleet_hooks.star", "decide_reserve_grant", kNoCallerArg, "", false},
     {"scripts/tools/bus_routing.star", "route_bus_message", kNoCallerArg, "", false},
     {"scripts/tools/bus_routing.star", "finish_turn_visibility", kNoCallerArg, "", false},
     {"scripts/views/theme.star", "resolve_theme", kNoCallerArg, "", false},
@@ -330,11 +321,27 @@ std::string sprint_write_refusal(
                 if (ov != nullptr && (flag(ov, "held") || str(ov, "role") == "coordinator")) {
                     return "erasing a held or coordinator row " + key;
                 }
+                if (ov != nullptr && !names(ov, "hand").empty()) {
+                    return "erasing row with open hand " + key;
+                }
                 continue;
             }
-            for (const char* k : {"held", "hold_reason", "retired"}) {
-                if (flag(ov, k) != flag(np, k) || str(ov, k) != str(np, k)) {
-                    return std::string("changing ") + k + " on " + key;
+            if (str(np, "name") != caller || (!str(np, "seat").empty() && str(np, "seat") != caller)) {
+                return "changing seat name on " + key;
+            }
+            if (ov != nullptr) {
+                if (!same(ov, np, "kind")) return "changing kind on " + key;
+                if (!same(ov, np, "tiers")) return "changing tiers on " + key;
+                for (const char* k : {"held", "hold_reason", "retired"}) {
+                    if (!same(ov, np, k)) return std::string("changing ") + k + " on " + key;
+                }
+            } else {
+                if (str(np, "kind") != "ai") return "changing kind on " + key;
+                if (dump_jv(field(np, "tiers")) != "[\"pro\"]") return "changing tiers on " + key;
+                for (const char* k : {"held", "hold_reason", "retired"}) {
+                    if (flag(ov, k) != flag(np, k) || str(ov, k) != str(np, k)) {
+                        return std::string("changing ") + k + " on " + key;
+                    }
                 }
             }
             if (str(np, "role") == "coordinator" && str(ov, "role") != "coordinator") {
@@ -353,7 +360,8 @@ std::string sprint_write_refusal(
             if (np == nullptr) return "erasing consumer " + key;
             const std::string os = str(ov, "state"), ns = str(np, "state");
             if (str(ov, "seat") == caller) {
-                for (const char* k : {"id", "seat", "card_id", "kind", "attempt", "review_slot", "gen"}) {
+                for (const char* k : {"id", "seat", "card_id", "kind", "attempt", "review_slot", "gen",
+                                      "dealt_at_ms", "lease_until_ms"}) {
                     if (!same(ov, np, k)) return std::string("changing ") + k + " on " + key;
                 }
                 const bool ok = (os == "dealt" && (ns == "dealt" || ns == "taken" || ns == "done" || ns == "returned")) ||
@@ -386,7 +394,13 @@ std::string sprint_write_refusal(
                 if (ns == bad && os != bad) return "moving " + key + " to " + ns;
             }
             if (!same(ov, np, "owner_seat") && !str(np, "owner_seat").empty()) return "taking ownership of " + key;
-            if (!same(ov, np, "gen")) return "changing gen on " + key;
+            for (const char* k : {"id", "stream", "kind", "base_sha", "branch", "merge_sha", "paths",
+                                  "done_when", "tier", "needs", "priority", "reviews_required", "gen",
+                                  "replaced_by", "waived"}) {
+                if (!same(ov, np, k)) return std::string("changing ") + k + " on " + key;
+            }
+            if (read && !same(ov, np, "head_sha")) return "changing head_sha on " + key;
+            if (read && !same(ov, np, "paths_ok")) return "changing paths_ok on " + key;
             const auto oa = num(ov, "attempt"), na = num(np, "attempt");
             if (na < oa || na > oa + 1) return "changing attempt on " + key;
             for (const char* k : {"gate_ok", "ci_ok"}) {
@@ -407,6 +421,9 @@ std::string sprint_write_refusal(
             if (ov != nullptr || np == nullptr) return "changing judgement " + key;
             const auto cl = closing.find(str(np, "card_id"));
             if (cl == closing.end() || cl->second != "work") return "making judgement " + key;
+            if (str(np, "state") != "open" || !str(np, "chosen").empty() || !str(np, "closed_by").empty()) {
+                return "closing judgement " + key;
+            }
             continue;
         }
         return "writing " + key;
@@ -1781,9 +1798,13 @@ Status UnifiedServerEngine::open_components(
     // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
     starlark_caps_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
-    starlark_caps_->set_custom_dispatcher(
-        [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
-            return dispatch_starlark_capability(cap, args, out, handled);
+    starlark_caps_->set_contextual_dispatcher(
+        [this](const std::string& cap,
+               const std::string& args,
+               const starlark::CapabilityHost::CallContext& call_ctx,
+               std::string& out,
+               bool& handled) {
+            return dispatch_starlark_capability(cap, args, call_ctx, out, handled);
         });
     starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
     const std::string& s_root = cfg_.game_root();
@@ -2751,13 +2772,24 @@ bool UnifiedServerEngine::has_grant(const std::string& actor, const std::string&
     return false;
 }
 
+std::vector<std::pair<std::string, std::string>> UnifiedServerEngine::rpc_exported_functions() {
+    std::vector<std::pair<std::string, std::string>> out;
+    out.reserve(sizeof(kStarlarkRpcExports) / sizeof(kStarlarkRpcExports[0]));
+    for (const auto& e : kStarlarkRpcExports) {
+        out.emplace_back(std::string(e.module), std::string(e.fn));
+    }
+    return out;
+}
+
 bool UnifiedServerEngine::is_sprint_verb_export(const std::string& mod, const std::string& fn) const {
     for (const auto& e : kStarlarkRpcExports) {
         if (e.module == mod && e.fn == fn) return e.sprint_verb;
     }
+#if defined(NEXUS_APP_ENGINE_TESTS)
     for (const auto& e : cfg_.starlark_sprint_verbs_extra) {
         if (e.first == mod && e.second == fn) return true;
     }
+#endif
     return false;
 }
 
@@ -2788,12 +2820,14 @@ bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, c
         }
     }
     if (entry_def == nullptr) {
+#if defined(NEXUS_APP_ENGINE_TESTS)
         for (const auto& e : cfg_.starlark_rpc_exports_extra) {
             if (e.first == mod && e.second == fn) {
                 out_is_extra = true;
                 return true;
             }
         }
+#endif
         return refuse("'" + mod + ":" + fn + "' is not exported for RPC");
     }
     if (!entry_def->grant.empty() && !has_grant(caller_ai, std::string(entry_def->grant))) {
@@ -2808,6 +2842,13 @@ bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, c
         return refuse("'" + fn + "' takes a JSON array of arguments");
     }
     jl::JsonArray args = *parsed.as_array();
+    const bool is_four_arg_dispatch =
+        (mod == "scripts/sprint/mcp_verbs.star" && fn == "dispatch") ||
+        (mod == "scripts/sprint/dashboard.star" && fn == "dispatch_dashboard_action");
+    if (is_four_arg_dispatch && args.size() == 1) {
+        // Optional params={} omitted (e.g. {"args":["next"]}): pad empty dict before binding caller.
+        args.emplace_back(jl::JsonObject{});
+    }
     const auto idx = static_cast<std::size_t>(entry_def->caller_arg);
     if (args.size() < idx) return refuse("'" + fn + "' is missing arguments before the caller");
     if (args.size() > idx) {
@@ -2818,6 +2859,23 @@ bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, c
         args[idx] = jl::JsonValue(caller_ai);
     } else {
         args.emplace_back(caller_ai);
+    }
+
+    if (mod == "scripts/sprint/mcp_verbs.star" && fn == "verb_next" && args.size() > 1) {
+        return refuse("'verb_next' takes at most 1 argument");
+    }
+    if (is_four_arg_dispatch) {
+        if (args.size() > 4) {
+            return refuse("'" + fn + "' takes at most 4 arguments");
+        }
+        const std::int64_t server_now_ms =
+            static_cast<std::int64_t>(bus_clock_ ? bus_clock_->now_ms() : 0ULL);
+        if (args.size() == 3) {
+            args.emplace_back(server_now_ms);
+        } else {
+            // Never trust a request-supplied timestamp (e.g. forged heartbeat_ms / lease clock).
+            args[3] = jl::JsonValue(server_now_ms);
+        }
     }
 
     if (mod == "scripts/sprint/mcp_verbs.star" && fn == "dispatch") {
@@ -2858,6 +2916,7 @@ bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, c
         }
         if (*action == "identity" && (has_param("name") || has_param("email"))) coordinator_work = true;
         if (*action == "hook" && param_str("role") == "coordinator") coordinator_work = true;
+        if (*action == "hook" && has_param("kind") && param_str("kind") != "ai") coordinator_work = true;
         if (*action == "unhook" && has_param("seat") && !param_str("seat").empty() && param_str("seat") != caller_ai) {
             coordinator_work = true;
         }
@@ -2874,17 +2933,21 @@ Status UnifiedServerEngine::issue_driver_credential(const std::string& seat, std
     if (!open_ || roster_name_unsafe(seat)) {
         return Status{Code::invalid, 0, "issue_driver_credential: invalid seat"};
     }
-    if (!roster_ais_.empty()) {
-        bool member = false;
-        for (const std::string& name : roster_ais_) {
-            if (name == seat) {
-                member = true;
-                break;
-            }
+    if (!roster_owner_.empty() && bus::ascii_lower(seat) == bus::ascii_lower(roster_owner_)) {
+        return Status{Code::invalid, 0, "issue_driver_credential: owner principal cannot hold a driver credential"};
+    }
+    if (roster_ais_.empty()) {
+        return Status{Code::invalid, 0, "issue_driver_credential: no AI roster configured"};
+    }
+    bool member = false;
+    for (const std::string& name : roster_ais_) {
+        if (name == seat) {
+            member = true;
+            break;
         }
-        if (!member) {
-            return Status{Code::invalid, 0, "issue_driver_credential: seat is not on the roster"};
-        }
+    }
+    if (!member) {
+        return Status{Code::invalid, 0, "issue_driver_credential: seat is not on the roster"};
     }
     const std::string token = mint_driver_credential();
     if (token.empty()) {
@@ -2920,9 +2983,12 @@ std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, 
 bool UnifiedServerEngine::dispatch_starlark_capability(
     const std::string& cap,
     const std::string& args_json,
+    const starlark::CapabilityHost::CallContext& call_ctx,
     std::string& out_json,
     bool& handled) {
     namespace jl = nexus::starlark::detail;
+    const std::string& bound_caller = call_ctx.caller_ai;
+    const bool in_sprint_verb = call_ctx.in_sprint_verb;
     jl::JsonValue parsed;
     std::string perr;
     if (!jl::parse_json(args_json, parsed, perr) || !parsed.is_object()) {
@@ -2933,7 +2999,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "host_fault_mode") {
         handled = true;
-        out_json = jl::json_escape(cfg_.fault_mode);
+        out_json = "\"\"";
         return true;
     }
 
@@ -2980,27 +3046,27 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         auto refuse_cas = [&](const std::string& detail) {
             if (jobs_audit_ != nullptr) {
                 (void)jobs_audit_->record(jobs::AuditKind::capability_refused,
-                                          rpc_caller_.empty() ? "-" : rpc_caller_,
+                                          bound_caller.empty() ? "-" : bound_caller,
                                           cap, "refused", detail);
             }
         };
-        if (rpc_caller_.empty()) {
+        if (bound_caller.empty()) {
             refuse_cas("no bound caller");
             out_json = "REFUSED: forbidden: sprint writes need a bound caller";
             return false;
         }
-        const bool coordinates = has_grant(rpc_caller_, std::string(kSprintCoordinateGrant));
+        const bool coordinates = has_grant(bound_caller, std::string(kSprintCoordinateGrant));
         if (!coordinates) {
             for (const auto& kv : *wr_map) {
-                if (!sprint_key_writable_without_grant(rpc_caller_, kv.first)) {
+                if (!sprint_key_writable_without_grant(bound_caller, kv.first)) {
                     refuse_cas("write to " + kv.first + " needs " + std::string(kSprintCoordinateGrant));
-                    out_json = "REFUSED: forbidden: " + rpc_caller_ + " lacks " +
+                    out_json = "REFUSED: forbidden: " + bound_caller + " lacks " +
                                std::string(kSprintCoordinateGrant) + " to write " + kv.first;
                     return false;
                 }
-                if (kv.first.rfind("sprint/row/", 0) != 0 && !in_sprint_verb_) {
+                if (kv.first.rfind("sprint/row/", 0) != 0 && !in_sprint_verb) {
                     refuse_cas("write to " + kv.first + " outside a sprint verb");
-                    out_json = "REFUSED: forbidden: " + rpc_caller_ + " lacks " +
+                    out_json = "REFUSED: forbidden: " + bound_caller + " lacks " +
                                std::string(kSprintCoordinateGrant) + " to write " + kv.first +
                                " outside a sprint verb";
                     return false;
@@ -3036,7 +3102,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                     }
                     before.emplace(kv.first, std::move(old));
                 }
-                if (std::string why = sprint_write_refusal(rpc_caller_, before, *wr_map); !why.empty()) {
+                if (std::string why = sprint_write_refusal(bound_caller, before, *wr_map); !why.empty()) {
                     guard_why = why;
                     return store::Status::refused(why);
                 }
@@ -3059,7 +3125,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         });
         if (!guard_why.empty()) {
             refuse_cas(guard_why);
-            out_json = "REFUSED: forbidden: " + rpc_caller_ + " lacks " +
+            out_json = "REFUSED: forbidden: " + bound_caller + " lacks " +
                        std::string(kSprintCoordinateGrant) + ": " + guard_why;
             return false;
         }
@@ -3120,30 +3186,28 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         if (!ops) { out_json = "ops must be list"; return false; }
         const std::string payload_actor =
             (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
-        if (rpc_caller_.empty() || (!payload_actor.empty() && payload_actor != rpc_caller_)) {
+        if (bound_caller.empty() || (!payload_actor.empty() && payload_actor != bound_caller)) {
             if (jobs_audit_ != nullptr) {
                 (void)jobs_audit_->record(jobs::AuditKind::capability_refused,
-                                          rpc_caller_.empty() ? "-" : rpc_caller_,
+                                          bound_caller.empty() ? "-" : bound_caller,
                                           cap, "refused",
-                                          rpc_caller_.empty() ? "no bound caller" : "actor '" + payload_actor + "' != caller");
+                                          bound_caller.empty() ? "no bound caller" : "actor '" + payload_actor + "' != caller");
             }
             out_json = "REFUSED: forbidden: fleet store commit actor is not the transport caller";
             return false;
         }
-        if (cfg_.fault_mode != "unauthwrite") {
-            for (const auto& item : *ops) {
-                const auto* io = item.as_object();
-                if (!io) continue;
-                const std::string* op = io->count("op") ? io->at("op").as_string() : nullptr;
-                const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
-                if (op && kind && !has_grant(rpc_caller_, "registry." + *kind + "." + *op)) {
-                    if (jobs_audit_ != nullptr) {
-                        (void)jobs_audit_->record(jobs::AuditKind::capability_refused, rpc_caller_, cap, "refused",
-                                                  "registry." + *kind + "." + *op);
-                    }
-                    out_json = "REFUSED: forbidden: " + rpc_caller_ + " lacks registry." + *kind + "." + *op;
-                    return false;
+        for (const auto& item : *ops) {
+            const auto* io = item.as_object();
+            if (!io) continue;
+            const std::string* op = io->count("op") ? io->at("op").as_string() : nullptr;
+            const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
+            if (op && kind && !has_grant(bound_caller, "registry." + *kind + "." + *op)) {
+                if (jobs_audit_ != nullptr) {
+                    (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bound_caller, cap, "refused",
+                                              "registry." + *kind + "." + *op);
                 }
+                out_json = "REFUSED: forbidden: " + bound_caller + " lacks registry." + *kind + "." + *op;
+                return false;
             }
         }
         if (dry_run) {
@@ -3151,7 +3215,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                        ",\"planned\":" + std::to_string(ops->size()) + "}";
             return true;
         }
-        const std::string& actor = rpc_caller_;
+        const std::string& actor = bound_caller;
         const std::string reason = (obj.count("reason") && obj.at("reason").as_string()) ? *obj.at("reason").as_string() : "";
         const std::uint64_t at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         const std::uint64_t next_rev = store_->seq() + 1ULL;
@@ -3249,15 +3313,15 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "host_caller") {
         handled = true;
-        out_json = jl::json_escape(rpc_caller_);
+        out_json = jl::json_escape(bound_caller);
         return true;
     }
 
     if (cap == "host_has_grant") {
         handled = true;
-        // Transport principal is rpc_caller_. A non-empty message actor that is not
+        // Transport principal is bound_caller. A non-empty message actor that is not
         // that principal is a deny. The grant looked up is the principal, never the payload actor.
-        if (rpc_caller_.empty()) {
+        if (bound_caller.empty()) {
             out_json = "false";
             return true;
         }
@@ -3265,11 +3329,11 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
         const std::string grant =
             (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
-        if (!actor.empty() && actor != rpc_caller_) {
+        if (!actor.empty() && actor != bound_caller) {
             out_json = "false";
             return true;
         }
-        out_json = has_grant(rpc_caller_, grant) ? "true" : "false";
+        out_json = has_grant(bound_caller, grant) ? "true" : "false";
         return true;
     }
 
@@ -3278,12 +3342,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const std::string to = (obj.count("to_seat") && obj.at("to_seat").as_string()) ? *obj.at("to_seat").as_string() : "";
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "sprint.notice";
         const std::string body = obj.count("body") ? dump_jv(obj.at("body")) : "{}";
-        if (rpc_caller_.empty() || to.empty()) {
+        if (bound_caller.empty() || to.empty()) {
             out_json = "false";
             return false;
         }
         bus::SendRequest req;
-        req.from_ai = rpc_caller_;
+        req.from_ai = bound_caller;
         req.to = to;
         req.subject = kind;
         req.body = body;
@@ -3305,13 +3369,13 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         handled = true;
         const std::string payload_seat =
             (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
-        if (rpc_caller_.empty() || payload_seat.empty() ||
-            (payload_seat != rpc_caller_ && !has_grant(rpc_caller_, std::string(kSprintCoordinateGrant)))) {
+        if (bound_caller.empty() || payload_seat.empty() ||
+            (payload_seat != bound_caller && !has_grant(bound_caller, std::string(kSprintCoordinateGrant)))) {
             if (jobs_audit_ != nullptr) {
                 (void)jobs_audit_->record(jobs::AuditKind::capability_refused,
-                                          rpc_caller_.empty() ? "-" : rpc_caller_,
+                                          bound_caller.empty() ? "-" : bound_caller,
                                           cap, "refused",
-                                          rpc_caller_.empty() ? "no bound caller" : "seat '" + payload_seat + "' is not the caller");
+                                          bound_caller.empty() ? "no bound caller" : "seat '" + payload_seat + "' is not the caller");
             }
             out_json = "REFUSED: forbidden: reservation seat '" + payload_seat + "' is not the caller";
             return false;
@@ -3329,13 +3393,13 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         handled = true;
         const std::string payload_seat =
             (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
-        if (rpc_caller_.empty() || payload_seat.empty() ||
-            (payload_seat != rpc_caller_ && !has_grant(rpc_caller_, std::string(kSprintCoordinateGrant)))) {
+        if (bound_caller.empty() || payload_seat.empty() ||
+            (payload_seat != bound_caller && !has_grant(bound_caller, std::string(kSprintCoordinateGrant)))) {
             if (jobs_audit_ != nullptr) {
                 (void)jobs_audit_->record(jobs::AuditKind::capability_refused,
-                                          rpc_caller_.empty() ? "-" : rpc_caller_,
+                                          bound_caller.empty() ? "-" : bound_caller,
                                           cap, "refused",
-                                          rpc_caller_.empty() ? "no bound caller" : "seat '" + payload_seat + "' is not the caller");
+                                          bound_caller.empty() ? "no bound caller" : "seat '" + payload_seat + "' is not the caller");
             }
             out_json = "REFUSED: forbidden: reservation seat '" + payload_seat + "' is not the caller";
             return false;
@@ -3486,12 +3550,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         }
         return false;
     };
-    struct ClearCaller {
-        std::string& slot;
-        ~ClearCaller() { slot.clear(); }
-    };
-    rpc_caller_ = caller_ai;
-    [[maybe_unused]] ClearCaller clear_caller{rpc_caller_};
+
     jl::JsonValue req;
     std::string perr;
     if (!jl::parse_json(request_json, req, perr) || !req.is_object()) {
@@ -3528,14 +3587,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                            ",\"error\":{\"code\":-32000,\"message\":" + scrub_escape(auth_why) + "}}";
                 }
                 (void)reload_starlark_if_changed();
-                struct SprintVerbScope {
-                    bool& slot;
-                    bool prev;
-                    SprintVerbScope(bool& s, bool on) : slot(s), prev(s) { slot = on; }
-                    ~SprintVerbScope() { slot = prev; }
-                } verb_scope{in_sprint_verb_, is_sprint_verb_export(mod, fn)};
-                const auto call_res = is_extra ? starlark_->call(mod, fn, fargs)
-                                               : starlark_->call_exported(mod, fn, fargs);
+                const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
+                const auto call_res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
+                                               : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
                 pump_sync();
                 if (!call_res.ok) {
                     return "{\"jsonrpc\":\"2.0\",\"id\":" + rpc_id +
@@ -3593,14 +3647,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return "{\"ok\":false,\"error\":" + scrub_escape(auth_why) + "}";
         }
         (void)reload_starlark_if_changed();
-        struct SprintVerbScope {
-            bool& slot;
-            bool prev;
-            SprintVerbScope(bool& s, bool on) : slot(s), prev(s) { slot = on; }
-            ~SprintVerbScope() { slot = prev; }
-        } verb_scope{in_sprint_verb_, is_sprint_verb_export(mod, fn)};
-        const auto res = is_extra ? starlark_->call(mod, fn, fargs)
-                                  : starlark_->call_exported(mod, fn, fargs);
+        const starlark::CapabilityHost::CallContext sctx{caller_ai, is_sprint_verb_export(mod, fn)};
+        const auto res = is_extra ? starlark_->call(mod, fn, fargs, std::nullopt, sctx)
+                                  : starlark_->call_exported(mod, fn, fargs, std::nullopt, sctx);
         pump_sync();
         if (!res.ok) {
             return "{\"ok\":false,\"error\":" + scrub_escape(res.error) + "}";
@@ -3762,7 +3811,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         }
         return true;
     };
-    const bool owner_store_caller = !roster_owner_.empty() && rpc_caller_ == roster_owner_;
+    const bool owner_store_caller = !roster_owner_.empty() && caller_ai == roster_owner_;
 
     if (op == "store.put") {
         if (!owner_store_caller) {
@@ -3801,23 +3850,21 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     }
 
     if (op == "cursor.set_working") {
+        const bool is_owner = !roster_owner_.empty() && caller_ai == roster_owner_;
         const std::uint64_t sid = static_cast<std::uint64_t>(
             obj.count("session_id") ? jv_int(obj.at("session_id")).value_or(0) : 0);
-        const auto existing = (sid != 0 && cursor_ != nullptr) ? cursor_->record_for(sid) : std::nullopt;
-        if (!existing.has_value()) {
-            return R"({"ok":false,"error":"REFUSED: session not open"})";
-        }
-        const bool is_owner = !roster_owner_.empty() && caller_ai == roster_owner_;
-        if (!is_owner && existing->ai != caller_ai) {
+        if (!is_owner) {
             if (jobs_audit_ != nullptr) {
                 (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai,
                                           "cursor.set_working", "refused", std::to_string(sid));
             }
-            return R"({"ok":false,"error":"REFUSED: session belongs to another AI"})";
+            return R"({"ok":false,"error":"REFUSED: cursor.set_working requires the configured owner principal"})";
         }
-        sync::SessionActivityInputs in;
-        in.session_id = sid;
-        in.ai = existing->ai;
+        const auto existing = (sid != 0 && cursor_ != nullptr) ? cursor_->inputs_for(sid) : std::nullopt;
+        if (!existing.has_value()) {
+            return R"({"ok":false,"error":"REFUSED: session not open"})";
+        }
+        sync::SessionActivityInputs in = *existing;
         in.open_turn = obj.count("open_turn") ? jv_bool(obj.at("open_turn")).value_or(true) : true;
         in.child_agents = static_cast<std::uint32_t>(obj.count("agents") ? jv_int(obj.at("agents")).value_or(3) : 3);
         const auto cs = cursor_->set_session_state(in);
@@ -3983,7 +4030,7 @@ bool UnifiedWindowEngine::dispatch_view_capability(
     bool& handled) {
     if (cap == "host_fault_mode") {
         handled = true;
-        out_json = nexus::starlark::detail::json_escape(cfg_.fault_mode);
+        out_json = "\"\"";
         return true;
     }
     if (!win_sync_) {
@@ -5688,16 +5735,15 @@ Status run_ssp_client(
         const fs::path c3_root = c3_base / "repo";
         std::error_code ec;
         fs::remove_all(c3_base, ec);
-        fs::create_directories(c3_root / "scripts" / "tools", ec);
+        fs::create_directories(c3_root / "scripts" / "policy", ec);
         {
-            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
-            f << "def ping(:\n    return 1\n";
+            std::ofstream f(c3_root / "scripts" / "policy" / "credentials.star", std::ios::binary);
+            f << "def classify_domain(:\n    return 1\n";
         }
         EngineConfig c3_scfg;
         c3_scfg.state_dir = (c3_base / "srv_data").string();
         c3_scfg.repo_root = c3_root.string();
         c3_scfg.server_guid = "0193a2b4-7c8d-7000-8000-0000000000c3";
-        c3_scfg.starlark_rpc_exports_extra.emplace_back("scripts/tools/ping.star", "ping");
         UnifiedServerEngine c3_srv(c3_scfg);
         if (Status os = c3_srv.open(); !os.ok()) return os;
         if (c3_srv.starlark_last_error().empty()) {
@@ -5730,7 +5776,7 @@ Status run_ssp_client(
             const auto& diags = c3_win.shell().diagnostics();
             if (diags.empty() || !diags[0].active ||
                 diags[0].error_detail.find("no active Starlark bundle loaded") != std::string::npos ||
-                diags[0].error_detail.find("ping.star") == std::string::npos) {
+                diags[0].error_detail.find("credentials.star") == std::string::npos) {
                 return Status{Code::invalid, 0,
                               "C3: never-good window banner did not show compile error: " +
                                   (diags.empty() ? std::string("<none>") : diags[0].error_detail)};
@@ -5738,11 +5784,11 @@ Status run_ssp_client(
         }
         // Fix script live -> picked up automatically on next RPC & window frame without restart!
         {
-            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
-            f << "def ping():\n    return \"pong-v1\"\n";
+            std::ofstream f(c3_root / "scripts" / "policy" / "credentials.star", std::ios::binary);
+            f << "__exports__ = (\"classify_domain\",)\ndef classify_domain(d):\n    return \"pong-v1\"\n";
         }
         const std::string r1 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/policy/credentials.star\",\"fn\":\"classify_domain\",\"args\":[\"x\"]}");
         if (r1.find("pong-v1") == std::string::npos || r1.find("\"starlark_error\":") != std::string::npos) {
             return Status{Code::invalid, 0, "C3: live fix not picked up cleanly: " + r1};
         }
@@ -5752,22 +5798,22 @@ Status run_ssp_client(
         }
         // Edit script live -> picked up automatically!
         {
-            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
-            f << "def ping():\n    return \"pong-v2-live\"\n";
+            std::ofstream f(c3_root / "scripts" / "policy" / "credentials.star", std::ios::binary);
+            f << "__exports__ = (\"classify_domain\",)\ndef classify_domain(d):\n    return \"pong-v2-live\"\n";
         }
         const std::string r2 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/policy/credentials.star\",\"fn\":\"classify_domain\",\"args\":[\"x\"]}");
         if (r2.find("pong-v2-live") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
         }
         // Break script live -> last-good pong-v2-live keeps serving, RPC carries starlark_error,
         // AND window shows "script error: ... - showing the last good version" banner!
         {
-            std::ofstream f(c3_root / "scripts" / "tools" / "ping.star", std::ios::binary);
-            f << "def ping(: broken\n";
+            std::ofstream f(c3_root / "scripts" / "policy" / "credentials.star", std::ios::binary);
+            f << "def classify_domain(: broken\n";
         }
         const std::string r3 = c3_srv.handle_rpc(
-            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+            "c3-caller", "{\"op\":\"starlark.call\",\"module\":\"scripts/policy/credentials.star\",\"fn\":\"classify_domain\",\"args\":[\"x\"]}");
         if (r3.find("pong-v2-live") == std::string::npos ||
             r3.find("\"starlark_error\":") == std::string::npos ||
             c3_srv.starlark_last_error().empty()) {

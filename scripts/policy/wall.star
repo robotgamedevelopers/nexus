@@ -1,7 +1,5 @@
 """Game Layer S2: per-AI and per-child process wall policy + wallFloor enforcement (docs/design/nexus-2-layers.md)."""
 
-__exports__ = ("resolve_wall", "narrow_child_wall")
-
 SYSTEM_READS = [
     "/usr",
     "/bin",

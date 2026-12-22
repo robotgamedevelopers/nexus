@@ -164,9 +164,35 @@ def dispatch(action, params = {}, caller = "", now_ms = 0):
             return {"ok": True, "identity": meta["identity"]}
         return set_identity(params.get("name", ""), params.get("email", ""), params.get("reason", "set identity"))
     if action == "hook":
-        return hook_seat(tc, params.get("role", ""), params.get("session", ""), params.get("kind", "ai"), params.get("tiers", ["pro"]), params.get("take_over", False))
+        live_sess = bus_who(tc)
+        if not live_sess:
+            return {"ok": False, "code": "not_on_bus", "why": "not on the bus: start bus hook for " + tc + " first"}
+        if "session" in params:
+            if type(params["session"]) != "string":
+                return {"ok": False, "code": "bad_request", "why": "session parameter must be string"}
+            if params["session"] != "" and params["session"] != live_sess:
+                return {"ok": False, "code": "refused", "why": "hook session is bound by the server bus"}
+        req_kind = params["kind"] if "kind" in params else (store_get(KEY_ROW + tc)["value"].get("kind", "ai") if store_get(KEY_ROW + tc)["exists"] else "ai")
+        if type(req_kind) != "string" or req_kind not in ["ai", "human", "bench"]:
+            return {"ok": False, "code": "bad_kind", "why": "kind must be ai|human|bench"}
+        if req_kind != "ai" and not host_has_grant(tc, "sprint.coordinate"):
+            return {"ok": False, "code": "refused", "why": "non-ai seat kind requires sprint.coordinate"}
+        if "tiers" in params:
+            req_tiers = params["tiers"]
+        else:
+            existing_r = store_get(KEY_ROW + tc)
+            req_tiers = list(existing_r["value"].get("tiers", ["pro"])) if existing_r["exists"] else ["pro"]
+        return hook_seat(tc, params.get("role", ""), live_sess, req_kind, req_tiers, params.get("take_over", False))
     if action == "rehook":
-        return rehook_seat(tc, params.get("session", ""), now_ms)
+        live_sess = bus_who(tc)
+        if not live_sess:
+            return {"ok": False, "code": "not_on_bus", "why": "not on the bus: start bus hook for " + tc + " first"}
+        if "session" in params:
+            if type(params["session"]) != "string":
+                return {"ok": False, "code": "bad_request", "why": "session parameter must be string"}
+            if params["session"] != "" and params["session"] != live_sess:
+                return {"ok": False, "code": "refused", "why": "rehook session is bound by the server bus"}
+        return rehook_seat(tc, live_sess, now_ms)
     if action == "unhook":
         return unhook_seat(tc, params.get("seat", ""))
     if action == "hold":
@@ -247,6 +273,11 @@ def test_mcp_verbs_end_to_end():
     # Held w1 unhooks and hooks again with held=False -> stays held (HeldServerOwned)
     host_caller_set("w1")
     assert_true(dispatch("unhook")["ok"], "w1 unhooks")
+    assert_eq(dispatch("hook", {"role": "worker", "session": "forged-bus-session"})["code"], "refused", "forged hook session refused")
+    assert_eq(dispatch("hook", {"role": "worker", "kind": "human"})["code"], "refused", "worker kind=human refused")
+    assert_eq(dispatch("hook", {"role": "worker", "tiers": ["elite"]})["code"], "refused", "worker tier escalation refused")
+    assert_eq(dispatch("hook", {"role": "worker", "tiers": []})["code"], "bad_tiers", "empty tiers wildcard refused")
+    bus_set_session("w1", "bus-1b")
     assert_true(dispatch("hook", {"role": "worker", "session": "bus-1b", "held": False})["ok"], "w1 re-hooks")
     assert_true(dispatch("show", {"target": "w1"})["record"]["held"], "w1 stays held despite held=False")
     assert_true(not dispatch("unhold", {"kind": "row", "target": "w1", "reason": "self"})["ok"], "w1 cannot unhold self")

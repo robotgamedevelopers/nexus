@@ -1,7 +1,5 @@
 """Game Layer S2: fleet play capability gates (fleet.run) and reservation policy hooks (reserve.set)."""
 
-__exports__ = ("decide_fleet_play", "decide_reserve_grant")
-
 READ_VERBS = ["machines", "host", "tailnet", "rented", "status"]
 WRITE_VERBS = ["deploy", "restart", "sync", "play", "update"]
 

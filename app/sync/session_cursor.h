@@ -303,6 +303,7 @@ public:
     Activity activity_for(std::uint64_t session_id) const;
     CursorState cursor_for(std::uint64_t session_id, LinkPhase phase, std::uint64_t heard_ms_ago) const;
     std::optional<SessionCursorRecord> record_for(std::uint64_t session_id) const;
+    std::optional<SessionActivityInputs> inputs_for(std::uint64_t session_id) const;
     // The AI's primary session (0 when it has none open), and whether a session is open.
     std::uint64_t primary_of(const std::string& ai) const;
     bool is_open(std::uint64_t session_id) const;

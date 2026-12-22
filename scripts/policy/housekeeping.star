@@ -1,7 +1,5 @@
 """Game Layer S2: housekeeping retention windows, disk pressure, mdworker exclusions, and .nexus-keep pins."""
 
-__exports__ = ("plan_housekeeping",)
-
 DEFAULTS = {
     "every_hours": 6,
     "pressure_check_minutes": 5,

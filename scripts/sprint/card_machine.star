@@ -220,6 +220,16 @@ def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], take_ov
         return _fail("bad_seat", "invalid seat name")
     if role not in ["worker", "reader", "coordinator"]:
         return _fail("bad_role", "role must be worker|reader|coordinator")
+    if type(kind) != "string" or kind not in ["ai", "human", "bench"]:
+        return _fail("bad_kind", "kind must be ai|human|bench")
+    is_coord = host_has_grant(seat, "sprint.coordinate")
+    if kind != "ai" and not is_coord:
+        return _fail("refused", "non-ai seat kind requires sprint.coordinate")
+    if type(tiers) != "list" or len(tiers) == 0:
+        return _fail("bad_tiers", "tiers must be a non-empty list of tier names")
+    for t in tiers:
+        if not validate_slug(t):
+            return _fail("bad_tiers", "invalid tier name")
     if role == "coordinator":
         gchk = _require_coord_grant(seat)
         if not gchk["ok"]:
@@ -237,12 +247,19 @@ def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], take_ov
         writes = {}
         if rec["exists"]:
             row = dict(rec["value"])
+            if not is_coord:
+                if kind != row.get("kind", "ai"):
+                    return _fail("refused", "changing seat kind requires sprint.coordinate")
+                if list(tiers) != list(row.get("tiers", ["pro"])):
+                    return _fail("refused", "changing seat tiers requires sprint.coordinate")
             expected[KEY_ROW + seat] = rec["version"]
             if row["role"] != "none" and row["role"] != role and row["session"] != "":
                 return _fail("role_conflict", "already hooked as " + row["role"] + "; unhook first")
             if row["role"] == role and row["session"] == live_sess:
                 return _fail("already_hooked", seat + " is already hooked in role " + role + " on current session")
         else:
+            if not is_coord and list(tiers) != ["pro"]:
+                return _fail("refused", "custom seat tiers require sprint.coordinate")
             row = new_row(seat, role, kind, tiers, live_sess, False)
             expected[KEY_ROW + seat] = 0
 
@@ -487,7 +504,7 @@ def deal_card(card_id, seat_name, consumer_kind, now_ms, lease_ms = 600000):
             return _fail("wrong_role", "seat " + seat_name + " must have worker role for work cards")
         if consumer_kind == "read" and row["role"] not in ["worker", "reader"]:
             return _fail("wrong_role", "seat " + seat_name + " cannot review")
-        if row["session"] == "" and row.get("kind", "ai") == "ai":
+        if row["session"] == "":
             return _fail("not_hooked", "seat " + seat_name + " has no active bus session")
         live_sess = bus_who(seat_name)
         if live_sess != "" and row["session"] != live_sess:
