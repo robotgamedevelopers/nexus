@@ -8,6 +8,7 @@
 #include "status.h"
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <optional>
 #include <set>
@@ -176,6 +177,8 @@ public:
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
     std::size_t active_child_count() const { return active_children_.size(); }
+    // tool_use_id entries for counted Claude tasks. Uncounted foreground bash is absent.
+    std::size_t claude_tool_task_count() const { return claude_tool_to_task_.size(); }
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
@@ -230,6 +233,7 @@ private:
     std::map<std::string, std::string> claude_tool_to_task_;
     // Model learned from a sub-agent message, keyed by tool id, even before a child matches.
     std::map<std::string, std::string> claude_tool_models_;
+    std::deque<std::string> claude_tool_model_order_; // oldest insertion first, v1 Map order
     std::map<std::string, AgyInvokeMeta> agy_invoked_;   // invoke_subagent toolCallId -> {Role, Model, TypeName}
     std::map<std::string, std::string> agy_roles_;       // subagent cid -> Role (running or idle)
     std::map<std::string, std::pair<std::string, std::string>> agy_models_; // subagent cid -> {model, effort}

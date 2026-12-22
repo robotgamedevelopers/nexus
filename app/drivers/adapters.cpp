@@ -1623,6 +1623,8 @@ bool HarnessAdapter::record_child_end(const std::string& id) {
     for (auto it = claude_tool_to_task_.begin(); it != claude_tool_to_task_.end();) {
         if (it->second == id) {
             claude_tool_models_.erase(it->first);
+            auto order = std::find(claude_tool_model_order_.begin(), claude_tool_model_order_.end(), it->first);
+            if (order != claude_tool_model_order_.end()) claude_tool_model_order_.erase(order);
             it = claude_tool_to_task_.erase(it);
         } else {
             ++it;
@@ -2277,13 +2279,15 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             mit != claude_tool_models_.end() && !mit->second.empty()) {
                             child_runs_[task_id].first = mit->second;
                         }
+                        // Only counted tasks. A foreground bash task_started is never a child,
+                        // and its task_notification does not reach record_child_end.
+                        claude_tool_to_task_[*tuid] = task_id;
                     }
                 } else {
                     (void)record_child_end(task_id);
                     claude_task_run_id_.erase(task_id);
                     claude_foreground_[task_id] = run_id;
                 }
-                if (tuid && !tuid->empty()) claude_tool_to_task_[*tuid] = task_id;
                 if (active_children_.size() != before || migrated) {
                     events_out.push_back(make_child_agents_msg());
                 }
@@ -2421,8 +2425,14 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         if (!clean.empty()) {
                             // Kept by tool id even when task_started has not run, or has
                             // already moved the child onto the task id.
-                            if (!claude_tool_models_.count(parent_tool) && claude_tool_models_.size() >= 256) {
-                                claude_tool_models_.erase(claude_tool_models_.begin());
+                            if (!claude_tool_models_.count(parent_tool)) {
+                                while (claude_tool_models_.size() >= 256 &&
+                                       !claude_tool_model_order_.empty()) {
+                                    const std::string oldest = claude_tool_model_order_.front();
+                                    claude_tool_model_order_.pop_front();
+                                    claude_tool_models_.erase(oldest);
+                                }
+                                claude_tool_model_order_.push_back(parent_tool);
                             }
                             claude_tool_models_[parent_tool] = clean;
                             std::string child_id = parent_tool;
