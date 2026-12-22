@@ -8,6 +8,7 @@
 #include "tests/behaviour/v1-parity/after-commit/check.h"
 #include "tests/behaviour/v1-parity/common/work_dir.h"
 
+#include "app/bus/traits.h"
 #include "app/migration/handover.h"
 #include "app/migration/v1_parsers.h"
 #include "jobs/jobs.h"
@@ -531,7 +532,9 @@ mig::HandoverOptions build_v1039_tree_linux(const std::string& root) {
     opts.v1.home_dir = home;
     opts.v1.v1_server_dir = srv;
     opts.v1.v1_client_dir = cli;
-    opts.v1.now_ms = 1'796'600'000'000ull;
+    // The migration's one clock (row 5.5, #2254): fixed, so the check takes no real time.
+    static nexus::app::bus::ManualClock clock(1'796'600'000'000ull);
+    opts.v1.clock = &clock;
     opts.v2_root_dir = root + "/v2-root";
     // The test fault seam (app/migration/handover_test_seam.h, #2254): the double stands in for the live service
     // controller, and the fixture has no installed v2 boot tree.
