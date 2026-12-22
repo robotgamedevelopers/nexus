@@ -167,6 +167,11 @@ struct SessionMeter {
     std::uint64_t cached_read_tokens = 0;
     std::uint64_t cached_write_tokens = 0;
     std::vector<QuotaWindow> quota_windows;
+    // The session's cost so far (v1.0.80 SessionUsage::costUsd), in ten-thousandths of a US dollar, the unit
+    // v1's /usage state carries it in (src/sync/hub.cpp, Hub's SessionUsageInfo::costTenThousandths).
+    // Record format 2 on; a format-1 record has none.
+    bool has_cost = false;
+    std::uint64_t cost_ten_thousandths = 0;
 
     std::uint64_t total_cached_tokens() const noexcept {
         return cached_read_tokens + cached_write_tokens;

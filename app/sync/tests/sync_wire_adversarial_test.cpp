@@ -195,6 +195,51 @@ void test_session_cursor_decoders_adversarial() {
             w.u64(0u);
             CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
         }
+
+        // Format 2 carries the cost (v1 SessionUsage::costUsd, in ten-thousandths of a dollar); format 1 has none.
+        {
+            sync_ns::SessionMeter costed = m;
+            costed.has_cost = true;
+            costed.cost_ten_thousandths = 1234u;
+            const store_ns::Bytes bytes = sync_ns::encode_session_meter_record(costed);
+            CHECK(!bytes.empty() && bytes[0] == 2u);
+            CHECK(sync_ns::decode_session_meter_record(bytes, out));
+            CHECK(out.has_cost && out.cost_ten_thousandths == 1234u);
+        }
+        const auto meter_body = [](std::uint8_t format) {
+            store_ns::Writer w;
+            w.u8(format);
+            w.u64(12u);
+            w.str("h");
+            w.str("a");
+            w.str("m");
+            for (int k = 0; k < 6; ++k) w.u64(0u);
+            w.u32(0u);
+            return w;
+        };
+        {
+            store_ns::Writer w = meter_body(1u);
+            CHECK(sync_ns::decode_session_meter_record(w.out(), out));
+            CHECK(!out.has_cost && out.cost_ten_thousandths == 0u);
+        }
+        for (unsigned bad_format : {0u, 3u, 255u}) {
+            store_ns::Writer w = meter_body(static_cast<std::uint8_t>(bad_format));
+            w.u8(0u);
+            w.u64(0u);
+            CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
+        }
+        {
+            store_ns::Writer w = meter_body(2u);
+            w.u8(2u);  // a flag is 0 or 1
+            w.u64(5u);
+            CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
+        }
+        {
+            store_ns::Writer w = meter_body(2u);
+            w.u8(0u);  // no cost, yet an amount
+            w.u64(5u);
+            CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
+        }
     }
 
     // --- decode_session_agents_record ---
