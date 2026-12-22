@@ -103,7 +103,8 @@ bool BusBoardHost::post(const std::string& ai, const std::string& to, const std:
             why = "Nothing was posted: this board cannot keep files.";
             return false;
         }
-        with_files = [&](std::uint64_t version, const bus::KeyedDelta& delta, const std::string& note_id) {
+        with_files = [same_store, &files](std::uint64_t version, const bus::KeyedDelta& delta,
+                                          const std::string& note_id) {
             return same_store->commit_keyed(version, delta, [&](store::Transaction& tx) {
                 for (const BoardUpload& f : files)
                     if (auto st = tx.put(kAttachmentKind, note_id + "/" + f.name,
