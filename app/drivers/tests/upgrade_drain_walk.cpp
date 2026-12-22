@@ -171,6 +171,8 @@ int main(int argc, char** argv) {
     SeatHost host;
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-upgrade-walk", "/srv", mgr).is_ok()) return 1;
+    // Both AIs are admin, so the shipped library starts their Mock drivers unwalled; the wall is not this walk's.
+    mgr->set_admin_authority([](const std::string&) { return true; });
     mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
                              std::vector<int>&) { return Status::ok(); });
     const char* const names[] = {"ann", "bob"};
