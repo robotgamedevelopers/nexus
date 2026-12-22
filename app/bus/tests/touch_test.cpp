@@ -182,6 +182,79 @@ void test_failed_commit_drops_kept_state() {
           "failed: the board holds what was written and not the failed post");
 }
 
+// Records set aside (#2193) are moved and revived from the store's snapshot, so the bus never keeps a decoded state
+// while any is aside or any quarantine copy or owed notice is stored: each operation reads the store whole, and the
+// set-aside bytes are never touched. A revival is a change (it commits), and once nothing is aside the bus keeps its
+// state again.
+void test_set_aside_records_are_never_kept() {
+    {
+        CountingStore store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        Sink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("a").ok, "aside: home");
+        BoardPostRequest req;
+        req.author_ai = "a";
+        req.text = "one";
+        check(bus.board_post(req).status.ok, "aside: first post");
+        KeyedSnapshot snap;
+        check(store.inner.load_keyed(snap).ok, "aside: snapshot");
+        KeyedDelta aside;
+        aside.meta_bytes = snap.meta_bytes;
+        aside.quarantine_puts["board/nb-0000000000000009-1"] = "not a bus record";
+        aside.aside_owed_puts["board/nb-0000000000000009-1"] = "corrupt";
+        check(store.inner.commit_keyed(snap.meta_version, aside).ok, "aside: a record is set aside");
+        for (const char* text : {"two", "three", "four"}) {
+            store.reset();
+            req.text = text;
+            check(bus.board_post(req).status.ok, "aside: a post while a record is aside");
+            check(store.records_read > 0, "aside: no kept state while a record is aside (the store is read whole)");
+        }
+        KeyedSnapshot after;
+        check(store.inner.load_keyed(after).ok, "aside: snapshot after");
+        check(after.quarantine.count("board/nb-0000000000000009-1") == 1 &&
+                  after.quarantine.at("board/nb-0000000000000009-1") == "not a bus record",
+              "aside: the set-aside bytes are untouched");
+        check(after.aside_owed.count("board/nb-0000000000000009-1") == 1, "aside: its owed notice stays until told");
+        check(after.board.size() == 4, "aside: every post landed");
+    }
+    {
+        CountingStore store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        Sink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok && bus.add_ai("a").ok, "revive: home");
+        BoardNote n;
+        n.id = "nb-0000000000000009-77";
+        n.author_ai = "seed";
+        n.posted_at_ms = clock.now_ms();
+        n.text = "came back";
+        KeyedSnapshot snap;
+        check(store.inner.load_keyed(snap).ok, "revive: snapshot");
+        KeyedDelta aside;
+        aside.meta_bytes = snap.meta_bytes;
+        aside.quarantine_puts["board/" + n.id] = encode_board_note(n);
+        aside.aside_owed_puts["board/" + n.id] = "newer";
+        check(store.inner.commit_keyed(snap.meta_version, aside).ok, "revive: a readable record waits aside");
+        (void)bus.tick();
+        KeyedSnapshot after;
+        check(store.inner.load_keyed(after).ok, "revive: snapshot after the tick");
+        check(after.board.count(n.id) == 1 && after.quarantine.empty() && after.aside_owed.empty(),
+              "revive: a revival commits: the note is live, its copy and owed notice gone");
+        BoardPostRequest req;
+        req.author_ai = "a";
+        req.text = "after";
+        store.reset();
+        check(bus.board_post(req).status.ok && store.records_read == 1, "revive: the next post reads the store once");
+        store.reset();
+        req.text = "kept again";
+        check(bus.board_post(req).status.ok && store.records_read == 0,
+              "revive: with nothing aside the bus keeps its state again");
+    }
+}
+
 bool same_state(const BusState& a, const BusState& b) {
     if (encode_meta(a) != encode_meta(b)) return false;
     if (a.messages.size() != b.messages.size() || a.wakes.size() != b.wakes.size() || a.board.size() != b.board.size()) {
@@ -311,6 +384,7 @@ int main() {
     test_one_post_with_10000_notes();
     test_kept_state_is_a_fresh_load();
     test_failed_commit_drops_kept_state();
+    test_set_aside_records_are_never_kept();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
