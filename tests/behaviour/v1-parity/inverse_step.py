@@ -8,6 +8,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PARITY_RE = re.compile(r"^PARITY (\S+) passed=(-?\d+) failed=(-?\d+)$")
+# A sanitizer report or a runtime-error line is a defect in the suite or the code under test, never the expected
+# failure; ctest's FAIL_REGULAR_EXPRESSION on the after-commit suites matches the same words.
+SANITIZER_RE = re.compile(r"Sanitizer|runtime error:")
 
 def parse_tsv(path):
     rows = {}
@@ -227,6 +230,13 @@ def main():
             continue
         if status in ('passed', 'pass'):
             errors.append(f'{name} now passes: remove v1-parity-expected-fail')
+            continue
+        if SANITIZER_RE.search(output):
+            errors.append(f'{name}: a sanitizer or runtime error in its output is a defect, not the expected failure')
+            continue
+        if exit_code is not None and exit_code != 1:
+            errors.append(f'{name}: exit {exit_code}: a marked suite fails by exit 1 after its PARITY line; '
+                          'any other exit is a crash or a broken rig')
             continue
         from_out = last_parity(output)
         from_file = sidecar(args.parity_dir, name)
