@@ -147,21 +147,20 @@ again, with a new `commandId`, until Muse admits them, reading the harness's str
 for the next turn (`driver.harness_busy`, `test_muse_admission.py`). Muse also refuses
 `agents.execution_capacity` over 64 at startup, so a Muse AI runs at most 63 sub-agents at once.
 
-A Muse session can stop being able to start workers at all. When Muse resumes it from an older checkpoint (its
-`session.resumed` records' `prior_turn_count` goes down), its sub-agent id counter goes back too, and each spawn whose
-reused id collides with an owner Muse still holds is admitted and then fails ("owner attempt predecessor conflicts
-with the durable admission"), keeping one of the root's slots for good, through any restart. The driver tells the AI
-once a host, in the running turn or at its next one's start, to stop spawning and ask the person for a fresh session
-(`spawn_slots.stuck_line`): when a sub-agent tool call (`subagent_*`) fails with those words; when the read of
-`session.jsonl` before a resume (`muse_account.settle_session_subagents`, which writes nothing for it) finds
-admissions that never started, as many as half the slots (32 at the default 64; `spawn_slots.dangling_threshold`),
-or any with the turn count gone down (`backends.muse_settled`); or when Muse refuses a spawn `root_capacity_exhausted`
-while the driver counts at most half the slots held by live children and this host saw one of those signs. The turn
-count going down alone, a few unstarted admissions alone, and such a refusal alone are only logged, since each has
-other causes; the refusal also gets the AI one neutral line a host that names no cause (`spawn_slots.full_line`).
-Once the line is said or owed, the free-slot line ("you can spawn again") is not said on that host, since each spawn
-would keep another slot. The admissions never leave Muse's log, so the line is said again at each new host's start,
-which for Muse can be each turn.
+A Muse session can stop being able to start workers at all. When Muse resumes it from an older checkpoint, its
+sub-agent id counter goes back too, and each spawn whose reused id collides with an owner Muse still holds is admitted
+and then fails ("owner attempt predecessor conflicts with the durable admission"), keeping one of the root's slots for
+good, through any restart. The driver tells the AI to stop spawning and ask the person for a fresh session
+(`spawn_slots.stuck_line`) on one trigger alone: a `subagent_spawn` call of this host failed with those words
+(`spawn_slots.conflicted`; `Conflict` in `models/SpawnSlots.tla`). It says so once a host: in the running turn when
+there is one and it takes the line, else at the start of the next turn on the same host (`backends.muse_owed`). A
+host that ends before then takes the owed line with it, and the next spawn that fails on the next host says it again;
+for Muse a new host can be each turn. On a host that saw the failure the free-slot line ("you can spawn again") is
+never said, and a refusal's readout promises none. Nothing else says the line. What the read of `session.jsonl`
+before a resume finds (`muse_account.settle_session_subagents`, which writes nothing for it) goes to the driver's log
+alone, one line each: the `session.resumed` records' `prior_turn_count` gone down, and the admissions that never
+started, which an ordinary spawn cut off by its host's end leaves too and which stay in Muse's log for the life of the
+session. A spawn refused `root_capacity_exhausted` gets its readout and no more, however few children run.
 
 Grok distinguishes RPC failure kinds from prompt result metadata. Its
 `rate_limited`, `global_rate_limit`, `service_unavailable` and `concurrency_limit`

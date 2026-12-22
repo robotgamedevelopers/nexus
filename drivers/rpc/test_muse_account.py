@@ -238,7 +238,8 @@ class AccountTests(unittest.TestCase):
             lock_fd = os.open(sdir / ".session.lock", os.O_CREAT | os.O_RDWR, 0o600)
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                locked = settle_session_subagents(home, sid)
+                with self.assertNoLogs(level="WARNING"):
+                    locked = settle_session_subagents(home, sid)
                 self.assertEqual((locked, locked.rewound, locked.dangling), ([], None, []))
                 self.assertEqual(len(sfile.read_text(encoding="utf-8").splitlines()), len(lines))
             finally:
@@ -246,17 +247,24 @@ class AccountTests(unittest.TestCase):
                 os.close(lock_fd)
 
             unclosed = ("subagent-131", "subagent-132", "subagent-134", "subagent-135", "subagent-136")
-            settled = settle_session_subagents(home, sid)
+            with self.assertLogs(level="WARNING") as logged:
+                settled = settle_session_subagents(home, sid)
             self.assertEqual(settled, list(unclosed))
             self.assertEqual(settled.rewound, (74, 65))
             self.assertEqual(settled.dangling, ["subagent-131", "subagent-132", "subagent-133", "subagent-136"])
+            # What the read saw is the driver's log's alone, one plain line each: nothing here goes to the AI.
+            self.assertEqual([record.getMessage() for record in logged.records][:2], [
+                f"muse: session {sid}: its turn count went down (prior_turn_count 74, then 65)",
+                f"muse: session {sid}: 4 sub-agent admissions in its log never started"])
             # Only the closed records it always wrote, one a child: nothing new for what it saw.
             written = [json.loads(line) for line in sfile.read_text(encoding="utf-8").splitlines()[len(lines):]]
             self.assertEqual([r["payload"]["record"] for r in written], [
                 {"kind": "status_updated", "subagent_id": child, "control_status": "closed"} for child in unclosed])
             # The next host's read: nothing left to close, and the same facts, with nothing written.
             before = sfile.read_bytes()
-            again = settle_session_subagents(home, sid)
+            with self.assertLogs(level="WARNING") as logged:
+                again = settle_session_subagents(home, sid)
+            self.assertEqual(len(logged.records), 2)
             self.assertEqual(again, [])
             self.assertEqual((again.rewound, again.dangling),
                              ((74, 65), ["subagent-131", "subagent-132", "subagent-133", "subagent-136"]))
@@ -265,7 +273,18 @@ class AccountTests(unittest.TestCase):
             # A later resume that counts up again is no rewind.
             with sfile.open("a", encoding="utf-8") as f:
                 f.write(resumed(66) + "\n")
-            self.assertIsNone(settle_session_subagents(home, sid).rewound)
+            with self.assertLogs(level="WARNING") as logged:
+                self.assertIsNone(settle_session_subagents(home, sid).rewound)
+            self.assertEqual([record.getMessage() for record in logged.records],
+                             [f"muse: session {sid}: 4 sub-agent admissions in its log never started"])
+
+            # A record too deep for the parser (made to raise, since how deep it goes is the build's): nothing read,
+            # nothing written, nothing raised.
+            before = sfile.read_bytes()
+            with mock.patch("nexus_rpc.muse_account.json.loads", side_effect=RecursionError):
+                unread = settle_session_subagents(home, sid)
+            self.assertEqual((unread, unread.rewound, unread.dangling), ([], None, []))
+            self.assertEqual(sfile.read_bytes(), before)
 
     def test_settle_session_subagents_reports_nothing_when_it_cannot_read(self):
         sid = "01a24dcc-eb12-74e1-80a9-31a8064f82a7"
@@ -274,16 +293,6 @@ class AccountTests(unittest.TestCase):
             self.assertEqual((settled, settled.rewound, settled.dangling), ([], None, []))
             settled = settle_session_subagents(Path(d), "../outside")
             self.assertEqual((settled, settled.rewound, settled.dangling), ([], None, []))
-
-    def test_driver_settles_muse_subagents_before_starting_resumed_host(self):
-        import inspect
-        from nexus_rpc import driver as rpc_driver
-
-        source = inspect.getsource(rpc_driver.Turn.run)
-        self.assertIn("from .muse_account import settle_session_subagents", source)
-        self.assertIn("await asyncio.to_thread(settle_session_subagents, home, self.resume)", source)
-        # What that read saw goes to the host's start (backends.muse_settled).
-        self.assertIn("self.muse_settled = await asyncio.to_thread(settle_session_subagents", source)
 
 
 BINARY = os.environ.get("NEXUS_TEST_MUSE_BINARY")

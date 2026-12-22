@@ -58,11 +58,46 @@ class ChildAgentsWalk(unittest.TestCase):
                 # started (MuseAgents.check_stalls); Codex and Grok have no timer.
                 self.assertEqual(summary["steps"].get("stall", 0) > 0, harness in ("muse", "antigravity"),
                                  (harness, summary))
+                # Spawn calls are Muse's alone: no other harness's trace has one, or any state the driver keeps of
+                # them.
+                self.assertEqual("TraceCalls == {}" in trace, harness != "muse", harness)
+                for step in ("call", "callok", "callfail"):
+                    self.assertEqual(summary["steps"].get(step, 0) > 0, harness == "muse", (harness, step, summary))
+                if harness != "muse":
+                    for field in ("waiting", "spawns", "tied", "named"):
+                        self.assertNotIn(f"{field} |-> {{\"", trace.replace("{[", '{"'), (harness, field))
+
+    def test_muses_walks_reach_the_states_of_its_spawn_calls(self):
+        # The seeds tests/driver/CMakeLists.txt checks for Muse (tlc_rpc_child_agents_trace_seed_3, _7 and _11). A
+        # trace check that never reaches a state says nothing of it, so each seed must reach every one of: a call
+        # tied by another of its task name; a tied call that fails, stalling nothing; a call that fails alone and
+        # stalls the item it made; a failed call with nothing to stall; and a stalled item reported again unchanged,
+        # which stays stalled. Between them they reach three calls tied at once, and a stalled item brought back by
+        # a change of its status.
+        seeds = (3, 7, 11)
+        each = ("call-tied", "fail-tied", "fail-stalled", "fail-alone", "report-unchanged")
+        with tempfile.TemporaryDirectory(dir=HERE) as folder:
+            done = self.walks(folder, [(f"muse-{seed}", seed) for seed in seeds])
+            total = {}
+            for seed in seeds:
+                trace, summary = done[f"muse-{seed}"]
+                self.assertEqual(summary["harness"], "muse")
+                for state in each:
+                    self.assertGreater(summary["reached"].get(state, 0), 0, (seed, state, summary))
+                for state, count in summary["reached"].items():
+                    total[state] = total.get(state, 0) + count
+                # The driver's state of them is in the trace TLC compares (RpcChildAgentsTrace.tla TraceMatches).
+                for field in ('waiting |-> {"', 'spawns |-> {[call |-> "', 'tied |-> {"', 'named |-> {"',
+                              'stalled |-> {"', 'w |-> TRUE'):
+                    self.assertIn(field, trace, (seed, field))
+            for state in ("three-tied", "report-revived"):
+                self.assertGreater(total.get(state, 0), 0, (state, total))
 
     def test_a_fault_changes_the_trace(self):
-        faults = (("zero-on-success", 1), ("blind", 1), ("park-reap", 4), ("no-note", 4), ("ignore-kill", 4))
+        faults = (("zero-on-success", 1), ("blind", 1), ("park-reap", 4), ("no-note", 4), ("ignore-kill", 4),
+                  ("untied", 3), ("revive", 3))
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
-            done = self.walks(folder, [("good-1", 1), ("good-4", 4)]
+            done = self.walks(folder, [("good-1", 1), ("good-3", 3), ("good-4", 4)]
                               + [(fault, seed, f"--faulty-{fault}") for fault, seed in faults])
             for fault, seed in faults:
                 self.assertNotEqual(done[f"good-{seed}"][0], done[fault][0], fault)

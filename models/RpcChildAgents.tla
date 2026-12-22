@@ -221,7 +221,7 @@ CallStart(c, t) ==
 \* whose done is not yet written (ParentDone).
 CallEnd(c, ok) ==
     /\ c \in Calls /\ calls[c].state = "open"
-    /\ calls' = [calls EXCEPT ![c] = IF \E a \in Agents : maker[a] = c THEN OverCall
+    /\ calls' = [calls EXCEPT ![c] = IF (\E a \in Agents : maker[a] = c) THEN OverCall
                                      ELSE [state |-> "late", task |-> calls[c].task]]
     /\ hq' = Append(hq, Msg(IF ok THEN "callok" ELSE "callfail", c, ""))
     /\ UNCHANGED <<turns, work, open, host, running, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up,
@@ -317,7 +317,7 @@ ReadAgent(m, see, keepEnded) ==
         st == IF m.kind = "wait" /\ m.agent \in waiting THEN stalled ELSE stalled \ {m.agent}
     IN /\ known' = k /\ waiting' = wt \cap k /\ stalled' = st \cap k /\ hq' = Tail(hq)
        /\ spawns' = IF see /\ begins /\ m.task # ""
-                    THEN {IF s.task = m.task THEN [s EXCEPT !.items = @ \cup {m.agent}] ELSE s : s \in spawns}
+                    THEN {(IF s.task = m.task THEN [s EXCEPT !.items = @ \cup {m.agent}] ELSE s) : s \in spawns}
                     ELSE spawns
        /\ Report(Cardinality(k \ (st \cap k)))
        /\ UNCHANGED <<open, host, running, busy, falseRestart, fresh, falseNotice, toldEnded, maker, calls, tied,
@@ -333,7 +333,7 @@ ReadCall(m) ==
         same == {s.call : s \in {x \in spawns : x.task = m.task}}
         tie == IF Ties = "turn" THEN m.task \in named ELSE IF Ties = "open" THEN same # {} ELSE FALSE
         hit == IF m.kind = "callfail" /\ c \notin tied
-               THEN UNION {IF Cardinality(s.items) = 1 THEN s.items \cap waiting ELSE {} : s \in mine}
+               THEN UNION {(IF Cardinality(s.items) = 1 THEN s.items \cap waiting ELSE {}) : s \in mine}
                ELSE {}
     IN /\ hq' = Tail(hq)
        /\ IF m.kind = "call"

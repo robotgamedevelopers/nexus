@@ -1929,9 +1929,7 @@ class Turn:
                 )
                 if self.harness == "muse" and self.resume:
                     from .muse_account import settle_session_subagents
-                    # What the same read saw of a session that can no longer start workers goes to the host's start
-                    # (backends.muse_settled), which logs it and tells the AI.
-                    self.muse_settled = await asyncio.to_thread(settle_session_subagents, home, self.resume)
+                    await asyncio.to_thread(settle_session_subagents, home, self.resume)
             except (OSError, ValueError, subprocess.SubprocessError) as err:
                 raise Failure(
                     "The isolated harness could not start. Check its installed version and workspace path.",

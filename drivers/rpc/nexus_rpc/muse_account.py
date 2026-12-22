@@ -258,8 +258,10 @@ class Settled(list):
     """What settle_session_subagents did and saw: the children it closed (the list itself), and, from the same read of
     session.jsonl, rewound, the prior_turn_count of the last two session.resumed records when the later is the lower
     (in Aurora's incident, Muse had resumed the session from an older checkpoint; what the field counts was never
-    recorded, so alone it says nothing), else None, and dangling, the children whose last attempt Muse
-    admitted and never started (backends.muse_settled)."""
+    recorded, so alone it says nothing), else None, and dangling, the children whose last attempt Muse admitted and
+    never started. Both are for the driver's log alone (logged there by settle_session_subagents): neither is a
+    spawn seen to fail, an admission its host's end cut off reads the same as one that failed, and they stay in the
+    log for the life of the session, so nothing is said to the AI of them (models/SpawnSlots.tla UnseenSpec)."""
 
     def __init__(self, closed=(), rewound=None, dangling=()):
         super().__init__(closed)
@@ -285,13 +287,13 @@ def settle_session_subagents(home, session_id):
     Muse's non-blocking `.session.lock` lease while no host is up and appending `status_updated` (`"closed"`) for
     every child not yet `resultReady` or `closed` folds them cleanly on `session/resume` and frees their slots.
 
-    The same read also notes, and writes nothing for, a session that can no longer start workers (Aurora, 2026-12-21):
-    Muse resumed it from an older checkpoint (the last two `session.resumed` records' `prior_turn_count` went down,
-    74 then 65, though what that field counts was never recorded), and its sub-agent id counter went back with
-    it, so each new spawn whose id collides with an owner it still holds is admitted and never started
-    (`attempt_admitted`, then no `start_attested`). Muse counts each such admission against the root's slots for good,
-    even after the `closed` this function appends for it. Returns a Settled: the children closed, with what the read
-    saw.
+    The same read also notes two things, writes nothing to Muse's file for them, and says each in one line of the
+    driver's log and nowhere else (Aurora, 2026-12-21: Muse resumed her session from an older checkpoint, its
+    sub-agent id counter went back with it, and each new spawn whose id collided with an owner it still held was
+    admitted and never started): the last two `session.resumed` records' `prior_turn_count` going down (74, then 65;
+    what that field counts was never recorded), and the children whose last attempt was admitted and never started
+    (`attempt_admitted`, then no `start_attested`), which an ordinary spawn cut off by its host's end leaves too.
+    Returns a Settled: the children closed, with what the read saw.
     """
     if not isinstance(session_id, str) or not _SESSION_ID.match(session_id):
         return Settled()
@@ -381,7 +383,7 @@ def settle_session_subagents(home, session_id):
                         state[child] = "recoveryPending"
                     elif pt == "subagent.control.result_ready":
                         state[child] = "resultReady"
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
             return Settled()
 
         # A child's records before its first state-setting one each add it again: once each, so no child is closed
@@ -390,6 +392,12 @@ def settle_session_subagents(home, session_id):
         rewound = (tuple(resumed[-2:]) if len(resumed) >= 2 and None not in resumed[-2:]
                    and resumed[-1] < resumed[-2] else None)
         dangling = [child for child in order if admitted.get(child)]
+        if rewound is not None:
+            logging.warning("muse: session %s: its turn count went down (prior_turn_count %d, then %d)",
+                            session_id, rewound[0], rewound[1])
+        if dangling:
+            logging.warning("muse: session %s: %d sub-agent admission%s in its log never started",
+                            session_id, len(dangling), "" if len(dangling) == 1 else "s")
         unclosed = [child for child in order if state.get(child) not in _SETTLED_SUBAGENT]
         if not unclosed:
             return Settled((), rewound, dangling)

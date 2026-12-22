@@ -83,7 +83,7 @@ Refuse ==
 Free(k, said) ==
     /\ k \in held /\ (said => inTurn /\ refused /\ stuck = "no")
     /\ held' = held \ {k} /\ refused' = FALSE
-    /\ notice' = IF refused THEN ~said /\ stuck = "no" ELSE notice
+    /\ notice' = (IF refused THEN ~said /\ stuck = "no" ELSE notice)
     /\ waiting' = FALSE /\ owed' = ((owed \/ waiting) /\ ~said /\ stuck = "no")
     /\ UNCHANGED <<inTurn, steps, gone, stuck, seen, lines>>
 
@@ -93,8 +93,8 @@ Free(k, said) ==
 \* every such failure (TwiceSpec).
 ConflictWith(said, once) ==
     /\ steps < MaxSteps /\ (said => inTurn /\ (once => stuck = "no"))
-    /\ stuck' = IF said THEN "said" ELSE IF stuck = "no" THEN "owed" ELSE stuck
-    /\ seen' = TRUE /\ lines' = IF said THEN lines + 1 ELSE lines
+    /\ stuck' = (IF said THEN "said" ELSE IF stuck = "no" THEN "owed" ELSE stuck)
+    /\ seen' = TRUE /\ lines' = (IF said THEN lines + 1 ELSE lines)
     /\ notice' = FALSE /\ owed' = FALSE /\ steps' = steps + 1
     /\ UNCHANGED <<held, refused, inTurn, waiting, gone>>
 
@@ -105,7 +105,7 @@ Conflict(said) == ConflictWith(said, TRUE)
 Start(said, told) ==
     /\ ~inTurn /\ inTurn' = TRUE /\ (said => notice) /\ (told => stuck = "owed")
     /\ notice' = (notice /\ ~said) /\ owed' = (owed /\ ~said)
-    /\ stuck' = IF told THEN "said" ELSE stuck /\ lines' = IF told THEN lines + 1 ELSE lines
+    /\ stuck' = (IF told THEN "said" ELSE stuck) /\ lines' = (IF told THEN lines + 1 ELSE lines)
     /\ UNCHANGED <<held, refused, waiting, steps, gone, seen>>
 
 Finish ==
@@ -124,7 +124,7 @@ RestartWith(settled) ==
     /\ steps < MaxSteps /\ ~inTurn
     /\ held' = {} /\ refused' = FALSE /\ notice' = (notice \/ refused)
     /\ waiting' = FALSE /\ owed' = (owed \/ waiting) /\ steps' = steps + 1 /\ gone' = {}
-    /\ stuck' = IF settled THEN "owed" ELSE "no" /\ seen' = FALSE /\ lines' = 0
+    /\ stuck' = (IF settled THEN "owed" ELSE "no") /\ seen' = FALSE /\ lines' = 0
     /\ UNCHANGED inTurn
 
 Restart == RestartWith(FALSE)

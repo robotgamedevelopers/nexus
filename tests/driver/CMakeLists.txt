@@ -272,12 +272,14 @@ tlc_test(tlc_rpc_child_agents_witness_stall_counted WRpcStallCounted WRpcStallCo
          PROPERTY CountIsLive)
 # Muse's spawn calls (CallStart, CallEnd, ReadCall): a spawn call that fails stalls the one waiting item it made, and
 # never another call's (OwnChildOnly); off a harness that parks only a waiting agent is ever stalled (StalledWaits).
-# Three instances: two calls of one task name or of two; two turns; three calls of one name. A reversed witness each
-# for the driver that tied no calls (a refused call stalled the healthy child of the admitted call beside it) and the
-# one that tied only calls open at once (a child's item late inside a later call of its name).
+# Per commit: two calls of one task name or of two; two calls over two turns; one call beside an agent it did not
+# make. Nightly: three calls of one name. A reversed witness each for the driver that tied no calls (a refused call
+# stalled the healthy child of the admitted call beside it) and the one that tied only calls open at once (a child's
+# item late inside a later call of its name).
 tlc_test(tlc_rpc_child_agents_spawn RpcChildAgents RpcChildAgentsSpawn.cfg pass)
 tlc_test(tlc_rpc_child_agents_spawn_turns RpcChildAgents RpcChildAgentsSpawnTurns.cfg pass)
-tlc_test(tlc_rpc_child_agents_spawn_three RpcChildAgents RpcChildAgentsSpawnThree.cfg pass)
+tlc_test(tlc_rpc_child_agents_spawn_pair RpcChildAgents RpcChildAgentsSpawnPair.cfg pass)
+tlc_test(tlc_rpc_child_agents_spawn_three RpcChildAgents RpcChildAgentsSpawnThree.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_rpc_child_agents_witness_spawn_untied WRpcSpawnUntied WRpcSpawnUntied.cfg invariant
          PROPERTY OwnChildOnly)
 tlc_test(tlc_rpc_child_agents_witness_spawn_forgot WRpcSpawnForgot WRpcSpawnForgot.cfg invariant
@@ -510,7 +512,11 @@ foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_spawn_slots_trace_seed_${seed} SpawnSlotsTrace SpawnSlotsTrace.cfg pass PYWALK
              PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED ${seed} STEPS 150)
 endforeach()
-foreach(fault deaf lost twice unseen)
+# The driver that says the stuck line at every failed spawn: its second telling on a host is a step the spec cannot
+# take (a deadlock).
+tlc_test(tlc_rpc_spawn_slots_trace_faulty_twice_rejected SpawnSlotsTrace SpawnSlotsTrace.cfg deadlock PYWALK
+         PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150 FAULTY twice)
+foreach(fault deaf lost unseen)
     tlc_test(tlc_rpc_spawn_slots_trace_faulty_${fault}_rejected SpawnSlotsTrace SpawnSlotsTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
              FAULTY ${fault})

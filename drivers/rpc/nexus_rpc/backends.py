@@ -907,15 +907,17 @@ class MuseAgents:
     with an owner it still held failed with "owner attempt predecessor conflicts with the durable admission", and 32
     such children showed as running pips). Muse's stream gives no sure tie from the failed subagent_spawn call to its
     item: the item carries no call id, and the spawn's id and task_ref come only in a spawn's answer that succeeded
-    (fixtures/muse-1.4.25-subagent-wait.json). Where the tie is plain, the item is stalled at once (_spawned): it
-    started while the call was open, its agentPath is main/<the call's task_name>/<n>, it is still accepted or
-    starting when the call fails, no other item started in that window has the same task_name, and no other spawn of
-    that task_name was open beside it. Otherwise the
-    driver's stall timer stands for it, as for Antigravity's (child_stall_seconds, check_stalls): a child still
-    accepted or starting with no update of its item for child_stall_seconds is stalled. Either way it is still counted
-    here but no live pip, and any later update of its item brings it back (models/RpcChildAgents.tla Stall); an item
-    left accepted may also be a healthy child slow to start, which that update shows. A child that runs never stalls
-    here: Muse sends no update while one works, so quiet is no sign."""
+    (fixtures/muse-1.4.25-subagent-wait.json). So the driver keeps each open call with the items first seen while it
+    was open whose agentPath is main/<the call's task_name>/<n> (spawns), and a call that fails stalls the one such
+    item, when it is still accepted or starting (_spawned; models/RpcChildAgents.tla ReadCall). A call is tied, and
+    its failure stalls nothing, when another call of its task_name started earlier in the same turn, open still or
+    answered (tied, named): either could take the other's child for its own (OwnChildOnly). Otherwise the driver's
+    stall timer stands for it, as for Antigravity's (child_stall_seconds, check_stalls): a child still accepted or
+    starting whose controlStatus has not changed for child_stall_seconds is stalled. Either way it is still counted
+    here but no live pip, and it comes back only when its controlStatus changes: Muse sends an item again unchanged
+    (the same fixture, its messages 10 and 11), which is no step. An item left accepted may also be a healthy child
+    slow to start, which that change shows. A child that runs never stalls here: Muse sends no update while one works,
+    so quiet is no sign (StalledWaits)."""
 
     KINDS = {"subagent", "reminderChild"}
     METHODS = {"item/started", "item/updated", "item/completed"}
@@ -926,11 +928,14 @@ class MuseAgents:
     def __init__(self, *, model="", effort="", role_models=None, stall_seconds=None, clock=None):
         self.stall_seconds = child_stall_seconds() if stall_seconds is None else stall_seconds
         self.clock = clock      # the time now, seconds; None: monotonic, read at each call
-        self.waiting = {}       # item id: when its item last changed, while it is accepted or starting
+        self.waiting = {}       # item id: when its controlStatus last changed, while it is accepted or starting
+        self.status = {}        # running item id: its controlStatus as last read (None where its item gave none)
         self.stalled = set()    # running item ids shown stalled
         self.spawns = {}        # an open subagent_spawn call's item id: (its task_name, [(item id, agentPath) of each
-                                # subagent item under main/<task_name>/ started since the call started])
-        self.tied = set()       # open spawn calls whose task_name another open call shares: their failure ends nothing
+                                # subagent item under main/<task_name>/ first seen since the call started])
+        self.tied = set()       # open spawn calls whose failure stalls nothing: another call of their task_name
+                                # started earlier in this turn
+        self.named = set()      # the task_names of this turn's spawn calls, open or answered
         self.running = {}   # item id: its agentPath as Muse gave it ("main/hostname/1"), never its objective (a prompt)
         self.ids = {}       # item id: the child's subagentId, where its item gave one
         self.models = {}    # item id: (model, effort) from the item, its role definition, or the parent session
@@ -975,53 +980,66 @@ class MuseAgents:
                 self.running.pop(key, None)
                 self.models.pop(key, None)
                 self.ids.pop(key, None)
-        if method in self.METHODS and isinstance(item, dict) and item.get("kind") in self.KINDS:
+        kind = item.get("kind") if isinstance(item, dict) else None
+        first = False       # this notification is the first sight of a running item
+        if method in self.METHODS and isinstance(kind, str) and kind in self.KINDS:
             key = item.get("itemId")
             if isinstance(key, str):
+                # A controlStatus that is no text is no status this driver knows: it ends a sub-agent's item.
+                status = item.get("controlStatus") if kind == "subagent" and "controlStatus" in item else None
                 live = method != "item/completed" and item.get("status", "inProgress") == "inProgress"
-                if live and item.get("kind") == "subagent" and "controlStatus" in item:
-                    live = item["controlStatus"] in self.RUNNING
+                if live and kind == "subagent" and "controlStatus" in item:
+                    live = isinstance(status, str) and status in self.RUNNING
                 if live:
+                    first = key not in self.running
                     path = item.get("agentPath")
                     self.running[key] = path if isinstance(path, str) else self.running.get(key, "")
                     self.models[key] = self._resolve_run(item, self.models.get(key, ("", "")))
                     if isinstance(item.get("subagentId"), str):
                         self.ids[key] = item["subagentId"]
-                    # Any update of its item is a step: a child still waiting to start is measured from now.
-                    self.stalled.discard(key)
-                    if item.get("kind") == "subagent" and item.get("controlStatus") in self.WAITING:
-                        self.waiting[key] = self.now()
-                    else:
-                        self.waiting.pop(key, None)
+                    # Only a controlStatus that changed is a step: Muse sends an item again unchanged, and that
+                    # neither brings a stalled child back nor restarts the wait of one still to start.
+                    if first or self.status.get(key) != status:
+                        self.stalled.discard(key)
+                        if status in self.WAITING:
+                            self.waiting[key] = self.now()
+                        else:
+                            self.waiting.pop(key, None)
+                    self.status[key] = status
                 else:
                     self.running.pop(key, None)
                     self.models.pop(key, None)
                     self.ids.pop(key, None)
-        self._spawned(method, item)
-        for key in [k for k in self.waiting if k not in self.running]:
-            del self.waiting[key]
+        self._spawned(method, item, first)
+        for gone in (self.waiting, self.status):
+            for key in [k for k in gone if k not in self.running]:
+                del gone[key]
         self.stalled &= self.running.keys()
         return len(self.running)
 
-    def _spawned(self, method, item):
-        """A subagent_spawn call that failed stalls at once, for display only, the one item it plainly made: an item
-        started between the call's item/started and its item/completed, whose agentPath is main/<task_name>/<n> for
-        the call's task_name, still accepted or starting, and the only item of that window with that task_name. Two
-        calls of the same task_name open at once tie neither, even when one of them made no item (a refused call beside
-        an admitted one would otherwise end its sibling's healthy child), nor does a task_name holding "/", which could
-        name a grandchild's path; the stall timer stands for them. A later update of the item brings it back, as for
-        any stalled one. Every open call is dropped at a turn's end, so one whose completion never comes holds
-        nothing."""
+    def _spawned(self, method, item, first=False):
+        """The AI's subagent_spawn calls, and the one item a failed call stalls (models/RpcChildAgents.tla CallStart,
+        ReadAgent, ReadCall). A call is open from its item/started to its item/completed, and holds the sub-agent
+        items first seen in that window (first: an item this tracker did not already count, on its item/started) whose
+        agentPath is main/<task_name>/ for the call's task_name. A call that fails stalls, for display only, the one
+        item it holds whose path is main/<task_name>/<n>, when that item is still accepted or starting. A tied call
+        stalls nothing: one whose task_name another call of this turn already had, open still or answered, and every
+        call of that name open beside it (a refused call beside an admitted one would otherwise stall its sibling's
+        healthy child, and so would a call that fails after an earlier one's item came late). Nor does a call with no
+        usable task_name (none, or one holding "/", which could name a grandchild's path). The stall timer stands for
+        all of those. Every open call and name is dropped at a turn's end, so a call whose completion never comes
+        holds nothing."""
         if method == "turn/completed":
             self.spawns.clear()
             self.tied.clear()
+            self.named.clear()
             return
         if method not in self.METHODS or not isinstance(item, dict) or not isinstance(item.get("itemId"), str):
             return
         key = item["itemId"]
         if item.get("kind") == "subagent":
             path = item.get("agentPath")
-            if method == "item/started" and isinstance(path, str):
+            if method == "item/started" and first and isinstance(path, str):
                 for task, started in self.spawns.values():
                     if task is not None and path.startswith(f"main/{task}/"):
                         started.append((key, path))
@@ -1029,6 +1047,8 @@ class MuseAgents:
         if item.get("kind") != "toolCall" or item.get("tool") != "subagent_spawn":
             return
         if method == "item/started":
+            if key in self.spawns:
+                return      # sent again: the call is open already, and keeps its window
             try:
                 args = json.loads(item.get("args") or "{}")
             except (TypeError, ValueError, RecursionError):
@@ -1036,9 +1056,10 @@ class MuseAgents:
             task = args.get("task_name") if isinstance(args, dict) else None
             task = task if isinstance(task, str) and task and "/" not in task else None
             if task is not None:
-                for other, (named, _) in self.spawns.items():
-                    if named == task and other != key:
-                        self.tied.update((other, key))
+                if task in self.named:
+                    self.tied.add(key)
+                    self.tied.update(other for other, (named, _) in self.spawns.items() if named == task)
+                self.named.add(task)
             self.spawns[key] = (task, [])
         elif method == "item/completed":
             task, started = self.spawns.pop(key, (None, []))
@@ -1055,8 +1076,8 @@ class MuseAgents:
         return (self.clock or monotonic)()
 
     def check_stalls(self):
-        """Marks stalled each child still accepted or starting whose item has not changed for stall_seconds (the
-        driver's timer, Turn._stall_check). Returns whether any changed."""
+        """Marks stalled each child still accepted or starting whose controlStatus has not changed for stall_seconds
+        (the driver's timer, Turn._stall_check). Returns whether any changed."""
         now, changed = self.now(), False
         for key, since in self.waiting.items():
             if key not in self.stalled and now - since >= self.stall_seconds:
@@ -1065,7 +1086,7 @@ class MuseAgents:
         return changed
 
     def next_stall_at(self):
-        """When the timer next looks (this clock): the next waiting child that would be stalled with no update
+        """When the timer next looks (this clock): the next waiting child that would be stalled with no change
         meanwhile; None when none waits."""
         due = [since + self.stall_seconds for key, since in self.waiting.items() if key not in self.stalled]
         return min(due) if due else None
@@ -1186,86 +1207,36 @@ async def muse_slots(rpc, turn, method, params, tid=None):
                         slots.readout().replace("\n", " "))
         if tid:
             await muse_say(rpc, turn, tid, slots.refusal())
-    elif event == "freed" and slots.stuck:
-        # A stuck session (the stuck-session line said or owed on this host): each spawn keeps another slot for good,
-        # so "you can spawn again" would only burn one more. Nothing is owed for it on this host.
-        slots.told(True)
-        logging.warning("muse: a sub-agent slot freed after a refused spawn; the AI is not told, since this session "
-                        "cannot start new sub-agents")
     elif event == "freed":
         said = bool(tid) and await muse_say(rpc, turn, tid, spawn_slots.FREE)
         slots.told(said)
         logging.warning("muse: a sub-agent slot freed after a refused spawn; the AI is told %s",
                         "now" if said else "at its next turn")
-    # A session that can no longer start workers (spawn_slots.CONFLICT): a sub-agent call failed with Muse's admission
-    # conflict, or Muse refused a spawn as full while the driver sees at most half its slots held by live children and
-    # this host saw a sign of the conflict. A refusal alone has other causes, so it names none (spawn_slots.full_line).
-    cause = None
-    if slots is not None and spawn_slots.conflicted(method, params.get("item")):
-        cause = "a sub-agent tool call failed with Muse's admission conflict (" + spawn_slots.CONFLICT + ")"
-        slots.evidence = slots.evidence or "a sub-agent tool call that failed with Muse's admission conflict"
-        slots.seen = True
-    elif event == "refused" and hasattr(getattr(turn, "agents", None), "stalled_count"):
-        live = len(turn.agents.running) - turn.agents.stalled_count()
-        if live * 2 <= slots.limit:
-            seen = (f"Muse refused a spawn root_capacity_exhausted while the driver counts {live} live sub-agent"
-                    f"{'' if live == 1 else 's'} of {slots.limit} slots")
-            if slots.evidence:
-                cause = f"{seen}, and this host saw {slots.evidence}"
-            else:
-                logging.warning("muse: %s; nothing this host saw says why", seen)
-                if tid and not slots.stuck and not slots.full_told:
-                    slots.full_told = await muse_say(rpc, turn, tid, spawn_slots.full_line(live))
-    if cause and slots.stuck_once():
-        said = bool(tid) and await muse_say(rpc, turn, tid, spawn_slots.stuck_line(slots.limit, slots.seen))
-        slots.stuck_owed = not said
-        logging.warning("muse: this session cannot start new sub-agents: %s; the AI is told %s", cause,
-                        "now" if said else "at its next turn")
-
-
-def muse_settled(turn, settled, resumed=True):
-    """At a host's start: what the read of session.jsonl before it showed (muse_account.settle_session_subagents), when
-    Muse resumed that session (resumed; not when it had lost it and started a new one, of which the read says nothing).
-    A session holding admissions that never started, as many as half its slots (spawn_slots.dangling_threshold) or
-    any after its turn count went down (Aurora's session, resumed from an older checkpoint), cannot start new workers:
-    it is logged, and the AI is owed the stuck-session line at its next turn's start (muse_owed). Less is logged
-    only: the turn count going down says nothing alone (what Muse's prior_turn_count counts was never recorded), and a
-    few admissions left unstarted are this host's evidence for a refusal with few live children (muse_slots). The
-    admissions never leave Muse's log, so a stuck session is told again at each new host's start, which for Muse can
-    be each turn."""
-    rewound = getattr(settled, "rewound", None)
-    dangling = getattr(settled, "dangling", ())
-    if not resumed or (rewound is None and not dangling):
-        return
-    cause = []
-    if rewound is not None:
-        cause.append(f"its turn count went down (prior_turn_count {rewound[0]}, then {rewound[1]})")
-    if dangling:
-        cause.append(f"{len(dangling)} sub-agent admission{'' if len(dangling) == 1 else 's'} never started")
-    slots = getattr(turn, "slots", None)
-    limit = slots.limit if slots is not None else spawn_slots.MUSE_SLOTS
-    stuck = bool(dangling) and (rewound is not None or len(dangling) >= spawn_slots.dangling_threshold(limit))
-    logging.warning("muse: session %s: %s%s", getattr(turn, "resume", None), "; ".join(cause),
-                    "; it cannot start new sub-agents, and the AI is told at its next turn" if stuck else "")
-    if slots is not None and rewound is not None:
-        slots.seen = True
-    if slots is not None and dangling:
-        slots.evidence = slots.evidence or f"{cause[-1]} in the session's log"
-    if stuck and slots is not None and slots.stuck_once():
-        slots.stuck_owed = True
+    elif event == "stuck":
+        # The one trigger of the stuck line (models/SpawnSlots.tla Conflict): a spawn failed with Muse's admission
+        # conflict on this host, the first that did. Said now when a turn is open and takes it; else owed to the next
+        # turn on this host (muse_owed), and lost if the host ends first: the next such failure says it again.
+        said = bool(tid) and await muse_say(rpc, turn, tid, spawn_slots.stuck_line(slots.limit))
+        if said:
+            slots.stuck_said()
+        logging.warning("muse: a sub-agent spawn failed with Muse's admission conflict (%s): Muse does not release its "
+                        "slot. The AI is told to stop spawning and ask for a fresh session %s", spawn_slots.CONFLICT,
+                        "now" if said else "at its next turn on this host; if the host ends first it is not told, "
+                        "and the next such failure says it")
 
 
 async def muse_owed(rpc, turn, tid):
     """At a turn's start: the free-slot line the AI is owed (a slot freed after a refused spawn while no turn took the
     line) is steered into it; one the turn does not take waits for the next (models/SpawnSlots.tla Start). So is the
-    stuck-session line (spawn_slots.stuck_line), owed by muse_slots or muse_settled."""
+    stuck line this host owes (a spawn failed with Muse's admission conflict while no turn took the line: muse_slots),
+    which stays owed until a turn on this host takes it."""
     slots = getattr(turn, "slots", None)
     owed = slots.take_notice() if slots is not None else None
     if owed and not await muse_say(rpc, turn, tid, owed):
         slots.notice = True
     stuck = slots.take_stuck() if slots is not None else None
-    if stuck and not await muse_say(rpc, turn, tid, stuck):
-        slots.stuck_owed = True
+    if stuck and await muse_say(rpc, turn, tid, stuck):
+        slots.stuck_said()
 
 
 class GrokAgents:
@@ -3049,8 +3020,6 @@ async def muse(rpc, turn):
         opts["config"] = resume_opts["config"] = config
     if turn.model:
         opts["modelId"] = turn.model
-    # The session the settle read was of (driver.Turn.run): session() starts a new one when Muse has lost it.
-    asked = getattr(turn, "resume", None)
     result = await session(
         rpc.call,
         ("session/start", opts),
@@ -3076,8 +3045,6 @@ async def muse(rpc, turn):
     from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, muse_capacity
     turn.slots = getattr(turn, "slots", None) or SpawnSlots(muse_capacity(getattr(turn, "max_subagents", SUBAGENTS_DEFAULT)))
     turn.slots.restart()
-    muse_settled(turn, getattr(turn, "muse_settled", None), resumed=bool(asked) and sid == asked)
-    turn.muse_settled = None
     await muse_sweep(rpc, sid, turn.slots, host_ended(turn))
     turn.sid = sid
     session_model = turn.model or (result["session"].get("modelId") if isinstance(result.get("session"), dict)
@@ -3136,16 +3103,18 @@ async def muse_turn(rpc, turn, tid, *, steer=True):
         await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params, tid)
         if method == "item/completed":
-            item = params["item"]
-            if item.get("turnId") == tid and item.get("kind") == "agentMessage":
+            item = params.get("item")
+            if (isinstance(item, dict) and item.get("turnId") == tid and item.get("kind") == "agentMessage"
+                    and isinstance(item.get("text"), str)):
                 turn.block(item["text"])
-        if method == "turn/completed" and params["turnId"] == tid:
+        if method == "turn/completed" and params.get("turnId") == tid:
             await turn.steered_end(rpc)
-            if params["terminal"] == "failed" and turn_quota("muse", params.get("error")):
+            terminal = params.get("terminal")
+            if terminal == "failed" and turn_quota("muse", params.get("error")):
                 raise usage_limit(quota_reset("muse", params.get("error")))
-            if params["terminal"] != "completed":
+            if terminal != "completed":
                 error = params.get("error")
-                if (params["terminal"] == "failed" and isinstance(error, dict)
+                if (terminal == "failed" and isinstance(error, dict)
                         and error.get("kind") == "modelError" and last_retry is not None
                         and last_retry["httpStatus"] in THROTTLE_STATUSES):
                     raise rate_limit("muse")

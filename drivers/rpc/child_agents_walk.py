@@ -4,7 +4,7 @@ GrokAgents, MuseAgents, AntigravityAgents) with a seeded random walk, and writes
 (RpcChildAgentsTraceData.tla) for models/RpcChildAgentsTrace.tla, under which TLC checks that the trace is a behaviour
 of models/RpcChildAgents.tla.
 
-    python3 child_agents_walk.py <seed> <steps> <out.tla> [--faulty-zero-on-success | --faulty-blind]
+    python3 child_agents_walk.py <seed> <steps> <out.tla> [--faulty-<fault>]
 
 Each seed walks one harness, by the seed (1: Codex, 2: Grok, 3: Muse, 4: Antigravity, and so on round). The walk plays
 that harness in this process, speaking its protocol as recorded (fixtures/*-subagent-*.json): its handshake, sub-agents
@@ -33,8 +33,15 @@ its own work says nothing of agy's restart notice, and TLC rejects its trace at 
 --faulty-stall-counted walks the driver before child_stall_ms (seed 4): a sub-agent its timer finds with no step stays
 a live pip, and TLC rejects its trace with TraceMatches violated.
 
-Muse's stall (seed 3) is a spawn it admitted and never started: its item read accepted, its work ended with no word
-(finish-untold), and the stall timer passing marks it stalled, no pip (MuseAgents.check_stalls).
+Muse's walk (seed 3, and every fourth after) also plays the AI's spawn calls (RpcChildAgents.tla CallStart, StartAs,
+CallEnd): a subagent_spawn tool call starts with one of two task names, the item of the child it makes starts under
+main/<task name>/ (accepted or running; while the call is open, or after its answer), and the call completes or
+fails. The failed call's messages are constructed: no failing spawn was ever recorded. A call that fails stalls the
+one waiting item of its window unless it is tied (MuseAgents._spawned); the stall timer passing marks every child
+still waiting (MuseAgents.check_stalls); and an item reported again as it was brings no stalled child back. The
+driver's waiting, spawns, tied and named are read off the real tracker into each record.
+--faulty-untied walks the driver that tied no spawn calls, and --faulty-revive the one that brought a stalled child
+back at any report of its item (both on Muse's seed); TLC rejects each trace with TraceMatches violated.
 """
 
 import argparse
@@ -53,15 +60,20 @@ from wake_walk import Clock, Proc
 
 HARNESSES = ("codex", "grok", "muse", "antigravity")
 AGENTS = [f"a{i}" for i in range(1, 201)]
+CALLS = [f"c{i}" for i in range(1, 201)]    # Muse's spawn calls (RpcChildAgents.tla Calls); no other harness has any
+TASKS = ("t", "u")                          # their task names (Tasks)
+MAX_CALLS = 3                               # open at once
 MAX_TURN = 1000     # RpcChildAgents.tla MaxTurn and MaxWork: bounds the walk never reaches
 MAX_WORK = 1000
 MAX_RUNNING = 3
 SID = "provider-session"
-FAULTS = ("zero-on-success", "blind", "park-reap", "no-note", "ignore-kill", "stall-counted")
+FAULTS = ("zero-on-success", "blind", "park-reap", "no-note", "ignore-kill", "stall-counted", "untied", "revive")
 NOTE = "there was no restart"     # backends.reload_note's words: the prompt the harness is given carries the note
 PARKS = frozenset(driver.PARKS)     # the harnesses that park, whatever a fault makes the driver do
 TRACKERS = (backends.CodexAgents, backends.GrokAgents, backends.MuseAgents, backends.AntigravityAgents)
 KEY_PREFIX = {"codex": "thread-", "grok": "", "muse": "item-", "antigravity": "call-"}
+# The notifications a tracker's read of is a step of the model (`_walk`, and the kinds of the walk's ledger hq).
+READ = ("start", "wait", "end", "step", "call", "callok", "callfail")
 
 
 class Provider:
@@ -129,7 +141,7 @@ class Harness:
                 return {"turn": {"id": self.tid}}
             return None
         if h == "muse":
-            if m in ("initialize", "view/subscribe", "session/setApprovalMode"):
+            if m in ("initialize", "view/subscribe", "session/setApprovalMode", "turn/steer"):
                 return {}
             if m in ("session/start", "session/resume"):
                 return {"session": {"sessionId": SID, "approvalMode": {"mode": backends.MUSE_APPROVAL}},
@@ -160,8 +172,9 @@ class Harness:
 
     # ---- What the walk makes the harness do ----
 
-    def start(self, a, again):
-        """Agent a starts (again: it ran on this host before, and is given more work)."""
+    def start(self, a, again, waiting=False, path=None):
+        """Agent a starts (again: it ran on this host before, and is given more work). Muse: its item reads accepted
+        (waiting) or running, and path is its agentPath when a spawn call of the AI's made it."""
         h, tag = self.name, {"_walk": "start"}
         if h == "codex":
             form = self.rng.choice(("interacted", "collab", "thread") if again else ("started", "collab"))
@@ -180,11 +193,13 @@ class Harness:
                        update={"sessionUpdate": "subagent_spawned", "subagent_id": a}, **tag)
         elif h == "muse":
             # A spawn's item starts accepted (fixtures/muse-1.4.25-subagent-wait.json) or, read later, running; one
-            # left accepted with no update is a spawn Muse admitted and never started, which the stall timer finds.
-            status = "accepted" if again else self.rng.choice(("accepted", "running"))
-            self.event("item/updated" if again else "item/started", sessionId=SID, item={
-                "kind": "subagent", "itemId": f"item-{a}", "subagentId": f"subagent-{a}", "status": "inProgress",
-                "controlStatus": status}, **tag)
+            # left accepted with no change is a spawn Muse admitted and never started. More work for one that ran, or
+            # its item sent again, is an item/updated.
+            item = {"kind": "subagent", "itemId": f"item-{a}", "subagentId": f"subagent-{a}", "status": "inProgress",
+                    "controlStatus": "accepted" if waiting else "running"}
+            if path:
+                item["agentPath"] = path
+            self.event("item/updated" if again else "item/started", sessionId=SID, item=item, **tag)
         else:
             self.seq += 1
             if again:
@@ -206,6 +221,27 @@ class Harness:
                 self.event("session/update", sessionId=SID, update={
                     "sessionUpdate": "tool_call_update", "toolCallId": f"call-{a}", "name": "invoke_subagent",
                     "rawInput": {"Role": f"Worker {a}"}, "status": "completed"}, **tag)
+
+    def call(self, c, task):
+        """The AI's subagent_spawn call c starts, with its task name (Muse)."""
+        self.event("item/started", sessionId=SID, item={
+            "kind": "toolCall", "itemId": f"call-{c}", "tool": "subagent_spawn", "callId": f"call_{c}",
+            "status": "inProgress", "turnId": self.tid,
+            "args": json.dumps({"command_id": f"spawn-{c}", "role": "worker", "task_name": task,
+                                "objective": "work"})}, _walk="call")
+
+    def call_end(self, c, ok):
+        """Muse answers the spawn call c: it succeeded, or failed (admitted and never started: its admission conflict;
+        or refused with no child made)."""
+        item = {"kind": "toolCall", "itemId": f"call-{c}", "tool": "subagent_spawn", "callId": f"call_{c}",
+                "turnId": self.tid, "status": "completed" if ok else "failed"}
+        if ok:
+            item["visibleOutput"] = json.dumps({"status": "accepted", "subagent_id": f"subagent-of-{c}"})
+        else:
+            failure = "background task failed: " + self.rng.choice((
+                "owner attempt predecessor conflicts with the durable admission", "the child could not start"))
+            item.update(failureReason=failure, visibleOutput="tool failed: " + failure)
+        self.event("item/completed", sessionId=SID, item=item, _walk="callok" if ok else "callfail")
 
     def step(self, a):
         """Agent a takes a step of its own: a tool call of its, which agy reports on the parent's session with the
@@ -325,9 +361,15 @@ class Walk:
         # The harness, as the walk knows it.
         self.running = set()        # agents with work
         self.on_host = set()        # agents started on this host
-        self.hq = []                # agent notifications written, not yet read: (kind, agent)
+        self.hq = []                # notifications written, not yet read: (kind, agent or spawn call, task name)
         self.done_sent = False
         self.used = 0               # agents named so far (Antigravity starts a fresh one each time)
+        # Muse's spawn calls on this host, as the walk knows them (RpcChildAgents.tla calls).
+        self.calls = {}             # call: [its state ("open", "late" or "over"), its task name]
+        self.makers = {}            # agent: the spawn call that made it
+        self.calls_used = 0         # calls named so far
+        self.paths = 0              # items placed under main/<task name>/ so far
+        self.reached = {}           # how often the walk reached each state of Muse's spawn calls (its summary)
         # The server.
         self.lines = []             # the driver's lines the server has not read: (kind, n)
         self.s_open = False
@@ -354,24 +396,40 @@ class Walk:
 
     def waiting(self):
         """Muse's children the driver knows still accepted or starting (MuseAgents.waiting): those a stall marks."""
-        if not self.host() or not hasattr(self.turn, "agents"):
+        if self.harness != "muse" or not self.host() or not hasattr(self.turn, "agents"):
             return set()
-        prefix = KEY_PREFIX[self.harness]
-        return {k.removeprefix(prefix) for k in getattr(self.turn.agents, "waiting", ())} & self.known()
+        return {k.removeprefix("item-") for k in self.turn.agents.waiting}
 
-    def record(self, op, a="", keep=False):
+    def spawns(self):
+        """The spawn calls the driver holds open (MuseAgents.spawns): (call, its task name, the items of its window
+        under main/<task name>/<n>), then its tied calls and the turn's task names."""
+        if self.harness != "muse" or not self.host() or not hasattr(self.turn, "agents"):
+            return [], set(), set()
+        tracker = self.turn.agents
+        held = []
+        for call, (task, started) in sorted(tracker.spawns.items()):
+            items = {item.removeprefix("item-") for item, path in started
+                     if path.removeprefix(f"main/{task}/").isdigit()}
+            held.append((call.removeprefix("call-"), task, sorted(items)))
+        return held, {call.removeprefix("call-") for call in tracker.tied}, set(tracker.named)
+
+    def record(self, op, a="", keep=False, c="", t="", w=False):
         if self.over:
             return
-        t = self.turn if self.up else None
+        turn = self.turn if self.up else None
+        spawns, tied, named = self.spawns()
         self.records.append({
-            "op": op, "a": a, "keep": keep, "noted": False, "up": self.up, "open": self.open, "host": self.host(),
+            "op": op, "a": a, "c": c, "t": t, "w": w, "keep": keep, "noted": False, "up": self.up,
+            "open": self.open, "host": self.host(),
             "running": sorted(self.running), "known": sorted(self.known()), "stalled": sorted(self.stalled()),
-            "reported": getattr(t, "reported", t.children) if t is not None else 0, "busy": t.busy if t is not None else False,
+            "waiting": sorted(self.waiting()), "spawns": spawns, "tied": sorted(tied), "named": sorted(named),
+            "reported": getattr(turn, "reported", turn.children) if turn is not None else 0,
+            "busy": turn.busy if turn is not None else False,
             "hq": list(self.hq), "dq": list(self.lines), "sOpen": self.s_open, "sCount": self.s_count,
             "sBusy": self.s_busy})
 
     def reaped(self):
-        self.running, self.on_host, self.hq = set(), set(), []
+        self.running, self.on_host, self.hq, self.calls = set(), set(), [], {}
 
     def noted(self):
         """The prompt of the turn last sent carries the driver's note: its send record says so."""
@@ -449,6 +507,23 @@ class Walk:
             backends.AntigravityAgents._apply_manage = stale_manage
         if self.faulty == "stall-counted":
             backends.AntigravityAgents.stalled_count = lambda tracker: 0    # the driver that counts a stalled pip
+        if self.faulty == "untied":
+            real_spawned = backends.MuseAgents._spawned
+
+            def untied(tracker, method, item, first=False):     # the driver that tied no spawn calls
+                real_spawned(tracker, method, item, first)
+                tracker.tied.clear()
+            backends.MuseAgents._spawned = untied
+        if self.faulty == "revive":
+            real_muse = backends.MuseAgents.update
+
+            def revive(tracker, method, params):    # the driver that took any report of an item for a step
+                n = real_muse(tracker, method, params)
+                item = params.get("item")
+                if isinstance(item, dict) and item.get("kind") == "subagent":
+                    tracker.stalled.discard(item.get("itemId"))
+                return n
+            backends.MuseAgents.update = revive
         real_init, real_run, real_idle = driver.Turn.__init__, driver.Turn.run, driver.Turn.idle
         real_release, real_child_agents, real_reaped = driver.Turn.release, driver.Turn.child_agents, driver.Turn.reaped
 
@@ -480,8 +555,8 @@ class Walk:
             real_child_agents(turn, count)
             if walk.reading:
                 walk.reading = False
-                kind, a = walk.hq.pop(0)
-                if kind not in ("start", "end", "step"):
+                kind, a, _ = walk.hq.pop(0)
+                if kind not in READ:
                     walk.broken.append(f"child_agents_walk.py: the driver read {kind} where the walk wrote an agent's")
                 walk.record("read", a)
 
@@ -494,12 +569,15 @@ class Walk:
         def tracked(real):
             def update(tracker, method, params, **kwargs):
                 tag = params.get("_walk")
+                stalled, tied = set(getattr(tracker, "stalled", ())), set(getattr(tracker, "tied", ()))
                 if walk.faulty == "blind" and tag == "start":
                     n = len(tracker.running)    # read, and passed by
                 else:
                     n = real(tracker, method, params, **kwargs)
-                if tag in ("start", "end", "step"):
+                if tag in READ:
                     walk.reading = True
+                    if walk.harness == "muse":
+                        walk.reach(tracker, tag, params["item"]["itemId"], stalled, tied)
                 return n
             return update
 
@@ -545,6 +623,25 @@ class Walk:
     def fresh(self):
         return AGENTS[self.used] if self.used < len(AGENTS) else None
 
+    def reach(self, tracker, kind, key, stalled, tied):
+        """Counts the states of Muse's spawn calls this read reached, for the walk's summary (test_child_agents_walk
+        holds each of Muse's seeds to them): stalled and tied are the tracker's before the read."""
+        hit = []
+        if kind == "call" and tracker.tied - tied:
+            hit.append("call-tied")
+            if len(tracker.tied) >= 3:
+                hit.append("three-tied")
+        elif kind == "callfail":
+            hit.append("fail-tied" if key in tied else "fail-stalled" if tracker.stalled - stalled else "fail-alone")
+        elif kind in ("start", "wait") and key in stalled:
+            hit.append("report-unchanged" if key in tracker.stalled else "report-revived")
+        for name in hit:
+            self.reached[name] = self.reached.get(name, 0) + 1
+
+    def made(self):
+        """The spawn calls that have made their child on this host."""
+        return {call for child, call in self.makers.items() if child in self.on_host}
+
     def choices(self):
         """The steps the model allows from here, each with its weight."""
         c = []
@@ -557,23 +654,41 @@ class Walk:
                 if len(self.running) < MAX_RUNNING:
                     if self.fresh():
                         c += [(("start", self.fresh()), 3)]
-                    c += [(("start", a), 2) for a in sorted(self.on_host - self.running)]
+                    # More work for one that ran, or (Muse) its item sent again: more often for one shown stalled.
+                    stalled = self.stalled() if self.harness == "muse" else ()
+                    c += [(("start", a), 4 if a in stalled else 2) for a in sorted(self.on_host - self.running)]
                 if self.harness == "antigravity":
                     # A sub-agent's own step, and the stall timer passing (Turn._stall_check): Antigravity's.
                     c += [(("step", a), 1) for a in sorted(self.running)]
                     if self.known() - self.stalled():
                         c += [(("stall", ""), 1)]
-                if self.harness == "muse" and self.waiting() - self.stalled():
-                    # Muse's stall timer passing, while a child it admitted still waits to start (MuseAgents.waiting).
-                    c += [(("stall", ""), 1)]
+                if self.harness == "muse":
+                    if self.waiting() - self.stalled():
+                        # Muse's stall timer passing, while a child it admitted still waits (MuseAgents.waiting).
+                        c += [(("stall", ""), 2)]
+                    # The AI's spawn calls: one starts, the child of one starts, one is answered.
+                    live = [call for call, (state, _) in sorted(self.calls.items()) if state == "open"]
+                    if len(live) < MAX_CALLS and self.calls_used < len(CALLS):
+                        c += [(("call", task), 1) for task in TASKS]
+                    made = self.made()
+                    if len(self.running) < MAX_RUNNING and self.fresh():
+                        c += [(("spawn", call), 6) for call, (state, _) in sorted(self.calls.items())
+                              if state != "over" and call not in made]
+                    # A call that made its child fails more often than not: the spawn admitted and never started.
+                    c += [(("callok", call), 2) for call in live]
+                    c += [(("callfail", call), 5 if call in made else 2) for call in live]
                 if self.harness not in PARKS or not self.running:
                     # agy's prompt ends only once no sub-agent of it has work (it holds the prompt open for them).
-                    c += [(("complete", ""), 3)]
+                    # A Muse turn with a spawn call open mostly goes on to the call's answer.
+                    open_calls = any(state == "open" for state, _ in self.calls.values())
+                    c += [(("complete", ""), 1 if open_calls else 3)]
                 c += [(("fail", ""), 1)]
             if self.host():
                 if self.harness != "antigravity" or self.open:
                     c += [(("finish-told", a), 3) for a in sorted(self.running)]
-                c += [(("finish-untold", a), 1) for a in sorted(self.running)]
+                # An end with no word: Muse's for a child it admitted and never started, which still reads waiting.
+                waiting = self.waiting()
+                c += [(("finish-untold", a), 3 if a in waiting else 1) for a in sorted(self.running)]
             if self.open or (kept and self.idling):
                 c += [(("close", ""), 1)]
             if self.open or (kept and not parked):
@@ -600,13 +715,41 @@ class Walk:
             again = a in self.on_host
             if not again:
                 self.used += 1
+            # Muse reports an item admitted before it starts; more work for one that ran mostly reads accepted too.
+            w = self.harness == "muse" and self.rng.random() < (0.7 if again else 0.5)
             self.running.add(a)
             self.on_host.add(a)
-            self.hq.append(("start", a))
-            self.app.start(a, again)
-            self.record("start", a)
+            self.hq.append(("wait" if w else "start", a, ""))
+            self.app.start(a, again, w)
+            self.record("start", a, w=w)
+        elif op == "spawn":
+            # The item of the child the spawn call `a` makes: its first report, under main/<the call's task name>/.
+            call, child, task = a, self.fresh(), self.calls[a][1]
+            self.used += 1
+            self.paths += 1
+            w = self.rng.random() < 0.7
+            self.running.add(child)
+            self.on_host.add(child)
+            self.makers[child] = call
+            if self.calls[call][0] == "late":
+                self.calls[call][0] = "over"
+            self.hq.append(("wait" if w else "start", child, task))
+            self.app.start(child, False, w, f"main/{task}/{self.paths}")
+            self.record("start", child, c=call, w=w)
+        elif op == "call":
+            call, task = CALLS[self.calls_used], a
+            self.calls_used += 1
+            self.calls[call] = ["open", task]
+            self.hq.append(("call", call, task))
+            self.app.call(call, task)
+            self.record("call", c=call, t=task)
+        elif op in ("callok", "callfail"):
+            self.calls[a][0] = "over" if a in self.made() else "late"
+            self.hq.append((op, a, ""))
+            self.app.call_end(a, op == "callok")
+            self.record(op, c=a)
         elif op == "step":
-            self.hq.append(("step", a))
+            self.hq.append(("step", a, ""))
             self.app.step(a)
             self.record("step", a)
         elif op == "stall":
@@ -617,7 +760,7 @@ class Walk:
             self.running.discard(a)
             if self.harness == "antigravity" and not can_list:
                 self.on_host.discard(a)     # killed by manage_subagents(Action="kill")
-            self.hq.append(("end", a))
+            self.hq.append(("end", a, ""))
             list_state = (set(self.running), set(self.on_host - self.running)) if can_list else None
             self.app.end(a, list_state=list_state)
             self.record("finish-told", a)
@@ -626,7 +769,9 @@ class Walk:
             self.record("finish-untold", a)
         elif op == "complete":
             self.done_sent = True
-            self.hq.append(("done", ""))
+            self.hq.append(("done", "", ""))
+            for call in self.calls.values():
+                call[0] = "over"    # the turn's spawn calls are over with it (RpcChildAgents.tla ParentDone)
             self.app.finish_turn(True)
             self.record("complete")
         elif op == "fail":
@@ -664,6 +809,11 @@ class Walk:
             raise RuntimeError("; ".join(self.broken))
         if op == "crash":
             await asyncio.gather(self.serving, return_exceptions=True)
+            # The driver's process is gone, and its timers with it: the abandoned turn's stall timer would else fire
+            # in this process at the walk's next pass of time, and write a count for a driver that no longer runs.
+            tick = getattr(self.turn, "_stall_tick", None)
+            if tick is not None:
+                tick.cancel()
             self.up, self.open, self.turn, self.app = False, False, None, None
             self.reaped()
             self.record("crash")
@@ -704,16 +854,21 @@ def tla_set(values):
     return "{" + ", ".join(tla(v) for v in sorted(values)) + "}"
 
 
-def write(records, out, keeps, parks):
+def write(records, out, keeps, parks, muse):
     rows = []
     for r in records:
-        hq = ", ".join(f"[kind |-> {tla(k)}, agent |-> {tla(a)}]" for k, a in r["hq"])
+        hq = ", ".join(f"[kind |-> {tla(k)}, agent |-> {tla(a)}, task |-> {tla(t)}]" for k, a, t in r["hq"])
         dq = ", ".join(f"[kind |-> {tla(k)}, n |-> {n}]" for k, n in r["dq"])
+        spawns = ", ".join(f"[call |-> {tla(c)}, task |-> {tla(t)}, items |-> {tla_set(items)}]"
+                           for c, t, items in r["spawns"])
         rows.append(
-            f"[op |-> {tla(r['op'])}, a |-> {tla(r['a'])}, keep |-> {tla(r['keep'])}, noted |-> {tla(r['noted'])}, "
+            f"[op |-> {tla(r['op'])}, a |-> {tla(r['a'])}, c |-> {tla(r['c'])}, t |-> {tla(r['t'])}, "
+            f"w |-> {tla(r['w'])}, keep |-> {tla(r['keep'])}, noted |-> {tla(r['noted'])}, "
             f"up |-> {tla(r['up'])}, "
             f"open |-> {tla(r['open'])}, host |-> {tla(r['host'])}, running |-> {tla_set(r['running'])}, "
-            f"known |-> {tla_set(r['known'])}, stalled |-> {tla_set(r['stalled'])}, reported |-> {r['reported']}, busy |-> {tla(r['busy'])}, "
+            f"known |-> {tla_set(r['known'])}, stalled |-> {tla_set(r['stalled'])}, "
+            f"waiting |-> {tla_set(r['waiting'])}, spawns |-> {{{spawns}}}, tied |-> {tla_set(r['tied'])}, "
+            f"named |-> {tla_set(r['named'])}, reported |-> {r['reported']}, busy |-> {tla(r['busy'])}, "
             f"hq |-> <<{hq}>>, dq |-> <<{dq}>>, sOpen |-> {tla(r['sOpen'])}, sCount |-> {r['sCount']}, "
             f"sBusy |-> {tla(r['sBusy'])}]")
     Path(out).write_text(
@@ -722,6 +877,7 @@ def write(records, out, keeps, parks):
         "\\* RpcChildAgentsTrace.tla.\n"
         f"TraceAgents == {tla_set(AGENTS)}\nTraceMaxTurn == {MAX_TURN}\nTraceMaxWork == {MAX_WORK}\n"
         f"TraceKeeps == {tla(keeps)}\nTraceParks == {tla(parks)}\n"
+        f"TraceCalls == {tla_set(CALLS if muse else [])}\nTraceTasks == {tla_set(TASKS if muse else [])}\n"
         "Trace == <<\n    " + ",\n    ".join(rows) + "\n>>\n"
         "=============================================================================\n")
 
@@ -744,11 +900,14 @@ def main():
             loop.run_until_complete(walk.main())
         finally:
             loop.close()
-    write(walk.records, out, walk.harness in driver.IDLE, walk.harness in PARKS)
+    write(walk.records, out, walk.harness in driver.IDLE, walk.harness in PARKS, walk.harness == "muse")
     kinds = {}
     for r in walk.records:
         kinds[r["op"]] = kinds.get(r["op"], 0) + 1
-    print(json.dumps({"harness": walk.harness, "records": len(walk.records), "steps": kinds}, sort_keys=True))
+    summary = {"harness": walk.harness, "records": len(walk.records), "steps": kinds}
+    if walk.harness == "muse":
+        summary["reached"] = walk.reached
+    print(json.dumps(summary, sort_keys=True))
 
 
 if __name__ == "__main__":
