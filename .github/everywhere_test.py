@@ -514,6 +514,61 @@ class PushOnly(unittest.TestCase):
         self.assertTrue(any("PUSH_ONLY names 'app-store (freebsd)'" in n for n in v.notes))
 
 
+class AreaPaths(unittest.TestCase):
+    """AREA_RUN=false: a pull request that changes no path of the area skips its legs, and the verdict says so."""
+    SKIPPED = [leg("app-store (linux-gcc)", "skipped", runner=None, took=0, steps=False),
+               leg("app-store (linux-clang)", "skipped", runner=None, took=0, steps=False)] + STORE_SKIPPED
+    NEEDS = needs(**{"app-store-everywhere-paths": "success", "linux": "skipped", "apple": "skipped",
+                     "windows": "skipped"})
+    WHY = "none of the 2 changed files is a path app-store builds from (.github/areas.txt): app/engine/a.cpp, docs/x.md"
+
+    def judge(self, legs, need_results, event="pull_request", area_run="false"):
+        return everywhere.judge(STORE, "2m", need_results, legs, [], STORE_PUSH_ONLY, event, area_run, self.WHY)
+
+    def test_untouched_area_passes_and_says_why(self):
+        v = self.judge(self.SKIPPED, self.NEEDS)
+        self.assertEqual((v.state, v.marker, v.title), ("passed", "", STORE))
+        self.assertTrue(v.line.startswith(f"{STORE}: no leg needed on this pull request; not run on this pull request, "
+                                          "as it changes no path the area builds from (none of the 2 changed files"))
+        self.assertEqual(len(v.not_needed), 4)
+        self.assertNotIn("needed job", " ".join(r["name"] for r in v.rows))
+
+    def test_a_leg_that_ran_red_is_still_red(self):
+        legs = [leg("app-store (linux-gcc)", "failure")] + self.SKIPPED[1:]
+        v = self.judge(legs, dict(self.NEEDS, linux={"result": "failure", "outputs": {}}))
+        self.assertEqual(v.state, "red")
+
+    def test_area_run_true_is_as_before(self):
+        v = self.judge(self.SKIPPED, self.NEEDS, area_run="true")
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(v.not_needed, [])
+
+    def test_push_ignores_area_run(self):
+        v = self.judge(self.SKIPPED, self.NEEDS, event="push")
+        self.assertEqual(v.state, "not-verified")
+
+    def test_paths_job_failed_is_red(self):
+        # The paths job failed: its needed result is failure, so the verdict is red, never a quiet pass.
+        v = self.judge(self.SKIPPED, dict(self.NEEDS, **{"app-store-everywhere-paths": {"result": "failure",
+                                                                                         "outputs": {}}}))
+        self.assertEqual(v.state, "red")
+
+    def test_main_prints_the_why(self):
+        d = tempfile.mkdtemp()
+        env = {"NEEDS": json.dumps(self.NEEDS), "GITHUB_STEP_SUMMARY": os.path.join(d, "s"),
+               "GITHUB_OUTPUT": os.path.join(d, "o"), "GITHUB_EVENT_NAME": "pull_request", "AREA_RUN": "false",
+               "AREA_WHY": self.WHY, "PUSH_ONLY": ",".join(STORE_PUSH_ONLY), "OPTIONAL": ""}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(everywhere, "legs_from_api",
+                                                                return_value=self.SKIPPED), redirect_stdout(out):
+            code = everywhere.main(["everywhere.py", STORE, "2m"])
+        self.assertEqual(code, 0)
+        self.assertIn("::notice title=app-store-everywhere::not run on this pull request", out.getvalue())
+        self.assertIn("| app-store (linux-gcc) | not run: this pull request changes no path the area builds from | "
+                      "not needed |", read(os.path.join(d, "s")))
+        self.assertNotIn("::warning", out.getvalue())
+
+
 class Main(unittest.TestCase):
     """main() end to end, with the API planted: exit status, outputs, the per-leg table and the step summary."""
 

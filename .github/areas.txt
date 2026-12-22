@@ -1,0 +1,96 @@
+# The paths each per-area workflow builds from (.github/area-changed.py; docs/ci-tiers.md, "Which areas a pull request
+# starts"). A pull request that changes none of an area's paths does not start that area's legs; its verdict says so.
+# A pattern: ** is any run of characters across directories; * and ? stay within one directory.
+#
+# How each list was made (2026-12-22), never from the area's name:
+#  - Areas whose jobs check out sparsely (git's cone mode): the checkout's own list. Their build and tests cannot read
+#    anything else, or they would fail; so the list is a proven upper bound. Cone mode also checks out the files at
+#    the top of the tree; a `cmake -S app/<layer>` build reads none of them.
+#  - Areas whose jobs check out the whole tree: every path inside the checkout that their Linux legs (both compilers,
+#    build and tests) named in a file call under strace -f on vision, found or not, each reduced to its directory
+#    (app/<layer>/**, scripts/<area>/**, tests/<area>/**, a top-level directory's **), unioned with the directories their
+#    macOS and Windows legs build that Linux does not (from the workflow files and their sparse lists).
+#  - Every area: the .github files its jobs run (the top-level scripts, the actions) and its own workflow file.
+# When in doubt a path is in. To add a path to an area, add a line; the lint (--selftest) refuses one that names no
+# tracked file.
+
+area github
+.github/*
+.github/actions/**
+
+area core
+use github
+.github/workflows/core.yml
+core/**
+
+area app
+use github
+.github/workflows/app.yml
+core/**
+app/**
+tests/driver/**
+
+area app-bus
+use github
+.github/workflows/app-bus.yml
+app/bus/**
+app/common/**
+
+area app-drivers
+use github
+.github/workflows/app-drivers.yml
+app/store/**
+app/common/**
+app/drivers/**
+tests/driver/**
+
+area app-edges
+use github
+.github/workflows/app-edges.yml
+core/**
+app/vault/**
+app/jobs/**
+app/common/**
+app/edges/**
+
+area app-migration
+use github
+.github/workflows/app-migration.yml
+core/**
+app/store/**
+app/common/**
+app/vault/**
+app/bus/**
+app/migration/**
+
+area app-security
+use github
+.github/workflows/app-security.yml
+app/wall/**
+app/users/**
+
+area app-store
+use github
+.github/workflows/app-store.yml
+app/store/**
+
+area app-sync
+use github
+.github/workflows/app-sync.yml
+app/common/**
+app/store/**
+app/sync/**
+
+area app-vault
+use github
+.github/workflows/app-vault.yml
+app/common/**
+app/vault/**
+
+area app-window
+use github
+.github/workflows/app-window.yml
+app/common/**
+app/store/**
+app/sync/**
+app/window/**

@@ -24,6 +24,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Does this pull request change anything this area builds from (.github/areas.txt, .github/area-changed.py;
+  # docs/ci-tiers.md, "Which areas a pull request starts")? The legs below run only when it says so. On push and
+  # dispatch it always does, and anything in doubt (the file list unreadable, the area missing from areas.txt) runs
+  # them. When it says no, the verdict jobs still run and say "not run: this pull request changes no path the area
+  # builds from", so the verdict check is reported on every pull request.
+  app-vault-everywhere-paths:
+    name: app-vault-everywhere-paths
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+      why: ${{ steps.paths.outputs.why }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: The area's paths against this pull request's files
+        id: paths
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 -I .github/area-changed.py app-vault
+
   linux:
     strategy:
       fail-fast: false
@@ -34,6 +62,8 @@ jobs:
           - target: linux-clang
             compiler: clang++
     name: app-vault (${{ matrix.target }})
+    needs: [app-vault-everywhere-paths]
+    if: ${{ !cancelled() && needs.app-vault-everywhere-paths.outputs.run != 'false' }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -66,7 +96,8 @@ jobs:
     # (one per leg and branch; the workflow's group is one per commit on push and never cancels, so the two never
     # meet). A dispatch gets a group of its own run and cancels nothing. The verdict reads a cancelled leg as not
     # verified, never as red.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [app-vault-everywhere-paths]
+    if: ${{ !cancelled() && needs.app-vault-everywhere-paths.outputs.run != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     concurrency:
       group: >-
         ${{ github.workflow }}-macos-${{ github.event_name == 'push' && github.ref
@@ -108,7 +139,8 @@ jobs:
     # newest v2 head matters: a newer push cancels this leg, queued or running, through its own group (one per leg and
     # branch; the workflow's group is one per commit on push and never cancels, so the two never meet). A dispatch gets
     # a group of its own run and cancels nothing. The verdict reads a cancelled leg as not verified, never as red.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [app-vault-everywhere-paths]
+    if: ${{ !cancelled() && needs.app-vault-everywhere-paths.outputs.run != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     concurrency:
       group: >-
         ${{ github.workflow }}-windows-${{ matrix.compiler }}-${{ github.event_name == 'push' && github.ref
@@ -159,7 +191,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-vault-everywhere-legs:
     name: app-vault-everywhere-legs
-    needs: [linux, apple, windows]
+    needs: [app-vault-everywhere-paths, linux, apple, windows]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -181,6 +213,9 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          # This pull request's paths against the area's (.github/areas.txt): false skips every leg on purpose.
+          AREA_RUN: ${{ needs.app-vault-everywhere-paths.outputs.run }}
+          AREA_WHY: ${{ needs.app-vault-everywhere-paths.outputs.why }}
           # The legs a pull request does not run (docs/ci-tiers.md): each leg's name and its needed job's id.
           PUSH_ONLY: 'app-vault (macos),apple,app-vault (windows-*),windows'
           GITHUB_TOKEN: ${{ github.token }}
