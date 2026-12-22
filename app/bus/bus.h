@@ -23,6 +23,12 @@ struct BusOptions {
     bool auto_commit_sink = false;
     // Retained for source compatibility. Elapsed time cannot establish non-acceptance.
     std::uint64_t pending_lease_ms = 600000;
+    // Strict by default: a record at this build's own format version that fails to
+    // decode refuses the load instead of being set aside, so an encoder/decoder bug
+    // fails loudly instead of quietly dropping mail from delivery. The engine turns
+    // it off explicitly (a damaged record must not stop nexus opening). A newer
+    // build's record is set aside either way.
+    bool strict_quarantine = true;
 };
 
 struct [[nodiscard]] DispatchReport {
@@ -77,6 +83,9 @@ public:
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
     SendReceipt send(const SendRequest& req);
     SendReceipt receive_bridge(const BridgeReceiveRequest& req);
+    // A notice from nexus to an AI (its continuing session, or held until one opens): the bridge's word that a message
+    // it relayed may or may not have reached its addressee.
+    Status notice(std::string_view to_ai, std::string_view subject, std::string_view body);
     std::string delivery_status(std::string_view caller_ai, std::string_view message_id) const;
     struct TabSettings {
         std::string model;
@@ -146,8 +155,23 @@ public:
     // Test-only fault injection (for TLA+ trace walk rejection witnesses).
     void set_fault_for_test(BusFault fault);
 
+    // Set-aside records (AppBus.tla SetAside, Revive, NoticeAside). settle_set_aside makes the one commit that
+    // moves every record this load sets aside into bus.quarantine and drops the quarantine copy of every record
+    // it revives; with nothing to move, or a read-only home, it commits nothing. Any other commit moves them too.
+    // The moving commit also writes, durably, that a notice is owed for each record (bus.aside_owed); a revival
+    // drops its record's owed notice in its own commit.
+    Status settle_set_aside();
+    // The notices owed, from the store: what the person is still to be told. Cheap when none can be owed (none
+    // written since this engine last found none), so the engine asks on every bus tick.
+    std::vector<SetAsideMove> owed_set_aside_notices();
+    // The person has been told of these (the notice is saved): their owed marks are erased in one commit. Called
+    // only after the notice is saved, so a restart in between tells again, never never.
+    Status told_set_aside(const std::vector<SetAsideMove>& told);
+
 private:
     using KeyedCommit = std::function<Status(std::uint64_t, const KeyedDelta&)>;
+    // send, with shown_reply_to in the prompt's "In reply to:" line when the request has no v2 reply_to of its own.
+    SendReceipt send_shown(const SendRequest& req, std::string_view shown_reply_to);
     Status mutate(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     Status mutate_writable(const std::function<Status(BusState&)>& fn, const KeyedCommit& commit = {});
     BusState load_unlocked() const;
@@ -165,6 +189,7 @@ private:
     BusOptions opts_;
 
     mutable std::mutex mu_;
+    bool aside_owed_maybe_ = true;  // false only after a load found no owed notice and no commit wrote one since
     std::map<std::string, RuntimeAvailability> avail_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     // #1919: per-session pip (colour, since it last changed, why), observed in who().
