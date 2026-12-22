@@ -33,6 +33,11 @@ NexusA13EvalLimits to_ffi_limits(const EvalLimits& l) {
     return out;
 }
 
+// The limits a game tree is compiled and checked under when the caller names none.
+EvalLimits game_tree_compile_limits() {
+    return EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96};
+}
+
 bool same_compile_limits(const EvalLimits& lhs, const EvalLimits& rhs) {
     return lhs.max_steps == rhs.max_steps && lhs.max_ticks == rhs.max_ticks &&
            lhs.max_duration_ms == rhs.max_duration_ms && lhs.max_heap_bytes == rhs.max_heap_bytes &&
@@ -1041,12 +1046,15 @@ ReloadResult StarlarkHost::load_modules_locked(
     const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
     auto start = std::chrono::steady_clock::now();
 
-    std::shared_ptr<const CompiledBundle> prev = live_bundle();
+    // A provisional live bundle (the packaged floor) is no base for schema and pin evolution: the next bundle is judged
+    // as a first load.
+    const std::shared_ptr<const CompiledBundle> live = live_bundle();
+    const std::shared_ptr<const CompiledBundle> prev = live_is_provisional_ ? nullptr : live;
     const char* prev_schemas =
         (prev && !prev->schemas_json().empty()) ? prev->schemas_json().c_str() : nullptr;
     const char* prev_pins =
         (prev && !prev->pins_json().empty()) ? prev->pins_json().c_str() : nullptr;
-    uint64_t prev_gen = prev ? prev->generation() : 0;
+    uint64_t prev_gen = live ? live->generation() : 0;
 
     std::unique_ptr<CapabilityHost> sandbox = host_.make_dry_run_sandbox();
     HostCallScope compile_scope{sandbox.get(), {}};
@@ -1118,6 +1126,7 @@ ReloadResult StarlarkHost::load_modules_locked(
         live_ = next_bundle;
         last_error_.clear();
     }
+    live_is_provisional_ = false;
 
     ReloadResult out{};
     out.ok = true;
@@ -1246,7 +1255,8 @@ bool read_game_tree_modules(
 
 ReloadResult StarlarkHost::load_game_tree(
     const std::string& repo_root,
-    std::optional<EvalLimits> compile_limits) {
+    std::optional<EvalLimits> compile_limits,
+    std::vector<ModuleSource>* out_sources) {
     std::lock_guard<std::mutex> lock(reload_mu_);
     std::vector<std::filesystem::path> star_files;
     std::string stamp;
@@ -1275,13 +1285,33 @@ ReloadResult StarlarkHost::load_game_tree(
         rep.error = err;
         return rep;
     }
-    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    EvalLimits eff = compile_limits.value_or(game_tree_compile_limits());
     ReloadResult res = load_modules_locked(modules, eff);
     if (res.ok) {
         last_loaded_stat_stamp_ = std::move(stamp);
         last_loaded_digest_ = std::move(digest);
+        if (out_sources) *out_sources = std::move(modules);
     } else {
         rejected_game_tree_ = RejectedGameTree{std::move(stamp), std::move(digest), eff, res.error};
+    }
+    return res;
+}
+
+ReloadResult StarlarkHost::load_kept_game_tree(
+    const std::vector<ModuleSource>& modules,
+    std::optional<EvalLimits> compile_limits,
+    bool provisional) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    // load_modules_locked forgets the refused tree when a bundle goes live. Here the bundle going live is not the
+    // tree on disk, so the refusal of that tree is carried over it.
+    std::optional<RejectedGameTree> rejected = std::move(rejected_game_tree_);
+    ReloadResult res = load_modules_locked(modules, compile_limits.value_or(game_tree_compile_limits()));
+    rejected_game_tree_ = std::move(rejected);
+    if (res.ok) live_is_provisional_ = provisional;
+    // Whether the kept bundle went live or was refused too, the error said is the refusal of the tree on disk.
+    if (rejected_game_tree_) {
+        std::lock_guard<std::mutex> live_lock(live_mu_);
+        last_error_ = rejected_game_tree_->error;
     }
     return res;
 }
@@ -1302,7 +1332,8 @@ ReloadResult StarlarkHost::unchanged_reload(bool* out_changed) {
 ReloadResult StarlarkHost::reload_game_tree_if_changed(
     const std::string& repo_root,
     bool* out_changed,
-    std::optional<EvalLimits> compile_limits) {
+    std::optional<EvalLimits> compile_limits,
+    std::vector<ModuleSource>* out_sources) {
     std::lock_guard<std::mutex> lock(reload_mu_);
     std::vector<std::filesystem::path> star_files;
     std::string stamp;
@@ -1324,8 +1355,7 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     if (cur && last_loaded_stat_stamp_.has_value() && stamp == *last_loaded_stat_stamp_) {
         return unchanged_reload(out_changed);
     }
-    const EvalLimits eff =
-        compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    const EvalLimits eff = compile_limits.value_or(game_tree_compile_limits());
     const bool same_limits = rejected_game_tree_ && same_compile_limits(rejected_game_tree_->limits, eff);
     const auto report_rejection = [&]() {
         if (out_changed) *out_changed = false;
@@ -1369,6 +1399,7 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     if (res.ok) {
         last_loaded_stat_stamp_ = std::move(stamp);
         last_loaded_digest_ = std::move(digest);
+        if (out_sources) *out_sources = std::move(modules);
     } else {
         rejected_game_tree_ = RejectedGameTree{std::move(stamp), std::move(digest), eff, res.error};
     }

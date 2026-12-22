@@ -50,7 +50,8 @@ int main() {
     fs::create_directories(star_file.parent_path(), ec);
     fs::create_directories(state_dir, ec);
 
-    // 1. Broken script at startup: server must NOT brick, and starlark.status surfaces error.
+    // 1. Broken script at startup: server must NOT brick, and starlark.status surfaces error. With nothing kept it
+    //    starts on the release's packaged scripts (roadmap 3.4), and every reply carries the refusal.
     if (!write_file(star_file, "def ping(: broken syntax\n")) {
         std::fprintf(stderr, "failed to write broken startup script\n");
         return 1;
@@ -72,7 +73,8 @@ int main() {
         return 2;
     }
     const std::string st_broken = srv.handle_rpc("emma", "{\"op\":\"starlark.status\"}");
-    if (st_broken.find("\"has_live\":false") == std::string::npos ||
+    if (st_broken.find("\"has_live\":true") == std::string::npos ||
+        st_broken.find("\"source\":\"packaged\"") == std::string::npos ||
         st_broken.find("\"healthy\":false") == std::string::npos ||
         st_broken.find("\"starlark_error\":") == std::string::npos) {
         std::fprintf(stderr, "L3c: broken startup status unexpected: %s\n", st_broken.c_str());
@@ -139,18 +141,28 @@ int main() {
     if (!write_file(star_file, "def ping(: broken window start\n")) {
         return 13;
     }
-    // Reopening the same engine creates a new host. The previous bundle's
-    // counters must not survive a broken startup with no live generation.
+    // Reopening the same engine creates a new host. Since roadmap 3.4 a broken startup starts on the last good bundle
+    // kept in the store (pong-v2-recovered, kept by the reload above): the refusal is said on every reply, and the
+    // counts are those of the bundle this open's host put live. A broken startup with nothing usable kept, whose counts
+    // from the previous open must not survive, is engine_last_good_boot_test's step 5.
     if (srv.loaded_starlark_modules() == 0) return 21;
     srv.close();
     if (const auto reopen = srv.open(true); !reopen.ok()) {
         std::fprintf(stderr, "L3c: reopening server failed: %s\n", reopen.what.c_str());
         return 22;
     }
-    if (srv.starlark_last_error().empty() || srv.loaded_starlark_modules() != 0 ||
-        srv.passed_starlark_tests() != 0) {
-        std::fprintf(stderr, "L3c: broken reopen retained previous bundle counts\n");
+    const auto kept_live = srv.starlark().live_bundle();
+    if (srv.starlark_last_error().empty() || !kept_live ||
+        srv.loaded_starlark_modules() != kept_live->module_count() ||
+        srv.passed_starlark_tests() != kept_live->test_count()) {
+        std::fprintf(stderr, "L3c: broken reopen did not start on the kept bundle with its own counts\n");
         return 23;
+    }
+    const std::string c_kept = srv.handle_rpc(
+        "emma", "{\"op\":\"starlark.call\",\"module\":\"scripts/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+    if (c_kept.find("pong-v2-recovered") == std::string::npos || c_kept.find("\"starlark_error\":") == std::string::npos) {
+        std::fprintf(stderr, "L3c: broken reopen did not answer from the kept bundle: %s\n", c_kept.c_str());
+        return 24;
     }
     nexus::app::engine::UnifiedWindowEngine win(cfg);
     if (const auto ws = win.open(nullptr); !ws.ok()) {
