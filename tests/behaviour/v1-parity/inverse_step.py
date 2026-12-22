@@ -8,7 +8,8 @@ A marked test is its expected failure only when all of these hold (anything else
   - its output has no sanitizer report and no "runtime error:" (a report at exit can come after the PARITY line);
   - it used tests/behaviour/v1-parity/common/v1_check.h: one V1-CARD line, agreeing with the PARITY line after it;
   - the card's own expected_fail list is exact: no V1-UNLISTED, V1-LIST-UNMATCHED or V1-LIST-PASSES line;
-  - its PARITY line names it and its passed count equals the floor in expected-fail.tsv.
+  - its PARITY line names it, its passed count equals the floor in expected-fail.tsv, and its checks (passed plus
+    failed) equal the total there, so a failing check that stops running (a step skipped) is red as well.
 
 With --gate it judges the gate instead (the tests labelled v1-parity and not marked): each must pass, and a gate card
 must also show it ran its checks: exactly one V1-CARD line naming it with failed=0, then one PARITY line naming it with
@@ -44,16 +45,18 @@ def parse_tsv(path):
         if not raw.strip() or raw.startswith('#'):
             continue
         parts = raw.split('\t')
-        if len(parts) != 4:
-            raise SystemExit(f'{path}:{lineno}: want 4 tab-separated fields')
-        name, passed, reason, row = parts
+        if len(parts) != 5:
+            raise SystemExit(f'{path}:{lineno}: want 5 tab-separated fields (suite, passed, checks, reason, row)')
+        name, passed, checks, reason, row = parts
         if name in rows:
             raise SystemExit(f'{path}:{lineno}: duplicate {name}')
-        if not passed.isdigit():
-            raise SystemExit(f'{path}:{lineno}: passed is not an integer')
+        if not passed.isdigit() or not checks.isdigit():
+            raise SystemExit(f'{path}:{lineno}: passed and checks are integers')
+        if int(checks) <= int(passed):
+            raise SystemExit(f'{path}:{lineno}: checks must be more than passed (a marked suite fails at least one)')
         if not reason or not row:
             raise SystemExit(f'{path}:{lineno}: reason and row are required')
-        rows[name] = int(passed)
+        rows[name] = (int(passed), int(checks))
     return rows
 
 def last_parity(text):
@@ -222,7 +225,8 @@ def lines_of(output, regex):
 
 
 def judge(name, rec, want, parity_dir):
-    """(errors, ok line) for one marked test; errors are named by their cause."""
+    """(errors, ok line) for one marked test; errors are named by their cause. want is expected-fail.tsv's
+    (passed, checks), or None for a suite it does not list."""
     if rec is None:
         return [f'{name}: Not Run (no ctest result)'], None
     status = (rec.get('status') or '').lower()
@@ -289,13 +293,17 @@ def judge(name, rec, want, parity_dir):
                         ('' if suite_of == name else f' (line names {suite_of})'))
     if want is None:
         return problems, None
-    if passed < want:
-        problems.append(f'{name}: passed {passed}, inventory records {want}')
-    elif passed > want:
-        problems.append(f'{name}: raise the number (passed {passed}, inventory records {want})')
+    floor, checks = want
+    if passed < floor:
+        problems.append(f'{name}: passed {passed}, inventory records {floor}')
+    elif passed > floor:
+        problems.append(f'{name}: raise the number (passed {passed}, inventory records {floor})')
+    if passed + failed != checks:
+        problems.append(f'{name}: ran {passed + failed} checks (failed {failed}), inventory records {checks}: a check '
+                        f'was added or stopped running; re-measure both numbers')
     if problems:
         return problems, None
-    return [], f'{name}: passed {passed} failed {failed} (floor {want})'
+    return [], f'{name}: passed {passed} failed {failed} (floor {floor} of {checks})'
 
 
 def judge_gate(name, rec, not_a_card, parity_dir):
@@ -326,7 +334,7 @@ def judge_gate(name, rec, not_a_card, parity_dir):
         if cards:
             return [f'{name}: gate.txt says it is not a card ({not_a_card}), but it prints a V1-CARD line: '
                     f'drop its second field'], None
-        return [], f'{name}: passed (not a card: {not_a_card})'
+        return [], f'{name}: passed ({not_a_card})'
     problems = []
     if len(cards) != 1:
         problems.append(f'{name}: {len(cards)} V1-CARD lines, want 1 (a gate card ends main with '

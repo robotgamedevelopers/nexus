@@ -4,7 +4,8 @@
 Runs the planted card (common/v1_check_planted.cpp, built on the real v1_check.h) in each of its modes, hands each
 outcome to the inverse step as ctest would record it, and checks the verdict: only the exact expected failure passes;
 a sanitizer's exit after the PARITY line, a broken rig, a crash, a timeout, one check fewer or one more, and a wrong
-expected_fail list are each red, named by their cause. Then one whole run of inverse_step.main() over a planted
+expected_fail list are each red, named by their cause; so is a card that ran one check fewer or more than the total
+expected-fail.tsv records. Then one whole run of inverse_step.main() over a planted
 Test.xml and JUnit file checks the files are read as the job writes them.
 
 The gate (inverse_step.py --gate) is planted too: a card that passes with its lines is green; one that returns 0 before
@@ -67,10 +68,10 @@ def main():
     failures = []
     ran = 0
 
-    def expect(label, rec, floor, want_ok, want_words=(), parity_dir=''):
+    def expect(label, rec, floor, want_ok, want_words=(), parity_dir='', checks=4):
         nonlocal ran
         ran += 1
-        problems, ok = inv.judge(SUITE, rec, floor, parity_dir)
+        problems, ok = inv.judge(SUITE, rec, (floor, checks), parity_dir)
         text = '\n'.join(problems)
         if want_ok:
             if problems or not ok:
@@ -97,6 +98,9 @@ def main():
         expect('exact match', record(rc, out), 3, True, parity_dir=pdir)
         expect('one fewer than the floor', record(rc, out), 4, False, ['passed 3, inventory records 4'], pdir)
         expect('one more than the floor', record(rc, out), 2, False, ['raise the number'], pdir)
+        # The total is pinned too: a failing check that stops running (or one more) is red at the same floor.
+        expect('one check fewer than recorded', record(rc, out), 3, False, ['ran 4 checks', 'records 5'], pdir, checks=5)
+        expect('one check more than recorded', record(rc, out), 3, False, ['ran 4 checks', 'records 3'], pdir, checks=3)
         # A LeakSanitizer report at exit comes after the PARITY line: exit 23 is red, with or without its text.
         rc23, out23, pdir23 = outs['leak']
         if rc23 != 23 or 'PARITY v1_parity_planted passed=3 failed=1' not in out23:
@@ -250,7 +254,7 @@ def main():
                 f'<testcase name="{SUITE}" classname="{SUITE}" status="fail"><failure message="Failed"/>'
                 f'<system-out>{escape(body)}</system-out></testcase>\n</testsuite>\n')
             (work / 'names.txt').write_text(SUITE + '\n')
-            (work / 'expected-fail.tsv').write_text(f'{SUITE}\t3\tplanted\tself-test\n')
+            (work / 'expected-fail.tsv').write_text(f'{SUITE}\t3\t4\tplanted\tself-test\n')
             for f in ('gate-names.txt', 'gate.txt', 'notrun-names.txt', 'not-run.tsv'):
                 (work / f).write_text('')
             argv = ['inverse_step.py', '--names', str(work / 'names.txt'), '--tsv', str(work / 'expected-fail.tsv'),
