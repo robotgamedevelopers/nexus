@@ -25,7 +25,7 @@ v1_parity_row05	8	A toolbox failure during a held call is not shown as v1 shows 
 v1_parity_row06	10	Catalog refresh is not one rule across the five harnesses.	1.16 (sp-instructions)
 v1_parity_row07	9	Muse images on prompts, steers and MCP results are not v1's.	2.16 (sp-delta-providers)
 v1_parity_row11	7	Grok billing Internal error is not treated as out of credits.	2.8 (sp-limits-credits)
-v1_parity_row12	20	Johnny's walls are not v1's Linux wall.	2.1 (sp-wall-tmp-proc) and 2.2 (sp-account-home)
+v1_parity_row12	30	Johnny's walls are not v1's Linux wall. Since row 1.20 (#2181) Grok gets GROK_MAX_MCP_OUTPUT_BYTES=131072, v1's value at the default tool answer limit, so those cases pass (20 to 30); a NEXUS_TOOL_ANSWER other than the default still fails, v2 having no configurable answer limit.	2.1 (sp-wall-tmp-proc) and 2.2 (sp-account-home)
 v1_parity_row13	6	Codex cases the suite expects to pass on v2 fail with turn 1 was never given to the harness. The whole-suite mark hides that. The floor is today's passing count.	2.9 (sp-stop-restart)
 v1_parity_row14	1	The server still writes into a conversation.	3.7 (sp-transcript-append)
 v1_parity_row16	1	Grok and Antigravity are not walled on Linux as v1 walls them.	2.1 (sp-wall-tmp-proc) and 2.2 (sp-account-home)
