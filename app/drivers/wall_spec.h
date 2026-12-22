@@ -142,7 +142,8 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
 // Validates AI memory dir (matches memory.py / memory.ts): rejects /, home/ancestors, ~/.ssh,
 // ~/.nexus/* except ~/.nexus/server/ais/<AI>/memory, and overlaps with keep_out.
 Status validate_memory_dir(std::string_view memory_dir, std::string_view server_home,
-                           const std::vector<std::string>& keep_out);
+                           const std::vector<std::string>& keep_out,
+                           std::string_view core_root = {});
 
 // Writes Antigravity room configuration to real filesystem via atomic O_NOFOLLOW/renameat or Posix dir creation:
 // - <home>/.gemini/antigravity-cli/settings.json (`"useG1Credits": true` + permission denies)
@@ -185,9 +186,9 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
 // seat starts only inside the engine's wall (start_driver refuses a seat with no wrapper, and refuses a Claude start
 // the wrapper returned without wrapping). The wall's own correctness is other rows' work: 2.1 and #1898 (what the
 // wall grants: the shared tmp directory, /proc, and the findings of 2026-12-22), 2.2 (the AI's own account home),
-// 2.17 (core's root); and the engine's validate_policy_paths (app/engine/wall_enforcer.cpp) forbids the vault, store,
-// audit, link and bus directories but not state_dir/nexus-config (ais.json decides who is admin, driver-launch.json
-// names the binary the admin runs unwalled) nor state_dir/accounts, which is safe only while no grant points there.
+// 2.17 (core's root); and the engine's validate_policy_paths (app/engine/wall_enforcer.cpp) enforces a per-seat
+// allow-list under state_dir (refusing vault, store, audit, link, bus, nexus-config, tmp.stale, and other seats'
+// directories; allowing only the seat's own work/tmp/ais/memory, read-only mcp/<seat>, and driver accounts/<account>).
 enum class ClaudePermissionGuard { none, admin_seat, engine_wall };
 std::vector<std::string> claude_turn_flags(ClaudePermissionGuard guard);
 

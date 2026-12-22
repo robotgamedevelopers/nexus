@@ -87,6 +87,33 @@ if (cd "$work/case/repo" && bash "$script" own "$work/case/A/.nexus-ci-times" 20
   fail "a malformed NOW was taken"
 else echo "source-times own, malformed NOW: refused, as planted"; fi
 
+# 6. Sparse checkouts (captain, 2026-12-22): each Windows leg checks out its own part of the tree in the runner's one
+# checkout, so another leg takes core away and the next core job's checkout writes it again, every file new; MSBuild
+# compiled all of core (100 files) and the legs were cut at 2 minutes. own gives the files back the times this
+# directory saw them at, and leaves the paths the checkout left out alone, neither made nor recorded.
+setup
+mkdir -p "$work/case/repo/kept" "$work/case/repo/away"
+printf 'k\n' > "$work/case/repo/kept/k.txt"
+printf 'a\n' > "$work/case/repo/away/a.txt"
+git -C "$work/case/repo" add -A
+git -C "$work/case/repo" -c user.name=t -c user.email=t@example.invalid commit -q -m sparse
+git -C "$work/case/repo" sparse-checkout set kept
+own A 202601010600.00
+touch -t 202601010600.00 "$work/case/ref"
+git -C "$work/case/repo" reset -q --hard                # as actions/checkout does first: refreshes the index
+git -C "$work/case/repo" sparse-checkout set away        # another leg's part: kept/ taken away
+git -C "$work/case/repo" sparse-checkout set kept        # this leg's again: kept/k.txt written new, now
+if [ "$work/case/repo/kept/k.txt" -nt "$work/case/ref" ]; then
+  echo "sparse checkouts, before own: the file written again is newer than the build saw it, as on captain (the witness)"
+else fail "the sparse witness: kept/k.txt written again is not newer; the case no longer reproduces the rebuild"; fi
+own A 202601010700.00
+k="$work/case/repo/kept/k.txt"
+if [ -e "$work/case/repo/away/a.txt" ]; then fail "sparse checkout: own made the left-out away/a.txt"
+elif grep -q 'away/a.txt' "$work/case/A/.nexus-ci-times"; then fail "sparse checkout: own recorded the left-out away/a.txt"
+elif [ "$k" -nt "$work/case/ref" ] || [ "$work/case/ref" -nt "$k" ]; then fail "sparse checkout: own did not give kept/k.txt back its time"
+else echo "source-times own, sparse checkouts: the file written again gets its time back; left-out paths neither made nor recorded, as planted"; fi
+git -C "$work/case/repo" sparse-checkout disable
+
 # Reversed witness: the same steps as case 1 through the old apply and record (fleet-build before this fix: apply
 # when a record is there, then remove it; record after a build) leave A stale.
 legacy() {

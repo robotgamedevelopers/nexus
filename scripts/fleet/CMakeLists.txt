@@ -79,7 +79,11 @@ if(NEXUS_GAME_FLEET_OFFLINE)
 endif()
 
 add_custom_command(
+    # cargo's own artifacts are outputs too: its target directory can go without this build directory (as in
+    # app/starlark/CMakeLists.txt), and a missing artifact reruns cargo.
     OUTPUT "${FLEET_BIN}" "${FLEET_FFI_LIB}"
+        "${fleet_cargo_target}/release/nexus-game-fleet${CMAKE_EXECUTABLE_SUFFIX}"
+        "${fleet_cargo_target}/release/${FLEET_FFI_NAME}"
     COMMAND "${CMAKE_COMMAND}" -E env ${fleet_cargo_env} "CARGO_TARGET_DIR=${fleet_cargo_target}"
             "${CARGO_BIN}" ${fleet_cargo_args}
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
