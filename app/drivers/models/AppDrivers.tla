@@ -23,8 +23,10 @@
    record commits it first (Commit), and only then does its line reach the driver, a sibling get woken or the
    window and the bus see it. A commit the store fails is a fail-stop (FailStop): the store refuses every
    later commit, so the engine stops, sending, waking and telling nothing of it, and starts again from the
-   store; no action follows it here. storedOpen, storedSeq and storedOut are the store's copy of the record;
-   sentSeq and steerAfterCommit are history. *)
+   store; no action follows it here. A crash is the one action applied whatever its commit does (the driver is gone):
+   its failed commit is a fail-stop too (CrashOrCutDriver). CreditReset is the engine's tick that lifts a hold whose
+   reset time has passed. storedOpen, storedSeq and storedOut are the store's copy of the record; sentSeq and
+   steerAfterCommit are history. *)
 EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS

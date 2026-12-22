@@ -58,10 +58,10 @@ app_drivers_tlc(app_drivers_tlc_wake_after_fail AppDrivers witnesses/WAppDrivers
 app_drivers_tlc(app_drivers_tlc_tell_after_fail AppDrivers witnesses/WAppDriversTellAfterFail.cfg invariant
                 PROPERTY TurnShownIsStored NODEADLOCK)
 
-# Each clean walk ends at a failed commit (row 3.8), one seed per kind: 1 a Done, 4 an open, 8 a steer, 32 a usage-limit
-# Error, 49 an automated wake. (Not seeds 2 and 3: their walks reach a driver down with credits out or a 0% reading and no
-# wake pending, which no step of the walk leaves, so no step there commits; the walk says so and fails.)
-foreach(seed 1 4 8 32 49)
+# A clean walk takes the engine's credit-reset tick and ends at a failed commit (row 3.8): 1 at a Done, 4 a crash, 8 a
+# usage-limit Error, 12 an open, 16 a wake, 21 a steer. Seeds 2 and 3 reach the credits liveness hole (a driver down out
+# of credits with no reset time, or on a 0% reading, no wake owed: see drivers_walk.cpp) and end in checked ticks.
+foreach(seed 1 2 3 4 8 12 16 21)
     app_drivers_tlc(app_drivers_tlc_trace_${seed} AppDriversTrace AppDriversTrace.cfg pass
                     WALK app_drivers_walk DATA AppDriversTraceData SEED ${seed} STEPS 120)
 endforeach()
