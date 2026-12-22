@@ -3,12 +3,12 @@
 # tests/behaviour/v1-parity/expected-fail.tsv (suite, checks that pass, why it is marked, the roadmap row).
 # -L is a regex, so the gate anchors v1-parity. An unanchored v1-parity would also match
 # v1-parity-expected-fail and v1-parity-not-run.
-# v1_parity_ui and v1_parity_row67 carry v1-parity-not-run. They are not a pass and not an expected failure.
+# v1_parity_row67 carries v1-parity-not-run. It is not a pass and not an expected failure. v1_parity_ui is in the gate.
 # The inverse step is its own job. It fails a marked test that is Not Run, exits 2, passes outright,
 # or passes a different count than the TSV. gate.txt and not-run.tsv are checked for exact set equality
 # against ctest -N for those labels.
 # The gate job builds v1_parity_gate_tests. The inverse job builds v1_parity_inverse_tests.
-# Neither builds the binaries the other job runs, and neither builds v1_parity_ui_test.
+# Neither builds the binaries the other job runs. The gate job builds v1_parity_ui_test.
 # Both jobs set TMPDIR to the runner temp after checkout (a job env cannot read runner.temp). stop and restart keep engine state in the test's own working
 # directory (a pid suffix). TMPDIR keeps anything else off the shared system temp.
 
@@ -91,7 +91,7 @@ jobs:
             echo "\`v1_parity_row51_v1\` and \`v1_parity_row65_v1\` run v1's code."
             echo "\`timers_current_v1\` and \`v1_parity_timers\` are the same binary \`v1_parity_timers_test\` on the same fixture (\`--current-v1\`)."
             echo "\`v1_parity_child_batch\` is marked expected-fail. The effort field v1.0.80 put on each task is a real failure, not an override. maxItems and a 257-task submit stay overrides (row 3.9)."
-            echo "\`v1_parity_ui\` is \`v1-parity-not-run\`. Its binary stays out of \`v1_parity_tests\` because a cold starlark staticlib does not finish inside this job's 2 minutes. It runs in a job that does not build starlark inside those 2 minutes, or in this job once that build is kept warm. Before this exclusion it ran, 54 of 60."
+            echo "\`v1_parity_ui\` is in the gate. Six v1 differences are overrides; the test must pass."
             echo "\`v1_parity_row67\` is \`v1-parity-not-run\`. This job has no Prax clone, so the pin check is a CMake error and can never pass here."
           } >> "$GITHUB_STEP_SUMMARY"
 

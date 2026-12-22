@@ -168,6 +168,34 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents = kDefaultMaxSubagents);
 
+// Row 1.13: what Claude's command line adds so it runs as v1's Agent SDK query() did (drivers/claude/src/main.ts:184-215),
+// each the argument the SDK 0.3.322 itself passes for that option (its sdk.mjs ProcessTransport.initialize):
+//   --include-partial-messages      includePartialMessages: true, so replies stream as stream_event deltas
+//   --setting-sources=              settingSources: [] (v1's default): no settings file, so no hooks and no apiKeyHelper
+//   --permission-prompts=none       a call that would still ask is denied at once, never left waiting for an answer
+//                                   on stdin that v2 does not give yet (v1 allowed it through canUseTool; row 2.4)
+// and the permission mode, which is never left out (left out, the CLI picks permissions.defaultMode, else 'auto',
+// where a model classifier approves calls with no person: the SDK's sdk.d.ts:2064-2075):
+//   ClaudePermissionGuard::none       --permission-mode=dontAsk: never prompt, and deny any call not pre-approved
+//                                     (sdk.d.ts:2074 and :2597; the CLI's --help lists dontAsk among the modes)
+//   admin_seat or engine_wall         --permission-mode=bypassPermissions, --allow-dangerously-skip-permissions:
+//                                     file edits and shell commands run with no prompt, the wall being the guard
+//
+// Prompts are off only because the wall is there: the admin seat runs unwalled by the owner's design, and any other
+// seat starts only inside the engine's wall (start_driver refuses a seat with no wrapper, and refuses a Claude start
+// the wrapper returned without wrapping). The wall's own correctness is other rows' work: 2.1 and #1898 (what the
+// wall grants: the shared tmp directory, /proc, and the findings of 2026-12-22), 2.2 (the AI's own account home),
+// 2.17 (core's root); and the engine's validate_policy_paths (app/engine/wall_enforcer.cpp) forbids the vault, store,
+// audit, link and bus directories but not state_dir/nexus-config (ais.json decides who is admin, driver-launch.json
+// names the binary the admin runs unwalled) nor state_dir/accounts, which is safe only while no grant points there.
+enum class ClaudePermissionGuard { none, admin_seat, engine_wall };
+std::vector<std::string> claude_turn_flags(ClaudePermissionGuard guard);
+
+// Whether `wrapped` is `bare` put inside a wall: a different program first, and bare's arguments after argv[0] as its
+// tail (both of the engine's wall forms, sandbox-exec ... -- <command> <args> and nexus-wall-exec --plan-fd N --
+// <command> <args>, end with them; the command itself may be spelled as the wall resolved it).
+bool wraps_command(const std::vector<std::string>& bare, const std::vector<std::string>& wrapped);
+
 // v1.0.41: Checks isolated Antigravity config/settings for useAiCredits / useG1Credits (default true).
 bool antigravity_use_g1_credits_enabled(std::string_view account_home);
 
@@ -196,6 +224,10 @@ struct HarnessLaunchOptions {
     bool include_project_tools = true;
     unsigned max_subagents = kDefaultMaxSubagents;
     std::optional<int> claude_token_fd;
+    // Set by start_driver when the engine's wall wrapper wraps this driver after the spec is built (a non-admin seat:
+    // with no wrapper it is refused before this, and a wrapper that fails stops the start). With wall.admin, the only
+    // condition under which Claude gets its permission bypass (claude_turn_flags).
+    bool walled_by_engine = false;
     WallOptions wall;
     std::map<std::string, std::string> base_env;
 };

@@ -7,7 +7,8 @@ the window's validator refusing a bad value; locked rules readable and never set
 
 ## Files
 
-- `cases.json`: the fixture. `tools_list` (1 case) and `steps` (58 cases, run in order on one client home), 59 in all.
+- `cases.json`: the fixture. `tools_list` (1 case) and `steps` (58 cases, run in order on one client home), 59 in all. It stays what `gen_fixture.py` writes from main. A v2 difference does not go in this file.
+- `overrides.json`: the six deliberate v2 differences (T01, C03, C13, C20, C21, D02). v1_parity_ui applies each patch from the shared loader (`tests/behaviour/v1-parity/common/overrides.h`) and prints `v1_parity_ui: named difference: <case>: <reason>`. The file is `about` plus `overrides` of `case`, `reason`, and a JSON merge patch. A missing file would mean no overrides.
 - `gen_fixture.py`: writes `cases.json` (`gen_fixture.py <nexus checkout> 01058c7a > cases.json`). It is a
   line-for-line model of v1's code path, listed below; it reads `policy/rules/config.json` (the shipped config `show`
   reads) and `drivers/rpc/nexus_rpc/tools.json` (the tool's listing) from the main commit.
