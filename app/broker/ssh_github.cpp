@@ -1216,11 +1216,93 @@ BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_vi
                              dec.capability, bin_name, plan.action, dec.domain, dec.key_names};
 }
 
+// nexus_fleet secrets (v1 076cbed36, tools/nova/args.go fleetCommand): the names of secrets a play reads from its
+// environment (security-check's push key). Each is a name as nova-secrets exec takes it, at most v1's 64 of them,
+// each kept once in the order given.
+constexpr std::size_t kFleetSecretsMost = 64;
+
+bool valid_handed_secret_name(std::string_view s) {
+    if (s.empty() || s.size() > 128) return false;
+    const auto first = static_cast<unsigned char>(s.front());
+    if (!std::isalpha(first) && first != '_') return false;
+    for (const unsigned char c : s) {
+        if (!std::isalnum(c) && c != '_') return false;
+    }
+    return true;
+}
+
+bool parse_fleet_secrets(const JsonValue& args, std::vector<std::string>& names, std::string& why) {
+    const JsonValue* sv = args.find("secrets");
+    if (sv == nullptr) return true;
+    if (!sv->is_array()) {
+        why = "secrets: a list of secret names";
+        return false;
+    }
+    if (sv->array_val.size() > kFleetSecretsMost) {
+        why = "secrets: at most 64 names";
+        return false;
+    }
+    for (const auto& item : sv->array_val) {
+        if (!item.is_string() || !valid_handed_secret_name(item.string_val)) {
+            why = "secrets: a secret's name is letters, digits and _ (as nexus_secrets names lists it)";
+            return false;
+        }
+        if (std::find(names.begin(), names.end(), item.string_val) == names.end()) names.push_back(item.string_val);
+    }
+    return true;
+}
+
+// The values of the secrets a call hands a program, read where nexus_secrets exec reads them today
+// (dir.raw_secrets_for_tests, handle_secrets) and registered with the redactor; when that read becomes the vault's,
+// this follows. A name with no value, or a value holding a NUL, is named in `missing` and nothing is handed.
+bool read_handed_secrets(const BrokerDirectory& dir, const std::vector<std::string>& names, SecretRedactor* redactor,
+                         std::vector<std::pair<std::string, std::string>>& out, std::string& missing) {
+    out.clear();
+    std::vector<std::string> lacking;
+    for (const std::string& name : names) {
+        const auto it = dir.raw_secrets_for_tests.find(name);
+        if (it == dir.raw_secrets_for_tests.end() || it->second.empty() || has_nul(it->second)) {
+            lacking.push_back(name);
+            continue;
+        }
+        out.emplace_back(name, it->second);
+    }
+    if (!lacking.empty()) {
+        for (auto& kv : out) wipe_secret(kv.second);
+        out.clear();
+        missing = join_strings(lacking, ", ");
+        return false;
+    }
+    if (redactor != nullptr) {
+        for (const auto& kv : out) redactor->register_secret(kv.second);
+    }
+    return true;
+}
+
 }  // namespace
+
+std::string mask_handed_secrets(std::string text, const std::vector<std::pair<std::string, std::string>>& values) {
+    // v1's maskRun (tools/nova/record.go): each value as <NAME>, the longest first, since one value can hold another.
+    std::vector<const std::pair<std::string, std::string>*> order;
+    for (const auto& kv : values) {
+        if (!kv.second.empty()) order.push_back(&kv);
+    }
+    std::stable_sort(order.begin(), order.end(),
+                     [](const auto* a, const auto* b) { return a->second.size() > b->second.size(); });
+    for (const auto* kv : order) {
+        const std::string mark = "<" + kv->first + ">";
+        std::size_t pos = 0;
+        while ((pos = text.find(kv->second, pos)) != std::string::npos) {
+            text.replace(pos, kv->second.size(), mark);
+            pos += mark.size();
+        }
+    }
+    return text;
+}
 
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
-                                     const std::vector<std::string>& inherited_env) {
+                                     const std::vector<std::string>& inherited_env, SecretRedactor* redactor) {
     if (tool_name == "nexus_config") {
         // Only the legacy friend watch (also the default) uses the host bridge.
         const auto* requested = args.find("action");
@@ -1240,7 +1322,7 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     }
     static const std::set<std::string_view> allowed = {
         "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
-        "query", "text", "waitSeconds", "timeoutSeconds",
+        "query", "text", "waitSeconds", "timeoutSeconds", "secrets",
     };
     static const std::set<std::string_view> spoof = {
         "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
@@ -1248,6 +1330,15 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     std::string why;
     if (!check_unknown_keys(args, allowed, spoof, why)) {
         return make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why);
+    }
+    // secrets is nexus_fleet's alone (v1 076cbed36).
+    if (tool_name != "nexus_fleet" && args.find("secrets") != nullptr) {
+        return make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                            "unknown argument key 'secrets'");
+    }
+    std::vector<std::string> secret_names;
+    if (!parse_fleet_secrets(args, secret_names, why)) {
+        return make_refusal("", "nova-fleet", "bridge.nexus_fleet", caller.access_domain(), {}, why);
     }
 
     std::string action;
@@ -1412,6 +1503,8 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         writes = (action != "help" && action != "plays" && action != "show" && action != "check" && action != "health");
+        // A play handed secrets runs a command with them, as nexus_secrets exec does: never a read (v1 076cbed36).
+        if (!secret_names.empty()) writes = true;
     } else if (tool_name == "nexus_reserve") {
         bin_name = "nova-reserve"; split_ws_words(action.empty() ? "status" : action, cli_argv);
         cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
@@ -1445,17 +1538,33 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     CommandSpec spec; spec.program = bin_dir + "/" + bin_name;
     spec.argv.push_back(spec.program); spec.argv.insert(spec.argv.end(), cli_argv.begin(), cli_argv.end());
     spec.env = clean_nova_bridge_env(inherited_env, caller);
+    // nexus_fleet secrets: each named value in the play's environment, and its output given back with each as <NAME>.
+    std::vector<std::pair<std::string, std::string>> handed;
+    if (!secret_names.empty()) {
+        std::string missing;
+        if (!read_handed_secrets(dir, secret_names, redactor, handed, missing)) {
+            return make_refusal(action, bin_name, dec.capability, dec.domain, secret_names,
+                                "secrets: not in the store: " + missing);
+        }
+        for (const auto& kv : handed) spec.env.push_back(kv.first + "=" + kv.second);
+    }
 
     const CommandOutput out = runner.run(spec, timeout_s, {});
+    if (!handed.empty()) {
+        for (std::string& e : spec.env) wipe_secret(e);
+    }
     if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + out.spawn_error,
+        std::string err = mask_handed_secrets(out.spawn_error, handed);
+        for (auto& kv : handed) wipe_secret(kv.second);
+        return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + err,
                                  dec.capability, bin_name, action, dec.domain, dec.key_names};
     }
-    std::string text = out.stdout_text;
+    std::string text = mask_handed_secrets(out.stdout_text, handed);
     if (!out.stderr_text.empty()) {
         if (!text.empty() && text.back() != '\n') text.push_back('\n');
-        text += out.stderr_text;
+        text += mask_handed_secrets(out.stderr_text, handed);
     }
+    for (auto& kv : handed) wipe_secret(kv.second);
     return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
                              text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
                              dec.capability, bin_name, action, dec.domain, dec.key_names};

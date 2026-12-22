@@ -76,6 +76,19 @@ target_compile_options(app_registry_tool_test PRIVATE ${test_warnings})
 add_test(NAME app_registry_tool_test COMMAND app_registry_tool_test)
 set_tests_properties(app_registry_tool_test PROPERTIES LABELS unit TIMEOUT 30)
 
+# nexus_fleet secrets (v1 076cbed36): unit on a recording runner; functional runs a stand-in nova-fleet script.
+add_executable(app_broker_fleet_secrets_test broker_fleet_secrets_test.cpp)
+target_compile_definitions(app_broker_fleet_secrets_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_fleet_secrets_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_fleet_secrets_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_fleet_secrets_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_fleet_secrets_test COMMAND app_broker_fleet_secrets_test)
+set_tests_properties(app_broker_fleet_secrets_test PROPERTIES LABELS unit TIMEOUT 30)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fleet_secrets_functional)
+add_test(NAME app_broker_fleet_secrets_functional_test COMMAND app_broker_fleet_secrets_test functional
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fleet_secrets_functional)
+set_tests_properties(app_broker_fleet_secrets_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
 add_test(NAME app_host_check_bad_major
@@ -114,7 +127,7 @@ add_test(NAME app_async_jobs_functional_test COMMAND app_async_jobs_functional_t
 set_tests_properties(app_async_jobs_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test
+    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_broker_fleet_secrets_test
             app_async_jobs_unit_test app_async_jobs_functional_test
             app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)

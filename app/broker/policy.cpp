@@ -1658,6 +1658,18 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
             return dec;
         }
+        // A play handed secrets runs a command with them, as nexus_secrets exec does: the same scope as exec
+        // (v1 076cbed36 asks secrets.exec besides the fleet's grant; v2 grants exec to no other seat yet, row 5.7).
+        if (query.tool == "nexus_fleet" && query.arguments.is_object()) {
+            const JsonValue* sv = query.arguments.find("secrets");
+            if (sv != nullptr && sv->is_array() && !sv->array_val.empty() &&
+                (!query.caller.is_admin || query.caller.is_child)) {
+                dec.allowed = false;
+                dec.reason = "SEC REFUSED (v2-secrets-exec-scope): a play handed secrets runs a command with them, "
+                             "as nexus_secrets exec does, which is allowed only for non-child admin AIs";
+                return dec;
+            }
+        }
         dec.allowed = true;
     } else {
         dec.capability = "unknown." + query.tool;

@@ -76,8 +76,14 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
 // Day-1 Cutover Host Bridge (`HostNovaBridge`): maps nexus_sprint, nexus_bus_*, nexus_cairn, nexus_config,
 // nexus_registry, nexus_fleet, nexus_reserve, nexus_sandbox, nexus_roadmap, nexus_go_cache_clean, and nexus_tools
 // to host nova-* binaries with server-pinned `--as <caller.ai_name>`.
+// nexus_fleet takes `secrets` (v1 076cbed36): their values are put in nova-fleet's environment, read as
+// nexus_secrets exec reads them and registered with `redactor`, and its output comes back with each as <NAME>.
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
-                                     const std::vector<std::string>& inherited_env);
+                                     const std::vector<std::string>& inherited_env,
+                                     SecretRedactor* redactor = nullptr);
+
+// `text` with each value of `values` (name, value) replaced by <name>, the longest value first (v1's maskRun).
+std::string mask_handed_secrets(std::string text, const std::vector<std::pair<std::string, std::string>>& values);
 
 }  // namespace nexus::app::broker
