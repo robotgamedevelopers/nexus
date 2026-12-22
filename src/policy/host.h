@@ -204,6 +204,11 @@ std::string workDirRefusal(const std::vector<std::string>& argv, const std::stri
 // (`mac`) the same but for the system's own links at the root (/tmp, /var and /etc, each in /private) and the case of
 // its letters, which name the same directory there.
 bool isOwnRealPath(const std::string& named, const std::string& real, bool mac);
+// Where `named` resolves to `real` only by macOS's aliases and the case of its letters: whether a component of the name
+// whose case differs from the real path's is a symbolic link (or is not there). A volume that ignores case holds one
+// entry for both spellings, which no link can be; one that tells case apart can hold a link x to X, which the compare
+// alone would take for X. grantRootRefusal refuses such a name.
+bool caseLinkIn(const std::string& named, const std::string& real);
 // Why `path` is not granted as such a directory, or empty: it is a symbolic link, is not a directory, belongs to a user
 // other than `owner`, or is not its own real path (isOwnRealPath). Empty with `missing` set when nothing is there: the
 // layer that makes or refuses a directory that is not there says so itself.

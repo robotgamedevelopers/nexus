@@ -94,6 +94,14 @@ void test('what stands at the name is looked at first: a link to the same name i
     const mac = made({ '/w': { kind: 'dir' }, '/w/mem': { kind: 'dir' }, '/w/Mem': { kind: 'link', to: '/w/mem' } }, 'darwin');
     assert.deepEqual(grantRoot('/w/Mem', mac), { why: 'is a symbolic link (to /w/mem)' });
     assert.deepEqual(grantRoot('/w/mem', mac), { real: '/w/mem' });
+    // And a link in its path that differs only in case: /w/x is a link to /w/X, so /w/x/own is not its own real path.
+    const path = made({ '/w': { kind: 'dir' }, '/w/X': { kind: 'dir' }, '/w/X/own': { kind: 'dir' }, '/w/x': { kind: 'link', to: '/w/X' },
+        '/w/Y': { kind: 'dir' }, '/w/Y/own': { kind: 'dir' } }, 'darwin');
+    assert.deepEqual(grantRoot('/w/x/own', path), { why: 'is not its own real path (it is /w/X/own: a link stands in its path)' });
+    // On a volume that ignores case the name in another case is the same entry, no link: granted as its real path.
+    const blind: RootFs = { ...path, lstat: (p) => path.lstat(p.replace('/w/y', '/w/Y')),
+        realpath: (p) => path.realpath(p.replace('/w/y', '/w/Y')) };
+    assert.deepEqual(grantRoot('/w/y/own', blind), { real: '/w/Y/own' });
 });
 
 /** Real directories: a home, a work root with emma's directory, her memory and temporary directory, and the person's own files. */
@@ -330,4 +338,32 @@ void test('the wall grants each directory as its one look found it, whichever lo
         }
     }
     assert.deepEqual(wrong, [], 'each start that granted the other directory');
+});
+
+void test('a read of the server\'s wall is read as its one look found it, and never onto the floor', () => {
+    const m = machine('reads');
+    const floor = [join(m.home, '.gnupg'), join(m.home, '.config', 'gcloud'), join(m.home, '.codex')];
+    for (const d of floor) mkdirSync(d, { recursive: true });
+    const docs = join(scratch, 'reads', 'work', 'docs');
+    mkdirSync(docs);
+    const links = floor.map((d, i) => {
+        const l = join(scratch, 'reads', 'work', `read-${String(i)}`);
+        symlinkSync(d, l);
+        return l;
+    });
+    const env = { PATH: '/usr/bin:/bin', TMPDIR: m.tmp, NEXUS_WALL_READ: [m.emma, docs, ...links].join(':'),
+        NEXUS_WALL_WRITE: [m.emma, m.tmp].join(':') };
+    const wall = () => wallOptions(m.account, m.home, m.emma, () => undefined, 1, env, { hook: true }, false, [], [], [], m.memory);
+    const read = (o: ReturnType<typeof wallOptions>): string[] => [...(o.sandbox.filesystem?.allowRead ?? []),
+        ...(o.sandbox.filesystem?.allowWrite ?? [])];
+    const onFloor = (ps: string[]): string[] => ps.filter((p) => floor.some((f) => p === f || p.startsWith(`${f}/`)));
+    const plain = read(wall());
+    assert.ok(plain.includes(docs), JSON.stringify(plain));
+    assert.deepEqual(onFloor(plain), [], 'a link at a read\'s name onto the floor');
+    const n = lookedAt(docs, floor[0] ?? '', 0, wall).looks;
+    assert.ok(n >= 1);
+    for (let k = 1; k <= n; k++) {
+        const r = lookedAt(docs, floor[0] ?? '', k, wall);
+        assert.deepEqual(r.result === undefined ? [] : onFloor(read(r.result)), [], `look ${String(k)} of ${String(n)}`);
+    }
 });

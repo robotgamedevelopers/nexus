@@ -981,6 +981,38 @@ bool isOwnRealPath(const std::string& named, const std::string& real, bool mac) 
     return lower(real) == lower(named) || lower(real) == lower(aliased);
 }
 
+#ifndef _WIN32
+bool caseLinkIn(const std::string& named, const std::string& real) {
+    std::string aliased = named;
+    for (const char* alias : {"/tmp", "/var", "/etc"}) {
+        const std::string a(alias);
+        if ((named == a || named.compare(0, a.size() + 1, a + "/") == 0) && real.rfind("/private/", 0) == 0)
+            aliased = "/private" + named;
+    }
+    auto parts = [](const std::string& p) {
+        std::vector<std::string> out;
+        std::size_t at = 0;
+        while (at <= p.size()) {
+            const std::size_t end = p.find('/', at);
+            out.push_back(p.substr(at, end == std::string::npos ? std::string::npos : end - at));
+            if (end == std::string::npos) break;
+            at = end + 1;
+        }
+        return out;
+    };
+    const std::vector<std::string> a = parts(aliased), b = parts(real);
+    if (a.size() != b.size()) return true;
+    std::string prefix;
+    for (std::size_t i = 1; i < a.size(); ++i) {
+        prefix += "/" + a[i];
+        if (a[i] == b[i]) continue;
+        struct stat st {};
+        if (::lstat(prefix.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) return true;
+    }
+    return false;
+}
+#endif
+
 std::string grantRootRefusal(const std::string& path, unsigned owner, bool* missing) {
     if (missing != nullptr) *missing = false;
     if (!plain(path)) return "is not a plain absolute path";
@@ -1011,7 +1043,7 @@ std::string grantRootRefusal(const std::string& path, unsigned owner, bool* miss
 #else
     const bool mac = false;
 #endif
-    if (!isOwnRealPath(path, real.string(), mac))
+    if (!isOwnRealPath(path, real.string(), mac) || (real.string() != path && caseLinkIn(path, real.string())))
         return "is not its own real path (it is " + real.string() + ": a link stands in its path)";
     return {};
 #endif

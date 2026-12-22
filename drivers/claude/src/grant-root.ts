@@ -52,6 +52,25 @@ export function isOwnRealPath(named: string, real: string, platform: string): bo
     return real.toLowerCase() === named.toLowerCase() || real.toLowerCase() === aliased.toLowerCase();
 }
 
+/**
+ * Where `named` resolves to `real` with isOwnRealPath only by macOS's aliases and the case of its letters, the first
+ * component of the name whose case differs from the real path's and that is a symbolic link, or undefined. A volume
+ * that ignores case holds one entry for both spellings, which no link can be (it would lead to itself); a volume that
+ * tells case apart (case-sensitive APFS) can hold a link `x` to `X`, which the compare alone would take for `X`.
+ */
+export function caseLinkIn(named: string, real: string, fs: Pick<RootFs, 'lstat'>): string | undefined {
+    const aliased = kDarwinAliases.some((a) => named === a || named.startsWith(`${a}/`)) && real.startsWith('/private/')
+        ? `/private${named}` : named;
+    const a = aliased.split('/'), b = real.split('/');
+    if (a.length !== b.length) return aliased;
+    for (let i = 1; i < a.length; i++) {
+        if (a[i] === b[i]) continue;
+        const prefix = a.slice(0, i + 1).join('/');
+        if (fs.lstat(prefix)?.isSymbolicLink() !== false) return prefix;
+    }
+    return undefined;
+}
+
 /** A directory the wall may grant, by its real path; or why not; or that nothing is there. */
 export type GrantRoot = { real: string } | { why: string } | { missing: true };
 
@@ -86,7 +105,7 @@ export function grantRoot(dir: string, fs: RootFs = realRootFs): GrantRoot {
         if (code === 'ENOENT' || code === 'ENOTDIR') return { missing: true };
         return { why: `does not resolve (${typeof code === 'string' ? code : 'error'})` };
     }
-    if (!isOwnRealPath(named, real, fs.platform)) {
+    if (!isOwnRealPath(named, real, fs.platform) || (real !== named && caseLinkIn(named, real, fs) !== undefined)) {
         return { why: `is not its own real path (it is ${real}: a link stands in its path)` };
     }
     return { real };

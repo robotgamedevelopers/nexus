@@ -213,6 +213,18 @@ void grantRoots() {
     check(grantRootRefusal("relative", me) == "is not a plain absolute path" && grantRootRefusal(emma + "/../emma", me) == "is not a plain absolute path",
         "a path that is not plain and absolute");
 
+    // A link in the path whose name differs from its target only in case (a volume that tells case apart): on macOS the
+    // compare alone would take it for the directory, so each component that differs is looked at.
+    fs::create_directories(base + "/Case/own");
+    check(!nexus::policy::caseLinkIn(base + "/Case/own", base + "/Case/own"), "the real path itself");
+    if (!fs::exists(base + "/case")) {   // a volume that tells case apart; on one that ignores case no link can stand there
+        fs::create_directory_symlink(base + "/Case", base + "/case");
+        check(nexus::policy::caseLinkIn(base + "/case/own", base + "/Case/own"), "a component in another case that is a link");
+        check(nexus::policy::caseLinkIn(base + "/CASE/own", base + "/Case/own"), "a spelling that is not there is no proof of the same entry");
+    } else {
+        check(!nexus::policy::caseLinkIn(base + "/case/own", base + "/Case/own"), "on a volume that ignores case, the same entry");
+    }
+
     // The start: --cwd and --memory-dir, each named in the refusal with what to do.
     auto start = [&](const std::string& cwd, const std::string& mem, bool admin = false) {
         std::vector<std::string> argv = {"driver", "--account", "a", "--cwd", cwd};

@@ -74,6 +74,30 @@ def is_own_real_path(named, real, platform=None):
     return real.lower() in (named.lower(), aliased.lower())
 
 
+def case_link_in(named, real):
+    """Where `named` resolves to `real` only by macOS's aliases and the case of its letters (is_own_real_path), the
+    first component of the name whose case differs from the real path's and that is a symbolic link, or None. A volume
+    that ignores case holds one entry for both spellings, which no link can be; a volume that tells case apart
+    (case-sensitive APFS) can hold a link x to X, which the compare alone would take for X."""
+    named, real = str(named), str(real)
+    aliased = named
+    if real.startswith("/private/") and any(named == a or named.startswith(a + "/") for a in DARWIN_ALIASES):
+        aliased = "/private" + named
+    a, b = aliased.split("/"), real.split("/")
+    if len(a) != len(b):
+        return aliased
+    for i in range(1, len(a)):
+        if a[i] == b[i]:
+            continue
+        prefix = "/".join(a[:i + 1])
+        try:
+            if stat.S_ISLNK(os.lstat(prefix).st_mode):
+                return prefix
+        except OSError:
+            return prefix
+    return None
+
+
 def grant_root(item, uid=None, platform=None):
     """`item` as the wall may grant it to write: (real, ""), its real path, resolved once here (the name itself, but for
     macOS's own aliases and the case of its letters), or (None, why): it is not there, is a symbolic link, is not its
@@ -91,7 +115,7 @@ def grant_root(item, uid=None, platform=None):
         real = os.path.realpath(named)
         return None, f"is a symbolic link (to {real if os.path.exists(real) else 'nothing that is there'})"
     real = real_path(named)
-    if not is_own_real_path(named, real, platform):
+    if not is_own_real_path(named, real, platform) or (real != named and case_link_in(named, real)):
         return None, f"is not its own real path (it is {real}: a link stands in its path)"
     if not stat.S_ISDIR(at.st_mode):
         return None, "is not a directory"
@@ -103,6 +127,16 @@ def grant_root(item, uid=None, platform=None):
 def root_refusal(item, uid=None, platform=None):
     """Why the directory `item` is not granted to write as itself, or "" (grant_root)."""
     return grant_root(item, uid, platform)[1]
+
+
+def on_floor(path, home):
+    """Whether `path` (as found: resolved) is, holds or is inside an entry of the floor under `home` (as given and as it
+    resolves), compared as fold compares on this system: a path no wall reaches, whatever named it."""
+    for h in {os.path.normpath(str(home)), os.path.realpath(str(home))}:
+        for store in FLOOR:
+            if under(path, h + "/" + store) or under(h + "/" + store, path):
+                return True
+    return False
 
 
 def writers(environ=None):
