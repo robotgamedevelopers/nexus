@@ -1429,11 +1429,27 @@ void ProcessGrokWorkerHost::pump(int timeout_ms) {
         const Status rs = it->second.proc->read_lines(timeout_ms, lines, eof);
         timeout_ms = 0;
         {
-            // A worker's stderr is drained by its handle (row 2.12) and taken here so it is not held; this host has no
-            // redactor to log it through, so nothing of it is kept.
+            // A worker's stderr is drained by its handle (row 2.12) and taken here so it is not held. This host has no
+            // redactor to log its words through, so the log says only how much it wrote: never its bytes.
             std::vector<std::string> err;
             std::vector<proto::OversizedLine> over;
             it->second.proc->take_stderr_lines(err, over);
+            if (!err.empty() || !over.empty()) {
+                std::size_t bytes = 0;
+                std::size_t longest = 0;
+                for (const auto& l : err) {
+                    bytes += l.size();
+                    longest = std::max(longest, l.size());
+                }
+                for (const auto& o : over) {
+                    bytes += o.bytes;
+                    longest = std::max(longest, o.bytes);
+                }
+                std::fprintf(stderr,
+                             "nexus-driver: grok batch: worker %s wrote %zu stderr lines, %zu bytes, the longest "
+                             "%zu bytes (not kept: no redactor here)\n",
+                             id.c_str(), err.size() + over.size(), bytes, longest);
+            }
         }
         std::optional<GrokWorkerSession::Event> end;
         for (const auto& line : lines) {

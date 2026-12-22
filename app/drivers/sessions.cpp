@@ -438,6 +438,9 @@ struct DriverContinuation {
     std::unique_ptr<HarnessAdapter> adapter;
     std::unique_ptr<TurnStreamRedactor> redactor;
     std::deque<Runtime::NoticeCut> cuts;
+    // The driver's redacted stderr lines (row 2.12), as text: the successor's own redactor reads what comes next. A
+    // detach is refused while the stderr redactor holds input, so nothing it held is lost or read anew mid-block.
+    std::deque<std::string> stderr_lines;
     SessionSnapshot transient;
 
     static void copy_live_fields(SessionSnapshot& dst, const SessionSnapshot& src) {
@@ -465,6 +468,8 @@ struct DriverContinuation {
           discard_steers_for_turn(rt.discard_steers_for_turn),
           adapter(std::make_unique<HarnessAdapter>(*rt.adapter)),
           redactor(std::move(rt.turn_redactor)), cuts(std::move(rt.notice_cuts)) {
+        if (rt.stderr_tail) stderr_lines = rt.stderr_tail->take_lines();
+        rt.stderr_tail.reset();
         // These can change while running, independently of the wall decision.
         // Resume only the thread and settings observed at detach.
         transient.vendor_session_id = rt.snap.vendor_session_id;
@@ -495,6 +500,12 @@ struct DriverContinuation {
         rt.turn_redactor = std::move(redactor);
         rt.notice_cuts = std::move(cuts);
     }
+    // The tail on the successor's redactor, with the lines kept before the handover.
+    void install_stderr(Runtime& rt, std::unique_ptr<TurnStreamRedactor> fresh) {
+        rt.stderr_tail.reset();
+        if (stderr_lines.empty()) return;
+        rt.stderr_tail = std::make_unique<StderrTail>(std::move(fresh), std::move(stderr_lines));
+    }
 };
 
 DriverSessionManager::~DriverSessionManager() {
@@ -513,11 +524,21 @@ void DriverSessionManager::shutdown() {
 }
 
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
+    // A stderr tail moves to the new factory's redactor with its lines, unless its redactor holds input: that stays
+    // with the redactor that read the start of it (row 2.12).
+    std::map<std::string, std::deque<std::string>> stderr_kept;
     for (auto& kv : sessions_) {
         flush_turn_redactor(kv.second);
-        kv.second.stderr_tail.reset();  // its redactor came from the factory being replaced
+        auto& tail = kv.second.stderr_tail;
+        if (tail && !tail->holding()) {
+            stderr_kept[kv.first] = tail->take_lines();
+            tail.reset();
+        }
     }
     redactor_factory_ = std::move(factory);
+    for (auto& [id, lines] : stderr_kept) {
+        sessions_.at(id).stderr_tail = std::make_unique<StderrTail>(make_turn_redactor(), std::move(lines));
+    }
 }
 
 std::unique_ptr<TurnStreamRedactor> DriverSessionManager::make_turn_redactor() const {
@@ -852,6 +873,7 @@ Status DriverSessionManager::recover_from_store(
             if (!rt.proc) continue;
             if (const auto& live = live_handovers->at(id).continuation) {
                 live->install(rt);
+                live->install_stderr(rt, make_turn_redactor());
                 configure_adapter_context(rt);
             }
         }
@@ -890,6 +912,12 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     // partial word merely to make a swap possible.
     if (rt.turn_redactor && redactor_factory_)
         return Status::refused("cannot detach a custom redaction stream before its text block ends");
+    // Row 2.12: the stderr read so far goes through this redactor first; one still holding input (a PEM block, a run
+    // that may start a secret) would hand the rest of it to a fresh redactor mid-block.
+    drain_stderr(rt, session_id);
+    if (rt.stderr_tail && rt.stderr_tail->holding())
+        return Status::refused(
+            "cannot detach while the driver's stderr redactor holds part of a block; retry when it ends");
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
     Status ds = rt.proc->detach_for_handover(out);
@@ -952,6 +980,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.stderr_tail.reset();
     if (state.continuation) {
         state.continuation->install(rt);
+        state.continuation->install_stderr(rt, make_turn_redactor());
         configure_adapter_context(rt);
     }
     rt.closing_since_ms.reset();

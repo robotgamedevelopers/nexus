@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -310,6 +311,30 @@ public:
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
     void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { reader_.take_oversized(out); }
+    void finish_stderr() override {
+        if (err_fd_ < 0) return;
+        int avail = 0;
+        if (::ioctl(err_fd_, FIONREAD, &avail) != 0 || avail < 0) avail = 0;
+        auto on_line = [&](std::string_view line) {
+            err_lines_.emplace_back(line);
+            return Status::ok();
+        };
+        char buf[16384];
+        std::size_t left = static_cast<std::size_t>(avail);
+        while (left > 0) {
+            const ssize_t n = ::read(err_fd_, buf, std::min(left, sizeof(buf)));
+            if (n > 0) {
+                (void)err_reader_.scan(std::string_view(buf, static_cast<std::size_t>(n)), on_line);
+                left -= static_cast<std::size_t>(n);
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        ::close(err_fd_);
+        err_fd_ = -1;
+        (void)err_reader_.scan("\n", on_line);
+    }
     void take_stderr_lines(std::vector<std::string>& lines_out, std::vector<proto::OversizedLine>& over_out) override {
         for (auto& l : err_lines_) lines_out.push_back(std::move(l));
         err_lines_.clear();

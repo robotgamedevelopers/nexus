@@ -85,12 +85,13 @@ public:
             return Status::ok();
         });
     }
+    void finish_stderr() override {
+        if (err_closed_) return;
+        // stderr's end: a last line with no newline is cut off by the newline the end stands for.
+        err_closed_ = true;
+        enqueue_stderr_bytes("\n");
+    }
     void take_stderr_lines(std::vector<std::string>& lines_out, std::vector<proto::OversizedLine>& over_out) override {
-        if (exited_ && !err_closed_) {
-            // stderr's end: a last line with no newline is cut off by the newline the end stands for.
-            err_closed_ = true;
-            enqueue_stderr_bytes("\n");
-        }
         for (auto& l : err_lines_) lines_out.push_back(std::move(l));
         err_lines_.clear();
         err_reader_.take_oversized(over_out);

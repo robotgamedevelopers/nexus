@@ -62,6 +62,10 @@ public:
         (void)lines_out;
         (void)over_out;
     }
+    // The driver is gone: reads what its stderr holds now, without waiting and no more than the pipe held when called
+    // (a descendant still writing cannot keep it reading), then ends the stream there, a last line with no newline
+    // given as a line, for take_stderr_lines. Called once, before its exit cause is built.
+    virtual void finish_stderr() {}
     virtual Status detach_for_handover(HandoverProcessState& out) {
         (void)out;
         return Status::refused("detach_for_handover unsupported on this ProcessHandle");

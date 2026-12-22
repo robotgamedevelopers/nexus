@@ -32,8 +32,8 @@ inline constexpr std::size_t kMaxStderrLineBytes = 64u * 1024u;
 inline constexpr std::size_t kStderrTailLines = 64;
 // driver.py harness_ended: the last three non-blank lines are quoted ...
 inline constexpr std::size_t kStderrSaidLines = 3;
-// ... in at most STDERR_SAID characters.
-inline constexpr std::size_t kStderrSaidBytes = 240;
+// ... in at most STDERR_SAID characters (code points, as Python's len counts them).
+inline constexpr std::size_t kStderrSaidChars = 240;
 
 // One driver process's stderr after the reader: redacted, then logged and kept. A new process gets a new one, as v1's
 // Tail is per harness process; the log keeps every line across restarts.
@@ -41,7 +41,8 @@ class StderrTail {
 public:
     using Emit = std::function<void(std::string_view redacted_line)>;
 
-    explicit StderrTail(std::unique_ptr<TurnStreamRedactor> redactor);
+    // `kept`: the redacted lines of the same process kept by a manager before a handover (DriverContinuation).
+    explicit StderrTail(std::unique_ptr<TurnStreamRedactor> redactor, std::deque<std::string> kept = {});
     ~StderrTail();
     StderrTail(const StderrTail&) = delete;
     StderrTail& operator=(const StderrTail&) = delete;
@@ -54,8 +55,13 @@ public:
     void finish(const Emit& emit);
 
     const std::deque<std::string>& lines() const { return lines_; }
+    std::deque<std::string> take_lines() { return std::move(lines_); }
+    // Whether the redactor still holds input it has not given back (a PEM block, a run that may start a registered
+    // secret) or a redacted line has not ended yet: the stream cannot then move to another redactor (a handover).
+    bool holding();
     // What v1's cause quotes: the last kStderrSaidLines lines joined by " | ", runs of white space made one space, and
-    // when longer than kStderrSaidBytes, its end only: cut from the left at a space, after "\u2026". Empty with none.
+    // when longer than kStderrSaidChars code points, its end only: the last kStderrSaidChars - 1, cut from the left
+    // at a space, after "\u2026". Empty with none.
     std::string said() const;
 
 private:

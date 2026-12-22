@@ -23,7 +23,10 @@ bool is_blank(std::string_view s) noexcept {
 
 } // namespace
 
-StderrTail::StderrTail(std::unique_ptr<TurnStreamRedactor> redactor) : redactor_(std::move(redactor)) {}
+StderrTail::StderrTail(std::unique_ptr<TurnStreamRedactor> redactor, std::deque<std::string> kept)
+    : redactor_(std::move(redactor)), lines_(std::move(kept)) {
+    while (lines_.size() > kStderrTailLines) lines_.pop_front();
+}
 
 StderrTail::~StderrTail() = default;
 
@@ -45,7 +48,18 @@ void StderrTail::finish(const Emit& emit) {
     }
 }
 
+bool StderrTail::holding() {
+    if (finished_) return false;
+    if (!pending_.empty()) return true;
+    // mark_cut answers whether input is still buffered; the cut it records is never used here (take drops them).
+    const bool held = redactor_->mark_cut();
+    (void)redactor_->take_cuts();
+    return held;
+}
+
 void StderrTail::take(std::string_view redacted, const Emit& emit) {
+    // stderr has no notices to place: no cut is ever wanted, so none is left behind.
+    (void)redactor_->take_cuts();
     // The redactor gives back what it no longer holds; whole lines of it are logged and kept, a part line waits.
     std::size_t pos = 0;
     for (;;) {
@@ -86,23 +100,29 @@ std::string StderrTail::said() const {
         gap = false;
         said.push_back(c);
     }
-    if (said.size() <= kStderrSaidBytes) return said;
+    // Characters as v1's Python counts them: code points, each a UTF-8 byte that is not a continuation byte.
+    auto is_lead = [](char c) { return (static_cast<unsigned char>(c) & 0xC0u) != 0x80u; };
+    std::size_t chars = 0;
+    for (char c : said) chars += is_lead(c) ? 1 : 0;
+    if (chars <= kStderrSaidChars) return said;
     // Its end is what matters: the last STDERR_SAID - 1 characters, from the first space in them, after an ellipsis
-    // (all of them when there is no space, from the first whole UTF-8 character).
-    std::string_view cut(said);
-    cut.remove_prefix(said.size() - (kStderrSaidBytes - 1));
-    const std::size_t sp = cut.find(' ');
-    if (sp != std::string_view::npos) {
-        cut.remove_prefix(sp + 1);
-    } else {
-        while (!cut.empty() && (static_cast<unsigned char>(cut.front()) & 0xC0u) == 0x80u) cut.remove_prefix(1);
+    // (all of them when there is no space).
+    std::size_t start = said.size();
+    for (std::size_t kept = 0; start > 0 && kept < kStderrSaidChars - 1;) {
+        --start;
+        if (is_lead(said[start])) ++kept;
     }
+    std::string_view cut(said);
+    cut.remove_prefix(start);
+    const std::size_t sp = cut.find(' ');
+    if (sp != std::string_view::npos) cut.remove_prefix(sp + 1);
     return "\u2026" + std::string(cut);
 }
 
 void DriverSessionManager::drain_stderr(Runtime& rt, const std::string& session_id, bool finish) {
     std::vector<std::string> lines;
     std::vector<proto::OversizedLine> over;
+    if (finish && rt.proc) rt.proc->finish_stderr();
     if (rt.proc) rt.proc->take_stderr_lines(lines, over);
     if (lines.empty() && over.empty() && !(finish && rt.stderr_tail)) return;
     if (!rt.stderr_tail) rt.stderr_tail = std::make_unique<StderrTail>(make_turn_redactor());
