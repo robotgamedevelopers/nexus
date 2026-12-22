@@ -4,16 +4,16 @@ Row (PORTS-sync.md, row 9): v1.0.72, main PR #2052, baseline "App. 65–73: UNVE
 fails is reported as its exception (type, message, file:line), not as "harness failed to start"; the driver goes on to
 its next turn. v2 home: `app/drivers/sessions.cpp` (turn error path).
 
-Source: main `01058c7a` (v1.0.73). PR #2052 is commit `66ff0ab79` ("driver: a turn the driver's own code fails is said
+Source: release v1.0.80 (`6f6b54693`); lines at main `01058c7a` (v1.0.73), the same at v1.0.80. PR #2052 is commit `66ff0ab79` ("driver: a turn the driver's own code fails is said
 as its exception"). All data here is synthetic; nothing secret, nothing remote.
 
 Files:
 - `cases.json` — the cases, inputs to exact v1 outputs.
-- `gen_v1_fixture.py` — recomputes every `v1_said` from v1's own `driver_failure()` (extracted from main at 01058c7a
+- `gen_v1_fixture.py` — recomputes every `v1_said` from v1's own `driver_failure()` (extracted from release v1.0.80
   and run offline on synthetic exceptions): `python3 -I tests/fixtures/v1-parity/row-09/gen_v1_fixture.py`.
   Line numbers in `v1_said` (`driver.py:3`) are the synthetic raiser's, not driver.py's; the shape is what matters.
 
-## Where each case comes from (paths at 01058c7a)
+## Where each case comes from (paths at 01058c7a, the same at v1.0.80)
 
 | cases.json | v1 source |
 |---|---|

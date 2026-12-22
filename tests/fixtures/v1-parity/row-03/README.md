@@ -4,7 +4,8 @@ PORTS row 3: "Claude: the resume fallback is retired once this process answers a
 Claude project folder on one account are refused; project settings are checked before each launch". v2 home:
 `app/drivers/adapters.cpp` (Claude), `app/drivers/wall_spec.cpp` (`--resume`).
 
-Every name, id, path, uid and time here is synthetic. Source lines are at main `01058c7a` (`git show 01058c7a:<path>`).
+Every name, id, path, uid and time here is synthetic. The answers are release v1.0.80's (`6f6b54693`); source lines are at main `01058c7a` (`git show 01058c7a:<path>`),
+where the cited code is the same.
 
 ## resume-walks.json (driven by tests/behaviour/v1-parity/row-03)
 

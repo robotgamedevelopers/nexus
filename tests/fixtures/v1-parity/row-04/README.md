@@ -1,6 +1,7 @@
 # v1 parity fixture: PORTS row 4
 
-Row 4 of PORTS.md: v1.0.72, PR #1745 (main `924d16db9`, read at main `01058c7a`). Grok and Muse terminal provider
+Row 4 of PORTS.md: v1.0.72, PR #1745 (main `924d16db9`, read at main `01058c7a`; answers
+checked again at release v1.0.80, `6f6b54693`). Grok and Muse terminal provider
 throttles stay out of automatic recovery. Quota is told apart from capacity, and each limit is logged once. The v2
 home is `app/drivers/adapters.cpp` and `app/drivers/sessions.cpp`.
 
@@ -24,7 +25,7 @@ home is `app/drivers/adapters.cpp` and `app/drivers/sessions.cpp`.
   - Against `924d16db9^` (v1 before #1745), only 27 of 48 matched. The 21 failures are every rate-limit case: 15 come
     out as `harness`, and 6 (5 Codex, Grok `global_rate_limit`) were already `rate-limit` with the old cause wording. So the fixture tells the PR apart.
 
-## Where each case comes from (main 01058c7a)
+## Where each case comes from (main 01058c7a, the same at v1.0.80)
 
 | Cases | v1 test | v1 source |
 |---|---|---|
