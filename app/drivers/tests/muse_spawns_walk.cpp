@@ -477,7 +477,7 @@ int main(int argc, char** argv) {
     f << "------------------------- MODULE MuseSpawnsTraceData -------------------------\n"
          "\\* Written by app/drivers/tests/muse_spawns_walk.cpp: a trace of the C++ Muse adapter's spawn calls, for\n"
          "\\* MuseSpawnsTrace.tla.\n"
-         "EXTENDS TLC\n";
+         "EXTENDS Integers, TLC\n";
     std::vector<std::string> agents, calls;
     for (int i = 1; i <= walk.agents(); ++i) agents.push_back("a" + std::to_string(i));
     for (int i = 1; i <= walk.calls(); ++i) calls.push_back("c" + std::to_string(i));
