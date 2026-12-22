@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -377,6 +378,11 @@ pid_t own_group(pid_t) {
     return ::getpgrp();
 }
 
+// The parent's pause between EPERM asks: gives the CPU to the child, whose own setpgid is the cause.
+void yield_to_child() {
+    (void)::sched_yield();
+}
+
 Status set_nonblocking(int fd) {
     const int flags = ::fcntl(fd, F_GETFL);
     if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
@@ -479,7 +485,7 @@ public:
         // No ready pipe and no deadline. A child that already exec'd or exited set its own group
         // first; poll_exit reports the exit, so do not abandon it. process_group.h says which
         // answers mean the child leads its own group, macOS's passing EPERM among them.
-        const int group_errno = establish_child_group(pid, ::setpgid, ::getpgid);
+        const int group_errno = establish_child_group(pid, ::setpgid, ::getpgid, yield_to_child);
         ::close(in_pipe[0]);
         ::close(out_pipe[1]);
         if (group_errno != 0) {

@@ -35,6 +35,7 @@ std::vector<int> g_answers;
 std::size_t g_set_calls = 0;
 pid_t g_group_of = kParentGroup;
 int g_group_of_calls = 0;
+int g_yields = 0;
 
 int fake_setpgid(pid_t pid, pid_t pgid) {
     CHECK(pid == kChild && pgid == kChild);
@@ -51,12 +52,17 @@ pid_t fake_getpgid(pid_t pid) {
     return g_group_of;
 }
 
-int run(std::vector<int> answers, pid_t group_of = kParentGroup) {
+void fake_yield() {
+    ++g_yields;
+}
+
+int run(std::vector<int> answers, pid_t group_of = kParentGroup, BetweenAsksFn between = nullptr) {
     g_answers = std::move(answers);
     g_set_calls = 0;
     g_group_of = group_of;
     g_group_of_calls = 0;
-    return establish_child_group(kChild, fake_setpgid, fake_getpgid);
+    g_yields = 0;
+    return establish_child_group(kChild, fake_setpgid, fake_getpgid, between);
 }
 
 void test_parent_sets_the_group() {
@@ -101,6 +107,18 @@ void test_lasting_eperm_is_refused_after_the_bound() {
     CHECK(g_group_of_calls == kChildGroupEpermAsks);
 }
 
+// The parent yields between EPERM asks (and only then); the child, passing none, never does.
+void test_parent_yields_between_eperm_asks() {
+    CHECK(run({EPERM, EPERM, 0}, kParentGroup, fake_yield) == 0);
+    CHECK(g_set_calls == 3 && g_yields == 2);
+    CHECK(run({EINTR, 0}, kParentGroup, fake_yield) == 0);
+    CHECK(g_yields == 0);
+    CHECK(run({EPERM}, kParentGroup, fake_yield) == EPERM);
+    CHECK(g_yields == kChildGroupEpermAsks - 1);
+    CHECK(run({EPERM, 0}) == 0);
+    CHECK(g_yields == 0);
+}
+
 void test_other_errors_are_refused_at_once() {
     CHECK(run({EINVAL}) == EINVAL);
     CHECK(g_set_calls == 1 && g_group_of_calls == 0);
@@ -115,6 +133,7 @@ int main() {
     test_passing_eperm_is_asked_again();
     test_eperm_with_child_leading_its_group();
     test_lasting_eperm_is_refused_after_the_bound();
+    test_parent_yields_between_eperm_asks();
     test_other_errors_are_refused_at_once();
     std::printf("app_drivers_process_group: %d checks passed\n", g_checks);
     return 0;

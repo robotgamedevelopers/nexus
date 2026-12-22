@@ -385,6 +385,7 @@ int main() {
     //    The leader exits at once, so the deadline is only a bound: 500 ms (above) was shorter than a
     //    loaded macOS runner takes to start the shell, which then was killed by the deadline before it
     //    wrote the grandchild's pid. The answer must not be a timeout: that kill is not the one tested.
+    //    10 s stays well inside ctest's 30 s TIMEOUT, so a hang still prints what the bridge answered.
     {
         BridgeCaps caps;
         nexus::app::engine::EngineConfig cfg;
@@ -392,7 +393,7 @@ int main() {
         cfg.day1_bridge_nova_clis = true;
         cfg.nova_bin_dir = bin_dir.string();
         cfg.bridge_caps = &caps;
-        cfg.bridge_deadline_ms = 30'000;
+        cfg.bridge_deadline_ms = 10'000;
         nexus::app::engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
 
