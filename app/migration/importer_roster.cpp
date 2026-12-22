@@ -10,6 +10,10 @@ namespace {
 
 constexpr const char* kAccountsRel = "nexus-config/accounts.json";
 constexpr const char* kAisRel = "nexus-config/ais.json";
+// ais.json's name before the friend names became AI (v1.0.80 src/server/config_repo.h:47 kOldAIsFile): a server
+// directory not started since keeps its AIs there, under the old "friends" key, until v1's next start moves it
+// (config_repo.cpp moveOldAIsFile). Read in its place, and written as ais.json, which is where v2 reads it.
+constexpr const char* kOldAisRel = "nexus-config/friends.json";
 
 class RosterKind final : public ImportKind {
 public:
@@ -20,6 +24,9 @@ public:
         bool has_ais = false;
         if (const Status st = v1.read_file(kAccountsRel, accounts_, has_accounts); !st.ok()) return st;
         if (const Status st = v1.read_file(kAisRel, ais_, has_ais); !st.ok()) return st;
+        if (!has_ais) {
+            if (const Status st = v1.read_file(kOldAisRel, ais_, has_ais); !st.ok()) return st;
+        }
         present_ = has_accounts && has_ais;
         if (!has_accounts && !has_ais) return Status::Ok();
         if (!present_) {

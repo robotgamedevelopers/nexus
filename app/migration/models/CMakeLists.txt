@@ -61,9 +61,14 @@ app_migration_tlc(app_migration_tlc_import_open_incomplete V1Import witnesses/WI
 app_migration_tlc(app_migration_tlc_import_marker_late V1Import witnesses/WImpMarkerLate.cfg invariant PROPERTY NoOpenPartial)
 app_migration_tlc(app_migration_tlc_import_rerun_overwrites V1Import witnesses/WImpRerunOverwrites.cfg invariant PROPERTY CompleteStays)
 app_migration_tlc(app_migration_tlc_import_write_v1 V1Import witnesses/WImpWriteV1.cfg invariant PROPERTY V1Untouched)
+app_migration_tlc(app_migration_tlc_import_no_verify V1Import witnesses/WImpNoVerify.cfg invariant PROPERTY NoStaleImport)
 foreach(seed 1 2 3)
     app_migration_tlc(app_migration_tlc_import_trace_${seed} V1ImportTrace V1ImportTrace.cfg pass
                       WALK app_migration_importer_walk DATA V1ImportTraceData SEED ${seed} STEPS 150)
 endforeach()
 app_migration_tlc(app_migration_tlc_import_trace_faulty_open V1ImportTrace V1ImportTrace.cfg deadlock
                   WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY open-incomplete)
+# A walk whose v1 changes, unseen by the importer's check, a file the trace says was read: the code takes its snapshot
+# where the model must read again, and TLC finds no step for it.
+app_migration_tlc(app_migration_tlc_import_trace_faulty_blind V1ImportTrace V1ImportTrace.cfg deadlock
+                  WALK app_migration_importer_walk DATA V1ImportTraceData SEED 1 STEPS 40 FAULTY blind-write)

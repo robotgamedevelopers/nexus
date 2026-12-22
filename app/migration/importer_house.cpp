@@ -147,7 +147,7 @@ private:
                 at += piece.size();
                 return Status::Ok();
             },
-            exists);
+            exists, kV1WholeFile, V1Growth::Appends);
         if (!st.ok()) return st;
         if (!exists) return Status::Ok();
         f.complete = at - pending.size();

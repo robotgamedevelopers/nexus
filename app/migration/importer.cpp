@@ -82,6 +82,53 @@ private:
 
 std::string errno_text(int e) { return std::string(std::strerror(e)); }
 
+std::int64_t mtime_ns_of(const struct stat& st) {
+#if defined(__APPLE__)
+    return static_cast<std::int64_t>(st.st_mtimespec.tv_sec) * 1000000000LL + st.st_mtimespec.tv_nsec;
+#else
+    return static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000LL + st.st_mtim.tv_nsec;
+#endif
+}
+
+std::int64_t ctime_ns_of(const struct stat& st) {
+#if defined(__APPLE__)
+    return static_cast<std::int64_t>(st.st_ctimespec.tv_sec) * 1000000000LL + st.st_ctimespec.tv_nsec;
+#else
+    return static_cast<std::int64_t>(st.st_ctim.tv_sec) * 1000000000LL + st.st_ctim.tv_nsec;
+#endif
+}
+
+// Reads `length` bytes from the start of `fd`, in pieces of at most kV1StreamPiece, hashing them. A file that ends
+// first was cut under the read.
+Status pump(int fd, std::string_view rel, std::uint64_t length,
+            const std::function<Status(std::string_view)>& piece, std::string& sha256) {
+    nexus::core::crypto::Sha256Stream sum;
+    std::string buf(static_cast<std::size_t>(std::min<std::uint64_t>(kV1StreamPiece, length)), '\0');
+    std::uint64_t done = 0;
+    while (done < length) {
+        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(buf.size(), length - done));
+        const ssize_t got = ::pread(fd, buf.data(), want, static_cast<off_t>(done));
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return Status::IoError("import: read " + std::string(rel) + ": " + errno_text(errno));
+        }
+        if (got == 0) {
+            return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " ended at " +
+                                                    std::to_string(done) + " of the " + std::to_string(length) +
+                                                    " bytes it had when opened: it was cut while it was read",
+                                                "run the import again");
+        }
+        const std::string_view chunk(buf.data(), static_cast<std::size_t>(got));
+        sum.update(chunk);
+        done += static_cast<std::uint64_t>(got);
+        if (piece) {
+            if (const Status st = piece(chunk); !st.ok()) return st;
+        }
+    }
+    sha256 = sum.finish_hex();
+    return Status::Ok();
+}
+
 // The canonical absolute form of an existing directory, or of a not-yet-existing last component under an existing
 // parent. `exists` says which.
 Status canonical_dir(const std::string& path, std::string& out, bool& exists) {
@@ -445,6 +492,12 @@ void tell(ImportObserver* obs, std::string_view step, std::string_view kind = {}
 V1Source::~V1Source() {
 #if !defined(_WIN32)
     if (root_fd_ >= 0) ::close(root_fd_);
+    for (const auto& f : files_seen_) {
+        if (f.pin >= 0) ::close(f.pin);
+    }
+    for (const auto& d : dirs_seen_) {
+        if (d.pin >= 0) ::close(d.pin);
+    }
 #endif
 }
 
@@ -502,7 +555,7 @@ Status V1Source::open_parent(std::string_view rel, int& dir_fd, std::string& lea
 #endif
 }
 
-Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists) {
+Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists, V1Growth growth) {
     out.clear();
     return stream_file(
         rel,
@@ -510,16 +563,14 @@ Status V1Source::read_file(std::string_view rel, std::string& out, bool& exists)
             out.append(piece.data(), piece.size());
             return Status::Ok();
         },
-        exists);
+        exists, kV1WholeFile, growth);
 }
 
-Status V1Source::stream_file(std::string_view rel, const std::function<Status(std::string_view)>& piece, bool& exists,
-                             std::uint64_t limit) {
+Status V1Source::open_leaf(std::string_view rel, int& fd, bool& exists) const {
+    fd = -1;
     exists = false;
 #if defined(_WIN32)
     (void)rel;
-    (void)piece;
-    (void)limit;
     return Status::Refused("import: not built for Windows");
 #else
     int parent_raw = -1;
@@ -541,40 +592,189 @@ Status V1Source::stream_file(std::string_view rel, const std::function<Status(st
     if (!S_ISREG(before.st_mode)) return Status::Refused("import: v1 path " + std::string(rel) + " is not a regular file");
     const int raw = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (raw < 0) return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
-    Fd fd(raw);
+    Fd opened(raw);
     struct stat st{};
-    if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
+    if (::fstat(opened.get(), &st) != 0) {
+        return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
+    }
     if (!S_ISREG(st.st_mode) || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
         return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " changed while it was opened",
                                             "run the import again");
     }
-    // The length at the open: what a running v1 appends from here on is not part of this read.
-    const std::uint64_t length = std::min<std::uint64_t>(static_cast<std::uint64_t>(st.st_size), limit);
-    nexus::core::crypto::Sha256Stream sum;
-    std::string buf(static_cast<std::size_t>(std::min<std::uint64_t>(kV1StreamPiece, length)), '\0');
-    std::uint64_t done = 0;
-    while (done < length) {
-        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(buf.size(), length - done));
-        const ssize_t got = ::read(fd.get(), buf.data(), want);
-        if (got < 0) {
-            if (errno == EINTR) continue;
-            return Status::IoError("import: read " + std::string(rel) + ": " + errno_text(errno));
-        }
-        if (got == 0) {
-            return Status::ConcurrentV1Mutation("import: v1 file " + std::string(rel) + " ended at " +
-                                                    std::to_string(done) + " of the " + std::to_string(length) +
-                                                    " bytes it had when opened: it was cut while it was read",
-                                                "run the import again");
-        }
-        const std::string_view chunk(buf.data(), static_cast<std::size_t>(got));
-        sum.update(chunk);
-        done += static_cast<std::uint64_t>(got);
-        if (const Status s2 = piece(chunk); !s2.ok()) return s2;
-    }
+    fd = opened.release();
     exists = true;
-    reads_.push_back(V1ReadRecord{std::string(rel), done, sum.finish_hex()});
     return Status::Ok();
 #endif
+}
+
+Status V1Source::stream_file(std::string_view rel, const std::function<Status(std::string_view)>& piece, bool& exists,
+                             std::uint64_t limit, V1Growth growth) {
+    exists = false;
+#if defined(_WIN32)
+    (void)rel;
+    (void)piece;
+    (void)limit;
+    (void)growth;
+    return Status::Refused("import: not built for Windows");
+#else
+    // After the snapshot: only a file read before, no further than then.
+    const FileSeen* before = nullptr;
+    if (sealed_) {
+        for (const auto& f : files_seen_) {
+            if (f.rel == rel && f.exists) {
+                before = &f;
+                break;
+            }
+        }
+        if (before == nullptr) {
+            return Status::Refused("import: v1 file " + std::string(rel) +
+                                   " was not read before the snapshot was taken; a kind reads in read() every v1 "
+                                   "file it needs");
+        }
+    }
+    if (before != nullptr) {
+        // From the file held open since it was read: what v1 has done to the path since does not matter.
+        std::string sha;
+        const std::uint64_t length = std::min(limit, before->length);
+        if (const Status pumped = pump(before->pin, rel, length, piece, sha); !pumped.ok()) return pumped;
+        if (length == before->length && sha != before->sha256) {
+            return Status::ConcurrentV1Mutation("import: v1 changed " + std::string(rel) + " in place during the import",
+                                                "remove the new directory and run the import again");
+        }
+        exists = true;
+        reads_.push_back(V1ReadRecord{std::string(rel), length, sha});
+        return Status::Ok();
+    }
+    int raw = -1;
+    if (const Status st = open_leaf(rel, raw, exists); !st.ok()) return st;
+    if (!exists) {
+        FileSeen seen;
+        seen.rel = std::string(rel);
+        files_seen_.push_back(std::move(seen));
+        return Status::Ok();
+    }
+    Fd fd(raw);
+    struct stat st{};
+    if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
+    FileSeen seen;
+    seen.rel = std::string(rel);
+    seen.exists = true;
+    seen.growth = growth;
+    seen.dev = static_cast<std::uint64_t>(st.st_dev);
+    seen.ino = static_cast<std::uint64_t>(st.st_ino);
+    seen.size = static_cast<std::uint64_t>(st.st_size);
+    seen.mtime_ns = mtime_ns_of(st);
+    seen.ctime_ns = ctime_ns_of(st);
+    // The length at the open: what a running v1 appends from here on is not part of this read.
+    const std::uint64_t length = std::min<std::uint64_t>(seen.size, limit);
+    if (const Status pumped = pump(fd.get(), rel, length, piece, seen.sha256); !pumped.ok()) return pumped;
+    seen.length = length;
+    reads_.push_back(V1ReadRecord{std::string(rel), length, seen.sha256});
+    seen.pin = fd.release();
+    files_seen_.push_back(std::move(seen));
+    return Status::Ok();
+#endif
+}
+
+Status V1Source::check_file(const FileSeen& seen, bool& same) const {
+    same = false;
+#if defined(_WIN32)
+    (void)seen;
+    return Status::Refused("import: not built for Windows");
+#else
+    int raw = -1;
+    bool exists = false;
+    const Status opened = open_leaf(seen.rel, raw, exists);
+    if (opened.code == StatusCode::Refused || opened.code == StatusCode::ConcurrentV1Mutation) {
+        return Status::Ok();  // now a link, not a file, or replaced as it was opened: changed
+    }
+    if (!opened.ok()) return opened;
+    if (!exists || !seen.exists) {
+        same = exists == seen.exists;
+        return Status::Ok();
+    }
+    Fd fd(raw);
+    struct stat st{};
+    if (::fstat(fd.get(), &st) != 0) return Status::IoError("import: fstat " + seen.rel + ": " + errno_text(errno));
+    if (static_cast<std::uint64_t>(st.st_dev) != seen.dev || static_cast<std::uint64_t>(st.st_ino) != seen.ino) {
+        return Status::Ok();
+    }
+    const std::uint64_t size = static_cast<std::uint64_t>(st.st_size);
+    if (seen.growth == V1Growth::Replaced) {
+        same = size == seen.size && mtime_ns_of(st) == seen.mtime_ns && ctime_ns_of(st) == seen.ctime_ns;
+        return Status::Ok();
+    }
+    if (size < seen.length) return Status::Ok();
+    std::string sha;
+    const Status pumped = pump(fd.get(), seen.rel, seen.length, nullptr, sha);
+    if (pumped.code == StatusCode::ConcurrentV1Mutation) return Status::Ok();
+    if (!pumped.ok()) return pumped;
+    same = sha == seen.sha256;
+    return Status::Ok();
+#endif
+}
+
+Status V1Source::verify(std::string& changed) {
+    changed.clear();
+    for (const auto& f : files_seen_) {
+        bool same = false;
+        if (const Status st = check_file(f, same); !st.ok()) return st;
+        if (!same) {
+            changed = f.rel;
+            return Status::Ok();
+        }
+    }
+    for (const auto& d : dirs_seen_) {
+        std::vector<V1DirEntry> now;
+        bool exists = false;
+        const Status st = list_entries(d.rel, now, exists);
+        if (!st.ok() && st.code != StatusCode::Refused && st.code != StatusCode::ConcurrentV1Mutation) return st;
+        bool same = st.ok() && exists == d.exists && now.size() == d.entries.size();
+#if !defined(_WIN32)
+        if (same && exists) {
+            int raw = -1;
+            bool there = false;
+            if (const Status opened = open_dir_at(d.rel, raw, there); !opened.ok() && opened.code != StatusCode::Refused) {
+                return opened;
+            }
+            Fd dir(raw);
+            struct stat now_st{};
+            same = there && ::fstat(dir.get(), &now_st) == 0 &&
+                   static_cast<std::uint64_t>(now_st.st_dev) == d.dev &&
+                   static_cast<std::uint64_t>(now_st.st_ino) == d.ino && mtime_ns_of(now_st) == d.mtime_ns &&
+                   ctime_ns_of(now_st) == d.ctime_ns;
+        }
+#endif
+        for (std::size_t i = 0; same && i < now.size(); ++i) {
+            same = now[i].name == d.entries[i].name && now[i].type == d.entries[i].type;
+        }
+        if (!same) {
+            changed = d.rel.empty() ? std::string(".") : d.rel;
+            return Status::Ok();
+        }
+    }
+#if !defined(_WIN32)
+    for (const auto& l : links_) {
+        int parent_raw = -1;
+        std::string leaf;
+        bool parent_exists = false;
+        const Status st = open_parent(l.rel_path, parent_raw, leaf, parent_exists);
+        if (!st.ok() && st.code != StatusCode::Refused) return st;
+        bool same = false;
+        if (st.ok() && parent_exists) {
+            Fd parent(parent_raw);
+            std::string target(l.target.size() + 2, '\0');
+            const ssize_t n = ::readlinkat(parent.get(), leaf.c_str(), target.data(), target.size());
+            same = n >= 0 && static_cast<std::size_t>(n) == l.target.size() &&
+                   target.compare(0, l.target.size(), l.target) == 0;
+        }
+        if (!same) {
+            changed = l.rel_path;
+            return Status::Ok();
+        }
+    }
+#endif
+    return Status::Ok();
 }
 
 Status V1Source::open_dir_parts(const std::vector<std::string>& parts, int& dir_fd, bool& exists) const {
@@ -608,6 +808,10 @@ Status V1Source::resolve(std::string_view rel, std::string& out, bool& exists) {
     (void)rel;
     return Status::Refused("import: not built for Windows");
 #else
+    if (sealed_) {
+        return Status::Refused("import: v1 path " + std::string(rel) +
+                               " resolved after the snapshot was taken; a kind resolves links in read()");
+    }
     std::vector<std::string> start;
     if (!split_rel(rel, start) || start.empty()) {
         return Status::Refused("import: refusing v1 path \"" + std::string(rel) + "\"");
@@ -696,7 +900,74 @@ Status V1Source::resolve(std::string_view rel, std::string& out, bool& exists) {
 #endif
 }
 
+Status V1Source::open_dir_at(std::string_view rel, int& fd, bool& exists) const {
+    fd = -1;
+    exists = false;
+#if defined(_WIN32)
+    (void)rel;
+    return Status::Refused("import: not built for Windows");
+#else
+    if (rel.empty()) {
+        fd = ::openat(root_fd_, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) return Status::IoError("import: open v1 directory: " + errno_text(errno));
+        exists = true;
+        return Status::Ok();
+    }
+    int parent_raw = -1;
+    std::string leaf;
+    bool parent_exists = false;
+    if (const Status st = open_parent(rel, parent_raw, leaf, parent_exists); !st.ok()) return st;
+    if (!parent_exists) return Status::Ok();
+    Fd parent(parent_raw);
+    fd = ::openat(parent.get(), leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) return Status::Ok();
+        if (errno == ELOOP || errno == ENOTDIR) {
+            return Status::Refused("import: v1 path " + std::string(rel) + " is not a directory");
+        }
+        return Status::IoError("import: open " + std::string(rel) + ": " + errno_text(errno));
+    }
+    exists = true;
+    return Status::Ok();
+#endif
+}
+
 Status V1Source::list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists) {
+    if (sealed_) {
+        return Status::Refused("import: v1 directory " + std::string(rel) +
+                               " listed after the snapshot was taken; a kind lists directories in read()");
+    }
+    // The directory is opened first and held: a listing taken after it opened is of this directory or newer.
+    DirSeen seen;
+    seen.rel = std::string(rel);
+#if !defined(_WIN32)
+    if (const Status st = open_dir_at(rel, seen.pin, seen.exists); !st.ok()) return st;
+    if (seen.exists) {
+        struct stat st{};
+        if (::fstat(seen.pin, &st) != 0) {
+            const Status failed = Status::IoError("import: fstat " + std::string(rel) + ": " + errno_text(errno));
+            ::close(seen.pin);
+            return failed;
+        }
+        seen.dev = static_cast<std::uint64_t>(st.st_dev);
+        seen.ino = static_cast<std::uint64_t>(st.st_ino);
+        seen.mtime_ns = mtime_ns_of(st);
+        seen.ctime_ns = ctime_ns_of(st);
+    }
+#endif
+    const Status listed = list_entries(rel, out, exists);
+    if (!listed.ok()) {
+#if !defined(_WIN32)
+        if (seen.pin >= 0) ::close(seen.pin);
+#endif
+        return listed;
+    }
+    seen.entries = out;
+    dirs_seen_.push_back(std::move(seen));
+    return Status::Ok();
+}
+
+Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists) const {
     out.clear();
     exists = false;
 #if defined(_WIN32)
@@ -725,7 +996,8 @@ Status V1Source::list_dir(std::string_view rel, std::vector<V1DirEntry>& out, bo
         Fd opened(raw);
         struct stat st{};
         if (::fstat(opened.get(), &st) != 0 || st.st_dev != before.st_dev || st.st_ino != before.st_ino) {
-            return Status::Refused("import: v1 directory " + std::string(rel) + " changed while it was opened");
+            return Status::ConcurrentV1Mutation("import: v1 directory " + std::string(rel) + " changed while it was opened",
+                                                "run the import again");
         }
         std::swap(dir, opened);
     }
@@ -981,13 +1253,67 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
         }
     }
 
-    // Read every kind first: bad v1 data refuses with --to untouched.
-    for (auto& k : *kinds) {
-        if (const Status st = k->read(*v1); !st.ok()) {
-            tell(opts.observer, "refuse");
-            return st;
+    // Read every kind first: bad v1 data refuses with --to untouched. Then the snapshot: v1 may still be running, so
+    // the run checks that v1 still holds everything this read of it read (V1Source::verify). Every item was read
+    // before the check began and found unchanged when the check reached it, so at the moment the check began v1 held
+    // all of it at once: each file as read (an append-only file with what was read as its start). If v1 changed
+    // something, every kind reads again, from a fresh look at v1. No copy is made: v1 replaces its files by rename
+    // and otherwise only appends (V1Growth), so a file found unchanged is the file that was read.
+    const int attempts = opts.snapshot_attempts < 1 ? 1 : opts.snapshot_attempts;
+    for (int attempt = 1;; ++attempt) {
+        if (attempt > 1) {
+            std::unique_ptr<V1Source> again;
+            if (const Status st = V1Source::open(opts.from, again); !st.ok()) {
+                tell(opts.observer, "refuse");
+                return st;
+            }
+            struct stat again_st{};
+            if (::fstat(again->root_fd(), &again_st) != 0 || again_st.st_dev != v1_st.st_dev ||
+                again_st.st_ino != v1_st.st_ino || again->root() != report.from) {
+                tell(opts.observer, "refuse");
+                return Status::Refused("import: --from " + opts.from + " is now " + again->root() + ", not " +
+                                       report.from + " as when the import began");
+            }
+            v1 = std::move(again);
         }
+        std::string changed;
+        for (auto& k : *kinds) {
+            const Status st = k->read(*v1);
+            if (st.code == StatusCode::ConcurrentV1Mutation) {
+                changed = st.message;  // a file cut while it was read
+                break;
+            }
+            if (!st.ok()) {
+                // Bad v1 data, or files read at different moments that do not agree (an AI read before v1 changed
+                // ais.json, its account after): only a refusal from what v1 held at one moment stands.
+                if (const Status checked = v1->verify(changed); !checked.ok()) {
+                    tell(opts.observer, "refuse");
+                    return checked;
+                }
+                if (!changed.empty()) break;
+                tell(opts.observer, "refuse");
+                return st;
+            }
+            tell(opts.observer, "read_kind", k->name());
+        }
+        if (changed.empty()) {
+            if (const Status st = v1->verify(changed); !st.ok()) {
+                tell(opts.observer, "refuse");
+                return st;
+            }
+        }
+        if (changed.empty()) break;
+        if (attempt >= attempts) {
+            tell(opts.observer, "refuse");
+            return Status::ConcurrentV1Mutation("import: v1 changed what the import read (last: " + changed +
+                                                    ") during each of " + std::to_string(attempts) +
+                                                    " reads of it; nothing was written",
+                                                "run the import again, or when v1 is quieter");
+        }
+        tell(opts.observer, "v1_changed", changed);
     }
+    v1->seal();
+    tell(opts.observer, "verified");
 
     // Pin --to: made (if absent) and opened through the descriptor of its parent, O_DIRECTORY | O_NOFOLLOW, once.
     // Another run making it first is fine here: the emptiness check and the exclusive marker decide between them.

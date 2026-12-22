@@ -106,6 +106,12 @@ file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_real_test)
 add_test(NAME app_migration_importer_real_test COMMAND app_migration_importer_real_test
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_real_test)
 set_tests_properties(app_migration_importer_real_test PROPERTIES LABELS unit TIMEOUT 60)
+target_link_libraries(app_migration_importer_real_test PRIVATE Threads::Threads)
+# A thread plays a v1 that is still running, replacing its roster while imports run (bounded by counts, not time).
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_running_v1)
+add_test(NAME app_migration_importer_running_v1 COMMAND app_migration_importer_real_test --functional
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_running_v1)
+set_tests_properties(app_migration_importer_running_v1 PROPERTIES LABELS functional TIMEOUT 120)
 
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)

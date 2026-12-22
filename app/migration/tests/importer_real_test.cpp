@@ -17,13 +17,33 @@
 //   house_large                 a house file of many pieces carries every record, the unfinished last line left out
 //   house_appended_during_run   v1 appends to a house file between the importer's read and its write: the import
 //                               carries what it read and counts it the same
-//   house_rewritten_during_run  v1 changes a house file in place between read and write: the run fails, --to stays
-//                               marked in progress, and the engine's gate refuses it
+//   house_rewritten_during_run  v1 changes a house file in place after the importer read it: the snapshot's check
+//                               sees it, every kind reads again, and the import carries the new bytes
+//   changed_after_snapshot      v1 changes a house file after the snapshot is taken, before it is carried: the run
+//                               fails, --to stays marked in progress, and the engine's gate refuses it
+//   verify_each_change          V1Source::verify sees a file replaced by rename (same bytes), touched, grown when
+//                               v1 replaces it, cut or rewritten when v1 appends to it, made where it was missing,
+//                               removed, a directory's new entry and a link's new target; and not an append
+//   sealed_reads                after the snapshot: a file not read before, a listing and a link are refused; a file
+//                               read before is read no further than then, as it was then if v1 replaced it since, and
+//                               a change in place is a change
+//   snapshot_rereads            v1 replaces ais.json, adds a round, switches its current build or makes the roster
+//                               after the importer read past them: read again, and the import carries what v1 then held
+//   snapshot_refusal_rereads    files read at different moments that do not agree (an AI's account renamed between
+//                               the two roster files): read again, never refused for a mix v1 never held
+//   snapshot_gives_up           a v1 that changes under every read: refused after snapshot_attempts reads, --to
+//                               never made
+//   friends_json                a server directory not started since the AIs file's rename keeps friends.json: it is
+//                               read in ais.json's place and written as ais.json
+//   running_v1 (functional)     a thread plays v1 replacing its roster again and again while imports run: each import
+//                               is either complete with one whole version of the roster, or refused with nothing
+//                               written; never a mix
 //   real_shaped_v1              a whole v1.0.80-shaped tree, with a FIFO where server.sock is and a dangling `.current-`
 //                               link a switch left: it imports complete, reads none of them, and v1 is unchanged
 //
 // No real time, no network, no sockets: everything lives in a directory made under the test's own working directory.
 #include "../importer.h"
+#include "../v1_json.h"
 #include "../v1_parsers.h"
 
 #include "../../store/fs.h"
@@ -39,6 +59,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <atomic>
+#include <cstring>
+#include <thread>
 
 #include <fcntl.h>
 #include <limits.h>
@@ -156,13 +180,39 @@ const KindTally* kind_of(const ImportReport& rep, const std::string& name) {
     return nullptr;
 }
 
+// Counts a run's steps, and acts at one of them.
+class Steps final : public ImportObserver {
+public:
+    void on_step(std::string_view step, std::string_view kind) override {
+        seen.push_back(std::string(step) + (kind.empty() ? "" : " " + std::string(kind)));
+        if (at && step == at_step) at();
+    }
+    std::size_t count(const std::string& step) const {
+        return static_cast<std::size_t>(std::count_if(seen.begin(), seen.end(), [&](const std::string& s) {
+            return s == step || s.rfind(step + " ", 0) == 0;
+        }));
+    }
+    std::vector<std::string> seen;
+    std::string at_step;
+    std::function<void()> at;
+};
+
 Status import(const std::string& from, const std::string& to, ImportReport& rep,
-              std::vector<std::unique_ptr<ImportKind>>* kinds = nullptr) {
+              std::vector<std::unique_ptr<ImportKind>>* kinds = nullptr, ImportObserver* observer = nullptr,
+              int attempts = kImportSnapshotAttempts) {
     ImportOptions o;
     o.from = from;
     o.to = to;
     o.kinds = kinds;
+    o.observer = observer;
+    o.snapshot_attempts = attempts;
     return run_import(o, rep);
+}
+
+// As v1 writes a whole file: a new file beside it, renamed over it.
+void replace(const std::string& path, const std::string& bytes) {
+    put(path + ".tmp", bytes);
+    fs::rename(path + ".tmp", path);
 }
 
 bool read_listed(const ImportReport& rep, const std::string& rel) {
@@ -554,25 +604,391 @@ void house_rewritten_during_run() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
     put(v1 + "/house/edges", kEdgesHead + kEdgeRec);
+    std::string other = kEdgesHead + kEdgeRec;
+    other[kEdgesHead.size()] = 'K';
     std::vector<std::unique_ptr<ImportKind>> kinds;
     kinds.push_back(make_house_kind());
     kinds.push_back(std::make_unique<V1Writer>([&] {
-        // Same length, other bytes: only the checksum can tell.
+        // Same length, other bytes, in place: only the bytes themselves can tell.
+        const int fd = ::open((v1 + "/house/edges").c_str(), O_WRONLY | O_CLOEXEC);
+        check(fd >= 0 && ::pwrite(fd, other.data(), other.size(), 0) == static_cast<ssize_t>(other.size()),
+              "the test rewrites edges in place");
+        if (fd >= 0) ::close(fd);
+    }));
+    Steps steps;
+    ImportReport rep;
+    const Status st = import(v1, to, rep, &kinds, &steps);
+    check(st.ok(), "a house file rewritten after it was read is read again: " + st.message);
+    check(steps.count("v1_changed") == 1, "the snapshot's check saw the change once");
+    check(slurp(to + "/house/edges") == other, "the import carries the bytes v1 held when the snapshot was taken");
+}
+
+void changed_after_snapshot() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    put(v1 + "/house/edges", kEdgesHead + kEdgeRec);
+    Steps steps;
+    steps.at_step = "verified";
+    steps.at = [&] {
         std::string other = kEdgesHead + kEdgeRec;
         other[kEdgesHead.size()] = 'K';
         const int fd = ::open((v1 + "/house/edges").c_str(), O_WRONLY | O_CLOEXEC);
         check(fd >= 0 && ::pwrite(fd, other.data(), other.size(), 0) == static_cast<ssize_t>(other.size()),
               "the test rewrites edges in place");
         if (fd >= 0) ::close(fd);
-    }));
+    };
     ImportReport rep;
-    const Status st = import(v1, to, rep, &kinds);
-    check(st.code == StatusCode::ConcurrentV1Mutation, "a house file rewritten during the run fails the run: " +
+    const Status st = import(v1, to, rep, nullptr, &steps);
+    check(st.code == StatusCode::ConcurrentV1Mutation, "a house file rewritten after the snapshot fails the run: " +
                                                           std::string(status_code_name(st.code)) + " " + st.message);
     ImportState s = ImportState::NotStarted;
     auto os = nexus::app::store::make_os_fs();
     check(import_state_of(*os, to, s).ok() && s == ImportState::InProgress, "--to stays marked in progress");
     check(!check_state_dir_openable(to).ok(), "and the engine's gate refuses it");
+}
+
+// ---- The snapshot ----
+
+// Reads `rel` whole as `growth`; true when it was there.
+bool take(V1Source& v1, const std::string& rel, V1Growth growth = V1Growth::Replaced) {
+    bool exists = false;
+    const Status st = v1.stream_file(rel, [](std::string_view) { return Status::Ok(); }, exists, kV1WholeFile, growth);
+    check(st.ok(), "reads " + rel + ": " + st.message);
+    return exists;
+}
+
+std::string changed_in(V1Source& v1) {
+    std::string changed;
+    const Status st = v1.verify(changed);
+    check(st.ok(), "verify runs: " + st.message);
+    return changed;
+}
+
+void verify_each_change() {
+    TempDir t;
+    const std::string v1dir = t.path + "/v1";
+    auto fresh = [&](const std::function<void(V1Source&)>& read, const std::function<void()>& change,
+                     const std::string& want, const std::string& what) {
+        fs::remove_all(v1dir);
+        put(v1dir + "/a.json", "{\"a\":1}\n");
+        put(v1dir + "/log", "record 1\nrecord 2\n");
+        put(v1dir + "/dir/x", "x\n");
+        fs::create_symlink("dir", v1dir + "/link");
+        auto v1 = open_v1(v1dir);
+        if (!v1) return;
+        read(*v1);
+        check(changed_in(*v1).empty(), what + ": nothing changed before the change");
+        change();
+        check(changed_in(*v1) == want, what + ": verify names " + want + " (got \"" + changed_in(*v1) + "\")");
+    };
+    const auto read_a = [&](V1Source& v1) { take(v1, "a.json"); };
+    const auto read_log = [&](V1Source& v1) { take(v1, "log", V1Growth::Appends); };
+    fresh(read_a, [&] { replace(v1dir + "/a.json", "{\"a\":1}\n"); }, "a.json", "replaced by rename, same bytes");
+    fresh(read_a, [&] { append(v1dir + "/a.json", " "); }, "a.json", "a replaced-whole file grown in place");
+    fresh(read_a, [&] {
+        struct timespec times[2] = {{0, UTIME_OMIT}, {1234567, 0}};
+        check(::utimensat(AT_FDCWD, (v1dir + "/a.json").c_str(), times, 0) == 0, "the test sets a.json's time");
+    }, "a.json", "touched");
+    fresh(read_a, [&] { fs::remove(v1dir + "/a.json"); }, "a.json", "removed");
+    fresh(read_log, [&] { append(v1dir + "/log", "record 3\n"); }, "", "an append to an append-only file");
+    fresh([&](V1Source& v1) {
+        std::string out;
+        bool exists = false;
+        check(v1.read_file("log", out, exists, V1Growth::Appends).ok() && exists, "read_file reads log as appended");
+    }, [&] { append(v1dir + "/log", "record 3\n"); }, "", "an append to a file read_file read as append-only");
+    fresh(read_log, [&] { check(::truncate((v1dir + "/log").c_str(), 4) == 0, "the test cuts log"); }, "log",
+          "an append-only file cut");
+    fresh(read_log, [&] {
+        const int fd = ::open((v1dir + "/log").c_str(), O_WRONLY | O_CLOEXEC);
+        check(fd >= 0 && ::pwrite(fd, "R", 1, 0) == 1, "the test rewrites log in place");
+        if (fd >= 0) ::close(fd);
+    }, "log", "an append-only file rewritten in place");
+    fresh([&](V1Source& v1) { check(!take(v1, "new.json"), "new.json is not there yet"); },
+          [&] { put(v1dir + "/new.json", "{}\n"); }, "new.json", "a missing file made");
+    fresh([&](V1Source& v1) {
+        std::vector<V1DirEntry> e;
+        bool exists = false;
+        check(v1.list_dir("dir", e, exists).ok() && exists && e.size() == 1, "dir lists");
+    }, [&] { put(v1dir + "/dir/y", "y\n"); }, "dir", "a directory's new entry");
+    fresh([&](V1Source& v1) {
+        std::string out;
+        bool exists = false;
+        check(v1.resolve("link", out, exists).ok() && out == "dir", "link resolves");
+    }, [&] {
+        fs::create_directories(v1dir + "/dir2");
+        fs::create_symlink("dir2", v1dir + "/link.new");
+        fs::rename(v1dir + "/link.new", v1dir + "/link");
+    }, "link", "a link given a new target");
+    fresh(read_a, [&] {
+        fs::remove(v1dir + "/a.json");
+        fs::create_symlink("dir/x", v1dir + "/a.json");
+    }, "a.json", "a file replaced by a link");
+}
+
+void sealed_reads() {
+    TempDir t;
+    const std::string v1dir = t.path + "/v1";
+    put(v1dir + "/a.json", "{\"a\":1}\n");
+    put(v1dir + "/b.json", "{\"b\":1}\n");
+    put(v1dir + "/log", "record 1\n");
+    fs::create_directories(v1dir + "/dir");
+    auto v1 = open_v1(v1dir);
+    if (!v1) return;
+    take(*v1, "a.json");
+    take(*v1, "log", V1Growth::Appends);
+    check(changed_in(*v1).empty(), "nothing changed");
+    v1->seal();
+    std::string out;
+    bool exists = false;
+    check(v1->read_file("b.json", out, exists).code == StatusCode::Refused, "a file not read before is refused");
+    std::vector<V1DirEntry> e;
+    check(v1->list_dir("dir", e, exists).code == StatusCode::Refused, "a listing is refused");
+    check(v1->resolve("dir", out, exists).code == StatusCode::Refused, "a link is refused");
+    append(v1dir + "/log", "record 2\n");
+    check(v1->read_file("log", out, exists).ok() && out == "record 1\n", "a file read before is read no further");
+    replace(v1dir + "/a.json", "{\"a\":2}\n");
+    check(v1->read_file("a.json", out, exists).ok() && out == "{\"a\":1}\n",
+          "a file v1 replaced after the snapshot is read as it was in the snapshot (from the file held open)");
+    const int fd = ::open((v1dir + "/log").c_str(), O_WRONLY | O_CLOEXEC);
+    check(fd >= 0 && ::pwrite(fd, "R", 1, 0) == 1, "the test rewrites log in place");
+    if (fd >= 0) ::close(fd);
+    check(v1->read_file("log", out, exists).code == StatusCode::ConcurrentV1Mutation,
+          "a file v1 changed in place after the snapshot is a change");
+}
+
+void snapshot_rereads() {
+    TempDir t;
+    {
+        // ais.json replaced (an AI added) after the roster read it.
+        const std::string v1 = t.path + "/a", to = t.path + "/a2";
+        put(v1 + "/nexus-config/accounts.json",
+            "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\"}]}\n");
+        put(v1 + "/nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"]}]}\n");
+        const std::string two = "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"]},"
+                                "{\"name\":\"birch\",\"accounts\":[\"acct-north\"]}]}\n";
+        Steps steps;
+        steps.at_step = "read_kind";
+        bool done = false;
+        steps.at = [&] {
+            if (done || steps.seen.back() != "read_kind roster") return;
+            replace(v1 + "/nexus-config/ais.json", two);
+            done = true;
+        };
+        ImportReport rep;
+        const Status st = import(v1, to, rep, nullptr, &steps);
+        check(st.ok(), "an import while v1 replaces ais.json completes: " + st.message);
+        check(steps.count("v1_changed") == 1, "after one more read");
+        check(slurp(to + "/nexus-config/ais.json") == two, "and carries the ais.json v1 then held");
+        check(kind_of(rep, "roster") != nullptr && kind_of(rep, "roster")->count == 2, "with both AIs");
+    }
+    {
+        // A round added to house/asked after the house was read.
+        const std::string v1 = t.path + "/b", to = t.path + "/b2";
+        make_house(v1);
+        Steps steps;
+        steps.at_step = "read_kind";
+        bool done = false;
+        steps.at = [&] {
+            if (done || steps.seen.back() != "read_kind house") return;
+            put(v1 + "/house/asked/2026-12-08", kRound);
+            done = true;
+        };
+        ImportReport rep;
+        check(import(v1, to, rep, nullptr, &steps).ok(), "an import while v1 starts a round completes");
+        check(steps.count("v1_changed") == 1 && slurp(to + "/house/asked/2026-12-08") == kRound,
+              "after one more read, with the new round");
+    }
+    {
+        // v1 switches its current build after the build kind followed `current`.
+        const std::string v1 = t.path + "/c", to = t.path + "/c2";
+        make_builds(v1);
+        Steps steps;
+        steps.at_step = "read_kind";
+        bool done = false;
+        steps.at = [&] {
+            if (done || steps.seen.back() != "read_kind v1_build") return;
+            const std::string pair = "pair-" + kPrev + "-" + kBuild;
+            fs::create_directories(v1 + "/builds/" + pair);
+            fs::create_symlink("../" + kPrev, v1 + "/builds/" + pair + "/current");
+            fs::create_symlink(pair, v1 + "/builds/.active-1");
+            fs::rename(v1 + "/builds/.active-1", v1 + "/builds/active");
+            done = true;
+        };
+        ImportReport rep;
+        check(import(v1, to, rep, nullptr, &steps).ok(), "an import while v1 switches builds completes");
+        check(steps.count("v1_changed") == 1, "after one more read");
+        check(std::any_of(rep.v1_reads.begin(), rep.v1_reads.end(),
+                          [&](const V1ReadRecord& r) { return r.rel_path == "builds/" + kPrev + "/formats"; }),
+              "and names the build v1 switched to");
+    }
+    {
+        // The roster made after the importer found it missing.
+        const std::string v1 = t.path + "/d", to = t.path + "/d2";
+        fs::create_directories(v1);
+        Steps steps;
+        steps.at_step = "read_kind";
+        bool done = false;
+        steps.at = [&] {
+            if (done || steps.seen.back() != "read_kind roster") return;
+            put(v1 + "/nexus-config/accounts.json",
+                "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\"}]}\n");
+            put(v1 + "/nexus-config/ais.json",
+                "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"]}]}\n");
+            done = true;
+        };
+        ImportReport rep;
+        check(import(v1, to, rep, nullptr, &steps).ok(), "an import while v1 writes its first roster completes");
+        check(kind_of(rep, "roster") != nullptr && kind_of(rep, "roster")->count == 1, "and carries it");
+    }
+}
+
+// The roster as two versions whose files only agree with each other: each AI names its own version's account.
+std::string accounts_v(char v) {
+    return std::string("{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-") + v +
+           "\",\"provider\":\"claude\"}]}\n";
+}
+std::string ais_v(char v) {
+    return std::string("{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-") + v + "\"]}]}\n";
+}
+
+// A roster read as the roster kind reads it, with v1 acting between its read of accounts.json and of ais.json.
+class MixedRead final : public ImportKind {
+public:
+    explicit MixedRead(std::function<void()> act) : act_(std::move(act)) {}
+    std::string_view name() const noexcept override { return "mixed"; }
+    Status read(V1Source& v1) override {
+        // Read accounts.json, let v1 move to version b, then read ais.json: a mix v1 never held.
+        std::string accounts;
+        std::string ais;
+        bool exists = false;
+        if (const Status st = v1.read_file("nexus-config/accounts.json", accounts, exists); !st.ok()) return st;
+        act_();
+        if (const Status st = v1.read_file("nexus-config/ais.json", ais, exists); !st.ok()) return st;
+        V1Registry reg;
+        if (const Status st = parse_v1_accounts_json(accounts, reg); !st.ok()) return st;
+        if (const Status st = parse_v1_ais_json(ais, reg); !st.ok()) return st;
+        if (const Status st = validate_v1_registry(reg, ""); !st.ok()) return Status::Refused(st.message);
+        accounts_ = accounts;
+        return Status::Ok();
+    }
+    Status write(V1Source&, ImportSink&) override { return Status::Ok(); }
+    KindTally tally() const override { return {1, sha256_hex_str(accounts_)}; }
+
+private:
+    std::function<void()> act_;
+    std::string accounts_;
+};
+
+void snapshot_refusal_rereads() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    put(v1 + "/nexus-config/accounts.json", accounts_v('a'));
+    put(v1 + "/nexus-config/ais.json", ais_v('a'));
+    int acts = 0;
+    std::vector<std::unique_ptr<ImportKind>> kinds;
+    kinds.push_back(std::make_unique<MixedRead>([&] {
+        if (acts++ > 0) return;  // v1 moves to version b once
+        replace(v1 + "/nexus-config/accounts.json", accounts_v('b'));
+        replace(v1 + "/nexus-config/ais.json", ais_v('b'));
+    }));
+    Steps steps;
+    ImportReport rep;
+    const Status st = import(v1, to, rep, &kinds, &steps);
+    check(st.ok(), "a refusal over a mix v1 never held is read again, and then imports: " + st.message);
+    check(steps.count("v1_changed") == 1 && steps.count("refuse") == 0, "after one more read, never refused");
+    check(kind_of(rep, "mixed") != nullptr && kind_of(rep, "mixed")->sha256 == sha256_hex_str(accounts_v('b')),
+          "and carries version b whole");
+
+    // The same refusal with v1 unchanged stands.
+    put(v1 + "/nexus-config/ais.json", ais_v('z'));
+    std::vector<std::unique_ptr<ImportKind>> again;
+    again.push_back(std::make_unique<MixedRead>([] {}));
+    ImportReport rep2;
+    check(import(v1, t.path + "/v2-bad", rep2, &again).code == StatusCode::Refused,
+          "a roster that does not agree with itself, v1 unchanged, is refused");
+    check(!fs::exists(t.path + "/v2-bad"), "and --to is never made");
+}
+
+void snapshot_gives_up() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    put(v1 + "/nexus-config/accounts.json", accounts_v('a'));
+    put(v1 + "/nexus-config/ais.json", ais_v('a'));
+    Steps steps;
+    steps.at_step = "read_kind";
+    steps.at = [&] {
+        if (steps.seen.back() == "read_kind roster") replace(v1 + "/nexus-config/ais.json", ais_v('a'));
+    };
+    ImportReport rep;
+    const Status st = import(v1, to, rep, nullptr, &steps, 2);
+    check(st.code == StatusCode::ConcurrentV1Mutation, "a v1 that changes under every read is refused: " +
+                                                          std::string(status_code_name(st.code)) + " " + st.message);
+    check(steps.count("v1_changed") == 1 && steps.count("refuse") == 1 && steps.count("start") == 0,
+          "after the reads it was given, with nothing written");
+    check(!fs::exists(to), "and --to is never made");
+}
+
+void friends_json() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    const std::string friends =
+        "{\"version\":2,\"friends\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"]}]}\n";
+    put(v1 + "/nexus-config/accounts.json",
+        "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\"}]}\n");
+    put(v1 + "/nexus-config/friends.json", friends);
+    ImportReport rep;
+    const Status st = import(v1, to, rep);
+    check(st.ok(), "a roster still in friends.json imports: " + st.message);
+    check(slurp(to + "/nexus-config/ais.json") == friends, "friends.json is written as ais.json, byte for byte");
+    check(!fs::exists(to + "/nexus-config/friends.json"), "and not under its old name");
+    check(kind_of(rep, "roster") != nullptr && kind_of(rep, "roster")->count == 1, "with its AI counted");
+}
+
+// Functional: a thread plays v1, replacing its roster (both files, each by rename) between two versions again and
+// again while imports run. Each import must be either complete with one whole version, or refused with nothing written.
+// Bounded by counts, not time: the writer makes a fixed number of changes, and the imports a fixed number of runs.
+void running_v1() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    put(v1 + "/nexus-config/accounts.json", accounts_v('a'));
+    put(v1 + "/nexus-config/ais.json", ais_v('a'));
+    make_house(v1);
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        for (int i = 0; i < 20000 && !stop.load(); ++i) {
+            const char v = (i % 2 == 0) ? 'b' : 'a';
+            replace(v1 + "/nexus-config/accounts.json", accounts_v(v));
+            replace(v1 + "/nexus-config/ais.json", ais_v(v));
+            append(v1 + "/house/turns", "kind=ok\tai=alder\tbuild=x\tat=" + std::to_string(i) + "\n");
+            // Room between changes, as a real v1 leaves (counted, never timed): some reads then see none.
+            for (int y = 0; y < 500 && !stop.load(); ++y) std::this_thread::yield();
+        }
+    });
+    int complete = 0;
+    int gave_up = 0;
+    for (int run = 0; run < 40; ++run) {
+        const std::string to = t.path + "/v2-" + std::to_string(run);
+        ImportReport rep;
+        const Status st = import(v1, to, rep, nullptr, nullptr, 50);
+        if (st.ok()) {
+            ++complete;
+            const std::string accounts = slurp(to + "/nexus-config/accounts.json");
+            const std::string ais = slurp(to + "/nexus-config/ais.json");
+            check((accounts == accounts_v('a') && ais == ais_v('a')) || (accounts == accounts_v('b') && ais == ais_v('b')),
+                  "run " + std::to_string(run) + " carries one whole version of the roster");
+            const std::string turns = slurp(to + "/house/turns");
+            check(!turns.empty() && turns.back() == '\n', "run " + std::to_string(run) + " carries whole turns only");
+        } else {
+            ++gave_up;
+            check(st.code == StatusCode::ConcurrentV1Mutation,
+                  "run " + std::to_string(run) + " is refused only for a v1 that kept changing: " +
+                      status_code_name(st.code) + " " + st.message);
+            check(!fs::exists(to), "run " + std::to_string(run) + " wrote nothing");
+        }
+    }
+    stop.store(true);
+    writer.join();
+    std::printf("running_v1: %d complete, %d gave up\n", complete, gave_up);
 }
 
 // ---- A whole real-shaped v1 ----
@@ -615,7 +1031,16 @@ void real_shaped_v1() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--functional") == 0) {
+        running_v1();
+        if (failures != 0) {
+            std::fprintf(stderr, "app_migration_importer_running_v1: %d check(s) failed\n", failures);
+            return 1;
+        }
+        std::printf("app_migration_importer_running_v1: all checks passed\n");
+        return 0;
+    }
     stream_bounded();
     stream_takes_length_at_open();
     resolve_current();
@@ -626,7 +1051,14 @@ int main() {
     house_large();
     house_appended_during_run();
     house_rewritten_during_run();
+    changed_after_snapshot();
     real_shaped_v1();
+    verify_each_change();
+    sealed_reads();
+    snapshot_rereads();
+    snapshot_refusal_rereads();
+    snapshot_gives_up();
+    friends_json();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_real_test: %d check(s) failed\n", failures);
         return 1;

@@ -72,6 +72,16 @@ inline constexpr std::uint64_t kV1WholeFile = ~std::uint64_t{0};
 // The most symbolic links one resolve() follows: the same as Linux's own lookup (MAXSYMLINKS), so a loop ends.
 inline constexpr int kV1MaxLinkHops = 40;
 
+// How a running v1 changes a file (v1.0.80). Most files it replaces whole: it writes a new file and renames it over
+// the old one (nexus-config/*.json, server/config_repo.cpp:108-135; notes/notes, server/note_store.cpp:109-118; credits,
+// server/credits_book.h:103-113; store/snapshot, store/journal.h compact()), or never changes them once written (a
+// placed build). A few it only appends to, a record at a time (store/log, store/journal.h; house/*, server/house.cpp
+// Disk::append); the only cuts it makes there are of bytes no reader takes as a record (a torn or unfinished tail).
+enum class V1Growth : std::uint8_t {
+    Replaced = 0,  // any change after the read is a change: the same file (device and inode), size and times
+    Appends = 1,   // bytes appended after the read are not a change: the same file, and the bytes read still its start
+};
+
 // One entry of a v1 directory, by lstat: a symbolic link is reported as one and never followed.
 struct V1DirEntry {
     enum class Type : std::uint8_t { File = 0, Dir = 1, Symlink = 2, Other = 3 };
@@ -98,16 +108,20 @@ public:
 
     // Reads a regular file whole. A missing file (or missing directory on the way) is exists = false and Ok; a
     // symbolic link, a directory or any other non-regular file is refused. The read is recorded in reads(). It takes
-    // the file's length when it is opened, as stream_file does.
-    [[nodiscard]] Status read_file(std::string_view rel, std::string& out, bool& exists);
+    // the file's length when it is opened, as stream_file does; `growth` says how v1 changes the file, for verify()
+    // (store/log, which v1 only appends to: V1Growth::Appends).
+    [[nodiscard]] Status read_file(std::string_view rel, std::string& out, bool& exists,
+                                   V1Growth growth = V1Growth::Replaced);
 
     // Reads a regular file as a stream, for files of any size: `piece` is called with each piece in order, each at
     // most kV1StreamPiece bytes, so memory stays bounded; a piece's status other than Ok ends the read with it. The
     // read takes the file's length when it is opened and at most `limit` bytes from its start: what a running v1
     // appends after the open is not part of this read. A file that ends before that length was cut under the read:
     // ConcurrentV1Mutation. Missing, refused and recorded as read_file (size and SHA-256 of the bytes streamed).
+    // `growth` says how v1 changes the file, for verify().
     [[nodiscard]] Status stream_file(std::string_view rel, const std::function<Status(std::string_view)>& piece,
-                                     bool& exists, std::uint64_t limit = kV1WholeFile);
+                                     bool& exists, std::uint64_t limit = kV1WholeFile,
+                                     V1Growth growth = V1Growth::Replaced);
 
     // Follows `rel` through every symbolic link on its way, as the OS would, but never out of the v1 directory: `out`
     // is the same place as a path relative to the v1 directory with no link in it, which the readers above then open
@@ -127,15 +141,64 @@ public:
     // Every symbolic link resolve() read so far, in the order read.
     const std::vector<V1LinkRecord>& links() const noexcept { return links_; }
 
+    // The consistent snapshot of a v1 that is still running (run_import). Checks that v1 still holds everything read
+    // so far as it was read: each file the same file (device and inode), with, by its V1Growth, its size and times
+    // unchanged (Replaced) or the bytes read still its start (Appends, hashed again); each file that was not there
+    // still not there; each directory listed the same directory, with the same times and entries; each link with the
+    // same target. Every file and directory read is held open until the source goes, so its inode is never reused by
+    // one v1 writes later: v1's write-and-rename always shows as a new inode, however fast it comes (file times are
+    // only as fine as the system's clock tick). Ok with `changed` empty when nothing changed, so that everything read
+    // is what v1 held at one moment: the moment this check began. Ok with `changed` naming the first path that differs
+    // when something did.
+    [[nodiscard]] Status verify(std::string& changed);
+
+    // Called once verify() found nothing changed. From then on a read is a kind's write() reading again a file its
+    // read() read: it is read from the file held open since (so a file v1 replaced since is read as it was), no
+    // further than it was then, and read as far, the same bytes (ConcurrentV1Mutation if not: v1 changed it in place);
+    // a file not read before, a listing or a link is refused.
+    void seal() noexcept { sealed_ = true; }
+
 private:
+    // A file, directory or link as a read found it: what verify() checks again.
+    struct FileSeen {
+        std::string rel;
+        bool exists = false;
+        V1Growth growth = V1Growth::Replaced;
+        std::uint64_t dev = 0;
+        std::uint64_t ino = 0;
+        std::uint64_t size = 0;      // the file's size at the open
+        std::uint64_t length = 0;    // the bytes read from its start
+        std::int64_t mtime_ns = 0;
+        std::int64_t ctime_ns = 0;
+        std::string sha256;          // of the `length` bytes read
+        int pin = -1;                // the file, held open: its inode cannot be reused by a file v1 writes later
+    };
+    struct DirSeen {
+        std::string rel;
+        bool exists = false;
+        std::vector<V1DirEntry> entries;
+        std::uint64_t dev = 0;
+        std::uint64_t ino = 0;
+        std::int64_t mtime_ns = 0;
+        std::int64_t ctime_ns = 0;
+        int pin = -1;                // the directory, held open, as a file's
+    };
+
     V1Source() = default;
     [[nodiscard]] Status open_parent(std::string_view rel, int& dir_fd, std::string& leaf, bool& exists) const;
     [[nodiscard]] Status open_dir_parts(const std::vector<std::string>& parts, int& dir_fd, bool& exists) const;
+    [[nodiscard]] Status open_leaf(std::string_view rel, int& fd, bool& exists) const;
+    [[nodiscard]] Status list_entries(std::string_view rel, std::vector<V1DirEntry>& out, bool& exists) const;
+    [[nodiscard]] Status open_dir_at(std::string_view rel, int& fd, bool& exists) const;
+    [[nodiscard]] Status check_file(const FileSeen& seen, bool& same) const;
 
     std::string root_;
     int root_fd_ = -1;
     std::vector<V1ReadRecord> reads_;
     std::vector<V1LinkRecord> links_;
+    std::vector<FileSeen> files_seen_;
+    std::vector<DirSeen> dirs_seen_;
+    bool sealed_ = false;
 };
 
 // ---- The v2 side: everything written goes through here ----
@@ -246,14 +309,21 @@ std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 
 // ---- A run ----
 
-// Told each step of a run as it is taken (the walk records the code's state here). Steps: "begin", "refuse" (refused
-// before writing anything: bad v1 data, --to not empty, the two overlapping), "start" (marker placed), "write_kind"
-// (with the kind's name, after it is written), "seal" (receipt written), "unmark" (marker removed: complete).
+// Told each step of a run as it is taken (the walk records the code's state here). Steps: "begin", "read_kind" (with
+// the kind's name, after its read()), "v1_changed" (with the path: v1 changed something this read of it read, so v1
+// is read again), "verified" (v1 held everything read at one moment: the snapshot is taken), "refuse" (refused
+// before writing anything: bad v1 data, a v1 that changed under every read, --to not empty, the two overlapping),
+// "start" (marker placed), "write_kind" (with the kind's name, after it is written), "seal" (receipt written),
+// "unmark" (marker removed: complete).
 class ImportObserver {
 public:
     virtual ~ImportObserver() = default;
     virtual void on_step(std::string_view step, std::string_view kind) = 0;
 };
+
+// How many times a run reads v1 when each read finds v1 changed something it read (a v1 still running): the run is
+// then refused, with nothing written, and may simply be run again. A bound only so that a run ends.
+inline constexpr int kImportSnapshotAttempts = 3;
 
 struct ImportOptions {
     std::string from;  // the v1 server directory
@@ -264,6 +334,8 @@ struct ImportOptions {
     // The kinds to carry (default: default_import_kinds()).
     std::vector<std::unique_ptr<ImportKind>>* kinds = nullptr;
     ImportObserver* observer = nullptr;
+    // Reads of v1 before a run gives up on a v1 that changes under every one (at least 1).
+    int snapshot_attempts = kImportSnapshotAttempts;
 };
 
 struct ImportReport {
@@ -275,8 +347,15 @@ struct ImportReport {
 };
 
 // Runs one import. Refused (nothing written): --to non-empty, --to and --from the same directory or one inside the
-// other, --from unreadable, any kind's read() refusing, or another run's marker already in --to. Any failure after
-// the marker leaves --to marked in progress. (A refused run may leave an empty --to it made itself.)
+// other, --from unreadable, any kind's read() refusing, v1 changing under each of snapshot_attempts reads
+// (ConcurrentV1Mutation), or another run's marker already in --to. Any failure after the marker leaves --to marked in
+// progress. (A refused run may leave an empty --to it made itself.)
+//
+// A v1 that is still running is read consistently, without stopping it and without copying it first: every kind
+// reads (read()), then V1Source::verify() checks that nothing read has changed since; if something has, every kind
+// reads again. A run whose check finds nothing changed holds what v1 held at one moment, and writes only that: each
+// kind keeps what it read, or reads it again (a stream) no further than the snapshot and checked to be the same
+// bytes. read() may therefore be called more than once on a kind; each call starts over.
 [[nodiscard]] Status run_import(const ImportOptions& opts, ImportReport& report);
 
 // ---- The state of a v2 state directory, as the importer and the engine see it ----

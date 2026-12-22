@@ -1,5 +1,6 @@
 // Seeded trace walk binding the real importer (run_import, import_state_of, check_state_dir_openable) to
-// app/migration/models/V1ImportTrace.tla. Usage: importer_walk SEED STEPS OUT.tla [--faulty-open-incomplete]
+// app/migration/models/V1ImportTrace.tla. Usage: importer_walk SEED STEPS OUT.tla [--faulty-open-incomplete |
+// --faulty-blind-write]
 //
 // Each step is one of: an import run (from a good or a bad made-up v1 directory, sometimes cut off at a chosen write
 // by a faulting file system), an engine open (through the engine's own gate), an engine close, or the person clearing
@@ -7,8 +8,15 @@
 // Every record carries the directory's state as import_state_of reads it off the disk, the marker and receipt as they
 // are on disk, and whether either v1 tree differs from how it began.
 //
+// The walk also plays a v1 that is still running: during a run's read of v1 it may change a v1 file, as v1 does (a
+// whole file written anew and renamed over the old, or a record appended), and records v1_write with hit: whether that
+// changed something this read of v1 had already read (ais.json after the roster's read, edges rewritten after the
+// house's read), or not (before the read, or a record appended to an append-only house file).
+//
 // --faulty-open-incomplete opens the engine without its gate: the trace then holds an open of a marked directory,
 // which the model does not allow (TLC reports the step as a deadlock).
+// --faulty-blind-write changes a file no kind reads and records it as a hit: the code then takes its snapshot where
+// the model must read again (TLC reports a deadlock), which is what a check that missed a change would do.
 #include "../importer.h"
 #include "../v1_parsers.h"
 #include "importer_test_fs.h"
@@ -46,6 +54,20 @@ struct Record {
     bool receipt = false;
     bool engine_open = false;
     bool v1_changed = false;
+    bool hit = false;
+    int attempt = 0;
+};
+
+// When, during a run, the walk's v1 changes one of its files.
+enum class V1Plan {
+    None,
+    BeforeRead,     // at begin: ais.json replaced before anything is read (no hit)
+    AfterBuild,     // after the build kind's read: ais.json replaced before the roster reads it (no hit)
+    AfterRoster,    // after the roster's read: ais.json replaced (a hit), on the first read of v1 only
+    EveryRoster,    // the same on every read of v1: the run gives up (a hit each time)
+    AppendHouse,    // after the house's read: a record appended to edges (no hit: v1 only appends there)
+    RewriteHouse,   // after the house's read: edges rewritten in place (a hit), on the first read only
+    Blind,          // --faulty-blind-write: notes/notes replaced, recorded as a hit
 };
 
 void put(const std::string& path, const std::string& bytes) {
@@ -106,7 +128,13 @@ public:
     }
 
     void on_step(std::string_view step, std::string_view kind) override {
-        if (step == "begin") run_ = "reading";
+        if (step == "begin") {
+            run_ = "reading";
+            attempt_ = 1;
+        } else if (step == "v1_changed") {
+            ++attempt_;
+            kind = {};  // the path or the reason: not needed by the model, and kept out of the TLA+ strings
+        } else if (step == "verified") run_ = "verified";
         else if (step == "refuse") run_ = "refused";
         else if (step == "start") {
             run_ = "writing";
@@ -115,6 +143,52 @@ public:
         else if (step == "seal") run_ = "sealed";
         else if (step == "unmark") run_ = "done";
         record(std::string(step), std::string(kind));
+        if (run_ == "reading") act_as_v1(step, kind);
+    }
+
+    // v1, still running, changes a file at the planned point of the run's read of it.
+    void act_as_v1(std::string_view step, std::string_view kind) {
+        const std::string v1 = from_;
+        const bool first = attempt_ == 1;
+        bool hit = false;
+        if (plan_ == V1Plan::BeforeRead && step == "begin") {
+            replace_file(v1 + "/nexus-config/ais.json");
+        } else if (plan_ == V1Plan::AfterBuild && step == "read_kind" && kind == "v1_build" && first) {
+            replace_file(v1 + "/nexus-config/ais.json");
+        } else if ((plan_ == V1Plan::AfterRoster && first) || plan_ == V1Plan::EveryRoster) {
+            if (step != "read_kind" || kind != "roster") return;
+            replace_file(v1 + "/nexus-config/ais.json");
+            hit = true;
+        } else if (plan_ == V1Plan::AppendHouse && step == "read_kind" && kind == "house" && first) {
+            std::ofstream(v1 + "/house/edges", std::ios::binary | std::ios::app) << "kind=told\tid=e1\tai=alder\n";
+        } else if (plan_ == V1Plan::RewriteHouse && step == "read_kind" && kind == "house" && first) {
+            // In place, the same length: the bytes v1 has are no longer what was read (the first record's first
+            // letter, its case turned each time).
+            std::fstream f(v1 + "/house/edges", std::ios::binary | std::ios::in | std::ios::out);
+            f.seekg(20);
+            const int was = f.get();
+            f.seekp(20);
+            f.put(was == 'k' ? 'K' : 'k');
+            hit = true;
+        } else if (plan_ == V1Plan::Blind && step == "read_kind" && kind == "roster" && first) {
+            replace_file(v1 + "/notes/notes");
+            hit = true;
+        } else {
+            return;
+        }
+        // v1's own change is not the importer's: the "unchanged" baseline moves with it.
+        if (v1 == good_) good_hash_ = tree_hash(good_);
+        else bad_hash_ = tree_hash(bad_);
+        record("v1_write");
+        records.back().hit = hit;
+    }
+
+    // As v1 writes a file: the same bytes into a new file, renamed over the old (a new inode).
+    static void replace_file(const std::string& path) {
+        const std::string bytes = slurp(path);
+        put(path + ".tmp", bytes);
+        std::error_code ec;
+        fs::rename(path + ".tmp", path, ec);
     }
 
     void record(const std::string& op, const std::string& kind = {}) {
@@ -134,13 +208,16 @@ public:
         r.receipt = ::lstat((to_ + "/" + kImportReceiptName).c_str(), &st) == 0;
         r.engine_open = engine_open_;
         r.v1_changed = tree_hash(good_) != good_hash_ || tree_hash(bad_) != bad_hash_;
+        r.attempt = attempt_;
         records.push_back(std::move(r));
     }
 
-    void import(bool good, std::uint64_t fail_at) {
+    void import(bool good, std::uint64_t fail_at, V1Plan plan = V1Plan::None) {
         std::optional<nexus::app::migration::testing::FaultFs> fault;
+        plan_ = plan;
+        from_ = good ? good_ : bad_;
         ImportOptions o;
-        o.from = good ? good_ : bad_;
+        o.from = from_;
         o.to = to_;
         o.wrap_v2_fs = [&fault, fail_at](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
             fault.emplace(pinned, fail_at);
@@ -157,6 +234,7 @@ public:
             run_ = "failed";
             record("crash");
         }
+        plan_ = V1Plan::None;
     }
 
     void engine_open(bool faulty) {
@@ -195,6 +273,9 @@ private:
     std::string run_ = "idle";
     std::set<std::string> written_;
     bool engine_open_ = false;
+    int attempt_ = 0;
+    V1Plan plan_ = V1Plan::None;
+    std::string from_;
 };
 
 std::string tla_bool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -210,7 +291,8 @@ int main(int argc, char** argv) {
     const std::size_t steps = static_cast<std::size_t>(std::strtoull(argv[2], nullptr, 10));
     const std::string out_path = argv[3];
     const bool faulty = argc > 4 && std::strcmp(argv[4], "--faulty-open-incomplete") == 0;
-    if (argc > 4 && !faulty) {
+    const bool blind = argc > 4 && std::strcmp(argv[4], "--faulty-blind-write") == 0;
+    if (argc > 4 && !faulty && !blind) {
         std::fprintf(stderr, "importer_walk: unknown fault %s\n", argv[4]);
         return 2;
     }
@@ -229,9 +311,15 @@ int main(int argc, char** argv) {
     walk.record("init");
     nexus::app::store::Rng rng(seed);
     bool forced_open = false;
-    while (walk.records.size() < steps || (faulty && !forced_open)) {
+    bool forced_blind = false;
+    while (walk.records.size() < steps || (faulty && !forced_open) || (blind && !forced_blind)) {
         const std::uint64_t pick = rng.below(100);
-        if (faulty && !forced_open && walk.records.size() > 4) {
+        if (blind && !forced_blind && walk.records.size() > 4) {
+            walk.engine_close();
+            walk.clear();
+            walk.import(true, 0, V1Plan::Blind);
+            forced_blind = true;
+        } else if (faulty && !forced_open && walk.records.size() > 4) {
             // Leave a marked directory behind, then open it without the gate.
             walk.engine_close();
             walk.clear();
@@ -241,7 +329,11 @@ int main(int argc, char** argv) {
         } else if (pick < 45) {
             const bool good = rng.below(10) < 7;
             const std::uint64_t fail_at = rng.below(2) == 0 ? 0 : 1 + rng.below(8);
-            walk.import(good, fail_at);
+            // Half the runs meet a v1 that is still running.
+            const V1Plan plans[] = {V1Plan::BeforeRead, V1Plan::AfterBuild, V1Plan::AfterRoster, V1Plan::EveryRoster,
+                                    V1Plan::AppendHouse, V1Plan::RewriteHouse};
+            const V1Plan plan = rng.below(2) == 0 ? V1Plan::None : plans[rng.below(6)];
+            walk.import(good, fail_at, plan);
         } else if (pick < 65) {
             walk.engine_open(false);
         } else if (pick < 80) {
@@ -265,6 +357,8 @@ int main(int argc, char** argv) {
         }
     }
     out << "}\n";
+    // The reads of v1 a run makes before it gives up on a v1 that keeps changing: V1ImportTrace.cfg binds MaxAttempts.
+    out << "TraceAttempts == " << kImportSnapshotAttempts << "\n";
     out << "Trace == <<\n";
     for (std::size_t i = 0; i < walk.records.size(); ++i) {
         const auto& r = walk.records[i];
@@ -278,7 +372,8 @@ int main(int argc, char** argv) {
         out << "  [op |-> \"" << r.op << "\", kind |-> \"" << r.kind << "\", dir |-> \"" << r.dir
             << "\", run |-> \"" << r.run << "\", written |-> " << written << ", marker |-> " << tla_bool(r.marker)
             << ", receipt |-> " << tla_bool(r.receipt) << ", engineOpen |-> " << tla_bool(r.engine_open)
-            << ", v1Changed |-> " << tla_bool(r.v1_changed) << "]" << (i + 1 < walk.records.size() ? "," : "")
+            << ", v1Changed |-> " << tla_bool(r.v1_changed) << ", hit |-> " << tla_bool(r.hit)
+            << ", attempt |-> " << r.attempt << "]" << (i + 1 < walk.records.size() ? "," : "")
             << "\n";
     }
     out << ">>\n";
