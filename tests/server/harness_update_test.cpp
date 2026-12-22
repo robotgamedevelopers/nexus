@@ -609,7 +609,7 @@ void testSteps() {
     // every day): updated as nexus placed it, fetched by nexus's fetcher with the drivers' Python, the version the
     // check found, beside the one before; anywhere else Codex's own updater, and no other harness changes.
     {
-        const Updater& codex = *Engine().updater("codex");
+        const Updater codex = *Engine().updater("codex");   // a copy: the Engine is a temporary
         const std::string dir = "/srv/nexus";
         const Updater own = ownCopy(codex, dir + "/harness-binaries/codex-0.167.2/codex", dir);
         CHECK(own.places && own.beside && own.named());
