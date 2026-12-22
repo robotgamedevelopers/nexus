@@ -1714,19 +1714,45 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
             !nexus::core::record::save(l3_dir, rec).ok())
             return abort_activation(Status::IoError("L3 commit_probation failed"), true, false);
     }
+    l3_last_good_ = "v2";
+    l3_probation_ = "none";
+    emit("l3_commit");
 
-    std::error_code ec;
-    fs::remove(opts.v2_root_dir + "/v2.fenced", ec);
-    (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n");
+    // The cutover is committed only when cutover.marker says "committed\n": recover_interrupted reads nothing else,
+    // and rolls any other marker back on the next boot. So the fence comes off first, then the marker is written,
+    // and only then is the cutover committed and reported Ok. A failed write of either fails stop (row 3.8, JOBS-1):
+    // the failure is reported by name, memory stays as the disk now is (probation, never committed, so v1 and v2
+    // both refuse live writes), nothing more is written, and the next boot's recover_interrupted rolls back a v2
+    // that never took a write. Never Ok with a marker a boot would roll back.
+    auto fail_stop = [&](Status st, std::string_view op) -> HandoverReport {
+        emit(op);
+        rep.status = std::move(st);
+        fill_rep();
+        return rep;
+    };
+    const std::string fence_path = opts.v2_root_dir + "/v2.fenced";
+    std::error_code fence_ec;
+    fs::remove(fence_path, fence_ec);
+    if (fence_ec)
+        return fail_stop(Status::IoError("cannot remove " + fence_path + " (" + fence_ec.message() +
+                                             "); the cutover is not committed and stops here",
+                                         "remove what blocks v2.fenced, then restart: the boot's recovery rolls back"),
+                         "fence_remove_failed");
+    v2_fenced_ = false;
+    emit("unfence");
+
+    if (Status mst = write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n"); !mst.ok())
+        return fail_stop(Status::IoError("the committed cutover.marker was not written (" + mst.message +
+                                             "); the cutover is not committed and stops here",
+                                         "clear what blocks " + opts.v2_root_dir +
+                                             "/cutover.marker, then restart: the boot's recovery rolls back"),
+                         "marker_write_failed");
 
     phase_ = HandoverPhase::V2Committed;
     active_engine_ = ActiveEngine::V2;
     service_owner_ = ServiceOwner::V2;
-    l3_last_good_ = "v2";
-    l3_probation_ = "none";
     cutover_marker_ = CutoverMarker::Committed;
     v2_health_ = "pass";
-    v2_fenced_ = false;
     emit("pass_health");
 
     rep.v1_byte_identical = true;
@@ -1741,11 +1767,17 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
     std::string marker_txt;
     if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker_txt).ok() &&
         marker_txt == "committed\n") {
+        // "committed\n" is written only after the L3 commit and the fence's removal (execute_cutover), so v2 stays.
+        // The fence is taken as the disk says: one put back by a rollback that could not finish keeps v2 fenced.
         phase_ = HandoverPhase::V2Committed;
         active_engine_ = ActiveEngine::V2;
         service_owner_ = ServiceOwner::V2;
         cutover_marker_ = CutoverMarker::Committed;
-        v2_fenced_ = false;
+        l3_last_good_ = "v2";
+        l3_probation_ = "none";
+        std::error_code fence_ec;
+        v2_fenced_ = fs::exists(opts.v2_root_dir + "/v2.fenced", fence_ec) || fence_ec;
+        emit("recover_committed");
         rep.status = Status::Ok();
         rep.phase = phase_;
         rep.active_engine = active_engine_;
@@ -1758,6 +1790,7 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
     (void)perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, false, false,
                                     "interrupted cutover recovered on boot",
                                     rep.service_actions, rep.rescue_banner);
+    emit("recover_rollback");
     rep.status = Status::Ok();
     rep.phase = phase_;
     rep.active_engine = active_engine_;
