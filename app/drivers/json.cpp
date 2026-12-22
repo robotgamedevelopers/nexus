@@ -322,7 +322,7 @@ private:
 
     Status parse_value(JsonValue& out, std::size_t depth) {
         if (depth > max_depth_) return Status::failed("JSON nesting exceeds maximum depth");
-        if (++values_ > max_values_) return Status::refused("JSON document holds more values than its limit");
+        if (++values_ > max_values_) return Status::refused(std::string(kJsonValueLimitRefusal));
         skip_ws();
         if (pos_ >= s_.size()) return Status::failed("unexpected end of JSON input");
         const char c = s_[pos_];

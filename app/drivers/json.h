@@ -17,6 +17,8 @@ inline constexpr std::size_t kDefaultMaxJsonBytes = 64u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultMaxJsonDepth = 64;
 // No limit on the number of values in a document unless the caller names one (row 2.18: the vendor reader does).
 inline constexpr std::size_t kUnlimitedJsonValues = static_cast<std::size_t>(-1);
+// The refusal parse_json gives a document past its value limit, so a caller can tell it from any other bad document.
+inline constexpr std::string_view kJsonValueLimitRefusal = "JSON document holds more values than its limit";
 
 // Strict RFC 8259 JSON DOM (zero Prax, zero external JSON deps). Rejects duplicate object keys and invalid UTF-8/escapes.
 struct JsonValue {

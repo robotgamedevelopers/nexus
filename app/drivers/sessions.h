@@ -409,9 +409,15 @@ private:
     // line of it is applied, and the exit path in poll_session reaps it and closes the turn as for any driver that
     // dies mid-turn (AppDrivers.tla CrashOrCutDriver). Otherwise (no turn then, or that turn already ended by a line
     // of the same read, or the driver already stopping) it is only logged: a turn opened since never pays for it.
+    // Row 2.18: with value_limit named, `over` are lines the parser refused for holding more than that many JSON values
+    // (proto::kMaxVendorLineValues); they take the same rule, as v1 fails the turn on a line it cannot read
+    // (driver.py:388-390), so a turn whose last line is one of them is ended, never left open.
     Status handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
                                   const std::vector<proto::OversizedLine>& over, std::uint64_t turn_at_read,
-                                  std::uint64_t now_ms);
+                                  std::uint64_t now_ms, std::size_t value_limit = 0);
+    // One vendor line the parser refused for its value count, through handle_oversized_lines (row 2.18).
+    Status handle_overvalued_line(Runtime& rt, const std::string& session_id, std::string_view line,
+                                  std::uint64_t turn_at_read, std::uint64_t now_ms);
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);

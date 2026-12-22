@@ -516,7 +516,8 @@ void DriverSessionManager::log_line(std::string_view line) const {
 
 Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
                                                    const std::vector<proto::OversizedLine>& over,
-                                                   std::uint64_t turn_at_read, std::uint64_t now_ms) {
+                                                   std::uint64_t turn_at_read, std::uint64_t now_ms,
+                                                   std::size_t value_limit) {
     if (over.empty()) return Status::ok();
     const bool stopping = rt.closing_since_ms.has_value() || rt.restart_pending || rt.stopped_for_oversized_line;
     // Only the turn that was open when the read began: every byte of that read was written before any turn opened
@@ -544,14 +545,19 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
         } else {
             what = "no turn is open, so nothing else is done";
         }
+        const std::string passed = value_limit
+            ? "held more than the " + std::to_string(value_limit) + " JSON values nexus parses in one line (" +
+                  std::to_string(over[i].bytes) + " bytes long)"
+            : "passed the " + std::to_string(limit) + "-byte limit (" + std::to_string(over[i].bytes) +
+                  " bytes of it read)";
         log_line("nexus drivers[" + session_id + "]: a " + std::string(harness_name(rt.snap.config.harness)) +
-                 " stdout line passed the " + std::to_string(limit) + "-byte limit (" + std::to_string(over[i].bytes) +
-                 " bytes of it read); " + what + ". It began: " + head);
+                 " stdout line " + passed + "; " + what + ". It began: " + head);
     }
     if (!end_turn) return Status::ok();
     // v1's sentence and the failed-turn code (driver_turn_failed, as a Harness error), shown as the turn's notice.
-    const std::string cause =
-        "The harness sent an RPC line longer than the " + std::to_string(limit) + " bytes nexus reads.";
+    const std::string cause = value_limit
+        ? "The harness sent an RPC line of more than the " + std::to_string(value_limit) + " JSON values nexus parses."
+        : "The harness sent an RPC line longer than the " + std::to_string(limit) + " bytes nexus reads.";
     seal_growing_internal(rt, false);
     rt.snap.last_turn_errored = true;
     rt.snap.last_error_code = terminal_error_code(proto::ErrorCode::Harness);
@@ -566,6 +572,14 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
     rt.closing_since_ms = now_ms;
     rt.stopped_for_oversized_line = true;
     return persist_session(rt.snap);
+}
+
+Status DriverSessionManager::handle_overvalued_line(Runtime& rt, const std::string& session_id, std::string_view line,
+                                                   std::uint64_t turn_at_read, std::uint64_t now_ms) {
+    const std::vector<proto::OversizedLine> one{
+        proto::OversizedLine{line.size(), std::string(line.substr(0, proto::kOversizedRedactBytes))}};
+    return handle_oversized_lines(rt, session_id, rt.proc ? rt.proc->stdout_line_limit() : proto::kMaxVendorLineBytes,
+                                  one, turn_at_read, now_ms, proto::kMaxVendorLineValues);
 }
 
 std::string DriverSessionManager::scrub_text(std::string_view in) const {
@@ -2489,6 +2503,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
+        if (!fs.is_ok() && fs.message() == kJsonValueLimitRefusal) {
+            // Row 2.18: a line past the value limit takes the over-limit line's rule (handle_oversized_lines).
+            Status vs = handle_overvalued_line(rt, session_id, ln, turn_at_read, now_ms);
+            if (!vs.is_ok()) return vs;
+            if (!rt.proc || rt.stopped_for_oversized_line) break;
+            continue;
+        }
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -2942,6 +2963,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     evs.reserve(4);
     Status cb_err = Status::ok();
     const std::uint64_t turn_at_read = rt.snap.open_turn;
+    std::vector<proto::OversizedLine> overvalued;
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.stopped_for_oversized_line) return Status::ok();
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
@@ -2951,8 +2973,14 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             if (!bs.is_ok()) cb_err = bs;
             return bs;
         }
+        if (!overvalued.empty()) return Status::ok();  // nothing after a line the parser refused is applied
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
+        if (!fs.is_ok() && fs.message() == kJsonValueLimitRefusal) {
+            overvalued.push_back(
+                proto::OversizedLine{line.size(), std::string(line.substr(0, proto::kOversizedRedactBytes))});
+            return Status::ok();
+        }
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -2979,6 +3007,12 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     std::vector<proto::OversizedLine> over;
     reader.take_oversized(over);
     if (!cb_err.is_ok()) return cb_err;
+    if (!overvalued.empty()) {
+        Status vs = handle_oversized_lines(rt, session_id, reader.max_line_bytes(), overvalued, turn_at_read, now_ms,
+                                           proto::kMaxVendorLineValues);
+        if (!vs.is_ok()) return vs;
+        if (!rt.proc) return scan_st;
+    }
     Status os = handle_oversized_lines(rt, session_id, reader.max_line_bytes(), over, turn_at_read, now_ms);
     if (!os.is_ok()) return os;
     return scan_st;

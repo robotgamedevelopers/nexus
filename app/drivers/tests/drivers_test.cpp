@@ -6494,7 +6494,8 @@ void test_vendor_line_over_cap_turn_rule_edges() {
 //  - Through the mock process and poll_session: Claude's final result with no newline, then the driver's exit, is read
 //    and ends the turn as answered, where it used to be dropped and the turn ended as a driver exit with a return owed.
 //  - parse_json's value limit, and the vendor line's: a line with kMaxVendorLineValues values parses, one more is
-//    refused.
+//    refused, by a refusal told apart from any other; as a turn's last line it ends the turn as an over-limit line
+//    does (never left open), and with no turn open it is only logged.
 //  - The redactor reads past the 64 quoted bytes: a secret that starts in them and runs past them is not quoted.
 void test_vendor_reader_edges() {
     std::printf("  [drivers] test_vendor_reader_edges\n");
@@ -6563,7 +6564,85 @@ void test_vendor_reader_edges() {
         HarnessAdapter adapter(Harness::Claude);
         std::vector<proto::DriverMessage> evs;
         CHECK(adapter.feed_vendor_line(line_of(proto::kMaxVendorLineValues - 3), 1, evs, 1000).is_ok());
-        CHECK(!adapter.feed_vendor_line(line_of(proto::kMaxVendorLineValues - 2), 1, evs, 1000).is_ok());
+        Status over = adapter.feed_vendor_line(line_of(proto::kMaxVendorLineValues - 2), 1, evs, 1000);
+        CHECK(!over.is_ok() && over.message() == kJsonValueLimitRefusal);
+        CHECK(parse_json("[1,", doc).message() != kJsonValueLimitRefusal);  // told apart from any other bad document
+    }
+    {
+        // A turn's last line past the value limit (Claude's result, carrying an array of kMaxVendorLineValues zeros)
+        // ends the turn as an over-limit line does, as v1 fails a turn on a line it cannot read: never left open.
+        // A line after it in the same read is not applied. With no turn open, the same line is only logged.
+        const std::string sentence = "The harness sent an RPC line of more than the " +
+                                     std::to_string(proto::kMaxVendorLineValues) + " JSON values nexus parses.";
+        std::string result = R"({"type":"result","subtype":"success","is_error":false,"result":"done","noise":[)";
+        for (std::size_t i = 0; i < proto::kMaxVendorLineValues; ++i) result += i ? ",0" : "0";
+        result += "]}";
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "reader-edges-values", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+        std::vector<std::string> log;
+        mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+        SessionConfig cfg;
+        cfg.session_id = "c-values";
+        cfg.ai_name = "rowan";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/opt/vendor/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("c-values", "one line", nullptr, false).is_ok());
+        CHECK(mgr->session("c-values")->open_turn == 1);
+        host.enqueue_stdout_bytes_all(
+            R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"text","text":"the answer"}]}})"
+            "\n" + result + "\n" +
+            R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"text","text":"after it"}]}})"
+            "\n");
+        CHECK(mgr->poll_session("c-values", 0, 1000).is_ok());
+        CHECK(log.size() == 1);
+        if (log.size() == 1) {
+            CHECK(log[0].find("nexus drivers[c-values]: a claude stdout line held more than the " +
+                              std::to_string(proto::kMaxVendorLineValues) + " JSON values nexus parses in one line (" +
+                              std::to_string(result.size()) + " bytes long); turn 1 is ended and the driver stopped. "
+                              "It began: " + result.substr(0, proto::kOversizedHeadBytes)) == 0);
+        }
+        {
+            const auto* snap = mgr->session("c-values");
+            CHECK(snap->last_turn_errored);
+            CHECK(snap->last_error_code == "driver_turn_failed");
+            CHECK(snap->last_error_message == sentence);
+            bool after = false;
+            for (const auto& item : snap->transcript)
+                if (item.text.find("after it") != std::string::npos) after = true;
+            CHECK(!after);
+        }
+        CHECK(mgr->poll_session("c-values", 0, 2000).is_ok());
+        {
+            const auto* snap = mgr->session("c-values");
+            CHECK(snap->open_turn == 0);
+            CHECK(!snap->driver_alive);
+            CHECK(snap->return_owed == 1);
+            CHECK(snap->last_error_message == sentence);
+        }
+        // No turn open: the same line is only logged, and the driver goes on.
+        st::MemFs mem2;
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem2, "reader-edges-values-idle", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost host2;
+        std::unique_ptr<DriverSessionManager> mgr2;
+        CHECK(open_test_mgr(*store2, host2, "srv2", "/srv", mgr2).is_ok());
+        log.clear();
+        mgr2->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+        cfg.session_id = "c-idle";
+        CHECK(mgr2->create_or_update_session(cfg).is_ok());
+        CHECK(mgr2->start_driver("c-idle").is_ok());
+        CHECK(mgr2->session("c-idle")->open_turn == 0);
+        host2.enqueue_stdout_bytes_all(result + "\n");
+        CHECK(mgr2->poll_session("c-idle", 0, 3000).is_ok());
+        CHECK(log.size() == 1);
+        if (log.size() == 1) CHECK(log[0].find("no turn is open, so nothing else is done") != std::string::npos);
+        CHECK(mgr2->session("c-idle")->driver_alive);
+        CHECK(!mgr2->session("c-idle")->last_turn_errored);
     }
     {
         st::MemFs mem;
