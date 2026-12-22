@@ -685,12 +685,7 @@ void test_fleet_rows_match_and_logins() {
     CHECK(find_ssh_host(map, "100.64.0.30") == &map.at("macmini"));
     CHECK(find_ssh_host(map, "nowhere") == nullptr);
 
-    // v1 policy/ai_login.py.
-    CHECK(ai_shell_login_refusal("crash", "") == "crash has no AI shell login.");
-    CHECK(ai_shell_login_refusal("Git-Robot.", "") == "Git-Robot. has no AI shell login.");
-    CHECK(ai_shell_login_refusal("captain-ci", "linux") == "captain-ci takes only the admin AI's login.");
-    CHECK(ai_shell_login_refusal("macmini", "DARWIN") == "macmini is not on a post-quantum login yet.");
-    CHECK(ai_shell_login_refusal("bench1", "linux").empty());
+    // The login lists and their words are the server policy's (scripts/policy/ssh_github.star, its own self-test).
 
     CHECK(parse_ssh_key_types("ssh-ed25519\r\n\nssh-mldsa44-ed25519 \n") ==
           std::set<std::string>({"ssh-ed25519", "ssh-mldsa44-ed25519"}));
@@ -808,6 +803,7 @@ CallerContext admin_named(const std::string& ai) {
 // registry runner and probe, and the fleet's known_hosts in a made-up home.
 struct FleetRig {
     std::shared_ptr<FakeFleetRunner> fleet = std::make_shared<FakeFleetRunner>();
+    std::vector<std::string> login_asked;
     std::string known_src;
     std::string known_dest;
     std::unique_ptr<Rig> rig;
@@ -824,6 +820,14 @@ struct FleetRig {
             cfg.directory.supported_ssh_key_algorithms.clear();
             cfg.directory.fleet_known_hosts_source = known_src;
             cfg.directory.nova_bin_dir = "/fake/nova/bin";
+            // Stands in for scripts/policy/ssh_github.star ai_shell_login_refusal: records what it was asked.
+            cfg.directory.ssh_login_refusal = [this](const std::string& name, const std::string& os) -> std::string {
+                login_asked.push_back(name + "/" + os);
+                if (name == "crash") return "crash has no AI shell login.";
+                if (name == "captain") return "captain takes only the admin AI's login.";
+                if (os == "Darwin") return name + " is not on a post-quantum login yet.";
+                return {};
+            };
             known_dest = cfg.directory.known_hosts_path;
             engine::BrokerFleetRead with;
             with.registry_runner = fleet;
@@ -919,6 +923,8 @@ void test_ssh_logins_by_machine_and_registry_failure() {
         is_err);
     CHECK(is_err && text == "macmini is not on a post-quantum login yet.");
     CHECK(rig.backend->calls == 0);
+    // The policy is asked with the record's name (not the host as typed) and its registry os.
+    CHECK(f.login_asked.size() == 3 && f.login_asked[2] == "macmini/Darwin");
     // A child of the admin is not the admin.
     CallerContext child = admin_named("ada");
     child.is_child = true;
@@ -926,9 +932,11 @@ void test_ssh_logins_by_machine_and_registry_failure() {
                       is_err);
     CHECK(is_err && text == "crash has no AI shell login.");
     CHECK(rig.backend->calls == 0);
-    // The admin reaches them; a non-admin reaches the others.
+    // The admin is never asked; a non-admin reaches the others.
+    const std::size_t asked = f.login_asked.size();
     (void)rig.call(admin_named("ada"), 5, "nexus_ssh", R"({"action":"run","host":"macmini","command":"true"})", deferred);
     CHECK(rig.backend->calls == 1 && argv_after_dashdash(rig.backend->last.argv) == "100.64.0.30");
+    CHECK(f.login_asked.size() == asked);
     (void)rig.call(caller_named("bo"), 6, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred);
     CHECK(rig.backend->calls == 2 && any_holds(rig.backend->last.argv, "User=bo"));
 

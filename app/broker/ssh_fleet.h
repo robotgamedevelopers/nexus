@@ -45,9 +45,6 @@ bool fleet_host_matches(std::string_view host, std::string_view name, std::strin
 std::map<std::string, SshHostEntry> ssh_hosts_from_rows(const std::vector<FleetRow>& rows,
                                                         std::map<std::string, std::string>* os_out = nullptr);
 
-// v1 policy/ai_login.py ai_shell_login_refusal: why a non-admin AI has no shell login on the machine `name` (its
-// registry os `os`), or "".
-std::string ai_shell_login_refusal(std::string_view name, std::string_view os);
 
 // v1 reaches_here: whether a connection to `target` (the record's address, else the host as named) reaches this
 // machine. `own_hostname` is this machine's name; `resolve` gives the addresses a name resolves to (numeric, as
