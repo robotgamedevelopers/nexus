@@ -182,8 +182,9 @@ private:
                 ep.ai_uid = bs.next_ai_uid++;
                 ep.name = s.info.ai_name;
                 if (has_roster_) {
+                    const std::string& ai = s.info.ai_name;  // a lambda captures no structured binding (C++17)
                     ep.removed = std::none_of(roster_.ais.begin(), roster_.ais.end(),
-                                              [&](const V1Ai& a) { return a.name == s.info.ai_name; });
+                                              [&ai](const V1Ai& a) { return a.name == ai; });
                 }
                 uid_of[s.info.ai_name] = ep.ai_uid;
                 bs.ais.push_back(std::move(ep));
