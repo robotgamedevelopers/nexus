@@ -976,6 +976,19 @@ void test_f7_github_write_gate_and_unknown_tool_fail_closed() {
     CHECK(is_err);
 }
 
+// The session token is pinned to the digests the broker's own SHA-256 gave before it moved to core/crypto, and its
+// HMAC to RFC 4231's published vectors (audit: no own crypto in app/broker). Fixture names are made up.
+void test_session_token_hmac_pinned() {
+    const std::string key = "fixture-server-key-0123456789abcdef";
+    CallerContext plain{"aria", "owner-a", "example-org", false, "sess-pin", false, {}, {}, ""};
+    CHECK(mint_broker_session_token(key, plain) == "db089ad2bce08bd827055abc8801f37e1e0eeabab3c752937d7303c0440faac9");
+    CallerContext admin_child{"aria", "owner-a", "example-org", true, "sess-pin", true, {}, {}, "account-b"};
+    CHECK(mint_broker_session_token(key, admin_child) ==
+          "26e853fe62f26ed2cb40a178dd2820a0f6e3ad2ecb7653f7f13a4e04924c6a20");
+    CHECK(verify_broker_session_token(key, admin_child,
+                                      "26E853FE62F26ED2CB40A178DD2820A0F6E3AD2ECB7653F7F13A4E04924C6A20"));
+}
+
 void test_f8_authenticated_hmac_session_peer_uid_and_id_replay() {
     const std::string key = "0123456789abcdef0123456789abcdef-server-hmac-secret";
     CallerContext non_admin{"emma", "glenn", "mas-bandwidth", false, "sess-f8", false, {}, {}, "glenn"};
@@ -2787,6 +2800,7 @@ int main() {
     test_nexus_child_batch_is_scoped_to_the_caller();
     test_adversarial_jsonrpc_framing_and_redaction_torture();
     test_f7_github_write_gate_and_unknown_tool_fail_closed();
+    test_session_token_hmac_pinned();
     test_f8_authenticated_hmac_session_peer_uid_and_id_replay();
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
