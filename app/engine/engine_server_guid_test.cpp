@@ -233,6 +233,23 @@ int main() {
         eng.close();
     }
 
+    // A legacy-only home (single bus_state record, no stored id): the first open mints
+    // and persists in the legacy format, and the next start reads back the same id.
+    const std::string dir_g = (tmp / "g").string();
+    {
+        auto store = open_raw_store(dir_g);
+        const std::string legacy = nexus::app::bus::encode_state(nexus::app::bus::BusState{});
+        const auto put = store->transact([&](nexus::app::store::Transaction& tx) {
+            return tx.put("bus_state", "primary",
+                          nexus::app::store::Bytes(legacy.begin(), legacy.end()));
+        });
+        check(put.is_ok(), "legacy seed record written");
+    }
+    const std::string g1 = open_and_read_guid(dir_g, "", err);
+    check(!g1.empty(), "legacy-only home opens and mints");
+    const std::string g2 = open_and_read_guid(dir_g, "", err);
+    check(g2 == g1 && !g1.empty(), "legacy-only home keeps its minted id");
+
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
