@@ -314,6 +314,10 @@ public:
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    // The drain core asks for (swap row 3.10): the one entry the L6 drain handler ("nexus.runtime.drain") and the tests
+    // call. Async jobs in flight refuse it first (async_drain_refusal), then save_handover decides. A refusal is
+    // Code::busy and the build serves on; an answer is the handover payload.
+    [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:

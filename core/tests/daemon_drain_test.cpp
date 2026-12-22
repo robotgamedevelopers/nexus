@@ -9,14 +9,20 @@
 //
 // Unit test: a fake clock, a fake application peer whose drain answers are scripted, a headless window, and the record
 // on files in the test's own working directory. No real time, no sockets, no processes.
+//
+// Two cases, chosen by the argument (withdrawn, refused-wait), each its own CTest. Each states core behaviour v2 lacks
+// yet at one expected point (expect_v1): there, and only there, main prints "core-daemon-drain <case>: EXPECTED-FAIL
+// row 3.10", which the test's PASS_REGULAR_EXPRESSION matches. Every other check is a hard failure that prints no
+// such line.
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "boot/boot.h"
-#include "check.h"
 #include "rescue/rescue.h"
 #include "supervisor/daemon.h"
 #include "supervisor/supervisor.h"
@@ -31,6 +37,21 @@ namespace {
 // v1.0.80 src/server/drain.h:33 and src/server/handover.h:69.
 constexpr std::int64_t kV1DrainMs = 10 * 60 * 1000;
 constexpr std::int64_t kV1DrainWaitMs = kV1DrainMs + 30'000;
+
+// Thrown only by expect_v1, at a case's single expected point.
+struct V1NotMet {};
+
+void expect_v1(bool met) {
+    if (!met) throw V1NotMet{};
+}
+
+void need(bool ok, const char* what) {
+    if (!ok) throw std::runtime_error(what);
+}
+
+void need_ok(const platform::Status& s, const char* what) {
+    if (!s.ok()) throw std::runtime_error(std::string(what) + ": " + s.what);
+}
 
 class FakeClock : public boot::Clock {
 public:
@@ -140,15 +161,15 @@ struct Rig {
         a = place("a");
         supervisor::SupervisorRecord rec;
         rec.last_good = a;
-        CHECK_OK(store.save(rec));
+        need_ok(store.save(rec), "save the record");
         c = place("c");
         const std::string text = c + "\n";
-        CHECK_OK(platform::durable_replace(root + "/swap.next", text.data(), text.size()));
+        need_ok(platform::durable_replace(root + "/swap.next", text.data(), text.size()), "queue the swap");
         window::WindowOptions wopts{};
         wopts.headless = true;
         wopts.rescue_width_px = 320;
         wopts.rescue_height_px = 200;
-        CHECK_OK(runtime.open(wopts, 3, window::make_headless_backend_host()));
+        need_ok(runtime.open(wopts, 3, window::make_headless_backend_host()), "open the headless window");
     }
     static supervisor::Options headless() {
         supervisor::Options o;
@@ -161,7 +182,7 @@ struct Rig {
         pkg.server_bytes = "server-" + tag;
         pkg.window_bytes = "window-" + tag;
         std::string id;
-        CHECK_OK(supervisor::place_package(root, store, verifier, pkg, id));
+        need_ok(supervisor::place_package(root, store, verifier, pkg, id), "place a build");
         return id;
     }
     supervisor::Daemon daemon() {
@@ -185,8 +206,7 @@ struct Rig {
 
 // While the server waits for open work the daemon asks again; once the server says its drain was withdrawn, the queued
 // swap is given up: not asked again, the running build kept, the target not shunned (deferred is not its fault).
-void test_withdrawn_drain_defers_the_queued_swap() {
-    std::printf("-- a withdrawn drain defers the queued swap: not asked again, nothing cut\n");
+void case_withdrawn() {
     Rig rig("withdrawn");
     supervisor::Daemon daemon = rig.daemon();
     daemon.start();
@@ -194,34 +214,32 @@ void test_withdrawn_drain_defers_the_queued_swap() {
         rig.clock.now += 100;
         daemon.step();
     }
-    CHECK(rig.peer.drains >= 1);
-    CHECK(rig.serving_a());
-    CHECK(fs::exists(rig.root + "/swap.inflight"));
+    need(rig.peer.drains >= 1, "the queued swap asked for a drain");
+    need(rig.serving_a(), "the running build serves");
+    need(fs::exists(rig.root + "/swap.inflight"), "the swap is claimed");
 
     // Waiting on an open turn: asked again, about once a second.
     const int asked = rig.peer.drains;
     rig.run_for(daemon, 5000);
-    CHECK(rig.peer.drains >= asked + 4);
-    CHECK(rig.serving_a());
-    CHECK(fs::exists(rig.root + "/swap.inflight"));
+    need(rig.peer.drains >= asked + 4, "a busy drain is asked again about once a second");
+    need(rig.serving_a() && fs::exists(rig.root + "/swap.inflight"), "the claim stands while the server waits");
 
     // The server withdraws its drain: the swap is deferred, once.
     rig.peer.refusal = "drain withdrawn: work was still running when its deadline passed (alpha (an open turn)), so "
                        "this build serves on; nothing was cut";
     rig.run_for(daemon, 2000);
     const int at_withdrawal = rig.peer.drains;
-    CHECK(rig.queue_empty());
+    expect_v1(rig.queue_empty());
     rig.run_for(daemon, 60'000);
-    CHECK(rig.peer.drains == at_withdrawal);
-    CHECK(rig.serving_a());
-    CHECK(!rig.sup.is_shunned(rig.c));
-    CHECK(rig.peer.starts == 1);
+    need(rig.peer.drains == at_withdrawal, "a deferred swap is not asked again");
+    need(rig.serving_a(), "the running build serves on");
+    need(!rig.sup.is_shunned(rig.c), "the target is not shunned");
+    need(rig.peer.starts == 1, "no candidate was started");
 }
 
 // A server that never says withdrawn (an older build) still does not hold a queued swap for ever: the daemon stops
 // asking once its drain has been refused for longer than v1's handover waited (kDrainMs + 30 s).
-void test_refused_drain_gives_up_after_v1_wait() {
-    std::printf("-- a drain refused past v1's handover wait gives the queued swap up\n");
+void case_refused_wait() {
     Rig rig("refused-wait");
     supervisor::Daemon daemon = rig.daemon();
     daemon.start();
@@ -229,23 +247,43 @@ void test_refused_drain_gives_up_after_v1_wait() {
         rig.clock.now += 100;
         daemon.step();
     }
-    CHECK(rig.peer.drains >= 1);
+    need(rig.peer.drains >= 1, "the queued swap asked for a drain");
     rig.run_for(daemon, kV1DrainWaitMs - 5000);
-    CHECK(fs::exists(rig.root + "/swap.inflight"));
-    CHECK(rig.serving_a());
+    need(fs::exists(rig.root + "/swap.inflight") && rig.serving_a(), "inside v1's wait the claim stands");
     rig.run_for(daemon, 10'000);
     const int at_give_up = rig.peer.drains;
-    CHECK(rig.queue_empty());
+    expect_v1(rig.queue_empty());
     rig.run_for(daemon, 60'000);
-    CHECK(rig.peer.drains == at_give_up);
-    CHECK(rig.serving_a());
-    CHECK(!rig.sup.is_shunned(rig.c));
+    need(rig.peer.drains == at_give_up, "a deferred swap is not asked again");
+    need(rig.serving_a(), "the running build serves on");
+    need(!rig.sup.is_shunned(rig.c), "the target is not shunned");
 }
 
 }  // namespace
 
-int main() {
-    test_withdrawn_drain_defers_the_queued_swap();
-    test_refused_drain_gives_up_after_v1_wait();
-    return check::finish("core_daemon_drain_test");
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        std::cerr << "usage: core_daemon_drain_test <withdrawn|refused-wait>\n";
+        return 2;
+    }
+    const std::string which = argv[1];
+    try {
+        if (which == "withdrawn") case_withdrawn();
+        else if (which == "refused-wait") case_refused_wait();
+        else {
+            std::cerr << "unknown case\n";
+            return 2;
+        }
+        std::cout << "core-daemon-drain " << which << ": PASS\n";
+        return 0;
+    } catch (const V1NotMet&) {
+        std::cout << "core-daemon-drain " << which << ": EXPECTED-FAIL row 3.10\n";
+        return 1;
+    } catch (const std::exception& ex) {
+        std::cerr << "core-daemon-drain " << which << ": FAIL: " << ex.what() << "\n";
+        return 1;
+    } catch (...) {
+        std::cerr << "core-daemon-drain " << which << ": FAIL: unknown exception\n";
+        return 1;
+    }
 }

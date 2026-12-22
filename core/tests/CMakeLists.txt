@@ -56,10 +56,26 @@ endif()
 core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
 core_test(core_daemon_test daemon_test.cpp unit nexus_core_daemon)
 # Swap row 3.10 (t-sp-upgrade-keeps): a queued swap is given up, not asked again for ever, when the server withdraws
-# its drain or has refused it past v1.0.80's handover wait. Expected to fail until the row's product change: the
-# daemon asks a busy server again every second without end (supervisor/daemon.cpp take_queued_swap).
-core_test(core_daemon_drain_test daemon_drain_test.cpp unit nexus_core_daemon)
-set_tests_properties(core_daemon_drain_test PROPERTIES WILL_FAIL TRUE)
+# its drain or has refused it past v1.0.80's handover wait. Two cases of one program, chosen by its argument.
+add_executable(core_daemon_drain_test daemon_drain_test.cpp)
+target_compile_definitions(core_daemon_drain_test PRIVATE ${test_definitions})
+target_link_libraries(core_daemon_drain_test PRIVATE nexus_core_boot nexus_core_record nexus_core_link
+                      nexus_core_supervisor nexus_core_daemon)
+target_include_directories(core_daemon_drain_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_daemon_drain_test PRIVATE ${core_warnings})
+foreach(drain_case IN ITEMS withdrawn refused-wait)
+    set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_drain_${drain_case})
+    file(MAKE_DIRECTORY ${dir})
+    add_test(NAME core_daemon_drain_${drain_case} COMMAND core_daemon_drain_test ${drain_case} WORKING_DIRECTORY ${dir})
+    # Expected to fail until row 3.10's product change: the daemon asks a busy server again every second without end
+    # (supervisor/daemon.cpp take_queued_swap), so the queued swap is never given up. The case passes only by printing
+    # its own line at its single expected point; any other failure prints no such line.
+    set_tests_properties(core_daemon_drain_${drain_case} PROPERTIES LABELS unit TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "core-daemon-drain ${drain_case}: EXPECTED-FAIL row 3\\.10"
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+endforeach()
+unset(drain_case)
+unset(dir)
 core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
 set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
 core_test(core_chaos_process_test chaos_process_test.cpp functional)

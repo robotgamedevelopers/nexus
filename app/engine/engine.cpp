@@ -4465,6 +4465,12 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) const 
     return Status{};
 }
 
+Status UnifiedServerEngine::drain_for_upgrade(std::vector<std::uint8_t>& out) {
+    out.clear();
+    if (const std::string busy = async_drain_refusal(); !busy.empty()) return Status{Code::busy, 0, busy};
+    return save_handover(out);
+}
+
 Status UnifiedServerEngine::restore_handover(const std::vector<std::uint8_t>& data) {
     if (!cursor_ || data.empty()) return Status{};
     const auto st = cursor_->restore_handover(store::ByteSpan(data.data(), data.size()));
@@ -5463,9 +5469,6 @@ public:
             const auto refuse = [&](const std::string& reason) {
                 return host_.send_channel(conn_, {core::interface::ChannelOp::close, ch.id, ch.name, reason, {}});
             };
-            if (const std::string busy = eng_.async_drain_refusal(); !busy.empty()) {
-                return refuse(busy);
-            }
             if (has_deferred_replies()) {
                 return refuse("async deferred replies pending channel send");
             }
@@ -5474,7 +5477,8 @@ public:
             frame.handover.side = core::interface::Side::server;
             frame.handover.generation = last_gen_ + 1;
             auto& ho = frame.handover.payload;
-            if (Status st = eng_.save_handover(ho); !st.ok()) return refuse(st.what);
+            // The async jobs' refusal, then the engine's decision (UnifiedServerEngine::drain_for_upgrade).
+            if (Status st = eng_.drain_for_upgrade(ho); !st.ok()) return refuse(st.what);
             if (!ch.payload.empty() && ch.payload != ho) return refuse("drain payload differs from current server state");
             // Check the encoded size while a refusal can still leave the writer running.
             std::vector<std::uint8_t> encoded;
