@@ -11,6 +11,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <unordered_map>
 
 #if !defined(_WIN32)
 #include <fcntl.h>
@@ -271,12 +272,162 @@ std::string bad_path_chars(TargetOS os, const std::string& p) {
     return {};
 }
 
+// build_plan calls wall_floor once per grant, and each call lstats the login home's protected
+// subpaths and realpaths the same homes. Remember those answers for the outermost call. A plan
+// does not mutate the tree; the next call starts empty, so a symlink swapped between plans is seen.
+#if !defined(_WIN32)
+struct FsCache {
+    struct StatVal {
+        bool ok = false;
+        int err = 0;
+        struct stat st{};
+    };
+    struct RealVal {
+        bool ok = false;
+        int err = 0;
+        std::string path;
+    };
+    std::unordered_map<std::string, StatVal> lst;
+    std::unordered_map<std::string, StatVal> followed;
+    std::unordered_map<std::string, RealVal> real;
+};
+
+thread_local FsCache tls_fs_cache;
+thread_local int tls_fs_depth = 0;
+
+bool cached_lstat(const char* path, struct stat& out) {
+    if (tls_fs_depth > 0) {
+        const auto it = tls_fs_cache.lst.find(path);
+        if (it != tls_fs_cache.lst.end()) {
+            if (!it->second.ok) {
+                errno = it->second.err;
+                return false;
+            }
+            out = it->second.st;
+            return true;
+        }
+    }
+    struct stat tmp{};
+    if (::lstat(path, &tmp) != 0) {
+        const int err = errno;
+        if (tls_fs_depth > 0) {
+            FsCache::StatVal v;
+            v.ok = false;
+            v.err = err;
+            tls_fs_cache.lst.emplace(path, v);
+        }
+        errno = err;
+        return false;
+    }
+    if (tls_fs_depth > 0) {
+        FsCache::StatVal v;
+        v.ok = true;
+        v.st = tmp;
+        tls_fs_cache.lst.emplace(path, v);
+    }
+    out = tmp;
+    return true;
+}
+
+bool cached_stat(const char* path, struct stat& out) {
+    if (tls_fs_depth > 0) {
+        const auto it = tls_fs_cache.followed.find(path);
+        if (it != tls_fs_cache.followed.end()) {
+            if (!it->second.ok) {
+                errno = it->second.err;
+                return false;
+            }
+            out = it->second.st;
+            return true;
+        }
+    }
+    struct stat tmp{};
+    if (::stat(path, &tmp) != 0) {
+        const int err = errno;
+        if (tls_fs_depth > 0) {
+            FsCache::StatVal v;
+            v.ok = false;
+            v.err = err;
+            tls_fs_cache.followed.emplace(path, v);
+        }
+        errno = err;
+        return false;
+    }
+    if (tls_fs_depth > 0) {
+        FsCache::StatVal v;
+        v.ok = true;
+        v.st = tmp;
+        tls_fs_cache.followed.emplace(path, v);
+    }
+    out = tmp;
+    return true;
+}
+
+bool cached_realpath(const char* path, char* buf) {
+    if (tls_fs_depth > 0) {
+        const auto it = tls_fs_cache.real.find(path);
+        if (it != tls_fs_cache.real.end()) {
+            if (!it->second.ok) {
+                errno = it->second.err;
+                return false;
+            }
+            const std::string& v = it->second.path;
+            if (v.size() >= static_cast<std::size_t>(PATH_MAX)) {
+                errno = ENAMETOOLONG;
+                return false;
+            }
+            std::memcpy(buf, v.data(), v.size() + 1);
+            return true;
+        }
+    }
+    if (::realpath(path, buf) == nullptr) {
+        const int err = errno;
+        if (tls_fs_depth > 0) {
+            FsCache::RealVal v;
+            v.ok = false;
+            v.err = err;
+            tls_fs_cache.real.emplace(path, std::move(v));
+        }
+        errno = err;
+        return false;
+    }
+    if (tls_fs_depth > 0) {
+        FsCache::RealVal v;
+        v.ok = true;
+        v.path = buf;
+        tls_fs_cache.real.emplace(path, std::move(v));
+    }
+    return true;
+}
+#endif
+
+// Outermost build_plan / wall_floor / check_* owns the cache. Nested calls share it.
+// Depth returns to zero, and the maps are cleared, before the next plan.
+struct FsCacheScope {
+    FsCacheScope() {
+#if !defined(_WIN32)
+        ++tls_fs_depth;
+#endif
+    }
+    ~FsCacheScope() {
+#if !defined(_WIN32)
+        if (--tls_fs_depth == 0) {
+            tls_fs_cache.lst.clear();
+            tls_fs_cache.followed.clear();
+            tls_fs_cache.real.clear();
+        }
+#endif
+    }
+    FsCacheScope(const FsCacheScope&) = delete;
+    FsCacheScope& operator=(const FsCacheScope&) = delete;
+};
+
 std::string real_if_exists(const std::string& p) {
     const std::string clean = trim_trailing_slashes(lexically_clean_posix(p));
 #if !defined(_WIN32)
     if (clean.empty() || clean[0] != '/') return clean;
     char buf[PATH_MAX];
-    if (::realpath(clean.c_str(), buf) != nullptr) return trim_trailing_slashes(std::string(buf));
+    if (cached_realpath(clean.c_str(), buf)) return trim_trailing_slashes(std::string(buf));
     // Walk up slash boundaries to resolve any existing symlink ancestor without std::filesystem::weakly_canonical churn.
     std::size_t cut = clean.size();
     while (cut > 1) {
@@ -284,8 +435,8 @@ std::string real_if_exists(const std::string& p) {
         if (slash == std::string::npos || slash == 0) break;
         const std::string prefix = clean.substr(0, slash);
         struct stat st{};
-        if (::lstat(prefix.c_str(), &st) == 0) {
-            if (::realpath(prefix.c_str(), buf) != nullptr) {
+        if (cached_lstat(prefix.c_str(), st)) {
+            if (cached_realpath(prefix.c_str(), buf)) {
                 std::string resolved = trim_trailing_slashes(std::string(buf));
                 if (resolved == "/") return clean.substr(slash);
                 return resolved + clean.substr(slash);
@@ -301,7 +452,7 @@ std::string real_if_exists(const std::string& p) {
 bool exists_dir(const std::string& p) {
 #if !defined(_WIN32)
     struct stat st{};
-    return ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    return cached_stat(p.c_str(), st) && S_ISDIR(st.st_mode);
 #else
     std::error_code ec;
     return fs::is_directory(fs::path(p), ec);
@@ -311,7 +462,7 @@ bool exists_dir(const std::string& p) {
 bool exists_exec(const std::string& p) {
 #if !defined(_WIN32)
     struct stat st{};
-    return ::stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0111) != 0;
+    return cached_stat(p.c_str(), st) && S_ISREG(st.st_mode) && (st.st_mode & 0111) != 0;
 #else
     std::error_code ec;
     return fs::is_regular_file(fs::path(p), ec);
@@ -382,8 +533,8 @@ void append_login_protected_subpaths(const std::string& raw_login,
 #if !defined(_WIN32)
     if (!r_login.empty()) {
         struct stat st{};
-        if (::lstat((r_login + "/.nexus").c_str(), &st) == 0 && S_ISLNK(st.st_mode)) nexus_link = true;
-        if (::lstat((r_login + "/.config").c_str(), &st) == 0 && S_ISLNK(st.st_mode)) config_link = true;
+        if (cached_lstat((r_login + "/.nexus").c_str(), st) && S_ISLNK(st.st_mode)) nexus_link = true;
+        if (cached_lstat((r_login + "/.config").c_str(), st) && S_ISLNK(st.st_mode)) config_link = true;
     }
 #endif
     static const char* const kCommonSubs[] = {
@@ -397,7 +548,7 @@ void append_login_protected_subpaths(const std::string& raw_login,
         if (!r_login.empty()) {
             const std::string cand = r_login + sub;
             struct stat st{};
-            if (parent_is_link || (::lstat(cand.c_str(), &st) == 0 && S_ISLNK(st.st_mode))) {
+            if (parent_is_link || (cached_lstat(cand.c_str(), st) && S_ISLNK(st.st_mode))) {
                 const std::string resolved = real_if_exists(cand);
                 if (!resolved.empty()) push_unique(dst, fold_firmlink(resolved));
             }
@@ -1081,7 +1232,7 @@ std::vector<std::string> link_literals_for(const std::vector<std::string>& spell
             cur = cur.substr(0, sl);
 #if !defined(_WIN32)
             struct stat st{};
-            if (::lstat(cur.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) push_unique(out, cur);
+            if (cached_lstat(cur.c_str(), st) && S_ISLNK(st.st_mode)) push_unique(out, cur);
 #endif
         }
         push_unique(out, lexically_clean_posix(sp));
@@ -1096,7 +1247,7 @@ std::string resolve_command_on_path(const std::string& name, const std::string& 
                                                   : lexically_clean_posix(cwd + "/" + candidate);
 #if !defined(_WIN32)
         struct stat st{};
-        if (::stat(abs.c_str(), &st) != 0) {
+        if (!cached_stat(abs.c_str(), st)) {
             err = {"not_found", name + " does not exist"};
             return {};
         }
@@ -1180,6 +1331,7 @@ bool EnvArgvGuard::check(const std::vector<std::string>& argv, const std::vector
 std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const std::string& ai_home,
                                     const std::string& login_home, const std::vector<std::string>& extra_protected,
                                     std::vector<std::string>* dropped) {
+    [[maybe_unused]] FsCacheScope fs_cache;
     std::vector<std::string> kept;
     const bool login_nul = login_home.find('\0') != std::string::npos;
     const bool ai_ok = plain_dir_token(ai_home) && !login_nul;
@@ -1289,6 +1441,7 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
 RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
                                  const std::string& login_home, const std::string& tmp_dir,
                                  const std::string& core_root) {
+    [[maybe_unused]] FsCacheScope fs_cache;
     if (shell_line.find('\0') != std::string::npos || cwd.find('\0') != std::string::npos ||
         ai_home.find('\0') != std::string::npos || login_home.find('\0') != std::string::npos ||
         tmp_dir.find('\0') != std::string::npos || core_root.find('\0') != std::string::npos) {
@@ -1301,6 +1454,7 @@ RefusalStatus check_command_line(const std::string& shell_line, const std::strin
 RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
                               const std::string& login_home, const std::string& tmp_dir,
                               const std::string& core_root) {
+    [[maybe_unused]] FsCacheScope fs_cache;
     if (cwd.find('\0') != std::string::npos || ai_home.find('\0') != std::string::npos ||
         login_home.find('\0') != std::string::npos || tmp_dir.find('\0') != std::string::npos ||
         core_root.find('\0') != std::string::npos) {
@@ -1380,7 +1534,7 @@ RefusalStatus wire_push_guard(const std::string& guard_dir, std::vector<std::str
     }
 #if !defined(_WIN32)
     struct stat st{};
-    if (::lstat(guard_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+    if (!cached_lstat(guard_dir.c_str(), st) || !S_ISDIR(st.st_mode)) {
         return RefusalStatus{false, "push_guard_invalid", "push guard at " + guard_dir + " must be a real directory"};
     }
     if ((st.st_mode & 0022) != 0 || (st.st_uid != ::getuid() && st.st_uid != 0)) {
@@ -1466,6 +1620,7 @@ const std::vector<std::string>& linux_proc_ro_files() {
 
 WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, const SecretDetector& detector,
                     WallObserver* observer) {
+    [[maybe_unused]] FsCacheScope fs_cache;
     WallPlan plan;
     plan.role = spec.role;
     plan.os = host.os;
