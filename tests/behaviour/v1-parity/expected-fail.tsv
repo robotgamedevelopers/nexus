@@ -43,7 +43,7 @@ v1_parity_row40_narrow_header	506	The narrow header is not v1's: the strip has n
 v1_parity_row42_dashboard_profiles	6	Per-dashboard profiles are not v1's.	4.16 (sp-ui-keys)
 v1_parity_row45	160	A broken session is not red at once: activity stays Down where v1 is Busy, and the look stays red where v1 pulses.	4.4 (sp-window-data)
 v1_parity_row51_v2	0	Whole-line log gathering is not ported on v2.	2.12 (sp-stderr-updater)
-v1_parity_row52_startup_push_deferral	0	Startup push deferral is not ported.	3.8 (sp-after-commit)
+v1_parity_row52_startup_push_deferral	0	Startup push deferral is not ported: v2 has no config repository to push (v1.0.72, PORTS row 52). Moved from 3.8, which is commit ordering; 3.12 is the config repository's row, and no row yet ports its push.	3.12 (sp-delta-daily)
 v1_parity_row54	78	Housekeeping does not run at most once across swaps.	3.12 (sp-delta-daily)
 v1_parity_row55	1	Entry at_ms is not what v2 reads after import.	5.3 (sp-import-native)
 v1_parity_row65_v2	0	v2 has no core/window/hotkey_owner.h, so there is no one Linux hotkey owner.	4.7 (sp-keys)
