@@ -5,13 +5,14 @@ baseline scope (v1.0.36)". Behaviour: the server writes nothing of its own into 
 moved or switched session is logged, not shown. v2 home: `app/drivers/sessions.cpp`, A10 `app/sync/server_sync.cpp`.
 Done check: a session switch shows no server-authored transcript row and one log line.
 
-Source of truth: main `01058c7a` (v1.0.73), read offline with `git show 01058c7a:<path>`. All data is synthetic
+Source of truth: release v1.0.80 (`6f6b54693`); lines at main `01058c7a` (v1.0.73), read offline with
+`git show 01058c7a:<path>`, where the cited code is the same. All data is synthetic
 (AI `ada`, dirs `/w` `/v`, accounts `acct-one` `acct-two`, session id 1).
 
 `cases.txt` holds 11 cases (6 driven by `tests/behaviour/v1-parity/row-14/row14_test.cpp`, 5 recorded for the owner
 of their v2 home). Its header documents the keys.
 
-| case | v1 behaviour | v1 lines (01058c7a) |
+| case | v1 behaviour | v1 lines (01058c7a; the same at v1.0.80) |
 |---|---|---|
 | move_after_turn | idle session moved `/w` -> `/v` after a turn: no transcript row; one log line `nexus-server: session 1: turn cut short: ada now works in /v, and the conversation so far was held in /w, where it cannot be resumed from here: ada starts afresh, given a summary of it with the next prompt. [session-fresh: the harness session cannot be resumed here]`; harness session dropped (not resumed) | src/server/supervisor.cpp:2164-2197 (logOnly 2195); src/server/drivers.cpp:2138-2152, 452-457; src/server/driver_messages.cpp:120; tests/server/supervisor_test.cpp:1230-1271 |
 | account_switch_after_turn | same, account switched in the same dir; log text `The previous harness session belongs to a different account. ada starts afresh, ...` | supervisor.cpp:2176-2197; supervisor_test.cpp:1273-1279 |
