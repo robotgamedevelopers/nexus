@@ -59,8 +59,29 @@ sync::SessionAgentsRecord session_agents_facts(const drivers::SessionSnapshot& s
     return rec;
 }
 
-store::Status publish_session_facts(sync::SessionCursorEngine& cursor, const drivers::SessionSnapshot& snap,
-                                    std::uint64_t sid) {
+sync::SessionInfoRecord session_info_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    sync::SessionInfoRecord rec;
+    rec.session_id = sid;
+    rec.ai = snap.config.ai_name;
+    rec.harness = std::string(drivers::harness_name(snap.config.harness));
+    rec.account = snap.config.account;
+    rec.model = snap.config.model;
+    rec.effort = snap.config.effort;
+    return rec;
+}
+
+store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngine& cursor,
+                                    const drivers::SessionSnapshot& snap, std::uint64_t sid) {
+    // A session the cursor has closed keeps no info (close_session erases it): write only for an open one.
+    if (cursor.is_open(sid)) {
+        const auto info = sync::encode_session_info_record(session_info_facts(snap, sid));
+        const auto key = std::to_string(sid);
+        const auto held = store.get(sync::kKindSessionInfo, key);
+        if (!held || held->value != info) {
+            const auto put = store.transact([&](store::Transaction& tx) { return tx.put(sync::kKindSessionInfo, key, info); });
+            if (!put.is_ok()) return put;
+        }
+    }
     const auto meter = session_meter_facts(snap, sid);
     const auto held_meter = cursor.meter_for(sid);
     if (!meter) {

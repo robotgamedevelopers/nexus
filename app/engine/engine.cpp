@@ -3034,7 +3034,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
             return store::Status::failed("cursor registration failed");
         published_activity_.erase(sid);
     }
-    if (const auto facts = publish_session_facts(*cursor_, snap, sid); !facts.is_ok()) return facts;
+    if (const auto facts = publish_session_facts(*store_, *cursor_, snap, sid); !facts.is_ok()) return facts;
     sync::SessionActivityInputs activity;
     activity.session_id = sid;
     activity.ai = snap.config.ai_name;

@@ -3,6 +3,7 @@
 #include "common/json_needle.h"
 #include "prompt_outbox.h"
 #include "session_cursor.h"
+#include "session_info.h"
 
 #include <cstdint>
 #include <vector>
@@ -159,6 +160,19 @@ std::optional<std::string> queue_facts(const store::Record& r) {
     return Obj().raw("prompts", array_of(items)).done();
 }
 
+std::optional<std::string> info_facts(const store::Record& r) {
+    SessionInfoRecord i;
+    if (!decode_session_info_record(r.value, i)) return std::nullopt;
+    return Obj()
+        .num("session_id", i.session_id)
+        .str("ai", i.ai)
+        .str("harness", i.harness)
+        .str("account", i.account)
+        .str("model", i.model)
+        .str("effort", i.effort)
+        .done();
+}
+
 std::string text_of(const store::Record& r) {
     return std::string(r.value.begin(), r.value.end());
 }
@@ -167,7 +181,8 @@ std::string text_of(const store::Record& r) {
 
 bool sync_facts_kind(std::string_view kind) noexcept {
     return kind == "roster" || kind == kKindSessionName || kind == kKindSessionCursor || kind == kKindSessionMeter ||
-           kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue;
+           kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue ||
+           kind == kKindSessionInfo;
 }
 
 std::optional<std::string> record_facts_json(std::string_view kind, const store::Record& record) {
@@ -178,6 +193,7 @@ std::optional<std::string> record_facts_json(std::string_view kind, const store:
     if (kind == kKindSessionAgents) return agents_facts(record);
     if (kind == kKindSessionStatus) return status_facts(record);
     if (kind == kKindSessionPromptQueue) return queue_facts(record);
+    if (kind == kKindSessionInfo) return info_facts(record);
     return std::nullopt;
 }
 

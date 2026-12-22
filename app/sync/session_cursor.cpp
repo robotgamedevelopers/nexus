@@ -1,4 +1,5 @@
 #include "sync.h"
+#include "session_info.h"
 
 #include "common/stop_rule.h"
 
@@ -873,6 +874,8 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!da.is_ok()) return da;
         auto dm = tx.erase(kKindSessionMeter, std::to_string(session_id));
         if (!dm.is_ok()) return dm;
+        auto di = tx.erase(kKindSessionInfo, std::to_string(session_id));
+        if (!di.is_ok()) return di;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     if (!st.is_ok()) {

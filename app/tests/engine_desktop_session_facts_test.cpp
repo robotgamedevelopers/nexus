@@ -3,6 +3,7 @@
 // the test. v1.0.80 keeps both per session (src/sync/hub.h Hub::setSessionUsage, Hub::setChildren) and the
 // window shows them (the /usage card, the working bar's pips and /agents).
 #include "desktop_test_harness.h"
+#include "app/sync/session_info.h"
 
 #include <cstdint>
 #include <iostream>
@@ -112,6 +113,17 @@ void test_usage_and_child_agents_reach_the_window(const char* repo_root) {
                     two->parent_effort == server.drivers().session(std::to_string(alpha_id))->config.effort,
                 "the parent's model and effort are the session's own");
         require(no_children(desktop.shell().agents_for_session(beta_id)), "alpha's children did not reach beta");
+
+        // What the session is (v1 SessionInfo): its AI, harness, account, model and effort, as the driver's own.
+        const auto& cfg = server.drivers().session(std::to_string(alpha_id))->config;
+        require(desktop.pump_until([&] {
+                    return sync::read_replicated_session_info(*desktop.window_sync(), alpha_id).has_value();
+                }),
+                "alpha's session info reached the window");
+        const auto info = *sync::read_replicated_session_info(*desktop.window_sync(), alpha_id);
+        require(info.ai == "alpha" && info.harness == "claude" && info.account == cfg.account &&
+                    info.model == cfg.model && info.effort == cfg.effort,
+                "the session info is the driver's own AI, harness, account, model and effort");
 
         // 2. One child ends: the window follows.
         host.enqueue_stdout("alpha", tool_result("tu-1"));
