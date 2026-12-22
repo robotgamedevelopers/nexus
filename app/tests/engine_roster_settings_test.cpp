@@ -499,9 +499,16 @@ int probe_driver_main() {
 
 void real_wall_keep_out() {
     Scratch s;
-    const fs::path exe_dir = fs::path(g_self_exe).parent_path();  // an old home: the probe runs from it
+    // The probe runs from a copy of this binary in a directory of its own, an old home of the AI. The build
+    // directory itself cannot be one: it holds the login home made under it, and v1 refuses an old home that holds
+    // the home (src/policy/host.cpp:840).
+    const fs::path exe_dir = s.root / "probe-bin";
     const fs::path visible_dir = s.home / "old-walt";
     std::error_code ec;
+    fs::create_directories(exe_dir, ec);
+    fs::copy_file(g_self_exe, exe_dir / "probe", fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+    const std::string probe = (exe_dir / "probe").string();
     fs::create_directories(visible_dir, ec);
     fs::create_directories(s.state / "accounts" / "grok-sub", ec);
     write_file(visible_dir / "note.txt", "OLD_HOME_NOTE\n");
@@ -515,7 +522,7 @@ void real_wall_keep_out() {
                R"({"name":"wanda","accounts":["grok-sub"],"memory":false,"old_homes":[")" +
                    (s.kept / "inner").string() + R"("]}]})");
     write_file(s.state / "nexus-config/driver-launch.json",
-               R"({"version":1,"binaries":{"grok":")" + g_self_exe + R"("}})");
+               R"({"version":1,"binaries":{"grok":")" + probe + R"("}})");
 
     engine::EngineConfig config;
     config.state_dir = s.state.string();
