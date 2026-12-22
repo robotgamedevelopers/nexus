@@ -413,7 +413,9 @@ private:
         if (m.kind == "callfail" && after.stalled().size() > stalled_before) ++reached_["stall"];
         if (m.kind == "wait" && was_stalled && after.is_stalled(m.who)) ++reached_["same-stalled"];
         if (m.kind == "call" && after.tied().count(m.who) != 0 && !open_same) ++reached_["owing-tie"];
-        if (m.kind == "callfail" && m.conflict && stuck_before == MuseSpawns::Stuck::Said) ++reached_["conflict-after-said"];
+        if (m.kind == "callfail" && m.conflict && stuck_before == MuseSpawns::Stuck::Said) {
+            ++reached_["conflict-after-said"];
+        }
     }
 
     void snapshot(Record& r) const {
