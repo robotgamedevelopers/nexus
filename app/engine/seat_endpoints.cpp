@@ -758,7 +758,8 @@ bool SeatEndpointManager::wait_for_io(int timeout_ms) {
                 return true;  // complete lines buffered, ready to dispatch
             }
             const bool mid_line = cl.skipping || cl.rx_buf.size() > cl.partial_from;
-            const bool want_read = !cl.peer_eof && !cl.peer_err && !backpressured && (!over_budget || mid_line);
+            const bool want_read = !cl.peer_eof && !cl.peer_err && !backpressured &&
+                                   (!over_budget || (mid_line && !held_at_budget));
             short ev = want_read ? POLLIN : 0;
             if (tx_pending > 0 && !cl.peer_err) ev |= POLLOUT;
             if (ev != 0) pfds.push_back(pollfd{cl.fd, ev, 0});
@@ -1045,7 +1046,12 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
                 }
                 // Backpressure at the budget: a new request waits in the kernel. An unfinished one cannot wait (its
                 // writer is blocked on it), so it is read on, and passed over and refused if more of it comes.
-                if (!mid_line && ep_held() >= endpoint_budget_bytes_) break;
+                // ...unless its connection is behind: each refusal is an error line owed, so it waits for its peer
+                // to read, or for the stalled-reader close.
+                if (ep_held() >= endpoint_budget_bytes_ &&
+                    (!mid_line || pending_tx(cl) > kAtBudgetDispatchStopBytes)) {
+                    break;
+                }
                 const ssize_t nr = ::recv(cl.fd, rbuf, sizeof(rbuf), MSG_DONTWAIT);
                 if (nr < 0) {
                     if (errno == EINTR) continue;

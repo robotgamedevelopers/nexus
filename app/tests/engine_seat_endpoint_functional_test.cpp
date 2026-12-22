@@ -786,7 +786,9 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 
     // ---- (l) Growth at the budget is bounded: a peer that never reads sends tiny requests, each answered with a
     //          small error that passes the bounds; once the endpoint is at its budget and the connection has more
-    //          than kAtBudgetDispatchStopBytes unsent, no more of its requests run until it reads; then all are ----
+    //          than kAtBudgetDispatchStopBytes unsent, no more of its requests run and it is not read (not even to
+    //          pass over an unfinished line, whose refusal would be one more error owed) until it reads; then every
+    //          request is answered ----
     {
         constexpr std::size_t kBudget = 256u * 1024u;
         constexpr int kRequests = 32768;  // 64 KiB of "x\n", each answered -32700 (about 90 bytes)
@@ -795,8 +797,12 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(x >= 0);
         if (x >= 0) {
             eng.pump_seat_endpoints();
+            // Then an unfinished "x", and a second wave of 32768 "\nx": at the budget, read, each newline would pass
+            // over and refuse an unfinished line, one error owed for every two bytes read.
             std::string flood;
             for (int i = 0; i < kRequests; ++i) flood += "x\n";
+            flood += "x";
+            for (int i = 0; i < kRequests; ++i) flood += "\nx";
             std::size_t max_held = 0;
             const int fl = ::fcntl(x, F_GETFL);
             (void)::fcntl(x, F_SETFL, fl | O_NONBLOCK);
@@ -819,13 +825,13 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             // The peer reads: every request is answered.
             std::string rx;
             std::vector<std::string> lines;
-            pump_until_lines(eng, x, rx, lines, static_cast<std::size_t>(kRequests), 200000);
-            if (lines.size() != static_cast<std::size_t>(kRequests)) {
+            pump_until_lines(eng, x, rx, lines, 2u * static_cast<std::size_t>(kRequests), 400000);
+            if (lines.size() != 2u * static_cast<std::size_t>(kRequests)) {
                 std::fprintf(stderr, "(l) %zu answers of %d, max held %zu, clients %zu, first '%s'\n", lines.size(),
                              kRequests, max_held, clients_a(), lines.empty() ? "" : lines[0].c_str());
             }
-            CHECK(lines.size() == static_cast<std::size_t>(kRequests));
-            CHECK(!lines.empty() && lines.back().find("-32700") != std::string::npos);
+            CHECK(lines.size() == 2u * static_cast<std::size_t>(kRequests));  // one answer for every line
+            CHECK(!lines.empty() && lines.back().find("\"error\"") != std::string::npos);
             ::close(x);
         }
         for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
