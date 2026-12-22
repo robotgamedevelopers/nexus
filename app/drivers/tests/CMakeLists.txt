@@ -12,6 +12,11 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+# The sign-in walk (models/AppDriversSignInTrace.tla; row 2.5).
+add_executable(app_drivers_sign_in_walk sign_in_walk.cpp)
+target_link_libraries(app_drivers_sign_in_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_sign_in_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)

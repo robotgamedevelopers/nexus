@@ -66,6 +66,28 @@ app_drivers_tlc(app_drivers_tlc_trace_faulty_kill_child AppDriversTrace AppDrive
 app_drivers_tlc(app_drivers_tlc_trace_faulty_steer_fifo AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY concurrentsteer)
 
+# A refused login (row 2.5, app/drivers/sign_in.cpp): the model at two sessions on one account, a reversed witness
+# per invariant, and the seeded walk over the real manager (three sessions, two accounts) checked against it.
+app_drivers_tlc(app_drivers_tlc_sign_in MCAppDriversSignIn MCAppDriversSignIn.cfg pass NODEADLOCK)
+foreach(w PersonPastHold:HeldOpensNothing OutputLifts:HeldMeansSignedOut MailWhileOut:NoAutoOpenWhileSignedOut
+          GoOnWithWaiting:GoOnOnlyWhenNothingWaits GoOnEarly:GoOnAfterBackoff SignInDrops:NoQueuedPromptLost
+          TwoAtSignIn:NoQueuedPromptLost)
+    string(REPLACE ":" ";" parts "${w}")
+    list(GET parts 0 witness)
+    list(GET parts 1 invariant)
+    string(TOLOWER "${witness}" lower)
+    app_drivers_tlc(app_drivers_tlc_sign_in_${lower} MCAppDriversSignIn witnesses/WAppDriversSignIn${witness}.cfg
+                    invariant PROPERTY ${invariant} NODEADLOCK)
+endforeach()
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_sign_in_trace_${seed} AppDriversSignInTrace AppDriversSignInTrace.cfg pass
+                    WALK app_drivers_sign_in_walk DATA AppDriversSignInTraceData SEED ${seed} STEPS 200)
+endforeach()
+# A walk whose Done also signs the account in (output lifting the hold) must be refused by the un-faulted model.
+app_drivers_tlc(app_drivers_tlc_sign_in_trace_faulty_output AppDriversSignInTrace AppDriversSignInTrace.cfg invariant
+                PROPERTY Matches NODEADLOCK
+                WALK app_drivers_sign_in_walk DATA AppDriversSignInTraceData SEED 1 STEPS 200 FAULTY outputlifts)
+
 # The Grok child batch (nexus_child_batch, app/drivers/grok_batch.h), ported with v1's model (main 1.0.73, #2054).
 app_drivers_tlc(app_drivers_tlc_grok_batch GrokChildBatch GrokChildBatch.cfg pass)
 app_drivers_tlc(app_drivers_tlc_grok_batch_restart_wipes GrokChildBatch witnesses/WGrokBatchRestartWipes.cfg invariant PROPERTY NoSilentLoss)
