@@ -320,8 +320,11 @@ struct Vendor {
     }
 };
 
-Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+// A stand-in for the engine's wall: it wraps the command, as the real one does (a non-admin Claude is refused
+// unless its command was wrapped).
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                          std::vector<int>&) {
+    argv.insert(argv.begin(), {"/test/wall-exec", "--"});
     return Status::ok();
 }
 
