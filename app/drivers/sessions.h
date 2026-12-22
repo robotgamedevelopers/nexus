@@ -387,8 +387,12 @@ private:
     void configure_adapter_context(Runtime& rt);
     bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
+    // adopt: the turn is one the harness began itself (HarnessAdapter::adopts_own_turn): opened as the wake's, and
+    // nothing is written to the driver.
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
-                              std::uint64_t* turn_out, bool is_peer = false);
+                              std::uint64_t* turn_out, bool is_peer = false, bool adopt = false);
+    // Opens the harness's own turn as the wake's and gives it the lines the adapter held.
+    Status adopt_own_turn(Runtime& rt, std::string prompt, std::uint64_t now_ms);
     Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     // The driver's wake, as v1's Supervisor takes it (src/server/supervisor.cpp:1475-1498, wakeable :1933-1939):
     // opened as a wake turn when the AI is at rest; kept as held_wake through a credits hold; otherwise dropped (a

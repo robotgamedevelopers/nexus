@@ -42,6 +42,9 @@ struct TraceStep {
     std::uint64_t cli_active = 1;
     bool mcp_wait = false;
     std::uint64_t in_flight_steers = 0;
+    bool sign_in_held = false;
+    bool stopped = false;
+    std::uint64_t wakes_queued = 0;
     // Which code path made the step, where one model action has more than one: "reader" for the crash step reached
     // through a stdout line over the reader's limit (row 1.15), "" otherwise. Written to the trace and read by
     // nothing in the model; it lets a checked trace be searched for the step.
@@ -213,6 +216,9 @@ int main(int argc, char** argv) {
         ts.return_carried = snap->return_carried;
         ts.cli_active = (ub != nullptr && ub->installed_version != "1.0.0") ? 2 : 1;
         ts.in_flight_steers = static_cast<std::uint64_t>(snap->in_flight_steers.size());
+        ts.sign_in_held = snap->sign_in_held;
+        ts.stopped = snap->stopped_by_person;
+        for (const auto& q : snap->queue) ts.wakes_queued += q.is_wake ? 1 : 0;
         return ts;
     };
 
@@ -222,6 +228,11 @@ int main(int argc, char** argv) {
 
     auto drain_and_switch = [&](bool want_fallback, Harness want_harness) -> bool {
         if (cfg.harness == want_harness && has_fallback == want_fallback) return false;
+        if (mgr->session("s1")->sign_in_held && mgr->session("s1")->queue.empty()) {
+            if (!mgr->resume_after_sign_in("s1", clock * 1000ULL).is_ok()) return 1;
+            trace.push_back(emit_state("sign_in"));
+            return true;
+        }
         if (mgr->session("s1")->open_turn != 0) {
             host.enqueue_stdout_all(make_done_ok_json(cfg.harness, mgr->session("s1")->open_turn));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
@@ -234,7 +245,7 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(
                 make_child_msg_json(cfg.harness, children_shadow, old_c == 2 ? "sub-2" : "sub-1", false));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("finish_child"));
+            trace.push_back(emit_state(cfg.harness == Harness::Antigravity ? "finish_child_quiet" : "finish_child"));
             return true;
         }
         if (mgr->session("s1")->driver_alive) {
@@ -505,7 +516,8 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "usage limit"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
                                     trace.push_back(emit_state("quota_limit"));
-        } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held) {
+        } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held && !snap->stopped_by_person &&
+                   !snap->sign_in_held) {
             if (mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
                                                 trace.push_back(emit_state("wake"));
             }
@@ -525,7 +537,7 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(
                 make_child_msg_json(cfg.harness, children_shadow, old_children == 2 ? "sub-2" : "sub-1", false));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("finish_child"));
+            trace.push_back(emit_state(cfg.harness == Harness::Antigravity ? "finish_child_quiet" : "finish_child"));
         } else if (c < 79 && cfg.harness == Harness::Antigravity && snap->open_turn != 0 && !snap->mcp_wait_active) {
             host.enqueue_stdout_all(make_mcp_call_json("mcp-1", "nexus_bus_status"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
@@ -590,6 +602,39 @@ int main(int argc, char** argv) {
                 // Keeps BrokenOnce refused; next_patch tries next version cleanly.
                 trace.push_back(emit_state("try_cli", false, true, false));
             }
+        } else if (c >= 97 && faulty.empty() && cfg.harness == Harness::Mock && snap->driver_alive &&
+                   [&] {
+                       // Row 2.7: the person's stop, the harness's own wake, a sign-out and a sign-in.
+                       const std::uint32_t d = next_rand() % 4u;
+                       if (d == 0 && snap->open_turn == 0 && snap->queue.empty() && !snap->stopped_by_person) {
+                           if (!mgr->blank_slate("s1").is_ok()) return false;
+                           trace.push_back(emit_state("person_stop"));
+                           return true;
+                       }
+                       if (d == 1) {
+                           host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"walk-wake"}));
+                           if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return false;
+                           trace.push_back(emit_state("driver_wake"));
+                           return true;
+                       }
+                       if (d == 2 && snap->open_turn != 0) {
+                           proto::Error e;
+                           e.cause = "signed out";
+                           e.code = proto::ErrorCode::NoCredential;
+                           e.turn = snap->open_turn;
+                           host.enqueue_stdout_all(proto::encode_driver_message(e));
+                           if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return false;
+                           trace.push_back(emit_state("sign_out"));
+                           return true;
+                       }
+                       if (d == 3 && snap->sign_in_held && snap->queue.empty()) {
+                           if (!mgr->resume_after_sign_in("s1", clock * 1000ULL).is_ok()) return false;
+                           trace.push_back(emit_state("sign_in"));
+                           return true;
+                       }
+                       return false;
+                   }()) {
+            // the step is in the trace
         } else {
             ++clock;
             trace.push_back(emit_state("tick"));
@@ -632,6 +677,9 @@ int main(int argc, char** argv) {
             << ", cliActive |-> " << r.cli_active
             << ", mcpWait |-> " << tbool(r.mcp_wait)
             << ", inFlightSteers |-> " << r.in_flight_steers
+            << ", signInHeld |-> " << tbool(r.sign_in_held)
+            << ", stopped |-> " << tbool(r.stopped)
+            << ", wakesQueued |-> " << r.wakes_queued
             << ", via |-> \"" << r.via << "\"]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";

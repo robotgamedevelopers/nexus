@@ -11,7 +11,7 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, cursor
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, stopped, wakesQueued, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
 
@@ -19,7 +19,8 @@ allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, 
                   queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
-                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed>>
+                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
+                  stopped, wakesQueued>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
@@ -28,6 +29,7 @@ TraceStep(r) ==
       [] r.op = "queue"        -> M!QueuePrompt(r.s, FALSE)
       [] r.op = "spawn_child"  -> M!SpawnChild(r.s)
       [] r.op = "finish_child" -> M!FinishChild(r.s)
+      [] r.op = "finish_child_quiet" -> M!FinishChildQuiet(r.s)
       [] r.op = "complete_ok"  -> M!CompleteTurnOk(r.s)
       [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s)
       [] r.op = "meter_quota"  -> M!MeterUpdate(r.s, r.val)
@@ -39,6 +41,10 @@ TraceStep(r) ==
       [] r.op = "preempt_mcp"  -> M!PersonSteerPreemptMcp(r.s)
       [] r.op = "kill_child"   -> M!KillChild(r.s)
       [] r.op = "steer_fifo"   -> M!BackToBackSteer(r.s)
+      [] r.op = "person_stop"  -> M!PersonStop(r.s)
+      [] r.op = "driver_wake"  -> M!DriverWake(r.s)
+      [] r.op = "sign_out"     -> M!SignOut(r.s)
+      [] r.op = "sign_in"      -> M!SignIn(r.s)
       [] OTHER -> FALSE
 
 TraceInit == M!Init /\ cursor = 1
@@ -65,6 +71,9 @@ Matches == LET r == Trace[cursor] IN
         /\ r.cliActive = cliActive
         /\ r.mcpWait = mcpWait["s1"]
         /\ r.inFlightSteers = inFlightSteers["s1"]
+        /\ r.signInHeld = signInHeld["s1"]
+        /\ r.stopped = stopped["s1"]
+        /\ r.wakesQueued = wakesQueued["s1"]
 
 TraceTypeOK == M!TypeOK
 TraceOneTurn == M!OneTurn
@@ -77,4 +86,7 @@ TraceNoChildrenWhenDown == M!NoChildrenWhenDown
 TraceNoQueuedPromptLost == M!NoQueuedPromptLost
 TraceSteerRecordsKept == M!SteerRecordsKept
 TraceNoPhantomSteer == M!NoPhantomSteer
+TraceWakeNeverQueued == M!WakeNeverQueued
+TraceStoppedOpensNothing == M!StoppedOpensNothing
+TraceSignedOutOpensNothing == M!SignedOutOpensNothing
 =============================================================================

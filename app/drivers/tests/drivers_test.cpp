@@ -7707,6 +7707,84 @@ void test_swap_recovers_lost_or_refused_driver() {
     }
 }
 
+// Row 2.7, as v1 (drivers/claude/src/driver.ts:1716-1730, 1693-1707; test/unit/driver.test.ts:251): a background agent
+// ends with no turn open; Claude begins a turn of its own to hand the result over; that turn is the wake's: it opens as
+// a wake, nothing is written to Claude for it, and Claude's own words are the turn's. On a stopped AI the own turn
+// wakes nothing. An Antigravity child ending at rest never wakes the AI (v1 backends.py:3134).
+static void test_claude_own_turn_is_the_wake() {
+    std::printf("  [drivers] Claude's own turn is the wake; Antigravity never wakes\n");
+    for (const bool stopped : {false, true}) {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "claude-wake", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "claude-wake", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "cw";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        cfg.account_home = "/srv/fixture-account";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        std::uint64_t t1 = 0;
+        CHECK(mgr->submit_prompt("cw", "start a background agent", &t1, false, 1000).is_ok());
+        CHECK(t1 != 0);
+        auto out = [&](const char* line, std::uint64_t now) {
+            host.enqueue_stdout_all(line);
+            CHECK(mgr->poll_session("cw", 0, now).is_ok());
+        };
+        out(R"({"type":"system","subtype":"task_started","task_id":"bg1","run_id":"r1","task_type":"local_agent","is_backgrounded":true,"description":"audit"})", 1100);
+        out(R"({"type":"result","subtype":"success","is_error":false})", 1200);
+        CHECK(mgr->session("cw")->open_turn == 0 && mgr->session("cw")->child_count == 1);
+        if (stopped) CHECK(mgr->blank_slate("cw").is_ok());
+        out(R"({"type":"system","subtype":"task_notification","task_id":"bg1","run_id":"r1","status":"completed","summary":"found two"})", 1300);
+        CHECK(mgr->session("cw")->open_turn == 0 && mgr->session("cw")->child_count == 0);
+        const std::size_t writes = sent.size();
+        out(R"({"type":"assistant","message":{"id":"m9","content":[{"type":"text","text":"The audit found two."}]}})", 1400);
+        if (stopped) {
+            CHECK(mgr->session("cw")->open_turn == 0);
+            out(R"({"type":"result","subtype":"success","is_error":false})", 1500);
+            CHECK(mgr->session("cw")->open_turn == 0 && sent.size() == writes);
+            continue;
+        }
+        const auto* snap = mgr->session("cw");
+        CHECK(snap->open_turn != 0 && snap->open_turn_is_wake);
+        CHECK(sent.size() == writes);  // nothing written to Claude: its own turn is the wake's
+        out(R"({"type":"result","subtype":"success","is_error":false})", 1500);
+        CHECK(snap->open_turn == 0 && sent.size() == writes);
+        bool own_words = false, wake_text = false;
+        for (const auto& item : snap->transcript) {
+            own_words = own_words || item.text.find("The audit found two.") != std::string::npos;
+            wake_text = wake_text || item.text.find("sub-agent") != std::string::npos;
+        }
+        CHECK(own_words && !wake_text);
+    }
+    {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"w1","kind":"subagent","title":"worker"}}})",
+            1, evs).is_ok());
+        evs.clear();
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"w1","status":"completed"}}})",
+            0, evs).is_ok());
+        bool woke = false;
+        for (const auto& ev : evs) {
+            if (const auto* ca = std::get_if<proto::ChildAgents>(&ev)) woke = woke || ca->wake_required;
+            woke = woke || std::holds_alternative<proto::Wake>(ev);
+        }
+        CHECK(!woke);
+    }
+    std::printf("  PASS test_claude_own_turn_is_the_wake\n");
+}
+
 static void test_h5_claude_background_agents_shells_and_monitors() {
     std::printf("  [unit] H5: Claude background agents, shells, Monitors, and task lifecycle\n");
     HarnessAdapter claude(Harness::Claude);
@@ -7801,14 +7879,15 @@ static void test_h5_claude_background_agents_shells_and_monitors() {
     CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
     CHECK(!std::get<proto::ChildAgents>(evs.back()).wake_required);
 
-    // 7. task_notification (completed) drops last background agent task_ag_1 -> count == 0 AND wake_required == true!
+    // 7. task_notification (completed) drops last background agent task_ag_1 -> count == 0, and no wake: the wake is
+    // Claude's own turn that hands the result over (v1 driver.ts take(); test_claude_own_turn_is_the_wake).
     evs.clear();
     CHECK(claude.feed_vendor_line(
         R"({"type":"system","subtype":"task_notification","task_id":"task_ag_1","run_id":"r1","status":"completed","summary":"done"})",
         0, evs).is_ok());
     CHECK(claude.active_child_count() == 0);
     CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
-    CHECK(std::get<proto::ChildAgents>(evs.back()).wake_required);
+    CHECK(!std::get<proto::ChildAgents>(evs.back()).wake_required);
 
     // 8. Foreground Agent (run_in_background absent/false): increments to 1 on tool_use/task_started
     //    and MUST drop back to 0 on tool_result!
@@ -8389,6 +8468,7 @@ int main(int argc, char** argv) {
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();
+        test_claude_own_turn_is_the_wake();
         test_no_credential_sign_in_hold_clears_and_resumes();
     }
     if (run_func) {

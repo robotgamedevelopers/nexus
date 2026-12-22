@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <utility>
 
 #if !defined(_WIN32)
 #include <dirent.h>
@@ -1689,6 +1690,16 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
+    if (harness_ == Harness::Claude) {
+        // Each finished task's result goes once: the turn that opens takes it (v1 driver.ts:1677-1678).
+        claude_had_turn_ = true;
+        claude_finished_.clear();
+        claude_finished_commands_ = 0;
+        // An own turn held for a wake that a turn of nexus's took instead: Claude gives that turn what it held.
+        claude_own_turn_lines_.clear();
+        claude_own_turn_quelled_ = false;
+        claude_own_result_held_ = false;
+    }
     muse_turn_id_.clear();
     muse_retry_status_.reset();
     muse_open_items_.clear();
@@ -1763,6 +1774,17 @@ void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::
     done.turn = active_turn;
     done.outcome = proto::Outcome::Ok;
     events_out.push_back(std::move(done));
+}
+
+std::vector<std::string> HarnessAdapter::take_own_turn_lines() {
+    claude_own_result_held_ = false;
+    return std::exchange(claude_own_turn_lines_, {});
+}
+
+void HarnessAdapter::quell_own_turn() {
+    // The rest of the own turn the manager dropped goes nowhere, up to its result; a result already held ends it.
+    claude_own_turn_lines_.clear();
+    claude_own_turn_quelled_ = !std::exchange(claude_own_result_held_, false);
 }
 
 std::vector<std::string> HarnessAdapter::take_untaken_steers() {
@@ -2219,6 +2241,36 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
     if (harness_ == Harness::Claude) {
         const auto type = doc.get_str("type").value_or("");
+        // A turn Claude begins of its own, with no nexus turn open: the wake (v1 driver.ts take(), :2119-2133).
+        if (active_turn == 0 && claude_had_turn_ &&
+            (type == "stream_event" || type == "assistant" || type == "result") &&
+            doc.get_str("parent_tool_use_id").value_or("").empty()) {
+            if (claude_own_turn_quelled_) {
+                if (type == "result") claude_own_turn_quelled_ = false;
+                return Status::ok();
+            }
+            if (claude_own_turn_lines_.empty()) {
+                const std::uint32_t commands = claude_finished_commands_;
+                const std::uint32_t agents = static_cast<std::uint32_t>(claude_finished_.size()) - commands;
+                std::string prompt;
+                if (claude_finished_.empty()) {
+                    prompt = "Sub-agents finished.";
+                } else {
+                    if (agents > 0) prompt += std::to_string(agents) + (agents == 1 ? " sub-agent" : " sub-agents");
+                    if (agents > 0 && commands > 0) prompt += " and ";
+                    if (commands > 0)
+                        prompt += std::to_string(commands) + (commands == 1 ? " background command" : " background commands");
+                    prompt += " finished:";
+                    for (std::size_t i = 0; i < claude_finished_.size() && i < 16; ++i) prompt += "\n- " + claude_finished_[i];
+                }
+                claude_finished_.clear();
+                claude_finished_commands_ = 0;
+                events_out.push_back(proto::Wake{std::move(prompt)});
+            }
+            claude_own_turn_lines_.emplace_back(line);
+            if (type == "result") claude_own_result_held_ = true;
+            return Status::ok();
+        }
         if (type == "system") {
             const auto subtype = doc.get_str("subtype").value_or("");
             if (subtype == "init") {
@@ -2310,15 +2362,23 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 if (!task_id.empty() &&
                     (run_id.empty() || (rit != claude_task_run_id_.end() && rit->second == run_id))) {
                     const bool was_bg = claude_background_.erase(task_id) > 0;
-                    claude_commands_.erase(task_id);
+                    const bool was_command = claude_commands_.erase(task_id) > 0;
+                    const auto label_it = active_children_.find(task_id);
+                    const std::string label = label_it != active_children_.end() ? label_it->second : task_id;
                     claude_task_run_id_.erase(task_id);
                     for (auto fit = claude_fg_tool_to_task_.begin(); fit != claude_fg_tool_to_task_.end();) {
                         if (fit->second == task_id) fit = claude_fg_tool_to_task_.erase(fit);
                         else ++fit;
                     }
                     if (record_child_end(task_id)) {
-                        const bool wake = was_bg && status != "stopped" && active_children_.empty() && active_turn == 0;
-                        events_out.push_back(make_child_agents_msg(wake));
+                        // No wake here: Claude begins a turn of its own to hand the result over, and that turn is the
+                        // wake (adopts_own_turn). Only a stopped task wakes nothing (v1 driver.ts:2182-2201).
+                        if (was_bg && status != "stopped") {
+                            const auto summary = doc.get_str("summary").value_or(status);
+                            claude_finished_.push_back(summary.empty() ? label : label + ": " + summary);
+                            if (was_command) ++claude_finished_commands_;
+                        }
+                        events_out.push_back(make_child_agents_msg());
                     }
                 }
                 return Status::ok();
@@ -2359,7 +2419,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         changed = true;
                     }
                     if (changed) {
-                        events_out.push_back(make_child_agents_msg(ended_bg && active_children_.empty() && active_turn == 0));
+                        (void)ended_bg;  // Claude's own turn is the wake (adopts_own_turn), never the count.
+                        events_out.push_back(make_child_agents_msg());
                     }
                 }
                 return Status::ok();
@@ -3256,7 +3317,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             if ((st == "completed" || st == "failed") && !tid.empty()) {
                 active_mcp_calls_.erase(tid);
                 if (!handled_agy_subagent && agy_spawned_ids_.count(tid) == 0 && record_child_end(tid)) {
-                    events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
+                    // Antigravity never wakes its AI: it keeps the prompt open while its sub-agents run (v1 backends.py:3134,
+                    // driver.py:164), so its children ending at rest say only their count.
+                    events_out.push_back(make_child_agents_msg(harness_ != Harness::Antigravity && active_children_.empty() &&
+                                                               active_turn == 0));
                 }
             }
         } else if (kind == "agent_thought_chunk" || kind == "plan" || kind == "user_message_chunk") {

@@ -138,6 +138,13 @@ public:
     void check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
                                     std::vector<proto::DriverMessage>& events_out);
     std::vector<std::string> take_untaken_steers();
+    // Claude begins a turn of its own to hand over what its background agents and shells finished (v1
+    // drivers/claude/src/driver.ts:1716-1730, take() :2119-2133). That turn is the wake's: the adapter says Wake at its
+    // first line and holds its lines; the manager adopts it (opens the wake turn and writes nothing to Claude) and
+    // replays them, or drops it and quells the rest of that turn (v1's `quelled`).
+    bool adopts_own_turn() const { return harness_ == Harness::Claude; }
+    std::vector<std::string> take_own_turn_lines();
+    void quell_own_turn();
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
@@ -223,6 +230,12 @@ private:
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
     std::set<std::string> claude_background_;                // non-nested background Claude task_ids
     std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
+    std::vector<std::string> claude_finished_;               // "<label>: <summary>" of each finished background task
+    std::uint32_t claude_finished_commands_ = 0;             // how many of those are shells or Monitors
+    std::vector<std::string> claude_own_turn_lines_;         // Claude's own turn, held until the manager adopts it
+    bool claude_had_turn_ = false;                           // nexus has opened a turn on this Claude
+    bool claude_own_turn_quelled_ = false;                   // the own turn the manager dropped, until its result
+    bool claude_own_result_held_ = false;                    // the held own turn has ended (its result is held)
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
     std::map<std::string, AgyInvokeMeta> agy_invoked_;   // invoke_subagent toolCallId -> {Role, Model, TypeName}
