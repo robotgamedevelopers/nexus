@@ -4,13 +4,17 @@
 #include <filesystem>
 #include <system_error>
 
-#if defined(__linux__)
+#if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <sys/mman.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#include <vector>
+#if defined(__linux__)
+#include <sys/mman.h>
 #endif
 
 namespace nexus::app::engine {
@@ -272,7 +276,8 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
 Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                                             std::vector<std::string>& argv,
                                             core::held::SpawnRequest* held_req,
-                                            std::vector<int>* driver_preserve_fds) const {
+                                            std::vector<int>* driver_preserve_fds,
+                                            std::vector<std::string>* out_env) const {
     if (argv.empty()) {
         return Status{Code::invalid, 0, "wall refused: empty command argv"};
     }
@@ -303,6 +308,7 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         wrapped.push_back(plan.resolved_command);
         for (std::size_t i = 1; i < argv.size(); ++i) wrapped.push_back(argv[i]);
         argv = std::move(wrapped);
+        if (out_env != nullptr) *out_env = plan.env;
         return Status{};
     }
 #elif defined(__linux__)
@@ -367,13 +373,165 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         wrapped.push_back(plan.resolved_command);
         for (std::size_t i = 1; i < argv.size(); ++i) wrapped.push_back(argv[i]);
         argv = std::move(wrapped);
+        if (out_env != nullptr) *out_env = plan.env;
         return Status{};
     }
 #else
     (void)held_req;
     (void)driver_preserve_fds;
+    (void)out_env;
 #endif
     return Status{Code::invalid, 0, "wall refused: unsupported host OS"};
+}
+
+Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
+                                            std::vector<std::string>& argv,
+                                            std::vector<std::string>& environment,
+                                            std::vector<int>& preserve_fds) const {
+    if (!is_valid_single_segment(req.seat_name)) {
+        return Status{Code::invalid, 0, "wall refused: invalid seat_name"};
+    }
+    if (state_dir_.empty()) {
+        return Status{Code::invalid, 0, "wall refused: empty state_dir"};
+    }
+    if (req.rw_paths.empty()) {
+        return Status{Code::invalid, 0, "wall refused: seat has no writable root"};
+    }
+
+    const fs::path tmp_root = fs::path(state_dir_) / "tmp";
+    const fs::path seat_tmp = tmp_root / req.seat_name;
+#if !defined(_WIN32)
+    auto open_verified_0700_dir = [](int dirfd, const char* name, int& out_fd) -> Status {
+        if (dirfd == AT_FDCWD) {
+            if (::mkdir(name, 0700) != 0 && errno != EEXIST) {
+                return Status{Code::os, errno, "wall refused: mkdir failed"};
+            }
+        } else {
+            if (::mkdirat(dirfd, name, 0700) != 0 && errno != EEXIST) {
+                return Status{Code::os, errno, "wall refused: mkdirat failed"};
+            }
+        }
+        int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        const int fd = (dirfd == AT_FDCWD) ? ::open(name, flags) : ::openat(dirfd, name, flags);
+        if (fd < 0) {
+            return Status{Code::invalid, errno, "wall refused: per-seat tmp directory is a symlink or inaccessible"};
+        }
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()) {
+            ::close(fd);
+            return Status{Code::invalid, 0, "wall refused: per-seat tmp directory ownership/type check failed"};
+        }
+        if (::fchmod(fd, 0700) != 0) {
+            const int err = errno;
+            ::close(fd);
+            return Status{Code::os, err, "wall refused: fchmod 0700 failed on per-seat tmp directory"};
+        }
+        out_fd = fd;
+        return Status{};
+    };
+    int root_fd = -1;
+    if (Status rs = open_verified_0700_dir(AT_FDCWD, tmp_root.c_str(), root_fd); !rs.ok()) return rs;
+    int seat_fd = -1;
+    const Status ss = open_verified_0700_dir(root_fd, req.seat_name.c_str(), seat_fd);
+    ::close(root_fd);
+    if (!ss.ok()) return ss;
+    ::close(seat_fd);
+#else
+    std::error_code ec;
+    fs::create_directories(seat_tmp, ec);
+    if (ec) return Status{Code::os, 0, "wall refused: failed to create per-seat tmp_dir"};
+#endif
+
+    std::string real_login_home;
+    if (!core::platform::environment_value("HOME", real_login_home) ||
+        real_login_home.empty() || !fs::path(real_login_home).is_absolute()) {
+        real_login_home.clear();
+#if !defined(_WIN32)
+        struct passwd pwd{};
+        struct passwd* pw_res = nullptr;
+        std::vector<char> pw_buf(4096, 0);
+        if (::getpwuid_r(::geteuid(), &pwd, pw_buf.data(), pw_buf.size(), &pw_res) == 0 &&
+            pw_res != nullptr && pw_res->pw_dir != nullptr && pw_res->pw_dir[0] == '/') {
+            real_login_home = pw_res->pw_dir;
+        }
+#endif
+    }
+    if (real_login_home.empty()) real_login_home = state_dir_;
+
+    auto is_stripped_env_name = [](const std::string& name) -> bool {
+        if (name.rfind("LD_", 0) == 0 || name.rfind("DYLD_", 0) == 0) return true;
+        static const char* const kStripped[] = {
+            "SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY",
+            "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_SSH", "GIT_SSH_COMMAND",
+            "GIT_CREDENTIALS", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS",
+        };
+        for (const char* b : kStripped) {
+            if (name == b) return true;
+        }
+        return false;
+    };
+
+    wall::WallPolicySpec pspec;
+    pspec.role = wall::SeatRole::ai;
+    pspec.admin_unwalled = false;
+    pspec.seat_name = req.seat_name;
+    pspec.login_home = real_login_home;
+    pspec.ai_home = req.rw_paths.front();
+    pspec.tmp_dir = seat_tmp.string();
+    pspec.cwd = !req.working_directory.empty() ? req.working_directory : pspec.ai_home;
+    pspec.extra_read_dirs = req.ro_paths;
+    for (std::size_t i = 1; i < req.rw_paths.size(); ++i) {
+        if (req.rw_paths[i] != pspec.ai_home) pspec.extra_write_dirs.push_back(req.rw_paths[i]);
+    }
+    const std::string c_login = canonical_clean(real_login_home);
+    if (!c_login.empty() && c_login != "/") {
+        pspec.deny_dirs.push_back(c_login + "/.nexus/core");
+    }
+    for (const char* floor_var : {"NEXUS_APP_ROOT", "NEXUS_CORE_HOME"}) {
+        std::string fval;
+        if (core::platform::environment_value(floor_var, fval) && !fval.empty() && fs::path(fval).is_absolute()) {
+            const std::string cf = canonical_clean(fval);
+            if (!cf.empty() && cf != "/") pspec.deny_dirs.push_back(cf);
+        }
+    }
+    pspec.net_deny = !req.allow_network;
+    pspec.preflight_command = true;
+    pspec.argv = argv;
+
+    for (const std::string& kv : environment) {
+        pspec.caller_env.push_back(kv);
+        const std::size_t eq = kv.find('=');
+        if (eq != std::string::npos && eq > 0) {
+            const std::string name = kv.substr(0, eq);
+            const std::string val = kv.substr(eq + 1);
+            if ((name == "NEXUS_APP_ROOT" || name == "NEXUS_CORE_HOME") &&
+                !val.empty() && fs::path(val).is_absolute()) {
+                const std::string cf = canonical_clean(val);
+                if (!cf.empty() && cf != "/") pspec.deny_dirs.push_back(cf);
+            }
+            if (!is_stripped_env_name(name)) {
+                pspec.pass_env.push_back(name);
+            }
+        }
+    }
+    auto add_baseline_env = [&](const char* key, const char* fallback) {
+        std::string v;
+        if (core::platform::environment_value(key, v) && !v.empty()) {
+            pspec.caller_env.push_back(std::string(key) + "=" + v);
+        } else if (fallback != nullptr) {
+            pspec.caller_env.push_back(std::string(key) + "=" + fallback);
+        }
+    };
+    add_baseline_env("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    add_baseline_env("LANG", "C.UTF-8");
+    add_baseline_env("USER", nullptr);
+    add_baseline_env("LOGNAME", nullptr);
+
+    if (Status vs = validate_policy_paths(pspec, {}); !vs.ok()) return vs;
+    return wrap_with_plan(pspec, argv, nullptr, &preserve_fds, &environment);
 }
 
 Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnRequest& request) {

@@ -1,0 +1,811 @@
+// Deterministic unit tests for WalledProcessRunner (Row 1.4 PR A2).
+// Uses manual AsyncJobCoordinator + fake WalledProcessBackend + fake clock:
+// ZERO real OS processes, ZERO real clocks, ZERO sockets, ZERO sleeps.
+#include "app/engine/walled_runner.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <cerrno>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+using namespace nexus::app;
+using namespace nexus::app::engine;
+using nexus::core::platform::Code;
+using nexus::core::platform::Status;
+
+namespace {
+
+#define CHECK_TRUE(cond)                                                                          \
+    do {                                                                                          \
+        if (!(cond)) {                                                                            \
+            std::fprintf(stderr, "CHECK_TRUE failed at %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
+            std::abort();                                                                         \
+        }                                                                                         \
+    } while (0)
+
+struct ScopedTempDir {
+    fs::path path;
+    ScopedTempDir() {
+        static std::atomic<std::uint64_t> seq{0};
+        const auto n = seq.fetch_add(1) + 1;
+        path = fs::temp_directory_path() /
+               ("nx_walled_unit_" + std::to_string(nexus::core::platform::current_process_id()) + "_" +
+                std::to_string(n));
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path, ec);
+#if !defined(_WIN32)
+        (void)::chmod(path.c_str(), 0700);
+#endif
+    }
+    ~ScopedTempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+class FakeSeatWallBuilder final : public SeatWallBuilder {
+public:
+    mutable int calls = 0;
+    mutable SeatWallRequest last_req;
+    mutable int next_preserve_fd_to_append = -1;
+
+    Status wrap_seat_argv(const SeatWallRequest& req,
+                          std::vector<std::string>& argv,
+                          std::vector<std::string>& environment,
+                          std::vector<int>& preserve_fds) const override {
+        ++calls;
+        last_req = req;
+        if (next_preserve_fd_to_append >= 3) {
+            preserve_fds.push_back(next_preserve_fd_to_append);
+            next_preserve_fd_to_append = -1;
+        }
+        std::vector<std::string> wrapped = {"/usr/bin/fake-wall", "--seat", req.seat_name, "--"};
+        for (const std::string& a : argv) wrapped.push_back(a);
+        argv = std::move(wrapped);
+        environment.push_back("TMPDIR=/fake/tmp/" + req.seat_name);
+        return Status{};
+    }
+};
+
+class FakeProcessBackend final : public WalledProcessBackend {
+public:
+    struct Script {
+        int exit_code = 0;
+        bool signaled = false;
+        bool hold_until_cancelled = false;
+        std::vector<std::pair<WalledStreamKind, std::string>> chunks;
+    };
+
+    Script next_script;
+    int execute_calls = 0;
+    int live_cancel_fires = 0;
+    WalledPreparedSpawn last_prepared;
+    std::map<std::string, std::string> last_injected_secret_Snapshot;
+    bool secrets_cleared_right_after_spawn = false;
+    int check_fd_closed_during_run = -1;
+    bool preserve_fd_closed_during_run = false;
+
+    Status execute(const WalledPreparedSpawn& prepared,
+                   const std::vector<std::pair<std::string, vault::SecretBytes>>& injected_secrets,
+                   std::uint64_t deadline_ms,
+                   const std::atomic<bool>& cancel_requested,
+                   const WalledBackendCallbacks& callbacks,
+                   WalledBackendOutcome& out) override {
+        (void)deadline_ms;
+        ++execute_calls;
+        last_prepared = prepared;
+        last_injected_secret_Snapshot.clear();
+        for (const auto& [k, v] : injected_secrets) {
+            last_injected_secret_Snapshot[k] = std::string(v.view_utf8());
+        }
+        // Simulate Process::spawn returning: notify on_spawned BEFORE emitting output or waiting!
+        if (callbacks.on_spawned) callbacks.on_spawned();
+        secrets_cleared_right_after_spawn = injected_secrets.empty();
+#if !defined(_WIN32)
+        if (check_fd_closed_during_run >= 3) {
+            preserve_fd_closed_during_run = (::fcntl(check_fd_closed_during_run, F_GETFD) == -1 && errno == EBADF);
+            check_fd_closed_during_run = -1;
+        }
+#endif
+
+        bool killed = false;
+        if (callbacks.register_live_cancel) {
+            if (!callbacks.register_live_cancel([this, &killed]() {
+                    ++live_cancel_fires;
+                    killed = true;
+                })) {
+                ++live_cancel_fires;
+                killed = true;
+            }
+        }
+
+        out.launched = true;
+        for (const auto& [kind, bytes] : next_script.chunks) {
+            if (callbacks.on_raw_chunk) callbacks.on_raw_chunk(kind, bytes);
+        }
+
+        if (killed || cancel_requested.load() || next_script.hold_until_cancelled) {
+            out.cancelled = true;
+            out.signaled = true;
+            out.exit_code = 9;
+        } else {
+            out.signaled = next_script.signaled;
+            out.exit_code = next_script.exit_code;
+        }
+        if (callbacks.clear_live_cancel) callbacks.clear_live_cancel();
+        return Status{};
+    }
+};
+
+void write_regular_file(const fs::path& p, const std::string& content, int mode_octal) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs << content;
+    }
+#if !defined(_WIN32)
+    (void)::chmod(p.c_str(), static_cast<mode_t>(mode_octal));
+#else
+    (void)mode_octal;
+#endif
+}
+
+void test_seat_workspace_confinement_and_modes() {
+    ScopedTempDir tmp;
+    const fs::path state_dir = tmp.path / "state";
+    const fs::path home_emma = tmp.path / "home_emma";
+    const fs::path docs_emma = home_emma / "Documents";
+    const fs::path ssh_emma = home_emma / ".ssh";
+    const fs::path core_emma = home_emma / ".nexus" / "core";
+    const fs::path work_emma = state_dir / "work" / "emma";
+    const fs::path work_emma_sub = work_emma / "subdir";
+    const fs::path work_emma_keepout = work_emma / "keep_out_dir";
+    const fs::path mem_emma = state_dir / "ais" / "emma" / "memory";
+    const fs::path shared_ro = tmp.path / "shared_ro";
+    const fs::path work_other = state_dir / "work" / "other_ai";
+    const fs::path work_rowan = state_dir / "work" / "rowan";
+
+    for (const fs::path& d : {docs_emma, ssh_emma, core_emma, work_emma_sub, work_emma_keepout,
+                              mem_emma, shared_ro, work_other, work_rowan}) {
+        std::error_code ec;
+        fs::create_directories(d, ec);
+    }
+
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const AsyncConnectionTag conn = coord.open_connection(1);
+
+    FakeSeatWallBuilder wall_builder;
+    auto backend = std::make_shared<FakeProcessBackend>();
+    std::uint64_t fake_now = 1000;
+
+    WalledRunnerConfig cfg;
+    cfg.state_dir = state_dir.string();
+    cfg.wall_builder = &wall_builder;
+    cfg.backend = backend;
+    cfg.clock_ms = [&]() { return fake_now; };
+    cfg.seat_lookup = [&](std::string_view caller, std::string_view) -> std::optional<WalledSeatConfig> {
+        if (caller == "emma") {
+            WalledSeatConfig sc;
+            sc.seat_name = "emma";
+            sc.is_admin = false;
+            sc.account_home = home_emma.string();
+            sc.rw_roots = {work_emma.string(), mem_emma.string()};
+            sc.ro_roots = {shared_ro.string()};
+            sc.keep_out = {work_emma_keepout.string()};
+            return sc;
+        }
+        if (caller == "rowan") {
+            WalledSeatConfig sc;
+            sc.seat_name = "rowan";
+            sc.is_admin = true;
+            sc.rw_roots = {work_rowan.string()};
+            return sc;
+        }
+        return std::nullopt;
+    };
+
+    WalledProcessRunner runner(coord, cfg);
+
+    // 1. Valid non-admin SeatWorkspace run uses SeatWallBuilder.
+    {
+        backend->next_script = {};
+        backend->next_script.chunks = {{WalledStreamKind::Stdout, "hello walled\n"}};
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = conn;
+        req.tool_name = "project_shell";
+        req.mode = WalledRunMode::SeatWorkspace;
+        req.argv = {"/bin/echo", "hello"};
+
+        std::optional<WalledRunResult> got;
+        Status st = runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); });
+        CHECK_TRUE(st.ok());
+        CHECK_TRUE(wall_builder.calls == 1);
+        CHECK_TRUE(wall_builder.last_req.seat_name == "emma");
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->ok && got->stdout_text == "hello walled\n");
+        CHECK_TRUE(!backend->last_prepared.unwalled);
+        CHECK_TRUE(backend->last_prepared.argv[0] == "/usr/bin/fake-wall");
+    }
+
+#if !defined(_WIN32)
+    // 1b. Parent wall-plan preserve_fd is closed immediately at spawn (while child is still streaming).
+    {
+        int pfds[2] = {-1, -1};
+        CHECK_TRUE(::pipe(pfds) == 0);
+        ::close(pfds[0]);
+        CHECK_TRUE(pfds[1] >= 3);
+        wall_builder.next_preserve_fd_to_append = pfds[1];
+        backend->check_fd_closed_during_run = pfds[1];
+        backend->preserve_fd_closed_during_run = false;
+
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = conn;
+        req.tool_name = "project_shell";
+        req.mode = WalledRunMode::SeatWorkspace;
+        req.argv = {"/bin/echo", "fd-release"};
+
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(backend->preserve_fd_closed_during_run);
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->ok);
+    }
+#endif
+
+    // 2. Valid narrowing inside rw_roots succeeds.
+    {
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = conn;
+        req.tool_name = "project_shell";
+        req.mode = WalledRunMode::SeatWorkspace;
+        req.argv = {"/bin/echo", "narrow"};
+        req.working_directory = work_emma_sub.string();
+        req.narrow_rw_paths = {work_emma_sub.string()};
+
+        std::optional<WalledRunResult> got;
+        Status st = runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); });
+        CHECK_TRUE(st.ok());
+        CHECK_TRUE(wall_builder.last_req.rw_paths.size() == 1);
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->ok);
+    }
+
+    // 3. Widening attempts (~/Documents, sibling seat work dir, ~/.ssh, ~/.nexus/core, keep_out) are ALL REFUSED!
+    for (const fs::path& forbidden : {docs_emma, work_other, ssh_emma, core_emma, work_emma_keepout, state_dir / "vault"}) {
+        WalledRunRequest req_cwd;
+        req_cwd.caller_ai = "emma";
+        req_cwd.conn = conn;
+        req_cwd.mode = WalledRunMode::SeatWorkspace;
+        req_cwd.argv = {"/bin/echo", "escape"};
+        req_cwd.working_directory = forbidden.string();
+        CHECK_TRUE(!runner.submit(std::move(req_cwd), [](WalledRunResult) {}).ok());
+
+        WalledRunRequest req_rw;
+        req_rw.caller_ai = "emma";
+        req_rw.conn = conn;
+        req_rw.mode = WalledRunMode::SeatWorkspace;
+        req_rw.argv = {"/bin/echo", "escape"};
+        req_rw.narrow_rw_paths = {forbidden.string()};
+        CHECK_TRUE(!runner.submit(std::move(req_rw), [](WalledRunResult) {}).ok());
+    }
+
+#if !defined(_WIN32)
+    // 4. Symlink inside workspace escaping to ~/Documents (both leaf and intermediate) is REFUSED!
+    {
+        const fs::path evil_link = work_emma / "evil_docs";
+        std::error_code ec;
+        fs::create_directories(docs_emma / "nested", ec);
+        CHECK_TRUE(::symlink(docs_emma.c_str(), evil_link.c_str()) == 0);
+
+        WalledRunRequest req_leaf;
+        req_leaf.caller_ai = "emma";
+        req_leaf.conn = conn;
+        req_leaf.mode = WalledRunMode::SeatWorkspace;
+        req_leaf.argv = {"/bin/echo", "sym"};
+        req_leaf.working_directory = evil_link.string();
+        CHECK_TRUE(!runner.submit(std::move(req_leaf), [](WalledRunResult) {}).ok());
+
+        WalledRunRequest req_nested;
+        req_nested.caller_ai = "emma";
+        req_nested.conn = conn;
+        req_nested.mode = WalledRunMode::SeatWorkspace;
+        req_nested.argv = {"/bin/echo", "sym"};
+        req_nested.working_directory = (evil_link / "nested").string();
+        CHECK_TRUE(!runner.submit(std::move(req_nested), [](WalledRunResult) {}).ok());
+    }
+#endif
+
+    // 5. Unknown seat, "server" seat, and non-admin AdminUnwalled are REFUSED!
+    {
+        WalledRunRequest unk;
+        unk.caller_ai = "ghost";
+        unk.conn = conn;
+        unk.argv = {"/bin/echo", "x"};
+        CHECK_TRUE(!runner.submit(std::move(unk), [](WalledRunResult) {}).ok());
+
+        WalledRunRequest srv;
+        srv.caller_ai = "server";
+        srv.conn = conn;
+        srv.argv = {"/bin/echo", "x"};
+        CHECK_TRUE(!runner.submit(std::move(srv), [](WalledRunResult) {}).ok());
+
+        WalledRunRequest non_admin_unwalled;
+        non_admin_unwalled.caller_ai = "emma";
+        non_admin_unwalled.conn = conn;
+        non_admin_unwalled.mode = WalledRunMode::AdminUnwalled;
+        non_admin_unwalled.argv = {"/bin/echo", "x"};
+        CHECK_TRUE(!runner.submit(std::move(non_admin_unwalled), [](WalledRunResult) {}).ok());
+    }
+
+    // 6. Missing wall_builder fails closed for non-admin SeatWorkspace.
+    {
+        WalledRunnerConfig no_wall_cfg = cfg;
+        no_wall_cfg.wall_builder = nullptr;
+        WalledProcessRunner no_wall_runner(coord, no_wall_cfg);
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = conn;
+        req.mode = WalledRunMode::SeatWorkspace;
+        req.argv = {"/bin/echo", "x"};
+        CHECK_TRUE(!no_wall_runner.submit(std::move(req), [](WalledRunResult) {}).ok());
+    }
+
+    // 7. Admin seat runs unwalled in both SeatWorkspace and AdminUnwalled modes.
+    for (WalledRunMode m : {WalledRunMode::SeatWorkspace, WalledRunMode::AdminUnwalled}) {
+        const int prev_wall_calls = wall_builder.calls;
+        WalledRunRequest req;
+        req.caller_ai = "rowan";
+        req.conn = conn;
+        req.mode = m;
+        req.argv = {work_rowan.string() + "/tool", "--ok"};
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK_TRUE(wall_builder.calls == prev_wall_calls);
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->ok && backend->last_prepared.unwalled);
+    }
+}
+
+void test_pinned_helper_trust() {
+    ScopedTempDir tmp;
+    const fs::path bin_dir = tmp.path / "pinned_bin";
+    std::error_code ec;
+    fs::create_directories(bin_dir, ec);
+#if !defined(_WIN32)
+    CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
+#endif
+    const fs::path good_helper = bin_dir / "nova-cairn";
+    write_regular_file(good_helper, "#!/bin/sh\nexit 0\n", 0755);
+
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const AsyncConnectionTag conn = coord.open_connection(2);
+    auto backend = std::make_shared<FakeProcessBackend>();
+
+    WalledRunnerConfig cfg;
+    cfg.state_dir = (tmp.path / "state").string();
+    cfg.pinned_helper_dir = bin_dir.string();
+    cfg.backend = backend;
+    WalledProcessRunner runner(coord, cfg);
+
+    // 1. Trusted single-segment helper succeeds.
+    {
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = conn;
+        req.tool_name = "nexus_cairn";
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = "nova-cairn";
+        req.argv = {"index", "--json"};
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->ok);
+        CHECK_TRUE(backend->last_prepared.argv.size() == 3);
+        CHECK_TRUE(backend->last_prepared.argv[1] == "index");
+    }
+
+    // 2. Traversal, slashes, and bare PATH names absent from pinned_dir are REFUSED.
+    for (const char* bad_name : {"", ".", "..", "../nova-cairn", "sub/nova-cairn", "/bin/sh", "echo"}) {
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = conn;
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = bad_name;
+        CHECK_TRUE(!runner.submit(std::move(req), [](WalledRunResult) {}).ok());
+    }
+
+#if !defined(_WIN32)
+    // 3. Symlink helper, group-writable helper, world-writable helper, and non-executable helper are REFUSED.
+    const fs::path sym_helper = bin_dir / "nova-sym";
+    CHECK_TRUE(::symlink(good_helper.c_str(), sym_helper.c_str()) == 0);
+    const fs::path grp_helper = bin_dir / "nova-grp";
+    write_regular_file(grp_helper, "#!/bin/sh\n", 0775);
+    const fs::path wrld_helper = bin_dir / "nova-wrld";
+    write_regular_file(wrld_helper, "#!/bin/sh\n", 0777);
+    const fs::path noexec_helper = bin_dir / "nova-noexec";
+    write_regular_file(noexec_helper, "plain\n", 0644);
+
+    for (const char* untrusted : {"nova-sym", "nova-grp", "nova-wrld", "nova-noexec"}) {
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = conn;
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = untrusted;
+        CHECK_TRUE(!runner.submit(std::move(req), [](WalledRunResult) {}).ok());
+    }
+
+    // 4. Group-writable (0775) pinned_helper_dir is REFUSED.
+    const fs::path bad_dir = tmp.path / "bad_group_dir";
+    fs::create_directories(bad_dir, ec);
+    CHECK_TRUE(::chmod(bad_dir.c_str(), 0775) == 0);
+    write_regular_file(bad_dir / "nova-cairn", "#!/bin/sh\n", 0755);
+
+    WalledRunnerConfig bad_dir_cfg = cfg;
+    bad_dir_cfg.pinned_helper_dir = bad_dir.string();
+    WalledProcessRunner bad_dir_runner(coord, bad_dir_cfg);
+    WalledRunRequest bad_req;
+    bad_req.caller_ai = "emma";
+    bad_req.conn = conn;
+    bad_req.mode = WalledRunMode::PinnedHelper;
+    bad_req.helper_name = "nova-cairn";
+    CHECK_TRUE(!bad_dir_runner.submit(std::move(bad_req), [](WalledRunResult) {}).ok());
+#endif
+}
+
+void test_bounded_output_capture_v1_markers() {
+    // 1. project_shell: 12288 head + 4096 tail
+    {
+        const OutputCapSpec spec = OutputCapSpec::for_tool("project_shell");
+        CHECK_TRUE(spec.head_bytes == 12288 && spec.tail_bytes == 4096);
+
+        BoundedOutputCapture exact(spec, "git log");
+        const std::string s16k(16384, 'A');
+        exact.feed(s16k);
+        CHECK_TRUE(!exact.truncated());
+        CHECK_TRUE(exact.finish() == s16k);
+
+        BoundedOutputCapture big(spec, "git log");
+        std::string head_part(12288, 'H');
+        std::string mid_part(83616, 'M');
+        std::string tail_part(4096, 'T');
+        // Feed in irregular small slices
+        const std::string full = head_part + mid_part + tail_part;
+        for (std::size_t off = 0; off < full.size(); off += 137) {
+            big.feed(std::string_view(full).substr(off, std::min<std::size_t>(137, full.size() - off)));
+        }
+        CHECK_TRUE(big.truncated());
+        CHECK_TRUE(big.total_bytes() == 100000);
+        const std::string expected_marker =
+            "\n[project_shell: bytes 12289-95904 of 100000 were left out here; a result holds the first 12288 and the "
+            "last 4096. Read them with: git log | tail -c +12289 | head -c 83616, or a smaller range of them]\n";
+        CHECK_TRUE(big.finish() == head_part + expected_marker + tail_part);
+    }
+
+    // 2. nexus_fleet / nexus_sandbox / nexus_go_cache_clean: 0 head + 131072 tail
+    {
+        const OutputCapSpec spec = OutputCapSpec::for_tool("nexus_fleet");
+        CHECK_TRUE(spec.head_bytes == 0 && spec.tail_bytes == 131072);
+        BoundedOutputCapture cap(spec);
+        cap.feed(std::string(70000, 'X'));
+        cap.feed(std::string(131072, 'Z'));
+        CHECK_TRUE(cap.truncated());
+        CHECK_TRUE(cap.finish() == "[earlier output cut]\n" + std::string(131072, 'Z'));
+    }
+
+    // 3. Default / nexus_github: 131072 head + 0 tail
+    {
+        const OutputCapSpec spec = OutputCapSpec::for_tool("nexus_github");
+        CHECK_TRUE(spec.head_bytes == 131072 && spec.tail_bytes == 0);
+        BoundedOutputCapture cap(spec);
+        cap.feed(std::string(131072, 'G'));
+        cap.feed(std::string(500, 'X'));
+        CHECK_TRUE(cap.truncated());
+        CHECK_TRUE(cap.finish() == std::string(131072, 'G') + "\n[output truncated]");
+    }
+}
+
+void test_secrets_env_guard_and_split_chunk_redaction() {
+    ScopedTempDir tmp;
+    const fs::path bin_dir = tmp.path / "bin";
+    write_regular_file(bin_dir / "gh", "#!/bin/sh\n", 0755);
+#if !defined(_WIN32)
+    CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
+#endif
+
+    vault::Redactor shared_redactor;
+    const std::string vault_tok = "sk-ant-api03-VaultSharedSecretValue9876543210abcdef";
+    shared_redactor.add_secret("ANTHROPIC_API_KEY", vault::SecretBytes(vault_tok));
+
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const AsyncConnectionTag conn = coord.open_connection(3);
+    auto backend = std::make_shared<FakeProcessBackend>();
+
+    WalledRunnerConfig cfg;
+    cfg.state_dir = (tmp.path / "state").string();
+    cfg.pinned_helper_dir = bin_dir.string();
+    cfg.shared_redactor = &shared_redactor;
+    cfg.backend = backend;
+    WalledProcessRunner runner(coord, cfg);
+
+    const std::string gh_tok = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";
+
+    // 1. Untrusted env carrying a token-shaped value is REFUSED by EnvArgvGuard without leaking the token.
+    {
+        WalledRunRequest bad;
+        bad.caller_ai = "emma";
+        bad.conn = conn;
+        bad.mode = WalledRunMode::PinnedHelper;
+        bad.helper_name = "gh";
+        bad.untrusted_env = {"MY_VAR=" + gh_tok};
+        Status st = runner.submit(std::move(bad), [](WalledRunResult) {});
+        CHECK_TRUE(!st.ok());
+        CHECK_TRUE(st.what.find(gh_tok) == std::string::npos);
+    }
+
+    // 2. Forbidden injected secret env var names (LD_PRELOAD, PATH) are REFUSED.
+    for (const char* forbidden_var : {"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "TMPDIR"}) {
+        WalledRunRequest bad;
+        bad.caller_ai = "emma";
+        bad.conn = conn;
+        bad.mode = WalledRunMode::PinnedHelper;
+        bad.helper_name = "gh";
+        bad.injected_secrets.push_back({forbidden_var, vault::SecretBytes(gh_tok)});
+        CHECK_TRUE(!runner.submit(std::move(bad), [](WalledRunResult) {}).ok());
+    }
+
+    // 3. Authorized SecretBytes in injected_secrets is ALLOWED to spawn AND scrubbed across 1-byte chunks!
+    {
+        const std::string raw_out = "auth=" + gh_tok + " shared=" + vault_tok + " done\n";
+        const std::string raw_err = "err=" + gh_tok + "!\n";
+        backend->next_script = {};
+        for (char c : raw_out) {
+            backend->next_script.chunks.push_back({WalledStreamKind::Stdout, std::string(1, c)});
+        }
+        for (char c : raw_err) {
+            backend->next_script.chunks.push_back({WalledStreamKind::Stderr, std::string(1, c)});
+        }
+
+        std::string streamed_out;
+        std::string streamed_err;
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = conn;
+        req.tool_name = "nexus_github";
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = "gh";
+        req.argv = {"pr", "view"};
+        req.injected_secrets.push_back({"GH_TOKEN", vault::SecretBytes(gh_tok)});
+        req.on_output = [&](WalledStreamKind kind, std::string_view chunk) {
+            if (kind == WalledStreamKind::Stdout) streamed_out.append(chunk);
+            else streamed_err.append(chunk);
+        };
+
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(backend->last_injected_secret_Snapshot["GH_TOKEN"] == gh_tok);
+        CHECK_TRUE(backend->secrets_cleared_right_after_spawn);
+
+        // Drain streaming chunks on loop thread before completion, then drain completion.
+        (void)runner.drain_stream_chunks();
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->ok);
+
+        CHECK_TRUE(got->stdout_text.find(gh_tok) == std::string::npos);
+        CHECK_TRUE(got->stdout_text.find(vault_tok) == std::string::npos);
+        CHECK_TRUE(got->stderr_text.find(gh_tok) == std::string::npos);
+        CHECK_TRUE(streamed_out.find(gh_tok) == std::string::npos);
+        CHECK_TRUE(streamed_out.find(vault_tok) == std::string::npos);
+        CHECK_TRUE(streamed_err.find(gh_tok) == std::string::npos);
+
+        CHECK_TRUE(got->stdout_text == "auth=<GH_TOKEN> shared=<ANTHROPIC_API_KEY> done\n");
+        CHECK_TRUE(got->stderr_text == "err=<GH_TOKEN>!\n");
+        CHECK_TRUE(streamed_out == got->stdout_text);
+        CHECK_TRUE(streamed_err == got->stderr_text);
+    }
+}
+
+void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
+    ScopedTempDir tmp;
+    const fs::path bin_dir = tmp.path / "bin";
+    write_regular_file(bin_dir / "helper", "#!/bin/sh\n", 0755);
+#if !defined(_WIN32)
+    CHECK_TRUE(::chmod(bin_dir.c_str(), 0755) == 0);
+#endif
+
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    auto backend = std::make_shared<FakeProcessBackend>();
+    std::uint64_t now = 10000;
+
+    WalledRunnerConfig cfg;
+    cfg.state_dir = (tmp.path / "state").string();
+    cfg.pinned_helper_dir = bin_dir.string();
+    cfg.backend = backend;
+    cfg.clock_ms = [&]() { return now; };
+    WalledProcessRunner runner(coord, cfg);
+
+    // 1. timeout_ms == 0 is unbounded (deadline_ms == 0, never expires).
+    {
+        const AsyncConnectionTag c1 = coord.open_connection(10);
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = c1;
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = "helper";
+        req.timeout_ms = 0;
+
+        std::uint64_t jid = 0;
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }, &jid).ok());
+        const auto snap = coord.snapshot_job(jid);
+        CHECK_TRUE(snap.has_value() && snap->deadline_ms == 0);
+
+        now += 36000ULL * 1000ULL;  // +10 hours: still running!
+        CHECK_TRUE(coord.check_deadlines(now) == 0);
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->ok);
+    }
+
+    // 1b. Huge timeout_ms clamps deadline_ms to UINT64_MAX instead of wrapping uint64_t.
+    {
+        const AsyncConnectionTag c_ovf = coord.open_connection(15);
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = c_ovf;
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = "helper";
+        req.timeout_ms = std::numeric_limits<std::uint64_t>::max() - 5ULL;
+
+        std::uint64_t jid = 0;
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }, &jid).ok());
+        const auto snap = coord.snapshot_job(jid);
+        CHECK_TRUE(snap.has_value() && snap->deadline_ms == std::numeric_limits<std::uint64_t>::max());
+        CHECK_TRUE(coord.check_deadlines(now + 1000ULL) == 0);
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && got->ok);
+    }
+
+    // 2. timeout_ms > 0 produces plain "Timed out after N s".
+    {
+        const AsyncConnectionTag c2 = coord.open_connection(11);
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = c2;
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = "helper";
+        req.timeout_ms = 7000;
+
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        now += 7000;
+        CHECK_TRUE(coord.check_deadlines(now) == 1);
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && !got->ok && got->timed_out);
+        CHECK_TRUE(got->error == "Timed out after 7 s");
+        // Late manual worker unwinds without double-reply.
+        (void)coord.run_next_manual_work();
+        CHECK_TRUE(coord.drain_completions() == 0);
+    }
+
+    // 3. Connection close & generation reuse suppresses streaming and final replies.
+    {
+        const AsyncConnectionTag old_conn = coord.open_connection(12);
+        int stream_callbacks = 0;
+        int final_callbacks = 0;
+        backend->next_script = {};
+        backend->next_script.chunks = {{WalledStreamKind::Stdout, "late chunk\n"}};
+
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = old_conn;
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = "helper";
+        req.on_output = [&](WalledStreamKind, std::string_view) { ++stream_callbacks; };
+
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult) { ++final_callbacks; }).ok());
+        coord.on_connection_closed(12);
+        const AsyncConnectionTag new_conn = coord.open_connection(12);
+        CHECK_TRUE(new_conn.generation != old_conn.generation);
+
+        (void)coord.run_next_manual_work();
+        CHECK_TRUE(runner.drain_stream_chunks() == 0);
+        CHECK_TRUE(coord.drain_completions() == 0);
+        CHECK_TRUE(stream_callbacks == 0 && final_callbacks == 0);
+    }
+
+    // 4. /stop cancels running jobs and refuses new submissions until resumed.
+    {
+        const AsyncConnectionTag c3 = coord.open_connection(13);
+        WalledRunRequest req;
+        req.caller_ai = "emma";
+        req.conn = c3;
+        req.mode = WalledRunMode::PinnedHelper;
+        req.helper_name = "helper";
+
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        coord.on_ai_stopped("emma");
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(got.has_value() && !got->ok && got->stopped);
+
+        WalledRunRequest blocked;
+        blocked.caller_ai = "emma";
+        blocked.conn = c3;
+        blocked.mode = WalledRunMode::PinnedHelper;
+        blocked.helper_name = "helper";
+        CHECK_TRUE(!runner.submit(std::move(blocked), [](WalledRunResult) {}).ok());
+
+        coord.on_ai_resumed("emma");
+        (void)coord.run_next_manual_work();
+    }
+
+    // 5. Hard 1,024 running-job cap refuses the 1,025th with Code::busy cleanly.
+    {
+        const AsyncConnectionTag c4 = coord.open_connection(14);
+        std::vector<std::uint64_t> ids;
+        ids.reserve(kMaxRunningAsyncJobs);
+        for (std::size_t i = 0; i < kMaxRunningAsyncJobs; ++i) {
+            WalledRunRequest req;
+            req.caller_ai = "emma";
+            req.conn = c4;
+            req.mode = WalledRunMode::PinnedHelper;
+            req.helper_name = "helper";
+            std::uint64_t id = 0;
+            CHECK_TRUE(runner.submit(std::move(req), [](WalledRunResult) {}, &id).ok());
+            ids.push_back(id);
+        }
+        CHECK_TRUE(coord.running_job_count() == 1024);
+
+        WalledRunRequest over;
+        over.caller_ai = "emma";
+        over.conn = c4;
+        over.mode = WalledRunMode::PinnedHelper;
+        over.helper_name = "helper";
+        const Status busy = runner.submit(std::move(over), [](WalledRunResult) {});
+        CHECK_TRUE(!busy.ok() && busy.code == Code::busy);
+        CHECK_TRUE(coord.running_job_count() == 1024);
+
+        coord.on_connection_closed(14);
+        CHECK_TRUE(coord.running_job_count() == 0);
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_seat_workspace_confinement_and_modes();
+    test_pinned_helper_trust();
+    test_bounded_output_capture_v1_markers();
+    test_secrets_env_guard_and_split_chunk_redaction();
+    test_timeouts_cancel_conn_close_stop_and_1024_cap();
+    std::printf("app_walled_runner_unit_test: ALL PASSED\n");
+    return 0;
+}

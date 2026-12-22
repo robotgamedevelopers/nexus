@@ -1,0 +1,296 @@
+// Nexus v2 Off-Loop Caller-Walled Process Runner (Row 1.4 PR A2, `t-sp-broker-runner`).
+//
+// Security & Concurrency Invariants:
+//  1. Single Shared Seat-Wall Definition: Non-admin `SeatWorkspace` runs never construct a second
+//     sandbox policy; they resolve the connection-authenticated caller's authoritative server-side
+//     seat configuration (`SeatConfigLookup`), enforce strict canonical narrowing-only path
+//     confinement (refusing symlinks, sibling seats, personal TCC folders, `~/.ssh`, and
+//     `~/.nexus/core`), and delegate directly to `SeatWallBuilder` (`PlatformWallEnforcer::wrap_argv`).
+//  2. Single Pinned Helper Directory: `PinnedHelper` runs resolve binaries strictly inside one
+//     trusted helper directory (explicit `WalledRunnerConfig::pinned_helper_dir` or derived from
+//     `core::platform::self_path`), checked via `lstat` (regular executable file, non-symlink,
+//     owned by engine UID or root, not group/world-writable), with zero `PATH` or environment fallback.
+//  3. Secrets & Streaming Redaction: Untrusted argv and environment entries pass `wall::EnvArgvGuard`
+//     before plan construction; authorized `vault::SecretBytes` (`injected_secrets`) are registered in
+//     a per-run `vault::Redactor`, injected post-plan into the child spawn buffer, wiped from parent
+//     RAM immediately after `Process::spawn`, and scrubbed across arbitrary chunk boundaries via
+//     chained `vault::StreamRedactor`s (per-run secrets + shared vault redactor).
+//  4. Bounded Head+Tail Capture: Stdout and stderr are truncated incrementally in O(head + tail) RAM
+//     matching v1's per-tool byte limits (`project_shell` 12288+4096, `nexus_fleet`/`nexus_sandbox`/
+//     `nexus_go_cache_clean` 0+131072, default/helper tools 131072+0).
+//  5. Worker Thread Bound (Rowan #2163 note): `WalledProcessRunner` spawns zero threads of its own.
+//     Every job executes inside `AsyncJobCoordinator`'s shared worker pool, gated by two hard 1,024
+//     ceilings (`running_count_locked() < 1024` and `workers_.size() < 1024`): idle threads park on
+//     `worker_cv_` and are reused by subsequent jobs (`idle_workers_ > 0` spawns no thread), so live
+//     worker threads never exceed the peak concurrent job count (<= 1,024) and join cleanly on
+//     `AsyncJobCoordinator::shutdown()`.
+#pragma once
+
+#include "app/engine/async_jobs.h"
+#include "app/wall/wall.h"
+#include "core/platform/platform.h"
+#include "nexus/vault/redactor.h"
+#include "nexus/vault/types.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace nexus::app::engine {
+
+enum class WalledRunMode : std::uint8_t {
+    SeatWorkspace = 0,
+    PinnedHelper = 1,
+    AdminUnwalled = 2,
+};
+
+const char* walled_run_mode_name(WalledRunMode mode) noexcept;
+
+enum class WalledStreamKind : std::uint8_t {
+    Stdout = 0,
+    Stderr = 1,
+};
+
+struct OutputCapSpec {
+    std::size_t head_bytes = 131072;
+    std::size_t tail_bytes = 0;
+    bool project_shell_marker = false;
+    bool tail_cut_marker = false;
+
+    [[nodiscard]] static OutputCapSpec for_tool(std::string_view tool_name) noexcept;
+};
+
+// Incremental O(head_bytes + tail_bytes) stream accumulator matching v1's per-tool output markers.
+class BoundedOutputCapture {
+public:
+    explicit BoundedOutputCapture(OutputCapSpec spec = {}, std::string command_hint = "<command>");
+
+    void feed(std::string_view chunk);
+    [[nodiscard]] std::string finish() const;
+
+    [[nodiscard]] std::uint64_t total_bytes() const noexcept { return total_bytes_; }
+    [[nodiscard]] bool truncated() const noexcept {
+        return total_bytes_ > static_cast<std::uint64_t>(spec_.head_bytes + spec_.tail_bytes);
+    }
+
+private:
+    OutputCapSpec spec_;
+    std::string command_hint_;
+    std::string head_;
+    std::string tail_;
+    std::uint64_t total_bytes_ = 0;
+};
+
+struct SeatWallRequest {
+    std::string seat_name;
+    std::string working_directory;
+    std::vector<std::string> rw_paths;
+    std::vector<std::string> ro_paths;
+    bool allow_network = false;
+};
+
+// Bridge interface implemented by `PlatformWallEnforcer` so `WalledProcessRunner` reuses the
+// single OS wall definition without duplicating Seatbelt or Landlock/seccomp policy generation.
+class SeatWallBuilder {
+public:
+    virtual ~SeatWallBuilder() = default;
+
+    [[nodiscard]] virtual core::platform::Status wrap_seat_argv(const SeatWallRequest& req,
+                                                                std::vector<std::string>& argv,
+                                                                std::vector<std::string>& environment,
+                                                                std::vector<int>& preserve_fds) const = 0;
+};
+
+struct WalledSeatConfig {
+    std::string seat_name;
+    bool is_admin = false;
+    std::string account_home;
+    std::vector<std::string> rw_roots;
+    std::vector<std::string> ro_roots;
+    std::vector<std::string> keep_out;
+};
+
+using SeatConfigLookup =
+    std::function<std::optional<WalledSeatConfig>(std::string_view caller_ai, std::string_view session_id)>;
+
+struct WalledPreparedSpawn {
+    WalledRunMode mode = WalledRunMode::SeatWorkspace;
+    bool unwalled = false;
+    std::vector<std::string> argv;
+    std::vector<std::string> base_environment;
+    std::string working_directory;
+    std::vector<int> preserve_fds;
+};
+
+struct WalledBackendCallbacks {
+    // Invoked immediately after Process::spawn returns so parent-held wall-plan fds and
+    // temporary SecretBytes copies in RunState are released before waiting for child exit.
+    std::function<void()> on_spawned;
+    std::function<void(WalledStreamKind stream, std::string_view raw_chunk)> on_raw_chunk;
+    // Installs a live process-group kill hook; returns false if cancellation already occurred
+    // before registration (in which case the caller kills the newly spawned group immediately).
+    std::function<bool(AsyncJobSpec::CancelFn fn)> register_live_cancel;
+    std::function<void()> clear_live_cancel;
+    std::function<std::uint64_t()> now_ms;
+};
+
+struct WalledBackendOutcome {
+    bool launched = false;
+    bool timed_out = false;
+    bool cancelled = false;
+    int exit_code = -1;
+    bool signaled = false;
+    std::string os_error;
+};
+
+// Process execution seam: production uses `make_os_walled_process_backend()` (`core::platform::Process`
+// with non-blocking pipe drain, `waitid(WNOWAIT)` leader detection, unreaped `kill_group()` daemon sweep,
+// and immediate post-spawn secret buffer wiping); unit tests inject a deterministic in-memory fake with
+// zero OS processes, zero real clocks, and zero sleeps.
+class WalledProcessBackend {
+public:
+    virtual ~WalledProcessBackend() = default;
+
+    [[nodiscard]] virtual core::platform::Status execute(
+        const WalledPreparedSpawn& prepared,
+        const std::vector<std::pair<std::string, vault::SecretBytes>>& injected_secrets,
+        std::uint64_t deadline_ms,
+        const std::atomic<bool>& cancel_requested,
+        const WalledBackendCallbacks& callbacks,
+        WalledBackendOutcome& out) = 0;
+};
+
+[[nodiscard]] std::shared_ptr<WalledProcessBackend> make_os_walled_process_backend();
+
+struct WalledRunRequest {
+    // Connection-authenticated caller identity (never taken from untrusted tool arguments).
+    std::string caller_ai;
+    std::string session_id = "0";
+    AsyncConnectionTag conn;
+    std::string tool_name;
+
+    WalledRunMode mode = WalledRunMode::SeatWorkspace;
+
+    // For SeatWorkspace / AdminUnwalled: full argv (`argv[0]` is program path).
+    // For PinnedHelper: `helper_name` is the single-segment binary name in the pinned helper dir,
+    // and `argv` holds the arguments passed after `argv[0]`.
+    std::string helper_name;
+    std::vector<std::string> argv;
+
+    // Optional tool-requested working directory and narrower read-write / read-only roots.
+    // In non-admin SeatWorkspace mode, every requested path must canonicalize without symlinks
+    // strictly inside the seat's pre-configured roots (narrowing only, never widening).
+    std::string working_directory;
+    std::vector<std::string> narrow_rw_paths;
+    std::vector<std::string> narrow_ro_paths;
+    bool allow_network = false;
+
+    // Untrusted/caller environment (`NAME=VALUE`), scanned by `wall::EnvArgvGuard` before plan build.
+    std::vector<std::string> untrusted_env;
+
+    // Trusted server-owned base environment (`NAME=VALUE`, e.g. for PinnedHelper / admin unwalled runs).
+    std::vector<std::string> server_env;
+
+    // Authorized server-injected secrets (e.g. `nexus_secrets exec` or `GH_TOKEN`): appended post-plan,
+    // wiped from parent RAM right after `Process::spawn`, and scrubbed across all output streams.
+    std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
+
+    // 0 means unbounded (`deadline_ms = 0`); > 0 produces `"Timed out after N s"` on expiry.
+    std::uint64_t timeout_ms = 0;
+
+    // Optional override for output truncation; `std::nullopt` uses `OutputCapSpec::for_tool(tool_name)`.
+    std::optional<OutputCapSpec> output_cap_override;
+    std::string command_hint;
+
+    // Optional streaming callback delivered strictly on the engine loop thread while `conn` stays open.
+    std::function<void(WalledStreamKind stream, std::string_view redacted_chunk)> on_output;
+};
+
+struct WalledRunResult {
+    bool ok = false;
+    bool launched = false;
+    bool timed_out = false;
+    bool cancelled = false;
+    bool stopped = false;
+    int exit_code = -1;
+    bool signaled = false;
+    std::string stdout_text;
+    std::string stderr_text;
+    std::uint64_t stdout_total_bytes = 0;
+    std::uint64_t stderr_total_bytes = 0;
+    bool stdout_truncated = false;
+    bool stderr_truncated = false;
+    std::string error;
+};
+
+using WalledRunCallback = std::function<void(WalledRunResult)>;
+
+struct WalledRunnerConfig {
+    std::string state_dir;
+    // Explicit pinned helper directory; if empty, derived strictly from `core::platform::self_path`
+    // with zero fallback to `PATH`, `~/.local/bin`, or runtime environment variables.
+    std::string pinned_helper_dir;
+    const SeatWallBuilder* wall_builder = nullptr;
+    SeatConfigLookup seat_lookup;
+    const vault::Redactor* shared_redactor = nullptr;
+    const wall::SecretDetector* secret_detector = nullptr;
+    std::function<std::uint64_t()> clock_ms;
+    std::shared_ptr<WalledProcessBackend> backend;
+};
+
+[[nodiscard]] core::platform::Status resolve_pinned_helper_dir(const std::string& configured_dir,
+                                                               std::string& out_dir);
+
+[[nodiscard]] core::platform::Status validate_pinned_helper_binary(const std::string& pinned_dir,
+                                                                   std::string_view helper_name,
+                                                                   std::string& out_binary_path);
+
+[[nodiscard]] std::string format_walled_timeout_message(std::uint64_t timeout_ms);
+
+class WalledProcessRunner {
+public:
+    WalledProcessRunner(AsyncJobCoordinator& coordinator, WalledRunnerConfig config);
+    ~WalledProcessRunner();
+
+    WalledProcessRunner(const WalledProcessRunner&) = delete;
+    WalledProcessRunner& operator=(const WalledProcessRunner&) = delete;
+
+    // Validates mode, seat confinement, helper binary trust, and `EnvArgvGuard` fail-closed before
+    // spawning, then submits off-loop execution onto `AsyncJobCoordinator`.
+    [[nodiscard]] core::platform::Status submit(WalledRunRequest req,
+                                                WalledRunCallback on_complete,
+                                                std::uint64_t* out_job_id = nullptr);
+
+    // Drains queued streaming `on_output` chunks strictly on the engine loop thread.
+    std::size_t drain_stream_chunks();
+
+    [[nodiscard]] const std::string& pinned_helper_dir() const noexcept { return resolved_helper_dir_; }
+
+private:
+    struct StreamHub;
+
+    [[nodiscard]] std::uint64_t now_ms() const;
+    [[nodiscard]] core::platform::Status prepare_request(const WalledRunRequest& req,
+                                                         WalledPreparedSpawn& out_prepared) const;
+    std::size_t drain_stream_chunks_internal(std::optional<std::uint64_t> only_job_id);
+
+    AsyncJobCoordinator& coordinator_;
+    WalledRunnerConfig cfg_;
+    std::string resolved_helper_dir_;
+    core::platform::Status helper_dir_status_;
+    std::shared_ptr<WalledProcessBackend> backend_;
+    std::shared_ptr<StreamHub> stream_hub_;
+};
+
+}  // namespace nexus::app::engine

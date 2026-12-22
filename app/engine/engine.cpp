@@ -437,121 +437,22 @@ bool is_allowed_day1_nova_tool(const std::string& tool) {
            tool == "nova-sandbox" || tool == "nova-secrets" || tool == "nova-sprint";
 }
 
-std::string run_day1_nova_cli_bridge(
-    const std::string& nova_bin_dir,
-    const std::string& tool,
-    const std::vector<std::string>& args,
-    std::int64_t deadline_ms) {
+std::string format_day1_nova_bridge_reply(const std::string& tool, const WalledRunResult& r) {
     namespace jl = nexus::starlark::detail;
-    if (!is_allowed_day1_nova_tool(tool)) {
-        return "{\"ok\":false,\"error\":\"disallowed nova bridge binary\"}";
+    if (!r.launched && !r.timed_out && !r.cancelled && !r.stopped) {
+        return "{\"ok\":false,\"error\":" + jl::json_escape(r.error.empty() ? "spawn failed" : r.error) + "}";
     }
-    std::vector<std::string> search_dirs;
-    if (!nova_bin_dir.empty()) search_dirs.push_back(nova_bin_dir);
-    if (const char* env_dir = std::getenv("NEXUS_NOVA_BIN_DIR"); env_dir && env_dir[0] != '\0') {
-        search_dirs.emplace_back(env_dir);
+    std::string captured = r.stdout_text;
+    if (!r.stderr_text.empty()) {
+        if (!captured.empty() && captured.back() != '\n') captured.push_back('\n');
+        captured += r.stderr_text;
     }
-    search_dirs.emplace_back("/usr/local/bin");
-    search_dirs.emplace_back("/opt/homebrew/bin");
-
-    std::string resolved;
-    std::error_code ec;
-    for (const auto& d : search_dirs) {
-        const auto cand = std::filesystem::path(d) / tool;
-        if (std::filesystem::exists(cand, ec) && std::filesystem::is_regular_file(cand, ec)) {
-            resolved = cand.string();
-            break;
-        }
-    }
-    if (resolved.empty()) {
-        return "{\"ok\":false,\"error\":\"nova tool not found in configured bin dirs\"}";
-    }
-
-    Handle out_r, out_w;
-    if (!core::platform::local_pair(out_r, out_w).ok()) {
-        return "{\"ok\":false,\"error\":\"local_pair failed\"}";
-    }
-    core::platform::SpawnOptions sopts;
-    sopts.argv.push_back(resolved);
-    for (const auto& a : args) sopts.argv.push_back(a);
-    sopts.inherit_environment = false;
-    sopts.environment = {"PATH=/usr/local/bin:/usr/bin:/bin"};
-    sopts.handles = {{1, out_w.get()}, {2, out_w.get()}};
-
-    core::platform::Process proc;
-    const Status sp = core::platform::Process::spawn(sopts, proc);
-    out_w.reset();
-    if (!sp.ok()) {
-        return "{\"ok\":false,\"error\":" + jl::json_escape(sp.what) + "}";
-    }
-    const std::int64_t pgid = proc.pid();
-
-    const std::int64_t effective_ms = deadline_ms > 0 ? deadline_ms : 5000;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effective_ms);
-    constexpr std::size_t kMaxBridgeOutput = 262144u;
-    std::string captured;
-    char buf[4096];
-    bool timed_out = false;
-    bool truncated = false;
-    while (captured.size() < kMaxBridgeOutput) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) {
-            timed_out = true;
-            break;
-        }
-        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        const int slice_ms = static_cast<int>(std::min<long long>(std::max<long long>(rem, 1), 50));
-        const std::size_t to_read = std::min<std::size_t>(sizeof(buf), kMaxBridgeOutput - captured.size());
-        std::size_t got = 0;
-        const Status rs = core::platform::read_some_timeout(out_r, buf, to_read, slice_ms, got);
-        if (rs.code == core::platform::Code::busy) {
-            continue;
-        }
-        if (!rs.ok() || got == 0) {
-            break;
-        }
-        captured.append(buf, got);
-    }
-    if (captured.size() >= kMaxBridgeOutput) {
-        char probe = 0;
-        std::size_t pgot = 0;
-        const Status ps = core::platform::read_some_timeout(out_r, &probe, 1, 0, pgot);
-        if ((ps.ok() && pgot > 0) || ps.code == core::platform::Code::busy) {
-            truncated = true;
-        }
-    }
-    out_r.reset();
-
-    core::platform::ExitStatus ex{};
-    bool ended = false;
-    while (!ended) {
-        if (!proc.poll(ended, ex).ok() || ended) {
-            break;
-        }
-        if (std::chrono::steady_clock::now() >= deadline) {
-            timed_out = true;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    // Always terminate the whole process group on exit — whether the leader exited
-    // (leaving grandchildren in its group), timed out, or poll() errored.
-    if (proc.running()) {
-        (void)proc.kill_group();
-        (void)proc.wait(ex);
-    }
-#if !defined(_WIN32)
-    if (pgid > 0) {
-        (void)::kill(-static_cast<pid_t>(pgid), SIGKILL);
-    }
-#else
-    (void)pgid;
-#endif
-    const bool ok = !timed_out && !ex.signaled && ex.code == 0;
+    const bool truncated = r.stdout_truncated || r.stderr_truncated;
+    const bool ok = r.ok && !r.timed_out && !r.cancelled && !r.stopped && !r.signaled && r.exit_code == 0;
     return "{\"ok\":" + std::string(ok ? "true" : "false") +
-           ",\"timed_out\":" + std::string(timed_out ? "true" : "false") +
+           ",\"timed_out\":" + std::string(r.timed_out ? "true" : "false") +
            ",\"truncated\":" + std::string(truncated ? "true" : "false") +
-           ",\"exit_code\":" + std::to_string(ex.code) +
+           ",\"exit_code\":" + std::to_string(r.exit_code) +
            ",\"bridged_tool\":" + jl::json_escape(tool) +
            ",\"output\":" + jl::json_escape(captured) + "}";
 }
@@ -1948,6 +1849,82 @@ Status UnifiedServerEngine::open_components(
     default_async_conn_ = created_jobs->open_connection(0);
     active_async_conn_ = default_async_conn_;
 
+    {
+        WalledRunnerConfig wrcfg;
+        wrcfg.state_dir = cfg_.state_dir;
+        wrcfg.pinned_helper_dir = cfg_.nova_bin_dir;
+        wrcfg.wall_builder =
+            cfg_.seat_wall_builder_override != nullptr ? cfg_.seat_wall_builder_override : platform_wall_ptr;
+        wrcfg.shared_redactor = shared_redactor_.get();
+        wrcfg.clock_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+        wrcfg.backend = cfg_.walled_process_backend_override;
+        wrcfg.seat_lookup = [this](std::string_view caller_ai_sv,
+                                   std::string_view session_id_sv) -> std::optional<WalledSeatConfig> {
+            const std::string caller_ai(caller_ai_sv);
+            if (caller_ai.empty() || caller_ai == "server") return std::nullopt;
+
+            bool known = false;
+            if (vault_ != nullptr) {
+                const auto* rec = vault_->find_seat(caller_ai);
+                if (rec != nullptr && !rec->is_server && rec->ai_name == caller_ai) known = true;
+            }
+            for (const std::string& r_ai : roster_ais_) {
+                if (r_ai == caller_ai) {
+                    known = true;
+                    break;
+                }
+            }
+
+            const drivers::SessionConfig* matched_scfg = nullptr;
+            if (drivers_ != nullptr) {
+                if (!session_id_sv.empty()) {
+                    const auto* snap = drivers_->session(std::string(session_id_sv));
+                    if (snap != nullptr && snap->config.ai_name == caller_ai) {
+                        matched_scfg = &snap->config;
+                        known = true;
+                    }
+                }
+                if (matched_scfg == nullptr) {
+                    for (const std::string& sid : drivers_->session_ids()) {
+                        const auto* snap = drivers_->session(sid);
+                        if (snap != nullptr && snap->config.ai_name == caller_ai) {
+                            matched_scfg = &snap->config;
+                            known = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!known) return std::nullopt;
+
+            WalledSeatConfig out;
+            out.seat_name = caller_ai;
+            out.is_admin = seat_is_admin(caller_ai);
+            if (matched_scfg != nullptr) {
+                out.account_home = matched_scfg->account_home;
+                if (!matched_scfg->project_dir.empty()) {
+                    out.rw_roots.push_back(matched_scfg->project_dir);
+                }
+                if (!matched_scfg->memory_dir.empty()) {
+                    out.rw_roots.push_back(matched_scfg->memory_dir);
+                }
+                out.ro_roots = matched_scfg->read_dirs;
+                out.keep_out = matched_scfg->keep_out;
+                for (const std::string& dw : matched_scfg->deny_write) {
+                    out.keep_out.push_back(dw);
+                }
+            }
+            if (out.rw_roots.empty()) {
+                const std::filesystem::path work_dir = std::filesystem::path(cfg_.state_dir) / "work" / caller_ai;
+                std::error_code ec;
+                std::filesystem::create_directories(work_dir, ec);
+                out.rw_roots.push_back(work_dir.string());
+            }
+            return out;
+        };
+        walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
+    }
+
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
     };
@@ -2198,6 +2175,7 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
 void UnifiedServerEngine::close() {
     open_ = false;
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
+    walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
         pending_batch_results_.clear();
@@ -3329,8 +3307,11 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 }
 
 std::size_t UnifiedServerEngine::drain_async_completions() {
+    std::size_t count = 0;
+    if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
-    return jobs ? jobs->drain_completions() : 0;
+    if (jobs) count += jobs->drain_completions();
+    return count;
 }
 
 void UnifiedServerEngine::wait_for_async_wakeup(int timeout_ms) {
@@ -4044,13 +4025,81 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             }
             return "{\"ok\":false,\"error\":\"nova.cli.bridge requires nova.cli.bridge capability\"}";
         }
+        if (!is_allowed_day1_nova_tool(tool)) {
+            return "{\"ok\":false,\"error\":\"disallowed nova bridge binary\"}";
+        }
+        if (!walled_runner_) {
+            return "{\"ok\":false,\"error\":\"walled runner not open\"}";
+        }
         std::vector<std::string> bargs;
         if (obj.count("args") && obj.at("args").as_array()) {
             for (const auto& av : *obj.at("args").as_array()) {
                 if (av.as_string()) bargs.push_back(*av.as_string());
             }
         }
-        return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs, cfg_.bridge_deadline_ms);
+        WalledRunRequest wreq;
+        wreq.caller_ai = caller_ai;
+        wreq.conn = conn;
+        wreq.tool_name = "nova.cli.bridge";
+        wreq.mode = WalledRunMode::PinnedHelper;
+        wreq.helper_name = tool;
+        wreq.argv = std::move(bargs);
+        wreq.timeout_ms = static_cast<std::uint64_t>(cfg_.bridge_deadline_ms > 0 ? cfg_.bridge_deadline_ms : 5000);
+        OutputCapSpec bcap;
+        bcap.head_bytes = 262144u;
+        bcap.tail_bytes = 0;
+        wreq.output_cap_override = bcap;
+
+        if (on_reply) {
+            Status bst = walled_runner_->submit(
+                std::move(wreq),
+                [reply = std::move(on_reply), tool](WalledRunResult r) mutable {
+                    reply(format_day1_nova_bridge_reply(tool, r));
+                });
+            if (!bst.ok()) {
+                const std::string msg = (bst.code == Code::not_found)
+                    ? "nova tool not found in configured bin dirs"
+                    : bst.what;
+                return "{\"ok\":false,\"error\":" + jl::json_escape(msg) + "}";
+            }
+            return {};
+        }
+
+        auto sync_out = std::make_shared<std::optional<std::string>>();
+        std::uint64_t job_id = 0;
+        Status bst = walled_runner_->submit(
+            std::move(wreq),
+            [sync_out, tool](WalledRunResult r) {
+                *sync_out = format_day1_nova_bridge_reply(tool, r);
+            },
+            &job_id);
+        if (!bst.ok()) {
+            const std::string msg = (bst.code == Code::not_found)
+                ? "nova tool not found in configured bin dirs"
+                : bst.what;
+            return "{\"ok\":false,\"error\":" + jl::json_escape(msg) + "}";
+        }
+        while (!sync_out->has_value()) {
+            if (cfg_.async_jobs_manual_executor) {
+                if (const auto jobs = shared_async_jobs()) (void)jobs->run_next_manual_work();
+            } else {
+                wait_for_async_wakeup(5);
+            }
+            (void)check_async_deadlines();
+            (void)drain_async_completions();
+            if (sync_out->has_value()) break;
+            const auto jobs = shared_async_jobs();
+            if (!open_ || !jobs) break;
+            const auto snap = jobs->snapshot_job(job_id);
+            if (!snap.has_value() || (snap->state != AsyncJobState::running && !jobs->has_pending_completions())) {
+                (void)drain_async_completions();
+                break;
+            }
+        }
+        if (!sync_out->has_value()) {
+            return R"({"ok":false,"error":"bridge connection closed or engine shut down"})";
+        }
+        return std::move(**sync_out);
     }
     if (op == "starlark.call") {
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";

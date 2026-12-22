@@ -1,0 +1,389 @@
+// Functional tests for WalledProcessRunner integrated into UnifiedServerEngine (Row 1.4 PR A2):
+//  1. Real OS wall (`SeatWorkspace` non-admin): `/bin/echo`, per-seat `0700` `TMPDIR`, sibling tmp & outside-wall dir denied.
+//  2. Real timeout (`timeout_ms = 1000`): `"Timed out after 1 s"` and grandchild PID dead (`ESRCH`).
+//  3. Background daemon holding stdout (`sleep 3600 & echo hi`): prompt leader `exit 0` + `"hi\n"` + daemon dead (`ESRCH`).
+//  4. Real `PinnedHelper` + `vault::SecretBytes` post-plan injection, loop-thread `on_output` streaming, and redaction.
+//  5. Mid-run `cancel_job(job_id)` with a live walled child + grandchild: group killed (`ESRCH`) + 1 cancelled reply.
+//  6. Mid-run `on_async_connection_closed(conn_id)` with a live walled child + grandchild: group killed (`ESRCH`),
+//     `0` replies delivered, and `has_active_async_work()` drains cleanly to `false`.
+#include "app/engine/engine.h"
+#include "app/engine/walled_runner.h"
+#include "core/platform/platform.h"
+
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+namespace engine = nexus::app::engine;
+namespace vault = nexus::app::vault;
+namespace cp = nexus::core::platform;
+
+namespace {
+
+#define CHECK_F(cond)                                                                             \
+    do {                                                                                          \
+        if (!(cond)) {                                                                            \
+            std::fprintf(stderr, "CHECK_F failed at %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+            std::abort();                                                                         \
+        }                                                                                         \
+    } while (0)
+
+#if !defined(_WIN32)
+
+void write_text_file(const fs::path& p, const std::string& data, mode_t mode = 0600) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs << data;
+    }
+    CHECK_F(::chmod(p.c_str(), mode) == 0);
+}
+
+void setup_roster(const fs::path& state_dir) {
+    (void)cp::remove_tree(state_dir.string());
+    CHECK_F(cp::durable_make_directory(state_dir.string()).ok());
+    CHECK_F(::chmod(state_dir.c_str(), 0700) == 0);
+    const fs::path cfg = state_dir / "nexus-config";
+    std::error_code ec;
+    fs::create_directories(cfg, ec);
+    write_text_file(cfg / "accounts.json",
+                    R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers",)"
+                    R"("accounts":[{"name":"fixture","provider":"claude","billing":"subscription"}]})");
+    write_text_file(cfg / "ais.json",
+                    R"({"version":2,"ais":[)"
+                    R"({"name":"emma","accounts":["fixture"],"admin":false},)"
+                    R"({"name":"rowan","accounts":["fixture"],"admin":true}]})");
+}
+
+template <typename Pred>
+bool pump_engine_until(engine::UnifiedServerEngine& eng, Pred&& pred, int max_ms) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(max_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        (void)eng.check_async_deadlines();
+        (void)eng.drain_async_completions();
+        if (pred()) return true;
+        eng.wait_for_async_wakeup(15);
+    }
+    (void)eng.check_async_deadlines();
+    (void)eng.drain_async_completions();
+    return pred();
+}
+
+pid_t read_pid_file_bounded(engine::UnifiedServerEngine& eng, const fs::path& pid_file, int max_ms) {
+    pid_t out_pid = 0;
+    (void)pump_engine_until(
+        eng,
+        [&]() {
+            std::ifstream ifs(pid_file);
+            long long v = 0;
+            if (ifs >> v && v > 1) {
+                out_pid = static_cast<pid_t>(v);
+                return true;
+            }
+            return false;
+        },
+        max_ms);
+    return out_pid;
+}
+
+bool wait_pid_dead_esrch(pid_t pid, int max_ms) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(max_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (::kill(pid, 0) == -1 && errno == ESRCH) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return ::kill(pid, 0) == -1 && errno == ESRCH;
+}
+
+void run_functional_suite() {
+    const fs::path base = fs::temp_directory_path() /
+                          ("nx_wrun_func_" + std::to_string(cp::current_process_id()));
+    (void)cp::remove_tree(base.string());
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    CHECK_F(::chmod(base.c_str(), 0700) == 0);
+
+    struct BaseCleanup {
+        fs::path p;
+        ~BaseCleanup() { (void)cp::remove_tree(p.string()); }
+    } cleanup{base};
+
+    const fs::path state_dir = base / "state";
+    const fs::path bin_dir = base / "pinned_helpers";
+    const fs::path outside_dir = base / "outside_wall";
+    fs::create_directories(bin_dir, ec);
+    fs::create_directories(outside_dir, ec);
+    CHECK_F(::chmod(bin_dir.c_str(), 0700) == 0);
+    CHECK_F(::chmod(outside_dir.c_str(), 0700) == 0);
+    write_text_file(outside_dir / "host_secret.txt", "OUTSIDE_WALL_SECRET_DATA\n", 0600);
+    setup_roster(state_dir);
+
+    write_text_file(bin_dir / "nova-echo-secret",
+                    "#!/bin/sh\n"
+                    "printf 'out:%s\\n' \"$GH_TOKEN\"\n"
+                    "printf 'err:%s\\n' \"$GH_TOKEN\" >&2\n",
+                    0755);
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = state_dir.string();
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    cfg.nova_bin_dir = bin_dir.string();
+    cfg.async_jobs_manual_executor = false;
+
+    engine::UnifiedServerEngine eng(cfg);
+    cp::Status open_st = eng.open();
+    if (!open_st.ok()) {
+        std::fprintf(stderr, "UnifiedServerEngine::open failed: %s\n", open_st.what.c_str());
+    }
+    CHECK_F(open_st.ok());
+    CHECK_F(eng.walled_runner() != nullptr);
+
+    const engine::AsyncConnectionTag conn = eng.open_async_connection(101);
+    const std::thread::id loop_tid = std::this_thread::get_id();
+
+    // 1. Real `/bin/echo` & per-seat 0700 TMPDIR + sibling tmp & outside-wall host dir denial.
+    {
+        const fs::path other_tmp = state_dir / "tmp" / "other_seat";
+        fs::create_directories(other_tmp, ec);
+        CHECK_F(::chmod(other_tmp.c_str(), 0700) == 0);
+        write_text_file(other_tmp / "sibling.txt", "SIBLING_SECRET_DATA\n", 0600);
+
+        engine::WalledRunRequest echo_req;
+        echo_req.caller_ai = "emma";
+        echo_req.conn = conn;
+        echo_req.tool_name = "project_shell";
+        echo_req.mode = engine::WalledRunMode::SeatWorkspace;
+        echo_req.argv = {"/bin/echo", "walled-echo-ok"};
+        echo_req.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+        echo_req.timeout_ms = 10000;
+
+        std::optional<engine::WalledRunResult> echo_res;
+        cp::Status st = eng.walled_runner()->submit(
+            std::move(echo_req), [&](engine::WalledRunResult r) { echo_res = std::move(r); });
+        CHECK_F(st.ok());
+        CHECK_F(pump_engine_until(eng, [&]() { return echo_res.has_value(); }, 10000));
+        CHECK_F(echo_res->ok && echo_res->stdout_text == "walled-echo-ok\n");
+
+        const fs::path emma_tmp = state_dir / "tmp" / "emma";
+        struct stat tst{};
+        CHECK_F(::lstat(emma_tmp.c_str(), &tst) == 0 && S_ISDIR(tst.st_mode));
+        CHECK_F((tst.st_mode & 0777) == 0700);
+
+        // Verify sibling tmp and outside-wall files are DENIED by the real OS wall.
+        for (const fs::path& denied_file : {other_tmp / "sibling.txt", outside_dir / "host_secret.txt"}) {
+            engine::WalledRunRequest deny_req;
+            deny_req.caller_ai = "emma";
+            deny_req.conn = conn;
+            deny_req.mode = engine::WalledRunMode::SeatWorkspace;
+            deny_req.argv = {"/bin/sh", "-c", "cat \"$1\"", "_", denied_file.string()};
+            deny_req.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+            deny_req.timeout_ms = 10000;
+
+            std::optional<engine::WalledRunResult> deny_res;
+            CHECK_F(eng.walled_runner()->submit(
+                std::move(deny_req), [&](engine::WalledRunResult r) { deny_res = std::move(r); }).ok());
+            CHECK_F(pump_engine_until(eng, [&]() { return deny_res.has_value(); }, 10000));
+            CHECK_F(!deny_res->ok && deny_res->exit_code != 0);
+            CHECK_F(deny_res->stdout_text.find("SECRET_DATA") == std::string::npos);
+        }
+    }
+
+    // 2. Real `sleep` past deadline with a grandchild writing its PID to `<seat_tmp>/grandchild.pid`:
+    //    verifies `"Timed out after 1 s"` AND grandchild PID is dead (`ESRCH`)!
+    {
+        const fs::path gpid_file = state_dir / "tmp" / "emma" / "grandchild.pid";
+        (void)cp::remove_file(gpid_file.string());
+
+        engine::WalledRunRequest to_req;
+        to_req.caller_ai = "emma";
+        to_req.conn = conn;
+        to_req.tool_name = "project_shell";
+        to_req.mode = engine::WalledRunMode::SeatWorkspace;
+        to_req.argv = {"/bin/sh", "-c", "sleep 3600 & echo $! > \"$TMPDIR/grandchild.pid\"; wait"};
+        to_req.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+        to_req.timeout_ms = 1000;
+
+        std::optional<engine::WalledRunResult> to_res;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(to_req), [&](engine::WalledRunResult r) { to_res = std::move(r); }).ok());
+
+        const pid_t grandchild_pid = read_pid_file_bounded(eng, gpid_file, 3000);
+        CHECK_F(grandchild_pid > 1);
+
+        CHECK_F(pump_engine_until(eng, [&]() { return to_res.has_value(); }, 6000));
+        CHECK_F(!to_res->ok && to_res->timed_out);
+        CHECK_F(to_res->error == "Timed out after 1 s");
+        CHECK_F(wait_pid_dead_esrch(grandchild_pid, 1500));
+    }
+
+    // 3. Background daemon holding stdout open after leader `exit 0` (`sleep 3600 & echo hi`):
+    //    verifies prompt `exit 0` + `"hi\n"` AND background daemon PID is dead (`ESRCH`)!
+    {
+        const fs::path dpid_file = state_dir / "tmp" / "emma" / "daemon.pid";
+        (void)cp::remove_file(dpid_file.string());
+
+        const auto t0 = std::chrono::steady_clock::now();
+        engine::WalledRunRequest bg_req;
+        bg_req.caller_ai = "emma";
+        bg_req.conn = conn;
+        bg_req.tool_name = "project_shell";
+        bg_req.mode = engine::WalledRunMode::SeatWorkspace;
+        bg_req.argv = {"/bin/sh", "-c", "sleep 3600 & echo $! > \"$TMPDIR/daemon.pid\"; printf 'hi\\n'; exit 0"};
+        bg_req.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+        bg_req.timeout_ms = 15000;
+
+        std::optional<engine::WalledRunResult> bg_res;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(bg_req), [&](engine::WalledRunResult r) { bg_res = std::move(r); }).ok());
+        CHECK_F(pump_engine_until(eng, [&]() { return bg_res.has_value(); }, 5000));
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+
+        CHECK_F(bg_res->ok && bg_res->exit_code == 0 && !bg_res->signaled && !bg_res->timed_out);
+        CHECK_F(bg_res->stdout_text == "hi\n");
+        CHECK_F(elapsed_ms < 5000);
+
+        pid_t daemon_pid = 0;
+        {
+            std::ifstream ifs(dpid_file);
+            long long v = 0;
+            if (ifs >> v && v > 1) daemon_pid = static_cast<pid_t>(v);
+        }
+        CHECK_F(daemon_pid > 1);
+        CHECK_F(wait_pid_dead_esrch(daemon_pid, 1500));
+    }
+
+    // 4. Real `PinnedHelper` + `SecretBytes` injection, loop-thread streaming `on_output`, and redaction.
+    {
+        const std::string live_tok = "ghp_LiveFunctionalTokenValue1234567890ABCD";
+        std::string stream_out;
+        std::string stream_err;
+        bool all_on_loop_thread = true;
+
+        engine::WalledRunRequest hreq;
+        hreq.caller_ai = "emma";
+        hreq.conn = conn;
+        hreq.tool_name = "nexus_github";
+        hreq.mode = engine::WalledRunMode::PinnedHelper;
+        hreq.helper_name = "nova-echo-secret";
+        hreq.injected_secrets.push_back({"GH_TOKEN", vault::SecretBytes(live_tok)});
+        hreq.timeout_ms = 10000;
+        hreq.on_output = [&](engine::WalledStreamKind kind, std::string_view chunk) {
+            if (std::this_thread::get_id() != loop_tid) all_on_loop_thread = false;
+            if (kind == engine::WalledStreamKind::Stdout) stream_out.append(chunk);
+            else stream_err.append(chunk);
+        };
+
+        std::optional<engine::WalledRunResult> hres;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(hreq), [&](engine::WalledRunResult r) { hres = std::move(r); }).ok());
+        CHECK_F(pump_engine_until(eng, [&]() { return hres.has_value(); }, 10000));
+
+        CHECK_F(hres->ok && hres->exit_code == 0);
+        CHECK_F(all_on_loop_thread);
+        CHECK_F(hres->stdout_text == "out:<GH_TOKEN>\n");
+        CHECK_F(hres->stderr_text == "err:<GH_TOKEN>\n");
+        CHECK_F(stream_out == "out:<GH_TOKEN>\n");
+        CHECK_F(stream_err == "err:<GH_TOKEN>\n");
+        CHECK_F(hres->stdout_text.find(live_tok) == std::string::npos);
+        CHECK_F(hres->stderr_text.find(live_tok) == std::string::npos);
+    }
+
+    // 5. Mid-run `cancel_job(job_id)` with a live walled child + sleeping grandchild:
+    //    waits until grandchild PID file exists on disk (worker is mid-execute inside the wall!),
+    //    cancels the job, and verifies child+grandchild killed (`ESRCH`) and exactly 1 cancelled reply!
+    {
+        const fs::path cancel_pid_file = state_dir / "tmp" / "emma" / "cancel_gpid";
+        (void)cp::remove_file(cancel_pid_file.string());
+
+        engine::WalledRunRequest creq;
+        creq.caller_ai = "emma";
+        creq.conn = conn;
+        creq.tool_name = "project_shell";
+        creq.mode = engine::WalledRunMode::SeatWorkspace;
+        creq.argv = {"/bin/sh", "-c", "sleep 3600 & echo $! > \"$TMPDIR/cancel_gpid\"; wait"};
+        creq.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+        creq.timeout_ms = 60000;
+
+        int reply_count = 0;
+        std::optional<engine::WalledRunResult> cres;
+        std::uint64_t cancel_jid = 0;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(creq),
+            [&](engine::WalledRunResult r) {
+                ++reply_count;
+                cres = std::move(r);
+            },
+            &cancel_jid).ok());
+
+        const pid_t gpid = read_pid_file_bounded(eng, cancel_pid_file, 3000);
+        CHECK_F(gpid > 1);
+        CHECK_F(::kill(gpid, 0) == 0);
+
+        CHECK_F(eng.async_jobs().cancel_job(cancel_jid));
+        CHECK_F(wait_pid_dead_esrch(gpid, 1500));
+        CHECK_F(pump_engine_until(eng, [&]() { return cres.has_value() && !eng.has_active_async_work(); }, 3000));
+        CHECK_F(reply_count == 1);
+        CHECK_F(!cres->ok && cres->cancelled && cres->error == "Cancelled");
+    }
+
+    // 6. Mid-run `on_async_connection_closed(conn_id)` with a live walled child + sleeping grandchild:
+    //    waits until grandchild PID file exists on disk, closes the connection, and verifies
+    //    child+grandchild killed (`ESRCH`), `0` replies delivered, and `has_active_async_work() == false`!
+    {
+        const engine::AsyncConnectionTag closing_conn = eng.open_async_connection(202);
+        const fs::path close_pid_file = state_dir / "tmp" / "emma" / "close_gpid";
+        (void)cp::remove_file(close_pid_file.string());
+
+        engine::WalledRunRequest clreq;
+        clreq.caller_ai = "emma";
+        clreq.conn = closing_conn;
+        clreq.tool_name = "project_shell";
+        clreq.mode = engine::WalledRunMode::SeatWorkspace;
+        clreq.argv = {"/bin/sh", "-c", "sleep 3600 & echo $! > \"$TMPDIR/close_gpid\"; wait"};
+        clreq.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+        clreq.timeout_ms = 60000;
+
+        int closed_replies = 0;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(clreq), [&](engine::WalledRunResult) { ++closed_replies; }).ok());
+
+        const pid_t gpid = read_pid_file_bounded(eng, close_pid_file, 3000);
+        CHECK_F(gpid > 1);
+        CHECK_F(::kill(gpid, 0) == 0);
+
+        eng.on_async_connection_closed(202);
+        CHECK_F(wait_pid_dead_esrch(gpid, 1500));
+        CHECK_F(pump_engine_until(eng, [&]() { return !eng.has_active_async_work(); }, 3000));
+        CHECK_F(closed_replies == 0);
+    }
+
+    eng.close();
+}
+
+#endif  // !defined(_WIN32)
+
+}  // namespace
+
+int main() {
+#if !defined(_WIN32)
+    run_functional_suite();
+#endif
+    std::printf("app_engine_walled_runner_functional_test: ALL PASSED\n");
+    return 0;
+}

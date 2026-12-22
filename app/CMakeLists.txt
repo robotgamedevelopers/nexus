@@ -125,7 +125,18 @@ app_check_link_libraries(nexus_app_host)
 app_check_link_libraries(nexus_broker_host)
 app_add_inputs_check(${CMAKE_CURRENT_SOURCE_DIR} nexus_application nexus_app_host nexus_broker_host)
 
-if(NEXUS_UNIFIED_ENGINE)
+if(NOT NEXUS_UNIFIED_ENGINE)
+    if(NOT TARGET nexus_app_vault)
+        set(NEXUS_VAULT_TESTS OFF CACHE BOOL "" FORCE)
+        set(NEXUS_VAULT_MODELS OFF CACHE BOOL "" FORCE)
+        add_subdirectory(vault app_vault_standalone EXCLUDE_FROM_ALL)
+    endif()
+    if(NOT TARGET nexus_app_wall)
+        set(NEXUS_WALL_TESTS OFF CACHE BOOL "" FORCE)
+        set(NEXUS_WALL_MODELS OFF CACHE BOOL "" FORCE)
+        add_subdirectory(wall app_wall_standalone EXCLUDE_FROM_ALL)
+    endif()
+else()
     if(APPLE)
         enable_language(OBJCXX)
         include(${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/macos_signing.cmake)
@@ -134,6 +145,25 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(store)
     add_subdirectory(vault)
     add_subdirectory(wall)
+endif()
+
+add_library(nexus_app_walled_runner STATIC
+    engine/walled_runner.h
+    engine/walled_runner.cpp)
+target_include_directories(nexus_app_walled_runner PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../core
+    ${CMAKE_CURRENT_SOURCE_DIR}/vault/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/wall)
+target_link_libraries(nexus_app_walled_runner PUBLIC
+    nexus_app_async_jobs
+    nexus_app_vault
+    nexus_app_wall
+    nexus_core_platform)
+target_compile_options(nexus_app_walled_runner PRIVATE ${app_warnings})
+app_check_link_libraries(nexus_app_walled_runner)
+
+if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(users)
     add_subdirectory(jobs)
     add_subdirectory(edges)
@@ -185,6 +215,7 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
     target_link_libraries(nexus_app_engine PUBLIC
         nexus_app_async_jobs
+        nexus_app_walled_runner
         nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
@@ -552,6 +583,22 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_async_jobs_functional_test COMMAND app_engine_async_jobs_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_functional_test)
         set_tests_properties(app_engine_async_jobs_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        add_executable(app_engine_walled_runner_functional_test tests/engine_walled_runner_functional_test.cpp)
+        target_link_libraries(app_engine_walled_runner_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_walled_runner_functional_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_walled_runner_functional_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_walled_runner_functional_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_walled_runner_functional_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
+        add_test(NAME app_engine_walled_runner_functional_test COMMAND app_engine_walled_runner_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
+        set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep

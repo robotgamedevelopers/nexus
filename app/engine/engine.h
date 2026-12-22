@@ -12,6 +12,7 @@
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
@@ -124,6 +125,8 @@ struct EngineConfig {
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
     AsyncMcpToolPlanner async_mcp_planner;
+    std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
+    const SeatWallBuilder* seat_wall_builder_override = nullptr;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -261,6 +264,8 @@ public:
     [[nodiscard]] std::shared_ptr<AsyncJobCoordinator> shared_async_jobs() const;
     AsyncJobCoordinator& async_jobs() noexcept { return *async_jobs_; }
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
+    WalledProcessRunner* walled_runner() noexcept { return walled_runner_.get(); }
+    const WalledProcessRunner* walled_runner() const noexcept { return walled_runner_.get(); }
     AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
     void on_async_connection_closed(std::uint64_t connection_id);
@@ -393,6 +398,7 @@ private:
     std::unique_ptr<broker::McpServer> broker_;
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
+    std::unique_ptr<WalledProcessRunner> walled_runner_;
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;

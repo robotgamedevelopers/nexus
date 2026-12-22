@@ -34,10 +34,12 @@ set(PINNED_ALLOW_ENTRIES
     "app/broker/ssh_github.cpp=4"
     # Off-loop AsyncJobCoordinator wakeup pair (write_all_timeout 0ms, read_some_timeout 0ms/bounded) & worker_cv_.wait.
     "app/engine/async_jobs.cpp=4"
+    # Off-loop DefaultOsWalledProcessBackend worker execution (Process::spawn, waitid WNOWAIT, bounded pipe ::poll x3, proc.poll, fallback proc.wait).
+    "app/engine/walled_runner.cpp=6"
     # Dedicated background composer-checkpoint flusher thread (cv.wait x2 + debounce sleep_for; off the serving loop).
     "app/engine/composer_checkpoint.h=3"
-    # run_day1_nova_cli_bridge bounded subprocess (x5, Row 3.6), non-blocking child_batch_hooks_.wait member (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
-    "app/engine/engine.cpp=13"
+    # Non-blocking child_batch_hooks_.wait member (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
+    "app/engine/engine.cpp=8"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
 )
