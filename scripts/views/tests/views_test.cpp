@@ -248,8 +248,8 @@ void test_ui_layer_locked_settings_and_theme() {
         LayerOpOutcome bad = host.apply_ui_layer_op("set", lk, detail::JsonValue("override"), "emma", "test");
         check_str(!bad.ok, std::string("expected locked refusal for ") + lk);
         if (std::string(lk) == "ui_keys.submit") {
-            check(bad.error.find("locked") != std::string::npos,
-                  "ui_keys.submit must be refused as locked: " + bad.error);
+            check_str(bad.error.find("locked") != std::string::npos,
+                      "ui_keys.submit must be refused as locked: " + bad.error);
         }
     }
 
