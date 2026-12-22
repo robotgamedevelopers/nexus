@@ -5905,17 +5905,20 @@ void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
     }
     std::unique_ptr<ProcessHandle> proc;
     CHECK(host->spawn(spec, {}, proc).is_ok());
-    // Wait deterministically for child to exit and close its pipes (zero sleep).
-    std::vector<std::string> lines;
-    bool eof = false;
-    for (int i = 0; i < 50 && !eof; ++i) {
-        CHECK(proc->read_lines(100, lines, eof).is_ok());
-    }
-    CHECK(eof);
+    // stdout EOF is not the stdin read end closing. waitid returns only after
+    // exit, which is after every descriptor is closed.
+    siginfo_t info{};
+    int observed;
+    do {
+        observed = ::waitid(P_PID, static_cast<id_t>(proc->pid()), &info, WEXITED | WNOWAIT);
+    } while (observed < 0 && errno == EINTR);
+    CHECK(observed == 0);
+    CHECK(proc->poll_exit().exited);
     // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
     const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
     CHECK(!ws.is_ok());
     CHECK(ws.code() == Status::Code::Failed);
+    CHECK(ws.message().find("EPIPE") != std::string::npos);
     std::printf("  PASS test_sigpipe_on_exited_driver_does_not_kill_server_c3\n");
 #endif
 }
