@@ -205,7 +205,11 @@ std::string muse_subagent_instructions();
 Status write_muse_room(std::string_view account_home, bool include_project_tools);
 // v1.0.43 (re-f1cfac82): Acquires .session.lock (LOCK_EX | LOCK_NB) and appends + fsyncs
 // subagent.control.status_updated ("closed") for unfinished children before Muse session/resume.
-std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id);
+// `seen`, when given, is filled from the same read: the turn count gone down and the admissions never started
+// (muse_resume_read.h), for the driver's log alone; nothing is written to Muse's file for them.
+struct MuseResumeRead;
+std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
+                                                       MuseResumeRead* seen = nullptr);
 
 // Wraps vendor CLI argv with platform process wall (`nexus-sandbox` with `--read-dir`/`--write`/`--deny-write`/
 // `--keep-out`/`--dial-fd` on Linux, `/usr/bin/sandbox-exec` on macOS).

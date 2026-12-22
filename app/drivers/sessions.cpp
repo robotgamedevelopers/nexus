@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "sessions.h"
+#include "muse_resume_read.h"
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
@@ -1140,7 +1141,11 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
         if (!mws.is_ok()) return mws;
         if (!rt.snap.vendor_session_id.empty()) {
-            (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id);
+            // What the same read saw (a turn count gone down, admissions never started) is the driver's log's
+            // alone: neither is a spawn seen to fail (muse_resume_read.h).
+            MuseResumeRead seen;
+            (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id, &seen);
+            for (const auto& line : muse_resume_log_lines(rt.snap.vendor_session_id, seen)) log_line(line);
         }
     }
     HarnessLaunchSpec spec;

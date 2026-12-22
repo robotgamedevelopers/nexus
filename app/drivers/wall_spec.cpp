@@ -1,4 +1,5 @@
 #include "wall_spec.h"
+#include "muse_resume_read.h"
 
 #include "common/ai_name.h"
 
@@ -1149,7 +1150,8 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 }
 
 
-std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id) {
+std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id,
+                                                       MuseResumeRead* seen) {
     std::vector<std::string> closed_ids;
     auto is_uuid_lower = [](std::string_view s) -> bool {
         if (s.size() != 36) return false;
@@ -1201,7 +1203,9 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
             if (!rec || !rec->is_object()) continue;
             const std::string child = rec->get_str("subagent_id").value_or("");
             if (child.empty()) continue;
-            if (state.find(child) == state.end()) order.push_back(child);
+            // Each child once: a record before the first that sets its state (resume_context_recorded) adds it
+            // again otherwise, and it would be closed twice (v1 #2149).
+            if (std::find(order.begin(), order.end(), child) == order.end()) order.push_back(child);
             if (pt == "subagent.control.spawn_accepted" || pt == "subagent.control.attempt_admitted") {
                 state[child] = "accepted";
             } else if (pt == "subagent.control.status_updated") {
@@ -1352,6 +1356,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         rd_off += static_cast<std::size_t>(nr);
     }
     if (rd_off == content.size()) {
+        if (seen) *seen = read_muse_session_log(content);
         const std::string append_buf = build_settle_append(content);
         if (!append_buf.empty()) {
             (void)::lseek(log_fd, 0, SEEK_END);
@@ -1415,6 +1420,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     }
     if (content.empty() || content.back() != '\n') return closed_ids;
+    if (seen) *seen = read_muse_session_log(content);
     const std::string append_buf = build_settle_append(content);
     if (!append_buf.empty()) {
         std::ofstream out(log_p, std::ios::binary | std::ios::app);

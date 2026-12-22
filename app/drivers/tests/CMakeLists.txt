@@ -29,6 +29,16 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_muse_spawns_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_muse_spawns COMMAND app_drivers_muse_spawns_test)
     set_tests_properties(app_drivers_muse_spawns PROPERTIES LABELS unit TIMEOUT 60)
+    # The read of a Muse session's log before a resume (muse_resume_read.h): the driver's log alone. It writes only
+    # under its own working directory.
+    add_executable(app_drivers_muse_resume_read_test muse_resume_read_test.cpp)
+    target_link_libraries(app_drivers_muse_resume_read_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_resume_read_test PRIVATE ${app_drivers_test_warnings})
+    set(resume_read_dir ${CMAKE_CURRENT_BINARY_DIR}/muse_resume_read)
+    file(MAKE_DIRECTORY ${resume_read_dir})
+    add_test(NAME app_drivers_muse_resume_read COMMAND app_drivers_muse_resume_read_test
+             WORKING_DIRECTORY ${resume_read_dir})
+    set_tests_properties(app_drivers_muse_resume_read PROPERTIES LABELS unit TIMEOUT 60)
     # Each seed the trace checks run (models/CMakeLists.txt) reaches every case the passing trace must hold. Each runs
     # in a directory of its own, where it writes its trace.
     foreach(seed 1 2 3)
