@@ -399,8 +399,11 @@ void test_a_login_sends_the_one_line_and_waits_for_the_gate() {
          "1 or more"},
         {R"({"action":"login","host":"web","login":"web-deploy","command":"sites","job":"x"})", "not job."},
         {R"({"action":"login","host":"web","login":"web-deploy","command":"sites","remote":"x"})", "not remote."},
-        {R"({"action":"login","host":"web","login":"web-deploy","command":"sites","ai":"emma","key":"/k"})",
-         "not ai, key."},
+        {R"({"action":"login","host":"web","login":"web-deploy","command":"sites","user":"x","key":"/k"})",
+         "not key, user."},
+        // Who calls is the connection's: a caller field is refused before any tool sees it.
+        {R"({"action":"login","host":"web","login":"web-deploy","command":"sites","ai":"emma"})",
+         "caller identity fields cannot appear"},
         {R"({"action":"login","host":"self","login":"self-deploy","command":"sites"})", "on this machine"},
         {R"({"action":"login","host":"web","login":"web-deploy","command":"sites","path":"link.tgz"})",
          "not a file you can send"},

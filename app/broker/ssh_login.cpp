@@ -7,6 +7,7 @@
 #include <cctype>
 #include <climits>
 #include <cstring>
+#include <string_view>
 #include <set>
 
 #if !defined(_WIN32)
@@ -59,7 +60,7 @@ bool is_login_word(std::string_view w) {
     }
     if (w.empty() || !alnum(w[0])) return false;
     return std::all_of(w.begin(), w.end(), [](char c) {
-        return alnum(c) || std::strchr("._:/@=+,-", c) != nullptr;
+        return alnum(c) || std::string_view("._:/@=+,-").find(c) != std::string_view::npos;
     });
 }
 
