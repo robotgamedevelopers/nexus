@@ -45,13 +45,16 @@ endfunction()
 # AppSyncFull's command half (two seqs, the outbox) is inside AppSync.cfg's (three seqs), per PR.
 # Both halves at once at those dimensions is their product (5.6 million store-half states times 118,000
 # command-half ones). It never finished (61 minutes, 13 GB, the queue growing 12 GB an hour,
-# 2026-12-22). Each half checked alone is the same check, on the three facts AppSync.tla lists above
-# Separable. Separable is the first of them, and it covers how steps change the variables only: every
-# step changes one half, or clears the stream with a command step. AppSync.cfg, AppSyncStore.cfg,
-# AppSyncFullStore.cfg and AppSyncFull.cfg check it, so a step that changes both halves fails there by
-# name. The second fact, that no guard reads the other half, is read off the actions and not checked.
-# The third is that LinkDrop stays unguarded. AppSyncFull.cfg checks both halves at once at a size that
-# finishes, with every action on. WAppSyncCoupledHalves.cfg is Separable's reversed witness.
+# 2026-12-22). Each half checked alone is the same check. The reasons are in AppSync.tla, which composes
+# AppSyncStoreHalf.tla and AppSyncCmdHalf.tla:
+# - Each half's module declares only its own variables, so SANY refuses a guard or an update that
+#   reaches the other half.
+# - Separable (every step changes one half, or clears the stream with a command step) and StoreSpec and
+#   CmdSpec (each half moves as it does alone) are checked by AppSync.cfg, AppSyncStore.cfg,
+#   AppSyncFullStore.cfg and AppSyncFull.cfg.
+# AppSyncFull.cfg checks both halves at once at a size that finishes, with every action on. The reversed
+# witnesses are WAppSyncCoupledHalves.cfg (Separable), WAppSyncStoreNotAlone.cfg (StoreSpec) and
+# WAppSyncCmdNotAlone.cfg (CmdSpec).
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
 app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
 # Liveness under fairness (FairSpec), per PR at small dimensions, with the invariants: every
@@ -68,6 +71,8 @@ set(app_sync_nightly app_sync_tlc_model_full app_sync_tlc_model_full_store app_s
 set_property(TEST ${app_sync_nightly} APPEND PROPERTY LABELS nightly)
 set_tests_properties(${app_sync_nightly} PROPERTIES TIMEOUT 0)
 app_sync_tlc(app_sync_tlc_coupled_halves AppSync witnesses/WAppSyncCoupledHalves.cfg action PROPERTY Separable)
+app_sync_tlc(app_sync_tlc_store_not_alone AppSync witnesses/WAppSyncStoreNotAlone.cfg action PROPERTY StoreSpec)
+app_sync_tlc(app_sync_tlc_cmd_not_alone AppSync witnesses/WAppSyncCmdNotAlone.cfg action PROPERTY CmdSpec)
 app_sync_tlc(app_sync_tlc_outoforderseq AppSync witnesses/WAppSyncOutOfOrderSeq.cfg invariant PROPERTY OrderedSeq)
 app_sync_tlc(app_sync_tlc_stalecompacted AppSync witnesses/WAppSyncStaleCompacted.cfg invariant PROPERTY NoStaleCompactedResume)
 app_sync_tlc(app_sync_tlc_duplicatecmd AppSync witnesses/WAppSyncDuplicateCmd.cfg invariant PROPERTY CmdAtMostOnce)

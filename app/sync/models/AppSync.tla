@@ -31,573 +31,80 @@
 
    Abstractions: sync.cmd is FIFO both ways (the server takes the lowest seq on the wire, the
    window the lowest ack); drained marks come from hellos (the code's CommandWatermark frame is the same update);
-   the hello's ServerHello reply and the stream it starts are the store half below.
+   the hello's ServerHello reply and the stream it starts are the store half's.
+
+   The model is two halves that share only the link: AppSyncStoreHalf.tla (the store, the
+   streams, both windows' replicas) and AppSyncCmdHalf.tla (the commands, the server session and
+   its records, the faults, the outbox). Each declares only its own variables, so SANY refuses an
+   action of one half that reads or writes the other. This module composes them: each step is a
+   step of one half with the other unchanged, or one of the steps written here that a new link
+   takes in both (the command half's part with the store half's ClearStream), or the one reversed
+   witness that crosses them (losthandover).
 
    Bug # "none" activates one reversed witness each (witnesses/), verified by TLC. *)
-EXTENDS Integers, Sequences, FiniteSets
+EXTENDS AppSyncStoreHalf, AppSyncCmdHalf
+    \* Bug: "none" | "outoforderseq" | "stalecompacted" | "duplicatecmd" | "losthandover" | "uncommittedsync"
+    \*      | "versionmismatch" | "restart-adopts-claim" | "split-commit" | "accept-foreign-hello"
+    \*      | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
+    \*      | "drop-when-full" | "hello-seen-before-reply" | "tick-skips-read" | "gapped-dedup"
+    \*      | "no-state-gate" | "unbounded-outbox"
 
-CONSTANTS
-    Keys,
-    MaxTx,
-    MaxCmd,
-    MaxCompacts,
-    MaxSwaps,
-    Bug   \* "none" | "outoforderseq" | "stalecompacted" | "duplicatecmd" | "losthandover" | "uncommittedsync"
-          \* | "versionmismatch" | "restart-adopts-claim" | "split-commit" | "accept-foreign-hello"
-          \* | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
-          \* | "drop-when-full" | "hello-seen-before-reply" | "tick-skips-read" | "gapped-dedup"
-          \* | "no-state-gate" | "unbounded-outbox"
-    , OldWindow  \* TRUE: model the wire-1 window and dedup-only transactions
-    , QueueFull  \* TRUE: model the queues toward the window filling up
+vars == <<sVars, cVars>>
 
-VARIABLES
-    \* store and stream
-    srvSeq, srvFloor, srvStore, srvLog, stagedPending, compacts,
-    winApplied, winReplica,
-    deltaWire,       \* set of [prev: 0..MaxTx, seq: 1..MaxTx, k: Keys, v: 0..MaxTx]
-    snapWire,        \* [present: BOOLEAN, seq: 0..MaxTx, state: [Keys -> 0..MaxTx]]
-    badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted,
-    \* window command state
-    winNextCmd, winPendingCmds,
-    winNeedsHello,   \* a hello is due; nothing is sent on sync.cmd before it
-    winUnsent,       \* pending seqs not yet sent on this link (all of them after a reconnect)
-    \* wires
-    cmdWire,         \* set of seqs on sync.cmd
-    ackWire,         \* set of [c, o]: the CommandAck for seq c with outcome o
-    helloWire,       \* -1, or the watermark of the hello on sync.state
-    \* server session for this client_id (in memory)
-    srvKnown,        \* "none" | "cmd" (entered by a command, no hello yet) | "hello"
-    srvLastCmd,
-    srvMemFailed,    \* a seq consumed as Failed in memory only (its record write failed), or 0
-    srvHeld,         \* seqs read off sync.cmd and held before the hello (ServerSync's parked)
-    cmdExecCount,
-    \* durable, per epoch
-    srvDurableLastCmd, srvOutcome, srvDrained,
-    \* bounds and the rest
-    fails, restarts, takes, clientEpoch, swaps, handover, connClient,
-    \* the wire-1 window (OldWindow)
-    oldApplied, oldReplica,
-    oldWire,         \* set of [prev, seq, k, v] batches to it; k = NoKey is an empty batch
-    \* the queues toward the window (QueueFull)
-    outQ,            \* replies waiting in the server's outbox (the link refused them); 0 = none
-    fills
+TypeOK == StoreTypeOK /\ CmdTypeOK
 
-storeVars == <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, compacts>>
-streamVars == <<winApplied, winReplica, deltaWire, snapWire>>
-badVars == <<badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted>>
-winCmdVars == <<winNextCmd, winPendingCmds, winNeedsHello, winUnsent>>
-wireCmdVars == <<cmdWire, ackWire, helloWire>>
-srvCmdVars == <<srvKnown, srvLastCmd, srvMemFailed, srvHeld, cmdExecCount>>
-durVars == <<srvDurableLastCmd, srvOutcome, srvDrained>>
-ctlVars == <<fails, restarts, takes, clientEpoch, swaps, handover, connClient>>
-cmdVars == <<winCmdVars, wireCmdVars, srvCmdVars, durVars>>
-oldVars == <<oldApplied, oldReplica, oldWire>>
-qVars == <<outQ, fills>>
+Init == StoreInit /\ CmdInit
 
-\* Something waits in the server's outbox: what it sends next waits too, and it reads no commands.
-srvOutFull == outQ > 0
+\* A step of one half alone.
+StoreStep(A) == A /\ UNCHANGED cVars
+CmdStep(A) == A /\ UNCHANGED sVars
 
-vars == <<storeVars, streamVars, badVars, cmdVars, ctlVars, oldVars, qVars>>
+\* The steps a new link takes: the command half's part, and the stream's wires lost.
+SessionTaken == SessionTakenCmd /\ NewLinkCmd /\ ClearStream
+ServerRestart == ServerRestartCmd /\ NewLinkCmd /\ ClearStream
+Drop == LinkDropCmd /\ NewLinkCmd /\ ClearStream
 
-InitState == [k \in Keys |-> 0]
-Epochs == 1..2
-Outcomes == {"none", "ok", "failed", "outoforder"}
-Min(S) == CHOOSE m \in S : \A p \in S : m <= p
-Max(S) == CHOOSE m \in S : \A p \in S : m >= p
-Dedup == "dedup"  \* srvLog's key for a dedup-only transaction: it touches nothing a window sees
-NoKey == "none"   \* an empty batch's key
-IsVis(n) == srvLog[n].k # Dedup
-\* The next transaction after a that a window sees, or 0; the last one at or before n, or 0.
-NextVis(a) == LET S == {n \in (a + 1)..srvSeq : IsVis(n)} IN IF S = {} THEN 0 ELSE Min(S)
-LastVis(n) == LET S == {m \in 1..n : IsVis(m)} IN IF S = {} THEN 0 ELSE Max(S)
-\* ServerOptions::max_parked_cmds_per_client (and its byte bound), at its least that still holds.
-HoldMax == 1
-Max2(a, b) == IF a >= b THEN a ELSE b
-
-\* The window's acked watermark: every seq at or below it has had its outcome delivered.
-Watermark == IF winPendingCmds = {} THEN winNextCmd ELSE Min(winPendingCmds) - 1
-Outcome(c) == srvOutcome[<<clientEpoch, c>>]
-Drained(e) == srvDrained[e] >= srvDurableLastCmd[e]
-
-TypeOK ==
-    /\ srvSeq \in 0..MaxTx
-    /\ srvFloor \in 1..(MaxTx + 1)
-    /\ winApplied \in 0..MaxTx
-    /\ winApplied <= srvSeq
-    /\ stagedPending \in BOOLEAN
-    /\ compacts \in 0..MaxCompacts
-    /\ swaps \in 0..MaxSwaps
-    /\ winNextCmd \in 0..MaxCmd
-    /\ winPendingCmds \subseteq 1..MaxCmd
-    /\ winNeedsHello \in BOOLEAN
-    /\ winUnsent \subseteq winPendingCmds
-    /\ cmdWire \subseteq 1..MaxCmd
-    /\ ackWire \subseteq [c: 1..MaxCmd, o: Outcomes]
-    /\ helloWire \in -1..MaxCmd
-    /\ srvKnown \in {"none", "cmd", "hello"}
-    /\ srvLastCmd \in 0..MaxCmd
-    /\ srvMemFailed \in 0..MaxCmd
-    /\ srvHeld \subseteq 1..MaxCmd
-    /\ srvDurableLastCmd \in [Epochs -> 0..MaxCmd]
-    /\ srvOutcome \in [Epochs \X (1..MaxCmd) -> Outcomes]
-    /\ srvDrained \in [Epochs -> 0..MaxCmd]
-    /\ fails \in 0..1 /\ restarts \in 0..1 /\ takes \in 0..1
-    /\ clientEpoch \in Epochs
-    /\ connClient \in [{1, 2} -> {0, 1}]
-    /\ oldApplied \in 0..MaxTx /\ oldApplied <= srvSeq
-    /\ outQ \in Nat /\ fills \in 0..1
-    /\ ~badOutOfOrder /\ ~badStaleCompacted /\ ~badUncommitted /\ ~badHandoverLoss /\ ~badVersionAccepted
-
-Init ==
-    /\ srvSeq = 0 /\ srvFloor = 1 /\ srvStore = InitState /\ srvLog = <<>>
-    /\ stagedPending = FALSE /\ compacts = 0
-    /\ winApplied = 0 /\ winReplica = InitState
-    /\ deltaWire = {} /\ snapWire = [present |-> FALSE, seq |-> 0, state |-> InitState]
-    /\ badOutOfOrder = FALSE /\ badStaleCompacted = FALSE /\ badUncommitted = FALSE
-    /\ badHandoverLoss = FALSE /\ badVersionAccepted = FALSE
-    /\ winNextCmd = 0 /\ winPendingCmds = {} /\ winNeedsHello = TRUE /\ winUnsent = {}
-    /\ cmdWire = {} /\ ackWire = {} /\ helloWire = -1
-    /\ srvKnown = "none" /\ srvLastCmd = 0 /\ srvMemFailed = 0 /\ srvHeld = {}
-    /\ cmdExecCount = [ec \in Epochs \X (1..MaxCmd) |-> 0]
-    /\ srvDurableLastCmd = [e \in Epochs |-> 0]
-    /\ srvOutcome = [ec \in Epochs \X (1..MaxCmd) |-> "none"]
-    /\ srvDrained = [e \in Epochs |-> 0]
-    /\ fails = 0 /\ restarts = 0 /\ takes = 0 /\ clientEpoch = 1 /\ swaps = 0
-    /\ handover = [saved |-> FALSE, seq |-> 0, replica |-> InitState, pending |-> {}]
-    /\ connClient = [cn \in {1, 2} |-> IF cn = 1 THEN 1 ELSE 0]
-    /\ oldApplied = 0 /\ oldReplica = InitState /\ oldWire = {}
-    /\ outQ = 0 /\ fills = 0
-
-----------------------------------------------------------------------------
-\* Store and stream
-
-StageStoreTx ==
-    /\ ~stagedPending /\ srvSeq < MaxTx
-    /\ stagedPending' = TRUE
-    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, compacts, streamVars, badVars, cmdVars, ctlVars>>
-
-CommitStoreTx ==
-    /\ stagedPending /\ srvSeq < MaxTx
-    /\ \E k \in Keys:
-        LET ns == srvSeq + 1
-            entry == [prev |-> LastVis(srvSeq), seq |-> ns, k |-> k, v |-> ns]
-        IN /\ srvSeq' = ns
-           /\ srvStore' = [srvStore EXCEPT ![k] = ns]
-           /\ srvLog' = Append(srvLog, [k |-> k, v |-> ns])
-           /\ stagedPending' = FALSE
-           /\ deltaWire' = IF Cardinality(deltaWire) < 3 THEN deltaWire \cup {entry} ELSE deltaWire
-    /\ UNCHANGED <<srvFloor, compacts, winApplied, winReplica, snapWire, badVars, cmdVars, ctlVars>>
-
-\* A dedup-only transaction: a command's drained mark or Failed record (never streamed to a wire-2
-\* window). Here an environment step; in the code each wire-2 window's commands leave them.
-CommitDedupTx ==
-    /\ OldWindow /\ ~stagedPending /\ srvSeq < MaxTx
-    /\ srvSeq' = srvSeq + 1
-    /\ srvLog' = Append(srvLog, [k |-> Dedup, v |-> srvSeq + 1])
-    /\ UNCHANGED <<srvFloor, srvStore, stagedPending, compacts, streamVars, badVars, cmdVars, ctlVars>>
-
-WitnessUncommittedSync ==
-    /\ Bug = "uncommittedsync" /\ stagedPending
-    /\ badUncommitted' = TRUE
-    /\ UNCHANGED <<storeVars, streamVars, badOutOfOrder, badStaleCompacted, badHandoverLoss,
-                   badVersionAccepted, cmdVars, ctlVars>>
-
-CompactStore ==
-    /\ compacts < MaxCompacts /\ srvFloor <= srvSeq
-    /\ srvFloor' = srvSeq + 1
-    /\ compacts' = compacts + 1
-    /\ UNCHANGED <<srvSeq, srvStore, srvLog, stagedPending, streamVars, badVars, cmdVars, ctlVars>>
-
-WindowApplyDelta ==
-    /\ \E d \in deltaWire:
-        /\ deltaWire' = deltaWire \ {d}
-        /\ IF d.prev = winApplied /\ d.seq > winApplied
-           THEN /\ winApplied' = d.seq
-                /\ winReplica' = [winReplica EXCEPT ![d.k] = d.v]
-                /\ UNCHANGED <<badOutOfOrder>>
-           ELSE IF Bug = "outoforderseq" /\ d.prev > winApplied
-                THEN /\ winApplied' = d.seq
-                     /\ winReplica' = [winReplica EXCEPT ![d.k] = d.v]
-                     /\ badOutOfOrder' = TRUE
-                ELSE UNCHANGED <<winApplied, winReplica, badOutOfOrder>>
-    /\ UNCHANGED <<storeVars, snapWire, badStaleCompacted, badUncommitted, badHandoverLoss,
-                   badVersionAccepted, cmdVars, ctlVars>>
-
-ServerResumeCatchUp ==
-    /\ winApplied < srvSeq
-    /\ IF winApplied + 1 >= srvFloor
-       THEN LET ns == NextVis(winApplied)  \* a wire-2 window is never sent a dedup-only transaction
-                ent == srvLog[ns]
-            IN /\ ns # 0
-               /\ deltaWire' = IF Cardinality(deltaWire) < 3
-                               THEN deltaWire \cup {[prev |-> winApplied, seq |-> ns, k |-> ent.k, v |-> ent.v]}
-                               ELSE deltaWire
-               /\ UNCHANGED <<snapWire, badStaleCompacted>>
-       ELSE IF Bug = "stalecompacted"
-            THEN /\ badStaleCompacted' = TRUE
-                 /\ UNCHANGED <<deltaWire, snapWire>>
-            ELSE /\ snapWire' = [present |-> TRUE, seq |-> srvSeq, state |-> srvStore]
-                 /\ UNCHANGED <<deltaWire, badStaleCompacted>>
-    /\ UNCHANGED <<storeVars, winApplied, winReplica, badOutOfOrder, badUncommitted, badHandoverLoss,
-                   badVersionAccepted, cmdVars, ctlVars>>
-
-WindowApplySnapshot ==
-    /\ snapWire.present
-    /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
-    /\ IF snapWire.seq >= winApplied
-       THEN /\ winApplied' = snapWire.seq
-            /\ winReplica' = snapWire.state
-       ELSE UNCHANGED <<winApplied, winReplica>>
-    /\ UNCHANGED <<storeVars, deltaWire, badVars, cmdVars, ctlVars>>
-
-----------------------------------------------------------------------------
-\* Commands
-
-\* WindowSync::send_hello_unlocked: the hello carries the acked watermark (bug: the old tick()
-\* hello, whose figure counted pending commands as acked).
-WindowSendHello ==
-    /\ winNeedsHello
-    /\ winNeedsHello' = FALSE
-    /\ helloWire' = IF Bug = "hello-claims-pending" THEN winNextCmd ELSE Watermark
-    /\ UNCHANGED <<winNextCmd, winPendingCmds, winUnsent, cmdWire, ackWire, srvCmdVars, durVars,
-                   storeVars, streamVars, badVars, ctlVars>>
-
-\* send_command queues the seq; flush_pending_commands sends every unsent pending seq, in order
-\* (the server takes the lowest first), and sends nothing while a hello is due.
-WindowSendCmd ==
-    /\ winNextCmd < MaxCmd
-    /\ LET c == winNextCmd + 1
-       IN /\ winNextCmd' = c
-          /\ winPendingCmds' = winPendingCmds \cup {c}
-          /\ IF winNeedsHello
-             THEN /\ winUnsent' = winUnsent \cup {c}
-                  /\ UNCHANGED cmdWire
-             ELSE /\ cmdWire' = cmdWire \cup winUnsent \cup {c}
-                  /\ winUnsent' = {}
-    /\ UNCHANGED <<winNeedsHello, ackWire, helloWire, srvCmdVars, durVars,
-                   storeVars, streamVars, badVars, ctlVars>>
-
-\* tick(): after the hello, the pending seqs a reconnect marked unsent go out, in order.
-WindowFlush ==
-    /\ ~winNeedsHello /\ winUnsent # {}
-    /\ cmdWire' = cmdWire \cup winUnsent
-    /\ winUnsent' = {}
-    /\ UNCHANGED <<winNextCmd, winPendingCmds, winNeedsHello, ackWire, helloWire, srvCmdVars, durVars,
-                   storeVars, streamVars, badVars, ctlVars>>
-
-\* The window drops a pending command on any ack, whatever its outcome (handle_command_ack).
-\* sync.cmd is one ordered stream and the server answers in seq order, so acks arrive lowest
-\* first and a link drop loses only a suffix: the pending seqs are always the top of the range.
-WindowRecvAck ==
-    /\ \E a \in ackWire:
-        /\ \A b \in ackWire : a.c <= b.c
-        /\ ackWire' = ackWire \ {a}
-        /\ winPendingCmds' = winPendingCmds \ {a.c}
-        /\ winUnsent' = winUnsent \ {a.c}
-    /\ UNCHANGED <<winNextCmd, winNeedsHello, cmdWire, helloWire, srvCmdVars, durVars,
-                   storeVars, streamVars, badVars, ctlVars>>
-
-\* ServerSync::handle_hello -> enter_epoch_unlocked: a session new to this server starts from the
-\* epoch's durable record; on every hello, last = max(last, watermark), and the record is drained
-\* up to the watermark. Bugs: "restart-adopts-claim" takes the watermark over the record;
-\* "cmd-before-hello" ignores the watermark when a command entered the epoch first. The held
-\* commands are then judged, lowest first: they go back ahead of the rest of sync.cmd. Its
-\* replies (ServerHello, the stream, the held commands' acks) wait in the server's outbox when the
-\* queue is full; bug "hello-seen-before-reply" (the code before the outbox) marks the hello seen,
-\* then fails on the full queue and never replays the held commands.
-ServerRecvHello ==
-    /\ helloWire # -1
-    /\ LET wm == helloWire
-           e == clientEpoch
-           base == IF srvKnown = "none" THEN srvDurableLastCmd[e] ELSE srvLastCmd
-       IN /\ srvLastCmd' = CASE Bug = "restart-adopts-claim" /\ srvKnown = "none" -> wm
-                             [] Bug = "cmd-before-hello" /\ srvKnown = "cmd" -> base
-                             [] OTHER -> Max2(base, wm)
-          /\ srvDrained' = [srvDrained EXCEPT ![e] = Max2(@, wm)]
-    /\ helloWire' = -1
-    /\ srvKnown' = "hello"
-    /\ srvMemFailed' = IF srvKnown = "none" THEN 0 ELSE srvMemFailed
-    /\ IF Bug = "hello-seen-before-reply" /\ srvOutFull
-       THEN UNCHANGED <<cmdWire, srvHeld>>
-       ELSE /\ cmdWire' = cmdWire \cup srvHeld
-            /\ srvHeld' = {}
-    /\ UNCHANGED <<winCmdVars, ackWire, cmdExecCount, srvDurableLastCmd, srvOutcome,
-                   storeVars, streamVars, badVars, ctlVars>>
-
-\* ServerSync::handle_command on the lowest seq on sync.cmd. A session new to this server is
-\* entered from the durable record ("cmd"). A command ahead of last + 1 before any hello is held
-\* (srvHeld) until the hello's watermark is in; with HoldMax held, the server stops reading
-\* sync.cmd (the command stays on the wire, and so does all behind it). After a hello it is
-\* answered OutOfOrder, which the window takes as final. Bugs: "cmd-before-hello" answers it
-\* OutOfOrder at once; "drop-when-full" drops it unanswered past the bound.
-ServerExecCmd ==
-    /\ cmdWire # {}
-    /\ LET c == Min(cmdWire)
-           e == clientEpoch
-           entering == srvKnown = "none"
-           known == IF entering THEN "cmd" ELSE srvKnown
-           last == IF entering THEN srvDurableLastCmd[e] ELSE srvLastCmd
-           memF == IF entering THEN 0 ELSE srvMemFailed
-           Exec == [cmdExecCount EXCEPT ![<<e, c>>] = IF @ < 2 THEN @ + 1 ELSE 2]
-       IN \/ /\ c <= last
-             /\ cmdWire' = cmdWire \ {c}
-             /\ ackWire' = ackWire \cup {[c |-> c, o |-> IF c = memF THEN "failed" ELSE Outcome(c)]}
-             /\ cmdExecCount' = IF Bug = "duplicatecmd" THEN Exec ELSE cmdExecCount
-             /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
-             /\ UNCHANGED <<durVars, fails, srvHeld>>
-          \* commits
-          \/ /\ c = last + 1
-             /\ cmdWire' = cmdWire \ {c}
-             /\ ackWire' = ackWire \cup {[c |-> c, o |-> "ok"]}
-             /\ cmdExecCount' = Exec
-             /\ srvKnown' = known /\ srvLastCmd' = c
-             \* the record written is the whole session, so a memory-only Failed ack becomes durable
-             /\ IF Bug = "split-commit"
-                THEN /\ srvMemFailed' = memF
-                     /\ UNCHANGED <<srvDurableLastCmd, srvOutcome>>
-                ELSE /\ srvMemFailed' = 0
-                     /\ srvDurableLastCmd' = [srvDurableLastCmd EXCEPT ![e] = c]
-                     /\ srvOutcome' = [ec \in Epochs \X (1..MaxCmd) |->
-                                         IF ec = <<e, c>> THEN "ok"
-                                         ELSE IF memF > 0 /\ ec = <<e, memF>> THEN "failed"
-                                         ELSE srvOutcome[ec]]
-             /\ UNCHANGED <<srvDrained, fails, srvHeld>>
-          \* the transaction fails; the Failed outcome is recorded durably
-          \/ /\ c = last + 1 /\ fails < 1
-             /\ fails' = fails + 1
-             /\ cmdWire' = cmdWire \ {c}
-             /\ ackWire' = ackWire \cup {[c |-> c, o |-> "failed"]}
-             /\ srvKnown' = known /\ srvMemFailed' = memF
-             /\ IF Bug = "failed-keeps-seq"
-                THEN /\ srvLastCmd' = last
-                     /\ UNCHANGED <<srvDurableLastCmd, srvOutcome>>
-                ELSE /\ srvLastCmd' = c
-                     /\ srvDurableLastCmd' = [srvDurableLastCmd EXCEPT ![e] = c]
-                     /\ srvOutcome' = [srvOutcome EXCEPT ![<<e, c>>] = "failed"]
-             /\ UNCHANGED <<cmdExecCount, srvDrained, srvHeld>>
-          \* the transaction fails and so does the record write: consumed in memory only
-          \/ /\ c = last + 1 /\ fails < 1
-             /\ fails' = fails + 1
-             /\ cmdWire' = cmdWire \ {c}
-             /\ ackWire' = ackWire \cup {[c |-> c, o |-> "failed"]}
-             /\ srvKnown' = known
-             /\ srvLastCmd' = IF Bug = "failed-keeps-seq" THEN last ELSE c
-             /\ srvMemFailed' = IF Bug = "failed-keeps-seq" THEN memF ELSE c
-             /\ UNCHANGED <<cmdExecCount, durVars, srvHeld>>
-          \* ahead of last + 1
-          \/ /\ c > last + 1
-             /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
-             /\ IF known = "cmd" /\ Bug # "cmd-before-hello"
-                THEN IF Cardinality(srvHeld) < HoldMax
-                     THEN /\ cmdWire' = cmdWire \ {c}
-                          /\ srvHeld' = srvHeld \cup {c}
-                          /\ UNCHANGED ackWire
-                     ELSE IF Bug = "drop-when-full"
-                     THEN /\ cmdWire' = cmdWire \ {c}
-                          /\ UNCHANGED <<ackWire, srvHeld>>
-                     ELSE \* the read stops at c: only the entry itself happens
-                          /\ entering
-                          /\ UNCHANGED <<cmdWire, ackWire, srvHeld>>
-                ELSE /\ cmdWire' = cmdWire \ {c}
-                     /\ ackWire' = ackWire \cup {[c |-> c, o |-> "outoforder"]}
-                     /\ UNCHANGED srvHeld
-             /\ UNCHANGED <<cmdExecCount, durVars, fails>>
-    /\ UNCHANGED <<winCmdVars, helloWire, storeVars, streamVars, badVars,
-                   restarts, takes, clientEpoch, swaps, handover, connClient>>
-
-Erased(e) ==
-    /\ srvDurableLastCmd' = [srvDurableLastCmd EXCEPT ![e] = 0]
-    /\ srvOutcome' = [ec \in Epochs \X (1..MaxCmd) |-> IF ec[1] = e THEN "none" ELSE srvOutcome[ec]]
-    /\ srvDrained' = [srvDrained EXCEPT ![e] = 0]
-
-MayErase(e) == Drained(e) \/ Bug = "erase-undrained"
-
-\* Another epoch of this client_id takes the server session (another window, or a relaunch while
-\* this one reconnects). This window's connection is gone, so its wires are lost and it will say
-\* hello again; its record is erased by supersede only when drained (write_dedup_unlocked), else
-\* trimmed, which changes nothing this model tracks.
-SessionTaken ==
-    /\ takes < 1
-    /\ takes' = takes + 1
-    /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
-    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {}
-    /\ IF MayErase(clientEpoch) THEN Erased(clientEpoch) ELSE UNCHANGED durVars
-    /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
-    /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, storeVars, winApplied, winReplica,
-                   badVars, fails, restarts, clientEpoch, swaps, handover, connClient>>
-
-\* The LRU cap drops this epoch's record while its session stays live on this server.
-EvictRecord ==
-    /\ takes < 1
-    /\ srvDurableLastCmd[clientEpoch] > 0
-    /\ MayErase(clientEpoch)
-    /\ takes' = takes + 1
-    /\ Erased(clientEpoch)
-    /\ UNCHANGED <<winCmdVars, wireCmdVars, srvCmdVars, storeVars, streamVars, badVars,
-                   fails, restarts, clientEpoch, swaps, handover, connClient>>
-
-LinkDrop ==
-    /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
-    /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
-    /\ UNCHANGED <<winNextCmd, winPendingCmds, srvCmdVars, durVars, storeVars, winApplied, winReplica,
-                   badVars, ctlVars>>
-
-\* A server restart without handover: the session is forgotten, the records stay.
-ServerRestart ==
-    /\ restarts < 1
-    /\ restarts' = restarts + 1
-    /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
-    /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
-    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {}
-    /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, durVars, storeVars, winApplied, winReplica,
-                   badVars, fails, takes, clientEpoch, swaps, handover, connClient>>
-
-\* A window restart without handover: a new epoch, starting at seq 1; the old one never returns.
-WindowRestart ==
-    /\ clientEpoch < 2
-    /\ clientEpoch' = clientEpoch + 1
-    /\ winNextCmd' = 0 /\ winPendingCmds' = {} /\ winNeedsHello' = TRUE /\ winUnsent' = {}
-    /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {}
-    /\ UNCHANGED <<cmdExecCount, durVars, storeVars, streamVars, badVars,
-                   fails, restarts, takes, swaps, handover, connClient>>
-
+\* A swap with handover. The reversed witness "losthandover" loses the replica and the pending
+\* commands at once: the one step that writes both halves, so it is written here.
 SwapHandover ==
-    /\ swaps < MaxSwaps
-    /\ swaps' = swaps + 1
-    /\ IF Bug = "losthandover" /\ (winApplied > 0 \/ winPendingCmds # {})
-       THEN /\ winPendingCmds' = {}
-            /\ winReplica' = InitState
-            /\ winApplied' = 0
-            /\ badHandoverLoss' = TRUE
-            /\ winUnsent' = {}
-       ELSE UNCHANGED <<winPendingCmds, winReplica, winApplied, badHandoverLoss, winUnsent>>
-    /\ UNCHANGED <<storeVars, deltaWire, snapWire, badOutOfOrder, badStaleCompacted, badUncommitted,
-                   badVersionAccepted, winNextCmd, winNeedsHello, wireCmdVars, srvCmdVars, durVars,
-                   fails, restarts, takes, clientEpoch, handover, connClient>>
+    IF Bug = "losthandover"
+    THEN /\ swaps < MaxSwaps
+         /\ swaps' = swaps + 1
+         /\ IF winApplied > 0 \/ winPendingCmds # {}
+            THEN /\ winPendingCmds' = {}
+                 /\ winReplica' = InitState
+                 /\ winApplied' = 0
+                 /\ badHandoverLoss' = TRUE
+                 /\ winUnsent' = {}
+            ELSE UNCHANGED <<winPendingCmds, winReplica, winApplied, badHandoverLoss, winUnsent>>
+         /\ UNCHANGED <<storeVars, deltaWire, snapWire, badOutOfOrder, badStaleCompacted, badUncommitted,
+                        badVersionAccepted, handover, oldVars, winNextCmd, winNeedsHello, wireCmdVars,
+                        srvCmdVars, durVars, cCtl, qVars>>
+    ELSE StoreStep(Swap)
 
-IncompatiblePeer ==
-    /\ Bug = "versionmismatch"
-    /\ badVersionAccepted' = TRUE
-    /\ UNCHANGED <<storeVars, streamVars, badOutOfOrder, badStaleCompacted, badUncommitted,
-                   badHandoverLoss, cmdVars, ctlVars>>
-
-ForeignHello(client_id, conn) ==
-    /\ conn \in {1, 2}
-    /\ client_id = 1
-    /\ \E live \in {1, 2} : live # conn /\ connClient[live] = client_id
-    /\ IF Bug = "accept-foreign-hello"
-       THEN connClient' = [connClient EXCEPT ![conn] = client_id]
-       ELSE UNCHANGED <<connClient>>
-    /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars,
-                   fails, restarts, takes, clientEpoch, swaps, handover>>
-
-----------------------------------------------------------------------------
-\* The wire-1 window (OldWindow), on its own connection to the same store.
-
-\* ServerSync::send_delta_range for an epoch-0 session: every transaction in order, a dedup-only
-\* one as an empty batch (count 0), so its batches stay contiguous. Bug "gapped-dedup" steps over
-\* it as for a wire-2 window, sending prev = applied with tx past applied + 1, which a wire-1 window
-\* refuses; its ResyncRequest restarts the range at the same place, and so on for good.
-OldCatchUp ==
-    /\ OldWindow /\ oldApplied < srvSeq /\ oldWire = {}  \* one batch in flight: its catch-up is in order
-    /\ IF oldApplied + 1 >= srvFloor
-       THEN LET ns == oldApplied + 1
-                nv == NextVis(oldApplied)
-            IN IF IsVis(ns)
-               THEN oldWire' = oldWire \cup {[prev |-> oldApplied, seq |-> ns, k |-> srvLog[ns].k, v |-> srvLog[ns].v]}
-               ELSE IF Bug = "gapped-dedup"
-               THEN /\ nv # 0
-                    /\ oldWire' = oldWire \cup {[prev |-> oldApplied, seq |-> nv, k |-> srvLog[nv].k, v |-> srvLog[nv].v]}
-               ELSE oldWire' = oldWire \cup {[prev |-> oldApplied, seq |-> ns, k |-> NoKey, v |-> 0]}
-       ELSE \* below the floor: a snapshot, taken whole
-            /\ oldApplied' = srvSeq /\ oldReplica' = srvStore /\ UNCHANGED oldWire
-    /\ IF oldApplied + 1 >= srvFloor THEN UNCHANGED <<oldApplied, oldReplica>> ELSE TRUE
-    /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars, ctlVars, qVars>>
-
-\* The base WindowSync::handle_delta_batch: only prev = applied and tx = applied + 1 is applied.
-OldApplyDelta ==
-    /\ \E d \in oldWire:
-        /\ oldWire' = oldWire \ {d}
-        /\ IF d.prev = oldApplied /\ d.seq = oldApplied + 1
-           THEN /\ oldApplied' = d.seq
-                /\ oldReplica' = IF d.k = NoKey THEN oldReplica ELSE [oldReplica EXCEPT ![d.k] = d.v]
-           ELSE UNCHANGED <<oldApplied, oldReplica>>
-    /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars, ctlVars, qVars>>
-
-----------------------------------------------------------------------------
-\* The queues toward the window (QueueFull).
-
-\* ServerOptions::max_outbox_bytes, in replies: past it the server drops the link.
-OutCap == 2
-
-\* The server reads no commands: it is stopped at one it cannot hold before the hello, or its
-\* queues toward the window are full (acks would have nowhere to go).
-Stalled ==
-    /\ cmdWire # {} /\ srvKnown # "hello" /\ Cardinality(srvHeld) >= HoldMax
-    /\ Min(cmdWire) > (IF srvKnown = "none" THEN srvDurableLastCmd[clientEpoch] ELSE srvLastCmd) + 1
-CmdSendBlocked == cmdWire # {} /\ (srvOutFull \/ Stalled)
-
-FillOut ==
-    /\ QueueFull /\ fills < 1 /\ ~srvOutFull
-    /\ outQ' = 1 /\ fills' = fills + 1
-    /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars, ctlVars, oldVars>>
-
-\* WindowSync::tick reads what the server sent. Bug "tick-skips-read" (the tick before): not while
-\* its own command send is refused, which, with the server reading no commands, is for good.
-WindowDrain ==
-    /\ srvOutFull
-    /\ Bug = "tick-skips-read" => ~CmdSendBlocked
-    /\ outQ' = outQ - 1
-    /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars, ctlVars, oldVars, fills>>
-
-----------------------------------------------------------------------------
-\* The actions with the new variables: a new link (drop, restart, take, window restart) starts
-\* with empty queues; the server reads no commands while its queues toward the window are full.
-Keep == UNCHANGED <<oldVars, qVars>>
-NewLink == outQ' = 0 /\ UNCHANGED <<oldVars, fills>>
-SExec == ServerExecCmd /\ ~srvOutFull /\ Keep
-\* A peer on the link may ask again for a snapshot at any time (a resync request, or a hello that
-\* claims nothing new, which costs the server as much): a window after a refused reply, or a buggy
-\* or hostile one. It repeats the claim the server holds, so only the outbox sees it.
-PeerHello ==
-    /\ QueueFull /\ helloWire = -1 /\ ~winNeedsHello /\ srvKnown = "hello"
-    /\ helloWire' = srvDrained[clientEpoch]
-    /\ UNCHANGED <<winCmdVars, cmdWire, ackWire, srvCmdVars, durVars, storeVars, streamVars, badVars,
-                   ctlVars, oldVars, qVars>>
-\* ServerSync reads sync.state (hellos, resync requests) only while none of its frames wait in the
-\* outbox, as it reads sync.cmd only while no acks wait; so a peer's hellos cannot pile snapshot on
-\* snapshot. Past max_outbox_bytes the link is dropped. Bugs: "no-state-gate" reads sync.state
-\* anyway (the cap still bounds the outbox); "unbounded-outbox" has neither gate nor cap; and
-\* "hello-seen-before-reply", the code before the outbox, had no gate either.
-SHello ==
-    \/ outQ = 0 /\ ServerRecvHello /\ Keep
-    \/ /\ outQ > 0 /\ Bug \in {"no-state-gate", "unbounded-outbox", "hello-seen-before-reply"}
-       /\ IF outQ + 1 > OutCap /\ Bug # "unbounded-outbox"
-          THEN LinkDrop /\ NewLink
-          ELSE ServerRecvHello /\ outQ' = outQ + 1 /\ UNCHANGED <<oldVars, fills>>
-WFlush == WindowFlush /\ Keep
-WAck == WindowRecvAck /\ Keep
-WHello == WindowSendHello /\ Keep
-SCatch == ServerResumeCatchUp /\ Keep
-WDelta == WindowApplyDelta /\ Keep
-WSnap == WindowApplySnapshot /\ Keep
-Drop == LinkDrop /\ NewLink
+\* Server and window steps, as fairness names them.
+SExec == CmdStep(SExecCmd)
+SHello == CmdStep(SHelloCmd) \/ (SHelloOverCap /\ LinkDropCmd /\ NewLinkCmd /\ ClearStream)
+WHello == CmdStep(WindowSendHello /\ UNCHANGED qVars)
+WFlush == CmdStep(WindowFlush /\ UNCHANGED qVars)
+WAck == CmdStep(WindowRecvAck /\ UNCHANGED qVars)
+WDrain == CmdStep(WindowDrain)
+SCatch == StoreStep(ServerResumeCatchUp)
+WDelta == StoreStep(WindowApplyDelta)
+WSnap == StoreStep(WindowApplySnapshot)
+OldCatch == StoreStep(OldCatchUp)
+OldApply == StoreStep(OldApplyDelta)
 
 Next ==
-    \/ ((StageStoreTx \/ CommitStoreTx \/ WitnessUncommittedSync \/ CompactStore) /\ Keep)
-    \/ (CommitDedupTx /\ Keep)
+    \/ StoreStep(StageStoreTx \/ CommitStoreTx \/ WitnessUncommittedSync \/ CompactStore \/ CommitDedupTx)
     \/ WDelta \/ SCatch \/ WSnap
-    \/ WHello \/ (WindowSendCmd /\ Keep) \/ WFlush \/ WAck \/ PeerHello
+    \/ WHello \/ CmdStep(WindowSendCmd /\ UNCHANGED qVars) \/ WFlush \/ WAck \/ CmdStep(PeerHello)
     \/ SHello \/ SExec
-    \/ ((SessionTaken \/ ServerRestart \/ WindowRestart) /\ NewLink) \/ Drop
-    \/ ((EvictRecord \/ SwapHandover \/ IncompatiblePeer) /\ Keep)
-    \/ ((\E client_id \in {1}, conn \in {2} : ForeignHello(client_id, conn)) /\ Keep)
-    \/ OldCatchUp \/ OldApplyDelta
-    \/ FillOut \/ WindowDrain
+    \/ SessionTaken \/ ServerRestart \/ CmdStep(WindowRestart /\ NewLinkCmd) \/ Drop
+    \/ CmdStep(EvictRecord /\ UNCHANGED qVars) \/ SwapHandover \/ StoreStep(IncompatiblePeer)
+    \/ CmdStep((\E client_id \in {1}, conn \in {2} : ForeignHello(client_id, conn)) /\ UNCHANGED qVars)
+    \/ OldCatch \/ OldApply
+    \/ CmdStep(FillOut) \/ WDrain
 
 Spec == Init /\ [][Next]_vars
 
@@ -605,61 +112,29 @@ Spec == Init /\ [][Next]_vars
 FairSpec ==
     /\ Spec
     /\ WF_vars(SExec) /\ WF_vars(SHello) /\ WF_vars(WHello) /\ WF_vars(WFlush) /\ WF_vars(WAck)
-    /\ WF_vars(WindowDrain) /\ WF_vars(SCatch) /\ WF_vars(WDelta) /\ WF_vars(WSnap)
-    /\ WF_vars(OldCatchUp) /\ WF_vars(OldApplyDelta)
+    /\ WF_vars(WDrain) /\ WF_vars(SCatch) /\ WF_vars(WDelta) /\ WF_vars(WSnap)
+    /\ WF_vars(OldCatch) /\ WF_vars(OldApply)
 
-OrderedSeq == ~badOutOfOrder
-NoStaleCompactedResume == ~badStaleCompacted
-CmdAtMostOnce == \A e \in Epochs, c \in 1..MaxCmd : cmdExecCount[<<e, c>>] <= 1
-\* Every ack carries the command's real outcome: never an answer for a seq the server neither ran
-\* nor failed (the code's AckEvicted for a command never run), and never OutOfOrder, after which
-\* the window drops the command and every later seq is refused too.
-AckHasOutcome == \A a \in ackWire : a.o \in {"ok", "failed"}
-\* Once the hello is in, no pending command is stranded above a gap no retry can fill.
-NoCmdWedge ==
-    srvKnown = "hello" =>
-        \A c \in winPendingCmds : (c <= srvLastCmd + 1) \/ (\E p \in winPendingCmds : p < c)
-\* No command the window sent and still waits on is lost: it is on sync.cmd, held by the server,
-\* or answered on the way back. (One dropped unanswered strands the window: it never resends a
-\* command it has sent on this link, and every later seq is then out of order.)
-NoCmdLost ==
-    \A c \in winPendingCmds \ winUnsent :
-        c \in cmdWire \/ c \in srvHeld \/ \E a \in ackWire : a.c = c
-\* The server's outbox stays within its cap.
-OutboxBounded == outQ <= OutCap
-HandoverIntegrity == ~badHandoverLoss
-OnlyCommittedSynced == ~badUncommitted
-VersionGate == ~badVersionAccepted
-NoForeignHello ==
-    \A c1, c2 \in {1, 2} :
-        (connClient[c1] # 0 /\ connClient[c1] = connClient[c2]) => c1 = c2
-ReplicaExact ==
-    /\ winApplied <= srvSeq
-    /\ (winApplied = srvSeq => winReplica = srvStore)
-    /\ (NextVis(winApplied) = 0 => winReplica = srvStore)  \* only dedup-only transactions after it
-OldReplicaExact == oldApplied = srvSeq => oldReplica = srvStore
+\* The invariants are each half's (AppSyncStoreHalf.tla, AppSyncCmdHalf.tla); each reads one half.
 
-\* The two halves share only the link. The store half: the store, both windows' replicas and the
-\* wires that carry them, the swap count. The command half: the window's commands, sync.cmd and
-\* sync.state, the server session and the durable records, the faults, the outbox. With Bug = "none"
-\* the split of the checks (AppSyncStore.cfg and AppSyncFullStore.cfg with no commands, AppSync.cfg
-\* with no store transactions) rests on three facts:
-\* (1) every step changes one half alone, or clears the stream's wires (deltaWire, snapWire) with a
-\*     step of the command half (a link drop, a server restart, a session taken). This is Separable,
-\*     checked by AppSync.cfg, AppSyncStore.cfg, AppSyncFullStore.cfg and AppSyncFull.cfg.
-\* (2) the store actions' guards (StageStoreTx to WindowApplySnapshot, SwapHandover, OldCatchUp,
-\*     OldApplyDelta) read store-half variables only, and the command actions' guards command-half
-\*     ones only. This is read off the actions above; TLC does not check it.
-\* (3) the stream's clearing is always possible on its own: LinkDrop has no guard. SessionTaken and
-\*     ServerRestart clear it too, under guards of the command half, but they add nothing to what the
-\*     store half reaches, because LinkDrop clears the same wires at any time. LinkDrop must stay
-\*     unguarded.
+\* Why each half can be checked alone (AppSyncStore.cfg and AppSyncFullStore.cfg with no commands,
+\* AppSync.cfg with no store transactions), with Bug = "none":
+\* (1) every step is a step of one half with the other unchanged, or a new link's (SessionTaken,
+\*     ServerRestart, Drop, and SHello past the outbox cap): the command half's step with the store
+\*     half's ClearStream. The composition above is written so; Separable checks it on the steps
+\*     TLC explores, and StoreSpec and CmdSpec check that each half moves as it does alone.
+\* (2) no guard of one half reads the other: each half's module declares only its own variables,
+\*     so SANY refuses such a guard.
+\* (3) ClearStream has no guard, and Drop (a link drop) has none on the command half either: the
+\*     store half's stream can be cleared at any time, so the new-link steps guarded by the command
+\*     half (SessionTaken, ServerRestart) add nothing to what the store half reaches. Drop must
+\*     stay unguarded.
 \* Given these, every state reachable with both halves at once is a pair of states each half reaches
-\* alone, and every invariant above reads one half: checking each half alone at given dimensions is
+\* alone, and every invariant reads one half: checking each half alone at given dimensions is
 \* checking both at once at those dimensions, without the product of their states.
-StoreHalf == <<storeVars, winApplied, winReplica, badVars, swaps, handover, oldVars>>
-CmdHalf == <<cmdVars, fails, restarts, takes, clientEpoch, connClient, qVars>>
-StreamCleared == deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
+StoreHalf == <<storeVars, winApplied, winReplica, badVars, sCtl, oldVars>>
+CmdHalf == cVars
+StreamCleared == deltaWire' = {} /\ snapWire' = NoSnap
 Separable ==
     [][\/ UNCHANGED <<StoreHalf, deltaWire, snapWire>>
        \/ UNCHANGED StoreHalf /\ StreamCleared
