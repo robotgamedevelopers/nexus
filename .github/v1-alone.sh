@@ -11,7 +11,9 @@
 # a pattern this cannot remove is a claim nothing proves. So are an empty or missing list, a directory the checkout
 # does not have, and .github (where this lives).
 #
-#   bash .github/v1-alone.sh                    in a job: removes the directories from $GITHUB_WORKSPACE and names each
+#   bash .github/v1-alone.sh                    in a job: removes the directories from $GITHUB_WORKSPACE and names each.
+#                                               After .github/actions/fleet-build where a job uses it: that action sets
+#                                               the time of every tracked file, so each must still be there.
 #   bash .github/v1-alone.sh --list [WORKFLOW]  prints the directories, one per line, and removes nothing
 #   bash .github/v1-alone.sh --selftest         its planted cases (tests/ci/v1-alone): two good lists and each refusal,
 #                                               a removal in a made-up workspace, and this repository's own list
@@ -154,7 +156,7 @@ selftest() {
     done <<EOF
 $out
 EOF
-    echo "v1-alone.sh, ci.yml: a pull request that changes only $(printf '%s' "$out" | tr '\n' ' ')starts no job of ci.yml"
+    echo "v1-alone.sh, ci.yml: a pull request that changes only $(printf '%s' "$out" | tr '\n' ' ') starts no job of ci.yml"
   else
     echo "::error title=v1-alone.sh self-test::ci.yml's own paths-ignore list was refused"; echo "$out"; bad=1
   fi

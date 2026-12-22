@@ -141,14 +141,16 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      # v1 alone: the directories pull_request's paths-ignore names are removed, so this job proves it reads none
-      # of them (.github/v1-alone.sh). The same step opens every job below that builds, tests or checks the tree.
-      - name: Without v2's trees
-        run: bash .github/v1-alone.sh
       - name: Build directory and caches
         uses: ./.github/actions/fleet-build
         with:
           name: mac-debug
+      # v1 alone: the directories pull_request's paths-ignore names are removed, so this job proves it reads none
+      # of them (.github/v1-alone.sh). Every job below that builds, tests or checks the tree has the same step:
+      # after "Build directory and caches" where there is one (it sets the time of every tracked file, so each
+      # must still be there), right after the checkout otherwise.
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       # What this job's tests run and nothing else: every tier_pr test but the real-server ones (NEXUS_MAC_LINK, macos-link).
       - name: Configure and build
         uses: ./.github/actions/nexus-build
@@ -171,12 +173,12 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Without v2's trees
-        run: bash .github/v1-alone.sh
       - name: Build directory and caches
         uses: ./.github/actions/fleet-build
         with:
           name: mac-debug
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
@@ -471,8 +473,6 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Without v2's trees
-        run: bash .github/v1-alone.sh
       # What the build and the link's programs need from the machine (OpenSSL and zlib, which mosh links, lld, and the
       # ssh server the link's tests start), from the fleet's runner packages; this job installs nothing.
       - name: The machine's packages
@@ -491,6 +491,8 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: linux-release
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       # A plain configure (the step "Configure with the defaults" checks it) runs beside the build: it needs nothing the
       # build makes, and serially it took 8 s of the job's 2 minutes (run 47249788595).
       - name: Configure with the defaults, started
@@ -586,8 +588,6 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Without v2's trees
-        run: bash .github/v1-alone.sh
       # What the window's build needs from the machine: Wayland, xkbcommon, libdecor and fontconfig through pkg-config,
       # a font fontconfig finds for the text the tests set, and what the link builds with (as the linux job), from the
       # fleet's runner packages; this job installs nothing.
@@ -608,6 +608,8 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: linux-window
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
@@ -651,8 +653,6 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Without v2's trees
-        run: bash .github/v1-alone.sh
       # What the window's build needs from the machine: Wayland, xkbcommon, libdecor and fontconfig through pkg-config,
       # a font fontconfig finds for the text the tests set, and what the link builds with (as the linux job), from the
       # fleet's runner packages; this job installs nothing.
@@ -673,6 +673,8 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: linux-window
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: Configure and build
         uses: ./.github/actions/nexus-build
         with:
@@ -714,12 +716,12 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Without v2's trees
-        run: bash .github/v1-alone.sh
       - name: Build directory and caches
         uses: ./.github/actions/fleet-build
         with:
           name: android
+      - name: Without v2's trees
+        run: bash .github/v1-alone.sh
       - name: The NDK, Rust's Android target and qemu
         run: |
           set -euo pipefail
