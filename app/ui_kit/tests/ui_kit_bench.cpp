@@ -166,7 +166,10 @@ def sprint_dashboard(ctx):
     const size_t bytes_cap_before = panel.staging_bytes_capacity();
     const size_t rendered_cap_before = panel.reconciler().rendered_capacity();
 
-    constexpr int kIters = 50;
+    // 1,000 evaluations, so p99 is a 99th percentile: of 50, index (50 * 99) / 100 = 49 was the slowest single run,
+    // which one lost time slice on a shared runner decides (Windows msvc, 2026-12-22: median 4.416 ms, slowest
+    // 8.440 ms). The budget is unchanged: median and p99 under 5.0 ms.
+    constexpr int kIters = 1000;
     std::vector<double> durations_ms;
     durations_ms.reserve(kIters);
 
@@ -207,16 +210,19 @@ def sprint_dashboard(ctx):
     std::sort(durations_ms.begin(), durations_ms.end());
     const double median_ms = durations_ms[durations_ms.size() / 2u];
     const double p99_ms = durations_ms[(durations_ms.size() * 99u) / 100u];
+    const double max_ms = durations_ms.back();
     double sum_ms = 0.0;
     for (double d : durations_ms) sum_ms += d;
     const double avg_ms = sum_ms / static_cast<double>(durations_ms.size());
 
     std::printf(
-        "[BENCH] nodes=%zu median=%.3f ms avg=%.3f ms p99=%.3f ms steady_state_cpp_allocs=%llu\n",
+        "[BENCH] nodes=%zu runs=%zu median=%.3f ms avg=%.3f ms p99=%.3f ms max=%.3f ms steady_state_cpp_allocs=%llu\n",
         panel.last_good().nodes().size(),
+        durations_ms.size(),
         median_ms,
         avg_ms,
         p99_ms,
+        max_ms,
         static_cast<unsigned long long>(g_cpp_alloc_count));
 
 #if !NEXUS_BENCH_SANITIZER
