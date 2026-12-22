@@ -334,6 +334,28 @@ engine::EngineConfig engine_config(const fs::path& base, HandingHost& host) {
     return cfg;
 }
 
+#if !NEXUS_TOKEN_TEST_SANITIZER
+std::string* volatile g_kept_copy = nullptr;
+
+// The scan is not empty: a heap copy of the token, freed while it is on, is found, and one freed with it off is not.
+void test_scan_finds_a_freed_copy() {
+    g_needle = kToken;
+    g_needle_size = sizeof(kToken) - 1;
+    g_freed_copies.store(0);
+    g_scan.store(true);
+    g_kept_copy = new std::string(kToken);
+    delete g_kept_copy;
+    g_scan.store(false);
+    CHECK(g_freed_copies.load() == 1);
+    g_kept_copy = new std::string(kToken);
+    delete g_kept_copy;
+    CHECK(g_freed_copies.load() == 1);
+    g_kept_copy = nullptr;
+    g_needle = nullptr;
+    g_needle_size = 0;
+}
+#endif
+
 // The name the migration imports v1's accounts/<account>/oauth-token under is the name the start reads.
 void test_secret_name_is_the_migrations() {
     CHECK(engine::claude_token_secret_name("acct-a") == "ACCT_ACCT_A_OAUTH_TOKEN");
@@ -537,6 +559,9 @@ void test_other_harnesses_get_no_descriptor() {
 } // namespace
 
 int main() {
+#if !NEXUS_TOKEN_TEST_SANITIZER
+    test_scan_finds_a_freed_copy();
+#endif
     test_secret_name_is_the_migrations();
     test_token_text_as_v1_reads_it();
     test_admin_start_hands_the_token_on_a_descriptor();
