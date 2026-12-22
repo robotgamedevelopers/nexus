@@ -208,8 +208,8 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
                     "claude /usr/local/bin/claude\n"
                     "bus-names bare\n"
                     "asked-every 7\n"
-                    "dashboard https://sprint.mas-bandwidth.com Sprint\n"
-                    "dashboard https://fleet.mas-bandwidth.com Fleet\n", 0600);
+                    "dashboard https://sprint.example.com Sprint\n"
+                    "dashboard https://fleet.example.com Fleet\n", 0600);
 
     write_file_mode(srv + "/drivers",
                     "driver claude /usr/local/bin/nexus-claude-driver --wall\n"
@@ -437,7 +437,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
 }
 )", 0600);
     write_file_mode(cli + "/ui-layer-history.jsonl",
-                    "{\"who\":\"glenn\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
+                    "{\"who\":\"person\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
                     0600);
     write_file_mode(cli + "/tab-order.txt", "nexus tab order 1\nrowan\nemma\njohnny\nstella\n", 0600);
     write_file_mode(cli + "/tab-layout.json", R"({

@@ -86,7 +86,7 @@ public:
         } else if (req.url.find("/users/@me") != std::string::npos) {
             r.body = R"({"id":"999","username":"emma-bot","bot":true})";
         } else if (req.url.find("/channels/555/messages") != std::string::npos && req.method == "GET") {
-            r.body = R"([{"id":"888","timestamp":"2026-12-06T00:00:00Z","author":{"global_name":"Glenn"},"content":"discord-bot-secret-88 hi"}])";
+            r.body = R"([{"id":"888","timestamp":"2026-12-06T00:00:00Z","author":{"global_name":"Person"},"content":"discord-bot-secret-88 hi"}])";
         } else if (req.url.find("/messages") != std::string::npos && req.method == "POST") {
             r.body = R"({"id":"7777"})";
         } else if (req.url.find("/reactions/") != std::string::npos) {
@@ -166,7 +166,7 @@ BrokerDirectory sample_directory() {
     d.ssh_hosts["vision"] = {"vision", "100.64.0.10", "vision", "", AccessDomain::robotgamedevelopers};
     d.ssh_hosts["space"] = {"space", "100.64.0.20", "space", "", AccessDomain::mas_bandwidth};
     d.bsky_accounts["emma"] = {"emma.mas.social", "https://bsky.social", "BSKY_EMMA"};
-    d.mail_accounts["emma"] = {"emma@mas-bandwidth.com", "mail.mas-bandwidth.com", 993, 587, "MOX_EMMA"};
+    d.mail_accounts["emma"] = {"emma@example.com", "mail.example.com", 993, 587, "MOX_EMMA"};
     d.discord_accounts["emma"] = {"emma-bot", "https://discord.com/api/v10", "DISCORD_EMMA"};
     d.raw_secrets_for_tests["BSKY_EMMA"] = "bsky-secret-pw";
     d.raw_secrets_for_tests["MOX_EMMA"] = "mail-secret-pass";
