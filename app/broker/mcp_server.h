@@ -61,6 +61,10 @@ struct BrokerConfig {
     using BatchAnswer = std::function<void(const BrokerInfraResult&)>;
     // True accepts a wait. Answer once on the broker's owner thread before destroying the broker.
     std::function<bool(const CallerContext&, const JsonValue&, BatchAnswer)> child_batch_wait;
+    using AsyncToolAnswer = std::function<void(const BrokerInfraResult&)>;
+    // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
+    // thread before destroying the broker; returns false for synchronous tools.
+    std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;
