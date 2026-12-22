@@ -864,8 +864,13 @@ class Protocol(unittest.TestCase):
         # run as processes); test_muse_account.py holds the read's rules as unit tests.
         sid = "01a24dcc-eb12-74e1-80a9-31a8064f82a7"
         with tempfile.TemporaryDirectory() as root:
-            log = Path(root) / ".nexus/server/harness/muse/sample/.local/share/muse/sessions/2026/12/06" / sid
-            log.mkdir(parents=True, mode=0o700)
+            # The account's home as self.driver makes it, private to its owner whatever this process's umask (the
+            # driver refuses any other), then the session's folder as Muse lays it out.
+            account = Path(root) / ".nexus/server/harness/muse/sample"
+            account.mkdir(parents=True)
+            account.chmod(0o700)
+            log = account / ".local/share/muse/sessions/2026/12/06" / sid
+            log.mkdir(parents=True)
             log = log / "session.jsonl"
 
             def row(sequence, kind, **record):
@@ -875,7 +880,7 @@ class Protocol(unittest.TestCase):
                     "durability": "durable", "causation_id": None, "payload_type": f"subagent.control.{kind}",
                     "payload_schema_version": 1,
                     "payload": {"kind": "subagent_control", "record": {"kind": kind, **record}}})
-            (Path(root) / ".nexus/server/harness/muse/sample/session-id").write_text(sid)
+            (account / "session-id").write_text(sid)
             log.write_text(row(1, "spawn_accepted", subagent_id="subagent-1") + "\n"
                            + row(2, "spawn_accepted", subagent_id="subagent-2") + "\n"
                            + row(3, "result_ready", subagent_id="subagent-2") + "\n")
