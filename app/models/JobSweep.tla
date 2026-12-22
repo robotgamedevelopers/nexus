@@ -178,12 +178,14 @@ Declare(d) ==
     /\ held' = [held EXCEPT ![d] = TRUE] /\ job' = [job EXCEPT ![d] = "running"] /\ fresh' = Append(fresh, d)
     /\ UNCHANGED <<order, phase, todo, unreached, ask, wait, before, quiet, turn, turns, wrong>>
 
-\* The declaration released by the AI: its own wait saw the job end, or its nexus_own release. An ask of it is dead.
+\* The declaration released by the AI: its own wait saw the job end, or its nexus_own release. An ask of it is dead,
+\* and this sweep asks it no more (a later declaration in its slot is another, with an own id of its own).
 OwnRelease(d) ==
     /\ held[d]
     /\ held' = [held EXCEPT ![d] = FALSE] /\ fresh' = Remove(fresh, d) /\ order' = Remove(order, d)
+    /\ todo' = Remove(todo, d)
     /\ ask' = IF ask.d = d THEN [ask EXCEPT !.live = FALSE] ELSE ask
-    /\ UNCHANGED <<job, phase, todo, unreached, wait, before, quiet, turn, turns, wrong>>
+    /\ UNCHANGED <<job, phase, unreached, wait, before, quiet, turn, turns, wrong>>
 
 \* The job ends on its machine (exited, killed), or the machine comes to have no record of it.
 JobEnds(d) ==

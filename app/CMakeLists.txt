@@ -159,6 +159,17 @@ if(NEXUS_UNIFIED_ENGINE)
     target_link_libraries(nexus_app_board_host PUBLIC nexus_app_broker nexus_app_bus nexus_app_store nexus_core_crypto)
     target_compile_options(nexus_app_board_host PRIVATE ${app_warnings})
 
+    # Row 1.19, jobs part 2: the sweep of an AI's nexus_ssh declarations on the owned-work ledger, its asks through the
+    # async job coordinator (app/broker/ssh_job_sweep.h; model app/models/JobSweep.tla).
+    add_library(nexus_app_ssh_job_sweep STATIC
+        broker/ssh_job_sweep.h
+        broker/ssh_job_sweep.cpp)
+    target_include_directories(nexus_app_ssh_job_sweep PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(nexus_app_ssh_job_sweep PUBLIC nexus_app_broker nexus_app_jobs nexus_app_async_jobs)
+    target_compile_options(nexus_app_ssh_job_sweep PRIVATE ${app_warnings})
+
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
