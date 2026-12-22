@@ -302,7 +302,7 @@ public:
     Status resume_after_sign_in(const std::string& session_id, std::uint64_t now_ms = 0);
     // The account's login landed (sign_in.cpp; v1 Drivers::signedIn, drivers.cpp:1678-1688): it is signed in again,
     // and every session on it opens at most one turn: its oldest waiting prompt, else its wake, else the one "go on"
-    // a turn the missing login cut is owed. Answers the sessions that opened one.
+    // a turn the missing login cut is owed. Answers the sessions it released.
     std::vector<std::string> clear_account_sign_in_hold(std::string_view account, std::uint64_t now_ms = 0);
     // Whether a driver refused this account's login in this run (v1 Hub::refused_, hub.h:1415): kept in memory only,
     // so a server restart forgets it. While it is, no other AI's prompt, wake or held mail opens a turn on any session

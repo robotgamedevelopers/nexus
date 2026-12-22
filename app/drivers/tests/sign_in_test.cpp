@@ -205,7 +205,13 @@ struct Rig {
         e.turn = turn;
         say(id, e, now);
     }
+    // v1's driver writes done after the error and then exits; a driver the manager has already ended for the
+    // refused login (v2 closes the turn at the error) reads nothing more, so its done is not said.
     void done(const char* id, std::uint64_t turn, proto::Outcome outcome, std::uint64_t now) {
+        if (pid(id) <= 0) {
+            poll(id, now);
+            return;
+        }
         proto::Done d;
         d.turn = turn;
         d.outcome = outcome;

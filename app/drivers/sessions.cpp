@@ -2168,7 +2168,8 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
     for (const auto& sid : matching) {
         Runtime& rt = sessions_.at(sid);
         const std::uint64_t before = rt.snap.next_turn;
-        if (rt.snap.sign_in_held) {
+        const bool was_held = rt.snap.sign_in_held;
+        if (was_held) {
             (void)resume_after_sign_in(sid, now_ms);
         } else if (rt.snap.open_turn == 0) {
             // A session on the account whose own driver never refused: the mail and wake it kept go now, one turn.
@@ -2177,7 +2178,8 @@ std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::s
                 (void)send_automated_wake(sid, "Sign-in restored; resuming pending work.", now_ms);
             }
         }
-        if (rt.snap.next_turn != before) resumed.push_back(sid);
+        // Released: its own hold lifted (its turn may open only once the refused driver is reaped), or a turn opened.
+        if (was_held || rt.snap.next_turn != before) resumed.push_back(sid);
     }
     return resumed;
 }
