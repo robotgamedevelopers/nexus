@@ -97,7 +97,8 @@ target_compile_options(core_chaos_network_test PRIVATE ${core_warnings})
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_chaos_network_test)
 add_test(NAME core_chaos_network_test COMMAND core_chaos_network_test --quick
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_chaos_network_test)
-set_tests_properties(core_chaos_network_test PROPERTIES LABELS functional TIMEOUT 90 RUN_SERIAL TRUE)
+# Each socket binds to an OS-assigned loopback port, including every client rebind.
+set_tests_properties(core_chaos_network_test PROPERTIES LABELS functional TIMEOUT 90)
 # The full-duplex, interface, concurrent AEAD, and loopback tests use threads.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
@@ -183,7 +184,9 @@ if(NOT IOS)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
     add_test(NAME packaging_cutover_test COMMAND packaging_cutover_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
-    set_tests_properties(packaging_cutover_test PROPERTIES LABELS functional TIMEOUT 90 RUN_SERIAL TRUE)
+    # Not serial: each run installs into a root of its own under this directory (cutover-<pid>-<random>, held by a lock
+    # beside it), with its own HOME, service file and control socket, and calls no launchctl or systemctl.
+    set_tests_properties(packaging_cutover_test PROPERTIES LABELS functional TIMEOUT 90)
 endif()
 
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_probe_test)
@@ -358,6 +361,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/macos_signing_test"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/macos_signing_check.cmake")
     set_tests_properties(core_macos_signing_check PROPERTIES LABELS unit TIMEOUT 60)
+    # A signed bundle's files are in it before its signing, under a parallel make and Ninja (a probe project built
+    # from nothing with core's signing functions), and a signed bundle with a bundle-source file is refused.
+    add_test(NAME core_macos_bundle_sign_order COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/macos_bundle_sign_order"
+        "-DC_COMPILER=${CMAKE_C_COMPILER}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/macos_bundle_sign_order_check.cmake")
+    set_tests_properties(core_macos_bundle_sign_order PROPERTIES LABELS functional TIMEOUT 240)
+    if(TARGET nexus_app)
+        # The real Nexus.app as this build made it (.github/core-build.sh checks the same after its parallel build).
+        add_test(NAME core_macos_nexus_app_signature
+            COMMAND /usr/bin/codesign --verify --deep --strict --verbose=2 "$<TARGET_BUNDLE_DIR:nexus_app>")
+        set_tests_properties(core_macos_nexus_app_signature PROPERTIES LABELS functional TIMEOUT 60)
+    endif()
 endif()
 
 # Compile-time smart-C++ safety gates: verify ignoring a [[nodiscard]] Status or omitting an enum case refuses to build.
