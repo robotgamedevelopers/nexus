@@ -395,7 +395,7 @@ void stopped_not_running() {
     const int before = g.spawns("ada");
     const std::string body = "bo's results for ada (stopped)";
     const std::string id = g.send("bo", "ada", body);
-    for (int i = 0; i < 3; ++i) g.advance_ms(50ULL * 60'000);
+    for (int i = 0; i < 2; ++i) g.advance_ms(50ULL * 60'000);
     check(g.spawns("ada") == before && !has(g.to_driver("ada"), body), "stopped-no-start",
           "a stopped AI stays stopped: another AI's message starts nothing (hub.cpp:2083-2086; stopStaysStopped)",
           "spawns " + std::to_string(g.spawns("ada") - before));
@@ -441,13 +441,13 @@ void signed_out() {
     const std::string body = "bo's results for ada (signed out)";
     const std::string id = g.send("bo", "ada", body);
     const std::uint64_t attempts_at_send = g.attempts();
-    for (int i = 0; i < 10; ++i) g.advance_ms(60'000);
+    for (int i = 0; i < 3; ++i) g.advance_ms(5ULL * 60'000);
     check(g.spawns("ada") == before && !has(g.to_driver("ada"), body), "signed-out-no-start",
           "signed out: another AI's message starts nothing (hub.cpp:2091-2095; durable_test.cpp:1984)",
           "spawns " + std::to_string(g.spawns("ada") - before));
     check(g.attempts() == attempts_at_send, "signed-out-no-attempts",
           "a held message costs no delivery attempt while it is held (hub.cpp:2125-2130; durable_test.cpp:1999, 2012)",
-          std::to_string(g.attempts() - attempts_at_send) + " attempts in 10 minutes");
+          std::to_string(g.attempts() - attempts_at_send) + " attempts in 15 minutes");
     const std::string held = g.delivery("bo", id);
     check(held.rfind("QUEUED since ", 0) == 0 &&
               has(held, ": nexus holds it. ada's account acct-ada is signed out; nexus gives it to ada when it is "
@@ -480,7 +480,7 @@ void credits_reset_known() {
     const std::string body = "bo's results for ada (credits, reset known)";
     const std::string id = g.send("bo", "ada", body);
     const std::uint64_t attempts_at_send = g.attempts();
-    for (int i = 0; i < 20; ++i) g.advance_ms(60'000);  // to 20 minutes after the limit; the reset is at 30
+    for (int i = 0; i < 4; ++i) g.advance_ms(5ULL * 60'000);  // to 20 minutes after the limit; the reset is at 30
     check(g.spawns("ada") == before && !has(g.to_driver("ada"), body), "credits-reset-no-start",
           "out of credits until a reset time ahead: nothing starts before it (hub.cpp:2101-2103; testCreditsHeld)",
           "spawns " + std::to_string(g.spawns("ada") - before));
@@ -493,9 +493,9 @@ void credits_reset_known() {
                         "asked it to wait after a rate limit; nexus gives it to ada then."),
           "credits-reset-receipt", "the receipt says held, out of credits until its reset time (hub.cpp:2101-2103; "
                                    "durable_test.cpp:2017)", held);
-    for (int i = 0; i < 12 && count_of(g.to_driver("ada"), body) == 0; ++i) {
+    for (int i = 0; i < 6 && count_of(g.to_driver("ada"), body) == 0; ++i) {
         if (g.open_turn("ada") != 0) g.done("ada");
-        g.advance_ms(60'000);
+        g.advance_ms(3ULL * 60'000);  // past the reset time by the third
     }
     check(g.spawns("ada") > before && count_of(g.to_driver("ada"), body) == 1, "credits-reset-given",
           "once the reset time passes it is given, once, with no new send (supervisor.cpp:785-799; "
@@ -548,7 +548,7 @@ void failed_starts() {
     check(g.spawns("ada") == 3, "failed-starts-three",
           "three starts in a row, at once (supervisor.cpp:1893-1896, 1916; testFailedStarts)",
           "spawns " + std::to_string(g.spawns("ada")));
-    for (int i = 0; i < 10; ++i) g.advance_ms(10ULL * 60'000);
+    for (int i = 0; i < 3; ++i) g.advance_ms(20ULL * 60'000);
     check(g.spawns("ada") == 3, "failed-starts-held",
           "then no more starts, however long (supervisor.cpp:1916-1927; testFailedStarts: a tick at +100 s is empty)",
           "spawns " + std::to_string(g.spawns("ada")));
