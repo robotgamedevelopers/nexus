@@ -4887,21 +4887,9 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             std::lock_guard<std::mutex> sl(starlark_state_mu_);
             starlark_last_error_.clear();
         }
+        // No wakeup is opened: nothing on the window's loop waits for a compile job. The next message the loop
+        // takes (core's frame tick, every frame) drains the job's completion and installs it.
         script_jobs_ = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
-        script_wakeup_open_ = false;
-        if (!cfg_.async_jobs_manual_executor) {
-            // The window loop waits on it while a compile runs. Without it that wait would return at once and the
-            // loop would spin, so the window refuses to open, as the server does for its own jobs.
-            Status ws = cfg_.script_wakeup_fault_for_test
-                            ? Status{Code::os, 0, "script reload wakeup: fault for test"}
-                            : script_jobs_->open_wakeup();
-            if (!ws.ok()) {
-                script_jobs_->shutdown();
-                script_reloader_.reset();
-                return ws;
-            }
-            script_wakeup_open_ = true;
-        }
         script_reloader_ = std::make_unique<ScriptReloader>(
             *starlark_, w_root, script_jobs_,
             [this](const ScriptReloadAnswer& a) { note_starlark_reload(a.result); });
@@ -5021,20 +5009,12 @@ bool UnifiedWindowEngine::script_reload_in_flight() const {
     return script_reloader_ && script_reloader_->phase() == ScriptReloader::Phase::compiling;
 }
 
-bool UnifiedWindowEngine::script_reload_waits() const {
-    return script_wakeup_open_ && script_reload_in_flight();
-}
-
 bool UnifiedWindowEngine::script_reload_finished() const {
     return script_jobs_ && script_jobs_->has_pending_completions();
 }
 
 std::size_t UnifiedWindowEngine::drain_script_reload() {
     return script_jobs_ ? script_jobs_->drain_completions() : 0;
-}
-
-void UnifiedWindowEngine::await_script_reload(int timeout_ms) {
-    if (script_jobs_) script_jobs_->wait_for_wakeup(timeout_ms);
 }
 
 void UnifiedWindowEngine::note_starlark_reload(const starlark::ReloadResult& rep) {
@@ -6178,29 +6158,15 @@ int run_unified_l6_side(
         return static_cast<int>(st.code);
     }
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
-        if (!win_eng.script_reload_waits()) {
-            Status s = host.recv_once(borrowed.handle, handler);
-            if (!s.ok()) {
-                if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
-                write_opt_error(options, s.what);
-                return static_cast<int>(s.code);
-            }
-            continue;
-        }
-        // A script compile runs off this loop: take messages as they come, and install the compile the moment
-        // its job ends (the job's wakeup ends the wait), so the next frame core ticks draws it, with no input.
-        bool got_msg = false;
-        Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
+        Status s = host.recv_once(borrowed.handle, handler);
         if (!s.ok()) {
             if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
             write_opt_error(options, s.what);
             return static_cast<int>(s.code);
         }
-        if (win_eng.script_reload_finished()) {
-            (void)win_eng.drain_script_reload();
-        } else if (!got_msg) {
-            win_eng.await_script_reload(2);
-        }
+        // A script compile runs off this loop, which never waits for it: core's frame tick comes every frame,
+        // and the first message after the job ends installs it (a frame's own drain does the same).
+        if (win_eng.script_reload_finished()) (void)win_eng.drain_script_reload();
     }
     return 0;
 }
@@ -6835,6 +6801,7 @@ Status run_ssp_client(
         EngineConfig c3_wcfg;
         c3_wcfg.state_dir = (c3_base / "win_data").string();
         c3_wcfg.repo_root = c3_root.string();
+        c3_wcfg.async_jobs_manual_executor = true;
         UnifiedWindowEngine c3_win(c3_wcfg);
         if (Status ws = c3_win.open(); !ws.ok()) return ws;
         if (c3_win.starlark_last_error().empty()) {
@@ -6863,11 +6830,12 @@ Status run_ssp_client(
         if (r1.find("pong-v1") == std::string::npos || r1.find("\"starlark_error\":") != std::string::npos) {
             return Status{Code::invalid, 0, "C3: live fix not picked up cleanly: " + r1};
         }
-        // A frame asks for the compile and draws with the bundle in force; the compile runs off the window's loop.
-        // Wait for it (bounded), then draw again: that frame installs it.
+        // A frame asks for the compile and draws with the bundle in force; the compile is a job off the frame.
+        // This check runs the window's jobs itself (the manual executor), then draws again: that frame installs it.
         const auto c3_settle = [&c3_win]() {
-            for (int i = 0; i < 7500 && c3_win.script_reload_in_flight() && !c3_win.script_reload_finished(); ++i) {
-                c3_win.await_script_reload(2);
+            if (AsyncJobCoordinator* jobs = c3_win.script_jobs()) {
+                while (jobs->run_next_manual_work()) {
+                }
             }
         };
         (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);

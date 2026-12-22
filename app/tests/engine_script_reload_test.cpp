@@ -6,6 +6,8 @@
 //      that asked for it is answered once the compile is installed, by the new bundle.
 //   3. A request arriving during a compile waits for the next look; a failed compile keeps the bundle in force,
 //      records its error once and is not compiled again; a closed connection's answer is dropped.
+//   4. The window's frame never compiles and its loop never waits: a frame draws with the bundle in force while the
+//      compile job runs, and the first frame after the job ends installs it.
 #include "app/engine/engine.h"
 #include "app/engine/script_reload.h"
 #include "tests/check.h"
@@ -265,8 +267,6 @@ void test_window_frame_never_compiles() {
     CHECK(rl->phase() == engine::ScriptReloader::Phase::compiling);
     CHECK(!rl->take_installed_new());
     CHECK(win.script_reload_in_flight() && !win.script_reload_finished());
-    // The manual executor opens no wakeup: the window loop blocks for its next message instead of polling.
-    CHECK(!win.script_reload_waits());
     CHECK(win.script_jobs()->run_next_manual_work());
     CHECK(win.script_reload_in_flight() && win.script_reload_finished());
     CHECK(win.drain_script_reload() == 1);
@@ -276,25 +276,60 @@ void test_window_frame_never_compiles() {
     CHECK(win.starlark_last_error().empty());
 }
 
-}  // namespace
-
-// A window whose reload wakeup cannot open refuses to open: its loop would otherwise spin while a compile runs.
-void test_window_refuses_without_wakeup() {
-    const fs::path root = fresh_tree("window-nowake");
+// The window's loop never waits for a compile: it blocks only for its next message, and the next frame installs an
+// ended compile. A window on the threaded executor opens no wakeup to wait on, so there is none to fail or spin on.
+void test_window_frame_installs_ended_compile() {
+    const fs::path root = fresh_tree("window-frame");
     write_script(root / "game" / "scripts" / "tools" / "ping.star", ping_source("w1"));
-    engine::EngineConfig cfg = Server::config(root);
-    cfg.async_jobs_manual_executor = false;
-    cfg.script_wakeup_fault_for_test = true;
-    engine::UnifiedWindowEngine win(cfg);
-    const auto st = win.open(nullptr);
-    CHECK(!st.ok() && has(st.what, "wakeup"));
-    CHECK(!win.script_reload_waits() && win.script_reloader() == nullptr);
+    const fs::path view = root / "game" / "scripts" / "views" / "panel.star";
+    std::error_code ec;
+    fs::create_directories(view.parent_path(), ec);
+    CHECK(!ec);
+    const std::string panel_head =
+        "def surface(ctx):\n    return {\"id\":\"p\",\"title\":\"P\",\"watches\":[],\"root\":{\"kind\":\"column\","
+        "\"key\":\"r\",\"children\":[{\"kind\":\"text\",\"key\":\"t\",\"value\":\"";
+    const std::string panel_tail = "\"}]}}\n";
+    write_script(view, panel_head + "v1" + panel_tail);
+    {
+        engine::EngineConfig cfg = Server::config(root);
+        cfg.async_jobs_manual_executor = false;
+        engine::UnifiedWindowEngine threaded(cfg);
+        CHECK(threaded.open(nullptr).ok());
+        CHECK(threaded.script_reloader() != nullptr && !threaded.script_reload_in_flight());
+    }
+    engine::UnifiedWindowEngine win(Server::config(root));
+    CHECK(win.open(nullptr).ok());
+    if (win.script_reloader() == nullptr || win.script_jobs() == nullptr) {
+        CHECK(false);
+        return;
+    }
+    std::vector<std::uint8_t> rgba;
+    const auto panel_says = [&win](const std::string& word) {
+        return has(win.call_view("scripts/views/panel.star", "surface").result_json, word);
+    };
+    (void)win.render_surface_rgba("scripts/views/panel.star", "surface", "{}", 1, 64, 48, rgba);
+    CHECK(!win.script_reload_in_flight() && panel_says("v1"));
+    write_script(view, panel_head + "v2" + panel_tail);
+    // A frame asks for the compile and draws with the bundle in force; nothing is installed while the job runs.
+    (void)win.render_surface_rgba("scripts/views/panel.star", "surface", "{}", 2, 64, 48, rgba);
+    CHECK(win.script_reload_in_flight() && !win.script_reload_finished() && panel_says("v1"));
+    (void)win.render_surface_rgba("scripts/views/panel.star", "surface", "{}", 3, 64, 48, rgba);
+    CHECK(win.script_reload_in_flight() && !win.script_reload_finished() && panel_says("v1"));
+    // The job ends off the loop; the next frame installs it, with no wait and no other call.
+    CHECK(win.script_jobs()->run_next_manual_work());
+    CHECK(win.script_reload_finished());
+    (void)win.render_surface_rgba("scripts/views/panel.star", "surface", "{}", 4, 64, 48, rgba);
+    CHECK(!win.script_reload_in_flight() && !win.script_reload_finished() && panel_says("v2"));
+    CHECK(!win.script_reloader()->take_installed_new());
+    CHECK(win.starlark_last_error().empty());
 }
+
+}  // namespace
 
 int main() {
     test_host_halves();
     test_loop_answers_while_compiling();
     test_window_frame_never_compiles();
-    test_window_refuses_without_wakeup();
+    test_window_frame_installs_ended_compile();
     return check::finish("app_engine_script_reload_test");
 }
