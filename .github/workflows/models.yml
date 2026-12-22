@@ -252,3 +252,14 @@ jobs:
           set -euo pipefail
           select=(-L '^model$' -R "$MODEL_TESTS")
           bash .github/ctest.sh --test-dir build "${select[@]}" -j "$TEST_JOBS" --output-on-failure
+      # What each check found: its module and configuration, TLC's exit, the distinct states it found and its time
+      # (the line tests/model/tlc.cmake writes). ctest shows a check's output only when it fails, so a state count
+      # quoted in a configuration or in models/README.md is read here.
+      - name: Each check's states
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          log=build/Testing/Temporary/LastTest.log
+          if [ ! -f "$log" ]; then echo "no $log: ctest did not run"; exit 0; fi
+          grep -a -E '^[0-9]+/[0-9]+ Testing: |^[A-Za-z0-9_]+ [^ ]+: exit [0-9-]+; ' "$log" || echo "no check wrote its line"
