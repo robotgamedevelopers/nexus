@@ -8,13 +8,22 @@ when a registered test that is not labelled nightly did not run (absent from the
 run). A name list, a label filter or a split that drops a test fails here, by name: the hole found on #2143, where
 app_ui_tool_test's Starlark half ran in no pull-request job because v2-unified ran a fixed list, cannot reopen.
 
+Two more holes are closed by .github/unified-tests.txt, beside this script:
+  nightly NAME   the tests that may carry the label nightly, by name. A test labelled nightly that is not listed is
+                 refused: the label is not a way out of the pull request (v2's nightly runs on no schedule), and adding
+                 one is a visible change to that file.
+  floor N        the fewest tests not labelled nightly the build may register. The guard compares the build with
+                 itself, so it cannot see a test the configure did not register (a layer's <LAYER>_TESTS left OFF in a
+                 persistent build directory's cache, say); below the floor is refused. Raising it is a one-line change.
+
   python3 -I .github/unified-tests.py list BUILD         every registered test, one line each, with its labels and
                                                          whether a pull request runs it (pr) or the nightly (nightly)
   python3 -I .github/unified-tests.py check BUILD JUNIT  exits 1 naming each non-nightly test of BUILD that JUNIT does
                                                          not show as run; exits 1 too when BUILD registers none
   python3 -I .github/unified-tests.py check-files TESTS_JSON JUNIT   the same, from a saved --show-only=json-v1 file
   python3 -I .github/unified-tests.py --selftest         the planted cases (tests/ci/unified-tests/<case>/tests.json
-                                                         and junit.xml): good passes, every other case is refused
+                                                         and junit.xml, with tests/ci/unified-tests/policy.txt as the
+                                                         list and floor): good passes, every other case is refused
 """
 import json
 import os
@@ -24,6 +33,7 @@ import xml.etree.ElementTree as ET
 
 NIGHTLY = "nightly"
 PLANTED = os.path.join("tests", "ci", "unified-tests")
+POLICY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "unified-tests.txt")
 # case -> the words its refusal must carry
 REFUSED = {
     "missing": "app_ui_tool_test",
@@ -31,7 +41,29 @@ REFUSED = {
     "notrun": "app_ui_tool_test",
     "none-registered": "registers no test",
     "junit-unreadable": "cannot read",
+    "junit-missing": "No such file",
+    "nightly-unlisted": "core_new_slow_test",
+    "below-floor": "below the floor",
 }
+
+
+def policy(text):
+    """(floor, nightly names) from unified-tests.txt."""
+    floor, names = None, set()
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, _, value = line.partition(" ")
+        if key == "floor" and value.strip().isdigit():
+            floor = int(value)
+        elif key == "nightly" and value.strip():
+            names.add(value.strip())
+        else:
+            raise ValueError(f"unified-tests.txt: cannot read the line {raw!r}")
+    if floor is None:
+        raise ValueError("unified-tests.txt: no floor line")
+    return floor, names
 
 
 def registered(tests_json):
@@ -60,27 +92,43 @@ def ran(junit_text):
     return names
 
 
-def judge(tests_json, junit_text):
-    """(ok, lines): the refusal lines, or one line saying what was checked."""
+def judge(tests_json, junit_text, rules, junit_error=None):
+    """(ok, lines): every refusal, or one line saying what was checked. rules is (floor, nightly names); junit_error is
+    the reason the junit file could not be read, when it could not."""
+    floor, allowed = rules
     tests = registered(tests_json)
     want = sorted(n for n, labels in tests if NIGHTLY not in labels)
+    nightly = sorted(n for n, labels in tests if NIGHTLY in labels)
+    bad = []
     if not want:
-        return False, [f"::error title=unified tests::the build registers no test that is not labelled {NIGHTLY} "
-                       f"({len(tests)} registered in all): the configure is not the unified build"]
-    try:
-        got = ran(junit_text)
-    except ET.ParseError as e:
-        return False, [f"::error title=unified tests::cannot read the junit file ({e}): no proof any test ran"]
-    missing = [n for n in want if n not in got]
-    if missing:
-        lines = [f"::error title=unified tests::{len(missing)} of the {len(want)} tests the unified build registers "
-                 f"(not labelled {NIGHTLY}) ran in no pull-request job here: run every one (ctest -LE '^nightly$', no "
-                 f"name list), or label it {NIGHTLY} in its CMakeLists.txt if it belongs in the nightly"]
-        lines += [f"  did not run: {n}" for n in missing]
-        return False, lines
-    nightly = len(tests) - len(want)
-    return True, [f"unified tests: all {len(want)} registered tests not labelled {NIGHTLY} ran "
-                  f"({nightly} labelled {NIGHTLY} are the nightly's)"]
+        bad.append(f"the build registers no test that is not labelled {NIGHTLY} ({len(tests)} registered in all): the "
+                   f"configure is not the unified build")
+    elif len(want) < floor:
+        bad.append(f"the build registers {len(want)} tests not labelled {NIGHTLY}, below the floor of {floor} in "
+                   f".github/unified-tests.txt: a configure that leaves tests out (a layer's <LAYER>_TESTS cached OFF, "
+                   f"say) is not the whole build; lower the floor there only when tests were removed on purpose")
+    unlisted = [n for n in nightly if n not in allowed]
+    if unlisted:
+        bad.append(f"{len(unlisted)} test(s) labelled {NIGHTLY} are not on the nightly list in .github/unified-tests.txt, "
+                   f"and the label does not take a test out of the pull request: " + ", ".join(unlisted))
+    if junit_error is not None:
+        bad.append(f"cannot read the junit file ({junit_error}): no proof any test ran")
+    else:
+        try:
+            got = ran(junit_text)
+        except ET.ParseError as e:
+            bad.append(f"cannot read the junit file ({e}): no proof any test ran")
+            got = None
+        if got is not None:
+            missing = [n for n in want if n not in got]
+            if missing:
+                bad.append(f"{len(missing)} of the {len(want)} tests the unified build registers (not labelled "
+                           f"{NIGHTLY}) ran in no pull-request job here; every one runs (ctest -LE '^nightly$', no name "
+                           f"list):\n" + "\n".join(f"  did not run: {n}" for n in missing))
+    if bad:
+        return False, [f"::error title=unified tests::{b}" for b in bad]
+    return True, [f"unified tests: all {len(want)} registered tests not labelled {NIGHTLY} ran (floor {floor}; "
+                  f"{len(nightly)} labelled {NIGHTLY}, each on the nightly list)"]
 
 
 def ctest_json(build):
@@ -93,12 +141,22 @@ def read(path):
         return f.read()
 
 
+def read_junit(path):
+    """(text, None), or (None, the OSError's own text) when the file cannot be read."""
+    try:
+        return read(path), None
+    except OSError as e:
+        return None, str(e)
+
+
 def selftest():
     bad = 0
+    rules = policy(read(os.path.join(PLANTED, "policy.txt")))
     cases = sorted(c for c in os.listdir(PLANTED) if os.path.isdir(os.path.join(PLANTED, c)))
     for case in cases:
         d = os.path.join(PLANTED, case)
-        ok, lines = judge(read(os.path.join(d, "tests.json")), read(os.path.join(d, "junit.xml")))
+        junit, error = read_junit(os.path.join(d, "junit.xml"))
+        ok, lines = judge(read(os.path.join(d, "tests.json")), junit, rules, error)
         text = "\n".join(lines)
         if case == "good":
             if ok:
@@ -132,11 +190,8 @@ def main(argv):
         return 0
     if len(argv) == 4 and argv[1] in ("check", "check-files"):
         tests_json = ctest_json(argv[2]) if argv[1] == "check" else read(argv[2])
-        try:
-            junit = read(argv[3])
-        except OSError as e:
-            junit = f"<unreadable {e}"
-        ok, lines = judge(tests_json, junit)
+        junit, error = read_junit(argv[3])
+        ok, lines = judge(tests_json, junit, policy(read(POLICY)), error)
         print("\n".join(lines))
         return 0 if ok else 1
     sys.exit(__doc__)
