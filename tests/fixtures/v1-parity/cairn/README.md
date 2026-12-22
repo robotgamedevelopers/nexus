@@ -26,7 +26,9 @@ In v1, `nexus_cairn` is a thin driver shim (`drivers/claude/src/cairn.ts`, `driv
 - **The call logic.** `tools/cairn/call.go:136-347` (`handleNoteIn`) handles append, receipt, index, search, open and import. `tools/cairn/inspect.go:37-126` handles stats, check, verify, document-search, self-talk and version.
 - **Path redaction.** Inspection output replaces the corpus path with `<corpus>` (`inspect.go:121`).
 
-`gen_expected.py` drives the helper exactly as above. The goldens in `expected.json` are what v1's helper printed. Nothing in them was written by hand. In those goldens:
+`gen_expected.py` drives the helper exactly as above. The goldens in `expected.json` are what v1's helper printed. They
+were printed again by v1.0.80's helper on 2026-12-22 (hulk); only the label, the `build=` timings and the
+`stamp=` time (both masked by `normalise`) changed. Nothing in them was written by hand. In those goldens:
 
 - The import answer contains a store path, written as `<store>` or `<previous>`.
 - The temporary directory is written as `<tmp>`.

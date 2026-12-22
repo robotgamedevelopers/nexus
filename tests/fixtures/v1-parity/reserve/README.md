@@ -80,4 +80,5 @@ only, `app/broker/ssh_github.cpp:1305`), so the test fixes the seams a port plug
 On a Linux bench with Go 1.26: `verify-v1/verify.sh <checkout of v1.0.80>`. It copies
 `tools/reserve` and `tools/capabilities` to a scratch dir, changes the one `time.Now()` in `operate` to the fake
 clock, adds `parity_fixture_test.go`, and runs every step through `call()`; a stand-in `nexus-sandbox` beside the test
-binary answers the wall check and runs the fixture's `printf` commands.
+binary answers the wall check and runs the fixture's `printf` commands. At v1.0.80 (2026-12-22, hulk, go 1.26.12):
+`9 scenarios, 74 steps checked against v1`, PASS.

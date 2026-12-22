@@ -63,7 +63,8 @@ Not on the Studio. On a bench, from v1.0.80's `tools/roadmap` and `drivers/rpc/n
 
 The generator asserts what each path case names (files written, files absent) and records any other file a call
 writes, so a change in v1's behaviour shows up as a diff here. Generated 2026-12-15 on amd-2 from 01058c7a
-(`nova-roadmap dev`): 57 cases, 51 run through the helper or driver, 5 schema refusals, 1 v1-only.
+(`nova-roadmap dev`): 57 cases, 51 run through the helper or driver, 5 schema refusals, 1 v1-only. Generated again
+2026-12-22 on hulk from v1.0.80: `cases.json`, `expected/` and `inputs/` came out byte for byte the same.
 
 ## Cases
 
