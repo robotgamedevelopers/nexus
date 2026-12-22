@@ -125,7 +125,7 @@ file(SIZE "${archive}" size)
 
 set(manifest "${root}/${NEXUS_CARGO_VENDOR_REL}/MANIFEST.tsv")
 string(REPLACE ";" "\n" rows "${rows}")
-string(REPLACE ";" "\n  " lock_names "${NEXUS_CARGO_VENDOR_LOCKS}")
+string(REPLACE ";" "\n#  " lock_names "${NEXUS_CARGO_VENDOR_LOCKS}")
 file(WRITE "${manifest}"
     "# The crates in vendor/crates/crates.tar.xz (Git LFS): cargo vendor of every registry crate these lock files name,\n"
     "# for every platform:\n#  ${lock_names}\n"

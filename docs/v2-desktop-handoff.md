@@ -4,7 +4,7 @@ Start from the shared `v2` branch in a standalone development session. The Decem
 
 ## First live conversation
 
-Use a Mac with Xcode, CMake, Ninja, Cargo, rustc and cached locked Rust dependencies, plus the provider CLIs. If `cargo metadata --locked --offline --filter-platform <triple> --manifest-path app/starlark/rust/Cargo.toml` cannot see the locked crates for the target being built, fetch that target once with `cargo fetch --locked --target <triple> --manifest-path app/starlark/rust/Cargo.toml`, then configure again. The same check covers the other v2 cargo crates. From the repository root, build and run the focused offline checks in a fresh build directory.
+Use a Mac with Xcode, CMake, Ninja, Cargo, rustc and cached locked Rust dependencies, plus the provider CLIs. If `cargo metadata --locked --offline --filter-platform <triple> --manifest-path app/starlark/rust/Cargo.toml` cannot see the locked crates for the target being built, fetch that target once with `cargo fetch --locked --target <triple> --manifest-path app/starlark/rust/Cargo.toml`, then configure again. The same check covers the other v2 cargo crates. Or get every v2 crate's locked sources for every platform at once, from the clone's own remote and not crates.io: `git lfs pull --include=vendor/crates/crates.tar.xz`; configure then builds every crate from that archive with no network (`cmake/cargo_vendor.cmake`). From the repository root, build and run the focused offline checks in a fresh build directory.
 
 ```sh
 cmake -S . -B build-v2 -G Ninja -DCMAKE_BUILD_TYPE=Release \
