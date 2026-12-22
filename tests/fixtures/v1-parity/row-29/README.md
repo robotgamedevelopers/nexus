@@ -5,10 +5,11 @@ commit 9df3255ca, merged as 39209da3f): with several sessions of one AI, a wake 
 the session it was set in, `scheduled` says which of its own wakes come back to another session, and a notification's
 click shows the session it is about. v2 home: `app/bus/scheduler.cpp` (wakes) and A11 (the window's click).
 
-Expected behaviour is taken from main at `01058c7a` (v1.0.73), read with `git show 01058c7a:<path>`. Every name, id
+Expected behaviour is v1.0.80's (`6f6b54693`), the same as main `01058c7a`'s (v1.0.73), where it was read with
+`git show 01058c7a:<path>` and the lines are cited. Every name, id
 and time here is invented.
 
-| File | Cases | What | v1 source (01058c7a) |
+| File | Cases | What | v1 source (01058c7a; the same at v1.0.80) |
 |---|---|---|---|
 | `wake-routing.tsv` | 6 | The session a fired wake goes to | `src/sync/hub.cpp:1869-1877` `Hub::wakeSession`; `src/server/drivers.cpp:3566-3567`; `AGENTS.md:278`; `tests/server/notes_test.cpp:1925-1975` `wakeBackToItsSession` |
 | `scheduled-marks.tsv` | 5 | Which `scheduled` lines say `set in another session` | `src/sync/notes.cpp:465-483` `scheduledText` (clause 478-479); `docs/notes.md:58-69`; `tests/server/notes_test.cpp:284-296` |
