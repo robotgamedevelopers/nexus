@@ -621,7 +621,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
                                        : "Unknown bus action. For timers, use scheduled or cancel.",
                                    "bus.timer", "bus.timers", "", caller.access_domain(), {}};
     } else if (tool_name == "nexus_tools") {
-        result = handle_toolkit(caller, tool_args, policy, config_.directory, runner);
+        result = handle_toolkit(caller, tool_args, policy, config_.directory);
     } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
         result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {

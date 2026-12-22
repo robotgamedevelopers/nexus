@@ -93,9 +93,23 @@ add_library(nexus_app_broker STATIC
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
-set(nexus_toolkit_assets "${CMAKE_CURRENT_SOURCE_DIR}/../tools/toolkit/assets")
-cmake_path(NORMAL_PATH nexus_toolkit_assets)
-target_compile_definitions(nexus_app_broker PRIVATE NEXUS_TOOLKIT_ASSETS="${nexus_toolkit_assets}")
+set(nexus_toolkit_assets_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tools/toolkit/assets")
+if(NOT EXISTS "${nexus_toolkit_assets_dir}/ports.json"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/help.json"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/plays.txt"
+   OR NOT EXISTS "${nexus_toolkit_assets_dir}/schema.sql"
+   OR NOT IS_DIRECTORY "${nexus_toolkit_assets_dir}/fleet")
+    message(FATAL_ERROR "toolkit assets missing under ${nexus_toolkit_assets_dir}")
+endif()
+file(GLOB_RECURSE nexus_toolkit_asset_files CONFIGURE_DEPENDS "${nexus_toolkit_assets_dir}/*")
+set(nexus_toolkit_embedded_cpp "${CMAKE_CURRENT_BINARY_DIR}/toolkit_assets_gen.cpp")
+add_custom_command(
+    OUTPUT "${nexus_toolkit_embedded_cpp}"
+    COMMAND ${CMAKE_COMMAND} -DASSETS=${nexus_toolkit_assets_dir} -DOUT=${nexus_toolkit_embedded_cpp}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/broker/embed_toolkit.cmake
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/broker/embed_toolkit.cmake ${nexus_toolkit_asset_files}
+    VERBATIM)
+target_sources(nexus_app_broker PRIVATE "${nexus_toolkit_embedded_cpp}")
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
@@ -223,14 +237,31 @@ if(NEXUS_UNIFIED_ENGINE)
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
     endif()
-    # The server version is the top-level nexus project (1.0.73), not this directory's
-    # project(nexus_app VERSION 1.0.17) and not the application library's 2.0.0.
-    if(CMAKE_PROJECT_NAME STREQUAL "nexus" AND CMAKE_PROJECT_VERSION)
+    # v2 reports project nexus_v2 VERSION 2.0.0. Any other project leaves the version empty,
+    # and the server says that field is missing. The commit is HEAD at configure time.
+    set(nexus_engine_version "")
+    if(CMAKE_PROJECT_NAME STREQUAL "nexus_v2")
         set(nexus_engine_version "${CMAKE_PROJECT_VERSION}")
-    else()
-        set(nexus_engine_version "unknown")
     endif()
-    target_compile_definitions(nexus_app_engine PRIVATE NEXUS_ENGINE_VERSION_STR="${nexus_engine_version}")
+    set(nexus_engine_commit "")
+    find_package(Git QUIET)
+    if(GIT_EXECUTABLE)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}/.." rev-parse HEAD
+            OUTPUT_VARIABLE nexus_engine_commit
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE nexus_engine_commit_rc)
+        if(NOT nexus_engine_commit_rc EQUAL 0)
+            set(nexus_engine_commit "")
+        endif()
+    endif()
+    if(NOT nexus_engine_commit MATCHES "^[0-9a-fA-F]+$")
+        set(nexus_engine_commit "")
+    endif()
+    target_compile_definitions(nexus_app_engine PRIVATE
+        NEXUS_ENGINE_VERSION_STR="${nexus_engine_version}"
+        NEXUS_ENGINE_COMMIT_STR="${nexus_engine_commit}")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(nexus_app_engine PRIVATE
             NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
@@ -785,7 +816,6 @@ if(NEXUS_APP_TESTS)
     # Standalone app builds omit drivers and the top-level parity fixtures.
     if(TARGET nexus_app_drivers)
         add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tests/behaviour/v1-parity/usage v1_parity_usage)
-        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tests/behaviour/v1-parity/secrets-exec v1_parity_secrets_exec)
     endif()
 endif()
 if(NEXUS_APP_MODELS)

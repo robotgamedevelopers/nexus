@@ -36,6 +36,11 @@ struct SessionMeterSnapshot {
 struct HealthSnapshot {
     // Each time the AI's tools dropped and came back on this host: (cause, outcome), oldest first.
     std::vector<std::pair<std::string, std::string>> drops;
+    // False when this snapshot did not measure drops. The report then says the tools reading is missing
+    // instead of "Tools: up". Default true so a v1 case with an empty list still reads as up.
+    bool drops_measured = true;
+    // Server fill used the first driver tab for this AI, not the caller's tab (row 1.3 carries that).
+    bool first_tab_figures = false;
     // The bus: query = the server's answer to a pending query (bus_text, bus_error); native, sender or none when there
     // is no query to ask (v1 HealthBus).
     enum class BusKind { query, native, sender, none };
@@ -226,18 +231,6 @@ class VaultSecretStore {
 public:
     virtual ~VaultSecretStore() = default;
     virtual bool write_secret(std::string_view vault_path, std::string_view key_name, std::string_view plaintext_value, std::string& out_error) = 0;
-    // Exec read of one name in this caller's vault. Return false and leave out_error empty when this store does
-    // not serve reads (the test map is then the seam). Return true with out_present false when the name is absent.
-    // Return false with out_error set when the read itself failed. Default: no read.
-    virtual bool read_secret(std::string_view vault_path, std::string_view key_name, std::string& out_value,
-                             bool& out_present, std::string& out_error) {
-        (void)vault_path;
-        (void)key_name;
-        (void)out_value;
-        out_present = false;
-        out_error.clear();
-        return false;
-    }
 };
 
 using ClockMsFn = std::function<std::uint64_t()>;

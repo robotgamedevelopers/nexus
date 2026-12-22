@@ -1651,8 +1651,8 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         dec.allowed = !query.caller.is_child;
         if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
     } else if (query.tool == "nexus_tools") {
-        // Real catalog and diagnostics (app/broker/toolkit.cpp). Not a host-bridge success line.
-        // secrets exec is unrelated: this tool never reads the vault.
+        // Catalog and manuals from assets compiled into this binary. Not a host-bridge success line.
+        // plan, check and probe are refused: this build does not run a program.
         dec.capability = "tools." + (query.action.empty() ? "call" : query.action);
         dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {

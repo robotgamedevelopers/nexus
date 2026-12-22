@@ -404,8 +404,6 @@ private:
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
-    // Outlives broker_. Exec reads this seat only. There is no secrets.exec-name grant.
-    std::unique_ptr<broker::VaultSecretStore> broker_vault_;
     std::unique_ptr<broker::McpServer> broker_;
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;

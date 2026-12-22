@@ -133,16 +133,25 @@ std::string running_readout(const std::string& harness, const std::vector<std::s
 }
 
 std::string format_health_report(const HealthSnapshot& snap) {
-    std::string tools = "Tools: up (this call came over them).";
-    if (!snap.drops.empty()) {
-        const std::size_t n = snap.drops.size();
-        tools += " They dropped and came back " + std::to_string(n) + (n == 1 ? " time" : " times") +
-                 " on this host; the last cause: " + snap.drops.back().first + ".";
+    std::string tools;
+    if (!snap.drops_measured) {
+        tools = "Tools: missing (drops are not measured).";
+    } else {
+        tools = "Tools: up (this call came over them).";
+        if (!snap.drops.empty()) {
+            const std::size_t n = snap.drops.size();
+            tools += " They dropped and came back " + std::to_string(n) + (n == 1 ? " time" : " times") +
+                     " on this host; the last cause: " + snap.drops.back().first + ".";
+        }
     }
     const std::string capacity = !snap.capacity.empty()
         ? snap.capacity
         : running_readout(snap.harness, snap.subagent_labels, snap.background_programs, snap.subagent_limit);
-    return tools + "\n" + format_bus_line(snap) + "\n" + capacity + "\n" + format_meter_line(snap.meter);
+    std::string report = tools + "\n" + format_bus_line(snap) + "\n" + capacity + "\n" + format_meter_line(snap.meter);
+    if (snap.first_tab_figures) {
+        report += "\nThese figures are the first tab for this AI, until row 1.3 carries the real session.";
+    }
+    return report;
 }
 
 std::string format_version_report(const VersionSnapshot& v) {
@@ -187,7 +196,9 @@ std::string format_waiting_mail(int waiting, int in_driver, int oldest_minutes) 
 }
 
 void apply_running_status(CallerContext& caller, const RunningStatus& status) {
-    caller.health.drops.clear();
+    // Drops are not measured here. Do not clear them, and do not report Tools: up.
+    caller.health.drops_measured = false;
+    caller.health.first_tab_figures = true;
     caller.health.bus_kind = status.bus_kind;
     caller.health.bus_error = status.bus_error;
     caller.health.bus_text = status.bus_text;
@@ -208,7 +219,8 @@ void apply_running_status(CallerContext& caller, const RunningStatus& status) {
 RunningStatus assemble_running_status(std::string app_version, std::string build, std::string commit,
                                            const SessionReadout& session, bool bus_present,
                                            const WaitingMail& mail,
-                                           const std::vector<std::string>& client_ids) {
+                                           const std::vector<std::string>& client_ids, bool bus_failed,
+                                           std::string bus_failure) {
     RunningStatus status;
     status.app_version = std::move(app_version);
     status.build = std::move(build);
@@ -226,7 +238,11 @@ RunningStatus assemble_running_status(std::string app_version, std::string build
     }
     // Muse stores no capacity sentence. Leave it empty so the report uses running_readout.
     if (session.has_meter) status.meter = session.meter;
-    if (bus_present) {
+    if (bus_failed) {
+        status.bus_kind = HealthSnapshot::BusKind::query;
+        status.bus_error = true;
+        status.bus_text = bus_failure.empty() ? std::string("the bus is not answering") : std::move(bus_failure);
+    } else if (bus_present) {
         status.bus_kind = HealthSnapshot::BusKind::query;
         status.bus_text = format_waiting_mail(mail.waiting, mail.in_driver, mail.oldest_minutes);
     } else if (session.present && session.native_bus_sender) {
@@ -236,7 +252,7 @@ RunningStatus assemble_running_status(std::string app_version, std::string build
     }
     status.clients.reserve(client_ids.size());
     for (const std::string& id : client_ids) {
-        status.clients.push_back(VersionClient{id, "version not reported"});
+        status.clients.push_back(VersionClient{id, "missing"});
     }
     return status;
 }

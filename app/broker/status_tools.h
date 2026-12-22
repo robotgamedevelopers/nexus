@@ -66,6 +66,7 @@ struct WaitingMail {
 // Pure. No clock, socket, or process. The engine passes what it already counted.
 RunningStatus assemble_running_status(std::string app_version, std::string build, std::string commit,
                                       const SessionReadout& session, bool bus_present, const WaitingMail& mail,
-                                      const std::vector<std::string>& client_ids);
+                                      const std::vector<std::string>& client_ids, bool bus_failed = false,
+                                      std::string bus_failure = {});
 
 }  // namespace nexus::app::broker

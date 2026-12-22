@@ -2344,7 +2344,7 @@ BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_vie
     return rc;
 }
 
-void BusEngine::waiting_mail_for_ai(std::string_view ai, std::uint64_t now_ms, int& waiting, int& in_driver,
+Status BusEngine::waiting_mail_for_ai(std::string_view ai, std::uint64_t now_ms, int& waiting, int& in_driver,
                                      int& oldest_minutes) const {
     waiting = 0;
     in_driver = 0;
@@ -2352,7 +2352,8 @@ void BusEngine::waiting_mail_for_ai(std::string_view ai, std::uint64_t now_ms, i
     std::uint64_t oldest_sent = 0;
     bool any = false;
     std::lock_guard<std::mutex> lock(mu_);
-    const BusState st = load_unlocked();
+    BusState st;
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
     for (const BusMessage& m : st.messages) {
         if (std::string_view(m.to_ai) != ai) continue;
         if (m.stage != MessageStage::Queued && m.stage != MessageStage::Held &&
@@ -2366,9 +2367,10 @@ void BusEngine::waiting_mail_for_ai(std::string_view ai, std::uint64_t now_ms, i
             any = true;
         }
     }
-    if (!any || now_ms < oldest_sent) return;
+    if (!any || now_ms < oldest_sent) return Status::Ok();
     const std::uint64_t mins = (now_ms - oldest_sent) / 60000ULL;
     oldest_minutes = mins > 1000000000ULL ? 1000000000 : static_cast<int>(mins);
+    return Status::Ok();
 }
 
 BusState BusEngine::snapshot() const {

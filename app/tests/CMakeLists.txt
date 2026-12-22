@@ -60,8 +60,7 @@ add_test(NAME app_broker_test COMMAND app_broker_test)
 add_executable(app_tools_real_test tools_real_test.cpp)
 target_compile_definitions(app_tools_real_test PRIVATE ${test_definitions}
     NEXUS_TOOLS_REAL_ASSETS="${CMAKE_CURRENT_SOURCE_DIR}/../../tools/toolkit/assets"
-    NEXUS_TOOLS_REAL_WS="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/v1-parity/ws-tools"
-    NEXUS_TOOLS_REAL_SECRETS="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/v1-parity/secrets-exec")
+    NEXUS_TOOLS_REAL_WS="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/v1-parity/ws-tools")
 target_link_libraries(app_tools_real_test PRIVATE nexus_app_broker)
 target_include_directories(app_tools_real_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_tools_real_test PRIVATE ${test_warnings})

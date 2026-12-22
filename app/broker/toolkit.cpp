@@ -1,14 +1,11 @@
-// In-process port of tools/toolkit (v1 nexus-tools). Assets are read from the
-// tree this binary was built with, or from BrokerDirectory::toolkit_assets.
-// plan, check and probe spawn through ProcessRunner. A missing asset is an
-// error, never a made-up catalog.
+// In-process port of tools/toolkit (v1 nexus-tools). Assets are compiled into this
+// binary, or read from an explicit BrokerDirectory::toolkit_assets (tests). No
+// environment variable and no absolute build path. plan, check and probe do not
+// run a program. A missing asset is an error, never a made-up catalog.
 #include "app/broker/toolkit.h"
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
-#include <atomic>
-#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -63,17 +60,6 @@ std::string go_quote(const std::string& s) {
     return o;
 }
 
-std::string trim_space(std::string s) {
-    auto sp = [](unsigned char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
-    };
-    std::size_t a = 0;
-    while (a < s.size() && sp(static_cast<unsigned char>(s[a]))) ++a;
-    std::size_t b = s.size();
-    while (b > a && sp(static_cast<unsigned char>(s[b - 1]))) --b;
-    return s.substr(a, b - a);
-}
-
 std::string read_file(const std::filesystem::path& p, std::string& err) {
     std::ifstream in(p, std::ios::binary);
     if (!in) {
@@ -89,16 +75,22 @@ std::string read_file(const std::filesystem::path& p, std::string& err) {
     return ss.str();
 }
 
-std::string assets_root(const BrokerDirectory& dir) {
-    if (!dir.toolkit_assets.empty()) return dir.toolkit_assets;
-    if (const char* env = std::getenv("NEXUS_TOOLKIT_ASSETS")) {
-        if (env[0] != '\0') return env;
+bool read_asset(const BrokerDirectory& dir, std::string_view rel, std::string& out, std::string& err) {
+    err.clear();
+    out.clear();
+    if (rel.empty() || rel.front() == '/' || rel.find('\\') != std::string::npos || rel.find("..") != std::string::npos) {
+        err = "toolkit asset path is not bundled";
+        return false;
     }
-#ifdef NEXUS_TOOLKIT_ASSETS
-    return NEXUS_TOOLKIT_ASSETS;
-#else
-    return {};
-#endif
+    if (!dir.toolkit_assets.empty()) {
+        out = read_file(std::filesystem::path(dir.toolkit_assets) / std::string(rel), err);
+        return err.empty();
+    }
+    if (!copy_embedded_toolkit_asset(rel, out)) {
+        err = "missing bundled toolkit asset " + std::string(rel);
+        return false;
+    }
+    return true;
 }
 
 std::string head(const std::string& text, const std::string& what, bool full) {
@@ -117,9 +109,9 @@ std::string head(const std::string& text, const std::string& what, bool full) {
            std::to_string(cut) + ". Ask again with \"full\": true for all of it.]\n";
 }
 
-bool load_ports(const std::filesystem::path& root, std::vector<Port>& rows, std::string& err) {
-    const std::string raw = read_file(root / "ports.json", err);
-    if (!err.empty()) return false;
+bool load_ports(const BrokerDirectory& dir, std::vector<Port>& rows, std::string& err) {
+    std::string raw;
+    if (!read_asset(dir, "ports.json", raw, err)) return false;
     JsonValue doc;
     if (!parse_json(raw, doc, err, false, 8u * 1024u * 1024u) || !doc.is_array()) {
         if (err.empty()) err = "ports.json is not an array";
@@ -142,10 +134,10 @@ bool load_ports(const std::filesystem::path& root, std::vector<Port>& rows, std:
     return true;
 }
 
-bool load_manuals(const std::filesystem::path& root, std::map<std::string, std::map<std::string, std::string>>& books,
+bool load_manuals(const BrokerDirectory& dir, std::map<std::string, std::map<std::string, std::string>>& books,
                   std::string& err) {
-    const std::string raw = read_file(root / "help.json", err);
-    if (!err.empty()) return false;
+    std::string raw;
+    if (!read_asset(dir, "help.json", raw, err)) return false;
     JsonValue doc;
     if (!parse_json(raw, doc, err, false, 8u * 1024u * 1024u) || !doc.is_object()) {
         if (err.empty()) err = "help.json is not an object";
@@ -318,135 +310,38 @@ std::string help_text(const std::vector<Port>& all, const std::map<std::string, 
     return {};
 }
 
-std::string combined(const CommandOutput& out) {
-    std::string text = out.stdout_text;
-    if (!out.stderr_text.empty()) {
-        if (!text.empty() && text.back() != '\n') text.push_back('\n');
-        text += out.stderr_text;
-    }
-    return text;
-}
-
-std::string fleet_root_for(const BrokerDirectory& dir) {
-    if (dir.nova_bin_dir.empty()) return {};
-    return (std::filesystem::path(dir.nova_bin_dir).parent_path() / "drivers" / "fleet").string();
-}
-
-struct TempDir {
-    std::filesystem::path path;
-    ~TempDir() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-};
-
-std::string fleet_preview(const BrokerDirectory& dir, ProcessRunner& runner, const std::string& action,
-                          const std::string& name, std::string& err) {
-    const std::string root = fleet_root_for(dir);
-    if (root.empty()) {
-        err = "fleet controller: nova bin dir is not set";
-        return {};
-    }
-    std::string read_err;
-    const std::string catalog = read_file(std::filesystem::path(assets_root(dir)) / "plays.txt", read_err);
-    if (!read_err.empty()) {
-        err = read_err;
-        return {};
-    }
-    bool known = false;
-    std::size_t at = 0;
-    while (at <= catalog.size()) {
-        const std::size_t nl = catalog.find('\n', at);
-        const std::string line = catalog.substr(at, (nl == std::string::npos ? catalog.size() : nl) - at);
-        std::size_t i = 0;
-        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
-        std::size_t j = i;
-        while (j < line.size() && line[j] != ' ' && line[j] != '\t') ++j;
-        if (j > i && line.substr(i, j - i) == name) {
-            known = true;
-            break;
+std::vector<std::pair<std::string, std::string>> fleet_files(const BrokerDirectory& dir, std::string& err) {
+    std::vector<std::pair<std::string, std::string>> files;
+    if (!dir.toolkit_assets.empty()) {
+        std::error_code dec_ec;
+        const auto folder = std::filesystem::path(dir.toolkit_assets) / "fleet";
+        for (std::filesystem::directory_iterator it(folder, dec_ec);
+             !dec_ec && it != std::filesystem::directory_iterator(); it.increment(dec_ec)) {
+            std::string one = read_file(it->path(), err);
+            if (!err.empty()) return {};
+            files.emplace_back(it->path().filename().string(), std::move(one));
         }
-        if (nl == std::string::npos) break;
-        at = nl + 1;
-    }
-    std::vector<std::string> args = {"-IB", "-m", "ansible.cli.playbook"};
-    if (action == "check" && name.empty()) {
-        args.push_back("--version");
-    } else if (action == "plan" && known) {
-        args.push_back("--list-tasks");
-        args.push_back("-i");
-        args.push_back(root + "/inventory.ini");
-        args.push_back(root + "/plays/" + name + ".yml");
+        if (dec_ec) {
+            err = "read fleet assets: " + dec_ec.message();
+            return {};
+        }
     } else {
-        err = "unknown fleet operation or play";
-        return {};
+        for (const std::string_view rel : embedded_toolkit_asset_paths()) {
+            constexpr std::string_view prefix = "fleet/";
+            if (rel.size() <= prefix.size() || rel.substr(0, prefix.size()) != prefix) continue;
+            const std::string_view rest = rel.substr(prefix.size());
+            if (rest.find('/') != std::string_view::npos) continue;
+            std::string one;
+            if (!copy_embedded_toolkit_asset(rel, one)) {
+                err = "missing bundled toolkit asset " + std::string(rel);
+                return {};
+            }
+            files.emplace_back(std::string(rest), std::move(one));
+        }
     }
-    static std::atomic<std::uint64_t> seq{0};
-    TempDir tmp;
-    std::error_code ec;
-    const auto base = std::filesystem::temp_directory_path(ec);
-    if (ec) {
-        err = "fleet temp dir: " + ec.message();
-        return {};
-    }
-    tmp.path = base / ("nexus-fleet-" + std::to_string(++seq));
-    std::filesystem::create_directories(tmp.path, ec);
-    if (ec) {
-        err = "fleet temp dir: " + ec.message();
-        return {};
-    }
-    const std::string py = root + "/python/bin/python3.13";
-    CommandSpec spec;
-    spec.program = py;
-    spec.argv.push_back(py);
-    spec.argv.insert(spec.argv.end(), args.begin(), args.end());
-    spec.cwd = tmp.path.string();
-    const std::string home = tmp.path.string();
-    spec.env = {"HOME=" + home,
-                "TMPDIR=" + home,
-                "PATH=/usr/bin:/bin",
-                "LANG=C.UTF-8",
-                "ANSIBLE_CONFIG=" + root + "/ansible.cfg",
-                "ANSIBLE_COLLECTIONS_PATH=" + root + "/collections",
-                "ANSIBLE_NOCOLOR=1"};
-    const CommandOutput out = runner.run(spec, 10, {});
-    const std::string body = trim_space(combined(out));
-    if (!out.spawn_error.empty()) {
-        err = "fleet controller: " + out.spawn_error + " " + body;
-        return {};
-    }
-    if (out.timed_out) {
-        err = "fleet controller: signal: killed " + body;
-        return {};
-    }
-    if (out.exit_code != 0) {
-        err = "fleet controller: exit status " + std::to_string(out.exit_code) + " " + body;
-        return {};
-    }
-    return combined(out);
-}
-
-std::string sandbox_run(const BrokerDirectory& dir, ProcessRunner& runner, const std::string& action, std::string& err) {
-    if (dir.nova_bin_dir.empty()) {
-        err = "sandbox " + action + " failed:  (nova bin dir is not set)";
-        return {};
-    }
-    const std::string prog = dir.nova_bin_dir + "/nexus-sandbox";
-    CommandSpec spec;
-    spec.program = prog;
-    spec.argv = {prog, action};
-    spec.env = {"PATH=/usr/bin:/bin"};
-    const CommandOutput out = runner.run(spec, 12, {});
-    if (!out.spawn_error.empty()) {
-        err = "sandbox " + action + " failed: " + trim_space(combined(out)) + " (" + out.spawn_error + ")";
-        return {};
-    }
-    if (out.timed_out || out.exit_code != 0) {
-        const std::string why = out.timed_out ? "signal: killed" : ("exit status " + std::to_string(out.exit_code));
-        err = "sandbox " + action + " failed: " + trim_space(combined(out)) + " (" + why + ")";
-        return {};
-    }
-    return combined(out);
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    err.clear();
+    return files;
 }
 
 std::string stem_of(const std::string& filename) {
@@ -459,8 +354,96 @@ std::string stem_of(const std::string& filename) {
 
 }  // namespace
 
+std::string v2_toolkit_text(std::string text) {
+    auto replace_all = [](std::string& s, const std::string& from, const std::string& to) {
+        if (from.empty()) return;
+        std::size_t at = 0;
+        while ((at = s.find(from, at)) != std::string::npos) {
+            s.replace(at, from.size(), to);
+            at += to.size();
+        }
+    };
+    const std::string honest =
+        "not served in this build; secrets exec waits for a later runner and this server does not run it";
+    replace_all(text,
+                "nexus_secrets exec (only, command, cwd): the server login's store and seat; output returned with each "
+                "value printed as-is replaced by its name (hygiene, not a wall); or a named operator job",
+                honest);
+    replace_all(text, "nexus_secrets exec (only, command, cwd): the server login's store and seat", honest);
+    replace_all(text,
+                "The admin AI, and an AI granted the explicit secrets.exec capability; runs on the server in the "
+                "session's directory; a named job needs secrets.exec.JOB",
+                "not available in this build");
+    replace_all(text, "the server login's store", "no store read by this server");
+    replace_all(text, "an AI granted secrets.exec may call it", "secrets exec is not in this build");
+    replace_all(text, "an AI granted the explicit secrets.exec capability",
+                "not this build, which does not run secrets exec");
+    return text;
+}
+
+static int embedded_nybble(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool copy_embedded_toolkit_asset(std::string_view rel, std::string& out) {
+    out.clear();
+    int count = 0;
+    const ToolkitEmb* rows = toolkit_embedded_rows(count);
+    const ToolkitEmb* found = nullptr;
+    for (int i = 0; i < count; ++i) {
+        if (rel == rows[i].path) {
+            found = &rows[i];
+            break;
+        }
+    }
+    if (found == nullptr) return false;
+    out.resize(found->raw_size);
+    std::size_t n = 0;
+    for (int i = 0; i < found->nchunks; ++i) {
+        const char* p = found->chunks[i];
+        if (p == nullptr) {
+            out.clear();
+            return false;
+        }
+        while (*p) {
+            const int hi = embedded_nybble(static_cast<unsigned char>(*p++));
+            if (*p == 0) {
+                out.clear();
+                return false;
+            }
+            const int lo = embedded_nybble(static_cast<unsigned char>(*p++));
+            if (hi < 0 || lo < 0 || n >= out.size()) {
+                out.clear();
+                return false;
+            }
+            out[n++] = static_cast<char>((hi << 4) | lo);
+        }
+    }
+    if (n != out.size()) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+const std::vector<std::string_view>& embedded_toolkit_asset_paths() {
+    static const std::vector<std::string_view> paths = [] {
+        int count = 0;
+        const ToolkitEmb* rows = toolkit_embedded_rows(count);
+        std::vector<std::string_view> v;
+        v.reserve(static_cast<std::size_t>(count));
+        for (int i = 0; i < count; ++i) v.emplace_back(rows[i].path);
+        std::sort(v.begin(), v.end());
+        return v;
+    }();
+    return paths;
+}
+
 BrokerInfraResult handle_toolkit(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
-                                 const BrokerDirectory& dir, ProcessRunner& runner) {
+                                 const BrokerDirectory& dir) {
     if (!args.is_object()) return refused(caller, "", "invalid toolkit request");
     static const std::set<std::string> allowed = {"action", "tool", "name", "full"};
     for (const auto& kv : args.object_val) {
@@ -491,87 +474,70 @@ BrokerInfraResult handle_toolkit(const CallerContext& caller, const JsonValue& a
     const PolicyDecision dec = policy.evaluate(PolicyQuery{caller, "nexus_tools", action, "nexus_tools", false, args});
     if (!dec.allowed) return refused(caller, action, dec.reason);
 
-    const std::string root_s = assets_root(dir);
-    const std::filesystem::path root(root_s);
-    std::error_code ec;
-    if (root_s.empty() || !std::filesystem::is_directory(root, ec)) {
-        return refused(caller, action, "toolkit assets are not on this server");
+    if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+        name.find("..") != std::string::npos) {
+        return refused(caller, action, "a play name must not contain '/' or \"..\"");
+    }
+    if (action == "plan" || action == "check" || action == "probe") {
+        return refused(caller, action, "This build does not run the fleet controller or the sandbox.");
     }
 
-    auto unsupported = [&]() {
-        return refused(caller, action,
-                       "unsupported toolkit operation (action " + go_quote(action) + ", tool " + go_quote(tool) +
-                           ", name " + go_quote(name) + "): " + kOperations);
+    auto have_assets = [&]() {
+        if (!dir.toolkit_assets.empty()) {
+            std::error_code ec;
+            return std::filesystem::is_directory(dir.toolkit_assets, ec);
+        }
+        return !embedded_toolkit_asset_paths().empty();
+    };
+    if (!have_assets()) return refused(caller, action, "toolkit assets are not on this server");
+
+    auto serve = [&](std::string body) {
+        return answered(caller, action, true, v2_toolkit_text(std::move(body)));
     };
 
     if (action == "catalog") {
         std::vector<Port> rows;
         std::string err;
-        if (!load_ports(root, rows, err)) return refused(caller, action, err);
-        if (tool.empty() && name.empty() && !full) return answered(caller, action, true, catalog_summary(rows));
+        if (!load_ports(dir, rows, err)) return refused(caller, action, err);
+        if (tool.empty() && name.empty() && !full) return serve(catalog_summary(rows));
         const std::string out = catalog_rows(rows, tool, name);
         if (out.empty()) return refused(caller, action, "unknown upstream tool or verb");
-        return answered(caller, action, true, out);
+        return serve(out);
     }
     if (action == "help") {
         std::vector<Port> rows;
         std::map<std::string, std::map<std::string, std::string>> books;
         std::string err;
-        if (!load_ports(root, rows, err)) return refused(caller, action, err);
-        if (!load_manuals(root, books, err)) return refused(caller, action, err);
+        if (!load_ports(dir, rows, err)) return refused(caller, action, err);
+        if (!load_manuals(dir, books, err)) return refused(caller, action, err);
         const std::string out = help_text(rows, books, tool, name, err);
         if (!err.empty()) return refused(caller, action, err);
-        return answered(caller, action, true, out);
+        return serve(out);
     }
     if (action == "plays" && tool == "fleet" && name.empty()) {
         std::string err;
-        const std::string text = read_file(root / "plays.txt", err);
-        if (!err.empty()) return refused(caller, action, err);
-        return answered(caller, action, true, text);
+        std::string body;
+        if (!read_asset(dir, "plays.txt", body, err)) return refused(caller, action, err);
+        return serve(std::move(body));
     }
     if (action == "show" && tool == "fleet" && !name.empty()) {
-        std::error_code dec_ec;
-        std::vector<std::filesystem::directory_entry> files;
-        for (std::filesystem::directory_iterator it(root / "fleet", dec_ec);
-             !dec_ec && it != std::filesystem::directory_iterator(); it.increment(dec_ec)) {
-            files.push_back(*it);
-        }
-        if (dec_ec) return refused(caller, action, "read fleet assets: " + dec_ec.message());
-        std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
-            return a.path().filename().string() < b.path().filename().string();
-        });
+        std::string err;
+        const std::vector<std::pair<std::string, std::string>> files = fleet_files(dir, err);
+        if (!err.empty()) return refused(caller, action, err);
         for (const auto& file : files) {
-            const std::string fname = file.path().filename().string();
-            if (name == stem_of(fname)) {
-                std::string err;
-                const std::string text = read_file(file.path(), err);
-                if (!err.empty()) return refused(caller, action, err);
-                return answered(caller, action, true, head(text, fname, full));
-            }
+            if (name == stem_of(file.first)) return serve(head(file.second, file.first, full));
         }
         return refused(caller, action, "unknown bundled fleet play or file");
     }
     if (action == "schema" && tool == "config" && name.empty()) {
         std::string err;
-        const std::string text = read_file(root / "schema.sql", err);
-        if (!err.empty()) return refused(caller, action, err);
-        return answered(caller, action, true, head(text, "schema.sql", full));
+        std::string body;
+        if (!read_asset(dir, "schema.sql", body, err)) return refused(caller, action, err);
+        return serve(head(body, "schema.sql", full));
     }
-    if (action == "plan" || action == "check" || action == "probe") {
-        if (tool == "fleet" && action != "probe") {
-            std::string err;
-            const std::string text = fleet_preview(dir, runner, action, name, err);
-            if (!err.empty()) return refused(caller, action, err);
-            return answered(caller, action, true, text);
-        }
-        if (tool == "sandbox" && name.empty()) {
-            std::string err;
-            const std::string text = sandbox_run(dir, runner, action, err);
-            if (!err.empty()) return refused(caller, action, err);
-            return answered(caller, action, true, text);
-        }
-    }
-    return unsupported();
+    return refused(caller, action,
+                   "unsupported toolkit operation (action " + go_quote(action) + ", tool " + go_quote(tool) +
+                       ", name " + go_quote(name) + "): " + kOperations);
 }
 
 }  // namespace nexus::app::broker
