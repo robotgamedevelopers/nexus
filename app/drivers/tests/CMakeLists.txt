@@ -87,6 +87,15 @@ if(APP_DRIVERS_TESTS)
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/check_no_own_crypto.cmake)
     set_tests_properties(app_drivers_no_own_crypto PROPERTIES LABELS unit TIMEOUT 60)
 
+    # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
+    # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.
+    # Files only in a directory of its own in the working directory; no network, no real time, no process.
+    add_executable(app_drivers_claude_renewal_test claude_renewal_test.cpp)
+    target_link_libraries(app_drivers_claude_renewal_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_claude_renewal_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_claude_renewal COMMAND app_drivers_claude_renewal_test)
+    set_tests_properties(app_drivers_claude_renewal PROPERTIES LABELS unit TIMEOUT 60)
+
     # /restart of one AI (restart.cpp): the stop path, then a fresh driver; never refused; a sign-in hold stands.
     add_executable(app_drivers_restart_test restart_test.cpp)
     target_link_libraries(app_drivers_restart_test PRIVATE nexus_app_drivers)
