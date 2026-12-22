@@ -12,17 +12,19 @@
 (*                                                                         *)
 (* The seam, where the walk plays a part and the code does not run:        *)
 (* - Muse: its slots and holders, the subagent items and the refused       *)
-(*   spawn's toolCall item it writes, the target_missing answer to a       *)
+(*   spawn's toolCall item it writes, the toolCall item of a spawn that    *)
+(*   failed with its admission conflict, the target_missing answer to a    *)
 (*   sub-agent tool call naming a child it no longer knows, and its        *)
 (*   answer to each turn/steer;                                            *)
 (* - the turns' starts and ends, and a new host (SpawnSlots.restart, as    *)
 (*   backends.muse calls it before its sweep).                             *)
-(* The driver's state (held, refused, notice) is read off the real         *)
-(* SpawnSlots; said is whether Muse took the free-slot line in that step.  *)
+(* The driver's state (held, refused, notice, stuck) is read off the real  *)
+(* SpawnSlots; said is whether Muse took the free-slot line in that step,  *)
+(* and told whether it took the stuck line.                                *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, SpawnSlotsTraceData
 
-VARIABLES held, refused, notice, inTurn, waiting, owed, steps, gone, i
+VARIABLES held, refused, notice, inTurn, waiting, owed, steps, gone, stuck, seen, lines, i
 
 M == INSTANCE SpawnSlots WITH Kids <- TraceKids, Cap <- TraceCap, MaxSteps <- TraceMaxSteps
 
@@ -33,7 +35,8 @@ Step(r) ==
       [] r.op = "refuse"  -> M!Refuse
       [] r.op = "free"    -> M!Free(r.kid, r.said)
       [] r.op = "disown"  -> M!Disown(r.kid)
-      [] r.op = "start"   -> M!Start(r.said)
+      [] r.op = "conflict" -> M!Conflict(r.told)
+      [] r.op = "start"   -> M!Start(r.said, r.told)
       [] r.op = "finish"  -> M!Finish
       [] r.op = "restart" -> M!Restart
       [] OTHER            -> FALSE
@@ -42,8 +45,9 @@ Step(r) ==
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ held = r.held /\ refused = r.refused /\ notice = r.notice /\ inTurn = r.inTurn /\ steps = r.steps
+             /\ stuck = r.stuck
 
-traceVars == <<held, refused, notice, inTurn, waiting, owed, steps, gone, i>>
+traceVars == <<held, refused, notice, inTurn, waiting, owed, steps, gone, stuck, seen, lines, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -59,4 +63,7 @@ SpawnSlotsSpec == M!SafeSpec
 TypeOK == M!TypeOK
 Known == M!Known
 DisownedNotHeld == M!DisownedNotHeld
+SaidOnce == M!SaidOnce
+SaidOnSight == M!SaidOnSight
+StuckKnown == M!StuckKnown
 =============================================================================

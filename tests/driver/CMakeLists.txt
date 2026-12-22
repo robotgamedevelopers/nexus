@@ -270,13 +270,27 @@ tlc_test(tlc_rpc_child_agents_witness_stale_kill WRpcStaleKill WRpcStaleKill.cfg
 # witness for the driver before it, which counted it live.
 tlc_test(tlc_rpc_child_agents_witness_stall_counted WRpcStallCounted WRpcStallCounted.cfg invariant
          PROPERTY CountIsLive)
+# Muse's spawn calls (CallStart, CallEnd, ReadCall): a spawn call that fails stalls the one waiting item it made, and
+# never another call's (OwnChildOnly); off a harness that parks only a waiting agent is ever stalled (StalledWaits).
+# Three instances: two calls of one task name or of two; two turns; three calls of one name. A reversed witness each
+# for the driver that tied no calls (a refused call stalled the healthy child of the admitted call beside it) and the
+# one that tied only calls open at once (a child's item late inside a later call of its name).
+tlc_test(tlc_rpc_child_agents_spawn RpcChildAgents RpcChildAgentsSpawn.cfg pass)
+tlc_test(tlc_rpc_child_agents_spawn_turns RpcChildAgents RpcChildAgentsSpawnTurns.cfg pass)
+tlc_test(tlc_rpc_child_agents_spawn_three RpcChildAgents RpcChildAgentsSpawnThree.cfg pass)
+tlc_test(tlc_rpc_child_agents_witness_spawn_untied WRpcSpawnUntied WRpcSpawnUntied.cfg invariant
+         PROPERTY OwnChildOnly)
+tlc_test(tlc_rpc_child_agents_witness_spawn_forgot WRpcSpawnForgot WRpcSpawnForgot.cfg invariant
+         PROPERTY OwnChildOnly)
 # The binding: the rpc driver's own walk (drivers/rpc/child_agents_walk.py: serve, Turn and each harness's backend and
 # tracker over a fake harness, the server's rules for a send, a stop and the driver's exit, and the driver's crash),
 # each seed's trace checked against RpcChildAgents.tla (RpcChildAgentsTrace.tla): seed 1 walks Codex, 2 Grok, 3 Muse
-# and 4 Antigravity. And a fault each shown rejected: the driver that wrote zero only when the parent's turn completed
-# (zero-on-success), the one that never saw an agent's start (blind), and the one that reaped Antigravity's host at
-# every turn's end (park-reap, walked on Antigravity's seed).
-foreach(seed 1 2 3 4)
+# and 4 Antigravity, and 7 and 11 Muse again (its spawn calls: tied, failed, and their children's items). And a fault
+# each shown rejected: the driver that wrote zero only when the parent's turn completed (zero-on-success), the one that
+# never saw an agent's start (blind), the one that reaped Antigravity's host at every turn's end (park-reap, walked on
+# Antigravity's seed), and, on Muse's seed, the one that tied no spawn calls (untied) and the one that brought a
+# stalled item back at any report of it, changed or not (revive).
+foreach(seed 1 2 3 4 7 11)
     tlc_test(tlc_rpc_child_agents_trace_seed_${seed} RpcChildAgentsTrace RpcChildAgentsTrace.cfg pass PYWALK
              PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED ${seed} STEPS 600)
 endforeach()
@@ -298,6 +312,11 @@ tlc_test(tlc_rpc_child_agents_trace_faulty_ignore-kill_rejected RpcChildAgentsTr
 tlc_test(tlc_rpc_child_agents_trace_faulty_stall-counted_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
          PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
          FAULTY stall-counted)
+foreach(fault untied revive)
+    tlc_test(tlc_rpc_child_agents_trace_faulty_${fault}_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
+             PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 3 STEPS 600
+             FAULTY ${fault})
+endforeach()
 # A Grok AI's child batch (models/GrokChildBatch.tla; drivers/rpc/nexus_rpc/grok_batch.py, nexus_child_batch): the
 # spec per commit, and a reversed witness for each fault of 2026-12-14: the driver before the batch ledger, whose
 # restart wiped every batch (restart-wipes), the child session/new the harness refused for its params (malformed), a
@@ -476,17 +495,22 @@ endforeach()
 # the running turn or at its next one, so it never polls. The spec per commit; a reversed witness for the driver
 # before it, which read past root_capacity_exhausted (Known), for one that drops the line when a slot frees between
 # turns, and for one that keeps a child Muse answered target_missing among the holders (DisownedNotHeld); and the
-# binding, the driver's own walk (drivers/rpc/spawn_slots_walk.py), each fault shown rejected.
+# binding, the driver's own walk (drivers/rpc/spawn_slots_walk.py), each fault shown rejected. The stuck session: the
+# AI is told once a host, and only when a spawn of its own failed there with Muse's admission conflict (SaidOnce,
+# SaidOnSight, StuckKnown, StuckTold); a reversed witness for the driver that says it at every such failure (twice) and
+# for the one that owed it from its read of the session's log, with no failure seen (unseen), each walked too.
 tlc_test(tlc_rpc_spawn_slots SpawnSlots SpawnSlots.cfg pass)
 tlc_test(tlc_rpc_spawn_slots_witness_deaf WSpawnSlotsDeaf WSpawnSlotsDeaf.cfg invariant PROPERTY Known)
 tlc_test(tlc_rpc_spawn_slots_witness_lost WSpawnSlotsLost WSpawnSlotsLost.cfg invariant PROPERTY Known)
 tlc_test(tlc_rpc_spawn_slots_witness_kept WSpawnSlotsKept WSpawnSlotsKept.cfg invariant PROPERTY DisownedNotHeld
          NIGHTLY)
+tlc_test(tlc_rpc_spawn_slots_witness_twice WSpawnSlotsTwice WSpawnSlotsTwice.cfg invariant PROPERTY SaidOnce)
+tlc_test(tlc_rpc_spawn_slots_witness_unseen WSpawnSlotsUnseen WSpawnSlotsUnseen.cfg invariant PROPERTY SaidOnSight)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_spawn_slots_trace_seed_${seed} SpawnSlotsTrace SpawnSlotsTrace.cfg pass PYWALK
              PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED ${seed} STEPS 150)
 endforeach()
-foreach(fault deaf lost)
+foreach(fault deaf lost twice unseen)
     tlc_test(tlc_rpc_spawn_slots_trace_faulty_${fault}_rejected SpawnSlotsTrace SpawnSlotsTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
              FAULTY ${fault})
