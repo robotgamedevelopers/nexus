@@ -113,7 +113,7 @@ file(WRITE "${SCRATCH}/files.txt" "${file_list}\n")
 set(archive "${root}/${NEXUS_CARGO_VENDOR_ARCHIVE_REL}")
 file(MAKE_DIRECTORY "${root}/${NEXUS_CARGO_VENDOR_REL}")
 file(REMOVE "${archive}")
-execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cJf "${archive}" --format=pax --mtime=1980-01-01T00:00:00Z
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cJf "${archive}" --format=pax "--mtime=01 Jan 1980 00:00:00 GMT"
         --files-from=files.txt
     WORKING_DIRECTORY "${SCRATCH}"
     RESULT_VARIABLE rc)
