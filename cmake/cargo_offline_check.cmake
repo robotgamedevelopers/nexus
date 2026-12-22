@@ -58,7 +58,10 @@ function(nexus_cargo_require_offline_cache)
     endif()
     string(TOLOWER "${meta_err}" meta_low)
     set(cache_miss FALSE)
-    if(meta_low MATCHES "offline" OR meta_low MATCHES "failed to download" OR meta_low MATCHES "no matching package")
+    # Cargo's own words only. A bare "offline" also matches a stale lock
+    # ("use --offline instead") and a checkout path that contains the word.
+    if(meta_low MATCHES "you're using offline mode" OR meta_low MATCHES "--offline was specified"
+       OR meta_low MATCHES "failed to download" OR meta_low MATCHES "no matching package named")
         set(cache_miss TRUE)
     endif()
     if(cache_miss)
@@ -66,7 +69,7 @@ function(nexus_cargo_require_offline_cache)
             "${NCOC_LABEL}: the locked crates for ${triple} are not in this cargo cache, so the offline build cannot see them.\n"
             "cargo metadata --locked --offline --filter-platform ${triple} failed: ${meta_err}\n"
             "Fetch them once, then configure again:\n"
-            "cargo fetch --locked --target ${triple} --manifest-path ${NCOC_MANIFEST}")
+            "  cargo fetch --locked --target ${triple} --manifest-path ${NCOC_MANIFEST}")
     endif()
     message(FATAL_ERROR
         "${NCOC_LABEL}: cargo metadata --locked --offline --filter-platform ${triple} failed: ${meta_err}")

@@ -90,7 +90,7 @@ jobs:
           # run_walled_command and a walled driver). Linux only: app.yml builds app/ alone, where
           # NEXUS_UNIFIED_ENGINE is off, so these legs are the ones that build the engine.
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|engine_state_dir_.*|engine_composer_checkpoint_test|app_engine_.*)$"
+            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|engine_state_dir_.*|engine_composer_checkpoint_test|app_engine_.*|starlark_offline_cache_test)$"
 
   macos:
     name: v2-unified (macos-arm64)
@@ -125,7 +125,7 @@ jobs:
             v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test app_engine_first_turn_desktop_test \
             app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_bridge_test engine_composer_checkpoint_test app_engine_roster_selection_test
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|macos_nexus_app_client_e2e|macos_nexus_app_interactive_startup|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
+            -R "^(v2_full_stack_e2e_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|macos_nexus_app_client_e2e|macos_nexus_app_interactive_startup|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test)$"
 
   engine-grant-models:
     name: v2-unified (engine-grant models)
