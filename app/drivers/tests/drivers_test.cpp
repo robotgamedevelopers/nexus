@@ -2052,8 +2052,24 @@ void test_swap_reaps_orphaned_posix_driver() {
     CHECK(open_swap_test_mgr(*store, *host, "g", "/srv", held, swapped).is_ok());
     CHECK(swapped->session_ids().empty());
     CHECK(orphan.held_process && !*orphan.held_process);
-    CHECK(::kill(pid, 0) != 0);
+    // open_for_swap SIGKILLs and does not drain. Close does. A child left running fails here.
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
 }
+
+void test_killed_child_is_reaped_at_close() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read -r line"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    const auto pid = static_cast<pid_t>(proc->pid());
+    CHECK(pid > 0);
+    proc.reset();
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
+}
+
 
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
@@ -6815,7 +6831,9 @@ void test_driver_base_env_rules() {
 
 // Row 1.14 through start_driver: for each of the five harnesses, as the admin seat and as a walled seat, the exact
 // names of the environment the child is spawned with, so a new variable cannot slip in unnoticed; the base values
-// driver_base_env gives (v1's per harness); and the engine's planted secrets in none of it.
+// driver_base_env gives (v1's per harness); and the engine's planted secrets in none of it. Row 1.20: every harness
+// also gets git's and ssh's no-prompt names and the empty credential.helper, with v1's values, and Grok its
+// GROK_MAX_MCP_OUTPUT_BYTES and GROK_AGENT; no value carries a control byte; the engine is asked for nothing new.
 void test_driver_env_allow_list_per_harness_and_seat() {
 #if defined(_WIN32)
     std::printf("  SKIP test_driver_env_allow_list_per_harness_and_seat (no walled driver on Windows)\n");
@@ -6860,10 +6878,11 @@ void test_driver_env_allow_list_per_harness_and_seat() {
         {"/usr", "/bin", "/sbin", "/opt/homebrew"});
 
     // What every driver with an account home gets, whatever its harness: PATH, then HOME and XDG under the account
-    // home, LANG, BROWSER, and the temporary and cache directories.
+    // home, LANG, BROWSER, the temporary and cache directories, and git's and ssh's no-prompt names (row 1.20).
     const std::set<std::string> common = {
         "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
         "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
+        "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
     };
     struct Case {
         Harness harness;
@@ -6875,7 +6894,7 @@ void test_driver_env_allow_list_per_harness_and_seat() {
          {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "LOGNAME", "SHELL", "TERM", "USER"}},
         {Harness::Codex, "codex", {"CODEX_HOME"}},
         {Harness::Antigravity, "antigravity", {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE"}},
-        {Harness::Grok, "grok", {"GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS"}},
+        {Harness::Grok, "grok", {"GROK_AGENT", "GROK_HOME", "GROK_MAX_CONCURRENT_SUBAGENTS", "GROK_MAX_MCP_OUTPUT_BYTES"}},
         {Harness::Muse, "muse", {"TBH_CREDENTIAL_BACKEND"}},
     };
     for (const Case& c : cases) {
@@ -6907,6 +6926,10 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 names.insert(k);
                 CHECK(v.find("planted") == std::string::npos);
                 CHECK(v.find(planted_token) == std::string::npos);
+                for (const char ch : v) {
+                    const auto u = static_cast<unsigned char>(ch);
+                    CHECK(u >= 0x20 && u != 0x7f);
+                }
             }
             if (names != expected) {
                 for (const auto& n : names) {
@@ -6936,6 +6959,17 @@ void test_driver_env_allow_list_per_harness_and_seat() {
                 CHECK(asked.empty());
                 CHECK(env.at("PATH") == "/bin:/usr/bin");
             }
+            // Row 1.20: git and ssh never prompt and ask no credential helper, as in v1.
+            CHECK(env.count("GIT_TERMINAL_PROMPT") == 1 && env.at("GIT_TERMINAL_PROMPT") == "0");
+            CHECK(env.count("GIT_ASKPASS") == 1 && env.at("GIT_ASKPASS") == "/usr/bin/false");
+            CHECK(env.count("SSH_ASKPASS") == 1 && env.at("SSH_ASKPASS") == "/usr/bin/false");
+            CHECK(env.count("GIT_CONFIG_COUNT") == 1 && env.at("GIT_CONFIG_COUNT") == "1");
+            CHECK(env.count("GIT_CONFIG_KEY_0") == 1 && env.at("GIT_CONFIG_KEY_0") == "credential.helper");
+            CHECK(env.count("GIT_CONFIG_VALUE_0") == 1 && env.at("GIT_CONFIG_VALUE_0").empty());
+            if (c.harness == Harness::Grok) {
+                CHECK(env.at("GROK_MAX_MCP_OUTPUT_BYTES") == "131072");
+                CHECK(env.at("GROK_AGENT") == "nexus-conversation");
+            }
             // HOME and TMPDIR stay the account's, never the engine's.
             CHECK(env.at("HOME") == account_home);
             CHECK(env.at("TMPDIR").rfind(account_home + "/", 0) == 0);
@@ -6943,6 +6977,51 @@ void test_driver_env_allow_list_per_harness_and_seat() {
     }
     std::printf("  PASS test_driver_env_allow_list_per_harness_and_seat\n");
 #endif
+}
+
+// Row 1.20: add_no_keychain_git_env's rule, as v1's no_keychain_env and noKeychainGitEnv: the no-prompt names always;
+// the empty credential.helper after the pairs already given; not again when the last credential.helper there is
+// already the empty one; and a count that is not 1 to 4 digits dropped with the pairs before it is added.
+void test_no_keychain_git_env_rules() {
+    std::printf("  [drivers] test_no_keychain_git_env_rules\n");
+    {
+        std::map<std::string, std::string> env;
+        add_no_keychain_git_env(env);
+        const std::map<std::string, std::string> want = {
+            {"GIT_ASKPASS", "/usr/bin/false"}, {"GIT_CONFIG_COUNT", "1"}, {"GIT_CONFIG_KEY_0", "credential.helper"},
+            {"GIT_CONFIG_VALUE_0", ""}, {"GIT_TERMINAL_PROMPT", "0"}, {"SSH_ASKPASS", "/usr/bin/false"},
+        };
+        CHECK(env == want);
+        add_no_keychain_git_env(env);  // once: the last helper is already the empty one
+        CHECK(env == want);
+    }
+    {
+        std::map<std::string, std::string> env = {
+            {"GIT_CONFIG_COUNT", "2"}, {"GIT_CONFIG_KEY_0", "credential.helper"}, {"GIT_CONFIG_VALUE_0", "osxkeychain"},
+            {"GIT_CONFIG_KEY_1", "core.hooksPath"}, {"GIT_CONFIG_VALUE_1", "/guard/git-hooks"},
+        };
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "3");
+        CHECK(env.at("GIT_CONFIG_KEY_2") == "credential.helper" && env.at("GIT_CONFIG_VALUE_2").empty());
+        CHECK(env.at("GIT_CONFIG_VALUE_0") == "osxkeychain" && env.at("GIT_CONFIG_VALUE_1") == "/guard/git-hooks");
+    }
+    {
+        std::map<std::string, std::string> env = {
+            {"GIT_CONFIG_COUNT", "1x"}, {"GIT_CONFIG_KEY_0", "credential.helper"}, {"GIT_CONFIG_VALUE_0", "store"},
+        };
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "1");
+        CHECK(env.at("GIT_CONFIG_KEY_0") == "credential.helper" && env.at("GIT_CONFIG_VALUE_0").empty());
+    }
+    {
+        std::map<std::string, std::string> env = {{"GIT_CONFIG_COUNT", "12345"}};
+        add_no_keychain_git_env(env);
+        CHECK(env.at("GIT_CONFIG_COUNT") == "1" && env.at("GIT_CONFIG_VALUE_0").empty());
+    }
+    // Mock, no vendor's, gets none of them.
+    const auto mock = build_process_env(Harness::Mock, "/srv/acct", {}, true);
+    CHECK(mock.count("GIT_TERMINAL_PROMPT") == 0 && mock.count("GIT_CONFIG_COUNT") == 0);
+    std::printf("  PASS test_no_keychain_git_env_rules\n");
 }
 
 // Row 1.13: Claude's permission bypass is given only behind the guard. claude_turn_flags' two lists exactly; the
@@ -8236,6 +8315,9 @@ int main(int argc, char** argv) {
 
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
+#if !defined(_WIN32)
+        test_killed_child_is_reaped_at_close();
+#endif
         test_json_parser_and_protocol();
         test_claude_streamed();
         test_claude_unstreamed();
@@ -8312,6 +8394,7 @@ int main(int argc, char** argv) {
         test_swap_recovers_lost_or_refused_driver();
         test_driver_base_env_rules();
         test_driver_env_allow_list_per_harness_and_seat();
+        test_no_keychain_git_env_rules();
         test_claude_bypass_only_behind_the_wall();
         test_claude_partial_messages_stream_through_session();
         test_h5_claude_background_agents_shells_and_monitors();

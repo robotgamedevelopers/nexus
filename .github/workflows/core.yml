@@ -28,6 +28,10 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    # ready_for_review beside the three defaults: a draft's pushes start the Linux legs alone (the `if:` of the macOS
+    # and Windows legs below), and marking the pull request ready for review starts a run of its own, with every leg,
+    # on the same head; GitHub starts none for that by default (docs/ci-tiers.md, "A draft pull request").
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -37,6 +41,9 @@ permissions:
 # or running (cancel-in-progress on pull requests only). A push run is never cancelled: each commit has a group of its
 # own. The cancelled run ends at once because its verdict jobs skip in a cancelled run (if: !cancelled(), not
 # always(), which queued them after the cancel and held the group until a Linux runner came free).
+# The run "ready for review" starts is in the pull request's group like a push's: it cancels the draft's last run if
+# that is still going (the same head, the Linux legs alone) and runs every leg on that head; a push after it cancels
+# it and, the pull request being ready, runs every leg on the new head.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
@@ -75,6 +82,12 @@ jobs:
       matrix:
         target: [macos, ios]
     name: core (${{ matrix.target }})
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): core (macos) and core (ios) run on a
+    # pull request once that is ready for review, and on each push to it while it is ready, so the fleet's two macOS
+    # runners serve the pull requests that are up for review. Push, dispatch and a ready pull request are as before.
+    # The verdict lists them, skipped on a draft, as not run on a draft (READY_ONLY), and reads "not verified: draft",
+    # never passed.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -100,6 +113,12 @@ jobs:
       matrix:
         compiler: [msvc, clang-cl]
     name: core (windows-${{ matrix.compiler }})
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): core's two Windows legs run on a pull
+    # request once that is ready for review, and on each push to it while it is ready, so the fleet's two Windows
+    # runners serve the pull requests that are up for review. Push, dispatch and a ready pull request are as before.
+    # The verdict lists them, skipped on a draft, as not run on a draft (READY_ONLY), and reads "not verified: draft",
+    # never passed.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 2
     defaults:
@@ -156,6 +175,10 @@ jobs:
   # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
   # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
   # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # READY_ONLY names the legs a draft pull request does not run (docs/ci-tiers.md, "A draft pull request"): on a
+  # draft each, skipped, is listed as not run on a draft, and the check is not verified, marker "draft", never passed
+  # and never red on their account; a red Linux leg beside them is red. On a ready pull request, on push and on
+  # dispatch each is required like any other.
   # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   core-everywhere-legs:
@@ -182,6 +205,11 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          # The legs a draft pull request does not run (docs/ci-tiers.md): each leg's name as the job list gives it
+          # when skipped, and its needed job's id. A matrix job skipped by its `if:` is one job named by its unfilled
+          # template ("$*" matches only that), shown as the NAME after "=".
+          READY_ONLY: 'core ($*)=core (macos and ios),core (windows-*),apple,windows'
+          DRAFT: ${{ github.event.pull_request.draft }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py core-everywhere 2m
 
@@ -209,5 +237,11 @@ jobs:
           echo "${VERDICT:-core-everywhere: not verified: core-everywhere-legs ended $RESULT with no verdict, to be run again}"
           if [ "$STATE" = red ]; then echo "::error title=core-everywhere::$VERDICT"; exit 1; fi
           if [ "$STATE" != passed ]; then
-            echo "::warning title=core-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+            # A draft's macOS and Windows legs are not "to be run again": a re-run skips them again.
+            todo='to be run again'
+            case "$MARKER" in
+              'not verified: draft') todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review' ;;
+              'not verified: draft,'*) todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review; the other legs named are to be run again' ;;
+            esac
+            echo "::warning title=core-everywhere (${MARKER:-not verified: the verdict did not run})::$todo"
           fi

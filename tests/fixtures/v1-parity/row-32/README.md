@@ -4,7 +4,8 @@ PORTS.md row 32 (v1 1.0.21, 1.0.24; #998, #1041): "A refused live client-policy 
 it, draws nothing on screen, and names the setting". Done check: "A refused edit returns 'setting X: reason' to the
 caller and the frame is unchanged". v2 home: A13 `app/starlark/` live reload, S3 `scripts/views/` (theme.star's validator).
 
-Every case comes from main at `01058c7a` (v1.0.73), read with `git show 01058c7a:<path>`; line numbers are at that
+Every case is release v1.0.80's (`6f6b54693`), the same as main `01058c7a`'s (v1.0.73), read with
+`git show 01058c7a:<path>`; line numbers are at that
 commit. Data is synthetic (invented AI names `aria`, `bea`; no hosts, ids or secrets).
 
 ## What v1 does (the cited PRs)

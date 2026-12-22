@@ -5,7 +5,7 @@ v2 home: A2 `app/store/journal.cpp` (the store under S5 `scripts/fleet/records.s
 Done check: "A store test truncates the journal, and the next write is refused with both files intact".
 
 Source: main `01058c7a`, the change landed in `0edfb98c5` (#1841, commit "Refuse config writes when committed journal
-bytes are missing"). Lines below are `git show 01058c7a:<path>`.
+bytes are missing"). Lines below are `git show 01058c7a:<path>`; the cited code is the same at release v1.0.80 (`6f6b54693`).
 
 ## v1 behaviour
 
