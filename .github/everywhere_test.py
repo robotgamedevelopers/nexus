@@ -326,7 +326,7 @@ class PushOnly(unittest.TestCase):
         self.assertEqual((v.state, v.marker, v.title), ("passed", "", STORE))
         self.assertEqual(v.line, f"{STORE}: every leg that ran passed (2); not run on a pull request, by design (they run "
                                  "on push to v2 and on manual dispatch): app-store (macos), "
-                                 "app-store (windows-${{ matrix.compiler }})")
+                                 "app-store (windows-*)")
         self.assertEqual(v.excused, [])
         self.assertNotIn("needed job", " ".join(r["name"] for r in v.rows))
         self.assertEqual(v.notes, [])
@@ -494,9 +494,11 @@ class Main(unittest.TestCase):
                        "GITHUB_EVENT_NAME": "pull_request"})
         self.assertEqual((code, o["state"], o["marker"]), (0, "passed", ""))
         line = ("Not run on a pull request, by design (they run on push to v2 and on manual dispatch): "
-                "app-ui-kit (macos), app-ui-kit (windows-${{ matrix.compiler }}).")
+                "app-ui-kit (macos), app-ui-kit (windows-*).")
         self.assertIn(f"### {OWN}\n\n{line}\n", md)
         self.assertIn("| app-ui-kit (macos) | not run on a pull request (runs on push to v2) | on push |", md)
+        self.assertIn("| app-ui-kit (windows-*) | not run on a pull request (runs on push to v2) | on push |", md)
+        self.assertNotIn("${{", md + out)
         self.assertIn("::notice title=app-ui-kit-everywhere::not run on a pull request", out)
         self.assertNotIn("::warning", out)
         self.assertNotIn("::error", out)

@@ -53,6 +53,7 @@ The self-test (.github/everywhere_test.py) runs the verdict over planted leg res
 import fnmatch
 import json
 import os
+import re
 import secrets
 import sys
 import urllib.request
@@ -227,6 +228,12 @@ class Verdict:
         return "\n".join(lines + ["", self.line, ""])
 
 
+def shown(name):
+    """A leg's name as the table shows it: a matrix job skipped by its `if:` is one job whose name keeps its matrix
+    expression unfilled (app-store (windows-${{ matrix.compiler }})); it is shown with * in its place."""
+    return re.sub(r"\$\{\{.*?\}\}", "*", name)
+
+
 def push_only(name, cls, patterns, event):
     """A PUSH_ONLY leg's row: skipped on a pull request, it is NOT_ON_PR; cancelled before any runner on push, the
     cause may be a newer push. Any other result is left as it is, so a red leg that ran is red."""
@@ -249,7 +256,7 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None):
 
     def row(name, cls, opt):
         label, kind, group = push_only(name, cls, push_only_patterns, event)
-        rows.append({"name": name, "label": label, "kind": kind, "group": group, "optional": opt})
+        rows.append({"name": shown(name), "label": label, "kind": kind, "group": group, "optional": opt})
 
     if legs is not None and not legs and needs:
         notes.append("the run's job list names no leg; judging by the needed jobs alone")
