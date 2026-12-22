@@ -1,0 +1,6 @@
+# nova-fleet push-guard (nova-tools cmd/nova-fleet push-guard.yml) writes this file; each hook of git-hooks reads it.
+# A gate a line, tab separated: the hook name it runs under, the sha256 its copy in gates/ must have, and the
+# top-level directory of the one repository it runs in.
+{% for g in nova_push_guard_gates %}
+{{ g.hook }}	{{ g.sha256 }}	{{ g.root }}
+{% endfor %}

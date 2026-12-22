@@ -1,0 +1,207 @@
+# The push-guard role (cmd/nova-fleet/push-guard.yml): the login's commit-guard rules, its hooks directory and
+# core.hooksPath naming it. Runs as the login; every check comes before the first write.
+- name: a machine left unhooked
+  ansible.builtin.debug:
+    msg: "PUSH-GUARD host={{ inventory_hostname }} SKIPPED (nova_push_guard_skip: a person's own login is never hooked)"
+  when: inventory_hostname in nova_push_guard_skip
+
+- name: end a machine left unhooked
+  ansible.builtin.meta: end_host
+  when: inventory_hostname in nova_push_guard_skip
+
+# a rule is one line of the rules file: a line break in a value would make a second rule
+- name: the rules are given and each is one line
+  ansible.builtin.assert:
+    that:
+      - nova_push_guard_people | length > 0
+      - nova_push_guard_markers | length > 0
+      - nova_push_guard_people | select('match', '^[^\s@]+@[^\s@]+$') | list | length == nova_push_guard_people | length
+      - (nova_push_guard_markers | map('trim') | reject('equalto', '') | reject('search', '\n') | list | length) == nova_push_guard_markers | length
+    fail_msg: >-
+      push-guard: want nova_push_guard_people (addresses) and nova_push_guard_markers (one-line texts), each non-empty;
+      run: nova-fleet push-guard -- -e @<vars file>
+    quiet: true
+
+- name: the login's nova-fleet has commit-guard
+  ansible.builtin.command:
+    argv: ["{{ nova_bin_dir }}/nova-fleet", help, commit-guard]
+  register: push_guard_verb
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: refuse a login whose nova-fleet cannot run the hook
+  ansible.builtin.fail:
+    msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} NO-VERB: {{ nova_bin_dir }}/nova-fleet has no commit-guard
+      (exit {{ push_guard_verb.rc | default('-') }}), so the hook would refuse every push; nothing written;
+      run: nova-fleet install -- -e nova_tools_version=<a release with commit-guard> -l {{ inventory_hostname }}
+  when: push_guard_verb.rc | default(1) != 0
+
+- name: the login's core.hooksPath and user.email
+  ansible.builtin.command:
+    argv: [git, config, --global, --get, "{{ item }}"]
+  loop: [core.hooksPath, user.email]
+  register: push_guard_git
+  changed_when: false
+  failed_when: push_guard_git.rc not in [0, 1]
+  check_mode: false
+
+- name: the login's settings
+  ansible.builtin.set_fact:
+    push_guard_path: "{{ push_guard_git.results[0].stdout | trim }}"
+    push_guard_identity: "{{ push_guard_git.results[1].stdout | trim }}"
+
+- name: refuse a login whose core.hooksPath names another directory
+  ansible.builtin.fail:
+    msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} HOOKS-PATH-TAKEN: core.hooksPath is {{ push_guard_path }}, not
+      {{ nova_push_guard_hooks }}; nothing written; move its hooks into the repositories and run: git config --global
+      --unset core.hooksPath, then nova-fleet push-guard -- -l {{ inventory_hostname }}
+  when: push_guard_path not in ['', nova_push_guard_hooks]
+
+# A gate is the one way a check runs from these hooks (defaults/main.yml, nova_push_guard_gates): each names a hook
+# name a gate may use, an absolute top-level directory and a sha256, one gate for a hook name in a repository, and
+# its file on the controller hashes to that sha256; else nothing is written.
+- name: each gate names a hook, a repository and a pinned file
+  ansible.builtin.assert:
+    that:
+      - item.hook | default('') in nova_push_guard_hook_names
+      - item.root | default('') is match('^/[^\t\n]*$')
+      - item.sha256 | default('') is match('^[0-9a-f]{64}$')
+      - item.src | default('') | length > 0
+    fail_msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} GATE-INVALID: want hook (one of nova_push_guard_hook_names), root (an
+      absolute directory, no tab or line break), src and sha256 (64 lower-case hex) in {{ item }}; nothing written
+    quiet: true
+  loop: "{{ nova_push_guard_gates }}"
+  loop_control:
+    label: "{{ item.hook | default('-') }} {{ item.root | default('-') }}"
+
+- name: one gate for a hook name in a repository
+  ansible.builtin.assert:
+    that:
+      - (nova_push_guard_gates | map(attribute='hook') | zip(nova_push_guard_gates | map(attribute='root'))
+          | map('join', ' ') | unique | list | length) == (nova_push_guard_gates | length)
+    fail_msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} GATE-TWICE: two gates name the same hook in the same repository; nothing written
+    quiet: true
+
+- name: each gate's file on the controller
+  ansible.builtin.stat:
+    path: "{{ item.src }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  loop: "{{ nova_push_guard_gates }}"
+  loop_control:
+    label: "{{ item.src }}"
+  register: push_guard_gate_src
+  check_mode: false
+
+- name: refuse a gate whose file is not the pinned one
+  ansible.builtin.fail:
+    msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} GATE-PIN: {{ item.item.src }} has sha256
+      {{ item.stat.checksum | default('none (not a readable file)') }}, not the pinned {{ item.item.sha256 }}
+      ({{ item.item.hook }} for {{ item.item.root }}); nothing written; pin what it is now only after reading it
+  when: not (item.stat.isreg | default(false)) or item.stat.checksum | default('') != item.item.sha256
+  loop: "{{ push_guard_gate_src.results }}"
+  loop_control:
+    label: "{{ item.item.src }}"
+
+- name: the hooks directory
+  ansible.builtin.file:
+    path: "{{ nova_push_guard_hooks }}"
+    state: directory
+    mode: "0755"
+  register: push_guard_d
+
+- name: the rules commit-guard reads
+  ansible.builtin.template:
+    src: commit-guard.j2
+    dest: "{{ nova_push_guard_rules }}"
+    mode: "0644"
+  register: push_guard_r
+
+- name: the pre-push hook
+  ansible.builtin.template:
+    src: pre-push.j2
+    dest: "{{ nova_push_guard_hooks }}/pre-push"
+    mode: "0755"
+  register: push_guard_p
+
+- name: the gates' directory
+  ansible.builtin.file:
+    path: "{{ nova_push_guard_hooks }}/gates"
+    state: directory
+    mode: "0755"
+  register: push_guard_gd
+
+- name: each gate's copy, read only, named by its sha256
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ nova_push_guard_hooks }}/gates/{{ item.sha256 }}"
+    mode: "0555"
+  loop: "{{ nova_push_guard_gates }}"
+  loop_control:
+    label: "{{ item.hook }} {{ item.root }}"
+  register: push_guard_g
+
+- name: the gates each hook reads
+  ansible.builtin.template:
+    src: gates.tsv.j2
+    dest: "{{ nova_push_guard_hooks }}/gates.tsv"
+    mode: "0444"
+  register: push_guard_m
+
+- name: a hook name with a gate runs it (files/gate), never the repository's own
+  ansible.builtin.copy:
+    src: gate
+    dest: "{{ nova_push_guard_hooks }}/{{ item }}"
+    mode: "0555"
+  loop: "{{ nova_push_guard_gates | map(attribute='hook') | unique | list }}"
+  register: push_guard_c
+
+- name: no other hook name has a hook (one an earlier run put there, which ran the repository's own, is removed)
+  ansible.builtin.file:
+    path: "{{ nova_push_guard_hooks }}/{{ item }}"
+    state: absent
+  loop: "{{ nova_push_guard_hook_names | difference(nova_push_guard_gates | map(attribute='hook') | list) }}"
+  register: push_guard_x
+
+- name: the gates' copies there now
+  ansible.builtin.find:
+    paths: "{{ nova_push_guard_hooks }}/gates"
+    file_type: any
+    hidden: true
+  register: push_guard_gf
+  check_mode: false
+
+- name: a copy no gate names is removed
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ push_guard_gf.files | map(attribute='path') | map('basename')
+            | difference(nova_push_guard_gates | map(attribute='sha256') | list)
+            | map('regex_replace', '^', nova_push_guard_hooks ~ '/gates/') | list }}"
+  register: push_guard_gx
+
+- name: core.hooksPath names the hooks directory
+  ansible.builtin.command:
+    argv: [git, config, --global, core.hooksPath, "{{ nova_push_guard_hooks }}"]
+  when: push_guard_path != nova_push_guard_hooks
+  register: push_guard_k
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} login={{ ansible_facts['user_id'] }}
+      identity={{ push_guard_identity or 'unset' }}
+      {{ (('would-change' if ansible_check_mode else 'changed') if (push_guard_d is changed or push_guard_r is changed
+          or push_guard_p is changed or push_guard_c is changed or push_guard_gd is changed or push_guard_g is changed
+          or push_guard_m is changed or push_guard_x is changed or push_guard_gx is changed
+          or push_guard_path != nova_push_guard_hooks) else 'unchanged') }}
+      {{ ('WARN this login commits as a guarded address, so the hook refuses its own AI-marked commits; set its own: git config --global user.email <the seat address>'
+          if (push_guard_identity | lower) in (nova_push_guard_people | map('lower') | list) else '') }}
+  changed_when: false
