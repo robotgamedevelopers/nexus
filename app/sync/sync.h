@@ -218,11 +218,11 @@ struct ServerOptions {
     std::size_t max_parked_cmds_per_client = 1024;
     std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
-    // channels together. It reads no hello or resync request while sync.state frames wait, so a
-    // slow window holds at most one snapshot (plus acks and blob chunks); a window that stops
-    // reading for good would make it grow without end, so past this the server drops the link
-    // (ChannelTransport::drop_link), forgets what it held for it, and tick returns Closed with the
-    // reason. Keep it above the largest snapshot a window may need. 0 = no cap.
+    // channels together. It reads no hello or resync request while sync.state frames wait or a
+    // snapshot is still being admitted, so a slow window holds at most one snapshot (plus acks
+    // and blob chunks). A snapshot larger than this is not dropped: the rest waits and is
+    // admitted as the outbox drains. Any other frame that would pass this cap drops the link
+    // (ChannelTransport::drop_link): the window is not reading. 0 = no cap.
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
     // If supplied, only these Store kinds are visible to the window. Sync internals
@@ -273,6 +273,8 @@ public:
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.
     std::size_t outbox_bytes() const;
+    // Frames waiting in the outbox now, all channels.
+    std::size_t outbox_frames() const;
     std::uint64_t links_dropped() const;
     std::uint64_t executed_cmds() const;
     std::uint64_t deduped_cmds() const;
@@ -309,6 +311,11 @@ private:
     Status handle_hello(store::ByteSpan body);
     Status replay_parked_unlocked(ClientSession& client);
     Status send_frame_unlocked(const std::string& ch, store::Bytes frame);
+    // pause_if_full: a frame that would pass max_outbox_bytes is left unsent and Busy is
+    // returned, instead of dropping the link. The caller keeps the frame.
+    Status send_frame_ref_unlocked(const std::string& ch, store::Bytes& frame, bool pause_if_full);
+    Status admit_snapshot_unlocked();
+    void finish_snapshot_unlocked();
     void flush_outbox_unlocked();
     bool outbox_holds_unlocked(const std::string& ch) const;
     Status drop_link_unlocked(std::size_t would_hold);
@@ -362,6 +369,12 @@ private:
     std::map<std::string, std::deque<store::Bytes>> outbox_;
     std::uint64_t sends_deferred_ = 0;
     std::size_t outbox_bytes_ = 0;
+    // Snapshot frames not yet admitted. A snapshot past max_outbox_bytes is delivered from here
+    // across later ticks. snapshot_open_ while these frames are still owed to snapshot_client_.
+    std::deque<store::Bytes> snapshot_hold_;
+    std::string snapshot_client_;
+    std::uint64_t snapshot_seq_ = 0;
+    bool snapshot_open_ = false;
     std::uint64_t links_dropped_ = 0;
     std::uint64_t active_conn_id_ = 0;  // unset: inherit a live handover, otherwise default to 1
     std::uint64_t buffered_conn_id_ = 0;

@@ -499,6 +499,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         cur_bytes += approx;
     }
 
+    std::deque<store::Bytes> frames;
     {
         store::Writer wb;
         wb.u64(snap_seq);
@@ -508,9 +509,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             wb.str(k);
             write_schema(wb, sv);
         }
-        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotBegin, wb.out());
-        Status s = send_frame_unlocked(kChannelState, std::move(frame));
-        if (!s.is_ok()) return s;
+        frames.push_back(wire::encode_frame(opts_.version, wire::MsgType::SnapshotBegin, wb.out()));
     }
 
     std::uint32_t total_recs = 0;
@@ -527,24 +526,23 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             write_schema(wc, rec.schema);
             wc.bytes(rec.value);
         }
-        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotChunk, wc.out());
-        Status s = send_frame_unlocked(kChannelState, std::move(frame));
-        if (!s.is_ok()) return s;
+        frames.push_back(wire::encode_frame(opts_.version, wire::MsgType::SnapshotChunk, wc.out()));
     }
 
     {
         store::Writer we;
         we.u64(snap_seq);
         we.u32(total_recs);
-        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotEnd, we.out());
-        Status s = send_frame_unlocked(kChannelState, std::move(frame));
-        if (!s.is_ok()) return s;
+        frames.push_back(wire::encode_frame(opts_.version, wire::MsgType::SnapshotEnd, we.out()));
     }
 
-    client.stream_seq = snap_seq;
-    client.scanned_seq = snap_seq;
-    ++snapshots_sent_;
-    return Status::ok();
+    // Admit what fits in the outbox now. The rest waits in snapshot_hold_ and goes out as the
+    // window reads, so a snapshot past max_outbox_bytes is synced instead of dropped.
+    snapshot_hold_ = std::move(frames);
+    snapshot_client_ = client.client_id;
+    snapshot_seq_ = snap_seq;
+    snapshot_open_ = true;
+    return admit_snapshot_unlocked();
 }
 
 Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_seq) {
@@ -734,20 +732,52 @@ Status ServerSync::replay_parked_unlocked(ClientSession& client) {
 
 // Every frame the server sends comes here. A frame the link refuses (its queue full: a slow
 // window, a large snapshot) is kept and sent on a later tick, in order: nothing newer on that
-// channel goes ahead of it. So no reply is ever lost to a full queue. Past max_outbox_bytes the
-// window is not reading, and the link is dropped (drop_link_unlocked).
+// channel goes ahead of it. So no reply is ever lost to a full queue. A snapshot past
+// max_outbox_bytes is not dropped; its frames wait and are admitted as the outbox drains.
+// A frame that is not part of that snapshot still drops the link past the cap.
 Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame) {
+    return send_frame_ref_unlocked(ch, frame, false);
+}
+
+Status ServerSync::send_frame_ref_unlocked(const std::string& ch, store::Bytes& frame, bool pause_if_full) {
     auto& q = outbox_[ch];
+    const bool fits = opts_.max_outbox_bytes == 0 || outbox_bytes_ + frame.size() <= opts_.max_outbox_bytes;
     if (q.empty()) {
         if (transport_.send(ch, frame.data(), frame.size()).is_ok()) return Status::ok();
-        ++sends_deferred_;
+        // A paused frame is retried, so it is not counted as kept until it is queued.
+        if (!pause_if_full || fits) ++sends_deferred_;
     }
-    if (opts_.max_outbox_bytes != 0 && outbox_bytes_ + frame.size() > opts_.max_outbox_bytes) {
+    if (!fits) {
+        if (pause_if_full) return Status::make(Code::Busy, "outbox full");
         return drop_link_unlocked(outbox_bytes_ + frame.size());
     }
     outbox_bytes_ += frame.size();
     q.push_back(std::move(frame));
     return Status::ok();
+}
+
+Status ServerSync::admit_snapshot_unlocked() {
+    while (!snapshot_hold_.empty()) {
+        Status s = send_frame_ref_unlocked(kChannelState, snapshot_hold_.front(), true);
+        if (s.code == Code::Busy) return Status::ok();
+        if (!s.is_ok()) return s;
+        snapshot_hold_.pop_front();
+    }
+    if (snapshot_open_) finish_snapshot_unlocked();
+    return Status::ok();
+}
+
+void ServerSync::finish_snapshot_unlocked() {
+    auto it = clients_.find(snapshot_client_);
+    if (it != clients_.end()) {
+        it->second.stream_seq = snapshot_seq_;
+        it->second.scanned_seq = snapshot_seq_;
+    }
+    snapshot_hold_.clear();
+    snapshot_client_.clear();
+    snapshot_seq_ = 0;
+    snapshot_open_ = false;
+    ++snapshots_sent_;
 }
 
 void ServerSync::flush_outbox_unlocked() {
@@ -1005,10 +1035,10 @@ Status ServerSync::pump_channel(const std::string& ch) {
     auto& fb = rx_frames_[ch].buf;
     const bool is_cmd = ch == kChannelCmd;
     // While acks wait in the outbox, read no more commands: their acks would only pile up. Nor,
-    // while sync.state frames wait, any hello or resync request: each would queue another
-    // snapshot behind the one the window has not read.
+    // while sync.state frames wait or a snapshot is still being admitted, any hello or resync
+    // request: each would queue another snapshot behind the one the window has not read.
     if (is_cmd && outbox_holds_unlocked(kChannelCmd)) return Status::ok();
-    if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) return Status::ok();
+    if (ch == kChannelState && (snapshot_open_ || outbox_holds_unlocked(kChannelState))) return Status::ok();
     if (is_cmd && stalled_cmd_.has_value()) {
         // sync.cmd stopped at a command its client could not hold; try it again (its hello may be in).
         store::Bytes body = std::move(*stalled_cmd_);
@@ -1037,7 +1067,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
 
     for (;;) {
         // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
-        if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) break;
+        if (ch == kChannelState && (snapshot_open_ || outbox_holds_unlocked(kChannelState))) break;
         wire::FrameHeader hdr;
         store::Bytes body;
         bool got_frame = false;
@@ -1098,6 +1128,10 @@ void ServerSync::clear_link_buffers_unlocked() {
     }
     stalled_cmd_.reset();
     buffered_conn_id_ = 0;
+    snapshot_hold_.clear();
+    snapshot_client_.clear();
+    snapshot_seq_ = 0;
+    snapshot_open_ = false;
 }
 
 Status ServerSync::tick() {
@@ -1107,7 +1141,9 @@ Status ServerSync::tick() {
     if (buffered_conn_id_ && buffered_conn_id_ != current_link) clear_link_buffers_unlocked();
     buffered_conn_id_ = current_link;
     flush_outbox_unlocked();
-    Status s = pump_channel(kChannelState);
+    Status s = admit_snapshot_unlocked();
+    if (!s.is_ok()) return s;
+    s = pump_channel(kChannelState);
     if (!s.is_ok()) return s;
     if (auto it = clients_.find(stream_client_); it != clients_.end()) {
         s = replay_parked_unlocked(it->second);
@@ -1118,8 +1154,8 @@ Status ServerSync::tick() {
     s = pump_channel(kChannelBlob);
     if (!s.is_ok()) return s;
 
-    // No new catch-up while sync.state's frames wait: the window is not reading them yet.
-    if (!outbox_holds_unlocked(kChannelState)) {
+    // No new catch-up while a snapshot is still going out, or sync.state frames wait.
+    if (!snapshot_open_ && !outbox_holds_unlocked(kChannelState)) {
         // A command can establish a session before its hello supplies a view.
         // Retained sessions for disconnected windows have no stream on this link.
         auto it = clients_.find(stream_client_);
@@ -1128,6 +1164,9 @@ Status ServerSync::tick() {
             if (!ds.is_ok()) return ds;
         }
     }
+    flush_outbox_unlocked();
+    s = admit_snapshot_unlocked();
+    if (!s.is_ok()) return s;
     flush_outbox_unlocked();
     return Status::ok();
 }
@@ -1194,6 +1233,14 @@ Status ServerSync::save_handover(store::Bytes& out) const {
     w.u64(buffered_conn_id_);
     const auto bound = conn_to_client_.find(buffered_conn_id_);
     w.str(bound == conn_to_client_.end() ? std::string{} : bound->second);
+    // Only while a snapshot is still being admitted. Older handovers end here.
+    if (snapshot_open_ && !snapshot_hold_.empty()) {
+        w.u8(1);
+        w.str(snapshot_client_);
+        w.u64(snapshot_seq_);
+        w.u32(static_cast<std::uint32_t>(snapshot_hold_.size()));
+        for (const auto& f : snapshot_hold_) w.bytes(f);
+    }
     w.u32(store::crc32c(w.out()));
     out = w.take();
     return Status::ok();
@@ -1308,9 +1355,21 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     std::uint64_t saved_link = 0;
     std::string bound;
     const bool has_link = r.ok() && !r.done();
+    bool restored_snap = false;
+    std::string restored_snap_client;
+    std::uint64_t restored_snap_seq = 0;
+    std::deque<store::Bytes> restored_hold;
     if (has_link) {
         saved_link = r.u64();
         bound = r.str();
+        if (r.ok() && !r.done()) {
+            if (r.u8() != 1) return Status::make(Code::Failed, "corrupt server handover");
+            restored_snap_client = r.str();
+            restored_snap_seq = r.u64();
+            const std::uint32_t n = r.u32();
+            for (std::uint32_t i = 0; i < n && r.ok(); ++i) restored_hold.push_back(r.bytes());
+            restored_snap = !restored_hold.empty();
+        }
     } else if (restored_clients.size() == 1) {
         // Older handovers had no binding. Only a single session is unambiguous.
         bound = restored_clients.begin()->first;
@@ -1347,6 +1406,10 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     for (const auto& [ch, q] : outbox_) {
         for (const auto& f : q) outbox_bytes_ += f.size();
     }
+    snapshot_hold_ = std::move(restored_hold);
+    snapshot_client_ = std::move(restored_snap_client);
+    snapshot_seq_ = restored_snap_seq;
+    snapshot_open_ = restored_snap;
     return Status::ok();
 }
 
@@ -1366,6 +1429,12 @@ std::uint64_t ServerSync::dedup_cap_overflows() const { std::lock_guard<std::mut
 std::uint64_t ServerSync::cmd_read_stalls() const { std::lock_guard<std::mutex> g(mu_); return cmd_read_stalls_; }
 std::uint64_t ServerSync::sends_deferred() const { std::lock_guard<std::mutex> g(mu_); return sends_deferred_; }
 std::size_t ServerSync::outbox_bytes() const { std::lock_guard<std::mutex> g(mu_); return outbox_bytes_; }
+std::size_t ServerSync::outbox_frames() const {
+    std::lock_guard<std::mutex> g(mu_);
+    std::size_t n = 0;
+    for (const auto& [ch, q] : outbox_) n += q.size();
+    return n;
+}
 std::uint64_t ServerSync::links_dropped() const { std::lock_guard<std::mutex> g(mu_); return links_dropped_; }
 std::uint64_t ServerSync::executed_cmds() const { std::lock_guard<std::mutex> g(mu_); return executed_cmds_; }
 std::uint64_t ServerSync::deduped_cmds() const { std::lock_guard<std::mutex> g(mu_); return deduped_cmds_; }

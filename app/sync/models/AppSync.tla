@@ -25,7 +25,9 @@
      the wire-2 window is never sent (its batches step over them)
    - (QueueFull) the link's queues toward the window filling up (a large snapshot, a slow reader):
      the server's sends then wait in its outbox and it reads no commands, and the window's tick
-     must still read what the server sent while its own command send is refused
+     must still read what the server sent while its own command send is refused. A snapshot whose
+     bytes pass the outbox cap is admitted across drains and applied once (snapWire); its size
+     is not a drop. The model counts that one snapshot, not the byte split.
    - Liveness under fairness (FairSpec): with finitely many link drops, every command the window
      sends is answered and both windows' replicas converge on the store
 
@@ -531,7 +533,10 @@ OldApplyDelta ==
 ----------------------------------------------------------------------------
 \* The queues toward the window (QueueFull).
 
-\* ServerOptions::max_outbox_bytes, in replies: past it the server drops the link.
+\* ServerOptions::max_outbox_bytes, in replies. A snapshot past that cap is streamed: frames
+\* wait outside the outbox and are admitted as it drains (v1 src/sync/pacer.cpp streams a state
+\* past one frame, codec::kMaxDiffBytes, the same way) and that size does not drop the link.
+\* This model counts replies, not bytes.
 OutCap == 2
 
 \* The server reads no commands: it is stopped at one it cannot hold before the hello, or its
@@ -569,8 +574,9 @@ PeerHello ==
     /\ UNCHANGED <<winCmdVars, cmdWire, ackWire, srvCmdVars, durVars, storeVars, streamVars, badVars,
                    ctlVars, oldVars, qVars>>
 \* ServerSync reads sync.state (hellos, resync requests) only while none of its frames wait in the
-\* outbox, as it reads sync.cmd only while no acks wait; so a peer's hellos cannot pile snapshot on
-\* snapshot. Past max_outbox_bytes the link is dropped. Bugs: "no-state-gate" reads sync.state
+\* outbox and no snapshot is still being admitted, as it reads sync.cmd only while no acks wait;
+\* so a peer's hellos cannot pile snapshot on snapshot. A snapshot past the cap is streamed,
+\* not dropped. A further reply past the cap drops the link. Bugs: "no-state-gate" reads sync.state
 \* anyway (the cap still bounds the outbox); "unbounded-outbox" has neither gate nor cap; and
 \* "hello-seen-before-reply", the code before the outbox, had no gate either.
 SHello ==
