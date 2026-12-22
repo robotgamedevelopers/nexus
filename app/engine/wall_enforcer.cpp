@@ -1380,7 +1380,10 @@ Status PlatformWallEnforcer::build_job_policy(const jobs::WallSpec& spec,
 #endif
     collect_core_homes(out_pspec.core_root, out_pspec.login_home, canonical_clean(state_dir_), {},
                        out_pspec.caller_env, out_pspec.deny_dirs);
-    for (const std::string& wd : vault_wrap_dirs_) out_pspec.deny_dirs.push_back(wd);
+    for (const std::string& wd : vault_wrap_dirs_) {
+        out_pspec.deny_dirs.push_back(wd);
+        out_pspec.protected_dirs.push_back(wd);
+    }
     return validate_policy_paths(out_pspec, {});
 }
 
@@ -1477,7 +1480,10 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     collect_core_homes(pspec.core_root, pspec.login_home, canonical_clean(state_dir_),
                        !scfg.account_home.empty() ? canonical_clean(scfg.account_home) : std::string{},
                        pspec.caller_env, pspec.deny_dirs);
-    for (const std::string& wd : vault_wrap_dirs_) pspec.deny_dirs.push_back(wd);
+    for (const std::string& wd : vault_wrap_dirs_) {
+        pspec.deny_dirs.push_back(wd);
+        pspec.protected_dirs.push_back(wd);
+    }
     // The session's wall spec (lopts.wall, filled by start_driver from SessionConfig) says what the driver may
     // reach: outbound TCP on its net_tcp ports to any host (WallOptions' default is {"443"}, its provider's HTTPS;
     // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write (macOS only).

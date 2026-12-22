@@ -552,6 +552,29 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
         CHECK(contains_code(p_bad.refusals, "wall_floor_read"));
         CHECK(p_bad.linux_plan.seccomp_program.size() > 10);
 
+        // The vault's resolved wrap directory (spec.protected_dirs) is refused by the plan itself, and so is any
+        // directory holding it, even with no engine check in front (t-sp-later-vault).
+        {
+            const std::string wrap_parent = base + "/p_keys";
+            const std::string wrap_dir = wrap_parent + "/vault-wrap";
+            fs::create_directories(wrap_dir);
+            WallPolicySpec w = s;
+            w.extra_read_dirs = {sdk, wrap_parent};
+            CHECK(!contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+            w.protected_dirs = {wrap_dir};
+            for (const std::string& grant : {wrap_parent, wrap_dir, wrap_dir + "/in"}) {
+                if (grant == wrap_dir + "/in") fs::create_directories(grant);
+                w.extra_read_dirs = {sdk, grant};
+                CHECK(contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+                w.extra_read_dirs = {sdk};
+                w.extra_write_dirs = {grant};
+                CHECK(contains_code(build_plan(w, fake_linux).refusals, "wall_floor_write"));
+                w.extra_write_dirs.clear();
+            }
+            w.extra_read_dirs = {sdk};
+            CHECK(!contains_code(build_plan(w, fake_linux).refusals, "wall_floor_read"));
+        }
+
         // Child wall cannot widen outside parent's outer_write_dirs/outer_read_dirs.
         WallPolicySpec ch;
         ch.role = SeatRole::child;

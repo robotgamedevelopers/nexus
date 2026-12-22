@@ -170,6 +170,48 @@ void test_missing_wrapping_key_is_refused_never_regenerated() {
     CHECK(identity_equal(ra, a));
 }
 
+// The marker lost while seat keys are wrapped (a partial restore): refused, no new id or key, nothing written; a
+// pending marker over wrapped keys is refused the same way; the marker put back opens the same identities.
+void test_lost_marker_over_wrapped_keys_is_refused() {
+    const fs_std::path dir = fresh_dir("lostmarker");
+    const std::string root = (dir / "vault").string();
+    PqIdentity a, b;
+    make_unwrapped_vault(root, a, b);
+    auto store = std::make_shared<MemoryWrapKeyStore>();
+    {
+        VaultStore v(root, store);
+        CHECK_OK(v.load());
+    }
+    const std::string marker = read_bytes(wrap_marker_path(root));
+    WrapMarker m;
+    CHECK_OK(read_wrap_marker(root, m));
+    fs_std::remove(wrap_marker_path(root));
+    {
+        VaultStore v(root, store);
+        const Status s = v.load();
+        CHECK_REFUSED(s, ErrorCode::tampered_or_corrupt);
+        CHECK(contains(s.message, "wrap.nvmeta"));
+        CHECK(contains(s.fix, "restore"));
+    }
+    CHECK(!fs_std::exists(wrap_marker_path(root)));
+    CHECK(store->items.size() == 1 && store->adds == 1);
+    CHECK_OK(write_wrap_marker(root, WrapMarker{WrapMarker::State::pending, m.id, {}}));
+    {
+        VaultStore v(root, store);
+        CHECK_REFUSED(v.load(), ErrorCode::tampered_or_corrupt);
+    }
+    CHECK(store->adds == 1);
+    {
+        std::ofstream out(wrap_marker_path(root), std::ios::binary | std::ios::trunc);
+        out << marker;
+    }
+    VaultStore back(root, store);
+    CHECK_OK(back.load());
+    PqIdentity ra;
+    CHECK_OK(back.load_local_identity("alpha", ra));
+    CHECK(identity_equal(ra, a));
+}
+
 // A wrong key under the vault's id, or a store that cannot be read: refused, nothing written.
 void test_wrong_key_and_unreadable_store_are_refused() {
     const fs_std::path dir = fresh_dir("wrong");
@@ -419,6 +461,30 @@ void test_file_store() {
     CHECK(::chmod(fs_store.where(id).c_str(), 0644) == 0);
     CHECK(fs_store.read(id, got, why) == WrapRead::failed);
 #endif
+    // Never written over even when the file appears between any check and the write (another writer racing):
+    // the hook plants a file at the final name just before the key is put in place; add refuses, and the planted
+    // bytes stay as they were, with no temporary file left behind.
+    {
+        std::string id2;
+        CHECK_OK(new_wrap_id(id2));
+        const std::string target = fs_store.where(id2);
+        fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path == target) {
+                std::ofstream planted(target, std::ios::binary);
+                planted << "planted";
+            }
+            return Status::success();
+        });
+        CHECK(!fs_store.add(id2, key, why));
+        fs::set_fault_hook_for_test({});
+        CHECK(contains(why, "not written over"));
+        CHECK(read_bytes(target) == "planted");
+        int leftovers = 0;
+        for (const auto& entry : fs_std::directory_iterator(fs_store.dir())) {
+            leftovers += entry.path().filename().string().find(".new") != std::string::npos ? 1 : 0;
+        }
+        CHECK(leftovers == 0);
+    }
     // And the whole pass over a file store beside the vault.
     auto file_store = std::make_shared<FileWrapKeyStore>((dir / "state-vault-wrap").string());
     VaultStore v((dir / "state" / "vault").string(), file_store);
@@ -533,6 +599,7 @@ int main() {
     test_first_open_migrates_plaintext_keys();
     test_missing_wrapping_key_is_refused_never_regenerated();
     test_wrong_key_and_unreadable_store_are_refused();
+    test_lost_marker_over_wrapped_keys_is_refused();
     test_unwrapped_open_of_wrapped_vault_refuses();
     test_wrapped_key_is_bound_to_its_seat();
     test_crash_at_each_step_resumes();

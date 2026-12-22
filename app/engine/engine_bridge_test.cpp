@@ -15,7 +15,11 @@
 #include <cerrno>
 #include <csignal>
 #include <pwd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 #include <thread>
 #include <unistd.h>
 #endif
@@ -293,6 +297,16 @@ int main() {
     ::chmod(fake_tool.c_str(), 0755);
 
     CHECK(check_l6_handover(state_dir / "l6-swap"));
+#if !defined(_WIN32)
+    // The L6 server side turned core files off for this process (app/engine/no_core_dumps.h; t-sp-later-vault).
+    {
+        struct rlimit core {};
+        CHECK(::getrlimit(RLIMIT_CORE, &core) == 0 && core.rlim_cur == 0 && core.rlim_max == 0);
+#if defined(__linux__)
+        CHECK(::prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0);
+#endif
+    }
+#endif
 
     // Failure after acquiring the store lock must release it on return.
     {

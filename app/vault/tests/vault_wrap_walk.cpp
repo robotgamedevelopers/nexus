@@ -173,6 +173,7 @@ int main(int argc, char** argv) {
     walk::Random rnd(args.seed);
     bool s3_made = false;
     bool ever_opened = false;
+    std::string saved_marker; // a marker file the environment took away
     int failures = 0;
 
     auto begin = [&]() {
@@ -194,7 +195,8 @@ int main(int argc, char** argv) {
         } else if (w.crashed) {
             w.phase = "closed";
             w.record("close");
-        } else if (s.code == ErrorCode::missing_key || s.code == ErrorCode::registry_drift) {
+        } else if (s.code == ErrorCode::missing_key || s.code == ErrorCode::registry_drift ||
+                   s.code == ErrorCode::tampered_or_corrupt) {
             w.phase = "refused";
             w.record("refused");
         } else {
@@ -209,7 +211,23 @@ int main(int argc, char** argv) {
     const std::size_t want = static_cast<std::size_t>(args.steps) + 1;
     for (int pass = 0; w.records.size() < want && failures == 0 && pass < args.steps * 50; ++pass) {
         const bool active = w.marker_state(m) == "active";
-        const unsigned pick = rnd.below(10);
+        const unsigned pick = rnd.below(12);
+        // The environment takes the marker file away while the server is down, or puts it back.
+        if (pick == 10 && active && w.phase == "closed" && ever_opened) {  // seat keys are wrapped by then
+            saved_marker = read_all(wrap_marker_path(w.root.string()));
+            fs_std::remove(wrap_marker_path(w.root.string()), ec);
+            w.record("losemarker");
+            continue;
+        }
+        if (pick == 11 && !saved_marker.empty() && w.marker_state(m) == "absent" &&
+            (w.phase == "closed" || w.phase == "refused")) {
+            std::ofstream out(wrap_marker_path(w.root.string()), std::ios::binary | std::ios::trunc);
+            out << saved_marker;
+            out.close();
+            saved_marker.clear();
+            w.record("restoremarker");
+            continue;
+        }
         // The regenerate fault needs a refusal for a missing key: lose the key once, early.
         const bool force_lose = w.fault == "regenerate" && !w.fault_done && active &&
                                 w.store->items.count(m.id) != 0 && w.phase != "opening";

@@ -1061,11 +1061,21 @@ Status verify_v2_stores_equivalence(const V1World& expected, const HandoverOptio
     }
     (void)store->close();
 
-    if (!expected.secrets.empty()) {
+    // The vault is checked whether or not v1 had any secret: every staged seat opens, under the server's wrapping
+    // key, and the open finds no plaintext seat key left.
+    {
         std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store;
         if (Status ws = handover_wrap_store(opts, wrap_store); !ws.ok()) return ws;
         nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault", wrap_store);
         if (!vault.load().ok()) return Status::Corrupt("A3 VaultStore::load failed");
+        if (!vault.wraps_seat_keys()) return Status::Corrupt("A3 vault seat keys are not wrapped");
+        std::vector<std::string> seats{"server"};
+        for (const V1Ai& ai : expected.registry.ais) seats.push_back(ai.name);
+        for (const std::string& seat : seats) {
+            nexus::app::vault::PqIdentity id;
+            if (vault.find_seat(seat) == nullptr || !vault.load_local_identity(seat, id).ok())
+                return Status::Corrupt("missing or unreadable PQ identity for " + seat);
+        }
         for (const V1SecretFile& sec : expected.secrets) {
             const std::string seat = resolve_seat_for_account(expected.registry, sec.account);
             const std::string key_name = canonical_vault_secret_name(sec.account, sec.what);

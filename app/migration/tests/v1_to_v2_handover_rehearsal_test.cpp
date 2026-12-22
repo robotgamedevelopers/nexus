@@ -1028,6 +1028,17 @@ void run_functional_rehearsal_for_host(HostKind host) {
     }
     CHECK(parity.ok());
     check_vault_keys_wrapped(fx.opts.v2_root_dir, fx.opts.v2_root_dir + "-vault-wrap");
+    // The vault is verified even when v1 had no secret: a seat key gone from the staged vault fails parity.
+    {
+        V1World no_secrets = expected_commit_world;
+        no_secrets.secrets.clear();
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        const std::string key = fx.opts.v2_root_dir + "/vault/keys/server.nxkey";
+        fs::rename(key, key + ".aside");
+        CHECK(!HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+        fs::rename(key + ".aside", key);
+        CHECK(HandoverEngine::verify_v2_parity(no_secrets, fx.opts).ok());
+    }
 
     // Verify staged v2 service unit contents
     {

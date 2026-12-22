@@ -8,7 +8,8 @@
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
-#include "app/vault/include/nexus/vault/wrap_platform.h"
+#include "app/engine/server_wrap_store.h"
+#include "app/engine/no_core_dumps.h"
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
@@ -5700,6 +5701,10 @@ int run_unified_l6_side(
         return static_cast<int>(Code::invalid);
     }
 
+    // No core file holds the vault's keys or any secret this process has (no_core_dumps.h; v1's src/no_core.h).
+    if (!no_core_dumps()) {
+        std::fprintf(stderr, "nexus: core dumps could not be turned off: %s\n", std::strerror(errno));
+    }
     EngineConfig cfg = in_cfg;
     if (const auto* fold = std::getenv("NEXUS_FOLD_PEER_TALK"); fold && std::string_view(fold) == "1")
         cfg.fold_peer_talk = true;
@@ -5738,9 +5743,8 @@ int run_unified_l6_side(
             write_opt_error(options, "nexus_app_run_server: " + rs.what);
             return static_cast<int>(rs.code);
         }
-        if (!cfg.vault_wrap_store) {
-            if (const vault::Status ws = vault::make_server_wrap_key_store(cfg.state_dir, cfg.vault_wrap_store);
-                !ws.ok()) {
+        {
+            if (const vault::Status ws = give_server_wrap_store(cfg); !ws.ok()) {
                 write_opt_error(options, "nexus_app_run_server: " + ws.format());
                 return static_cast<int>(Code::invalid);
             }
@@ -6620,6 +6624,11 @@ core::platform::Status run_unified_cutover(
             pcfg.state_dir = v2_root_dir + "/cutover_probe_engine";
             pcfg.repo_root = cfg.repo_root;
             pcfg.day1_bridge_nova_clis = true;
+            // The probe's vault holds a server seat key too: wrapped, as the server's would be.
+            if (const vault::Status ws = give_server_wrap_store(pcfg); !ws.ok()) {
+                failure_reason = "cutover probe engine: " + ws.format();
+                return false;
+            }
             UnifiedServerEngine peng(pcfg);
             if (const auto st = peng.open(false); !st.ok()) {
                 failure_reason = st.what;

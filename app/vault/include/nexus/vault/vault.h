@@ -173,6 +173,7 @@ private:
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
     void record_audit(AuditEvent ev);
     Status open_wrap();
+    std::vector<std::string> seat_key_files() const; // seats with a keys/<seat>.nxkey, sorted
     Status to_seat_key_file(std::string_view seat, std::string& encoded) const;
     Status from_seat_key_file(std::string_view seat, SecretBytes& file_bytes) const;
 

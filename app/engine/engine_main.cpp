@@ -2,7 +2,8 @@
 #include "app/engine/engine.h"
 #include "app/migration/importer.h"
 #include "app/runtime/loader.h"
-#include "app/vault/include/nexus/vault/wrap_platform.h"
+#include "app/engine/server_wrap_store.h"
+#include "app/engine/no_core_dumps.h"
 
 #include <charconv>
 #include <iostream>
@@ -31,6 +32,10 @@ int main(int argc, char** argv) {
         }
     }
 #endif
+    // No core file holds the vault's keys or any secret this process has (app/engine/no_core_dumps.h).
+    if (!no_core_dumps()) {
+        std::fprintf(stderr, "nexus-engine: core dumps could not be turned off: errno %d\n", errno);
+    }
 
     if (argc < 2) {
         std::fprintf(stderr,
@@ -133,9 +138,8 @@ int main(int argc, char** argv) {
         std::error_code ec_clean;
         if (ephemeral_state) std::filesystem::remove_all(cfg.state_dir, ec_clean);
         // A check of a kept state dir opens its vault as the server does, with the seat keys' wrapping key.
-        if (!ephemeral_state && !cfg.vault_wrap_store) {
-            if (const auto ws = nexus::app::vault::make_server_wrap_key_store(cfg.state_dir, cfg.vault_wrap_store);
-                !ws.ok()) {
+        if (!ephemeral_state) {
+            if (const auto ws = give_server_wrap_store(cfg); !ws.ok()) {
                 std::fprintf(stderr, "nexus-engine self-check failed: %s\n", ws.format().c_str());
                 return 1;
             }
@@ -197,6 +201,11 @@ int main(int argc, char** argv) {
             cfg.allow_window_prompt = [sid = connection.text_session](const auto& id, const auto&) {
                 return sid == id;
             };
+        }
+        // Its vault is the server's: seat keys wrapped under the server's key, never written in plaintext.
+        if (const auto ws = give_server_wrap_store(cfg); !ws.ok()) {
+            std::fprintf(stderr, "nexus-engine ssp-server: %s\n", ws.format().c_str());
+            return 1;
         }
         UnifiedServerEngine eng(cfg);
         if (const auto st = eng.open(false); !st.ok()) {
