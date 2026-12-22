@@ -143,9 +143,13 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(window)
     add_subdirectory(starlark)
     # The Prax window (row 4.3): v1's window carried into v2, over Prax at v1's pin (app/window_prax/CMakeLists.txt).
+    # Prax builds with Clang only (its headers use Clang's builtins, such as __is_trivially_destructible, which GCC 15
+    # does not have), as v1's window always did: built with Clang and AppleClang, and left out of a GCC build.
     option(NEXUS_WINDOW_PRAX "Build the Prax window layer (app/window_prax), which fetches Prax" ON)
-    if(NEXUS_WINDOW_PRAX)
+    if(NEXUS_WINDOW_PRAX AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         add_subdirectory(window_prax)
+    elseif(NEXUS_WINDOW_PRAX)
+        message(STATUS "nexus: the Prax window layer (app/window_prax) is left out: Prax builds with Clang only")
     endif()
     add_subdirectory(ui_kit)
     add_subdirectory(migration)

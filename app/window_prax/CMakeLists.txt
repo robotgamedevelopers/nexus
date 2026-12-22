@@ -42,6 +42,13 @@ target_compile_options(nexus_app_window_prax PRIVATE ${window_prax_warnings})
 target_link_libraries(nexus_app_window_prax PRIVATE
     prax::studio_kit prax::ui prax::layout prax::text prax::text_select prax::font prax::font_select
     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::app prax::core_cpp)
+# Prax builds Release with LTO (its CMakeLists.txt), so its static libraries hold LLVM bitcode, which GNU ld cannot read:
+# on Linux, what links this layer links with lld, as v1's Linux window did (CMakeLists.txt, "Clang on Linux links with
+# lld").
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    find_program(NEXUS_WINDOW_PRAX_LLD NAMES ld.lld REQUIRED)
+    target_link_options(nexus_app_window_prax INTERFACE -fuse-ld=lld)
+endif()
 if(NEXUS_PRAX_PIN STREQUAL "main")
     target_compile_definitions(nexus_app_window_prax PRIVATE NEXUS_PRAX_UPSTREAM=1)
 endif()

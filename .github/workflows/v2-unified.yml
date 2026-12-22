@@ -188,8 +188,9 @@ jobs:
           #  - the engine's desktop path on macOS's own processes, sockets and files: the shared tests named below.
           #    app_engine_desktop_non_admin_first_turn_test is among them so the Mac, where the Seatbelt wrapper runs,
           #    checks that a non-admin Claude launch is wrapped and carries its permission bypass only then (row 1.13).
+          #    app_window_prax_test and app_window_prax_calls_prax: the Prax window (row 4.3) with the Mac's fonts.
           mac_only='macos_.*|core_apple_.*|core_macos_.*'
-          mac_shared='app_wall_test|app_engine_wall_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test'
+          mac_shared='app_wall_test|app_engine_wall_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|app_window_prax_test|app_window_prax_calls_prax|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test'
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             -R "^($mac_only|$mac_shared)$"
 
