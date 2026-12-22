@@ -137,7 +137,7 @@ jobs:
       - name: The stale-toolset guard, as planted
         run: |
           & ./.github/msvc-stale-build-dir.ps1 -SelfTest
-      - name: Build core alone, with its checks
+      - name: The runner's build directory for core
         env:
           COMPILER: ${{ matrix.compiler }}
         run: |
@@ -156,6 +156,24 @@ jobs:
           }
           & ./.github/msvc-stale-build-dir.ps1 $dir
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          "CORE_BUILD=$dir" >> $env:GITHUB_ENV
+      # The runner's one checkout is shared by every Windows leg, each checking out its own part of the tree: app-store,
+      # app-bus, app-vault and the rest leave core out, so the next core job's checkout writes all of core again, new,
+      # and MSBuild compiled all of it (100 files, 70-80 s; the leg cut at 2 minutes on 2026-12-22, #2198, #2211). The
+      # sources get back the times this directory last saw them with; only what changed since is newer
+      # (.github/source-times.sh own).
+      - name: Source times
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="${CORE_BUILD//\\//}"
+          bash .github/source-times.sh own "$build/.nexus-ci-times"
+      - name: Build core alone, with its checks
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = $env:CORE_BUILD
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S core -B $dir -A x64 -DNEXUS_CORE_TESTS=ON @toolset
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
@@ -163,7 +181,6 @@ jobs:
           foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib', 'nexus_core_bearssl.lib', 'nexus_core_monocypher.lib', 'nexus_core_pqclean.lib', 'nexus_core_crypto.lib', 'nexus_core_link.lib', 'nexus_core_held.lib', 'nexus_core_schema.lib', 'nexus_core_interface.lib', 'nexus_core_supervisor.lib', 'nexus_core_window.lib', 'nexus_core_rescue_font.lib', 'nexus_core_rescue.lib', 'nexus_core_daemon.lib', 'core.exe', 'nexus_core_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
-          "CORE_BUILD=$dir" >> $env:GITHUB_ENV
       - name: Core's tests
         run: |
           & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
