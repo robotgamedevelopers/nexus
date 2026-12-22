@@ -42,8 +42,8 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/composer_checkpoint.h=3"
     # UnifiedServerEngine::wait_for_async_wakeup header declaration (x1).
     "app/engine/engine.h=1"
-    # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
-    "app/engine/engine.cpp=11"
+    # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side's idle wait between loop turns, wait_for_seat_or_async_wakeup's bounded async slices (x2, <=2ms, row 1.3; it replaced the outer loop's one wait_for_async_wakeup), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
+    "app/engine/engine.cpp=12"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
     # Event-loop wakeup multiplexer ::poll on non-blocking per-seat MCP listeners/streams (wait_for_io, <=5ms).
