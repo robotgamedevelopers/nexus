@@ -187,14 +187,18 @@ int main() {
         return 11;
     }
 
-    // Refused place-app calls BEFORE any successful place-app on root1 MUST NOT create supervisor.lock or record slots!
+    // Refused place-app calls (including empty app binary) BEFORE any successful place-app on root1
+    // MUST NOT create supervisor.lock, record slots, ballast, or apps/!
+    const std::string empty_app = (base / "empty_app.bin").string();
+    if (!plat::durable_replace(empty_app, "", 0).ok()) return 12;
     if (run_verb({"place-app", "--root", root1, "--app", fake_app}, &out_s, &err_s) == 0 ||
         run_verb({"place-app", "--root", root1, "--app", fake_app, "--sign-seeds", seeds_b}, &out_s, &err_s) == 0 ||
-        run_verb({"place-app", "--root", root1, "--app", fake_app, "--signature", "NXSIG1 key-a deadbeef deadbeef"}, &out_s, &err_s) == 0) {
-        std::fprintf(stderr, "H8 FAIL: place-app accepted unsigned, untrusted, or malformed signature\n");
+        run_verb({"place-app", "--root", root1, "--app", fake_app, "--signature", "NXSIG1 key-a deadbeef deadbeef"}, &out_s, &err_s) == 0 ||
+        run_verb({"place-app", "--root", root1, "--app", empty_app, "--sign-seeds", seeds_a}, &out_s, &err_s) == 0) {
+        std::fprintf(stderr, "H8 FAIL: place-app accepted unsigned, untrusted, malformed signature, or empty app\n");
         return 12;
     }
-    for (const char* forbidden : {"/supervisor.lock", "/record.slot.a", "/record.slot.b", "/record.ballast", "/apps"}) {
+    for (const char* forbidden : {"/supervisor.lock", "/record.slot.a", "/record.slot.b", "/ballast", "/apps"}) {
         if (fs::exists(root1 + forbidden)) {
             std::fprintf(stderr, "H8 FAIL: refused place-app created %s%s\n", root1.c_str(), forbidden);
             return 12;
@@ -250,7 +254,8 @@ int main() {
     if (run_verb({"trust-key", "--root", root1, "--key-file", keys_b_file, "--replace"}, &out_s, &err_s) != 0 ||
         out_s.find("old_sha256=" + fp_a_from_trust) == std::string::npos ||
         out_s.find("new_sha256=") == std::string::npos ||
-        out_s.find("last-good recovery will fail") == std::string::npos) {
+        out_s.find("last-good recovery will fail") == std::string::npos ||
+        out_s.find("core shun <ROOT> clear <ID>") == std::string::npos) {
         std::fprintf(stderr, "H8 FAIL: trust-key --replace failed or missed fingerprints (out=%s err=%s)\n", out_s.c_str(), err_s.c_str());
         return 15;
     }
@@ -324,12 +329,48 @@ int main() {
         return 20;
     }
 
-    // 7. Verify --replace warning and trusted_keys.log append on root1.
+    // 7. Verify --replace intent-then-committed audit entries in trusted_keys.log on root1,
+    //    AND verify B1: a regular read-only trusted_keys.log (passing the regular-file pre-check and failing inside
+    //    append_audit_line_durable) fails closed BEFORE touching trusted_keys!
     std::string log_text;
-    if (!plat::read_file(root1 + "/trusted_keys.log", 65536, log_text).ok() ||
-        log_text.find("replace old_sha256=" + fp_a_from_trust + " new_sha256=") == std::string::npos) {
-        std::fprintf(stderr, "H8 FAIL: trusted_keys.log missing canonical replace entry (log=%s)\n", log_text.c_str());
+    if (!plat::read_file(root1 + "/trusted_keys.log", 65536, log_text).ok()) {
+        std::fprintf(stderr, "H8 FAIL: could not read trusted_keys.log\n");
         return 21;
+    }
+    const std::size_t pos_intent = log_text.find("replace-intent old_sha256=" + fp_a_from_trust + " new_sha256=");
+    const std::size_t pos_committed = log_text.find("replace-committed old_sha256=" + fp_a_from_trust + " new_sha256=");
+    if (pos_intent == std::string::npos || pos_committed == std::string::npos || pos_intent >= pos_committed) {
+        std::fprintf(stderr, "H8 FAIL: trusted_keys.log missing ordered replace-intent/replace-committed entries (log=%s)\n",
+                     log_text.c_str());
+        return 21;
+    }
+    bool test_readonly_log = true;
+#if !defined(_WIN32)
+    if (::geteuid() == 0) test_readonly_log = false;
+#endif
+    if (test_readonly_log) {
+        const std::string ro_log_root = (base / "ro_log_root").string();
+        if (run_verb({"trust-key", "--root", ro_log_root, "--key-file", keys_a_file}, &out_s, &err_s) != 0) return 21;
+        const std::string ro_log_path = ro_log_root + "/trusted_keys.log";
+        const std::string seed_log = "# existing regular audit log\n";
+        if (!plat::durable_replace(ro_log_path, seed_log.data(), seed_log.size()).ok()) return 21;
+        fs::permissions(ro_log_path, fs::perms::owner_read, fs::perm_options::replace, ec);
+        if (ec) {
+            std::fprintf(stderr, "H8 FAIL: could not mark trusted_keys.log read-only: %s\n", ec.message().c_str());
+            return 21;
+        }
+        const int rc_ro = run_verb({"trust-key", "--root", ro_log_root, "--key-file", keys_b_file, "--replace"}, &out_s, &err_s);
+        fs::permissions(ro_log_path, fs::perms::owner_all, fs::perm_options::replace, ec);
+        if (rc_ro == 0 || err_s.find("trusted_keys.log") == std::string::npos) {
+            std::fprintf(stderr, "H8 FAIL: --replace succeeded despite read-only 0400 trusted_keys.log (rc=%d err=%s)\n",
+                         rc_ro, err_s.c_str());
+            return 21;
+        }
+        std::string ro_tk_after;
+        if (!plat::read_file(ro_log_root + "/trusted_keys", 4096, ro_tk_after).ok() || ro_tk_after != tk_a) {
+            std::fprintf(stderr, "H8 FAIL: failed --replace on 0400 trusted_keys.log mutated trusted_keys!\n");
+            return 21;
+        }
     }
 
     // 8. keygen refuses overwrite without --force, enforces strict pq_sign key_id rules, and allows overwrite with --force.

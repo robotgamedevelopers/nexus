@@ -644,19 +644,40 @@ Status install_trusted_keys_file(const std::string& root, const std::string& key
         return s;
     }
     if (out_fp) *out_fp = new_fp;
-    if (Status s = platform::durable_replace(root + "/trusted_keys", text.data(), text.size()); !s.ok()) return s;
+    const std::string dst = root + "/trusted_keys";
+    const std::string log_path = root + "/trusted_keys.log";
     if (replacing) {
-        const std::string log_line = "replace old_sha256=" + old_fp + " new_sha256=" + new_fp + "\n";
-        if (Status s = append_audit_line_durable(root + "/trusted_keys.log", log_line); !s.ok()) {
-            (void)platform::durable_replace(root + "/trusted_keys", old_text.data(), old_text.size());
+        const std::string intent_line =
+            "replace-intent old_sha256=" + old_fp + " new_sha256=" + new_fp + "\n";
+        if (Status s = append_audit_line_durable(log_path, intent_line); !s.ok()) {
             return {s.code, s.os_error, "refusing --replace: failed to append trusted_keys.log: " + s.what};
         }
+        if (Status s = platform::durable_replace(dst, text.data(), text.size()); !s.ok()) {
+            const std::string fail_line =
+                "replace-failed old_sha256=" + old_fp + " new_sha256=" + new_fp + " (old keys remain pinned)\n";
+            (void)append_audit_line_durable(log_path, fail_line);
+            return {s.code, s.os_error,
+                    "replace trusted_keys failed (old_sha256=" + old_fp + " remains pinned): " + s.what};
+        }
+        const std::string committed_line =
+            "replace-committed old_sha256=" + old_fp + " new_sha256=" + new_fp + "\n";
+        const Status commit_st = append_audit_line_durable(log_path, committed_line);
         if (out) {
             std::fprintf(out, "replaced trusted_keys: old_sha256=%s new_sha256=%s\n", old_fp.c_str(), new_fp.c_str());
-            std::fprintf(out, "warning: existing signed builds will stop verifying (and last-good recovery will fail) until re-signed with the new key\n");
+            if (!commit_st.ok()) {
+                std::fprintf(out,
+                             "warning: new_sha256=%s IS pinned on disk (replace-intent recorded), "
+                             "but replace-committed audit append failed: %s\n",
+                             new_fp.c_str(), commit_st.what.c_str());
+            }
+            std::fprintf(out,
+                         "warning: existing signed builds will stop verifying (and last-good recovery will fail) "
+                         "until re-signed with the new key; if a build failed and was shunned, also run "
+                         "`core shun <ROOT> clear <ID>`\n");
         }
+        return Status{};
     }
-    return Status{};
+    return platform::durable_replace(dst, text.data(), text.size());
 }
 
 std::string resolve_home_dir() {
@@ -689,6 +710,9 @@ Status prepare_and_verify_app_pkg(const std::string& app_lib, const std::string&
     out_pkg.signature = app_sig;
     if (Status s = platform::read_file(app_lib, std::size_t(256) << 20, out_pkg.server_bytes); !s.ok()) {
         return {s.code, s.os_error, "read app: " + s.what};
+    }
+    if (out_pkg.server_bytes.empty()) {
+        return {Code::invalid, 0, "place package: empty app binary"};
     }
     out_pkg.window_bytes = out_pkg.server_bytes;
     if (!sign_seeds.empty()) {
