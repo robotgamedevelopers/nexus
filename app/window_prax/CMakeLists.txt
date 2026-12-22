@@ -8,6 +8,14 @@
 # window, Vulkan and X11 or Wayland backends are left out; fonts are the system's (fontconfig on Linux, CoreText on
 # macOS).
 
+# Prax runs on macOS 26 or newer (its CMakeLists.txt refuses an older deployment target), as v1's window always has (v1's
+# CMakeLists.txt: CMAKE_OSX_DEPLOYMENT_TARGET 26.0). The rest of v2 keeps its own floor (13.0, CMakeLists.txt); only
+# this directory, Prax's and what is built from them (the Prax window layer, and the window role's module, which v2's
+# application module loads only on a Mac that can run it) take 26.0.
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0)
+endif()
+
 if(NOT TARGET prax::studio_kit)
     set(PR_CHARSET_LEGACY OFF CACHE BOOL "" FORCE)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
