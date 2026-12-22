@@ -7,10 +7,16 @@
 # ctest TIMEOUT on a model check). .github/nightly-no-limit-check.sh refuses a change that breaks any of these; ci.yml
 # runs it on every pull request.
 name: nightly
+run-name: ${{ inputs.nexus_nightly && format('nexus-nightly {0}', inputs.nexus_nightly) || 'nightly' }}
 
+# Dispatched only, as on main. No `schedule:`: GitHub delivered the schedule event 6 to 16 hours late, and the runners'
+# job-started hook (nova-ci-rules, nightly-deadline) refuses a nightly outside 01:00-07:00 America/New_York, so a
+# scheduled run is refused red, and one that arrived on time would be a second nightly. The nexus server's nightly
+# dispatcher starts the night's run inside that window, on main and on v2, with `nexus_nightly` set to its marker
+# (<the window's 01:00 in Unix seconds>-<attempt>-<16 hex>). The hook reads that input: with a valid marker the run is
+# the night's nightly, every job is held to 07:00 Eastern by its watchdog, and the jobs marked by hand only below are
+# left out; without one it is a run by hand.
 on:
-  schedule:
-    - cron: "17 9 * * *"
   # By hand: every job, or only the jobs `only` names (space-separated job ids), to prove a fix to one job without
   # starting the whole nightly: gh workflow run nightly.yml --ref main -f only=python-native
   workflow_dispatch:
@@ -19,11 +25,15 @@ on:
         description: the job ids to run, space-separated (empty runs every job)
         type: string
         default: ""
+      nexus_nightly:
+        description: the nightly dispatcher's marker (empty for a run by hand)
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
-# Every run has a group of its own (its run id), the scheduled ones too. One group for every scheduled run wedged the
+# Every run has a group of its own (its run id). One group for every scheduled run wedged the
 # nightly: a group holds one running and one waiting run, so while 2026-12-04's model-large ran for 3.3 days no later
 # night could start, and each newer waiting run cancelled the one before it (the v2 review, build-ci-provenance C2).
 # What bounds the load is the nightly runners themselves: each runs one job at a time, so runs that overlap queue job
@@ -168,8 +178,8 @@ jobs:
   # option is ON, so nothing registered under a layer's models/ is left out, and core's trace checks run seeds 1..40
   # (NEXUS_CORE_TRACE_SEEDS), not a 3-seed sample. No time limit: NEXUS_TLC_UNCAPPED=ON (cmake/no_test_timeouts.cmake
   # takes every TIMEOUT off). On the nexus-pr runners, which take a dispatch on any branch: the nexus-nightly group
-  # admits only nightly.yml on main, and until v2 is the default branch this job runs by dispatch on v2
-  # (gh workflow run nightly.yml --ref v2 -f only="v2-models v2-nightly-tier v2-nightly-windows").
+  # admits only nightly.yml on main. The nexus server's nightly dispatcher runs this file on v2 every night; by hand:
+  # gh workflow run nightly.yml --ref v2 -f only="v2-models v2-nightly-tier v2-nightly-windows v2-carries-main".
   v2-models:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-models '))
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -311,8 +321,8 @@ jobs:
   # one that is not fails here by name (.github/v1-releases-merged.sh; its planted cases run in ci.yml's runners job).
   # The checkout's own fetch is all it reads: fetch-depth 0 brings every branch (origin/main) and fetch-tags every tag;
   # nothing else is fetched and no credential is used. On the nexus-pr runners, which take a dispatch on any branch (the
-  # nexus-nightly group admits only nightly.yml on main): it runs when this workflow runs on v2, by dispatch
-  # (gh workflow run nightly.yml --ref v2 -f only=v2-carries-main), and on the schedule once v2 is the default branch.
+  # nexus-nightly group admits only nightly.yml on main): it runs when this workflow runs on v2, from the nexus server's
+  # nightly dispatcher every night, or by hand (gh workflow run nightly.yml --ref v2 -f only=v2-carries-main).
   v2-carries-main:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-carries-main '))
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -405,7 +415,7 @@ jobs:
   # job in this file (watch-speech, wsl2-*, windows-*, claude-driver-wall-wsl2, tailscale-windows) runs by
   # hand only (workflow_dispatch) until Nexus is feature complete on macOS (docs/ci-tiers.md "Parked platforms").
   watch-speech:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' watch-speech '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' watch-speech '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -435,7 +445,7 @@ jobs:
   # and socat), all but the window. The first step refuses to run anywhere but WSL2.
   # Caches as ci.yml's build-linux's, under ~/.cache/nexus-ci inside the distro.
   wsl2-functional:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-functional '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-functional '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
     env:
@@ -521,7 +531,7 @@ jobs:
   # The Claude driver's token wall inside captain's WSL2 (claude-driver-wall-linux below runs it on the fleet's Ubuntu
   # benches).
   claude-driver-wall-wsl2:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-wsl2 '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-wsl2 '))
     strategy:
       fail-fast: false
       matrix:
@@ -633,7 +643,7 @@ jobs:
   # (captain's Windows side) as windows.yml's windows job builds them (.github/actions/windows-build, the runner's own build
   # directory; no limit here).
   windows-wsl2-test:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-wsl2-test '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-wsl2-test '))
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 7200
     defaults:
@@ -669,7 +679,7 @@ jobs:
   # WSL2 runners, through WSL interop, which starts it on Windows as the user whose WSL2 distribution that is. It cannot
   # run in the windows job: those runners run as NETWORK SERVICE, which has no WSL2 distribution.
   wsl2-terminal:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-terminal '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-terminal '))
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
@@ -707,7 +717,7 @@ jobs:
   # under /tmp (--local, no ssh) and keeps mosh's session to it; the test ensures ada's session, sends a prompt and
   # reads it and ada's reply back from the server's state, then queues six and finds each once.
   wsl2-link:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-link '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-link '))
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
@@ -806,7 +816,7 @@ jobs:
   # The Tailscale shim on Windows (tailscale-windows.yml), with no time limit, on captain's Windows runners: no
   # per-commit workflow calls it (docs/tailscale.md), so it runs here, in the runner's own key directory.
   tailscale-windows:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' tailscale-windows '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' tailscale-windows '))
     uses: ./.github/workflows/tailscale-windows.yml
     permissions:
       contents: read
@@ -1615,7 +1625,7 @@ jobs:
   # Windows, as windows.yml's windows job builds it, on a fleet Windows runner: the unit tests too slow for a pull request. The WSL2
   # terminal test needs a WSL2 distribution: wsl2-terminal runs it inside captain's.
   windows-nightly:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-nightly '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-nightly '))
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 7200
     defaults:
