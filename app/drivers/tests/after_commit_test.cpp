@@ -73,6 +73,12 @@ public:
     }
 };
 
+// The library as shipped starts a Mock driver only for the admin seat (sessions.cpp start_driver): every made-up AI
+// here is admin, which changes only that start decision, not the turn, steer, credits or commit paths checked here.
+void admin_only(DriverSessionManager& mgr) {
+    mgr.set_admin_authority([](const std::string&) { return true; });
+}
+
 SessionConfig made_up_config(const std::string& id, Harness harness, const std::string& account) {
     SessionConfig cfg;
     cfg.session_id = id;
@@ -100,6 +106,7 @@ void preempt_yield_write_fails() {
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(DriverSessionManager::open(*store, host, "srv-ac", "/nx-after-commit", mgr).is_ok());
     mgr->set_wall_wrapper(pass_through_wall);
+    admin_only(*mgr);
     CHECK(mgr->create_or_update_session(made_up_config("agy", Harness::Antigravity, "")).is_ok());
     std::uint64_t turn = 0;
     CHECK(mgr->submit_prompt("agy", "made-up first prompt", &turn, false, 1).is_ok() && turn != 0);
@@ -141,6 +148,7 @@ void refused_account_release() {
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(DriverSessionManager::open(*store, host, "srv-ac", "/nx-after-commit", mgr).is_ok());
     mgr->set_wall_wrapper(pass_through_wall);
+    admin_only(*mgr);
     const std::string account = "made-up-shared-account";
     CHECK(mgr->create_or_update_session(made_up_config("sib1", Harness::Mock, account)).is_ok());
     CHECK(mgr->create_or_update_session(made_up_config("sib2", Harness::Mock, account)).is_ok());
@@ -198,6 +206,7 @@ void turn_end_undo_is_exact() {
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(DriverSessionManager::open(*store, host, "srv-ac", "/nx-after-commit", mgr).is_ok());
     mgr->set_wall_wrapper(pass_through_wall);
+    admin_only(*mgr);
     CHECK(mgr->create_or_update_session(made_up_config("undo", Harness::Mock, "made-up-account")).is_ok());
     std::uint64_t turn = 0;
     CHECK(mgr->submit_prompt("undo", "made-up prompt", &turn, false, 1).is_ok() && turn != 0);
