@@ -275,7 +275,12 @@ fn cmd_test(root: &Path, max_ms: Option<u128>) -> Result<()> {
         while runs.iter().all(|&ms| ms > limit) && runs.len() < TIME_LIMIT_RUNS {
             let (_, again_ran, again_failed, again_ms) = load_and_test(root, false)?;
             ensure!(
-                again_failed == 0 && again_ran == ran,
+                again_ran == ran,
+                "run {} of load + test ran {again_ran} Starlark self-test(s) where the first run ran {ran}",
+                runs.len() + 1
+            );
+            ensure!(
+                again_failed == 0,
                 "run {} of load + test: {again_failed} of {again_ran} Starlark self-test(s) failed",
                 runs.len() + 1
             );
