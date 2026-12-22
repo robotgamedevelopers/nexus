@@ -296,13 +296,16 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
 Status read_some_timeout(const Handle& connection, void* data, std::size_t capacity, int timeout_ms, std::size_t& got);
 
 // Sends a duplicate of `handle` over the connection: SCM_RIGHTS on POSIX; on Windows the sender stages a private
-// non-inheritable duplicate and writes its id so the receiver pulls a fresh copy from the sender's handle table.
-// The sender keeps its own. Refusals: invalid (not a valid handle), closed, os.
+// non-inheritable duplicate and writes its id with a fresh nonce so the receiver pulls a fresh copy from the sender's
+// handle table (handoff.h). The sender keeps its own, and alone closes the staged duplicate: once the receiver's ACK
+// comes, or when the receiver has not taken it 60 s on or the connection closes first. Refusals: invalid (not a valid
+// handle), closed, busy (Windows: the handoff's named objects exist already), os.
 Status send_handle(const Handle& connection, native_handle handle);
 // Receives one handle sent by send_handle; it is the receiver's to close, and never inherited by a child. Refusals:
 // closed (the other end closed first), invalid (the message carried no handle or more than one: every handle it
-// carried is closed), os. Windows: pulls via DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE) strictly from the peer
-// process's handle table (or intra-process staged table), never trusting a wire integer against the receiver's handles.
+// carried is closed), os. Windows: pulls with DuplicateHandle strictly from the peer process's handle table (or the
+// intra-process staged table), never with DUPLICATE_CLOSE_SOURCE: it never closes a handle in another process. A frame
+// whose nonce names no live handoff (forged, replayed, stale, or withdrawn by the sender) is refused as invalid.
 Status recv_handle(const Handle& connection, Handle& out);
 Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms);
 

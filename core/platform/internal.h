@@ -24,4 +24,11 @@ std::string temp_path(const std::string& path);
 Status open_spare_handle(Handle& out);
 Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std::uint64_t fail_after_chunks);
 
+#if defined(_WIN32)
+// The handle handoff (handoff.h, win32.cpp send_handle): how long a staged handle waits for the receiver's ACK before
+// the sender withdraws it (60 s unless set), and how many handles this process has staged and not yet closed.
+void set_staged_deadline_for_test(int ms);
+std::size_t staged_count_for_test();
+#endif
+
 }  // namespace nexus::core::platform::internal

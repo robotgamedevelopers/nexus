@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 
+#include "handoff.h"
 #include "internal.h"
 
 #include <algorithm>
@@ -144,20 +145,28 @@ private: std::vector<unsigned char> user_;
     bool ok_ = false;
 };
 
-struct Staged { native_handle channel, handle; HANDLE ack; };
+// A handle staged for another process (send_handle), or for this one (claim, ack, peer and wait all nullptr: the
+// receiver in this process takes it with take_staged). Cross-process, the entry holds the handoff's two objects
+// (handoff.h), the receiving process (to know when it has died) and the threadpool wait that settles the entry when the
+// ACK is set or its deadline passes. Exactly one caller removes an entry from the pool, under the pool's lock, and that
+// caller alone closes what it holds (retire): the staged duplicate is closed by its owner, once.
+struct Staged { native_handle channel, handle; HANDLE claim, ack, peer; PTP_WAIT wait; };
 struct StagedPool { CRITICAL_SECTION cs; std::atomic<std::size_t> count; Staged* items; std::size_t size, cap; };
 StagedPool* make_staged_pool() {
     auto* sp = static_cast<StagedPool*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(StagedPool)));
     if (sp != nullptr) { InitializeCriticalSection(&sp->cs); sp->count.store(0, std::memory_order_relaxed); sp->cap = 32; sp->items = static_cast<Staged*>(HeapAlloc(GetProcessHeap(), 0, sizeof(Staged) * sp->cap)); }
     return sp;
 }
+// One pool per process, shared by every module of it that carries this code (core and the application module): the
+// names carry the Staged layout's version (2: the handoff's claim, peer and wait), so a module of another layout never
+// shares a pool it would misread.
 StagedPool& staged_pool() {
     static StagedPool* p = [] {
         StagedPool* sp = nullptr; OwnerOnly owner; const DWORD pid = GetCurrentProcessId();
-        HANDLE mu = owner.get() ? CreateMutexW(owner.get(), FALSE, (L"Local\\nx-sm-" + std::to_wstring(pid)).c_str()) : nullptr;
+        HANDLE mu = owner.get() ? CreateMutexW(owner.get(), FALSE, (L"Local\\nx-sm2-" + std::to_wstring(pid)).c_str()) : nullptr;
         if (mu != nullptr) {
             (void)WaitForSingleObject(mu, INFINITE);
-            HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, owner.get(), PAGE_READWRITE, 0, sizeof(void*), (L"Local\\nx-sp-" + std::to_wstring(pid)).c_str());
+            HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, owner.get(), PAGE_READWRITE, 0, sizeof(void*), (L"Local\\nx-sp2-" + std::to_wstring(pid)).c_str());
             if (map != nullptr) {
                 const bool created = GetLastError() != ERROR_ALREADY_EXISTS;
                 if (void* v = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(void*))) {
@@ -172,26 +181,118 @@ StagedPool& staged_pool() {
     }();
     return *p;
 }
-std::wstring ack_name(ULONG pid, native_handle h) { return L"Local\\nx-ack-" + std::to_wstring(pid) + L"-" + std::to_wstring(static_cast<std::uintptr_t>(h)); }
-void sweep_staged(native_handle closing_channel) {
-    StagedPool& pool = staged_pool(); if (pool.count.load(std::memory_order_acquire) == 0) return;
-    std::vector<HANDLE> drop; EnterCriticalSection(&pool.cs); std::size_t write = 0;
-    for (std::size_t i = 0; i < pool.size; ++i) {
-        const Staged& s = pool.items[i]; const bool acked = s.ack != nullptr && WaitForSingleObject(s.ack, 0) == WAIT_OBJECT_0;
-        if (!acked && s.channel != closing_channel) { pool.items[write++] = s; continue; }
-        if (!acked) drop.push_back(as_handle(s.handle)); if (s.ack != nullptr) drop.push_back(s.ack);
-    }
-    pool.size = write; pool.count.store(pool.size, std::memory_order_release); LeaveCriticalSection(&pool.cs);
-    for (HANDLE h : drop) CloseHandle(h);
+void remove_staged_at(StagedPool& pool, std::size_t i) {
+    pool.items[i] = pool.items[--pool.size]; pool.count.store(pool.size, std::memory_order_release);
 }
-bool take_staged(native_handle h, bool intra_only) {
-    StagedPool& pool = staged_pool(); HANDLE ack = nullptr; bool found = false; EnterCriticalSection(&pool.cs);
-    for (std::size_t i = 0; i < pool.size; ++i) {
-        if (pool.items[i].handle == h && (!intra_only || pool.items[i].ack == nullptr)) {
-            ack = pool.items[i].ack; pool.items[i] = pool.items[--pool.size]; pool.count.store(pool.size, std::memory_order_release); found = true; break;
-        }
+
+// How long a staged handle waits for the receiver's ACK before the sender withdraws it (internal.h sets it for tests).
+std::atomic<int> staged_deadline_ms{60000};
+
+// A handoff object's name in the session's namespace (handoff.h object_name: ASCII).
+std::wstring handoff_name(handoff::Object object, DWORD sender_pid, const handoff::Frame& frame) {
+    const std::string name = handoff::object_name(object, static_cast<std::uint32_t>(sender_pid), frame);
+    return L"Local\\" + std::wstring(name.begin(), name.end());
+}
+
+// The sender's view of one staged handoff, for handoff::settle.
+struct SenderView {
+    const Staged& s;
+    bool acked() const { return WaitForSingleObject(s.ack, 0) == WAIT_OBJECT_0; }
+    bool take_claim() const { return WaitForSingleObject(s.claim, 0) == WAIT_OBJECT_0; }
+    bool receiver_alive() const { return WaitForSingleObject(s.peer, 0) == WAIT_TIMEOUT; }
+};
+
+// Waits for the entry's ACK, or its deadline, once.
+void arm_staged(const Staged& s) {
+    const LONGLONG due = -static_cast<LONGLONG>(staged_deadline_ms.load(std::memory_order_relaxed)) * 10000;  // relative, 100 ns units
+    ULARGE_INTEGER u; u.QuadPart = static_cast<ULONGLONG>(due);
+    FILETIME ft; ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+    SetThreadpoolWait(s.wait, s.ack, &ft);
+}
+
+// Closes what an entry holds, once it is out of the pool. `in_wait`: from the entry's own wait callback, which has run
+// and is not armed again (waiting for it there would wait for itself). `close_handle` false: the caller closes the
+// staged handle (send_handle's guard).
+void retire_staged(const Staged& s, bool close_handle, bool in_wait) {
+    if (s.wait != nullptr) {
+        if (!in_wait) { SetThreadpoolWait(s.wait, nullptr, nullptr); WaitForThreadpoolWaitCallbacks(s.wait, TRUE); }
+        CloseThreadpoolWait(s.wait);
     }
-    LeaveCriticalSection(&pool.cs); if (!found) return false; if (ack != nullptr) CloseHandle(ack); return true;
+    if (close_handle) CloseHandle(as_handle(s.handle));
+    for (HANDLE h : {s.claim, s.ack, s.peer}) if (h != nullptr) CloseHandle(h);
+}
+
+// An entry's wait ended: its ACK was set, or its deadline passed. Settle it (handoff::settle): close the staged
+// duplicate, or keep it and wait again while the receiver, holding the claim, is between its duplicate and its ACK.
+// The pool's lock is never held across a wait for a callback, so this cannot deadlock with retire_staged.
+VOID CALLBACK staged_wait_ended(PTP_CALLBACK_INSTANCE, PVOID, PTP_WAIT wait, TP_WAIT_RESULT result) {
+    StagedPool& pool = staged_pool(); Staged gone{}; bool found = false; EnterCriticalSection(&pool.cs);
+    for (std::size_t i = 0; i < pool.size; ++i) {
+        if (pool.items[i].wait != wait) continue;
+        SenderView view{pool.items[i]};
+        if (handoff::settle(view, result != WAIT_OBJECT_0) == handoff::Settle::keep) { arm_staged(pool.items[i]); break; }
+        gone = pool.items[i]; remove_staged_at(pool, i); found = true; break;
+    }
+    LeaveCriticalSection(&pool.cs);
+    if (found) retire_staged(gone, true, true);
+}
+
+// The wait for one entry, its callback kept in this module: the threadpool holds the module loaded while a callback of
+// it is outstanding.
+const char module_marker = 0;
+PTP_WAIT make_staged_wait() {
+    TP_CALLBACK_ENVIRON env; InitializeThreadpoolEnvironment(&env);
+    HMODULE self = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&module_marker), &self))
+        SetThreadpoolCallbackLibrary(&env, self);
+    PTP_WAIT w = CreateThreadpoolWait(staged_wait_ended, nullptr, &env);
+    DestroyThreadpoolEnvironment(&env);
+    return w;
+}
+
+// A channel closes: what it staged and nobody has taken is settled now as at its deadline (a receiver holding the
+// claim keeps its entry, which its wait settles later). An intra-process entry on it is closed.
+void sweep_staged(native_handle closing_channel) {
+    StagedPool& pool = staged_pool(); if (closing_channel == invalid_handle || pool.count.load(std::memory_order_acquire) == 0) return;
+    std::vector<Staged> gone; EnterCriticalSection(&pool.cs);
+    for (std::size_t i = 0; i < pool.size;) {
+        Staged& s = pool.items[i];
+        if (s.channel != closing_channel) { ++i; continue; }
+        if (s.wait != nullptr) {
+            SenderView view{s};
+            if (handoff::settle(view, true) == handoff::Settle::keep) { s.channel = invalid_handle; ++i; continue; }
+        }
+        gone.push_back(s); remove_staged_at(pool, i);
+    }
+    LeaveCriticalSection(&pool.cs);
+    for (const Staged& s : gone) retire_staged(s, true, false);
+}
+// The receiver in this process takes an intra-process entry: the handle is its own from then on.
+bool take_staged(native_handle h) {
+    StagedPool& pool = staged_pool(); bool found = false; EnterCriticalSection(&pool.cs);
+    for (std::size_t i = 0; i < pool.size; ++i) {
+        if (pool.items[i].handle == h && pool.items[i].wait == nullptr) { remove_staged_at(pool, i); found = true; break; }
+    }
+    LeaveCriticalSection(&pool.cs); return found;
+}
+// send_handle could not write its frame: the entry comes out and its objects and wait close; the caller's guard closes
+// the staged handle. False when a sweep took it first (and closed it).
+bool unstage(native_handle h) {
+    StagedPool& pool = staged_pool(); Staged gone{}; bool found = false; EnterCriticalSection(&pool.cs);
+    for (std::size_t i = 0; i < pool.size; ++i) {
+        if (pool.items[i].handle == h) { gone = pool.items[i]; remove_staged_at(pool, i); found = true; break; }
+    }
+    LeaveCriticalSection(&pool.cs);
+    if (found) retire_staged(gone, false, false);
+    return found;
+}
+// send_handle wrote its frame: start the entry's wait, if it is still staged.
+void arm_if_staged(PTP_WAIT wait) {
+    StagedPool& pool = staged_pool(); EnterCriticalSection(&pool.cs);
+    for (std::size_t i = 0; i < pool.size; ++i) {
+        if (pool.items[i].wait == wait) { arm_staged(pool.items[i]); break; }
+    }
+    LeaveCriticalSection(&pool.cs);
 }
 
 }  // namespace
@@ -201,6 +302,11 @@ void Handle::reset(native_handle h) {
     if (h_ != invalid_handle) { sweep_staged(h_); CloseHandle(as_handle(h_)); }
     h_ = h;
 }
+
+namespace internal {
+void set_staged_deadline_for_test(int ms) { staged_deadline_ms.store(ms, std::memory_order_relaxed); }
+std::size_t staged_count_for_test() { return staged_pool().count.load(std::memory_order_acquire); }
+}  // namespace internal
 
 // ---- Durable files ----
 
@@ -1418,26 +1524,38 @@ Status peer_process(const Handle& connection, const char* call, DWORD access, Ha
 }
 }  // namespace
 
-// Pull-model [C-02] safe handle transfer: sender stages a non-inheritable duplicate owned by its channel until
-// consumed (intra-process take_staged / cross-process DUPLICATE_CLOSE_SOURCE + ACK) or channel close/disconnect.
+// Pull-model [C-02] handle transfer (handoff.h): the sender stages a non-inheritable duplicate in its own process and
+// writes a frame naming it with a fresh nonce; the receiver duplicates it into itself and sets the ACK. Only the sender
+// closes its staged duplicate: on the ACK, or at its deadline or its channel's close when it takes the claim, or when
+// the receiver that took the claim has died. Within one process the receiver takes the staged handle itself.
 Status send_handle(const Handle& connection, native_handle handle) {
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) return refuse(Code::invalid, 0, "send_handle: not an open handle");
     HANDLE pipe = as_handle(connection.get()); Handle peer_proc; ULONG peer = 0;
     if (Status ps = peer_process(connection, "send_handle", 0, peer_proc, peer); !ps.ok()) return ps;
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) { Status ps = from_last("send_handle: the other end"); if (ps.code == Code::closed) sweep_staged(connection.get()); return ps; }
-    sweep_staged(invalid_handle); HANDLE staged = nullptr;
+    HANDLE staged = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &staged, 0, FALSE, DUPLICATE_SAME_ACCESS)) return from_last("send_handle: DuplicateHandle");
-    Handle guard(as_native(staged)); HANDLE ack = nullptr;
+    Handle guard(as_native(staged));
+    Staged entry{connection.get(), guard.get(), nullptr, nullptr, nullptr, nullptr};
+    handoff::Frame frame; frame.handle = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(staged));
     if (peer != GetCurrentProcessId()) {
-        (void)take_staged(guard.get(), false); OwnerOnly owner;
+        if (Status rs = random_bytes(frame.nonce.data(), frame.nonce.size()); !rs.ok()) return rs;
+        OwnerOnly owner;
         if (owner.get() == nullptr) { if (GetLastError() == ERROR_SUCCESS) SetLastError(ERROR_INVALID_SECURITY_DESCR); return from_last("send_handle: security"); }
-        const std::wstring ename = ack_name(GetCurrentProcessId(), guard.get());
-        for (int i = 0; i < 64 && ack == nullptr; ++i) {
-            HANDLE ev = CreateEventW(owner.get(), TRUE, FALSE, ename.c_str()); if (ev == nullptr) return from_last("send_handle: ack event");
-            if (GetLastError() != ERROR_ALREADY_EXISTS) { ack = ev; break; } CloseHandle(ev); Sleep(1);
-        }
-        if (ack == nullptr) return refuse(Code::busy, 0, "send_handle: ack event busy");
+        // The claim: auto-reset and made signalled, so exactly one wait on it succeeds. The ACK: manual-reset, unset.
+        // Either name existing already is somebody else's object (the nonce is fresh): refused.
+        auto make = [&](handoff::Object object, BOOL manual, BOOL initial, HANDLE& out) -> Status {
+            out = CreateEventW(owner.get(), manual, initial, handoff_name(object, GetCurrentProcessId(), frame).c_str());
+            if (out == nullptr) return from_last("send_handle: handoff event");
+            if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(out); out = nullptr; return refuse(Code::busy, 0, "send_handle: handoff event exists"); }
+            return Status{};
+        };
+        Status ms = make(handoff::Object::claim, FALSE, TRUE, entry.claim);
+        if (ms.ok()) ms = make(handoff::Object::ack, TRUE, FALSE, entry.ack);
+        if (ms.ok() && (entry.wait = make_staged_wait()) == nullptr) ms = from_last("send_handle: threadpool wait");
+        if (!ms.ok()) { retire_staged(entry, false, false); return ms; }
+        entry.peer = as_handle(peer_proc.release());
     }
     {
         StagedPool& pool = staged_pool(); EnterCriticalSection(&pool.cs);
@@ -1446,61 +1564,80 @@ Status send_handle(const Handle& connection, native_handle handle) {
             if (auto* ni = static_cast<Staged*>(pool.items ? HeapReAlloc(GetProcessHeap(), 0, pool.items, sizeof(Staged) * ncap) : HeapAlloc(GetProcessHeap(), 0, sizeof(Staged) * ncap))) { pool.items = ni; pool.cap = ncap; }
         }
         bool ok = pool.size < pool.cap && pool.items != nullptr;
-        if (ok) { pool.items[pool.size++] = {connection.get(), guard.get(), ack}; pool.count.store(pool.size, std::memory_order_release); }
+        if (ok) { pool.items[pool.size++] = entry; pool.count.store(pool.size, std::memory_order_release); }
         LeaveCriticalSection(&pool.cs);
-        if (!ok) { if (ack != nullptr) CloseHandle(ack); return refuse(Code::os, ERROR_OUTOFMEMORY, "send_handle: out of memory"); }
+        if (!ok) { retire_staged(entry, false, false); return refuse(Code::os, ERROR_OUTOFMEMORY, "send_handle: out of memory"); }
     }
-    unsigned char message[9] = {'H'};
-    std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(staged));
-    std::memcpy(message + 1, &value, sizeof value);
+    unsigned char message[handoff::frame_bytes];
+    handoff::encode(frame, message);
     Status s = write_all(connection, message, sizeof message);
-    if (!s.ok()) { if (!take_staged(guard.get(), false)) (void)guard.release(); return s; }
+    if (!s.ok()) { if (!unstage(guard.get())) (void)guard.release(); return s; }
     (void)guard.release();
+    if (entry.wait != nullptr) arm_if_staged(entry.wait);
     return Status{};
 }
+
+namespace {
+// The receiver's view of the handoff a frame names, for handoff::take: never DUPLICATE_CLOSE_SOURCE, so nothing in
+// the sender (or in any process that has its pid since) is ever closed from here.
+struct ReceiverView {
+    DWORD sender; const handoff::Frame& frame; HANDLE source;
+    HANDLE claim = nullptr, ack = nullptr, fresh = nullptr; DWORD err = 0;
+    bool open() {
+        claim = OpenEventW(SYNCHRONIZE, FALSE, handoff_name(handoff::Object::claim, sender, frame).c_str());
+        if (claim == nullptr) return false;
+        ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, handoff_name(handoff::Object::ack, sender, frame).c_str());
+        if (ack == nullptr) { CloseHandle(claim); claim = nullptr; return false; }
+        return true;
+    }
+    bool take_claim() { return WaitForSingleObject(claim, 0) == WAIT_OBJECT_0; }
+    bool duplicate() {
+        HANDLE wire = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(frame.handle));
+        if (DuplicateHandle(source, wire, GetCurrentProcess(), &fresh, 0, FALSE, DUPLICATE_SAME_ACCESS)) return true;
+        err = GetLastError(); fresh = nullptr; return false;
+    }
+    void set_ack() { SetEvent(ack); }
+    void close() { CloseHandle(claim); CloseHandle(ack); claim = ack = nullptr; }
+};
+}  // namespace
 
 Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms) {
     out.reset(); unsigned char tag = 0; std::size_t got = 0;
     const auto start = std::chrono::steady_clock::now();
     if (Status ts = read_some_timeout(connection, &tag, 1, timeout_ms, got); !ts.ok()) return ts;
     if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
-    if (tag != 'H') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
-    unsigned char message[9] = {tag};
+    if (tag != handoff::frame_tag) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
+    unsigned char message[handoff::frame_bytes] = {tag};
     for (std::size_t have = 1; have < sizeof message; have += got) {
         int rem = timeout_ms < 0 ? -1 : static_cast<int>(std::max<std::int64_t>(1, timeout_ms - std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
         if (Status s = read_some_timeout(connection, message + have, sizeof message - have, rem, got); !s.ok()) return s;
         if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
     }
-    std::uint64_t value = 0; std::memcpy(&value, message + 1, sizeof value);
-    HANDLE wire = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
-    if (value == 0 || wire == INVALID_HANDLE_VALUE || static_cast<std::intptr_t>(value) <= 0) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
+    handoff::Frame frame;
+    if (!handoff::decode(message, frame) || reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(frame.handle)) == INVALID_HANDLE_VALUE)
+        return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     Handle source; ULONG peer = 0;
     if (Status ps = peer_process(connection, "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
     if (peer == GetCurrentProcessId()) {
-        if (!take_staged(as_native(wire), true)) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
-        out = Handle(as_native(wire)); return Status{};
+        const native_handle wire = static_cast<native_handle>(static_cast<std::uintptr_t>(frame.handle));
+        if (!take_staged(wire)) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
+        out = Handle(wire); return Status{};
     }
-    // core.md H13: require the sender's unsignaled per-(pid, handle) staging ACK event before calling
-    // DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE). This prevents a peer from forging an unstaged or
-    // already-consumed handle value, and blocks closing a handle in an unrelated process that reused
-    // an exited sender's PID (unless it created the matching staging event).
-    HANDLE ack = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, ack_name(peer, as_native(wire)).c_str());
-    if (ack == nullptr) {
-        return refuse(Code::invalid, 0, "recv_handle: the message carried no staged handle");
+    // core.md H13 and its follow-up: the frame's handoff objects are named by the sender's pid, the handle value and
+    // the nonce, so a forged, replayed or stale frame (one naming a value the sender has since reused) opens nothing;
+    // the claim lets exactly one of the receiver and the sender's withdrawal act; and the duplicate never closes the
+    // source, so this never closes a handle in another process.
+    ReceiverView view{peer, frame, as_handle(source.get())};
+    switch (handoff::take(view)) {
+        case handoff::Take::taken: out = Handle(as_native(view.fresh)); return Status{};
+        case handoff::Take::unknown: return refuse(Code::invalid, 0, "recv_handle: the message carried no staged handle");
+        case handoff::Take::claimed: return refuse(Code::invalid, 0, "recv_handle: the staged handle was already taken or withdrawn");
+        case handoff::Take::failed: {
+            const DWORD err = view.err; const bool bad = (err == ERROR_INVALID_HANDLE || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED);
+            return refuse(bad ? Code::invalid : code_for(err), err, bad ? "recv_handle: the message carried no handle" : "recv_handle: DuplicateHandle");
+        }
     }
-    if (WaitForSingleObject(ack, 0) != WAIT_TIMEOUT) {
-        CloseHandle(ack);
-        return refuse(Code::invalid, 0, "recv_handle: staged handle already consumed");
-    }
-    HANDLE fresh = nullptr;
-    if (!DuplicateHandle(as_handle(source.get()), wire, GetCurrentProcess(), &fresh, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
-        CloseHandle(ack);
-        DWORD err = GetLastError(); bool bad = (err == ERROR_INVALID_HANDLE || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED);
-        return refuse(bad ? Code::invalid : code_for(err), err, bad ? "recv_handle: the message carried no handle" : "recv_handle: DuplicateHandle");
-    }
-    SetEvent(ack);
-    CloseHandle(ack);
-    out = Handle(as_native(fresh)); return Status{};
+    return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
 }
 Status recv_handle(const Handle& connection, Handle& out) { return recv_handle_timeout(connection, out, -1); }
 

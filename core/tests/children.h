@@ -14,6 +14,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+
+#include "platform/handoff.h"
+#include "platform/internal.h"
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -146,14 +149,16 @@ inline int run(int argc, char** argv) {
     }
 #if defined(_WIN32)
     if (mode == "forge-handle") {
-        // core.md H13 cross-process test: send a forged 'H' frame naming an unstaged open handle `c`,
-        // wait for the parent's go-byte after recv_handle refuses, then prove `c` is still open.
+        // core.md H13 cross-process test: send a forged frame naming an unstaged open handle `c` (with a nonce no
+        // handoff has), wait for the parent's go-byte after recv_handle refuses, then prove `c` is still open.
         Handle connection, c, d;
         if (!connect_local(arg, connection).ok()) return 7;
         if (!local_pair(c, d).ok()) return 8;
-        unsigned char forged[9] = {'H'};
-        const std::uint64_t raw = static_cast<std::uint64_t>(static_cast<std::uintptr_t>(c.get()));
-        std::memcpy(forged + 1, &raw, sizeof raw);
+        handoff::Frame frame;
+        frame.handle = static_cast<std::uint64_t>(static_cast<std::uintptr_t>(c.get()));
+        if (!random_bytes(frame.nonce.data(), frame.nonce.size()).ok()) return 13;
+        unsigned char forged[handoff::frame_bytes];
+        handoff::encode(frame, forged);
         if (!write_all(connection, forged, sizeof forged).ok()) return 9;
         char go = 0;
         std::size_t got = 0;
@@ -161,6 +166,47 @@ inline int run(int argc, char** argv) {
         if (!write_all(c, "ok", 2).ok()) return 11;
         char buf[2] = {};
         if (!read_some(d, buf, sizeof buf, got).ok() || got != 2 || buf[0] != 'o' || buf[1] != 'k') return 12;
+        return 0;
+    }
+    if (mode == "relay-handle") {
+        // Stages one end of a pair for the parent with send_handle, then writes back each frame the parent sends it
+        // (so the parent's recv_handle reads, from this process, frames the parent chose: tampered, true, replayed)
+        // until a frame starting 'Q'; then reads what the parent wrote into the handle it took. Every wait bounded.
+        Handle connection, c, d;
+        if (!connect_local(arg, connection).ok()) return 7;
+        if (!local_pair(c, d).ok()) return 8;
+        if (!send_handle(connection, c.get()).ok()) return 9;
+        for (;;) {
+            unsigned char frame[handoff::frame_bytes];
+            for (std::size_t have = 0, got = 0; have < sizeof frame; have += got) {
+                if (!read_some_timeout(connection, frame + have, sizeof frame - have, 10000, got).ok() || got == 0) return 10;
+            }
+            if (frame[0] == 'Q') break;
+            if (!write_all(connection, frame, sizeof frame).ok()) return 11;
+        }
+        char buf[2] = {};
+        std::size_t got = 0;
+        if (!read_some_timeout(d, buf, sizeof buf, 10000, got).ok() || got != 2 || buf[0] != 'o' || buf[1] != 'k') return 12;
+        return 0;
+    }
+    if (mode == "expire-handle") {
+        // Stages one end of a pair for the parent with a 50 ms deadline, waits (at most 10 s) until this process has
+        // withdrawn and closed it, says "expired", then waits for the parent's go-byte and proves its own end still
+        // works: the withdrawal closed only its own staged duplicate.
+        internal::set_staged_deadline_for_test(50);
+        Handle connection, c, d;
+        if (!connect_local(arg, connection).ok()) return 7;
+        if (!local_pair(c, d).ok()) return 8;
+        if (!send_handle(connection, c.get()).ok()) return 9;
+        for (int i = 0; i < 10000 && internal::staged_count_for_test() != 0; ++i) Sleep(1);
+        if (internal::staged_count_for_test() != 0) return 10;
+        say("expired");
+        char go = 0;
+        std::size_t got = 0;
+        if (!read_some_timeout(connection, &go, 1, 10000, got).ok() || got != 1 || go != 'G') return 11;
+        if (!write_all(c, "ok", 2).ok()) return 12;
+        char buf[2] = {};
+        if (!read_some_timeout(d, buf, sizeof buf, 10000, got).ok() || got != 2 || buf[0] != 'o' || buf[1] != 'k') return 13;
         return 0;
     }
 #endif
