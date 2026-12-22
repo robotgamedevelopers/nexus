@@ -98,11 +98,24 @@ void check_jobs2_poll_keeps_exit_until_terminal_write() {
     after_commit::require(nexus::core::platform::write_all(*lent[0], "go\n", 3).ok(), "JOBS-2",
                           "could not write to the child's stdin");
 
-    // Bounded wait: poll until the exit is seen (the terminal write then fails). No sleeps.
-    constexpr std::uint64_t kMaxPolls = 50000000ull;
+    // Bounded wait, as app/jobs/tests/jobs_test.cpp:155-180 ended_on_its_own does: a blocking read, bounded in time, for
+    // end of file on the child's stdout (its exit closes it), then poll, bounded in rounds, until the exit is seen (the
+    // terminal write is then refused). No sleeps.
+    const auto outs = mgr.output_handles(rec.id);
+    after_commit::require(!outs.empty() && outs[0].handle != nullptr && outs[0].handle->valid(), "JOBS-2",
+                          "no output handle for the child");
+    bool eof = false;
+    for (int reads = 0; reads < 64 && !eof; ++reads) {
+        char buf[256];
+        std::size_t got = 0;
+        const auto rs = nexus::core::platform::read_some_timeout(*outs[0].handle, buf, sizeof buf, 10000, got);
+        if (!rs.ok()) break;
+        eof = got == 0;
+    }
+    after_commit::require(eof, "JOBS-2", "the child's stdout did not reach end of file within the bound");
     jobs::Status ps{};
     jobs::JobRecord seen = rec;
-    for (std::uint64_t i = 0; i < kMaxPolls; ++i) {
+    for (int i = 0; i < 1000000; ++i) {
         ps = mgr.poll(rec.id, seen);
         if (!ps.ok() || seen.state != jobs::JobState::running) break;
         std::this_thread::yield();
