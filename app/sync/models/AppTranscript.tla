@@ -75,7 +75,7 @@ Init ==
     /\ lastWrites = {}
     /\ prevStore = Empty
 
-Append(v) ==
+AddLine(v) ==
     /\ Len(src) < Cap
     /\ src' = Append(src, v)
     /\ UNCHANGED <<pub, store, cache, log, floor, win, lastWrites, prevStore>>
@@ -154,7 +154,7 @@ Compact ==
     /\ UNCHANGED <<src, pub, store, cache, log, win, lastWrites, prevStore>>
 
 Next ==
-    \/ \E v \in Vals : Append(v)
+    \/ \E v \in Vals : AddLine(v)
     \/ \E i \in Pos, v \in Vals : Edit(i, v)
     \/ \E n \in 0..Cap : Shrink(n)
     \/ Publish
