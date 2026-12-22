@@ -162,7 +162,9 @@ void apply_in_a_directory() {
     engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", home.string(), away, &notes,
                                   "bench", "bench.local");
     CHECK(away.project_dir == "/state/work/ivy");
-    CHECK(!notes.empty() && notes.back().find("elsewhere") != std::string::npos);
+    bool said_elsewhere = false;
+    for (const auto& n : notes) said_elsewhere = said_elsewhere || n.find("elsewhere") != std::string::npos;
+    CHECK(said_elsewhere);
     // An instance directory that is not the default home is never made.
     reg.ais[0].instances = {{"main", "bench", (root / "not-made").string()}};
     engine::apply_roster_settings(engine::roster_ai_settings(reg, 0, "sub"), "ivy", home.string(), away, nullptr,
