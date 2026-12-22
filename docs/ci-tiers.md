@@ -63,6 +63,14 @@ The fleet has two Windows runners (captain) and three macOS runners (all on mini
 
 What a pull request no longer proves, and where it is proved: an app layer's or game's own unit tests on macOS, the x86_64 slice those legs build, and an app layer's or game-views' Windows build and tests are first run on the push to v2 that merges it. A break there shows on v2's push run against that merge only when no later merge supersedes it: when merges land close together, that merge's legs are cancelled and the break first shows on a later v2 head's run, against several merges at once. To prove them before merging, run the workflow by hand on the branch (`gh workflow run app-store.yml --ref <branch>`), which runs every leg.
 
+## The large runners
+
+`v2-unified`'s two Linux legs, `v2-unified (linux-gcc)` and `v2-unified (linux-clang)`, and no other leg, ask for the label `nexus-pr-large` beside `nexus-pr`. They build the whole unified stack and run its tests: on amd-1 (8 cores, 16 threads) the build took 45 s and the tests 68 s or more, and 3 of 6 runs there were cut at the 2-minute limit (2026-12-22), while hetzner-2 and hetzner-3 passed them in 26 to 73 s. `v2-unified (engine-grant models)` stays on the ordinary runners: it builds one target and runs in about 30 s.
+
+Today (2026-12-22) the runners that take these legs are hetzner-2-1, hetzner-2-2, hetzner-3-1 and hetzner-3-2, which carry `nexus-pr` and `nexus-pr-large`. Vision's eight runners carry `nexus-pr-large` too, but not `nexus-pr`: vision is out of the pull-request pool until per-commit jobs size themselves to a share of the machine (with eight runners each building on all 64 threads from cold directories it reached a load of 211), so these legs do not land there.
+
+A runner new to these legs is cold for them: its `v2-unified-<compiler>` build and cargo target directories have never been built. A cold leg is cut at 2 minutes in its build: both legs of #2164's first run were, on vision-5 and vision-6. `cache-warm.yml` does not warm these directories. Before a runner takes these legs, warm it with the very same job (the same build directory, configure and targets, both compilers) on that runner alone, with no time limit: `gh workflow run v2-unified.yml --ref v2 -f prime=true -f runner=<runner name>`, one run per runner, one runner at a time on a shared machine. The macOS leg, the models job and the verdict jobs do not run in it. A prime's own tests can time out when the machine is loaded; its build directory is warm once its build step has passed the build, whatever its tests say.
+
 ## Tool schemas
 
 A harness that refuses one tool schema refuses the AI's whole toolbox, and the AI cannot run at all: on 2026-12-01
