@@ -1782,7 +1782,7 @@ int main(int argc, char** argv) {
         sp.deny_sockets = {real_root + "/forbidden_socks"};
         sp.allow_unix_sockets = {real_root + "/sockdir/e1234-1.sock"};
         sp.preflight_command = false;
-        sp.argv = {"/bin/true"};
+        sp.argv = {"/bin/sh", "-c", "true"};  // /bin/true is not on macOS (it is /usr/bin/true); /bin/sh is on both
 
         auto say_refusals = [](const WallPlan& plan) {
             for (const auto& r : plan.refusals) std::fprintf(stderr, "  refusal %s: %s\n", r.code.c_str(), r.detail.c_str());
