@@ -137,9 +137,10 @@ using CompactionRunner = std::function<bool(std::shared_ptr<Compaction>)>;
 // A compaction whose snapshot is built away from the store's owner thread (compaction.cpp says how and why).
 //   Store::begin_compaction   owner thread, O(1): marks the durable end of the log at seq S.
 //   Compaction::run           any thread: rebuilds the state at S from the snapshot and the log's first bytes alone
-//                             (never the live Store), and writes it to snapshot.tmp. The store keeps committing.
-//   Store::finish_compaction  owner thread: publishes the snapshot; the commits made since S become the new log.
-// A run that fails, is stopped or is abandoned leaves the store's files and memory as they were.
+//                             (never the live Store), makes it the durable snapshot, and copies the log's batches
+//                             after S, as far as they are durable, into log.new. The store keeps committing.
+//   Store::finish_compaction  owner thread: appends the batches committed since the copy, and log.new becomes the log.
+// A run that fails, is stopped or is abandoned leaves the store's records as they were.
 class Compaction {
 public:
     enum class Phase : std::uint8_t { Queued, Building, Built, Failed, Stopped };
@@ -155,6 +156,10 @@ public:
     // The build ended unpublished for a cause of its own (its snapshot refused, or an I/O failure), not because it
     // was asked to stop: the store waits for the log to grow by auto_compact_bytes before it tries again.
     bool backs_off() const;
+    // A directory sync failed after the snapshot was renamed: what is on disk is unknown, and the store fails (sticky).
+    bool sticky_failure() const;
+    // The log length the worker copied to (log.new holds the log's bytes from the mark to here).
+    std::uint64_t copied_until() const;
 
 private:
     friend class Store;
@@ -162,7 +167,7 @@ private:
 
 public:
     Compaction(Private, Fs& fs, std::string dir, OpenOptions opts, std::uint64_t at_seq, std::uint64_t marked_bytes,
-               std::uint64_t max_payload);
+               std::uint64_t max_payload, std::shared_ptr<const std::atomic<std::uint64_t>> durable_bytes);
 
 private:
     Status build(const std::atomic<bool>* cancel);
@@ -177,6 +182,7 @@ private:
     const std::uint64_t seq_;
     const std::uint64_t log_bytes_;
     const std::uint64_t max_payload_;
+    const std::shared_ptr<const std::atomic<std::uint64_t>> durable_bytes_;
 
     mutable std::mutex mu_;
     std::condition_variable idle_cv_;
@@ -186,6 +192,8 @@ private:
     Status result_ = Status::ok();
     std::uint64_t snapshot_bytes_ = 0;
     bool backs_off_ = false;
+    bool sticky_ = false;
+    std::uint64_t copied_until_ = 0;
 };
 
 const char* compaction_phase_name(Compaction::Phase phase);

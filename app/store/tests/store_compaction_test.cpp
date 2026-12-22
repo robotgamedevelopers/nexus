@@ -145,8 +145,13 @@ void test_commits_go_on_while_the_snapshot_is_built() {
     CHECK(job->run().is_ok());
     CHECK(job->phase() == Compaction::Phase::Built);
     CHECK(job->snapshot_bytes() > 0);
-    CHECK(has_file(mem, "c", "snapshot.tmp") && !has_file(mem, "c", "snapshot"));
-    for (int i = 17; i <= 18; ++i) commit_step(*s, i);
+    // The worker made the snapshot at 12 durable and copied the batches durable by then (13..16) into log.new;
+    // the log itself is untouched until finish.
+    CHECK(snapshot_seq(mem, "c") == 12 && !has_file(mem, "c", "snapshot.tmp"));
+    CHECK((log_seqs(mem, "c") == std::vector<std::uint64_t>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}));
+    Bytes copied;
+    CHECK(mem.read_whole("c/log.new", copied).is_ok() && copied.size() > 0);
+    for (int i = 17; i <= 18; ++i) commit_step(*s, i);  // finish appends these after the worker's copy
     const std::string live = dump(*s);
 
     CHECK(s->finish_compaction(job).is_ok());
@@ -270,20 +275,21 @@ void test_failed_or_abandoned_compaction_leaves_the_store_unchanged() {
     CHECK(!job->run().is_ok());
     CHECK(!has_file(mem, "f", "snapshot.tmp"));
 
-    // 4. Abandoned once built: finishing it is refused, and the stale snapshot.tmp never becomes the snapshot.
+    // 4. Abandoned once built: finishing it is refused and the log is never replaced. Its snapshot, durable at the
+    //    marked seq while the old log still holds every batch, opens to the same records.
     CHECK(s->begin_compaction(job).is_ok());
     CHECK(job->run().is_ok());
     s->abandon_compaction(job);
     CHECK(s->current_compaction() == nullptr);
     CHECK(!s->finish_compaction(job).is_ok());
-    CHECK(!has_file(mem, "f", "snapshot"));
+    CHECK(snapshot_seq(mem, "f") == 8);
     CHECK(log_seqs(mem, "f") == log_before);
 
     commit_step(*s, 9);
     const std::string live = dump(*s);
     reopen(mem, "f", s, manual_opts());
     CHECK(dump(*s) == live);
-    CHECK(!has_file(mem, "f", "snapshot.tmp"));
+    CHECK(!has_file(mem, "f", "snapshot.tmp") && !has_file(mem, "f", "log.new"));
     std::printf("  PASS test_failed_or_abandoned_compaction_leaves_the_store_unchanged\n");
 }
 
@@ -339,19 +345,22 @@ void test_close_with_a_compaction_out() {
         CHECK(s->finish_compaction(job).code() == Status::Code::Refused);
         reopen(mem, "q", s, manual_opts());
         CHECK(dump(*s) == live);
-        CHECK(!has_file(mem, "q", "snapshot") && !has_file(mem, "q", "snapshot.tmp"));
+        CHECK(has_file(mem, "q", "snapshot") == built && !has_file(mem, "q", "snapshot.tmp"));
+        CHECK(!has_file(mem, "q", "log.new"));
         CHECK(s->close().is_ok());
     }
     std::printf("  PASS test_close_with_a_compaction_out\n");
 }
 
-// A publish step that fails: before the log is replaced the store goes on unchanged; after, it must be reopened,
-// and reopens to every commit.
+// A step that fails before anything durable changed leaves the store going on unchanged. A directory step that fails
+// after (the worker's snapshot sync, the floor's removal, the log's swap) is sticky, as in v1: the store refuses
+// writes until reopened, and reopens to every commit.
 void test_publish_failures() {
-    class FailRenameFs : public Fs {
+    class FaultFs : public Fs {
     public:
-        explicit FailRenameFs(MemFs& inner) : inner_(inner) {}
+        explicit FaultFs(MemFs& inner) : inner_(inner) {}
         std::string fail_rename_to;
+        int fail_syncdir_in = 0;  // fail the n-th directory sync from now (the sync itself is not done)
         Status make_dir(const std::string& d) override { return inner_.make_dir(d); }
         Status list(const std::string& d, std::vector<std::string>& n) override { return inner_.list(d, n); }
         Status read_whole(const std::string& p, Bytes& o) override { return inner_.read_whole(p, o); }
@@ -361,7 +370,10 @@ void test_publish_failures() {
             return inner_.rename(f, t);
         }
         Status remove(const std::string& p) override { return inner_.remove(p); }
-        Status sync_dir(const std::string& d) override { return inner_.sync_dir(d); }
+        Status sync_dir(const std::string& d) override {
+            if (fail_syncdir_in > 0 && --fail_syncdir_in == 0) return Status::failed("injected directory sync failure");
+            return inner_.sync_dir(d);
+        }
         Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* sz) override {
             return inner_.open_append(p, o, sz);
         }
@@ -375,41 +387,56 @@ void test_publish_failures() {
         MemFs& inner_;
     };
 
-    MemFs mem;
-    FailRenameFs fs(mem);
-    std::unique_ptr<Store> s;
-    CHECK(Store::open(fs, "p", manual_opts(), s).is_ok());
-    for (int i = 1; i <= 7; ++i) commit_step(*s, i);
-
-    // The snapshot rename fails: nothing changed, the store goes on.
-    std::shared_ptr<Compaction> job;
-    CHECK(s->begin_compaction(job).is_ok());
-    CHECK(job->run().is_ok());
-    commit_step(*s, 8);
-    fs.fail_rename_to = "snapshot";
-    CHECK(!s->finish_compaction(job).is_ok());
-    fs.fail_rename_to.clear();
-    CHECK(!s->failed() && s->current_compaction() == nullptr);
-    CHECK(!has_file(mem, "p", "snapshot") && !has_file(mem, "p", "snapshot.tmp"));
-    CHECK(log_seqs(mem, "p").size() == 8);
-    commit_step(*s, 9);
-
-    // The log swap fails: the store refuses writes until reopened, and reopens to every commit.
-    CHECK(s->begin_compaction(job).is_ok());
-    CHECK(job->run().is_ok());
-    commit_step(*s, 10);
-    const std::string live = dump(*s);
-    fs.fail_rename_to = "log";
-    CHECK(!s->finish_compaction(job).is_ok());
-    fs.fail_rename_to.clear();
-    CHECK(s->failed());
-    CHECK(!s->transact([](Transaction& tx) { return tx.put("k", "a", bytes_of("late")); }).is_ok());
-    s->abandon_lock_for_test();
-    s.reset();
-    mem.clean_reboot();
-    CHECK(Store::open(mem, "p", manual_opts(), s).is_ok());
-    CHECK(dump(*s) == live);
-    CHECK(s->close().is_ok());
+    // Not sticky: the worker's snapshot rename fails, so nothing durable changed.
+    {
+        MemFs mem;
+        FaultFs fs(mem);
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(fs, "p", manual_opts(), s).is_ok());
+        for (int i = 1; i <= 7; ++i) commit_step(*s, i);
+        std::shared_ptr<Compaction> job;
+        CHECK(s->begin_compaction(job).is_ok());
+        fs.fail_rename_to = "snapshot";
+        CHECK(!job->run().is_ok() && !job->sticky_failure());
+        fs.fail_rename_to.clear();
+        commit_step(*s, 8);
+        CHECK(!s->finish_compaction(job).is_ok());
+        CHECK(!s->failed() && s->current_compaction() == nullptr);
+        CHECK(!has_file(mem, "p", "snapshot") && !has_file(mem, "p", "snapshot.tmp"));
+        CHECK(log_seqs(mem, "p").size() == 8);
+        commit_step(*s, 9);
+        CHECK(s->close().is_ok());
+    }
+    // Sticky, each in turn: 1 the worker's snapshot directory sync; 2 the floor removal's directory sync;
+    // 3 the log swap's rename; 4 the log swap's directory sync.
+    for (int which = 1; which <= 4; ++which) {
+        MemFs mem;
+        FaultFs fs(mem);
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(fs, "p", manual_opts(), s).is_ok());
+        for (int i = 1; i <= 7; ++i) commit_step(*s, i);
+        std::shared_ptr<Compaction> job;
+        CHECK(s->begin_compaction(job).is_ok());
+        if (which == 1) fs.fail_syncdir_in = 1;
+        const bool built = job->run().is_ok();
+        CHECK(built == (which != 1) && job->sticky_failure() == (which == 1));
+        if (built) commit_step(*s, 8);
+        const std::string live = dump(*s);
+        if (which == 2) fs.fail_syncdir_in = 1;
+        if (which == 3) fs.fail_rename_to = "log";
+        if (which == 4) fs.fail_syncdir_in = 2;
+        CHECK(!s->finish_compaction(job).is_ok());
+        fs.fail_rename_to.clear();
+        fs.fail_syncdir_in = 0;
+        CHECK(s->failed());
+        CHECK(!s->transact([](Transaction& tx) { return tx.put("k", "a", bytes_of("late")); }).is_ok());
+        s->abandon_lock_for_test();
+        s.reset();
+        mem.clean_reboot();
+        CHECK(Store::open(mem, "p", manual_opts(), s).is_ok());
+        CHECK(dump(*s) == live);
+        CHECK(s->close().is_ok());
+    }
     std::printf("  PASS test_publish_failures\n");
 }
 

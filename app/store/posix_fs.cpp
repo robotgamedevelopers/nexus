@@ -12,6 +12,7 @@
 #endif
 #include <fcntl.h>
 #include <map>
+#include <mutex>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <thread>
@@ -196,7 +197,19 @@ Status verify_lock_enforced(int dirfd, const std::string& dir, bool test_ignored
     return Status::ok();
 }
 
-using Roots = std::map<std::string, int>;
+// The descriptors of the directories this file layer holds locked, by path. A compaction's worker calls the file
+// layer while the owner thread locks and unlocks: every reader takes a duplicate under the mutex, so a concurrent
+// unlock can neither tear the map nor close a descriptor in use.
+struct Roots {
+    std::mutex mu;
+    std::map<std::string, int> fds;
+
+    int dup_of(const std::string& dir) {
+        std::lock_guard<std::mutex> g(mu);
+        const auto it = fds.find(dir);
+        return it == fds.end() ? -1 : ::fcntl(it->second, F_DUPFD_CLOEXEC, 0);
+    }
+};
 
 class PosixAppendFile : public AppendFile {
 public:
@@ -230,7 +243,8 @@ class PosixLock : public FileLock {
 public:
     PosixLock(Fd fd, std::shared_ptr<Roots> roots, std::string dir)
         : fd_(std::move(fd)), roots_(std::move(roots)), dir_(std::move(dir)) {
-        roots_->emplace(dir_, fd_.get());
+        std::lock_guard<std::mutex> g(roots_->mu);
+        roots_->fds.emplace(dir_, fd_.get());
     }
 
     ~PosixLock() override { erase_root(); }
@@ -266,9 +280,10 @@ public:
 
 private:
     void erase_root() {
-        auto it = roots_->find(dir_);
-        if (it != roots_->end() && it->second == fd_.get()) {
-            roots_->erase(it);
+        std::lock_guard<std::mutex> g(roots_->mu);
+        auto it = roots_->fds.find(dir_);
+        if (it != roots_->fds.end() && it->second == fd_.get()) {
+            roots_->fds.erase(it);
         }
     }
 
@@ -305,9 +320,9 @@ public:
         names.clear();
         Fd dirfd;
         int raw = AT_FDCWD;
-        auto it = roots_->find(dir);
-        if (it != roots_->end()) {
-            raw = ::openat(it->second, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        const Fd root(roots_->dup_of(dir));
+        if (root.get() >= 0) {
+            raw = ::openat(root.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         } else {
             raw = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         }
@@ -361,6 +376,30 @@ public:
             if (r == 0) {
                 break;
             }
+            got += static_cast<std::size_t>(r);
+        }
+        out.resize(got);
+        return Status::ok();
+    }
+
+    Status read_range(const std::string& path, std::uint64_t offset, std::uint64_t length, Bytes& out) override {
+        out.clear();
+        Fd opened;
+        Status s = open_pinned(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0, opened);
+        if (!s.is_ok()) return s;
+        struct stat st{};
+        if (::fstat(opened.get(), &st) != 0) return os_error("fstat", path);
+        if (!S_ISREG(st.st_mode)) return Status::failed(path + " is not a regular file");
+        const std::uint64_t size = st.st_size > 0 ? static_cast<std::uint64_t>(st.st_size) : 0;
+        if (offset >= size) return Status::ok();
+        out.resize(static_cast<std::size_t>(std::min(length, size - offset)));
+        std::size_t got = 0;
+        while (got < out.size()) {
+            const ssize_t r = ::pread(opened.get(), out.data() + got, out.size() - got,
+                                      static_cast<off_t>(offset + got));
+            if (r < 0 && errno == EINTR) continue;
+            if (r < 0) return os_error("pread", path);
+            if (r == 0) break;
             got += static_cast<std::size_t>(r);
         }
         out.resize(got);
@@ -434,9 +473,9 @@ public:
     }
 
     Status sync_dir(const std::string& dir) override {
-        auto it = roots_->find(dir);
-        if (it != roots_->end()) {
-            return full_sync(it->second, dir);
+        const Fd root(roots_->dup_of(dir));
+        if (root.get() >= 0) {
+            return full_sync(root.get(), dir);
         }
         Fd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (dfd.get() < 0) {
@@ -594,9 +633,9 @@ public:
 
 private:
     int dir_handle(const std::string& dir, Fd& owned_temp) const {
-        auto it = roots_->find(dir);
-        if (it != roots_->end()) {
-            return it->second;
+        owned_temp.reset(roots_->dup_of(dir));
+        if (owned_temp.get() >= 0) {
+            return owned_temp.get();
         }
         owned_temp.reset(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         return owned_temp.get();

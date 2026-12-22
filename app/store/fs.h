@@ -3,6 +3,8 @@
 #include "codec.h"
 #include "status.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -52,6 +54,20 @@ public:
     virtual Status make_dir(const std::string& dir) = 0;
     virtual Status list(const std::string& dir, std::vector<std::string>& names) = 0;
     virtual Status read_whole(const std::string& path, Bytes& out) = 0;
+    // The bytes [offset, offset + length) of a file, fewer where the file ends first. The default reads it whole.
+    virtual Status read_range(const std::string& path, std::uint64_t offset, std::uint64_t length, Bytes& out) {
+        Bytes whole;
+        const Status s = read_whole(path, whole);
+        out.clear();
+        if (!s.is_ok()) return s;
+        if (offset < whole.size()) {
+            const std::size_t from = static_cast<std::size_t>(offset);
+            const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(length, whole.size() - from));
+            out.assign(whole.begin() + static_cast<std::ptrdiff_t>(from),
+                       whole.begin() + static_cast<std::ptrdiff_t>(from + n));
+        }
+        return Status::ok();
+    }
     virtual Status write_new(const std::string& path, ByteSpan data) = 0;
     // Flush a newly written staging file and the append file before publication.
     // Both must be durable on success. The staging name must remain unpublished.

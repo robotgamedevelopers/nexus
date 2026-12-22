@@ -435,6 +435,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         durable_bytes_ = log.size();
     }
 
+    publish_durable_bytes();
     needs_floor_ = !read_only_ && (fault_ == Fault::None || fault_ == Fault::DropCompactionTail) &&
                    !out.batches.empty() && last_seq_ > floor_seq;
     open_ = true;
@@ -513,7 +514,7 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
     durable_seq_ = seq;
     log_bytes_ += batch_scratch_.size();
     durable_bytes_ = log_bytes_;
-    if (marked_) tail_.insert(tail_.end(), batch_scratch_.begin(), batch_scratch_.end());
+    publish_durable_bytes();
     return Status::ok();
 }
 
@@ -581,6 +582,7 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
     }
     log_bytes_ = opened_size;
     durable_bytes_ = opened_size;
+    publish_durable_bytes();
     return Status::ok();
 }
 
@@ -594,7 +596,7 @@ Status Journal::mark_compaction(std::uint64_t& marked_seq, std::uint64_t& marked
     }
     marked_ = true;
     mark_seq_ = durable_seq_;
-    tail_.clear();
+    mark_bytes_ = durable_bytes_;
     marked_seq = durable_seq_;
     marked_bytes = durable_bytes_;
     return Status::ok();
@@ -630,7 +632,7 @@ Status Journal::read_compaction_base(Fs& fs, const std::string& dir, std::uint16
 
     Bytes log;
     if (has_name(names, "log")) {
-        Status rl = fs.read_whole(dir + "/log", log);
+        Status rl = fs.read_range(dir + "/log", 0, marked_bytes, log);
         if (!rl.is_ok()) return rl;
     }
     // The log only grows past the mark while the compaction is marked: its first marked_bytes bytes are what the
@@ -683,80 +685,96 @@ Status Journal::write_snapshot_tmp(Fs& fs, const std::string& dir, std::uint64_t
     return wn;
 }
 
-Status Journal::publish_compaction(std::uint64_t seq) {
-    // Every step below leaves files that open recovers to the same records: the old log keeps every batch until the
-    // new snapshot is durable, and the tail (the batches after seq) is durable as log.new before it replaces the log.
+Status Journal::fail_sticky(Status cause) {
+    // As v1.0.80 (src/store/store.cpp:876-878): what is on disk is unknown after this, so every later write is
+    // refused until the store is reopened from what is durable.
+    failed_ = true;
+    log_.reset();
+    return Status::failed(cause.message() + "; compaction left the store's files unknown: reopen the store");
+}
+
+Status Journal::publish_compaction(std::uint64_t seq, std::uint64_t copied_until) {
+    // Every state below opens to the same records: the snapshot at seq is durable (the worker synced it), the old log
+    // keeps every batch until the new one, holding every batch after seq, is durable and named.
     Status cw = check_writable();
     if (!cw.is_ok()) {
         clear_compaction_mark();
         return cw;
     }
-    if (!marked_ || mark_seq_ != seq) {
+    if (!marked_ || mark_seq_ != seq || copied_until < mark_bytes_ || copied_until > durable_bytes_) {
+        clear_compaction_mark();
         return Status::refused("journal " + dir_ + ": no compaction is marked at seq " + std::to_string(seq));
     }
-    Bytes tail;
-    tail.swap(tail_);
+    const std::uint64_t from = mark_bytes_;
     const std::uint64_t last = durable_seq_;
     clear_compaction_mark();
-    if (fault_ == Fault::DropCompactionTail) tail.clear();  // test-only: the trace walk's reversed witness
-
     Status size = check_log_size();
-    if (!size.is_ok()) {
-        (void)fs_.remove(path("snapshot.tmp"));
-        return size;
-    }
-    // 1. The snapshot at seq replaces the old one. The old log still holds every batch.
-    Status rn = fs_.rename(path("snapshot.tmp"), path("snapshot"));
-    if (!rn.is_ok()) {
-        (void)fs_.remove(path("snapshot.tmp"));
-        return rn;
-    }
-    Status sd1 = fs_.sync_dir(dir_);
-    if (!sd1.is_ok()) return sd1;
+    if (!size.is_ok()) return size;
 
-    // 2. The batches committed after seq, durable beside the log.
-    Status ln = fs_.write_new(path("log.new"), tail);
-    if (!ln.is_ok()) {
-        (void)fs_.remove(path("log.new"));
-        return ln;
+    // 1. log.new holds the log from the mark to copied_until (the worker's copy); the batches since follow it.
+    std::unique_ptr<AppendFile> fresh;
+    std::uint64_t fresh_size = 0;
+    Status on = fs_.open_append(path("log.new"), fresh, &fresh_size);
+    if (!on.is_ok()) return on;
+    if (fresh_size != copied_until - from) {
+        fresh.reset();
+        return Status::failed("journal " + dir_ + ": log.new is " + std::to_string(fresh_size) +
+                              " bytes, not the " + std::to_string(copied_until - from) + " copied");
     }
-    // 3. The floor names the old log's length: it goes, durably, before the log it names is replaced.
+    if (durable_bytes_ > copied_until && fault_ != Fault::DropCompactionTail) {
+        Bytes since;
+        Status rr = fs_.read_range(path("log"), copied_until, durable_bytes_ - copied_until, since);
+        if (!rr.is_ok()) return rr;
+        if (since.size() != durable_bytes_ - copied_until) {
+            return Status::failed("journal " + dir_ + ": the log ends before its durable length");
+        }
+        Status ap = fresh->append(since);
+        if (!ap.is_ok()) return ap;
+        fresh_size += since.size();
+    }
+    if (fault_ == Fault::DropCompactionTail) {
+        // Test-only (the trace walk's reversed witness): the new log is published empty.
+        fresh.reset();
+        Status wn = fs_.write_new(path("log.new"), {});
+        if (!wn.is_ok()) return wn;
+        fresh_size = 0;
+    } else {
+        Status sy = fresh->sync();
+        if (!sy.is_ok()) return sy;
+        fresh.reset();
+    }
+
+    // 2. The floor names the old log's length: it goes, durably, before the log it names is replaced.
     if (has_floor_) {
         Status removed = fs_.remove(floor_path_);
-        if (!removed.is_ok()) return removed;
+        if (!removed.is_ok()) return fail_sticky(removed);
         has_floor_ = false;
     }
     Status sd2 = fs_.sync_dir(dir_);
-    if (!sd2.is_ok()) return sd2;
+    if (!sd2.is_ok()) return fail_sticky(sd2);
 
-    // 4. The tail becomes the log.
+    // 3. log.new becomes the log.
     log_.reset();
     Status rl = fs_.rename(path("log.new"), path("log"));
-    if (!rl.is_ok()) {
-        failed_ = true;
-        return rl;
-    }
+    if (!rl.is_ok()) return fail_sticky(rl);
     Status sd3 = fs_.sync_dir(dir_);
-    if (!sd3.is_ok()) {
-        failed_ = true;
-        return sd3;
-    }
+    if (!sd3.is_ok()) return fail_sticky(sd3);
     std::uint64_t opened_size = 0;
     Status oa = fs_.open_append(path("log"), log_, &opened_size);
-    if (!oa.is_ok()) {
-        failed_ = true;
-        return oa;
-    }
-    if (opened_size != tail.size()) {
-        failed_ = true;
-        log_.reset();
-        return Status::failed("journal " + dir_ + ": new log is " + std::to_string(opened_size) + " bytes, not the " +
-                              std::to_string(tail.size()) + " written; reopen store before writing");
+    if (!oa.is_ok()) return fail_sticky(oa);
+    if (opened_size != fresh_size) {
+        return fail_sticky(Status::failed("journal " + dir_ + ": new log is " + std::to_string(opened_size) +
+                                          " bytes, not the " + std::to_string(fresh_size) + " written"));
     }
     log_bytes_ = opened_size;
     durable_bytes_ = opened_size;
-    // 5. A floor protects the new log's committed length again, as every commit's does.
-    if (!tail.empty()) return publish_floor(last, durable_bytes_);
+    publish_durable_bytes();
+
+    // 4. A floor protects the new log's committed length again, as every commit's does.
+    if (opened_size > 0) {
+        Status pf = publish_floor(last, durable_bytes_);
+        if (!pf.is_ok()) return failed_ ? pf : fail_sticky(pf);
+    }
     return Status::ok();
 }
 

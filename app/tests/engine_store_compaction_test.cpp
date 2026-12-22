@@ -32,21 +32,55 @@ bool commit(store::Store& s, int i) {
     }).is_ok();
 }
 
+// MemFs with one injectable fault: the n-th directory sync from now fails, undone.
+class SyncDirFaultFs final : public store::Fs {
+public:
+    explicit SyncDirFaultFs(store::MemFs& inner) : inner_(inner) {}
+    int fail_syncdir_in = 0;
+    store::Status make_dir(const std::string& d) override { return inner_.make_dir(d); }
+    store::Status list(const std::string& d, std::vector<std::string>& n) override { return inner_.list(d, n); }
+    store::Status read_whole(const std::string& p, store::Bytes& o) override { return inner_.read_whole(p, o); }
+    store::Status write_new(const std::string& p, store::ByteSpan d) override { return inner_.write_new(p, d); }
+    store::Status rename(const std::string& f, const std::string& t) override { return inner_.rename(f, t); }
+    store::Status remove(const std::string& p) override { return inner_.remove(p); }
+    store::Status sync_dir(const std::string& d) override {
+        if (fail_syncdir_in > 0 && --fail_syncdir_in == 0) return store::Status::failed("injected directory sync failure");
+        return inner_.sync_dir(d);
+    }
+    store::Status open_append(const std::string& p, std::unique_ptr<store::AppendFile>& o, std::uint64_t* sz) override {
+        return inner_.open_append(p, o, sz);
+    }
+    store::Status truncate_and_sync(const std::string& p, std::uint64_t b) override {
+        return inner_.truncate_and_sync(p, b);
+    }
+    store::Status lock(const std::string& d, store::LockMode m, std::unique_ptr<store::FileLock>& o) override {
+        return inner_.lock(d, m, o);
+    }
+    store::Status adopt_lock(const std::string& d, int fd, std::unique_ptr<store::FileLock>& o) override {
+        return inner_.adopt_lock(d, fd, o);
+    }
+
+private:
+    store::MemFs& inner_;
+};
+
 struct Harness {
     store::MemFs mem;
+    SyncDirFaultFs fs{mem};
     std::shared_ptr<engine::AsyncJobCoordinator> jobs = std::make_shared<engine::AsyncJobCoordinator>(true);
     engine::AsyncConnectionTag conn = jobs->open_connection(0);
     std::unique_ptr<store::Store> s;
     std::vector<store::Status> published;
+    int fail_stops = 0;
     int next = 0;
 
     Harness() {
         store::OpenOptions o;
         o.auto_compact_bytes = 1024;
-        CHECK(store::Store::open(mem, "store", o, s).is_ok());
+        CHECK(store::Store::open(fs, "store", o, s).is_ok());
         s->set_compaction_runner(engine::make_store_compaction_runner(
             [this] { return jobs; }, conn, [] { return std::uint64_t{5000}; }, *s,
-            [this](const store::Status& st) { published.push_back(st); }));
+            [this](const store::Status& st) { published.push_back(st); }, [this] { ++fail_stops; }));
     }
     ~Harness() {
         // As the engine does: the coordinator lets its closures go before the store closes.
@@ -80,10 +114,11 @@ void test_loop_answers_while_the_compaction_is_out() {
     }
     CHECK(h.s->current_compaction() == job && h.jobs->running_job_count() == 1);
 
-    // The worker builds; nothing is published until the loop drains the reply.
+    // The worker builds, makes the snapshot durable and copies the log after it into log.new; the log is replaced
+    // only when the loop drains the reply.
     CHECK(h.jobs->run_next_manual_work());
     CHECK(job->phase() == store::Compaction::Phase::Built);
-    CHECK(has_file(h.mem, "store", "snapshot.tmp") && !has_file(h.mem, "store", "snapshot"));
+    CHECK(has_file(h.mem, "store", "snapshot") && has_file(h.mem, "store", "log.new"));
     for (int k = 0; k < 3; ++k) CHECK(commit(*h.s, ++h.next));
     const std::uint64_t seq_before = h.s->seq();
     const std::uint64_t log_before = h.s->log_bytes();
@@ -91,7 +126,7 @@ void test_loop_answers_while_the_compaction_is_out() {
     CHECK(h.jobs->drain_completions() == 1);
     CHECK(h.published.size() == 1 && h.published[0].is_ok());
     CHECK(h.s->current_compaction() == nullptr);
-    CHECK(has_file(h.mem, "store", "snapshot") && !has_file(h.mem, "store", "snapshot.tmp"));
+    CHECK(has_file(h.mem, "store", "snapshot") && !has_file(h.mem, "store", "log.new"));
     CHECK(h.s->seq() == seq_before);
     CHECK(h.s->log_bytes() < log_before);  // the log holds only the 53 commits made since the mark
 
@@ -130,10 +165,11 @@ void test_abandoned_compactions_free_the_slot() {
         const auto job = h.s->current_compaction();
         CHECK(h.jobs->run_next_manual_work());
         CHECK(job->phase() == store::Compaction::Phase::Built);
+        const std::uint64_t log_before = h.s->log_bytes();
         h.jobs->on_connection_closed(0);  // the reply is never delivered
         CHECK(h.jobs->drain_completions() == 0);
         CHECK(h.s->current_compaction() == nullptr && job->abandoned());
-        CHECK(!has_file(h.mem, "store", "snapshot") && h.published.empty());
+        CHECK(h.s->log_bytes() == log_before && h.published.empty() && !h.s->failed());
     }
     {
         Harness h;
@@ -166,10 +202,45 @@ void test_abandoned_compactions_free_the_slot() {
     }
 }
 
+// Fail-stop: a compaction whose I/O failure leaves the store's files unknown (sticky, as in v1) ends the process at
+// once, before anyone is told; one that fails without that, or a store already failed, does not.
+void test_sticky_failure_fails_stop() {
+    {
+        // The worker's directory sync after the snapshot's rename fails: the reply abandons it, and the process stops.
+        Harness h;
+        h.commit_until_handed_over();
+        h.fs.fail_syncdir_in = 1;
+        CHECK(h.jobs->run_next_manual_work());
+        CHECK(h.jobs->drain_completions() == 1);
+        CHECK(h.s->failed() && h.fail_stops == 1 && h.published.empty());
+    }
+    {
+        // The publish's directory sync after the floor's removal fails: the store fails; the process stops before
+        // on_published hears of it.
+        Harness h;
+        h.commit_until_handed_over();
+        CHECK(h.jobs->run_next_manual_work());
+        h.fs.fail_syncdir_in = 1;
+        CHECK(h.jobs->drain_completions() == 1);
+        CHECK(h.s->failed() && h.fail_stops == 1);
+    }
+    {
+        // A build that fails without touching what is durable (the snapshot.tmp write) does not stop the process.
+        Harness h;
+        h.commit_until_handed_over();
+        h.mem.fail_next_write(1);
+        CHECK(h.jobs->run_next_manual_work());
+        h.mem.clear_faults();
+        CHECK(h.jobs->drain_completions() == 1);
+        CHECK(!h.s->failed() && h.fail_stops == 0);
+    }
+}
+
 }  // namespace
 
 int main() {
     test_loop_answers_while_the_compaction_is_out();
     test_abandoned_compactions_free_the_slot();
+    test_sticky_failure_fails_stop();
     return check::finish("app_engine_store_compaction_test");
 }

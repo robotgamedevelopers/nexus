@@ -6,22 +6,28 @@
 // owner thread does only what is proportional to the commits made meanwhile:
 //
 //   begin    (owner, O(1), under the store's lock) The journal marks its durable end: seq S and the log's length B.
-//            From then on every committed batch is also kept in memory as the tail. Store state is untouched.
+//            Store state is untouched.
 //   run      (any thread) Reads the snapshot and the log's first B bytes, and replays them into a private Store
 //            object of its own exactly as open does, so it holds the state at S without reading the live store.
 //            Those bytes do not change while the mark stands: the log only grows, and only a compaction replaces it.
-//            The snapshot is encoded from that private state and written, synced, to snapshot.tmp.
-//   finish   (owner, under the store's lock) snapshot.tmp becomes the snapshot (the old log still holds every batch);
-//            the tail is written, synced, as log.new; the old floor goes, durably, since it names the old log's
-//            length; log.new becomes the log; a floor protects the new log. A crash between any two steps opens to
-//            the same records (models/AppStoreCompaction.tla, checked against the real code by tests/
-//            store_compaction_walk.cpp).
+//            It writes the snapshot to snapshot.tmp, renames it to snapshot and syncs the directory: the old log
+//            still holds every batch, so open recovers the same records with either snapshot. It then copies the
+//            log's bytes from B to its durable length D (synced, so unchanging) into log.new, synced.
+//   finish   (owner, under the store's lock) Appends the log's bytes from D to its durable length now (the commits
+//            made since the copy) to log.new and syncs it; removes the old floor, which names the old log's length,
+//            and syncs the directory; renames log.new to log and syncs; publishes a floor for the new log. A failure
+//            from the floor's removal on is sticky, as in v1.0.80 (src/store/store.cpp:876-878): the store refuses
+//            writes until reopened. A crash between any two steps opens to the same records
+//            (models/AppStoreCompaction.tla, checked against the real code by tests/store_compaction_walk.cpp).
 //
 // What the store guarantees while a compaction is out:
 //   - Readers and writers go on as before: the store's lock is never held while the snapshot is built.
 //   - One compaction at a time. A job abandoned while its build runs keeps the slot until the build ends, so two
-//     builds never write snapshot.tmp at once; close() asks a running build to stop and waits for it to end.
-//   - A run that fails, stops or is abandoned changes nothing but snapshot.tmp, which every open removes.
+//     builds never write the compaction's files at once; close() asks a running build to stop and waits for it.
+//   - A run that fails, stops or is abandoned leaves the store's records as they were. A directory sync that fails
+//     after the worker's rename makes the job sticky: releasing it fails the store.
+//   - After an automatic compaction that did not publish, the next waits until the log has grown by another
+//     auto_compact_bytes (v1.0.80, src/store/store.cpp:866-881).
 //   - The single-owner lock is the store's, held by the process for the whole time; the build never takes it.
 #include "store.h"
 
@@ -47,13 +53,15 @@ const char* compaction_phase_name(Compaction::Phase phase) {
 }
 
 Compaction::Compaction(Private, Fs& fs, std::string dir, OpenOptions opts, std::uint64_t at_seq,
-                       std::uint64_t marked_bytes, std::uint64_t max_payload)
+                       std::uint64_t marked_bytes, std::uint64_t max_payload,
+                       std::shared_ptr<const std::atomic<std::uint64_t>> durable_bytes)
     : fs_(fs),
       dir_(std::move(dir)),
       opts_(std::move(opts)),
       seq_(at_seq),
       log_bytes_(marked_bytes),
-      max_payload_(max_payload) {}
+      max_payload_(max_payload),
+      durable_bytes_(std::move(durable_bytes)) {}
 
 Compaction::Phase Compaction::phase() const {
     std::lock_guard<std::mutex> g(mu_);
@@ -78,6 +86,16 @@ std::uint64_t Compaction::snapshot_bytes() const {
 bool Compaction::backs_off() const {
     std::lock_guard<std::mutex> g(mu_);
     return backs_off_;
+}
+
+bool Compaction::sticky_failure() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return sticky_;
+}
+
+std::uint64_t Compaction::copied_until() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return copied_until_;
 }
 
 bool Compaction::stop_requested(const std::atomic<bool>* cancel) const {
@@ -175,9 +193,40 @@ Status Compaction::build(const std::atomic<bool>* cancel) {
     if (stop_requested(cancel)) return stopped();
     Status wt = Journal::write_snapshot_tmp(fs_, dir_, seq_, min_reader, payload);
     if (!wt.is_ok()) return wt;
+    const std::size_t snapshot_size = payload.size();
+    payload = Bytes{};
     if (stop_requested(cancel)) return stopped();
+
+    // The snapshot at seq_ becomes durable here: the old log still holds every batch, so open recovers the same
+    // records with the old snapshot or this one, and the mark keeps any other compaction from writing either file.
+    Status rn = fs_.rename(dir_ + "/snapshot.tmp", dir_ + "/snapshot");
+    if (!rn.is_ok()) return rn;
+    Status sd = fs_.sync_dir(dir_);
+    if (!sd.is_ok()) {
+        std::lock_guard<std::mutex> g(mu_);
+        sticky_ = true;
+        return Status::failed(sd.message() + "; the snapshot's rename may not be durable: reopen the store");
+    }
+
+    // log.new: the log's batches after seq_, as far as they are durable now. Bytes before the durable length are
+    // synced and never change while the mark stands.
+    const std::uint64_t until = durable_bytes_->load(std::memory_order_acquire);
+    Bytes span;
+    if (until > log_bytes_) {
+        Status rr = fs_.read_range(dir_ + "/log", log_bytes_, until - log_bytes_, span);
+        if (!rr.is_ok()) return rr;
+        if (span.size() != until - log_bytes_) {
+            return Status::failed("compaction of " + dir_ + ": the log ends before its durable length");
+        }
+    }
+    Status wl = fs_.write_new(dir_ + "/log.new", span);
+    if (!wl.is_ok()) {
+        (void)fs_.remove(dir_ + "/log.new");
+        return wl;
+    }
     std::lock_guard<std::mutex> g(mu_);
-    snapshot_bytes_ = payload.size();
+    snapshot_bytes_ = snapshot_size;
+    copied_until_ = until;
     return Status::ok();
 }
 
@@ -189,6 +238,7 @@ bool Store::reclaim_compaction_unlocked() {
 }
 
 void Store::release_compaction_unlocked() {
+    if (compaction_ != nullptr && compaction_->sticky_failure()) failed_ = true;
     if (compaction_ != nullptr && compaction_->backs_off()) back_off_compaction_unlocked();
     compaction_.reset();
     journal_.clear_compaction_mark();
@@ -230,7 +280,7 @@ Status Store::begin_compaction(std::shared_ptr<Compaction>& out) {
                               ", memory at " + std::to_string(seq_));
     }
     compaction_ = std::make_shared<Compaction>(Compaction::Private{}, fs_, dir_, opts_, marked_seq, marked_bytes,
-                                               journal_.max_payload());
+                                               journal_.max_payload(), journal_.durable_bytes_cell());
     out = compaction_;
     return Status::ok();
 }
@@ -263,7 +313,7 @@ Status Store::finish_compaction(const std::shared_ptr<Compaction>& job) {
             return al;
         }
     }
-    Status ps = journal_.publish_compaction(job->seq());
+    Status ps = journal_.publish_compaction(job->seq(), job->copied_until());
     if (!ps.is_ok() && journal_.failed()) {
         failed_ = true;
     }

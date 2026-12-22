@@ -57,6 +57,8 @@ app_store_tlc(app_store_tlc_compaction_keepfloor AppStoreCompaction witnesses/WA
               PROPERTY NoAckedLost NODEADLOCK)
 app_store_tlc(app_store_tlc_compaction_earlyreclaim AppStoreCompaction witnesses/WAppStoreCompactionEarlyReclaim.cfg
               invariant PROPERTY OneWriter NODEADLOCK)
+app_store_tlc(app_store_tlc_compaction_nosticky AppStoreCompaction witnesses/WAppStoreCompactionNoSticky.cfg invariant
+              PROPERTY NoAckedLost NODEADLOCK)
 foreach(seed 1 2 3)
     app_store_tlc(app_store_tlc_compaction_trace_${seed} AppStoreCompactionTrace AppStoreCompactionTrace.cfg pass
                   WALK app_store_compaction_walk DATA AppStoreCompactionTraceData SEED ${seed} STEPS 150)
