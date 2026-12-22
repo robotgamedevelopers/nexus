@@ -49,8 +49,8 @@ enum class AsyncJobState : std::uint8_t {
     ai_stopped = 6,
     engine_closed = 7,
     // Submitted with work while every worker was busy: waits for a worker (round-robin across AIs, each AI's own in
-    // submission order). It has no thread and
-    // no process group yet; cancel, AI stop, connection close and shutdown end it as they end a running job.
+    // submission order). It has no thread and no process group yet; cancel, AI stop, connection close and shutdown
+    // end it as they end a running job.
     queued = 8,
 };
 
