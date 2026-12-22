@@ -121,7 +121,7 @@ jobs:
           fi
           # Cargo keeps its own lock and usage files in CARGO_HOME, and may make an empty registry directory; a crate
           # file or an unpacked source there would mean a crate came from somewhere other than the archive.
-          fetched=$(find "$home/registry" "$home/git" -mindepth 3 -maxdepth 3 2>/dev/null | head -20)
+          fetched=$( { find "$home/registry" "$home/git" -mindepth 3 -maxdepth 3 2>/dev/null || true; } | head -20)
           if [ -n "$fetched" ]; then
             echo "$fetched"
             echo "::error::cargo put crate sources in the empty CARGO_HOME: a crate did not come from the archive"
