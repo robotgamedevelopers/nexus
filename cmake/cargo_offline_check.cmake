@@ -2,7 +2,7 @@
 # A cache filled by `cargo build` holds only the host. `cargo metadata` with no platform filter also
 # resolves every other target (atomic-polyfill, the windows_* crates) and then tries to download them.
 # Call this only when the build itself passes --offline.
-# When vendor/crates/crates.tar.xz is checked out, the build reads the crates from it instead of the cache, so this
+# When vendor/crates/crates.tar is checked out, the build reads the crates from it instead of the cache, so this
 # check passes with no cache and no network (cmake/cargo_vendor.cmake).
 
 include("${CMAKE_CURRENT_LIST_DIR}/cargo_vendor.cmake")
@@ -91,7 +91,7 @@ function(nexus_cargo_require_offline_cache)
             "and ${vendor_said}.\n"
             "cargo metadata --locked --offline --filter-platform ${triple} failed: ${meta_err}\n"
             "Get the vendored crates once from this clone's own remote (no crates.io; every platform; then the build needs no network):\n"
-            "  git lfs pull --include=${NEXUS_CARGO_VENDOR_ARCHIVE_REL}\n"
+            "  ${NEXUS_CARGO_VENDOR_PULL}\n"
             "Or fetch them into the cargo cache once, then configure again:\n"
             "  cargo fetch --locked --target ${triple} --manifest-path ${NCOC_MANIFEST}")
     endif()

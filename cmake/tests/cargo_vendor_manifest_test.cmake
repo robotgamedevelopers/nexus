@@ -1,9 +1,12 @@
 # vendor/crates holds exactly the crates the Cargo.lock files lock (roadmap t-sp-later-crates):
 #   - every Cargo.lock under app/, core/ and scripts/ is in NEXUS_CARGO_VENDOR_LOCKS (cmake/cargo_vendor.cmake);
 #   - MANIFEST.tsv names each locked crates.io crate with its version and checksum, and nothing else;
-#   - every crate's licence is on the list of licences that allow the sources to be redistributed;
+#   - every crate's licence passes the list of licences that allow the sources to be redistributed;
 #   - the archive checked out (or the Git LFS pointer in its place, as on CI) is the one MANIFEST.tsv names.
-# Then planted inputs (made-up crates, in a scratch directory) must each be refused by name.
+# Then planted inputs (made-up crates, in a scratch directory of its own) must each be refused by name, and the
+# unpacking that configure does is run on made-up .crate files: a good one unpacks, and a .crate whose SHA-256 is not
+# its Cargo.lock checksum, an archive with a file the manifest does not name, a .crate with an entry outside its
+# directory and a .crate holding a link are each refused, leaving nothing unpacked.
 # Runs with cmake -P: no cargo, no network, no compiler.
 
 if(NOT DEFINED REPO_ROOT OR REPO_ROOT STREQUAL "")
@@ -12,11 +15,11 @@ endif()
 include("${REPO_ROOT}/cmake/cargo_vendor.cmake")
 
 if(DEFINED ENV{TMPDIR} AND NOT "$ENV{TMPDIR}" STREQUAL "")
-    set(scratch "$ENV{TMPDIR}/nexus-cargo-vendor-manifest-test")
+    set(scratch_parent "$ENV{TMPDIR}")
 else()
-    set(scratch "${CMAKE_CURRENT_BINARY_DIR}/nexus-cargo-vendor-manifest-test")
+    set(scratch_parent "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
-file(REMOVE_RECURSE "${scratch}")
+nexus_cargo_vendor_make_scratch("${scratch_parent}" nexus-cargo-vendor-manifest-test scratch)
 
 function(fail text)
     file(REMOVE_RECURSE "${scratch}")
@@ -134,24 +137,28 @@ write_lock("${scratch}/licence/Cargo.lock" "fictional-dep|1.2.3|${io}|${good_sum
 write_manifest("${scratch}/licence/MANIFEST.tsv" "fictional-dep|1.2.3|${good_sum}|Fictional-Proprietary-1.0")
 expect_refused(licence "names Fictional-Proprietary-1.0")
 
-# 2g. One unlisted licence in an AND is refused too; an OR names each alternative and each must be on the list.
-nexus_cargo_vendor_license_error("(MIT OR Apache-2.0) AND Unicode-3.0" err)
-if(NOT err STREQUAL "")
-    fail("the licence expression (MIT OR Apache-2.0) AND Unicode-3.0 was refused: ${err}")
-endif()
-nexus_cargo_vendor_license_error("MIT/Apache-2.0" err)
-if(NOT err STREQUAL "")
-    fail("the old licence form MIT/Apache-2.0 was refused: ${err}")
-endif()
-nexus_cargo_vendor_license_error("Apache-2.0 WITH LLVM-exception OR MIT" err)
-if(NOT err STREQUAL "")
-    fail("Apache-2.0 WITH LLVM-exception OR MIT was refused: ${err}")
-endif()
+# 2g. Licence expressions: an OR passes when one alternative is on the list, an AND only when every part is.
+foreach(pass_case "(MIT OR Apache-2.0) AND Unicode-3.0" "MIT/Apache-2.0" "Apache-2.0 / MIT"
+        "Apache-2.0 WITH LLVM-exception OR MIT" "MIT OR Fictional-Proprietary-1.0"
+        "(Fictional-Proprietary-1.0 OR MIT) AND Zlib")
+    nexus_cargo_vendor_license_error("${pass_case}" err)
+    if(NOT err STREQUAL "")
+        fail("the licence expression ${pass_case} was refused: ${err}")
+    endif()
+endforeach()
 nexus_cargo_vendor_license_error("MIT AND Fictional-Proprietary-1.0" err)
 if(NOT err STREQUAL "Fictional-Proprietary-1.0")
     fail("MIT AND Fictional-Proprietary-1.0 was not refused for Fictional-Proprietary-1.0: '${err}'")
 endif()
-message(STATUS "PASS (licence expressions): read as the list says")
+nexus_cargo_vendor_license_error("(Fictional-Proprietary-1.0 OR LGPL-2.1-or-later) AND MIT" err)
+if(err STREQUAL "")
+    fail("(Fictional-Proprietary-1.0 OR LGPL-2.1-or-later) AND MIT passed")
+endif()
+nexus_cargo_vendor_license_error("MPL-2.0" err)
+if(NOT err STREQUAL "MPL-2.0")
+    fail("MPL-2.0 alone was not refused: '${err}'")
+endif()
+message(STATUS "PASS (licence expressions): OR needs one, AND needs all")
 
 # 2h. A Cargo.lock added under scripts/ without listing it, and a listed one removed.
 file(WRITE "${scratch}/tree/scripts/fictional/Cargo.lock" "version = 4\n")
@@ -177,5 +184,96 @@ if(NOT st STREQUAL "archive")
 endif()
 message(STATUS "PASS (pointer or archive): told apart")
 
+# 2j. Configure's unpacking, on made-up .crate files.
+function(make_crate dir name version out_file)
+    file(MAKE_DIRECTORY "${dir}/src/${name}-${version}/src")
+    file(WRITE "${dir}/src/${name}-${version}/Cargo.toml" "[package]\nname = \"${name}\"\nversion = \"${version}\"\n")
+    file(WRITE "${dir}/src/${name}-${version}/src/lib.rs" "// made up\n")
+    foreach(extra IN LISTS ARGN)
+        file(WRITE "${dir}/src/${extra}" "outside\n")
+    endforeach()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E tar czf "${dir}/${name}-${version}.crate" "${name}-${version}" ${ARGN}
+        WORKING_DIRECTORY "${dir}/src" RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        fail("could not make the made-up crate ${name} ${version}")
+    endif()
+    set(${out_file} "${dir}/${name}-${version}.crate" PARENT_SCOPE)
+endfunction()
+function(make_outer dir)
+    file(MAKE_DIRECTORY "${dir}/outer/crates")
+    set(names)
+    foreach(f IN LISTS ARGN)
+        get_filename_component(base "${f}" NAME)
+        file(COPY_FILE "${f}" "${dir}/outer/crates/${base}")
+        list(APPEND names "crates/${base}")
+    endforeach()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cf "${dir}/crates.tar" --format=gnutar ${names}
+        WORKING_DIRECTORY "${dir}/outer" RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        fail("could not make the made-up archive in ${dir}")
+    endif()
+endfunction()
+function(expect_unpack_refused case_name dir want_text)
+    nexus_cargo_vendor_unpack("${dir}/crates.tar" "${dir}/unpacked" err ${ARGN})
+    if(err STREQUAL "")
+        fail("planted ${case_name}: unpacked")
+    endif()
+    string(FIND "${err}" "${want_text}" at)
+    if(at EQUAL -1)
+        fail("planted ${case_name}: refused without '${want_text}':\n${err}")
+    endif()
+    if(EXISTS "${dir}/unpacked/crates")
+        fail("planted ${case_name}: refused, but left ${dir}/unpacked/crates")
+    endif()
+    message(STATUS "PASS (planted ${case_name}): refused, nothing unpacked")
+endfunction()
+
+make_crate("${scratch}/u-good" fictional-dep 1.2.3 good_crate)
+file(SHA256 "${good_crate}" good_crate_sum)
+make_outer("${scratch}/u-good" "${good_crate}")
+nexus_cargo_vendor_unpack("${scratch}/u-good/crates.tar" "${scratch}/u-good/unpacked" err
+    "fictional-dep\t1.2.3\t${good_crate_sum}")
+if(NOT err STREQUAL "")
+    fail("planted good .crate: refused:\n${err}")
+endif()
+file(READ "${scratch}/u-good/unpacked/crates/fictional-dep-1.2.3/.cargo-checksum.json" written)
+if(NOT EXISTS "${scratch}/u-good/unpacked/crates/fictional-dep-1.2.3/src/lib.rs"
+   OR NOT written STREQUAL "{\"files\":{},\"package\":\"${good_crate_sum}\"}")
+    fail("planted good .crate: not unpacked with its checksum file: ${written}")
+endif()
+message(STATUS "PASS (planted good .crate): unpacked, with the checksum from Cargo.lock")
+
+# A .crate whose bytes are not the ones Cargo.lock locks (altered sources, a rebuilt archive).
+make_crate("${scratch}/u-sum" fictional-dep 1.2.3 sum_crate)
+make_outer("${scratch}/u-sum" "${sum_crate}")
+expect_unpack_refused(altered-crate "${scratch}/u-sum" "the .crate has SHA-256" "fictional-dep\t1.2.3\t${other_sum}")
+
+# An archive holding a file the manifest does not name.
+make_crate("${scratch}/u-extra" fictional-dep 1.2.3 extra_crate)
+file(SHA256 "${extra_crate}" extra_sum)
+make_crate("${scratch}/u-extra" fictional-stowaway 0.1.0 stowaway_crate)
+make_outer("${scratch}/u-extra" "${extra_crate}" "${stowaway_crate}")
+expect_unpack_refused(extra-entry "${scratch}/u-extra" "the manifest does not name: crates/fictional-stowaway-0.1.0.crate"
+    "fictional-dep\t1.2.3\t${extra_sum}")
+
+# A .crate with an entry outside its own directory.
+make_crate("${scratch}/u-out" fictional-dep 1.2.3 out_crate stray.txt)
+file(SHA256 "${out_crate}" out_sum)
+make_outer("${scratch}/u-out" "${out_crate}")
+expect_unpack_refused(outside-entry "${scratch}/u-out" "an entry outside fictional-dep-1.2.3/: stray.txt"
+    "fictional-dep\t1.2.3\t${out_sum}")
+
+# A .crate holding a symbolic link (where the system can make one).
+file(MAKE_DIRECTORY "${scratch}/u-link/src/fictional-dep-1.2.3")
+file(CREATE_LINK "/etc" "${scratch}/u-link/src/fictional-dep-1.2.3/escape" RESULT link_rc SYMBOLIC)
+if(link_rc EQUAL 0)
+    make_crate("${scratch}/u-link" fictional-dep 1.2.3 link_crate)
+    file(SHA256 "${link_crate}" link_sum)
+    make_outer("${scratch}/u-link" "${link_crate}")
+    expect_unpack_refused(symlink "${scratch}/u-link" "not a plain file or directory" "fictional-dep\t1.2.3\t${link_sum}")
+else()
+    message(STATUS "planted symlink: this system made no symbolic link (${link_rc}), so that case did not run")
+endif()
+
 file(REMOVE_RECURSE "${scratch}")
-message(STATUS "cargo_vendor_manifest_test: all checks passed (1 real + 9 planted)")
+message(STATUS "cargo_vendor_manifest_test: all checks passed (1 real + 9 planted + 5 unpacking)")

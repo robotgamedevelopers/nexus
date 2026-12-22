@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Puts the vendored crates archive (vendor/crates/crates.tar.xz, Git LFS) in place of its pointer in this checkout, for
+# Puts the vendored crates archive (vendor/crates/crates.tar, Git LFS) in place of its pointer in this checkout, for
 # the crates-offline workflow. The checkout has the pointer (.lfsconfig); the object comes from the machine's cache
 # (one file per SHA-256, shared by its runners) or, once per machine and archive, from the repository's Git LFS store
 # over its batch API, and is checked against the pointer's SHA-256 and size before use. Needs python3, not git-lfs.
@@ -8,7 +8,7 @@
 #   bash .github/crates-archive.sh <cache directory>
 set -euo pipefail
 cache=${1:?usage: crates-archive.sh <cache directory>}
-archive=vendor/crates/crates.tar.xz
+archive=vendor/crates/crates.tar
 repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}
 
 if ! head -c 40 "$archive" | grep -q '^version https://git-lfs'; then
@@ -22,7 +22,7 @@ if [ -z "$oid" ] || [ -z "$size" ]; then
   exit 1
 fi
 mkdir -p "$cache"
-held="$cache/$oid.tar.xz"
+held="$cache/$oid.tar"
 if [ ! -f "$held" ]; then
   part=$(mktemp "$cache/.$oid.XXXXXX")
   trap 'rm -f "$part"' EXIT

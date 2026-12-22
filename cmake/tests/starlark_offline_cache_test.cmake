@@ -2,7 +2,7 @@
 # one-time fetch for the target being built. A cache that holds only the host (what
 # `cargo build` fills) must pass. This test uses no network.
 # With the vendored crates archive checked out as a Git LFS pointer (as on CI), the refusal
-# names `git lfs pull` of it too; with the archive itself checked out, an empty cache passes.
+# names the `git -c lfs.fetchexclude= lfs pull` of it too; with the archive itself checked out, an empty cache passes.
 if(NOT DEFINED REPO_ROOT OR REPO_ROOT STREQUAL "")
     message(FATAL_ERROR "starlark_offline_cache_test: REPO_ROOT is required")
 endif()
@@ -19,7 +19,7 @@ set(empty_home "${CMAKE_CURRENT_BINARY_DIR}/starlark-offline-empty-cargo")
 set(probe_build "${CMAKE_CURRENT_BINARY_DIR}/starlark-offline-probe")
 set(pass_build "${CMAKE_CURRENT_BINARY_DIR}/starlark-offline-host-pass")
 set(pointer_build "${CMAKE_CURRENT_BINARY_DIR}/starlark-offline-pointer")
-set(pointer_file "${CMAKE_CURRENT_BINARY_DIR}/starlark-offline-pointer.tar.xz")
+set(pointer_file "${CMAKE_CURRENT_BINARY_DIR}/starlark-offline-pointer.tar")
 set(vendored_build "${CMAKE_CURRENT_BINARY_DIR}/starlark-offline-vendored")
 
 function(starlark_offline_cleanup)
@@ -122,7 +122,7 @@ if(pointer_rc EQUAL 0)
     starlark_offline_fail("starlark_offline_cache_test: an LFS pointer and an empty CARGO_HOME configured\n${pointer_text}")
 endif()
 if(NOT pointer_text MATCHES "is checked out as a Git LFS pointer"
-   OR NOT pointer_text MATCHES "git lfs pull --include=vendor/crates/crates.tar.xz"
+   OR NOT pointer_text MATCHES "git -c lfs.fetchexclude= lfs pull --include=vendor/crates/crates.tar"
    OR NOT pointer_text MATCHES "${want_fetch}")
     starlark_offline_fail("starlark_offline_cache_test: the LFS pointer refusal does not name git lfs pull and cargo fetch.\n${pointer_text}")
 endif()
@@ -134,7 +134,7 @@ endif()
 # cache configures, from the vendored crates alone. A CI checkout has the pointer; the
 # crates-offline workflow builds from the archive with no network there.
 include("${REPO_ROOT}/cmake/cargo_vendor.cmake")
-nexus_cargo_vendor_archive_state("${REPO_ROOT}/vendor/crates/crates.tar.xz" real_state real_oid)
+nexus_cargo_vendor_archive_state("${REPO_ROOT}/vendor/crates/crates.tar" real_state real_oid)
 set(vendored_said "the archive is a Git LFS pointer here, so the vendored configure was not run")
 if(real_state STREQUAL "archive")
     file(REMOVE_RECURSE "${empty_home}")

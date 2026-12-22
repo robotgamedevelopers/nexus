@@ -1,15 +1,19 @@
 # The Rust crates build from the vendored sources alone, with no network (roadmap t-sp-later-crates): the archive the
-# Git LFS pointer names (vendor/crates/crates.tar.xz, cmake/cargo_vendor.cmake) is put in the checkout, then the two
+# Git LFS pointer names (vendor/crates/crates.tar, cmake/cargo_vendor.cmake) is put in the checkout, then the two
 # configures that build Rust run, and every Cargo.lock that v2 builds is built, with an empty CARGO_HOME,
 # CARGO_NET_OFFLINE, a dead proxy, and in a network namespace with no network where the runner allows one
 # (unshare -rn), so a crate missing from the archive fails the build rather than being downloaded. The archive also has
 # to resolve for Windows and macOS: their crates are checked by cargo metadata for those targets.
 # Runs when a lock file, a manifest, the archive or this machinery changes, on push to v2, and by hand.
 # What persists, per machine (the nexus-ci cache, shared by its runners, one job at a time by a lock): the archive, one
-# file per SHA-256 (.github/crates-archive.sh); its extraction, at one path, so cargo's fingerprints hold across
-# archives; and one cargo target directory. The builds use cargo's dev profile: the sources are what is checked, and a
-# machine's first run compiles every crate (measured cold on a bench at 8 jobs: 189 s in release, the starlark crate
-# 158 s of it). A first run cut at its 2 minutes is "not verified", never red; the machine's next run is warm (11 s).
+# file per SHA-256, checked against the pointer's SHA-256 on every use (.github/crates-archive.sh), and one cargo target
+# directory. The unpacked crates are not trusted from an earlier job: each job removes them, and configure checks every
+# .crate against its Cargo.lock checksum and unpacks it again, at the same path, so cargo's fingerprints (which name
+# the source path) still hold and only changed crates compile.
+# The builds use cargo's dev profile: the sources are what is checked. A machine's first run compiles every crate
+# (measured: 80 s on a hulk bench slot and 62 s on a vision runner in dev; 189 s in release); a first run that passes
+# its 2 minutes is reported as timed out, "not verified", never as failed, and re-running it on that machine is warm
+# (6 s on the bench).
 
 name: crates-offline
 
@@ -86,6 +90,8 @@ jobs:
           flock 9
           vendor="$NEXUS_CACHES/crates-offline/vendor"
           target="$NEXUS_CACHES/crates-offline/target"
+          # Unpacked afresh by configure, every .crate checked against Cargo.lock: nothing from an earlier job is trusted.
+          rm -rf "$vendor"
           # The two configures that build Rust (scripts/ holds the game's, fleet's, sprint's and views' crates):
           # each runs the offline check for its crates and writes the source replacement in its build directory.
           cmake -S app/starlark -B "$NEXUS_BUILD/starlark" -G Ninja -DCMAKE_BUILD_TYPE=Release \

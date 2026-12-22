@@ -1,19 +1,27 @@
 # The locked crates' sources, held in this repository so a build needs no network (roadmap t-sp-later-crates).
 #
-# vendor/crates/crates.tar.xz is `cargo vendor` of every Cargo.lock below (all platforms: the Windows and Apple crates
-# too), stored with Git LFS. vendor/crates/MANIFEST.tsv, plain text, names the archive's SHA-256 and every crate in it
-# with its version, its Cargo.lock checksum and its licence. cmake -P cmake/cargo_vendor_pack.cmake writes both (the
-# only step that needs crates.io); cargo_vendor_manifest_test fails when a Cargo.lock and the manifest disagree.
+# vendor/crates/crates.tar (Git LFS) holds crates/<name>-<version>.crate for every crate the Cargo.lock files below
+# lock (all platforms: the Windows and Apple crates too): the .crate files exactly as crates.io serves them, whose
+# SHA-256 is the checksum each Cargo.lock records. vendor/crates/MANIFEST.tsv, plain text, names the archive's SHA-256
+# and every crate with its version, its Cargo.lock checksum and its licence. cmake -P cmake/cargo_vendor_pack.cmake
+# writes both (the only step that needs crates.io); cargo_vendor_manifest_test fails when a Cargo.lock and the
+# manifest disagree.
 #
-# At configure, when the archive is checked out (not an LFS pointer), it is checked against the manifest and the
-# lock files, extracted once into the build directory, and ${CMAKE_BINARY_DIR}/.cargo/config.toml replaces crates.io
-# with it: every cargo the build runs (from the build directory) then reads only those sources. Cargo itself checks
-# each vendored crate against the checksum in Cargo.lock, so the archive cannot change what is built.
-# A clone does not download the archive (.lfsconfig): `git lfs pull --include=vendor/crates/crates.tar.xz` gets it,
-# once, from the clone's own remote. Without it the build uses the cargo cache, as before.
+# At configure, when the archive is checked out (not an LFS pointer): the manifest is checked against the lock files
+# and the archive against the manifest's SHA-256; the archive's entries are listed and anything but the manifest's
+# .crate files (an extra file, a link, an absolute name, a ..) is refused; each .crate's SHA-256 is checked against
+# the checksum in Cargo.lock; each .crate's own entries are checked the same way; then they are unpacked into the
+# build directory and ${CMAKE_BINARY_DIR}/.cargo/config.toml replaces crates.io with them. The SHA-256 check against
+# Cargo.lock is what ties the sources to the lock files: cargo's own check of a directory source compares Cargo.lock
+# with the .cargo-checksum.json beside the sources, which configure writes from Cargo.lock, so it adds nothing.
+# A clone does not download the archive (.lfsconfig excludes it), so getting it overrides that exclusion, once, from
+# the clone's own remote:
+#   git -c lfs.fetchexclude= lfs pull --include=vendor/crates/crates.tar
+# Without it the build uses the cargo cache, as before.
 
 set(NEXUS_CARGO_VENDOR_REL "vendor/crates")
-set(NEXUS_CARGO_VENDOR_ARCHIVE_REL "vendor/crates/crates.tar.xz")
+set(NEXUS_CARGO_VENDOR_ARCHIVE_REL "vendor/crates/crates.tar")
+set(NEXUS_CARGO_VENDOR_PULL "git -c lfs.fetchexclude= lfs pull --include=vendor/crates/crates.tar")
 # Every Cargo.lock that v2 builds, relative to the repository root. The manifest test fails when one under app/,
 # core/ or scripts/ is missing from this list.
 set(NEXUS_CARGO_VENDOR_LOCKS
@@ -22,14 +30,29 @@ set(NEXUS_CARGO_VENDOR_LOCKS
     scripts/runner/Cargo.lock
     scripts/sprint/runner/Cargo.lock
     scripts/views/rust/Cargo.lock)
-# SPDX identifiers whose terms allow the sources to be redistributed in a public repository. A crate whose licence
-# names anything else is refused by the manifest test until someone reads that licence and adds it here.
+# SPDX identifiers of permissive licences that allow the sources to be redistributed in a public repository. An OR
+# expression passes when one alternative is on the list (we take that one); an AND expression only when every part
+# is. A crate whose licence does not pass is refused until someone reads it and decides.
 set(NEXUS_CARGO_VENDOR_LICENSES
-    0BSD Apache-2.0 BSD-2-Clause BSD-3-Clause BSL-1.0 CC0-1.0 ISC LGPL-2.1-or-later MIT MIT-0 MPL-2.0
-    Unicode-3.0 Unicode-DFS-2016 Unlicense Zlib)
+    0BSD Apache-2.0 BSD-2-Clause BSD-3-Clause BSL-1.0 CC0-1.0 ISC MIT MIT-0 Unicode-3.0 Unicode-DFS-2016 Unlicense
+    Zlib)
 set(NEXUS_CARGO_VENDOR_CRATES_IO "registry+https://github.com/rust-lang/crates.io-index")
 
 get_filename_component(NEXUS_CARGO_VENDOR_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
+# A new directory <parent>/<prefix>-<random> that no other run uses (a random name tried until one is free).
+function(nexus_cargo_vendor_make_scratch parent prefix out_var)
+    foreach(attempt RANGE 100)
+        string(RANDOM LENGTH 16 ALPHABET "0123456789abcdefghijklmnopqrstuvwxyz" tag)
+        set(candidate "${parent}/${prefix}-${tag}")
+        if(NOT EXISTS "${candidate}")
+            file(MAKE_DIRECTORY "${candidate}")
+            set(${out_var} "${candidate}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+    message(FATAL_ERROR "nexus_cargo_vendor_make_scratch: no free name under ${parent}")
+endfunction()
 
 # The registry crates of the given lock files, one "name<TAB>version<TAB>checksum" each, sorted, without repeats.
 # A package from any other source (git, another registry) is an error: it could not come from the archive.
@@ -146,25 +169,78 @@ function(nexus_cargo_vendor_read_manifest manifest out_sha out_size out_crates o
     set(${out_error} "${errors}" PARENT_SCOPE)
 endfunction()
 
-# Empty when every SPDX identifier in the expression is in NEXUS_CARGO_VENDOR_LICENSES (an old "A/B" is "A OR B").
-function(nexus_cargo_vendor_license_error expression out_error)
-    string(REGEX REPLACE "[()]" " " ids "${expression}")
-    string(REPLACE "/" " " ids "${ids}")
-    string(REGEX REPLACE "[ ]+(OR|AND)[ ]+" " " ids "${ids}")
-    string(REGEX REPLACE "[ ]+WITH[ ]+LLVM-exception" "" ids "${ids}")
-    string(STRIP "${ids}" ids)
-    string(REGEX REPLACE "[ ]+" ";" ids "${ids}")
-    set(bad)
-    foreach(id IN LISTS ids)
-        if(NOT id IN_LIST NEXUS_CARGO_VENDOR_LICENSES)
-            list(APPEND bad "${id}")
+# One SPDX expression without parentheses, its identifiers already 1 (on the list) or 0: OR of ANDs.
+function(nexus_cargo_vendor_license_flat text out_var)
+    string(REPLACE " OR " ";" alternatives "${text}")
+    set(value 0)
+    foreach(alternative IN LISTS alternatives)
+        string(REPLACE " AND " ";" parts "${alternative}")
+        set(all 1)
+        foreach(part IN LISTS parts)
+            string(STRIP "${part}" part)
+            if(NOT part STREQUAL "1")
+                set(all 0)
+            endif()
+        endforeach()
+        if(all)
+            set(value 1)
         endif()
     endforeach()
-    if(ids STREQUAL "")
-        set(bad "(none)")
+    set(${out_var} ${value} PARENT_SCOPE)
+endfunction()
+
+# Empty when the licence expression passes (an OR needs one alternative on NEXUS_CARGO_VENDOR_LICENSES, an AND every
+# part; an old "A/B" is "A OR B"); otherwise the identifiers not on the list, or the expression when it cannot be read.
+function(nexus_cargo_vendor_license_error expression out_error)
+    string(REPLACE "/" " OR " text "${expression}")
+    string(REGEX REPLACE "[ ]+WITH[ ]+LLVM-exception" "" text "${text}")
+    string(REPLACE "(" " ( " text "${text}")
+    string(REPLACE ")" " ) " text "${text}")
+    string(REGEX REPLACE "[ ]+" " " text "${text}")
+    string(STRIP "${text}" text)
+    set(tokens "${text}")
+    string(REPLACE " " ";" tokens "${tokens}")
+    set(bad)
+    set(numeric)
+    foreach(token IN LISTS tokens)
+        if(token STREQUAL "(" OR token STREQUAL ")" OR token STREQUAL "AND" OR token STREQUAL "OR")
+            list(APPEND numeric "${token}")
+        elseif(token IN_LIST NEXUS_CARGO_VENDOR_LICENSES)
+            list(APPEND numeric 1)
+        else()
+            list(APPEND numeric 0)
+            list(APPEND bad "${token}")
+        endif()
+    endforeach()
+    string(REPLACE ";" " " text "${numeric}")
+    if(text STREQUAL "")
+        set(${out_error} "(none)" PARENT_SCOPE)
+        return()
     endif()
-    string(REPLACE ";" ", " bad "${bad}")
-    set(${out_error} "${bad}" PARENT_SCOPE)
+    # Innermost parentheses first, then the rest.
+    while(text MATCHES "\\( ([^()]*) \\)")
+        set(inner "${CMAKE_MATCH_1}")
+        set(whole "${CMAKE_MATCH_0}")
+        nexus_cargo_vendor_license_flat("${inner}" value)
+        string(FIND "${text}" "${whole}" at)
+        string(LENGTH "${whole}" length)
+        string(SUBSTRING "${text}" 0 ${at} before)
+        math(EXPR after_at "${at} + ${length}")
+        string(SUBSTRING "${text}" ${after_at} -1 after)
+        set(text "${before}${value}${after}")
+    endwhile()
+    if(NOT text MATCHES "^[01]( (AND|OR) [01])*$")
+        set(${out_error} "${expression} (cannot be read)" PARENT_SCOPE)
+        return()
+    endif()
+    nexus_cargo_vendor_license_flat("${text}" value)
+    if(value)
+        set(${out_error} "" PARENT_SCOPE)
+    else()
+        list(REMOVE_DUPLICATES bad)
+        string(REPLACE ";" ", " bad "${bad}")
+        set(${out_error} "${bad}" PARENT_SCOPE)
+    endif()
 endfunction()
 
 # Every disagreement between the lock files and the manifest, one per line; empty when they agree.
@@ -197,7 +273,7 @@ function(nexus_cargo_vendor_compare manifest out_error)
         list(GET parts 2 expression)
         nexus_cargo_vendor_license_error("${expression}" bad)
         if(NOT bad STREQUAL "")
-            list(APPEND errors "${name} ${version}: licence \"${expression}\" names ${bad}, not on the list in cmake/cargo_vendor.cmake")
+            list(APPEND errors "${name} ${version}: licence \"${expression}\" does not pass: ${bad} not on the list in cmake/cargo_vendor.cmake")
         endif()
     endforeach()
     string(REPLACE ";" "\n" errors "${errors}")
@@ -224,6 +300,107 @@ function(nexus_cargo_vendor_archive_state archive out_state out_oid)
     set(${out_oid} "${oid}" PARENT_SCOPE)
 endfunction()
 
+# Empty when every entry of the tar (or .crate) is a plain file or directory whose name is one of `allowed` (exact
+# names) or starts with `prefix` (when given), with no absolute name and no ".." part; otherwise what was refused.
+function(nexus_cargo_vendor_check_entries archive prefix out_error)
+    set(allowed ${ARGN})
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tf "${archive}"
+        RESULT_VARIABLE rc OUTPUT_VARIABLE names ERROR_VARIABLE err)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tvf "${archive}"
+        RESULT_VARIABLE vrc OUTPUT_VARIABLE long ERROR_VARIABLE verr)
+    if(NOT rc EQUAL 0 OR NOT vrc EQUAL 0)
+        set(${out_error} "${archive}: cannot be listed: ${err}${verr}" PARENT_SCOPE)
+        return()
+    endif()
+    set(problems)
+    string(REPLACE ";" "\\;" long "${long}")
+    string(REPLACE "\n" ";" long_lines "${long}")
+    foreach(line IN LISTS long_lines)
+        if(NOT line STREQUAL "" AND NOT line MATCHES "^[-d]")
+            list(APPEND problems "${archive}: an entry that is not a plain file or directory: ${line}")
+        endif()
+    endforeach()
+    string(REPLACE ";" "\\;" names "${names}")
+    string(REPLACE "\n" ";" name_lines "${names}")
+    foreach(name IN LISTS name_lines)
+        if(name STREQUAL "")
+            continue()
+        endif()
+        if(name MATCHES "^/" OR name MATCHES "^[A-Za-z]:" OR name MATCHES "(^|/)\\.\\.(/|$)" OR name MATCHES "\\\\")
+            list(APPEND problems "${archive}: an entry with an absolute name or a .. part: ${name}")
+        elseif(name IN_LIST allowed)
+        elseif(NOT prefix STREQUAL "")
+            string(LENGTH "${prefix}" prefix_length)
+            string(SUBSTRING "${name}" 0 ${prefix_length} head)
+            if(NOT head STREQUAL prefix)
+                list(APPEND problems "${archive}: an entry outside ${prefix}: ${name}")
+            endif()
+        else()
+            list(APPEND problems "${archive}: an entry the manifest does not name: ${name}")
+        endif()
+    endforeach()
+    string(REPLACE ";" "\n" problems "${problems}")
+    set(${out_error} "${problems}" PARENT_SCOPE)
+endfunction()
+
+# Unpacks the archive's .crate files into <dir>/crates, each checked first: the archive holds exactly the manifest's
+# crates/<name>-<version>.crate files; each .crate's SHA-256 is its Cargo.lock checksum; each .crate holds only
+# <name>-<version>/ entries, plain files and directories. Each crate gets the .cargo-checksum.json a directory source
+# needs, written from that checksum. Nothing is left in <dir>/crates when a check fails.
+function(nexus_cargo_vendor_unpack archive dir out_error)
+    set(crates ${ARGN})
+    set(entries crates/)
+    foreach(crate IN LISTS crates)
+        string(REPLACE "\t" ";" parts "${crate}")
+        list(GET parts 0 name)
+        list(GET parts 1 version)
+        list(APPEND entries "crates/${name}-${version}.crate")
+    endforeach()
+    file(REMOVE_RECURSE "${dir}/crates" "${dir}/partial")
+    nexus_cargo_vendor_check_entries("${archive}" "" problem ${entries})
+    if(NOT problem STREQUAL "")
+        set(${out_error} "${problem}" PARENT_SCOPE)
+        return()
+    endif()
+    set(partial "${dir}/partial")
+    file(MAKE_DIRECTORY "${partial}/files" "${partial}/crates")
+    file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${partial}/files")
+    set(problems)
+    foreach(crate IN LISTS crates)
+        string(REPLACE "\t" ";" parts "${crate}")
+        list(GET parts 0 name)
+        list(GET parts 1 version)
+        list(GET parts 2 checksum)
+        set(file "${partial}/files/crates/${name}-${version}.crate")
+        if(NOT EXISTS "${file}")
+            list(APPEND problems "${name} ${version}: not in the archive")
+            continue()
+        endif()
+        file(SHA256 "${file}" got)
+        if(NOT got STREQUAL checksum)
+            list(APPEND problems "${name} ${version}: the .crate has SHA-256 ${got}; Cargo.lock locks ${checksum}")
+            continue()
+        endif()
+        nexus_cargo_vendor_check_entries("${file}" "${name}-${version}/" problem)
+        if(NOT problem STREQUAL "")
+            list(APPEND problems "${problem}")
+            continue()
+        endif()
+        file(ARCHIVE_EXTRACT INPUT "${file}" DESTINATION "${partial}/crates")
+        file(WRITE "${partial}/crates/${name}-${version}/.cargo-checksum.json"
+            "{\"files\":{},\"package\":\"${checksum}\"}")
+    endforeach()
+    if(problems)
+        file(REMOVE_RECURSE "${partial}")
+        string(REPLACE ";" "\n" problems "${problems}")
+        set(${out_error} "${problems}" PARENT_SCOPE)
+        return()
+    endif()
+    file(RENAME "${partial}/crates" "${dir}/crates")
+    file(REMOVE_RECURSE "${partial}")
+    set(${out_error} "" PARENT_SCOPE)
+endfunction()
+
 # Once per configure: use the archive when it is checked out (state "vendored"), and say otherwise why not
 # ("off", "absent", "pointer"). The state is the global property NEXUS_CARGO_VENDOR_STATE.
 function(nexus_cargo_vendor_setup)
@@ -231,7 +408,7 @@ function(nexus_cargo_vendor_setup)
     if(done)
         return()
     endif()
-    option(NEXUS_CARGO_VENDOR "Build the Rust crates from vendor/crates/crates.tar.xz when it is checked out" ON)
+    option(NEXUS_CARGO_VENDOR "Build the Rust crates from vendor/crates/crates.tar when it is checked out" ON)
     set(NEXUS_CARGO_VENDOR_ARCHIVE "${NEXUS_CARGO_VENDOR_REPO_ROOT}/${NEXUS_CARGO_VENDOR_ARCHIVE_REL}"
         CACHE FILEPATH "The vendored crates archive (Git LFS)")
     set(root "${NEXUS_CARGO_VENDOR_REPO_ROOT}")
@@ -242,7 +419,7 @@ function(nexus_cargo_vendor_setup)
     endforeach()
     set(config_dir "${CMAKE_BINARY_DIR}/.cargo")
     set(config "${config_dir}/config.toml")
-    set(marker "# Written by nexus's configure (cmake/cargo_vendor.cmake): crates.io is vendor/crates/crates.tar.xz.")
+    set(marker "# Written by nexus's configure (cmake/cargo_vendor.cmake): crates.io is vendor/crates/crates.tar.")
 
     set(ours FALSE)
     if(EXISTS "${config}")
@@ -281,7 +458,7 @@ function(nexus_cargo_vendor_setup)
     file(SHA256 "${NEXUS_CARGO_VENDOR_ARCHIVE}" sha)
     if(NOT sha STREQUAL want_sha)
         message(FATAL_ERROR "nexus: ${NEXUS_CARGO_VENDOR_ARCHIVE} has SHA-256 ${sha}; ${manifest} names ${want_sha}.\n"
-            "Get the archive this commit names: git lfs pull --include=${NEXUS_CARGO_VENDOR_ARCHIVE_REL}")
+            "Get the archive this commit names: ${NEXUS_CARGO_VENDOR_PULL}")
     endif()
     if(EXISTS "${config}" AND NOT ours)
         message(FATAL_ERROR "nexus: ${config} is not one this configure wrote, so it will not replace it with the "
@@ -291,7 +468,7 @@ function(nexus_cargo_vendor_setup)
     # One path for as long as the build directory lives, whichever archive is in it: cargo's fingerprints name a
     # crate's source path, so a new archive rebuilds only the crates whose versions changed.
     set(NEXUS_CARGO_VENDOR_DIR "${CMAKE_BINARY_DIR}/cargo-vendor" CACHE PATH
-        "Where configure extracts the vendored crates; cargo reads <this>/crates")
+        "Where configure unpacks the vendored crates; cargo reads <this>/crates")
     set(dir "${NEXUS_CARGO_VENDOR_DIR}/crates")
     set(stamp "${NEXUS_CARGO_VENDOR_DIR}/extracted.sha256")
     set(extracted "")
@@ -300,16 +477,10 @@ function(nexus_cargo_vendor_setup)
         string(STRIP "${extracted}" extracted)
     endif()
     if(NOT extracted STREQUAL sha OR NOT IS_DIRECTORY "${dir}")
-        set(partial "${NEXUS_CARGO_VENDOR_DIR}/partial")
-        file(REMOVE "${stamp}")
-        file(REMOVE_RECURSE "${partial}" "${dir}")
-        file(MAKE_DIRECTORY "${partial}")
-        file(ARCHIVE_EXTRACT INPUT "${NEXUS_CARGO_VENDOR_ARCHIVE}" DESTINATION "${partial}")
-        if(NOT IS_DIRECTORY "${partial}/crates")
-            message(FATAL_ERROR "nexus: ${NEXUS_CARGO_VENDOR_ARCHIVE} has no crates/ directory at its top")
+        nexus_cargo_vendor_unpack("${NEXUS_CARGO_VENDOR_ARCHIVE}" "${NEXUS_CARGO_VENDOR_DIR}" unpack_error ${crates})
+        if(NOT unpack_error STREQUAL "")
+            message(FATAL_ERROR "nexus: ${NEXUS_CARGO_VENDOR_ARCHIVE} refused:\n${unpack_error}")
         endif()
-        file(RENAME "${partial}/crates" "${dir}")
-        file(REMOVE_RECURSE "${partial}")
         file(WRITE "${stamp}" "${sha}\n")
     endif()
 

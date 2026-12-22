@@ -1,11 +1,12 @@
-# Writes vendor/crates/crates.tar.xz and vendor/crates/MANIFEST.tsv from the Cargo.lock files cmake/cargo_vendor.cmake
-# lists: `cargo vendor` of all of them at once (every platform's crates), packed in file-name order with fixed times.
+# Writes vendor/crates/crates.tar and vendor/crates/MANIFEST.tsv from the Cargo.lock files cmake/cargo_vendor.cmake
+# lists: `cargo fetch` of all of them (every platform's crates) into a scratch cargo home, then the .crate files exactly
+# as crates.io served them, each checked against its Cargo.lock checksum, packed in name order with one fixed time.
 # Run it after changing any Cargo.lock, on a machine that can reach crates.io; it is the only step that needs to:
 #
-#   cmake -P cmake/cargo_vendor_pack.cmake [-DCARGO=/path/to/cargo] [-DSCRATCH=/a/scratch/directory]
+#   cmake -P cmake/cargo_vendor_pack.cmake [-DCARGO=/path/to/cargo] [-DSCRATCH_PARENT=/a/directory]
 #
-# Then commit both files (the archive goes to Git LFS by .gitattributes). It refuses a crate whose licence is not on
-# the list in cmake/cargo_vendor.cmake, and a lock file under app/, core/ or scripts/ that the list leaves out.
+# Then commit both files (the archive goes to Git LFS by .gitattributes). It refuses a crate whose licence does not
+# pass the list in cmake/cargo_vendor.cmake, and a lock file under app/, core/ or scripts/ that the list leaves out.
 
 include("${CMAKE_CURRENT_LIST_DIR}/cargo_vendor.cmake")
 set(root "${NEXUS_CARGO_VENDOR_REPO_ROOT}")
@@ -18,13 +19,14 @@ endif()
 if(NOT CARGO)
     message(FATAL_ERROR "cargo_vendor_pack: cargo not found; pass -DCARGO=<cargo>")
 endif()
-if(NOT DEFINED SCRATCH OR SCRATCH STREQUAL "")
+if(NOT DEFINED SCRATCH_PARENT OR SCRATCH_PARENT STREQUAL "")
     if(DEFINED ENV{TMPDIR} AND NOT "$ENV{TMPDIR}" STREQUAL "")
-        set(SCRATCH "$ENV{TMPDIR}/nexus-cargo-vendor-pack")
+        set(SCRATCH_PARENT "$ENV{TMPDIR}")
     else()
-        set(SCRATCH "/tmp/nexus-cargo-vendor-pack")
+        set(SCRATCH_PARENT "/tmp")
     endif()
 endif()
+nexus_cargo_vendor_make_scratch("${SCRATCH_PARENT}" nexus-cargo-vendor-pack SCRATCH)
 
 nexus_cargo_vendor_unlisted_locks("${root}" unlisted)
 if(NOT unlisted STREQUAL "")
@@ -41,83 +43,85 @@ if(NOT lock_errors STREQUAL "")
     message(FATAL_ERROR "cargo_vendor_pack:\n${lock_errors}")
 endif()
 
-file(REMOVE_RECURSE "${SCRATCH}")
-file(MAKE_DIRECTORY "${SCRATCH}")
-set(args vendor --locked --versioned-dirs)
-set(first TRUE)
+# A cargo home of its own, so the .crate files are the ones crates.io serves now, and run from the scratch directory,
+# so no .cargo/config.toml of the repository or a build directory applies. No --target: every platform's crates.
+set(home "${SCRATCH}/cargo-home")
+file(MAKE_DIRECTORY "${home}")
 foreach(lock IN LISTS NEXUS_CARGO_VENDOR_LOCKS)
     get_filename_component(dir "${root}/${lock}" DIRECTORY)
-    if(first)
-        list(APPEND args --manifest-path "${dir}/Cargo.toml")
-        set(first FALSE)
-    else()
-        list(APPEND args --sync "${dir}/Cargo.toml")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=CARGO_NET_OFFLINE "CARGO_HOME=${home}"
+            "${CARGO}" fetch --locked --manifest-path "${dir}/Cargo.toml"
+        WORKING_DIRECTORY "${SCRATCH}"
+        RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        file(REMOVE_RECURSE "${SCRATCH}")
+        message(FATAL_ERROR "cargo_vendor_pack: cargo fetch --locked for ${lock} failed (exit ${rc})")
     endif()
 endforeach()
-list(APPEND args "${SCRATCH}/crates")
-# From the scratch directory, so no .cargo/config.toml of the repository or a build directory applies.
-execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=CARGO_NET_OFFLINE "${CARGO}" ${args}
-    WORKING_DIRECTORY "${SCRATCH}"
-    RESULT_VARIABLE rc
-    OUTPUT_QUIET)
-if(NOT rc EQUAL 0)
-    message(FATAL_ERROR "cargo_vendor_pack: cargo ${args} failed (exit ${rc})")
-endif()
 
-# Every crate the locks name, and nothing else, with the licence its own Cargo.toml declares.
+# Every crate the locks name, and nothing else: its .crate checked against Cargo.lock, its licence read from the
+# Cargo.toml inside it.
+file(MAKE_DIRECTORY "${SCRATCH}/crates" "${SCRATCH}/licence")
 set(rows)
 set(problems)
+set(files)
 foreach(crate IN LISTS want)
     string(REPLACE "\t" ";" parts "${crate}")
     list(GET parts 0 name)
     list(GET parts 1 version)
     list(GET parts 2 checksum)
-    set(crate_dir "${SCRATCH}/crates/${name}-${version}")
-    if(NOT EXISTS "${crate_dir}/Cargo.toml")
-        list(APPEND problems "${name} ${version}: cargo vendor did not write it")
+    file(GLOB fetched "${home}/registry/cache/*/${name}-${version}.crate")
+    list(LENGTH fetched fetched_count)
+    if(NOT fetched_count EQUAL 1)
+        list(APPEND problems "${name} ${version}: cargo fetch left ${fetched_count} .crate files for it")
         continue()
     endif()
-    file(STRINGS "${crate_dir}/Cargo.toml" license_lines REGEX "^license = ")
+    file(SHA256 "${fetched}" got)
+    if(NOT got STREQUAL checksum)
+        list(APPEND problems "${name} ${version}: the fetched .crate has SHA-256 ${got}; Cargo.lock locks ${checksum}")
+        continue()
+    endif()
+    file(COPY_FILE "${fetched}" "${SCRATCH}/crates/${name}-${version}.crate")
+    list(APPEND files "crates/${name}-${version}.crate")
+    file(ARCHIVE_EXTRACT INPUT "${fetched}" DESTINATION "${SCRATCH}/licence" PATTERNS "${name}-${version}/Cargo.toml")
     set(license "")
-    foreach(line IN LISTS license_lines)
-        if(line MATCHES "^license = \"([^\"]+)\"$")
-            set(license "${CMAKE_MATCH_1}")
-        endif()
-    endforeach()
+    if(EXISTS "${SCRATCH}/licence/${name}-${version}/Cargo.toml")
+        file(STRINGS "${SCRATCH}/licence/${name}-${version}/Cargo.toml" license_lines REGEX "^license = ")
+        foreach(line IN LISTS license_lines)
+            if(line MATCHES "^license = \"([^\"]+)\"$")
+                set(license "${CMAKE_MATCH_1}")
+            endif()
+        endforeach()
+    endif()
     if(license STREQUAL "")
         list(APPEND problems "${name} ${version}: no SPDX licence in its Cargo.toml (read its licence file and decide)")
         continue()
     endif()
     nexus_cargo_vendor_license_error("${license}" bad)
     if(NOT bad STREQUAL "")
-        list(APPEND problems "${name} ${version}: licence \"${license}\" names ${bad}")
+        list(APPEND problems "${name} ${version}: licence \"${license}\" does not pass: ${bad}")
     endif()
     list(APPEND rows "crate\t${name}\t${version}\t${checksum}\t${license}")
 endforeach()
-file(GLOB vendored RELATIVE "${SCRATCH}/crates" LIST_DIRECTORIES true "${SCRATCH}/crates/*")
-list(LENGTH want want_count)
-list(LENGTH vendored vendored_count)
-if(NOT want_count EQUAL vendored_count)
-    list(APPEND problems "cargo vendor wrote ${vendored_count} crates; the locks name ${want_count}")
-endif()
 if(problems)
+    file(REMOVE_RECURSE "${SCRATCH}")
     string(REPLACE ";" "\n" problems "${problems}")
     message(FATAL_ERROR "cargo_vendor_pack:\n${problems}")
 endif()
 
-# Packed in file-name order with one fixed time, so the same crates give the same tar.
-file(GLOB_RECURSE files RELATIVE "${SCRATCH}" LIST_DIRECTORIES false "${SCRATCH}/crates/*")
+# The .crate files in name order with one fixed time.
 list(SORT files)
 string(REPLACE ";" "\n" file_list "${files}")
 file(WRITE "${SCRATCH}/files.txt" "${file_list}\n")
 set(archive "${root}/${NEXUS_CARGO_VENDOR_ARCHIVE_REL}")
 file(MAKE_DIRECTORY "${root}/${NEXUS_CARGO_VENDOR_REL}")
 file(REMOVE "${archive}")
-execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cJf "${archive}" --format=pax "--mtime=01 Jan 1980 00:00:00 GMT"
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cf "${archive}" --format=gnutar "--mtime=01 Jan 1980 00:00:00 GMT"
         --files-from=files.txt
     WORKING_DIRECTORY "${SCRATCH}"
     RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
+    file(REMOVE_RECURSE "${SCRATCH}")
     message(FATAL_ERROR "cargo_vendor_pack: packing ${archive} failed (exit ${rc})")
 endif()
 file(SHA256 "${archive}" sha)
@@ -127,12 +131,14 @@ set(manifest "${root}/${NEXUS_CARGO_VENDOR_REL}/MANIFEST.tsv")
 string(REPLACE ";" "\n" rows "${rows}")
 string(REPLACE ";" "\n#  " lock_names "${NEXUS_CARGO_VENDOR_LOCKS}")
 file(WRITE "${manifest}"
-    "# The crates in vendor/crates/crates.tar.xz (Git LFS): cargo vendor of every registry crate these lock files name,\n"
-    "# for every platform:\n#  ${lock_names}\n"
+    "# The crates in vendor/crates/crates.tar (Git LFS): the .crate file, as crates.io serves it, of every registry crate\n"
+    "# these lock files name, for every platform:\n#  ${lock_names}\n"
     "# Written by cmake -P cmake/cargo_vendor_pack.cmake; never edited by hand. cargo_vendor_manifest_test checks it\n"
-    "# against the lock files, and configure checks the archive against its SHA-256 (cmake/cargo_vendor.cmake).\n"
+    "# against the lock files; configure checks the archive against its SHA-256 and each .crate against Cargo.lock\n"
+    "# (cmake/cargo_vendor.cmake).\n"
     "# archive <SHA-256> <bytes>, then crate <name> <version> <Cargo.lock checksum> <licence, from its Cargo.toml>.\n"
     "archive\t${sha}\t${size}\n"
     "${rows}\n")
 file(REMOVE_RECURSE "${SCRATCH}")
+list(LENGTH want want_count)
 message(STATUS "cargo_vendor_pack: ${want_count} crates, ${size} bytes, SHA-256 ${sha}")
