@@ -24,16 +24,24 @@
 \* no pip (the count written leaves it out: CountIsLive), and it comes back only when its status changes (ReadAgent).
 \* Nothing in Muse's stream ties a call to its child's item but the task name and the order, so a call is tied, and its
 \* failure stalls nothing, when it could take another call's child for its own. Ties is the rule:
-\*   "host"  this driver: another call of its task name is open, or one answered on this host may yet report its
-\*           child's item late (it was tied, or its window did not hold exactly one item, or its turn ended with it
-\*           open: pending), and then every open call of that name is tied with it;
+\*   "count" this driver: another call of its task name is open, or a call of that name answered on this host may yet
+\*           report its child's item late: owing[t], the calls of t answered or dropped at their turn's end less the
+\*           items of t first reported on this host, is above zero (a call makes at most one item, so at zero none is
+\*           still to come); and then every open call of that name is tied with it;
+\*   "noopen" the count alone, open calls forgotten (WMuseSpawnsNoOpen: two calls of one name open at once);
 \*   "turn"  v1's at #2149: another call of its task name started earlier in this turn (named), which a turn's end
 \*           forgets, so a child's item that comes late in the next turn joins a later call of its name
 \*           (WMuseSpawnsCrossed, the third thing #2149's last read recorded);
 \*   "open"  #2149's third round: only calls open at once (WMuseSpawnsForgot);
 \*   "none"  #2149's second round: no call is tied (WMuseSpawnsUntied).
 \* maker is the harness's truth, the call that made each child, and blamed the history of which call's failure stalled
-\* it: OwnChildOnly says a failed call stalls only the child it made.
+\* it: OwnChildOnly says a failed call stalls only the child it made. A second difference from v1, deliberate and held
+\* by OwnChildOnly here: v1 tied a call to every earlier call of its name in the turn; "count" ties it only while an
+\* item of that name may still come, so a call after one answered with its own item is not tied, and an AI that
+\* spawns again after each conflict has each failed child hidden. All of this rests on the order Muse reports in, a
+\* spawn's item before its call's answer, which is the order of its recorded successful spawn
+\* (fixtures/muse-1.4.25-subagent-wait.json); for a failed one it is constructed, never recorded. An item that comes
+\* after its call's answer ("late") is never stalled by that call, and its name stays owed until it comes.
 \*
 \* The stuck session (stuck, the code's; seen and lines, the model's own). The AI is told to stop spawning and ask the
 \* person for a fresh session when, and only when, a spawn of its own failed with the admission conflict on this host
@@ -49,7 +57,7 @@
 \* failed call carries the conflict. Muse's own stall timer (server_limits child_stall_ms) is another row's.
 \*
 \* Bound to the code by app/drivers/tests/muse_spawns_walk.cpp (MuseSpawnsTrace.tla).
-EXTENDS Naturals, Sequences, FiniteSets
+EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
     Agents,     \* the children a host may report
@@ -58,11 +66,11 @@ CONSTANTS
     MaxTurn,    \* bounds the state space: turns sent in all
     MaxHosts,   \* bounds the state space: host restarts in all
     MaxSteps,   \* bounds the state space: Run and Same in all
-    Ties,       \* "host" (this driver), "turn", "open" or "none" (the drivers before it)
+    Ties,       \* "count" (this driver), "noopen", "turn", "open" or "none" (the faulty drivers)
     Once,       \* TRUE: the stuck line once a host (this driver); FALSE: at every such failure
     Seen        \* TRUE: owed only on a failure seen (this driver); FALSE: also at a host's start from the log
 
-ASSUME Ties \in {"host", "turn", "open", "none"} /\ Once \in BOOLEAN /\ Seen \in BOOLEAN
+ASSUME Ties \in {"count", "noopen", "turn", "open", "none"} /\ Once \in BOOLEAN /\ Seen \in BOOLEAN
 
 \* maker: a child no call made yet on this host, and one made by a sub-agent of the AI's (no call of the AI's).
 NoCall == ""
@@ -83,7 +91,7 @@ VARIABLES
     stalled,    \* those a failed call's answer stalled: no pip (MuseSpawns.stalled)
     spawns,     \* the open spawn calls, each with its task name and the items of its window (MuseSpawns.calls)
     tied,       \* the open spawn calls whose failure stalls nothing (MuseSpawns.tied)
-    pending,    \* the task names of this host whose answered call may yet report its child late (MuseSpawns.pending)
+    owing,      \* each task name: its calls answered or dropped on this host less its items seen (MuseSpawns.owing)
     named,      \* the task names of this turn's calls, open or answered (MuseSpawns.named)
     reported,   \* the count the driver last wrote (ChildAgents.count)
     stuck,      \* the stuck line on this host: "no", "owed" or "said" (MuseSpawns.stuck)
@@ -92,7 +100,7 @@ VARIABLES
     lines       \* history: how often the stuck line was said on this host
 
 harness == <<turns, inTurn, hosts, steps, calls, maker, life, hq>>
-code == <<open, known, waiting, stalled, spawns, tied, pending, named, reported, stuck>>
+code == <<open, known, waiting, stalled, spawns, tied, owing, named, reported, stuck>>
 history == <<blamed, seen, lines>>
 vars == <<harness, code, history>>
 
@@ -107,8 +115,8 @@ Init ==
     /\ turns = 0 /\ inTurn = FALSE /\ hosts = 0 /\ steps = 0
     /\ calls = [c \in Calls |-> NewCall] /\ maker = [a \in Agents |-> NoCall] /\ life = [a \in Agents |-> "none"]
     /\ hq = <<>>
-    /\ open = FALSE /\ known = {} /\ waiting = {} /\ stalled = {} /\ spawns = {} /\ tied = {} /\ pending = {}
-    /\ named = {} /\ reported = 0 /\ stuck = "no"
+    /\ open = FALSE /\ known = {} /\ waiting = {} /\ stalled = {} /\ spawns = {} /\ tied = {}
+    /\ owing = [t \in Tasks |-> 0] /\ named = {} /\ reported = 0 /\ stuck = "no"
     /\ blamed = [a \in Agents |-> NoCall] /\ seen = FALSE /\ lines = 0
 
 TypeOK ==
@@ -119,7 +127,8 @@ TypeOK ==
                          /\ blamed[a] \in Calls \cup {NoCall}
     /\ open \in BOOLEAN /\ known \subseteq Agents /\ waiting \subseteq known /\ stalled \subseteq known
     /\ \A s \in spawns : s.call \in Calls /\ s.task \in Tasks /\ s.items \subseteq Agents
-    /\ tied \subseteq {s.call : s \in spawns} /\ pending \subseteq Tasks /\ named \subseteq Tasks
+    /\ tied \subseteq {s.call : s \in spawns} /\ DOMAIN owing = Tasks /\ \A t \in Tasks : owing[t] \in Int
+    /\ named \subseteq Tasks
     /\ reported \in 0..Cardinality(Agents) /\ stuck \in {"no", "owed", "said"}
     /\ seen \in BOOLEAN /\ lines \in Nat
 
@@ -130,7 +139,7 @@ Send ==
     /\ ~open /\ ~inTurn /\ turns < MaxTurn
     /\ turns' = turns + 1 /\ inTurn' = TRUE /\ open' = TRUE
     /\ UNCHANGED <<hosts, steps, calls, maker, life, hq>>
-    /\ UNCHANGED <<known, waiting, stalled, spawns, tied, pending, named, reported, stuck>> /\ UNCHANGED history
+    /\ UNCHANGED <<known, waiting, stalled, spawns, tied, owing, named, reported, stuck>> /\ UNCHANGED history
 
 \* The AI calls subagent_spawn with task name t; Muse reports the call's item started.
 CallStart(c, t) ==
@@ -200,10 +209,10 @@ ParentDone ==
 Live(k, st) == Cardinality(k \ st)
 
 \* The turn's done (MuseSpawns.turn_ended): the session manager's turn closes; every open call is dropped (its answer
-\* will not come), its task name pending (its child's item may yet come); the turn's names are forgotten.
+\* will not come), and counts as answered for its name (its child's item may yet come); the turn's names are forgotten.
 ReadDone ==
     /\ open' = FALSE /\ spawns' = {} /\ tied' = {} /\ named' = {}
-    /\ pending' = pending \cup {s.task : s \in spawns}
+    /\ owing' = [t \in Tasks |-> owing[t] + Cardinality({s \in spawns : s.task = t})]
     /\ UNCHANGED <<known, waiting, stalled, reported, stuck>> /\ UNCHANGED history
 
 \* A call starts (MuseSpawns.call_seen, item/started): it opens, tied or not by the rule.
@@ -211,18 +220,19 @@ ReadCallStart(m) ==
     LET c == m.who
         t == m.task
         same == {s.call : s \in {x \in spawns : x.task = t}}
-        tie == CASE Ties = "host" -> same # {} \/ t \in pending
+        tie == CASE Ties = "count" -> same # {} \/ owing[t] > 0
+                 [] Ties = "noopen" -> owing[t] > 0
                  [] Ties = "turn" -> t \in named
                  [] Ties = "open" -> same # {}
                  [] OTHER -> FALSE
     IN /\ spawns' = spawns \cup {[call |-> c, task |-> t, items |-> {}]}
        /\ tied' = IF tie THEN tied \cup same \cup {c} ELSE tied
        /\ named' = named \cup {t}
-       /\ UNCHANGED <<open, known, waiting, stalled, pending, reported, stuck>> /\ UNCHANGED history
+       /\ UNCHANGED <<open, known, waiting, stalled, owing, reported, stuck>> /\ UNCHANGED history
 
-\* A call is answered (MuseSpawns.call_seen, item/completed): it closes. A failure of a call that is not tied stalls
-\* the one item of its window, when it still waits. A call answered tied, or with no one item in its window, leaves its
-\* task name pending. A failure with the admission conflict owes the stuck line, the first on this host.
+\* A call is answered (MuseSpawns.call_seen, item/completed): it closes, one more answered call of its name. A failure
+\* of a call that is not tied stalls the one item of its window, when it still waits. A failure with the admission
+\* conflict owes the stuck line, the first on this host, whether or not the call was open here.
 ReadCallEnd(m) ==
     LET c == m.who
         mine == {s \in spawns : s.call = c}
@@ -232,8 +242,7 @@ ReadCallEnd(m) ==
         st == stalled \cup hit
         conflict == m.kind = "callfail" /\ m.conflict
     IN /\ spawns' = spawns \ mine /\ tied' = tied \ {c}
-       /\ pending' = IF mine # {} /\ (c \in tied \/ Cardinality(items) # 1)
-                     THEN pending \cup {s.task : s \in mine} ELSE pending
+       /\ owing' = [t \in Tasks |-> owing[t] + Cardinality({s \in mine : s.task = t})]
        /\ stalled' = st
        /\ blamed' = [a \in Agents |-> IF a \in hit THEN c ELSE blamed[a]]
        /\ reported' = Live(known, st)
@@ -242,8 +251,8 @@ ReadCallEnd(m) ==
        /\ UNCHANGED <<open, known, waiting, named, lines>>
 
 \* A child's item (the Muse adapter, then MuseSpawns.child_seen or child_gone). Its first report that carries a task
-\* name joins every open call of that name. A report of an item still waiting, as it was, shows nothing new: a stalled
-\* one stays stalled; a start, or an end, does.
+\* name (a spawn's item/started) joins every open call of that name, and is one more item of that name seen. A report
+\* of an item still waiting, as it was, shows nothing new: a stalled one stays stalled; a start, or an end, does.
 ReadAgent(m) ==
     LET a == m.who
         first == a \notin known
@@ -255,8 +264,9 @@ ReadAgent(m) ==
        /\ spawns' = IF begins /\ first /\ m.task # ""
                     THEN {(IF s.task = m.task THEN [s EXCEPT !.items = @ \cup {a}] ELSE s) : s \in spawns}
                     ELSE spawns
+       /\ owing' = IF begins /\ first /\ m.task # "" THEN [owing EXCEPT ![m.task] = @ - 1] ELSE owing
        /\ reported' = Live(k, st \cap k)
-       /\ UNCHANGED <<open, tied, pending, named, stuck>> /\ UNCHANGED history
+       /\ UNCHANGED <<open, tied, named, stuck>> /\ UNCHANGED history
 
 \* The driver reads the next notification.
 Read ==
@@ -273,7 +283,7 @@ Read ==
 Tell ==
     /\ open /\ stuck = "owed"
     /\ stuck' = "said" /\ lines' = lines + 1
-    /\ UNCHANGED harness /\ UNCHANGED <<open, known, waiting, stalled, spawns, tied, pending, named, reported>>
+    /\ UNCHANGED harness /\ UNCHANGED <<open, known, waiting, stalled, spawns, tied, owing, named, reported>>
     /\ UNCHANGED <<blamed, seen>>
 
 \* The host ends, at any point, and the next starts with a new adapter: what the last saw ends with it. Seen FALSE
@@ -283,7 +293,7 @@ Restart ==
     /\ hosts' = hosts + 1 /\ inTurn' = FALSE /\ hq' = <<>>
     /\ calls' = [c \in Calls |-> NewCall] /\ maker' = [a \in Agents |-> NoCall] /\ life' = [a \in Agents |-> "none"]
     /\ open' = FALSE /\ known' = {} /\ waiting' = {} /\ stalled' = {} /\ spawns' = {} /\ tied' = {}
-    /\ pending' = {} /\ named' = {} /\ reported' = 0
+    /\ owing' = [t \in Tasks |-> 0] /\ named' = {} /\ reported' = 0
     /\ stuck' = IF Seen THEN "no" ELSE "owed"
     /\ blamed' = [a \in Agents |-> NoCall] /\ seen' = FALSE /\ lines' = 0
     /\ UNCHANGED <<turns, steps>>

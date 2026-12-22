@@ -22,7 +22,7 @@
 // merged), twice (every spawn that fails with the conflict owes the line again), unseen (a new host owes the line at
 // its start). --reach exits 1 unless the walk reached each case the passing trace must hold (a tied call's failure, a
 // failure that stalls its child, an unchanged report of a stalled child, a child's item late in a later turn, a call
-// tied by a pending name alone, the stuck line said, a conflict after it was said, a host ended after it was stuck).
+// tied by its name's count alone, the stuck line said, a conflict after it was said, a host ended after it was stuck).
 
 #include "adapters.h"
 
@@ -91,7 +91,8 @@ struct Record {
     bool w = false, ok = false, conflict = false;
     bool open = false;
     std::vector<std::string> known;
-    std::set<std::string> waiting, stalled, tied, pending, named;
+    std::set<std::string> waiting, stalled, tied, named;
+    std::map<std::string, long> owing;
     std::map<std::string, MuseSpawns::Call> spawns;
     std::uint32_t reported = 0;
     std::string stuck;
@@ -133,11 +134,15 @@ private:
         bool ok = true, conflict = false;
     };
 
-    // Every walk opens with the cases the passing trace must hold, each once, in a fixed order (so each fault is
-    // met too), before its random steps: a failed spawn that stalls its child, an unchanged report of it, the line
-    // said, a conflict after it was said, a call answered with no item (its name pending), the turn's end, a call of
-    // that name in the next turn (tied by the pending name alone), the late item in it, that call's failure (tied),
-    // and the host's end while stuck. Calls are c1 to c4 and children a1 to a3 here.
+    // Every walk opens with the cases the passing trace must hold, each once, in a fixed order, before its random
+    // steps, and each fault fails at a step of its own: a call answered with its own item, and a second call of that
+    // name in the turn (not tied: crossed, v1's turn rule, ties it), whose failure stalls its child; an unchanged
+    // report of it; the line said; two calls of one name open at once (tied: untied ties neither), one refused with
+    // the conflict (a conflict after the line was said: twice owes the line again); a call answered with no item,
+    // and a second of its name (tied by the count: forgot, which ties only open calls, does not); the turn's end with
+    // that call open; a call of that name in the next turn (tied by the count alone), the late item in it, and that
+    // call's failure (tied); the host's end while stuck. unseen fails at the first step. Calls are c1 to c7 and
+    // children a1 to a4 here.
     void prelude() {
         const std::vector<Forced> script = {
             {"send", "", "", "", true, false},
@@ -145,29 +150,41 @@ private:
             {"read", "", "", "", true, false},
             {"item", "open", "", "c1", true, false},
             {"read", "", "", "", true, false},
-            {"callend", "made", "", "c1", false, true},
+            {"callend", "made", "", "c1", true, false},
             {"read", "", "", "", true, false},
-            {"same", "", "", "a1", true, false},
-            {"read", "", "", "", true, false},
-            {"tell", "", "", "", true, false},
-            {"call", "", "t2", "", true, false},
+            {"call", "", "t1", "", true, false},
             {"read", "", "", "", true, false},
             {"item", "open", "", "c2", true, false},
             {"read", "", "", "", true, false},
             {"callend", "made", "", "c2", false, true},
             {"read", "", "", "", true, false},
+            {"same", "", "", "a2", true, false},
+            {"read", "", "", "", true, false},
+            {"tell", "", "", "", true, false},
+            {"call", "", "t2", "", true, false},
+            {"read", "", "", "", true, false},
+            {"call", "", "t2", "", true, false},
+            {"read", "", "", "", true, false},
+            {"item", "open", "", "c3", true, false},
+            {"read", "", "", "", true, false},
+            {"callend", "bare", "", "c4", false, true},
+            {"read", "", "", "", true, false},
+            {"callend", "made", "", "c3", true, false},
+            {"read", "", "", "", true, false},
             {"call", "", "t3", "", true, false},
             {"read", "", "", "", true, false},
-            {"callend", "bare", "", "c3", true, false},
+            {"callend", "bare", "", "c5", true, false},
+            {"read", "", "", "", true, false},
+            {"call", "", "t3", "", true, false},
             {"read", "", "", "", true, false},
             {"done", "", "", "", true, false},
             {"read", "", "", "", true, false},
             {"send", "", "", "", true, false},
             {"call", "", "t3", "", true, false},
             {"read", "", "", "", true, false},
-            {"item", "late", "", "c3", true, false},
+            {"item", "late", "", "c5", true, false},
             {"read", "", "", "", true, false},
-            {"callend", "bare", "", "c4", false, false},
+            {"callend", "bare", "", "c7", false, false},
             {"read", "", "", "", true, false},
             {"restart", "", "", "", true, false},
         };
@@ -395,7 +412,7 @@ private:
         if (m.kind == "callfail" && was_tied) ++reached_["tied-fail"];
         if (m.kind == "callfail" && after.stalled().size() > stalled_before) ++reached_["stall"];
         if (m.kind == "wait" && was_stalled && after.is_stalled(m.who)) ++reached_["same-stalled"];
-        if (m.kind == "call" && after.tied().count(m.who) != 0 && !open_same) ++reached_["pending-tie"];
+        if (m.kind == "call" && after.tied().count(m.who) != 0 && !open_same) ++reached_["owing-tie"];
         if (m.kind == "callfail" && m.conflict && stuck_before == MuseSpawns::Stuck::Said) ++reached_["conflict-after-said"];
     }
 
@@ -406,7 +423,7 @@ private:
         r.waiting = s.waiting();
         r.stalled = s.stalled();
         r.tied = s.tied();
-        r.pending = s.pending();
+        r.owing = s.owing();
         r.named = s.named();
         r.spawns = s.calls();
         r.reported = reported_;
@@ -477,11 +494,18 @@ int main(int argc, char** argv) {
             first = false;
         }
         spawns += "}";
+        std::string owing = "{";
+        first = true;
+        for (const auto& [t, n] : r.owing) {
+            owing += (first ? "" : ", ") + std::string("[task |-> ") + q(t) + ", n |-> " + std::to_string(n) + "]";
+            first = false;
+        }
+        owing += "}";
         f << "    [op |-> " << q(r.op) << ", a |-> " << q(r.a) << ", c |-> " << q(r.c) << ", t |-> " << q(r.t)
           << ", w |-> " << b(r.w) << ", ok |-> " << b(r.ok) << ", conflict |-> " << b(r.conflict)
           << ", open |-> " << b(r.open) << ", known |-> " << set_of(r.known) << ", waiting |-> " << set_of(r.waiting)
           << ", stalled |-> " << set_of(r.stalled) << ", spawns |-> " << spawns << ", tied |-> " << set_of(r.tied)
-          << ", pending |-> " << set_of(r.pending) << ", named |-> " << set_of(r.named)
+          << ", owing |-> " << owing << ", named |-> " << set_of(r.named)
           << ", reported |-> " << r.reported << ", stuck |-> " << q(r.stuck) << "]"
           << (i + 1 < recs.size() ? ",\n" : "\n");
         ++kinds[r.op];
@@ -503,7 +527,7 @@ int main(int argc, char** argv) {
     std::printf("}}\nrecords %zu\n", recs.size());
     if (reach) {
         int missing = 0;
-        for (const char* want : {"tied-fail", "stall", "same-stalled", "late-next-turn", "pending-tie", "said",
+        for (const char* want : {"tied-fail", "stall", "same-stalled", "late-next-turn", "owing-tie", "said",
                                  "conflict-after-said", "restart-after-stuck"}) {
             if (walk.reached().count(want) == 0) {
                 std::fprintf(stderr, "muse_spawns_walk: seed %llu did not reach %s\n",

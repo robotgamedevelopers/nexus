@@ -11,14 +11,23 @@
 // running child for ever (32 showed), and one of the root's slots held for good.
 //
 // Muse's stream gives no sure tie from a failed subagent_spawn call to its child's item: the item carries no call id.
-// So each open call keeps the items first seen while it was open whose agentPath is main/<its task_name>/<n>, and a
-// call that fails stalls the one such item, when it still reads accepted or starting. A stalled child is hidden, not
-// ended: the adapter still knows it, and leaves it out of the count it writes; a change of its controlStatus brings
-// it back, and Muse sending its item again unchanged does not. A call is tied, and its failure stalls nothing, when it
-// could take another call's child for its own: another call of its task_name is open, or one answered on this host
-// may yet report its child's item late (it was tied, or its window did not hold exactly one item, or its turn ended
-// with it open: pending, kept for the host's life). v1 tied calls of one turn only, and a child's item that came late
-// in the next turn joined a later call of its name (the third thing #2149's last read recorded).
+// So each open call keeps the items first reported (item/started, a subagent's) while it was open whose agentPath is
+// main/<its task_name>/<n>, and a call that fails stalls the one such item, when it still reads accepted or starting.
+// A stalled child is hidden, not ended: the adapter still knows it, and leaves it out of the count it writes; a change
+// of its controlStatus brings it back, and Muse sending its item again unchanged does not. A call is tied, and its
+// failure stalls nothing, when it could take another call's child for its own: another call of its task_name is open,
+// or a call of that name answered on this host may yet report its child's item late. The second is counted per name
+// (owing): the calls of that name answered (or dropped at their turn's end) on this host, less the distinct
+// main/<name>/<n> items first reported on it; a call makes at most one, so with the two equal no item of that name is
+// still to come, and the entry goes. Two differences from v1, both deliberate and both held by the model: v1 tied
+// calls of one turn only, so a child's item that came late in the next turn joined a later call of its name and its
+// failure hid a healthy child (the third thing #2149's last read recorded; WMuseSpawnsCrossed); and v1 tied a call to
+// every earlier call of its name in the turn, where this ties it only while an item of that name may still come, so a
+// call after one answered with its own item is not tied, and an AI that spawns again after each conflict has each
+// failed child hidden. This rests on Muse reporting a spawn's item before the call's answer, the order of its recorded
+// successful spawn (fixtures/muse-1.4.25-subagent-wait.json); for a failed one that order is constructed, in v1's
+// tests and these, never recorded. An item that comes after its call's answer is never hidden by it (the stall timer,
+// another row's, stands for it), and its name stays tied until it comes.
 //
 // The stuck line: the first spawn on this host that fails with the conflict owes the AI one line (stop spawning, ask
 // the person for a fresh session), which the session manager says into a turn it has open (stuck_said). Nothing else
@@ -48,14 +57,14 @@ bool muse_spawn_conflicted(std::string_view method, const JsonValue& item);
 
 class MuseSpawns {
 public:
-    // Which calls are tied: Host is this driver; the others are the drivers before it, for the walk's faults
+    // Which calls are tied: Count is this driver; the others are the drivers before it, for the walk's faults
     // (models/MuseSpawns.tla Ties): Turn, v1's at #2149; Open, #2149's third round; None, its second.
-    enum class Ties { Host, Turn, Open, None };
+    enum class Ties { Count, Turn, Open, None };
     enum class Stuck { No, Owed, Said };
 
     // The walk's faults (models/witnesses/WMuseSpawns*.cfg). Production uses the defaults.
     struct Faults {
-        Ties ties = Ties::Host;
+        Ties ties = Ties::Count;
         bool every_conflict = false;  // owe the stuck line again at every such failure (WMuseSpawnsTwice)
         bool owed_at_start = false;   // owe it at the host's start, with no failure seen (WMuseSpawnsUnseen)
     };
@@ -64,15 +73,17 @@ public:
     // and the items of its window, in the order first seen.
     struct Call {
         std::string task;
-        std::vector<std::string> items;
+        std::set<std::string> items;
     };
 
     MuseSpawns() = default;
     explicit MuseSpawns(Faults faults);
 
-    // A sub-agent item the adapter counts: `first`, the adapter's first sight of it on this host; `path`, its
-    // agentPath; `status`, its controlStatus ("" when it gave none). Returns whether the stalled set changed.
-    bool child_seen(const std::string& id, std::string_view path, bool first, std::string_view status);
+    // A sub-agent item the adapter counts: `first`, the adapter's first sight of it on this host; `started`, it came
+    // as a subagent's item/started (only then is it a spawn's item: it joins windows and is counted, as in v1);
+    // `path`, its agentPath; `status`, its controlStatus ("" when it gave none). Returns whether the stalled set
+    // changed.
+    bool child_seen(const std::string& id, std::string_view path, bool first, bool started, std::string_view status);
     // A sub-agent item the adapter no longer counts. Returns whether it was stalled.
     bool child_gone(const std::string& id);
     // Any item that is no sub-agent's: a subagent_spawn tool call's start or answer. Returns whether the stalled set
@@ -91,11 +102,12 @@ public:
     const std::set<std::string>& stalled() const { return stalled_; }
     const std::map<std::string, Call>& calls() const { return calls_; }
     const std::set<std::string>& tied() const { return tied_; }
-    const std::set<std::string>& pending() const { return pending_; }
+    const std::map<std::string, long>& owing() const { return owing_; }
     const std::set<std::string>& named() const { return named_; }
 
 private:
     bool tie(const std::string& task) const;
+    void owe(const std::string& task, long by);
 
     Faults faults_;
     std::map<std::string, std::string> status_;  // a counted item: its controlStatus as last read
@@ -103,7 +115,7 @@ private:
     std::set<std::string> stalled_;              // counted items a failed call stalled
     std::map<std::string, Call> calls_;          // open subagent_spawn calls, by item id
     std::set<std::string> tied_;                 // open calls whose failure stalls nothing
-    std::set<std::string> pending_;              // task names of this host that may yet see a late item
+    std::map<std::string, long> owing_;          // task name: its calls answered less its items seen, when not 0
     std::set<std::string> named_;                // task names of this turn's calls, open or answered
     Stuck stuck_ = Stuck::No;
 };

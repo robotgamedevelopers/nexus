@@ -3401,8 +3401,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         record_child_start(key, lbl, run.first, run.second);
                         const std::string status =
                             ikind == "subagent" ? item->get_str("controlStatus").value_or("") : std::string();
+                        const bool started = method == "item/started" && ikind == "subagent";
                         const bool shown = muse_spawns_.child_seen(key, item->get_str("agentPath").value_or(""),
-                                                                   first, status);
+                                                                   first, started, status);
                         if (changed || shown) events_out.push_back(make_child_agents_msg());
                     } else {
                         (void)muse_spawns_.child_gone(key);
