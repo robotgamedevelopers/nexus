@@ -1523,8 +1523,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
+        if (held_for_sign_in(rt) && !person_first_while_signed_out(rt)) return Status::ok();
         const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
-        if ((front.is_peer || front.is_wake) && held_for_sign_in(rt)) return Status::ok();
         const bool has_fallback =
             account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
         if (rt.snap.credits.out() && !has_fallback) {
@@ -1579,6 +1579,10 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
+    // Held for a login: another AI's prompt is not taken, so its sender keeps it, as v1 keeps it on the bus until the
+    // account signs in (holdReason, hub.cpp:2091-2095). sign_in.cpp.
+    if (is_peer && held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
+
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
     bool person_first = false;
@@ -1611,12 +1615,6 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
             return ps;
         }
     }
-
-    // Held for a login: another AI's prompt waits in the queue until the account signs in (v1 holdReason,
-    // hub.cpp:2091-2095); the person's own prompt lifts this session's hold and starts a driver again, which holds
-    // again if the login is still missing (v1 supervisor.cpp:927-932).
-    if (is_peer && held_for_sign_in(rt)) return keep_while_held(rt, std::move(prompt), is_peer, turn_out);
-    if (!is_peer) lift_own_hold_for_retry(rt);
 
     // With a turn open, the prompt goes behind the queue; one that could never be sent is refused now, before it
     // is queued. A failed persist takes it back out, so a prompt the caller is told failed is never sent later.
@@ -2048,12 +2046,8 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         (void)persist_session(rt.snap);
         return Status::refused("stopped by the person: the wake is held until the person prompts");
     }
-    if (held_for_sign_in(rt)) {
-        // Kept, never lost: it goes once the account signs in (v1 Hub::deliverNote, hub.cpp:1900-1912: NotNow).
-        rt.snap.wake_pending = true;
-        (void)persist_session(rt.snap);
-        return Status::refused("held for sign-in: the wake waits for the account's login");
-    }
+    // Not taken, so its sender keeps it until the account signs in (v1 Hub::deliverNote, hub.cpp:1900-1912: NotNow).
+    if (held_for_sign_in(rt)) return Status::refused(std::string(kHeldForSignIn));
     if (!faults_.wake_while_throttled &&
         !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
         rt.snap.wake_pending = true;
@@ -2151,7 +2145,9 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
         if (rt.snap.wake_pending) {
             return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
         }
-        if (rt.go_on_owed) return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+        if (rt.go_on_owed && now_ms >= rt.go_on_due_ms) {
+            return open_turn_internal(rt, std::string(kSignInGoOn), true, now_ms, nullptr);
+        }
     }
     return Status::ok();
 }
@@ -2189,16 +2185,11 @@ void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms,
         return;
     }
     rt.snap.turn_answered = true;
-    // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does, or the
-    // first turn of a driver the person's prompt started on a held session ending well (v1: that driver's
-    // credential report, supervisor.cpp:1323 -> Hub::reportSignedIn).
+    // Output never lifts a hold for a login (audit fable M17 / drivers L10): only the login landing does
+    // (clear_account_sign_in_hold).
     rt.snap.credits.answered();
     if (!rt.snap.config.account.empty()) {
         (void)clear_account_credits(rt.snap.config.account, now_ms);
-    }
-    if (force && rt.retrying_login) {
-        rt.retrying_login = false;
-        if (!rt.snap.config.account.empty()) (void)clear_account_sign_in_hold(rt.snap.config.account, now_ms);
     }
 }
 
@@ -2508,6 +2499,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         (void)reap_failed_codex_boot(rt);
         return Status::ok();
     }
+    (void)go_on_if_due(rt, now_ms);  // sign_in.cpp: the timed check of the one "go on" a refused login owed
     if (!rt.proc) return Status::ok();
 
     std::vector<std::string> lines;
@@ -2520,7 +2512,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     Status rs = rt.proc->read_lines(booting || rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
     if (!rs.is_ok()) return rs;
     // Stopped for an over-limit line: nothing it wrote after is applied, as v1 reads nothing after that line.
-    if (rt.stopped_for_oversized_line || rt.ended_for_sign_in) lines.clear();
+    if (rt.stopped_for_oversized_line) lines.clear();
 
     // Observe closure before applying output: a final Done, Hello or Wake can otherwise send on this handle.
     // Exit can follow an empty nonblocking read, with the last output still in the pipe.
@@ -2693,7 +2685,6 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
     rt.stopped_for_oversized_line = false;
-    rt.ended_for_sign_in = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
     seal_growing_internal(rt, false);
