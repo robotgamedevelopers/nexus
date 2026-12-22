@@ -1022,6 +1022,55 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(mspec.env.at("TBH_CREDENTIAL_BACKEND") == "file");
     CHECK(muse_subagent_instructions().find("mcp__nexus__project_shell") != std::string::npos);
 
+
+    // wrap_with_wall fails closed when use_linux_wall is requested without a sandbox binary.
+    {
+        WallOptions missing_bin_non_admin;
+        missing_bin_non_admin.admin = false;
+        missing_bin_non_admin.use_linux_wall = true;
+        missing_bin_non_admin.linux_sandbox_bin.clear();
+        std::vector<std::string> wrapped_out;
+        const Status wst = wrap_with_wall(Harness::Claude, missing_bin_non_admin, {"/usr/bin/claude"}, wrapped_out);
+        CHECK(wst.code() == st::Status::Code::Refused);
+        CHECK(wrapped_out.empty());
+    }
+
+    // validate_memory_dir rejects ~/.config/nova-secrets, ~/.config/nova-bus, symlinked cred dirs, and supervisor core roots.
+    {
+        const auto uniq = std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const fs::path mroot = fs::temp_directory_path() / ("nexus_validate_memdir_" + uniq);
+        std::error_code ec;
+        fs::remove_all(mroot, ec);
+        const fs::path mhome = mroot / "home";
+        const fs::path mssh = mhome / ".ssh";
+        const fs::path msecrets = mhome / ".config" / "nova-secrets";
+        const fs::path mbus = mhome / ".config" / "nova-bus";
+        fs::create_directories(mssh, ec);
+        fs::create_directories(msecrets, ec);
+        fs::create_directories(mbus, ec);
+        const fs::path sym_ssh = mroot / "sym_to_ssh";
+        fs::create_directory_symlink(mssh, sym_ssh, ec);
+        const fs::path sym_sec = mroot / "sym_to_secrets";
+        fs::create_directory_symlink(msecrets, sym_sec, ec);
+
+        const fs::path mcore = mhome / ".nexus" / "core";
+        const fs::path ext_core = mroot / "custom_core_home";
+        const fs::path prod_mem = mhome / ".nexus" / "ais" / "ada" / "memory";
+        fs::create_directories(mcore, ec);
+        fs::create_directories(ext_core, ec);
+        fs::create_directories(prod_mem, ec);
+        CHECK(validate_memory_dir(prod_mem.string(), mhome.string(), {}, ext_core.string()).is_ok());
+        CHECK(validate_memory_dir(msecrets.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mbus.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mcore.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_ssh.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_sec.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(ext_core.string(), mhome.string(), {}, ext_core.string()).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mroot.string(), mhome.string(), {}, ext_core.string()).code() == st::Status::Code::Refused);
+        fs::remove_all(mroot, ec);
+    }
+
     std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
 }
 
@@ -1475,8 +1524,10 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     CHECK(mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk).is_ok());
     HybridTrustedKeys keys{Bytes(ed_pk.begin(), ed_pk.end()), pq_pk};
 
+    // The updater's own steps, on codex: a Claude update needs its sign-in renewal check besides (claude_renewal.h),
+    // and claude_renewal_test.cpp drives this same cycle for Claude with that check.
     HarnessUpdaterEngine eng;
-    eng.use("claude", "/srv/bin/claude", "2.1.320");
+    eng.use("codex", "/srv/bin/codex", "2.1.320");
     // Unused harness ("muse") is never fetched or updated.
     CHECK(!eng.is_used("muse"));
     CHECK(eng.plan_next("muse", kUpdateDayMs, UpdatePolicy{}, true).kind == UpdateStep::Kind::None);
@@ -1486,8 +1537,8 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     const Bytes v321{'c', 'l', 'i', '-', '3', '2', '1'};
     const Bytes v322{'c', 'l', 'i', '-', '3', '2', '2'};
     SignedReleaseManifest m321, m322;
-    CHECK(sign_release_manifest("claude", "2.1.321", "linux-x64", ByteSpan(v321), ed_sk, ByteSpan(pq_sk), m321).is_ok());
-    CHECK(sign_release_manifest("claude", "2.1.322", "linux-x64", ByteSpan(v322), ed_sk, ByteSpan(pq_sk), m322).is_ok());
+    CHECK(sign_release_manifest("codex", "2.1.321", "linux-x64", ByteSpan(v321), ed_sk, ByteSpan(pq_sk), m321).is_ok());
+    CHECK(sign_release_manifest("codex", "2.1.322", "linux-x64", ByteSpan(v322), ed_sk, ByteSpan(pq_sk), m322).is_ok());
 
     UpdatePorts ports;
     bool inject_classic_only = true;
@@ -1505,7 +1556,7 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
                                         const std::string& to, ByteSpan, std::string& kept) {
         backup_binary = from;
         active_binary = to;
-        kept = "harness-keep/claude/" + from;
+        kept = "harness-keep/codex/" + from;
         return Status::ok();
     };
     ports.restore_backup = [&](const std::string&, const std::string&) {
@@ -1518,35 +1569,35 @@ void test_harness_updater_pq_verify_canary_and_rollback() {
     };
 
     // 1. Refuse classic-only (no PQ signature) cleanly before touching active binary!
-    auto r1 = eng.apply_verified_update("claude", 1000, "2.1.321", keys, UpdatePolicy{}, true, ports);
+    auto r1 = eng.apply_verified_update("codex", 1000, "2.1.321", keys, UpdatePolicy{}, true, ports);
     CHECK(r1.end == UpdateResult::End::RefusedSignature && active_binary == "2.1.320");
 
     // 2. Refuse swap when turn is active (`quiet == false`).
     inject_classic_only = false;
-    auto r_busy = eng.apply_verified_update("claude", 1000, "2.1.321", keys, UpdatePolicy{}, false, ports);
+    auto r_busy = eng.apply_verified_update("codex", 1000, "2.1.321", keys, UpdatePolicy{}, false, ports);
     CHECK(r_busy.end == UpdateResult::End::Nothing && active_binary == "2.1.320");
 
     // 3. Broken canary on 2.1.321 triggers automatic rollback & BrokenOnce refusal.
     canary_breaks = true;
-    auto r_fail = eng.apply_verified_update("claude", 2000, "2.1.321", keys, UpdatePolicy{}, true, ports);
+    auto r_fail = eng.apply_verified_update("codex", 2000, "2.1.321", keys, UpdatePolicy{}, true, ports);
     CHECK(r_fail.end == UpdateResult::End::RolledBack);
     CHECK(active_binary == "2.1.320");
-    CHECK(eng.book("claude")->refused_versions.count("2.1.321") == 1);
+    CHECK(eng.book("codex")->refused_versions.count("2.1.321") == 1);
 
     // Retrying 2.1.321 is skipped (`BrokenOnce`).
-    CHECK(eng.apply_verified_update("claude", 3000, "2.1.321", keys, UpdatePolicy{}, true, ports).end ==
+    CHECK(eng.apply_verified_update("codex", 3000, "2.1.321", keys, UpdatePolicy{}, true, ports).end ==
           UpdateResult::End::Kept);
 
     // 4. Valid hybrid signature + passing canary promotes 2.1.322 and persists to app/store.
     canary_breaks = false;
-    auto r_ok = eng.apply_verified_update("claude", 4000, "2.1.322", keys, UpdatePolicy{}, true, ports);
+    auto r_ok = eng.apply_verified_update("codex", 4000, "2.1.322", keys, UpdatePolicy{}, true, ports);
     CHECK(r_ok.end == UpdateResult::End::Updated && active_binary == "2.1.322");
     CHECK(eng.save_to_store(*store).is_ok());
 
     HarnessUpdaterEngine eng2;
     CHECK(eng2.load_from_store(*store).is_ok());
-    CHECK(eng2.book("claude")->installed_version == "2.1.322");
-    CHECK(eng2.book("claude")->refused_versions.count("2.1.321") == 1);
+    CHECK(eng2.book("codex")->installed_version == "2.1.322");
+    CHECK(eng2.book("codex")->refused_versions.count("2.1.321") == 1);
 
     std::printf("  PASS test_harness_updater_pq_verify_canary_and_rollback\n");
 }
@@ -1601,6 +1652,10 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(!validate_memory_dir(server_home.string() + "/.ssh", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(server_home.string() + "/.nexus/other", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {mem_dir.string()}).is_ok());
+    CHECK(!validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.ssh/mem", server_home.string(), {}).is_ok());
+    CHECK(validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.nexus/server/ais/ada/memory", server_home.string(), {}).is_ok());
+    CHECK(!validate_memory_dir(server_home.string() + "/.nexus/core/mem", server_home.string(), {},
+                              "/System/Volumes/Data" + server_home.string() + "/.nexus/core").is_ok());
 
     const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
                                                      "/proj", true, true);
@@ -2052,8 +2107,24 @@ void test_swap_reaps_orphaned_posix_driver() {
     CHECK(open_swap_test_mgr(*store, *host, "g", "/srv", held, swapped).is_ok());
     CHECK(swapped->session_ids().empty());
     CHECK(orphan.held_process && !*orphan.held_process);
-    CHECK(::kill(pid, 0) != 0);
+    // open_for_swap SIGKILLs and does not drain. Close does. A child left running fails here.
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
 }
+
+void test_killed_child_is_reaped_at_close() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read -r line"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    const auto pid = static_cast<pid_t>(proc->pid());
+    CHECK(pid > 0);
+    proc.reset();
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
+}
+
 
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
@@ -3969,7 +4040,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         muse_opts.harness = Harness::Muse;
         muse_opts.binary = "/usr/bin/muse";
         muse_opts.account_home = "/srv/muse";
-        HarnessLaunchSpec muse_spec;
+            HarnessLaunchSpec muse_spec;
         CHECK(build_launch_spec(muse_opts, muse_spec).is_ok());
         CHECK(has_arg(muse_spec.argv, "agents.execution_capacity=64"));
         muse_opts.max_subagents = 32;
@@ -8288,6 +8359,9 @@ int main(int argc, char** argv) {
 
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
+#if !defined(_WIN32)
+        test_killed_child_is_reaped_at_close();
+#endif
         test_json_parser_and_protocol();
         test_claude_streamed();
         test_claude_unstreamed();
