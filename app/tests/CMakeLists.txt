@@ -272,3 +272,20 @@ app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
 app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)
+
+# Row swap-tools: a driver held across a live swap keeps its nexus tools, at the address its harness holds, with the
+# same identity (docs/design/swap-held-driver-tools.md). WILL_FAIL until the fix lands: today the old engine's close()
+# shuts every seat endpoint and adoption never acquires one, so a held driver's tools are gone. The fix's pull request
+# removes this mark; a passing test under it fails, so the mark cannot outlive the fix.
+if(TARGET nexus_app_engine)
+    add_executable(app_engine_swap_tools_test engine_swap_tools_test.cpp)
+    target_link_libraries(app_engine_swap_tools_test PRIVATE nexus_app_engine)
+    target_include_directories(app_engine_swap_tools_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_definitions(app_engine_swap_tools_test PRIVATE ${test_definitions}
+        NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+    target_compile_options(app_engine_swap_tools_test PRIVATE ${test_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_swap_tools_test)
+    add_test(NAME app_engine_swap_tools_test COMMAND app_engine_swap_tools_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_swap_tools_test)
+    set_tests_properties(app_engine_swap_tools_test PROPERTIES LABELS unit TIMEOUT 60 WILL_FAIL TRUE)
+endif()
