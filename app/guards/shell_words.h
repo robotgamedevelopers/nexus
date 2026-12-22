@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::guards {
@@ -22,8 +23,28 @@ struct SimpleCommand {
 /**
  * The simple commands of a shell line, words unquoted: split on ; & | ( ) and newlines, quotes kept together, a
  * here-document's body dropped (it is data, not a command). v1: roots.ts simpleCommands.
+ *
+ * `read_comments`: a comment's words are read as commands (true: an interactive zsh has comments off, and a backquote
+ * may close past a #), or dropped to the end of their line (false: as bash runs them). A guard reads a line both ways
+ * and refuses it if either refuses, so neither reading can hide a command or set a variable the other does not.
  */
-std::vector<SimpleCommand> simple_commands(std::string_view line);
+std::vector<SimpleCommand> simple_commands(std::string_view line, bool read_comments = true);
+
+/** The line with each comment taken out to the end of its line, quotes and backslashes respected (as bash reads it). */
+std::string without_comments(std::string_view line);
+
+/** A shell keyword that runs the next word: do then else elif if while until ! { } time. */
+bool is_keyword(const std::string& w);
+
+/**
+ * Where a simple command's program is: the index of its first word past environment assignments (`X=1`), keywords
+ * (`if`, `do`, `!`, `{`), `function NAME`, `coproc [NAME {]` and the prefixes that run the next word (sudo, env, nice,
+ * nohup, command, exec, builtin, noglob, nocorrect, time, xargs, caffeinate, stdbuf, ionice, chronic, timeout), each
+ * prefix's options skipped with their values. The ssh guard and the kill guard both read a command through it.
+ * `assigns` gets each assignment; `via_xargs` is set when one of the prefixes is xargs, whose input adds to the words.
+ */
+size_t command_start(const std::vector<std::string>& words,
+                     std::vector<std::pair<std::string, std::string>>* assigns = nullptr, bool* via_xargs = nullptr);
 
 /** Where a path resolves on disk, or nothing when it is not on disk (v1's realpath throwing). */
 using RealPath = std::function<std::optional<std::string>(const std::string&)>;

@@ -35,6 +35,7 @@ struct Ctx {
     const Words& allow;
     const RealPath& realpath;
     int& depth;  // how deep line_refusal is in substitutions, shells and ProxyCommands
+    bool comments;  // a comment's words are read (true) or dropped (false): the line is judged both ways
 };
 
 constexpr int kMaxDepth = kMaxNestingDepth;
@@ -408,7 +409,7 @@ Expanded expand(const Words& words, const Shell& sh) {
 
 /** v1 sshTextRefusal: an ssh command given as text (GIT_SSH_COMMAND, core.sshCommand, rsync -e). */
 MaybeWhy ssh_text_refusal(const std::string& text, const std::string& what, const Shell& sh, const Ctx& ctx) {
-    const auto simple = simple_commands(text);
+    const auto simple = simple_commands(text, ctx.comments);
     const auto e = expand(simple.empty() ? Words{} : simple[0].words, sh);
     if (!e.unknown.empty()) return step("text_unset", {{"what", what}, {"text", text}, {"names", join(e.unknown)}});
     if (basename_posix(at_or_empty(e.argv, 0)) != "ssh") return step("text_not_ssh", {{"what", what}, {"text", text}});
@@ -417,52 +418,13 @@ MaybeWhy ssh_text_refusal(const std::string& text, const std::string& what, cons
     return prefixed(Step{"text", {{"what", what}}}, std::move(*why));
 }
 
-/** v1 kKeywords, kPrefixes, kPrefixValued: the shell keywords and prefixes that run the next word. */
-bool is_keyword(const std::string& w) {
-    static const Words k{"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}", "time"};
-    return std::find(k.begin(), k.end(), w) != k.end();
-}
-bool is_prefix(const std::string& name) {
-    static const Words k{"sudo", "env", "nice", "nohup", "command", "exec", "time", "xargs", "caffeinate", "stdbuf",
-                         "ionice", "chronic"};
-    return std::find(k.begin(), k.end(), name) != k.end();
-}
-
-/** v1 splitCommand: a simple command split into its environment assignments and its argv, past keywords and prefixes. */
+/**
+ * v1 splitCommand: a simple command split into its environment assignments and its argv, past keywords and prefixes
+ * (shell_words.h command_start, which the kill guard reads commands through too).
+ */
 void split_command(const Words& words, std::vector<std::pair<std::string, std::string>>& assigns, Words& argv) {
-    size_t i = 0;
-    while (i < words.size()) {
-        const std::string& w = words[i];
-        std::string name;
-        std::string value;
-        if (assignment(w, name, value)) {
-            assigns.emplace_back(name, value);
-            ++i;
-            continue;
-        }
-        if (is_keyword(w)) {
-            ++i;
-            continue;
-        }
-        const std::string base = basename_posix(w);
-        if (is_prefix(base)) {
-            ++i;
-            while (i < words.size() && starts_with(words[i], "-")) {
-                // v1 took -s and -c as valued for every prefix, so `sudo -s ssh root@h` hid its ssh.
-                if (prefix_option_takes_value(base, words[i])) ++i;
-                ++i;
-            }
-            continue;
-        }
-        if (base == "timeout" || base == "gtimeout") {
-            ++i;
-            while (i < words.size() && starts_with(words[i], "-")) ++i;
-            ++i;
-            continue;
-        }
-        break;
-    }
-    argv.assign(words.begin() + static_cast<std::ptrdiff_t>(std::min(i, words.size())), words.end());
+    const size_t i = command_start(words, &assigns);
+    argv.assign(words.begin() + static_cast<std::ptrdiff_t>(i), words.end());
 }
 
 bool in(const std::string& w, std::initializer_list<const char*> set) {
@@ -674,11 +636,11 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
         Deeper& operator=(const Deeper&) = delete;
     } deeper(ctx.depth);
     if (ctx.depth > kMaxDepth) return std::vector<Frame>{Frame{{line}, {Step{"too_deep", {}}}}};
-    for (const auto& [name, body] : arrays_set(line)) {
-        const auto simple = simple_commands(body);
+    for (const auto& [name, body] : arrays_set(ctx.comments ? line : without_comments(line))) {
+        const auto simple = simple_commands(body, ctx.comments);
         sh.vars[name] = simple.empty() ? Words{} : simple[0].words;
     }
-    for (const auto& simple : simple_commands(line)) {
+    for (const auto& simple : simple_commands(line, ctx.comments)) {
         const Words& words = simple.words;
         // A command substitution in backquotes, `ssh ...`, is a line of its own (v1: /`([^`]*)`/g over the words).
         const std::string joined = join(words);
@@ -763,9 +725,21 @@ MaybeFrames line_refusal(const std::string& line, Shell& sh, const Ctx& ctx) {
             const auto c = std::find_if(raw.begin() + 1, raw.end(), [](const std::string& w) {
                 return w.size() >= 2 && w[0] == '-' && w[1] != '-' && w.find('c') != std::string::npos;
             });
-            if (c != raw.end() && c + 1 != raw.end()) {
+            // The script is the first operand after the options: `bash -c -e '...'`, `bash -c -o pipefail '...'` and
+            // `bash -c -- '...'` run it as `bash -c '...'` does (v1 took the word right after -c).
+            auto script = c == raw.end() ? raw.end() : c + 1;
+            while (script != raw.end() && !script->empty() && ((*script)[0] == '-' || (*script)[0] == '+')) {
+                if (*script == "--" || *script == "-") {
+                    ++script;
+                    break;
+                }
+                const bool valued = script->size() > 1 && script->back() == 'o' && (*script)[1] != '-';  // -o NAME, +o NAME, -eo NAME
+                ++script;
+                if (valued && script != raw.end()) ++script;
+            }
+            if (script != raw.end()) {
                 Shell inner{sh.here, {}, env};
-                if (auto why = line_refusal(*(c + 1), inner, ctx)) return why;
+                if (auto why = line_refusal(*script, inner, ctx)) return why;
             }
             continue;
         }
@@ -872,11 +846,15 @@ std::optional<SshRefusal> ssh_identity_refusal(const std::string& command, const
     if (!reachable) return std::nullopt;
     const Words list = allow();
     int depth = 0;
-    const Ctx ctx{home, list, realpath, depth};
-    Shell sh{!cwd.empty() && cwd[0] == '/' ? cwd : home, {}, {}};
-    auto frames = line_refusal(command, sh, ctx);
-    if (!frames) return std::nullopt;
-    return SshRefusal{std::move(*frames), list};
+    // The line is judged twice, with its comments' words read and with them dropped, and refused if either refuses:
+    // a comment read as words could set what the shell never sets (`# ; export GIT_SSH_COMMAND=...`), and one dropped
+    // could hide what an interactive zsh runs.
+    for (const bool comments : {true, false}) {
+        const Ctx ctx{home, list, realpath, depth, comments};
+        Shell sh{!cwd.empty() && cwd[0] == '/' ? cwd : home, {}, {}};
+        if (auto frames = line_refusal(command, sh, ctx)) return SshRefusal{std::move(*frames), list};
+    }
+    return std::nullopt;
 }
 
 bool is_shell_tool(const std::string& tool_name) {

@@ -182,32 +182,14 @@ std::optional<Selects> kill_selects(const Words& words) {
 }
 
 /**
- * v1 commandWords: the words after a prefix that runs the next word (sudo, env, nice, nohup, command, exec, ...).
- * `via_xargs`: one of the prefixes is xargs, whose input adds to the words.
+ * v1 commandWords: the words from the program on, past assignments, keywords and the prefixes that run the next word
+ * (shell_words.h command_start, as the ssh guard reads them: v1's own skipped no keyword or assignment, so
+ * `if pkill ...`, `do pkill ...`, `! pkill ...` and `X=1 pkill ...` went through). `via_xargs`: one of the prefixes is
+ * xargs, whose input adds to the words.
  */
 Words command_words(const Words& words, bool* via_xargs = nullptr) {
-    static const Words kPrefixes{"sudo", "env", "nice", "nohup", "command", "exec", "time", "xargs"};
-    size_t i = 0;
-    while (i < words.size()) {
-        const std::string name = basename_posix(words[i]);
-        if (std::find(kPrefixes.begin(), kPrefixes.end(), name) != kPrefixes.end()) {
-            if (name == "xargs" && via_xargs != nullptr) *via_xargs = true;
-            ++i;
-            // v1: /^-|=/. An option's separate value is skipped with it (v1 took `nova` of `sudo -u nova` as the
-            // command, so `sudo -u nova pkill ...` went through).
-            while (i < words.size() && (starts_with(words[i], "-") || words[i].find('=') != std::string::npos)) {
-                if (prefix_option_takes_value(name, words[i])) ++i;
-                ++i;
-            }
-            continue;
-        }
-        if (name == "timeout") {
-            i += 2;
-            continue;
-        }
-        break;
-    }
-    return Words(words.begin() + static_cast<std::ptrdiff_t>(std::min(i, words.size())), words.end());
+    const size_t i = command_start(words, nullptr, via_xargs);
+    return Words(words.begin() + static_cast<std::ptrdiff_t>(i), words.end());
 }
 
 std::optional<Selects> selects_of(const Words& words) {
@@ -224,8 +206,9 @@ std::optional<Selects> selects_of(const Words& words) {
  * unquoted $( is split by the tokenizer already). v1 read the line's own simple commands only, so it let a kill fed
  * by a pgrep in backquotes, or in a quoted "$(pgrep -f p)", through; here they are the kills fed by pgrep they are.
  */
-void commands_of(const std::string& text, int depth, int max_depth, bool& too_deep, std::vector<SimpleCommand>& out) {
-    for (auto& s : simple_commands(text)) {
+void commands_of(const std::string& text, int depth, int max_depth, bool comments, bool& too_deep,
+                 std::vector<SimpleCommand>& out) {
+    for (auto& s : simple_commands(text, comments)) {
         out.push_back(s);
         if (depth >= max_depth) {
             // Past the bound, a substitution still to read is refused whole, never let through unread.
@@ -237,14 +220,14 @@ void commands_of(const std::string& text, int depth, int max_depth, bool& too_de
         for (size_t b = joined.find('`'); b != std::string::npos;) {
             const size_t e = joined.find('`', b + 1);
             if (e == std::string::npos) break;
-            commands_of(joined.substr(b + 1, e - b - 1), depth + 1, max_depth, too_deep, out);
+            commands_of(joined.substr(b + 1, e - b - 1), depth + 1, max_depth, comments, too_deep, out);
             b = joined.find('`', e + 1);
         }
         for (const auto& w : s.words) {
             const size_t open = w.find("$(");
             const size_t close = w.rfind(')');
             if (open != std::string::npos && close != std::string::npos && close >= open + 2) {
-                commands_of(w.substr(open + 2, close - open - 2), depth + 1, max_depth, too_deep, out);
+                commands_of(w.substr(open + 2, close - open - 2), depth + 1, max_depth, comments, too_deep, out);
             }
         }
     }
@@ -287,7 +270,10 @@ std::optional<KillRefusal> nexus_kill_refusal(const std::string& command,
                                               std::int64_t server, std::int64_t harness, int max_depth) {
     std::vector<SimpleCommand> simple;
     bool too_deep = false;
-    commands_of(command, 0, max_depth, too_deep, simple);
+    // The commands of the line with its comments' words read and with them dropped: a kill either reading finds is
+    // judged (the ssh guard judges both readings too).
+    commands_of(command, 0, max_depth, true, too_deep, simple);
+    commands_of(command, 0, max_depth, false, too_deep, simple);
     if (too_deep) return KillRefusal{{command}, {}, true};
     // A kill fed by pgrep (`kill $(pgrep -f p)`, `pgrep -f p | xargs kill`): the pgrep selects what the kill ends. A
     // kill with a substitution or under xargs is fed whatever pids it also names (v1: only one that named none, so
