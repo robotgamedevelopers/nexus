@@ -639,9 +639,12 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
     if (verb == "set" || verb == "unset") {
         if (!field("key", key)) return refused_json(why);
         if (!key_path(key, path, why)) return refused_json(why);
+        // A lock is permanent. "Not applied yet" is not, so set checks the lock
+        // before window_applies. ui_keys holds ui_keys.dismiss and matches v1.
+        // An unlocked key still meets window_applies before the value is kept.
+        if (!locked(key, lk)) return refused_json(why);
+        if (lk.is_string()) return refused_json(lk.string_val);
         if (verb == "set") {
-            // Before the lock. ui_keys holds a locked field and is also unapplied;
-            // the refusal is that the frame does not apply the root.
             JsonValue wargs = JsonValue::make_array();
             wargs.array_val.push_back(JsonValue::make_string(path[0]));
             JsonValue applied;
@@ -656,10 +659,6 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
                 if (sentence.empty()) sentence = "v2's window does not apply " + path[0] + " yet.";
                 return refused_json(sentence);
             }
-        }
-        if (!locked(key, lk)) return refused_json(why);
-        if (lk.is_string()) return refused_json(lk.string_val);
-        if (verb == "set") {
             after = req.find("value");
             if (after == nullptr) return refused_json("set needs a value");
         }

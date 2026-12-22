@@ -29,15 +29,6 @@
       }
     },
     {
-      "case": "C16-locked-parent",
-      "reason": "ui_keys is a root the frame does not apply, so set is refused with that sentence rather than the locked-parent one.",
-      "patch": {
-        "expect": {
-          "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: v2's window does not apply ui_keys yet."
-        }
-      }
-    },
-    {
       "case": "C20-show-unknown-field",
       "reason": "An unknown field uses the theme.star note. origin/main still says client/window.star.",
       "patch": {
