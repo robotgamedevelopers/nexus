@@ -227,11 +227,15 @@ inline void enqueue_completion(PerSessionMockHost& host,
 
 class Desktop {
 public:
+    // `expose`, when given, is the server's list of what the window reads (engine/window_record_kinds.h)
+    // in place of this harness's own.
     Desktop(engine::UnifiedServerEngine& server, const engine::EngineConfig& config,
-            const std::vector<std::uint8_t>* handover = nullptr)
+            const std::vector<std::uint8_t>* handover = nullptr,
+            std::function<bool(std::string_view)> expose = {})
         : server_(server), window_(config) {
         sync::ServerOptions options;
-        options.expose_kind = [](std::string_view kind) {
+        if (expose) options.expose_kind = std::move(expose);
+        else options.expose_kind = [](std::string_view kind) {
             return kind == "roster" || kind == sync::kKindSessionCursor ||
                    kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
                    kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
