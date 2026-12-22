@@ -529,6 +529,7 @@ Status BusEngine::remove_ai(std::string name) {
             }
         }
         st.stopped.erase(ai_low);
+        st.await_person.erase(ai_low);
         ai->removed = true;
         friend_notes_.forget(ai->name);
         return Status::Ok();
@@ -1268,6 +1269,7 @@ Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
         // The stop first (v1 Hub::blankSlate: setStopped before anything): nothing below, or after, opens a turn.
         report.was_stopped = st.stopped.count(ai_low) != 0;
         if (!report.was_stopped && fault_ != BusFault::StopNotRecorded) st.stopped[ai_low] = now_ms;
+        st.await_person.erase(ai_low);
 
         // Every wake the AI set for itself, one-shot or repeating, is cancelled; one another AI (or nexus) set for it,
         // and one it set for another AI, are kept (v1 notes.h cancelSelfWakes).
@@ -1319,10 +1321,43 @@ Status BusEngine::prompted_by_person(std::string_view ai_name) {
         }
         // The person's prompt ends the stop; what was held for the AI is released in order, behind that prompt (the
         // caller gives the person's prompt to the driver first, then dispatches).
-        if (st.stopped.erase(ascii_lower(ai->name)) == 0) return Status::Ok();
+        const std::string ai_low = ascii_lower(ai->name);
+        const bool was_stopped = st.stopped.erase(ai_low) != 0;
+        const bool was_await = st.await_person.erase(ai_low) != 0;
+        if (!was_stopped && !was_await) return Status::Ok();
         release_held_if_ready_locked(st, now_ms);
         return Status::Ok();
     });
+}
+
+Status BusEngine::hold_for_person(std::string_view ai_name) {
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        const auto* ai = find_ai(st, ai_name);
+        if (!ai || ai->removed) {
+            return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
+        }
+        const std::string ai_low = ascii_lower(ai->name);
+        st.stopped.erase(ai_low);
+        st.await_person.insert(ai_low);
+        for (auto& m : st.messages) {
+            if (ascii_lower(m.to_ai) != ai_low) continue;
+            if (m.stage != MessageStage::Queued && m.stage != MessageStage::Held &&
+                m.stage != MessageStage::WakeFailed) {
+                continue;
+            }
+            m.stage = MessageStage::Held;
+            m.hold_reason = stopped_hold_reason(ai->name);
+        }
+        return Status::Ok();
+    });
+}
+
+bool BusEngine::awaiting_person(std::string_view ai_name) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return true;
+    return st.await_person.count(ascii_lower(ai_name)) != 0;
 }
 
 bool BusEngine::stopped(std::string_view ai_name) const {
@@ -1540,7 +1575,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     return rep;
                 }
                 const Presence fast_pres = find_presence_ci(scratch.st, fast_sess->ai_name);
-                if (scratch.st.stopped.count(ascii_lower(fast_sess->ai_name)) != 0) {
+                const std::string fast_ai = ascii_lower(fast_sess->ai_name);
+                if (scratch.st.stopped.count(fast_ai) != 0 || scratch.st.await_person.count(fast_ai) != 0) {
                     rep.status = Status::Ok();
                     return rep;  // stopped by the person: nothing opens a turn of it (stop_rule.h opensByItself)
                 }
@@ -1566,7 +1602,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             const Presence pres = st.presences.count(ai_low) ? st.presences.at(ai_low) : Presence{};
             const DriverSessionState drv = drivers_.count(session_id) ? drivers_.at(session_id) : DriverSessionState{};
 
-            if (st.stopped.count(ai_low) != 0) {
+            if (st.stopped.count(ai_low) != 0 || st.await_person.count(ai_low) != 0) {
                 // Stopped by the person: every message for it is held (compute_hold_reason), none is given.
                 for (auto& m : st.messages) {
                     if (m.to_session == session_id &&

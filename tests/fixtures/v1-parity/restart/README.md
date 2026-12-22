@@ -1,8 +1,8 @@
 # v1 parity fixture: /restart
 
-Card `restart`. `/restart` is the person's `/stop` of the tab's AI (the same `blank_slate`), then a fresh driver on the same vendor session. It is never refused and never asks. It says in the session what it did. A person's `/restart` then ends that stop (`end_stop_by_person`), and only after every fresh driver has started, so the AI is ready and waiting mail from other AIs goes to the fresh driver. A start that fails leaves every session stopped. Mid-turn, the driver and its child agents end in the restart. The turn is cut with: "This turn was ended by the restart: its driver was ended with its child agents before the turn's end."
+Card `restart`. `/restart` is the person's `/stop` of the tab's AI (the same `blank_slate`), then a fresh driver on the same vendor session. It is never refused and never asks. It says in the session what it did. A person's `/restart` ends that stop only after every fresh driver has been seen alive, so the AI is ready. Mail from other AIs stays held until the person's next prompt, and then runs once. `/restart` does not give that mail to the fresh driver. A start that fails leaves every session stopped. Mid-turn, the driver and its child agents end in the restart. The turn is cut with: "This turn was ended by the restart: its driver was ended with its child agents before the turn's end."
 
-`cases.jsonl` is the generator's record, one case per line: 38 cases, 18 driven by `tests/behaviour/v1-parity/restart/restart_parity_test.cpp`, 20 listed (not driven). Listed cases are never counted as passed. Fields:
+`cases.jsonl` is the generator's record, one case per line: 38 cases, 17 driven by `tests/behaviour/v1-parity/restart/restart_parity_test.cpp`, 21 listed (not driven). Listed cases are never counted as passed. Fields:
 
 - `id`: the case.
 - `driven`: true when the behaviour test drives it on v2 today; false when it stays listed (see below).
@@ -29,23 +29,20 @@ The admin's restart of another AI does exist on main (`nexus_bus_status` action 
 
 - At the restart itself: nothing. The answer ("Restarting wren's driver: ...") is the person's, shown in the session as the command's answer, never a prompt.
 - At its next prompt: one ended-work notice, ahead of everything else, saying what of its old driver's background work ended (`ai-told-ended-work`). The fresh driver resumes the same harness conversation (`--resume`); the context is kept.
-- Nothing is sent to the fresh driver on its own for the turn the restart stopped (`answer-mid-turn`, `queue-cleared`: `no_send_after`). Waiting peer mail is the exception: ending the stop gives it to the fresh driver exactly once.
-- v2's `/restart` sentence leaves out timers and declarations. v2's `/stop` does not yet release them: `SessionCursorEngine::blank_slate` has no production caller. That is roadmap row 2.9.
+- Nothing is sent to the fresh driver on its own for the turn the restart stopped (`answer-mid-turn`, `queue-cleared`: `no_send_after`). Mail from another AI stays held until the person's next prompt (`peer-mail-held-in-queue`, `peer-mail-held-delivery`).
+- The answer names the timers and declarations `/stop` clears. The person's stop path calls `SessionCursorEngine::blank_slate`.
 
 ## Overrides
 
 `overrides.json`, beside `cases.jsonl`, is the shared shape from `tests/behaviour/v1-parity/common/overrides.h`: `about`, then `overrides` of `{case, reason, patch}`. A missing file means no overrides. The test applies each patch, prints `v1_parity_restart: named difference: <case>: <reason>`, and summarizes `v1_parity_restart: N cases, D named differences, F failed`.
 
-- Five answer rows (`answer-idle`, `answer-no-driver-yet`, `answer-mid-turn`, `two-sessions-only-this-ai`, `whitespace-around`): the sentence leaves out timers and declarations because v2's `/stop` does not yet release them (`SessionCursorEngine::blank_slate` has no production caller), roadmap row 2.9. `answer-mid-turn` also expects the immediate cut sentence.
 - `words-after`: v2 has no `/restart window`. The answer is "Use /restart on its own to restart this AI's driver."
-- `cut-at-stop-deadline` and `cut-on-exit-while-stopping`: no stopping window exists in v2; `/restart` never waits. Both cut with the immediate sentence above.
-- `peer-mail-held-in-queue` and `peer-mail-held-delivery`: their input is `/restart`, as recorded. A person's `/restart` leaves the AI ready, so held mail goes to the fresh driver (owner's ruling of 2026-12-11).
-- `friend-note-person`: after a `/stop`, mail held on the bus and in the driver queue is given to the fresh driver exactly once (owner's ruling of 2026-12-11).
+- `cut-at-stop-deadline`: no stopping window exists in v2; `/restart` never waits. A live driver is cut at once: "This turn was ended by the restart: its driver was ended with its child agents before the turn's end." `cut-on-exit-while-stopping` is not overridden: a driver that has already exited is cut with "its driver exited before the turn's end."
 
 ## Driven
 
 - The person's answers and the immediate end: `answer-idle`, `answer-no-driver-yet`, `answer-mid-turn`, `cut-at-stop-deadline`, `cut-on-exit-while-stopping`, `two-sessions-only-this-ai`, `whitespace-around`, `words-after`, `queue-cleared`, `never-refused-twice`, `person-lifts-sign-in-hold`, `ai-told-ended-work`.
-- Held peer mail goes to the fresh driver: `peer-mail-held-in-queue`, `peer-mail-held-delivery`, `friend-note-person`, `friend-note-turn-written`.
+- Held peer mail stays held across `/restart` until the person prompts: `peer-mail-held-in-queue`, `peer-mail-held-delivery`, `friend-note-person`.
 - The STOPPED delivery string while the person has stopped the AI: `hold-reason-stopped`.
 - A person's `/restart` ends the stop: `person-restart-ends-stop`.
 
@@ -69,6 +66,10 @@ These come from the unmerged branch `restart-on-1903`, not from main's current `
 ### On main, not a v2 /restart target
 
 - `window-own`: on main, `/restart` in an AI's tab restarts the window only. `words-after` shows that extra words do not restart the AI. v2 has no `/restart window`.
+
+### Roadmap row 2.10
+
+`friend-note-turn-written` is listed, not driven. Its only check is that a note lacks "was dropped", which v2 emits only for a removed recipient, so the check cannot fail. A steer already written into the killed turn is lost (`reset_dead_driver` drops written steers). Row 2.10 owns that loss. This fixture does not fix it.
 
 ### Roadmap row 1.6
 

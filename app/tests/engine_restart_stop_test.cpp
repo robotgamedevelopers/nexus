@@ -1,12 +1,14 @@
 // A person's /restart through the window slash path.
 // A start that fails on one tab leaves every session of that AI stopped, and the bus stays stopped.
-// A start that works gives mail held on the bus and in the driver queue to the fresh driver once.
-// ManualClock and MockProcessHost only: no sleeps, no wall clock, no sockets.
+/* A start that works keeps held mail until the person prompts, then each message runs once. */
+/* A Codex boot queues a peer prompt once: turn 0 is accepted, not retried. */
 #include "app/engine/engine.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/drivers/protocol.h"
 
 #include <cstdio>
+#include <charconv>
+#include <optional>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -124,6 +126,24 @@ struct Box {
         sessions.push_back(c.session_id);
         return c.session_id;
     }
+    std::string open_codex(const std::string& ai, const std::string& project) {
+        std::uint64_t sid = 0;
+        if (!eng->bus().open_session(ai, sid, "main", "local", true).ok) return {};
+        dr::SessionConfig c;
+        c.session_id = std::to_string(sid);
+        c.ai_name = ai;
+        c.harness = dr::Harness::Codex;
+        c.binary = "/bin/codex";
+        c.project_dir = project;
+        c.account_home = project;
+        c.include_project_tools = false;
+        std::error_code ec;
+        std::filesystem::create_directories(c.project_dir, ec);
+        if (!eng->drivers().create_or_update_session(c).is_ok()) return {};
+        if (!eng->drivers().start_driver(c.session_id).is_ok()) return {};
+        sessions.push_back(c.session_id);
+        return c.session_id;
+    }
     void settle() {
         for (int i = 0; i < 8; ++i) {
             for (const auto& sid : sessions) (void)eng->drivers().poll_session(sid, 0, clock.now_ms());
@@ -154,6 +174,8 @@ struct Box {
         return n;
     }
 };
+
+std::string mid_of(const std::string& sent);
 
 void test_partial_start_keeps_the_bus_stopped() {
     Box box("partial", true);
@@ -220,27 +242,121 @@ void test_restart_delivers_held_mail_once() {
     const auto from = box.host.writes().size();
     CHECK(submit_window_prompt(*box.eng, box.seq, a, "/restart"));
     box.settle();
-    for (int step = 0; step < 2; ++step) {
-        const auto* session = box.eng->drivers().session(a);
-        if (!session || session->open_turn == 0) break;
-        box.done(session->open_turn);
-        box.settle();
-    }
     const int queued = box.count_from(from, "HELD-QUEUE-MAIL");
     const int bus_mail = box.count_from(from, "HELD-BUS-MAIL");
-    std::fprintf(stderr, "engine restart counts queue=%d bus=%d stopped=%d\n", queued, bus_mail,
-                 box.eng->bus().stopped("wren") ? 1 : 0);
-    CHECK(queued == 1);
-    CHECK(bus_mail == 1);
+    CHECK(queued == 0);
+    CHECK(bus_mail == 0);
+    CHECK(box.eng->drivers().session(a)->queue.size() == 1);
+    CHECK(box.eng->drivers().session(a)->await_person);
     CHECK(!box.eng->drivers().session(a)->stopped_by_person);
     CHECK(!box.eng->bus().stopped("wren"));
+    CHECK(box.eng->bus().awaiting_person("wren"));
+    const std::string status = box.eng->handle_rpc(
+        "ivy", std::string(R"({"op":"bus.status","message_id":")") + mid_of(sent) + R"("})" );
+    CHECK(status.find("STOPPED") != std::string::npos);
+    CHECK(submit_window_prompt(*box.eng, box.seq, a, "person goes first"));
+    box.settle();
+    const auto* during = box.eng->drivers().session(a);
+    CHECK(during && during->open_turn != 0);
+    CHECK(box.count_from(from, "HELD-QUEUE-MAIL") == 0);
+    CHECK(box.count_from(from, "HELD-BUS-MAIL") <= 1);
+    bool seen_person = false;
+    bool person_before_mail = true;
+    for (std::size_t i = from; i < box.host.writes().size(); ++i) {
+        const auto& w = box.host.writes()[i];
+        if (w.find("person goes first") != std::string::npos) seen_person = true;
+        if ((w.find("HELD-BUS-MAIL") != std::string::npos || w.find("HELD-QUEUE-MAIL") != std::string::npos) &&
+            !seen_person)
+            person_before_mail = false;
+    }
+    CHECK(seen_person);
+    CHECK(person_before_mail);
+    box.done(during->open_turn);
+    box.settle();
+    if (const auto* again = box.eng->drivers().session(a); again && again->open_turn != 0) {
+        box.done(again->open_turn);
+        box.settle();
+    }
+    CHECK(box.count_from(from, "HELD-QUEUE-MAIL") == 1);
+    CHECK(box.count_from(from, "HELD-BUS-MAIL") == 1);
 }
 
+
+std::string mid_of(const std::string& sent) {
+    const auto key = sent.find("message_id");
+    const auto q1 = key == std::string::npos ? key : sent.find('"', key + 12);
+    const auto q2 = q1 == std::string::npos ? q1 : sent.find('"', q1 + 1);
+    if (q1 == std::string::npos || q2 == std::string::npos) return {};
+    return sent.substr(q1 + 1, q2 - q1 - 1);
+}
+
+std::optional<std::uint64_t> json_id(const std::string& line) {
+    const auto marker = std::string("\"id\":");
+    const auto at = line.find(marker);
+    if (at == std::string::npos) return std::nullopt;
+    const char* begin = line.data() + at + marker.size();
+    while (*begin == ' ') ++begin;
+    std::uint64_t value = 0;
+    const auto parsed = std::from_chars(begin, line.data() + line.size(), value);
+    if (parsed.ec != std::errc{}) return std::nullopt;
+    return value;
+}
+
+void test_codex_boot_queue_is_accepted_once() {
+    Box box("codex", false);
+    if (!box.open_engine()) { CHECK(false); return; }
+    CHECK(box.add_ai("wren"));
+    CHECK(box.add_ai("ivy"));
+    const std::string a = box.open_codex("wren", (box.dir / "wren").string());
+    CHECK(!a.empty());
+    CHECK(!box.open_session("ivy", "main", (box.dir / "ivy").string()).empty());
+    const std::string sent = box.eng->handle_rpc(
+        "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"BOOT-QUEUE-BODY"})");
+    CHECK(sent.find("message_id") != std::string::npos);
+    for (int i = 0; i < 4; ++i) box.settle();
+    CHECK(box.eng->drivers().session(a)->queue.size() == 1);
+    CHECK(box.eng->drivers().session(a)->open_turn == 0);
+    int body_starts = 0;
+    for (const auto& w : box.host.writes()) {
+        if (w.find("turn/start") != std::string::npos && w.find("BOOT-QUEUE-BODY") != std::string::npos)
+            ++body_starts;
+    }
+    CHECK(body_starts == 0);
+    std::optional<std::uint64_t> init_id;
+    for (const auto& w : box.host.writes()) {
+        if (w.find("initialize") == std::string::npos) continue;
+        init_id = json_id(w);
+    }
+    CHECK(init_id.has_value());
+    box.host.inner().enqueue_stdout_all(R"({"id":999,"result":{"userAgent":"wrong"}})");
+    box.settle();
+    CHECK(box.eng->drivers().session(a)->open_turn == 0);
+    box.host.inner().enqueue_stdout_all("{\"id\":" + std::to_string(*init_id) +
+        R"(,"result":{"userAgent":"fixture"}})");
+    box.settle();
+    std::optional<std::uint64_t> start_id;
+    for (const auto& w : box.host.writes()) {
+        if (w.find("thread/start") == std::string::npos) continue;
+        start_id = json_id(w);
+    }
+    CHECK(start_id.has_value());
+    box.host.inner().enqueue_stdout_all("{\"id\":" + std::to_string(*start_id) +
+        R"(,"result":{"thread":{"id":"th-42"}}})");
+    box.settle();
+    body_starts = 0;
+    for (const auto& w : box.host.writes()) {
+        if (w.find("turn/start") != std::string::npos && w.find("BOOT-QUEUE-BODY") != std::string::npos)
+            ++body_starts;
+    }
+    CHECK(body_starts == 1);
+    CHECK(box.eng->drivers().session(a)->queue.empty());
+}
 }  // namespace
 
 int main() {
     test_partial_start_keeps_the_bus_stopped();
     test_restart_delivers_held_mail_once();
+    test_codex_boot_queue_is_accepted_once();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_restart_stop: %d checks, %d failed\n", g_checks, g_failed);
         return 1;

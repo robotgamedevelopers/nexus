@@ -164,6 +164,20 @@ bool is_send(const std::string& line, std::string* prompt = nullptr) {
     return false;
 }
 
+bool is_delivery(const std::string& line, std::string* text = nullptr) {
+    proto::ServerMessage m;
+    if (!proto::decode_server_message(line, m).is_ok()) return false;
+    if (const auto* s = std::get_if<proto::Send>(&m)) {
+        if (text) *text = s->prompt;
+        return true;
+    }
+    if (const auto* st = std::get_if<proto::Steer>(&m)) {
+        if (text) *text = st->text;
+        return true;
+    }
+    return false;
+}
+
 bool is_stop(const std::string& line) {
     proto::ServerMessage m;
     return proto::decode_server_message(line, m).is_ok() && std::holds_alternative<proto::Stop>(m);
@@ -189,7 +203,7 @@ void restart_in(World& w, const std::string& sid, const std::string& input, Actu
     a.spawn_delta = w.host().spawned_specs().size() - spawns;
     for (std::size_t i = writes; i < w.written().size(); ++i) {
         a.stop_written = a.stop_written || is_stop(w.written()[i]);
-        a.send_after = a.send_after || is_send(w.written()[i]);
+        a.send_after = a.send_after || is_delivery(w.written()[i]);
     }
     if (const auto* s = w.eng().drivers().session(sid)) {
         a.queue_after = s->queue.size();
@@ -272,19 +286,6 @@ std::map<std::string, Scenario> scenarios() {
         if (d.session(sid)->queue.empty()) return false;
         const auto before = w.writes();
         restart_in(w, sid, in, a);
-        const bool still = d.session(sid) && d.session(sid)->stopped_by_person;
-        if (!still) {
-            int n = 0;
-            for (auto i = before; i < w.writes(); ++i) {
-                std::string prompt;
-                if (is_send(w.written()[i], &prompt) && prompt.find(peer) != std::string::npos) ++n;
-            }
-            a.peer_sent_once = n == 1;
-            a.person_then_peer = false;
-            std::fprintf(stderr, "peer-mail-held-in-queue sends=%d queue=%zu open_turn=%llu\n", n,
-                         a.queue_after, static_cast<unsigned long long>(a.open_turn_after));
-            return true;
-        }
         const std::string person = "resume at the bench";
         std::uint64_t resumed = 0;
         if (!d.submit_prompt(sid, person, &resumed, false, w.clock().now_ms()).is_ok() || !resumed) return false;
@@ -299,7 +300,7 @@ std::map<std::string, Scenario> scenarios() {
         std::vector<std::string> prompts;
         for (auto i = before; i < w.writes(); ++i) {
             std::string prompt;
-            if (!is_send(w.written()[i], &prompt)) continue;
+            if (!is_delivery(w.written()[i], &prompt)) continue;
             if (i < boundary && !prompts.empty()) return false;
             if (i >= boundary && prompts.empty()) return false;
             prompts.push_back(prompt);
@@ -384,12 +385,12 @@ std::map<std::string, Scenario> scenarios() {
         const auto start = w.writes();
         w.clock().advance(3'600'000);
         w.settle();
-        for (auto i = start; i < w.writes(); ++i) a.send_after |= is_send(w.written()[i]);
+        for (auto i = start; i < w.writes(); ++i) a.send_after |= is_delivery(w.written()[i]);
         a.delivery_later = receipt();
         int n = 0;
         for (const auto& line : w.written()) {
             std::string prompt;
-            if (is_send(line, &prompt) && prompt.find("please look at the bench log") != std::string::npos) ++n;
+            if (is_delivery(line, &prompt) && prompt.find("please look at the bench log") != std::string::npos) ++n;
         }
         a.peer_sent_once = n == 1;
         a.friend_notes = w.eng().bus().take_ready_friend_notes("ivy");
@@ -488,8 +489,37 @@ std::map<std::string, Scenario> scenarios() {
         a.stopped_after = w.eng().bus().stopped("wren");
         return true;
     };
-    s["working_deadline"] = s["working"];
-    s["working_exit"] = s["working"];
+    s["working_deadline"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        const auto now = w.clock().now_ms();
+        restart_in(w, sid, in, a);
+        if (w.clock().now_ms() != now) return false;
+        bool immediate = false;
+        bool exited = false;
+        for (const auto& line : a.transcript) {
+            if (line.find("was ended with its child agents before the turn's end") != std::string::npos)
+                immediate = true;
+            if (line.find("exited") != std::string::npos) exited = true;
+        }
+        return immediate && !exited;
+    };
+    s["working_exit"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = working_wren(w);
+        if (sid.empty()) return false;
+        const auto* before = w.eng().drivers().session(sid);
+        if (!before || before->open_turn == 0 || !before->driver_alive) return false;
+        w.host().exit_all(1);
+        if (!w.eng().drivers().session(sid)->driver_alive) return false;
+        restart_in(w, sid, in, a);
+        bool exit_cut = false;
+        bool immediate = false;
+        for (const auto& line : a.transcript) {
+            if (line.find("exited before the turn's end") != std::string::npos) exit_cut = true;
+            if (line.find("was ended with its child agents") != std::string::npos) immediate = true;
+        }
+        return exit_cut && !immediate;
+    };
     return s;
 }
 

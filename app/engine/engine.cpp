@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/drivers/restart_seam.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
@@ -79,7 +80,7 @@ public:
         const drivers::SessionSnapshot* snap = drivers_.session(sid);
         // A waiting person goes first at the next turn boundary. A peer can still steer a
         // running turn, unless that specific turn is unwinding after a stop (checked by the driver).
-        if (snap && (snap->stopped_by_person ||
+        if (snap && (snap->stopped_by_person || snap->await_person ||
                      (snap->open_turn == 0 && !snap->queue.empty() &&
                       !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
@@ -115,13 +116,20 @@ public:
         }
         std::uint64_t turn_id = 0;
         const auto st = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
-        if (st.is_ok() && turn_id != 0) {
+        const bool ok = st.is_ok();
+        const bool conflict = st.code() == drivers::Status::Code::Conflict;
+        const auto decision = drivers::boot_queue_decision(ok, conflict, turn_id);
+        if (decision == drivers::BootQueueDecision::Accepted) {
             out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-            out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
-            out.detail = "delivered to driver session " + sid;
+            if (turn_id != 0) {
+                out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
+                out.detail = "delivered to driver session " + sid;
+            } else {
+                out.detail = "queued in the driver while it boots";
+            }
             return out;
         }
-        if (st.code() == drivers::Status::Code::Conflict || turn_id == 0) {
+        if (decision == drivers::BootQueueDecision::BusyRetry) {
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = st.message().empty() ? "driver busy" : st.message();
             return out;
@@ -1518,6 +1526,19 @@ Status UnifiedServerEngine::open_components(
     bus::BusOptions bus_opts;
     bus_opts.auto_dispatch = true;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
+    drivers_->set_live_session([this](const std::string& sid) {
+        if (!bus_) return true;
+        if (sid.empty() || sid.front() == '0') return true;
+        std::uint64_t id = 0;
+        const char* end = sid.data() + sid.size();
+        const auto parsed = std::from_chars(sid.data(), end, id);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || id == 0) return true;
+        const bus::BusState st = bus_->snapshot();
+        for (const auto& se : st.sessions) {
+            if (se.id == id) return !se.archived;
+        }
+        return true;
+    });
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
         return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
@@ -1824,26 +1845,6 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
                 std::string answer;
                 const auto restarted = drivers.restart_driver(sid, now_ms, &answer);
                 if (!restarted.is_ok()) return restarted;
-                // The bus was marked stopped above, the same way /stop does. restart_driver ends each
-                // session's stop only after every fresh driver has started. Release the bus hold only when
-                // no session of this AI is still stopped, so one tab cannot be working while senders are
-                // told STOPPED. end_stop_by_person again is a no-op once the flag is clear.
-                bool still_stopped = false;
-                for (const auto& id : drivers.session_ids()) {
-                    const auto* snap = drivers.session(id);
-                    if (!snap || bus::ascii_lower(snap->config.ai_name) != ai) continue;
-                    if (snap->stopped_by_person) still_stopped = true;
-                }
-                if (!still_stopped) {
-                    for (const auto& id : drivers.session_ids()) {
-                        const auto* snap = drivers.session(id);
-                        if (!snap || bus::ascii_lower(snap->config.ai_name) != ai) continue;
-                        const auto released = drivers.end_stop_by_person(id, now_ms);
-                        if (!released.is_ok()) return released;
-                    }
-                    const auto released = message_bus.prompted_by_person(ai);
-                    if (!released.ok) return drivers::Status::failed(released.message);
-                }
                 return drivers.append_mid_turn_notice(sid, answer);
             }
             auto result = drivers::Status::ok();
@@ -2257,41 +2258,109 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
             const auto route = route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
-            const auto submitted = is_prompt
-                ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
-                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
-            if (!is_prompt && submitted.is_ok()) {
+            const bool stop_or_restart = route && route->args.empty() &&
+                (route->op == "stop" || route->op == "restart");
+            bool skip_slash = false;
+            if (stop_or_restart && cursor_) {
+                const auto* before = drivers_->session(row.session_id);
+                if (before == nullptr) {
+                    result.ok = false;
+                    result.error_code = "dispatch_uncertain";
+                    skip_slash = true;
+                } else {
+                    const auto cleared = cursor_->blank_slate(before->config.ai_name);
+                    if (!cleared.is_ok()) {
+                        std::fprintf(stderr, "nexus engine: could not clear %s: %s\n",
+                                     before->config.ai_name.c_str(), cleared.message.c_str());
+                        result.ok = false;
+                        result.error_code = "dispatch_uncertain";
+                        skip_slash = true;
+                    }
+                }
+            }
+            drivers::Status submitted = drivers::Status::ok();
+            if (!skip_slash) {
+                submitted = is_prompt
+                    ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
+                    : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+            }
+            if (!skip_slash && !is_prompt && submitted.is_ok() && drivers_->session(row.session_id)) {
                 result.turn_id = drivers_->session(row.session_id)->open_turn;
             }
-            if (route && (route->op == "stop" || route->op == "restart") && !submitted.is_ok()) {
+            if (!skip_slash && route && (route->op == "stop" || route->op == "restart") && !submitted.is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",
                              route->op.c_str(), row.session_id.c_str(), submitted.message().c_str());
             }
-            result.ok = submitted.is_ok();
-            // A failed write or persistence error may follow an actual send.
-            if (submitted.code() == drivers::Status::Code::Failed) result.error_code = "dispatch_uncertain";
-            if (is_prompt && submitted.is_ok()) {
-                const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
-                // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
-                if (bus_->stopped(ai)) {
+            if (!skip_slash) result.ok = submitted.is_ok();
+            if (!skip_slash && submitted.code() == drivers::Status::Code::Failed)
+                result.error_code = "dispatch_uncertain";
+            if (!skip_slash && route && route->op == "restart" && submitted.is_ok()) {
+                const auto* snap = drivers_->session(row.session_id);
+                if (snap) {
+                    const auto ai = bus::ascii_lower(snap->config.ai_name);
+                    const std::string display = snap->config.ai_name;
+                    bool still_stopped = false;
+                    bool awaiting = false;
                     for (const auto& id : drivers_->session_ids()) {
-                        if (id == row.session_id || bus::ascii_lower(drivers_->session(id)->config.ai_name) != ai)
-                            continue;
-                        const auto released = drivers_->end_stop_by_person(id, now_ms);
-                        if (!released.is_ok()) {
-                            std::fprintf(stderr, "nexus engine: could not release stopped session %s: %s\n",
-                                         id.c_str(), released.message().c_str());
+                        const auto* one = drivers_->session(id);
+                        if (!one || bus::ascii_lower(one->config.ai_name) != ai) continue;
+                        if (one->stopped_by_person) still_stopped = true;
+                        if (one->await_person) awaiting = true;
+                    }
+                    if (!still_stopped && awaiting) {
+                        const auto held = bus_->hold_for_person(ai);
+                        if (!held.ok) {
+                            std::fprintf(stderr, "nexus engine: could not hold mail for %s: %s\n",
+                                         ai.c_str(), held.message.c_str());
                             result.ok = false;
                             result.error_code = "dispatch_uncertain";
+                        } else if (cursor_) {
+                            const auto prompted = cursor_->prompted_by_person(display);
+                            if (!prompted.is_ok()) {
+                                std::fprintf(stderr, "nexus engine: could not clear the cursor stop for %s: %s\n",
+                                             display.c_str(), prompted.message.c_str());
+                                result.ok = false;
+                                result.error_code = "dispatch_uncertain";
+                            }
                         }
                     }
-                    if (result.ok) {
-                        const auto released = bus_->prompted_by_person(ai);
-                        if (!released.ok) {
-                            std::fprintf(stderr, "nexus engine: could not release held mail for %s: %s\n",
-                                         ai.c_str(), released.message.c_str());
-                            result.ok = false;
-                            result.error_code = "dispatch_uncertain";
+                }
+            }
+            if (!skip_slash && is_prompt && submitted.is_ok()) {
+                const auto* snap = drivers_->session(row.session_id);
+                if (snap) {
+                    const auto ai = bus::ascii_lower(snap->config.ai_name);
+                    const std::string display = snap->config.ai_name;
+                    if (bus_->stopped(ai) || bus_->awaiting_person(ai)) {
+                        for (const auto& id : drivers_->session_ids()) {
+                            if (id == row.session_id) continue;
+                            const auto* one = drivers_->session(id);
+                            if (!one || bus::ascii_lower(one->config.ai_name) != ai) continue;
+                            const auto released = drivers_->end_stop_by_person(id, now_ms);
+                            if (!released.is_ok()) {
+                                std::fprintf(stderr, "nexus engine: could not release stopped session %s: %s\n",
+                                             id.c_str(), released.message().c_str());
+                                result.ok = false;
+                                result.error_code = "dispatch_uncertain";
+                            }
+                        }
+                        if (result.ok) {
+                            const auto released = bus_->prompted_by_person(ai);
+                            if (!released.ok) {
+                                std::fprintf(stderr, "nexus engine: could not release held mail for %s: %s\n",
+                                             ai.c_str(), released.message.c_str());
+                                result.ok = false;
+                                result.error_code = "dispatch_uncertain";
+                            }
+                        }
+                        if (result.ok && cursor_) {
+                            const auto prompted = cursor_->prompted_by_person(display);
+                            if (!prompted.is_ok()) {
+                                std::fprintf(stderr, "nexus engine: could not end the cursor stop for %s: %s\n",
+                                             display.c_str(), prompted.message.c_str());
+                                result.ok = false;
+                                result.error_code = "dispatch_uncertain";
+                            }
                         }
                     }
                 }
@@ -2491,6 +2560,11 @@ std::size_t UnifiedServerEngine::tick_bus() {
                     dstate.last_turn_at_ms = now_ms;
                 }
                 dstate.is_human_turn = snap->open_turn != 0 && !snap->open_turn_is_peer && !snap->open_turn_is_wake;
+                if (snap->await_person && !snap->stopped_by_person &&
+                    bus_->stopped(bus::ascii_lower(snap->config.ai_name))) {
+                    const auto held = bus_->hold_for_person(bus::ascii_lower(snap->config.ai_name));
+                    if (held.ok && cursor_) (void)cursor_->prompted_by_person(snap->config.ai_name);
+                }
                 bus_->on_driver_poll(bus_sid, dstate);
                 if (!dstate.driver_running) {
                     (void)bus_->on_driver_exit(bus_sid);

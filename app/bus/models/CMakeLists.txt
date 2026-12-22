@@ -22,7 +22,7 @@ function(app_bus_tlc name module cfg expect)
             list(APPEND defs -DFAULTY=${T_FAULTY})
         endif()
     endif()
-    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${PROJECT_SOURCE_DIR}/cmake/tlc.cmake)
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/tlc.cmake)
     if(NEXUS_TLC_UNCAPPED)
         set(timeout 0)
     else()
@@ -50,6 +50,25 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
 
+# A person's /restart (AppRestart.tla). The three witnesses are the reversed cases.
+app_bus_tlc(app_bus_tlc_restart AppRestart AppRestart.cfg pass)
+app_bus_tlc(app_bus_tlc_restart_codexduplicate AppRestart witnesses/WAppRestartCodexDuplicate.cfg invariant
+            PROPERTY NoDouble)
+app_bus_tlc(app_bus_tlc_restart_dyingready AppRestart witnesses/WAppRestartDyingReady.cfg invariant
+            PROPERTY RestartHonest)
+app_bus_tlc(app_bus_tlc_restart_writtensteer AppRestart witnesses/WAppRestartWrittenSteer.cfg invariant
+            PROPERTY SeenPlaced)
+foreach(seed 1 2 3)
+    app_bus_tlc(app_bus_tlc_restart_trace_${seed} AppRestartTrace AppRestartTrace.cfg pass
+                WALK app_bus_restart_walk DATA AppRestartTraceData SEED ${seed} STEPS 8)
+endforeach()
+app_bus_tlc(app_bus_tlc_restart_trace_faulty_codex AppRestartTrace AppRestartTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_restart_walk DATA AppRestartTraceData SEED 1 STEPS 8 FAULTY codexduplicate)
+app_bus_tlc(app_bus_tlc_restart_trace_faulty_dying AppRestartTrace AppRestartTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_restart_walk DATA AppRestartTraceData SEED 1 STEPS 8 FAULTY dyingready)
+app_bus_tlc(app_bus_tlc_restart_trace_faulty_steer AppRestartTrace AppRestartTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_restart_walk DATA AppRestartTraceData SEED 1 STEPS 8 FAULTY writtensteer)
+
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
 app_bus_tlc(app_bus_tlc_stophold_notrecorded AppStopHold witnesses/WAppStopHoldNotRecorded.cfg invariant
@@ -64,7 +83,7 @@ function(app_bus_repeat_wakes_tlc name expect seed faulty)
     if(NOT faulty STREQUAL "")
         list(APPEND defs -DFAULTY=${faulty})
     endif()
-    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${PROJECT_SOURCE_DIR}/cmake/tlc.cmake)
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/tlc.cmake)
     if(NEXUS_TLC_UNCAPPED)
         set(timeout 0)
     else()

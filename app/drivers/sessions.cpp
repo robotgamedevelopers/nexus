@@ -80,6 +80,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     if (s.last_exit_status) o["last_exit_status"] = JsonValue(*s.last_exit_status);
     o["sign_in_held"] = s.sign_in_held;
     o["stopped_by_person"] = s.stopped_by_person;
+    o["await_person"] = s.await_person;
     o["wake_pending"] = s.wake_pending;
     o["return_owed"] = JsonValue(static_cast<std::uint64_t>(s.return_owed));
     o["return_carried"] = s.return_carried;
@@ -210,6 +211,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     }
     out.sign_in_held = doc.get_bool("sign_in_held").value_or(false);
     out.stopped_by_person = doc.get_bool("stopped_by_person").value_or(false);
+    out.await_person = doc.get_bool("await_person").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
     out.return_owed = static_cast<std::uint32_t>(doc.get_u64("return_owed").value_or(0));
     out.return_carried = doc.get_bool("return_carried").value_or(false);
@@ -490,9 +492,15 @@ DriverSessionManager::~DriverSessionManager() {
 void DriverSessionManager::shutdown() {
     if (closed_) return;
     closed_ = true;
+    for (auto& kv : sessions_) {
+        if (kv.second.proc) park_stopped_driver(kv.second, last_now_ms_);
+    }
+    poll_reaps(last_now_ms_ + kTermGraceMs);
+    reaping_.clear();
     set_wall_wrapper(nullptr);
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
+    live_session_ = nullptr;
     sessions_.clear();
 }
 
@@ -1433,6 +1441,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
             return Status::ok();
         }
         const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
+        // await_person is not a stop: the person may open, mail from another AI may not.
+        if (rt.snap.await_person && (front.is_peer || front.is_wake)) return Status::ok();
         const bool has_fallback =
             account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
         if (rt.snap.credits.out() && !has_fallback) {
@@ -1490,7 +1500,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
     bool person_first = false;
-    if (rt.snap.stopped_by_person) {
+    if (rt.snap.stopped_by_person || rt.snap.await_person) {
         if (is_peer) {
             std::string scrubbed = scrub_text(prompt);
             if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
@@ -1505,16 +1515,19 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
             // The stopped turn has not closed yet: the person's prompt is the next to open.
             std::string scrubbed = scrub_text(prompt);
             if (!queued_prompt_fits(rt, scrubbed, is_peer)) {
-                rt.snap.stopped_by_person = true;
                 return Status::refused(std::string(kPromptLineTooLarge));
             }
+            const bool was_stopped = rt.snap.stopped_by_person;
+            const bool was_await = rt.snap.await_person;
             rt.snap.stopped_by_person = false;
+            rt.snap.await_person = false;
             rt.snap.queue.push_front(SessionSnapshot::QueuedPrompt{std::move(scrubbed), false, false});
             if (turn_out) *turn_out = 0;
             Status ps = persist_session(rt.snap);
             if (!ps.is_ok()) {
                 rt.snap.queue.pop_front();
-                rt.snap.stopped_by_person = true;
+                rt.snap.stopped_by_person = was_stopped;
+                rt.snap.await_person = was_await;
             }
             return ps;
         }
@@ -1564,8 +1577,11 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
             return Status::refused(std::string(kPromptLineTooLarge));
         }
         SessionSnapshot::QueuedPrompt queued{std::move(scrubbed), is_peer, false};
+        const bool was_stopped = rt.snap.stopped_by_person;
+        const bool was_await = rt.snap.await_person;
         if (person_first) {
             rt.snap.stopped_by_person = false;
+            rt.snap.await_person = false;
             rt.snap.queue.push_front(std::move(queued));
         } else {
             rt.snap.queue.push_back(std::move(queued));
@@ -1575,7 +1591,8 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         if (!ps.is_ok()) {
             if (person_first) {
                 rt.snap.queue.pop_front();
-                rt.snap.stopped_by_person = true;
+                rt.snap.stopped_by_person = was_stopped;
+                rt.snap.await_person = was_await;
             } else {
                 rt.snap.queue.pop_back();
             }
@@ -1591,10 +1608,16 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         return Status::ok();
     }
     const auto previous_turn = rt.snap.next_turn;
-    if (person_first) rt.snap.stopped_by_person = false;
+    const bool was_stopped = rt.snap.stopped_by_person;
+    const bool was_await = rt.snap.await_person;
+    if (person_first) {
+        rt.snap.stopped_by_person = false;
+        rt.snap.await_person = false;
+    }
     Status os = open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer);
     if (person_first && !os.is_ok() && rt.snap.next_turn == previous_turn) {
-        rt.snap.stopped_by_person = true;
+        rt.snap.stopped_by_person = was_stopped;
+        rt.snap.await_person = was_await;
         if (cleared_down) rt.snap.driver_down = true;
         const auto saved = persist_session(rt.snap);
         if (!saved.is_ok()) return saved;
@@ -1825,11 +1848,13 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     Runtime& rt = it->second;
     DriverBlankSlate rep;
     const bool was_stopped = rt.snap.stopped_by_person;
+    const bool was_await = rt.snap.await_person;
     const bool wake_pending = rt.snap.wake_pending;
     auto previous_queue = std::move(rt.snap.queue);
     auto previous_steers = std::move(rt.snap.pending_steers);
     // The stop first: nothing below, and nothing after, opens a turn until the person prompts.
     rt.snap.stopped_by_person = true;
+    rt.snap.await_person = false;
     // What waits: another AI's prompt is kept (held); the person's queued prompts, wakes and the driver's own wake
     // are dropped (stop_rule.h keptByStop). Steers not yet written into the stopped turn: the person's are dropped,
     // another AI's are kept as its prompts, behind the queue.
@@ -1855,6 +1880,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
         rt.snap.stopped_by_person = was_stopped;
+        rt.snap.await_person = was_await;
         rt.snap.queue = std::move(previous_queue);
         rt.snap.pending_steers = std::move(previous_steers);
         rt.snap.wake_pending = wake_pending;
@@ -1866,13 +1892,16 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     // harness reports the turn's end and its children's count, as for any stop.
     Status ws = Status::ok();
     if ((rt.snap.open_turn != 0 || rt.snap.child_count > 0) && rt.proc && rt.adapter && !rt.closing_since_ms) {
+        /* A process that has already exited cannot take the stop line. The slate stands. */
+        if (!rt.proc->poll_exit().exited) {
         // Background children can outlive the turn. The Mock protocol requires a positive turn ID.
-        auto turn = rt.snap.open_turn;
-        if (turn == 0 && rt.snap.config.harness == Harness::Mock && rt.snap.next_turn > 1)
-            turn = rt.snap.next_turn - 1;
-        const std::string line = rt.adapter->encode_stop(rt.next_req_id++, turn, rt.snap.vendor_session_id);
-        ws = rt.proc->write_line(line);
-        rep.turn_stopped = ws.is_ok();
+            auto turn = rt.snap.open_turn;
+            if (turn == 0 && rt.snap.config.harness == Harness::Mock && rt.snap.next_turn > 1)
+                turn = rt.snap.next_turn - 1;
+            const std::string line = rt.adapter->encode_stop(rt.next_req_id++, turn, rt.snap.vendor_session_id);
+            ws = rt.proc->write_line(line);
+            rep.turn_stopped = ws.is_ok();
+        }
     }
     if (out) *out = rep;
     return ws;
@@ -1882,11 +1911,15 @@ Status DriverSessionManager::end_stop_by_person(const std::string& session_id, s
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    if (!rt.snap.stopped_by_person) return Status::ok();
+    if (!rt.snap.stopped_by_person && !rt.snap.await_person) return Status::ok();
+    const bool was_stopped = rt.snap.stopped_by_person;
+    const bool was_await = rt.snap.await_person;
     rt.snap.stopped_by_person = false;
+    rt.snap.await_person = false;
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
-        rt.snap.stopped_by_person = true;
+        rt.snap.stopped_by_person = was_stopped;
+        rt.snap.await_person = was_await;
         return ps;
     }
     // What was held goes now, in order: the queue, then a held wake.
@@ -2383,6 +2416,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (now_ms > 0) last_now_ms_ = now_ms;
+    poll_reaps(now_ms > 0 ? now_ms : last_now_ms_);
     if (rt.codex_boot_reaping) {
         (void)reap_failed_codex_boot(rt);
         return Status::ok();
@@ -2442,6 +2477,12 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         Status as = apply_driver_message(rt, err, now_ms);
         if (!as.is_ok()) return as;
     }
+    if (rt.restart_pending) {
+        observe_pending_restart(rt, now_ms, !lines.empty());
+        /* A failed start drops the process. A driver still starting stays held.
+           Once the latch releases, restart_pending is clear and this poll continues. */
+        if (!rt.proc || rt.restart_pending) return Status::ok();
+    }
     if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
         std::vector<proto::DriverMessage> timeout_evs;
@@ -2472,9 +2513,16 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             ++rt.closing_polls;
             const bool grace_spent = now_ms >= *rt.closing_since_ms + kEofReapGraceMs ||
                                      rt.closing_polls >= kEofReapMaxPolls;
-            if (!grace_spent) return Status::ok();
+            if (!grace_spent) {
+                if (rt.restart_pending && ex.exited) observe_pending_restart(rt, now_ms, !lines.empty());
+                return Status::ok();
+            }
         }
         if (ex.exited) rt.snap.last_exit_status = ex.status;
+        if (rt.restart_pending && ex.exited) {
+            observe_pending_restart(rt, now_ms, !lines.empty());
+            if (!rt.restart_pending) return Status::ok();
+        }
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             return fail_codex_boot(rt, "Codex exited before its thread was ready. Restart the driver to retry.");
         }
@@ -2802,14 +2850,9 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
     }
 
-    if (verb == "/restart" && command_text.find_first_not_of(" \t\r\n\f\v", end) == std::string::npos) {
-        std::string answer;
-        Status rs = restart_driver(session_id, 0, &answer);
-        if (!rs.is_ok()) return rs;
-        Status as = append_mid_turn_notice(session_id, answer);
-        if (notice_out) *notice_out = answer;
-        return as;
-    }
+    // Exact /restart is not performed here. The person restart enters through the bus
+    // (apply_slash_command). submit_user_command of /restart falls through to the usage notice,
+    // so a test cannot pass by skipping the bus.
 
     // Keep these verbs in sync with the desktop route in scripts/views/workspace.star.
     if (verb == "/restart") {

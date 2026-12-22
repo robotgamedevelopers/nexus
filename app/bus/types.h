@@ -350,6 +350,9 @@ struct BusState {
     // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms.
     // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.
     std::map<std::string, std::uint64_t> stopped;
+    /* After a ready restart the stop flag is clear and mail stays held until the person prompts.
+       Not a stop flag. Lowercased AI names. Omitted from the durable log when empty. */
+    std::set<std::string> await_person;
 };
 
 // What the bus half of the person's blank slate did (BusEngine::stop_by_person; v1 Hub::blankSlate).

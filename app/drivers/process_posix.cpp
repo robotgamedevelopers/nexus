@@ -161,17 +161,17 @@ public:
     }
 
     Status terminate(bool force) override {
-        if (pid_ > 0 && !reaped_) {
+        if (pid_ <= 0) return Status::ok();
+        if (!reaped_) {
             const int err = child_wait_error(pid_);
             if (err == ECHILD) {
                 reaped_ = true;
-                return Status::ok();
-            }
-            if (err != 0) {
+            } else if (err != 0) {
                 return Status::failed("waitid before terminating POSIX driver failed: errno " + std::to_string(err));
             }
-            signal_group(force ? SIGKILL : SIGTERM);
         }
+        /* The root may already have been reaped. The group is still signaled, so a child it spawned does not survive. */
+        signal_group(force ? SIGKILL : SIGTERM);
         return Status::ok();
     }
 

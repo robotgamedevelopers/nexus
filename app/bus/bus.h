@@ -97,7 +97,11 @@ public:
     Status stop_by_person(std::string_view ai_name, BusBlankSlate* out = nullptr);
     // The person's prompt to the AI ends its stop; held mail is released, in order, behind that prompt.
     Status prompted_by_person(std::string_view ai_name);
-    // Whether the person stopped the AI (an unreadable store answers true: no turn opens on a guess).
+    /* A ready restart: clear the stop flag and keep mail held until the person prompts. */
+    Status hold_for_person(std::string_view ai_name);
+    /* Whether mail is held for the person's next prompt. An unreadable store answers true. */
+    bool awaiting_person(std::string_view ai_name) const;
+    /* Whether the person stopped the AI (an unreadable store answers true: no turn opens on a guess). */
     bool stopped(std::string_view ai_name) const;
     void set_availability(std::string ai_name, RuntimeAvailability avail);
     // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).

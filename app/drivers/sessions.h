@@ -71,6 +71,8 @@ struct SessionSnapshot {
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
+    // A ready /restart cleared the stop. Mail from other AIs stays held until the person's next prompt.
+    bool await_person = false;
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
@@ -168,6 +170,8 @@ public:
     // and the most polls it may take (a bound that holds even if a caller's clock stands still).
     static inline constexpr std::uint64_t kEofReapGraceMs = 250;
     static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
+    // TERM, then this long (in the caller's now_ms) before KILL. The loop polls; it does not sleep.
+    static inline constexpr std::uint64_t kTermGraceMs = 200;
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
@@ -183,6 +187,11 @@ public:
     using AdminAuthority = std::function<bool(const std::string& ai_name)>;
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
+
+    // Live tabs only (v1 liveSessionsOf). Unset means every session record is live, which driver unit tests use.
+    // The engine answers from the bus: an archived session is a closed tab and /restart skips it.
+    using LiveSession = std::function<bool(const std::string& session_id)>;
+    void set_live_session(LiveSession fn) { live_session_ = std::move(fn); }
 
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
@@ -267,12 +276,14 @@ public:
 
     Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
 
-    // /restart of the AI whose session this is (app/drivers/restart.cpp): every session of that AI, never
-    // another AI's. Each gets the person's stop, the very blank_slate /stop runs, then its driver ends now with its
-    // child agents (an open turn is stopped, not waited on) and a fresh one starts on the same vendor session: the
-    // context is the one thing kept. Never refused and never asks. A sign-in hold is lifted. The stop ends for
-    // every session only after every fresh driver has started, so waiting mail goes to those drivers. A start
-    // that fails leaves every session stopped. There is no admin restart verb yet. answer_out gets the one line.
+    // /restart of the AI whose session this is (app/drivers/restart.cpp): every live session of that AI, never
+    // another AI's, and never a closed tab. Each gets the person's stop, the very blank_slate /stop runs, then its
+    // driver ends now with its child agents (an open turn is stopped, not waited on) and a fresh one starts on the
+    // same vendor session: the context is the one thing kept. Never refused and never asks. A sign-in hold is lifted.
+    // Mail from other AIs stays held until the person's next prompt; /restart does not give it to the fresh driver.
+    // The stop ends only once every fresh driver has been seen alive. A start that fails, or a fresh driver that
+    // has already exited, leaves every session stopped and the answer names that failure. There is no admin restart
+    // verb yet. answer_out gets the one line.
     Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
@@ -336,6 +347,9 @@ private:
         std::uint64_t codex_boot_req_id = 0;
         std::optional<std::uint64_t> codex_boot_started_ms;
         bool codex_boot_reaping = false;
+        // Set when a restart's fresh driver is up but not yet seen alive. Not persisted: a crash keeps the stop.
+        bool restart_pending = false;
+        bool seen_restart_alive = false;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
         std::uint64_t discard_steers_for_turn = 0;
@@ -388,10 +402,25 @@ private:
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
+    enum class FreshSeen { Ready, Starting, Dead };
     // restart.cpp: the old driver's end and the fresh one's start (cut_line, when not empty, goes in the
-    // transcript first). why_out: a failed start's reason.
+    // transcript first). why_out: a failed start's reason. seen_out: whether the fresh process was seen alive.
+    // Does not drain the queue and does not end the stop.
     void restart_end_and_start(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
-                               const std::string& cut_line, std::string* why_out);
+                               const std::string& cut_line, std::string* why_out, FreshSeen* seen_out);
+    bool session_is_live(const std::string& session_id) const;
+    void park_stopped_driver(Runtime& rt, std::uint64_t now_ms);
+    void poll_reaps(std::uint64_t now_ms);
+    FreshSeen classify_fresh(Runtime& rt, std::string* why);
+    void release_held_for_person(Runtime& rt);
+    void fail_pending_restart_group(const std::string& ai_name, const std::string& why);
+    void observe_pending_restart(Runtime& rt, std::uint64_t now_ms, bool saw_output);
+
+    struct ReapingDriver {
+        std::unique_ptr<ProcessHandle> proc;
+        std::uint64_t term_ms = 0;
+        bool killed = false;
+    };
 
     store::Store& store_;
     ProcessHost& host_;
@@ -403,6 +432,8 @@ private:
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
+    LiveSession live_session_;
+    std::vector<ReapingDriver> reaping_;
     TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;

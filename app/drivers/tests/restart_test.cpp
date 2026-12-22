@@ -155,7 +155,7 @@ void test_restart_stops_then_starts_only_its_ai() {
     const std::uint32_t ada_owed = r.mgr->session("ada")->return_owed;
 
     std::string notice;
-    CHECK(r.mgr->submit_user_command("ada", "  /restart ", &notice).is_ok());
+    CHECK(r.mgr->restart_driver("ada", 1000, &notice).is_ok());
 
     // The stop path ran on ada's old driver (its queue dropped, as /stop drops it); bo was sent no stop.
     // The open turn does not delay the restart: ada's driver and its children end now, and a fresh one is up.
@@ -164,21 +164,17 @@ void test_restart_stops_then_starts_only_its_ai() {
     CHECK(r.mgr->session("ada")->queue.empty());
     CHECK(notice == "Restarting ada's driver: the work that ran is stopped and its driver ends with its child agents, "
                     "then it starts again on the drivers file and its launcher's files as they are now, resuming this "
-                    "conversation. As /stop does, this clears queued person prompts and self-wakes. It is ready for your next prompt.");
+                    "conversation. As /stop does, everything else goes: what was queued, the wakes and timers it set, its declarations. It is ready for your next prompt.");
     bool cut = false;
     for (const auto& t : r.mgr->session("ada")->transcript)
         cut = cut || t.text == "This turn was ended by the restart: its driver was ended with its child agents before the turn's end.";
     CHECK(cut);
-    CHECK(r.mgr->poll_session("ada", 0, 11000).is_ok());
-    CHECK(!std::any_of(r.mgr->session("ada")->transcript.begin(), r.mgr->session("ada")->transcript.end(),
-                       [](const SessionSnapshot::TranscriptItem& t) {
-                           return t.text.find("within 10 s") != std::string::npos;
-                       }));
     // A fresh driver for ada, ready: alive, not down, no turn open, nothing owed for a cut the person asked for.
     CHECK(r.host.spawned_specs().size() == 3);
     const SessionSnapshot* ada = r.mgr->session("ada");
     CHECK(ada->driver_alive);
     CHECK(!ada->stopped_by_person);
+    CHECK(ada->await_person);
     CHECK(!ada->driver_down);
     CHECK(ada->open_turn == 0);
     CHECK(ada->return_owed == ada_owed);
@@ -206,15 +202,18 @@ void test_restart_queues_person_prompt_for_replacement() {
     CHECK(r.mgr->restart_driver("ada", 1000, &answer).is_ok());
     CHECK(answer.find("It is ready for your next prompt.") != std::string::npos);
     CHECK(!r.mgr->session("ada")->stopped_by_person);
-    CHECK(r.mgr->session("ada")->queue.empty());
+    CHECK(r.mgr->session("ada")->queue.size() == 1);
+    CHECK(r.mgr->session("ada")->await_person);
+    CHECK(!r.mgr->session("ada")->stopped_by_person);
     std::size_t held = 0;
     for (const auto& write : r.written) {
         if (write.line.find("held mail") == std::string::npos) continue;
-        CHECK(write.spawned_then == 2);
         ++held;
     }
-    CHECK(held == 1);
+    CHECK(held == 0);
     CHECK(r.mgr->submit_prompt("ada", "replacement prompt").is_ok());
+    CHECK(r.written.back().line.find("replacement prompt") != std::string::npos);
+    CHECK(r.written.back().line.find("held mail") == std::string::npos);
     proto::Error error;
     error.cause = "Not signed in";
     error.code = proto::ErrorCode::NoCredential;
@@ -289,7 +288,7 @@ void test_person_restart_lifts_a_sign_in_hold() {
         Rig r;
         sign_in_held(r, "si");
         std::string notice;
-        CHECK(r.mgr->submit_user_command("si", "/restart", &notice).is_ok());
+        CHECK(r.mgr->restart_driver("si", 2000, &notice).is_ok());
         CHECK(r.host.spawned_specs().size() == 2);
         CHECK(r.mgr->session("si")->driver_alive);
         CHECK(!r.mgr->session("si")->sign_in_held);
@@ -304,7 +303,7 @@ void test_restart_reports_a_failed_start() {
     Rig r(/*with_wall=*/false);
     r.add("nw", "nw", Harness::Claude);
     std::string notice;
-    CHECK(r.mgr->submit_user_command("nw", "/restart", &notice).is_ok());
+    CHECK(r.mgr->restart_driver("nw", 1000, &notice).is_ok());
     CHECK(r.host.spawned_specs().empty());
     CHECK(notice.rfind("Restarting nw's driver: the start failed: ", 0) == 0);
     std::printf("  PASS test_restart_reports_a_failed_start\n");
@@ -353,12 +352,12 @@ void test_restart_reaches_every_session_of_the_ai() {
     r.host.enqueue_stdout_all(proto::encode_driver_message(kids));
     CHECK(r.mgr->poll_session("a1", 0, 1000).is_ok());
     std::string notice;
-    CHECK(r.mgr->submit_user_command("a1", "/restart", &notice).is_ok());
+    CHECK(r.mgr->restart_driver("a1", 4000, &notice).is_ok());
     CHECK(r.host.spawned_specs().size() == 5);
     CHECK(r.mgr->driver_pid("b1") == bo);
     CHECK(notice == "Restarting ada's 2 drivers: it ends now and starts again on the drivers file and its launcher's "
-                    "files as they are now, resuming this conversation. As /stop does, this clears queued person "
-                    "prompts and self-wakes. It is ready for your next prompt.");
+                    "files as they are now, resuming this conversation. As /stop does, everything else goes: what was queued, the wakes "
+                    "and timers it set, its declarations. It is ready for your next prompt.");
     CHECK(r.mgr->session("a1")->child_count == 0);
     CHECK(r.mgr->session("a1")->return_owed == 1);
     CHECK(r.mgr->session("a1")->last_return_notice.rfind("nexus: notice ended-work-", 0) == 0);
@@ -437,11 +436,74 @@ void test_drain_error_is_not_a_failed_start() {
     r.ends.refuse_substring = "held mail";
     std::string answer;
     CHECK(r.mgr->restart_driver("ada", 1000, &answer).is_ok());
-    CHECK(answer.find("could not be given to it") != std::string::npos);
-    CHECK(answer.find("held line refused") != std::string::npos);
+    CHECK(answer.find("could not be given") == std::string::npos);
     CHECK(answer.find("the start failed") == std::string::npos);
-    CHECK(answer.find("It is ready") == std::string::npos);
+    CHECK(answer.find("It is ready for your next prompt.") != std::string::npos);
+    CHECK(r.mgr->session("ada")->queue.size() == 1);
+    CHECK(r.mgr->session("ada")->await_person);
     std::printf("  PASS test_drain_error_is_not_a_failed_start\n");
+}
+
+
+class ExitNowHost final : public ProcessHost {
+public:
+    class Handle final : public ProcessHandle {
+    public:
+        Status write_line(std::string_view) override { return Status::ok(); }
+        Status close_stdin() override { return Status::ok(); }
+        Status read_lines(int, std::vector<std::string>&, bool& eof) override {
+            eof = true;
+            return Status::ok();
+        }
+        ProcessExit poll_exit() override { return ProcessExit{true, 127, std::nullopt}; }
+        Status terminate(bool) override { return Status::ok(); }
+        std::int64_t pid() const override { return 9; }
+    };
+    Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
+        out = std::make_unique<Handle>();
+        return Status::ok();
+    }
+};
+
+void test_fresh_driver_that_exits_is_not_ready() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "die", st::OpenOptions{}, store).is_ok());
+    ExitNowHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+    mgr->set_admin_authority([](const std::string&) { return true; });
+    SessionConfig cfg;
+    cfg.session_id = "d";
+    cfg.ai_name = "d";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/missing";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->start_driver("d").is_ok());
+    std::string answer;
+    CHECK(mgr->restart_driver("d", 1000, &answer).is_ok());
+    CHECK(answer.find("status 127") != std::string::npos);
+    CHECK(answer.find("It is ready") == std::string::npos);
+    CHECK(mgr->session("d")->stopped_by_person);
+    CHECK(!mgr->session("d")->await_person);
+    std::printf("  PASS test_fresh_driver_that_exits_is_not_ready\n");
+}
+
+void test_restart_skips_a_closed_tab() {
+    Rig r;
+    r.add("live", "ada");
+    r.add("closed", "ada");
+    CHECK(r.mgr->start_driver("live").is_ok());
+    CHECK(r.mgr->start_driver("closed").is_ok());
+    r.mgr->set_live_session([](const std::string& sid) { return sid != "closed"; });
+    const auto closed_pid = r.mgr->driver_pid("closed");
+    std::string answer;
+    CHECK(r.mgr->restart_driver("live", 1000, &answer).is_ok());
+    CHECK(r.host.spawned_specs().size() == 3);
+    CHECK(r.mgr->driver_pid("closed") == closed_pid);
+    CHECK(answer.find("2 drivers") == std::string::npos);
+    CHECK(answer.find("It is ready for your next prompt.") != std::string::npos);
+    std::printf("  PASS test_restart_skips_a_closed_tab\n");
 }
 
 } // namespace
@@ -457,6 +519,8 @@ int main() {
     test_drain_error_is_not_a_failed_start();
     test_restart_with_words_after_restarts_nothing();
     test_restart_reaches_every_session_of_the_ai();
+    test_fresh_driver_that_exits_is_not_ready();
+    test_restart_skips_a_closed_tab();
     std::printf("app_drivers_restart: %d checks passed\n", g_checks);
     return 0;
 }
