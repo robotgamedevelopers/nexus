@@ -194,12 +194,17 @@ struct Sha256Stream::State {
 Sha256Stream::Sha256Stream() : state_(std::make_unique<State>()) {}
 Sha256Stream::~Sha256Stream() = default;
 void Sha256Stream::update(const std::uint8_t* data, std::size_t len) {
-    if (finished_ || len == 0 || data == nullptr) return;
+    if (finished_ || len == 0) return;
+    if (data == nullptr) {
+        failed_ = true;
+        return;
+    }
     state_->st.update(data, len);
 }
 Bytes Sha256Stream::finish() {
     if (finished_) return {};
     finished_ = true;
+    if (failed_) return {};
     return state_->st.finish();
 }
 std::string Sha256Stream::finish_hex() {

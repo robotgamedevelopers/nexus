@@ -10,6 +10,10 @@ namespace {
 
 constexpr const char* kAccountsRel = "nexus-config/accounts.json";
 constexpr const char* kAisRel = "nexus-config/ais.json";
+// ais.json's name before the friend names became AI (v1.0.80 src/server/config_repo.h:47 kOldAIsFile): a server
+// directory not started since keeps its AIs there, under the old "friends" key, until v1's next start moves it
+// (config_repo.cpp moveOldAIsFile). Read in its place, and written as ais.json, which is where v2 reads it.
+constexpr const char* kOldAisRel = "nexus-config/friends.json";
 
 class RosterKind final : public ImportKind {
 public:
@@ -20,6 +24,20 @@ public:
         bool has_ais = false;
         if (const Status st = v1.read_file(kAccountsRel, accounts_, has_accounts); !st.ok()) return st;
         if (const Status st = v1.read_file(kAisRel, ais_, has_ais); !st.ok()) return st;
+        // friends.json is always looked at, so the snapshot holds that it is missing too.
+        std::string old_ais;
+        bool has_old_ais = false;
+        if (const Status st = v1.read_file(kOldAisRel, old_ais, has_old_ais); !st.ok()) return st;
+        if (has_ais && has_old_ais) {
+            // As v1 refuses to start with both (config_repo.cpp moveOldAIsFile): neither is taken over the other.
+            return Status::Refused("import: roster: v1 holds both " + std::string(kOldAisRel) + " and " +
+                                       std::string(kAisRel) + ", which v1 itself refuses to start with",
+                                   "keep the current one as ais.json and take friends.json out, as v1 asks");
+        }
+        if (has_old_ais) {
+            ais_ = std::move(old_ais);
+            has_ais = true;
+        }
         present_ = has_accounts && has_ais;
         if (!has_accounts && !has_ais) return Status::Ok();
         if (!present_) {
