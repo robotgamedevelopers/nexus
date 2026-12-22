@@ -154,7 +154,10 @@ if(APP_DRIVERS_TESTS)
             message(FATAL_ERROR "app_drivers_sign_in: ${case} is marked to fail but is no case")
         endif()
         # Passes only on the case's own CHECK_V1 line: never on an abort, a sanitizer's exit or a wrapper's code.
+        # PASS_REGULAR_EXPRESSION ignores the exit code, and LeakSanitizer reports at exit, after that line: a
+        # sanitizer's report fails the case whatever it printed before.
         set_tests_properties(app_drivers_sign_in_${case} PROPERTIES
-                             PASS_REGULAR_EXPRESSION "V1 BEHAVIOUR NOT MET \\[${case}\\]")
+                             PASS_REGULAR_EXPRESSION "V1 BEHAVIOUR NOT MET \\[${case}\\]"
+                             FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
     endforeach()
 endif()
