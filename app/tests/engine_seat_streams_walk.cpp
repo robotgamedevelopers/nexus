@@ -174,7 +174,9 @@ int main(int argc, char** argv) {
         int c;
         unsigned weight;
     };
-    for (int step = 0; step < args.steps * 4 && static_cast<int>(records.size()) - 1 < args.steps; ++step) {
+    // The walk runs until every connection has closed (at least STEPS steps; tlc.cmake checks the count), so it always
+    // reaches the ends of streams and the closes.
+    for (int step = 0; step < args.steps * 8; ++step) {
         std::vector<Choice> choices;
         for (int c = 0; c < kConns; ++c) {
             Peer& p = peers[static_cast<std::size_t>(c)];

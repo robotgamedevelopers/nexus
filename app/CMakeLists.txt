@@ -558,7 +558,7 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
         add_test(NAME app_engine_seat_streams_walk_test
-                 COMMAND app_engine_seat_streams_walk 1 300 EngineSeatStreamsTraceData.tla
+                 COMMAND app_engine_seat_streams_walk 1 280 EngineSeatStreamsTraceData.tla
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
         set_tests_properties(app_engine_seat_streams_walk_test PROPERTIES LABELS unit TIMEOUT 30)
 
@@ -718,10 +718,10 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_seat_eof_cancels EngineSeatStreams witnesses/WEngineSeatEofCancels.cfg
                        invariant PROPERTY EofAnswersFirst NODEADLOCK)
             engine_tlc(app_engine_tlc_seat_trace EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg pass
-                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 1 STEPS 300)
+                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 1 STEPS 280)
             engine_tlc(app_engine_tlc_seat_trace_bad EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg
                        invariant PROPERTY Matches
-                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 1 STEPS 300
+                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 1 STEPS 280
                        FAULTY partial-shift)
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
