@@ -5,7 +5,7 @@
 //
 // Expected on v2 at 2542e007f: W1, W3 and W4 fail (v2 has no missing-conversation fallback: the error result closes the
 // turn and nothing is relaunched); W2 and W5 fail only on the v1 error wording if v2 does not surface it as a notice.
-// The default-launch check (no --setting-sources) passes.
+// The default-launch check (--setting-sources= with an empty value, so no settings file loads) passes since row 1.13.
 #include "sessions.h"
 
 #include <cstdio>
@@ -42,8 +42,12 @@ std::string read_file(const std::string& path) {
     return ss.str();
 }
 
-Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+// A stand-in for the engine's wall: it puts the command inside a test wall program, as the real wall does
+// (sandbox-exec ... -- <command> or nexus-wall-exec ... -- <command>), so start_driver sees a wrapped command;
+// Claude's permission bypass is given only then (row 1.13). The mock host runs nothing.
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                          std::vector<int>&) {
+    argv.insert(argv.begin(), {"/test/wall-exec", "--"});
     return Status::ok();
 }
 
@@ -230,9 +234,11 @@ void run_walks(const JsonValue& doc) {
     }
 }
 
-// v1's default Claude start selects no setting sources (drivers/claude/drivers.example 16-20), so no project
-// settings load and checkProjectSettings inspects nothing (project-settings.json S1).
-void default_launch_has_no_setting_sources() {
+// v1's default Claude start selects no setting sources (drivers/claude/drivers.example 16-20): the SDK passes
+// settingSources [] as --setting-sources= with an empty value, so no user, project or local settings load and
+// checkProjectSettings inspects nothing (project-settings.json S1). With the flag left out the CLI loads every source,
+// so v2 must pass it, empty (row 1.13, claude_turn_flags).
+void default_launch_selects_no_setting_sources() {
     HarnessLaunchOptions o;
     o.harness = Harness::Claude;
     o.binary = "/bin/claude";
@@ -245,9 +251,14 @@ void default_launch_has_no_setting_sources() {
     if (!build_launch_spec(o, spec).is_ok()) {
         fail("S1-default-launch", "build_launch_spec refused");
     } else {
+        bool empty_sources = false;
         for (const auto& a : spec.argv) {
-            if (a == "--setting-sources") fail("S1-default-launch", "default Claude launch passes --setting-sources");
+            if (a == "--setting-sources=") empty_sources = true;
+            if (a == "--setting-sources" || (a.rfind("--setting-sources=", 0) == 0 && a != "--setting-sources=")) {
+                fail("S1-default-launch", "default Claude launch selects a setting source: " + a);
+            }
         }
+        if (!empty_sources) fail("S1-default-launch", "default Claude launch does not pass --setting-sources= (empty)");
         bool resume = false;
         for (std::size_t i = 0; i + 1 < spec.argv.size(); ++i) resume |= spec.argv[i] == "--resume" && spec.argv[i + 1] == "kept";
         if (!resume) fail("S1-default-launch", "a session id is not passed as --resume <id>");
@@ -268,7 +279,7 @@ int main() {
         return 1;
     }
     run_walks(walks);
-    default_launch_has_no_setting_sources();
+    default_launch_selects_no_setting_sources();
     std::printf("row-03: %d failure(s)\n", g_failures);
     parity_line("v1_parity_row03", g_case_pass, g_case_total - g_case_pass);
     return g_failures == 0 ? 0 : 1;

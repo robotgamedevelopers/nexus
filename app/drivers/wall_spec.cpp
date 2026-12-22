@@ -496,6 +496,41 @@ std::map<std::string, std::string> driver_base_env(Harness harness, const Engine
     return env;
 }
 
+void add_no_keychain_git_env(std::map<std::string, std::string>& env) {
+    env["GIT_TERMINAL_PROMPT"] = "0";
+    env["GIT_ASKPASS"] = "/usr/bin/false";
+    env["SSH_ASKPASS"] = "/usr/bin/false";
+    std::size_t count = 0;
+    if (const auto it = env.find("GIT_CONFIG_COUNT"); it != env.end()) {
+        const std::string& c = it->second;
+        const bool digits = !c.empty() && c.size() <= 4 &&
+                            std::all_of(c.begin(), c.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+        if (digits) {
+            count = static_cast<std::size_t>(std::stoul(c));
+        } else {
+            for (auto e = env.begin(); e != env.end();) {
+                if (e->first.rfind("GIT_CONFIG_KEY_", 0) == 0 || e->first.rfind("GIT_CONFIG_VALUE_", 0) == 0) {
+                    e = env.erase(e);
+                } else {
+                    ++e;
+                }
+            }
+            env.erase("GIT_CONFIG_COUNT");
+        }
+    }
+    std::optional<std::string> last_helper;
+    for (std::size_t n = 0; n < count; ++n) {
+        const auto key = env.find("GIT_CONFIG_KEY_" + std::to_string(n));
+        if (key == env.end() || key->second != "credential.helper") continue;
+        const auto value = env.find("GIT_CONFIG_VALUE_" + std::to_string(n));
+        last_helper = value == env.end() ? std::string() : value->second;
+    }
+    if (last_helper.has_value() && last_helper->empty()) return;
+    env["GIT_CONFIG_KEY_" + std::to_string(count)] = "credential.helper";
+    env["GIT_CONFIG_VALUE_" + std::to_string(count)] = "";
+    env["GIT_CONFIG_COUNT"] = std::to_string(count + 1);
+}
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin, std::optional<int> claude_token_fd) {
@@ -536,6 +571,7 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
                 env["GROK_HOME"] = home + "/.grok";
                 tmp_dir = home + "/.grok/tmp";
             }
+            env["GROK_MAX_MCP_OUTPUT_BYTES"] = std::to_string(kGrokMcpOutputBytes);
             break;
         case Harness::Muse:
             env["TBH_CREDENTIAL_BACKEND"] = "file";
@@ -545,6 +581,10 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
             if (!home.empty()) tmp_dir = home + "/tmp";
             break;
     }
+
+    // Every vendor harness's git and ssh, as v1's: no prompt, no credential helper (row 1.20). Not Mock, which is
+    // no vendor's and runs no git.
+    if (harness != Harness::Mock) add_no_keychain_git_env(env);
 
     if (!tmp_dir.empty()) {
         env["TMPDIR"] = tmp_dir;
@@ -1434,6 +1474,26 @@ Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vecto
     return Status::ok();
 }
 
+std::vector<std::string> claude_turn_flags(ClaudePermissionGuard guard) {
+    std::vector<std::string> flags = {"--include-partial-messages", "--setting-sources=", "--permission-prompts=none"};
+    switch (guard) {
+        case ClaudePermissionGuard::none:
+            flags.push_back("--permission-mode=dontAsk");
+            break;
+        case ClaudePermissionGuard::admin_seat:
+        case ClaudePermissionGuard::engine_wall:
+            flags.push_back("--permission-mode=bypassPermissions");
+            flags.push_back("--allow-dangerously-skip-permissions");
+            break;
+    }
+    return flags;
+}
+
+bool wraps_command(const std::vector<std::string>& bare, const std::vector<std::string>& wrapped) {
+    if (bare.empty() || wrapped.size() <= bare.size() || wrapped.front() == bare.front()) return false;
+    return std::equal(bare.begin() + 1, bare.end(), wrapped.end() - static_cast<std::ptrdiff_t>(bare.size() - 1));
+}
+
 Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& out) {
     if (opts.binary.empty()) return Status::refused("driver binary path is required");
     out = HarnessLaunchSpec{};
@@ -1463,6 +1523,11 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
             if (!opts.login) {
                 out.env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] =
                     std::to_string(clamp_max_subagents(opts.max_subagents));
+                // Prompts are off only behind the wall: see claude_turn_flags (wall_spec.h) for what that rests on.
+                const auto turn = claude_turn_flags(opts.wall.admin        ? ClaudePermissionGuard::admin_seat
+                                                    : opts.walled_by_engine ? ClaudePermissionGuard::engine_wall
+                                                                            : ClaudePermissionGuard::none);
+                inner.insert(inner.end(), turn.begin(), turn.end());
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
@@ -1538,6 +1603,10 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                                             (opts.include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md");
                 inner = {opts.binary, "agent", "--no-leader", "--agent-profile", profile, "stdio"};
                 out.env["GROK_MAX_CONCURRENT_SUBAGENTS"] = std::to_string(clamp_max_subagents(opts.max_subagents));
+                // The conversation's agent, by the name of the profile it runs (render_grok_agent_md), as v1's
+                // conversation host gives it (drivers/rpc/nexus_rpc/driver.py:1814-1815). v1's GROK_MEMORY=0 with
+                // no_memory (:1816-1819) waits for the roster's memory setting to reach the driver (row 1.16).
+                out.env["GROK_AGENT"] = "nexus-conversation";
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
