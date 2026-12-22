@@ -63,6 +63,9 @@
 \* "owner attempt predecessor conflicts with the durable admission" left its subagent item accepted, with no update
 \* and no end): that spawn is a Start whose work ends unreported (Finish, told FALSE), then a Stall, so no new action
 \* is needed; Stall is allowed on any harness, and the drivers of Codex and Grok, which have no timer, never take it.
+\* With the Parks guard removed the model no longer pins "Codex and Grok never stall" or "a running Muse child never
+\* stalls": the unit tests (test_driver.MuseStalledSpawn) and the walk's per-harness assertions
+\* (test_child_agents_walk: only Muse's and Antigravity's traces reach a stall) pin them instead.
 \*
 \* backends.CodexAgents (and the others) is the driver's set (known), Turn.child_agents its report (written when the
 \* number changes), Turn.reaped its zero after the harness is reaped, written before the turn's done, and Turn.say_busy

@@ -166,6 +166,8 @@ class AccountTests(unittest.TestCase):
 
     @mock.patch("time.time", return_value=1_800_000_000.0)     # the clock its closed records are stamped with
     def test_settle_session_subagents_reports_a_rewound_session_and_its_dangling_admissions(self, _clock):
+        import fcntl
+
         # Constructed, not recorded: the record shapes Aurora's session.jsonl showed on 2026-12-21 and 12-22 (Rowan,
         # from the incident's notes). Muse resumed her session from an older checkpoint (prior_turn_count 74, then
         # 65), its sub-agent id counter went back with it, and each spawn whose reused id collided was admitted and
@@ -221,24 +223,43 @@ class AccountTests(unittest.TestCase):
                 # One admitted again and started this time: not dangling.
                 *failed_spawn("subagent-134"), control("start_attested", "subagent-134"),
                 control("status_updated", "subagent-134", control_status="running"),
+                # One admitted, started and finished, then admitted again and started: not dangling.
+                control("spawn_accepted", "subagent-135"), control("attempt_admitted", "subagent-135"),
+                control("start_attested", "subagent-135"), control("result_ready", "subagent-135"),
+                control("attempt_admitted", "subagent-135"), control("start_attested", "subagent-135"),
+                control("status_updated", "subagent-135", control_status="running"),
+                # Records before the first that sets its state add a child once, so it is not counted three times.
+                control("resume_context_recorded", "subagent-136"), control("resume_context_recorded", "subagent-136"),
+                control("attempt_admitted", "subagent-136"),
             ]
             sfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+            # Held by a running Muse host (its .session.lock): nothing read, nothing written, nothing said.
+            lock_fd = os.open(sdir / ".session.lock", os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = settle_session_subagents(home, sid)
+                self.assertEqual((locked, locked.rewound, locked.dangling), ([], None, []))
+                self.assertEqual(len(sfile.read_text(encoding="utf-8").splitlines()), len(lines))
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+
+            unclosed = ("subagent-131", "subagent-132", "subagent-134", "subagent-135", "subagent-136")
             settled = settle_session_subagents(home, sid)
-            self.assertEqual(settled, ["subagent-131", "subagent-132", "subagent-134"])
+            self.assertEqual(settled, list(unclosed))
             self.assertEqual(settled.rewound, (74, 65))
-            self.assertEqual(settled.dangling, ["subagent-131", "subagent-132", "subagent-133"])
-            # Only the closed records it always wrote: nothing new for what it saw.
+            self.assertEqual(settled.dangling, ["subagent-131", "subagent-132", "subagent-133", "subagent-136"])
+            # Only the closed records it always wrote, one a child: nothing new for what it saw.
             written = [json.loads(line) for line in sfile.read_text(encoding="utf-8").splitlines()[len(lines):]]
             self.assertEqual([r["payload"]["record"] for r in written], [
-                {"kind": "status_updated", "subagent_id": child, "control_status": "closed"}
-                for child in ("subagent-131", "subagent-132", "subagent-134")])
+                {"kind": "status_updated", "subagent_id": child, "control_status": "closed"} for child in unclosed])
             # The next host's read: nothing left to close, and the same facts, with nothing written.
             before = sfile.read_bytes()
             again = settle_session_subagents(home, sid)
             self.assertEqual(again, [])
             self.assertEqual((again.rewound, again.dangling),
-                             ((74, 65), ["subagent-131", "subagent-132", "subagent-133"]))
+                             ((74, 65), ["subagent-131", "subagent-132", "subagent-133", "subagent-136"]))
             self.assertEqual(sfile.read_bytes(), before)
 
             # A later resume that counts up again is no rewind.

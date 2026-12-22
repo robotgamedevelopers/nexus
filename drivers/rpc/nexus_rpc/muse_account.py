@@ -257,7 +257,8 @@ def _find_session_dir_fd(home, session_id):
 class Settled(list):
     """What settle_session_subagents did and saw: the children it closed (the list itself), and, from the same read of
     session.jsonl, rewound, the prior_turn_count of the last two session.resumed records when the later is the lower
-    (Muse resumed the session from an older checkpoint), else None, and dangling, the children whose last attempt Muse
+    (in Aurora's incident, Muse had resumed the session from an older checkpoint; what the field counts was never
+    recorded, so alone it says nothing), else None, and dangling, the children whose last attempt Muse
     admitted and never started (backends.muse_settled)."""
 
     def __init__(self, closed=(), rewound=None, dangling=()):
@@ -286,10 +287,11 @@ def settle_session_subagents(home, session_id):
 
     The same read also notes, and writes nothing for, a session that can no longer start workers (Aurora, 2026-12-21):
     Muse resumed it from an older checkpoint (the last two `session.resumed` records' `prior_turn_count` went down,
-    74 then 65), and its sub-agent id counter went back with it, so each new spawn whose id collides with an owner it
-    still holds is admitted and never started (`attempt_admitted`, then no `start_attested`). Muse counts each such
-    admission against the root's slots for good, even after the `closed` this function appends for it. Returns a
-    Settled: the children closed, with what the read saw.
+    74 then 65, though what that field counts was never recorded), and its sub-agent id counter went back with
+    it, so each new spawn whose id collides with an owner it still holds is admitted and never started
+    (`attempt_admitted`, then no `start_attested`). Muse counts each such admission against the root's slots for good,
+    even after the `closed` this function appends for it. Returns a Settled: the children closed, with what the read
+    saw.
     """
     if not isinstance(session_id, str) or not _SESSION_ID.match(session_id):
         return Settled()
@@ -382,6 +384,9 @@ def settle_session_subagents(home, session_id):
         except (OSError, UnicodeDecodeError, ValueError):
             return Settled()
 
+        # A child's records before its first state-setting one each add it again: once each, so no child is closed
+        # twice, nor counted twice as dangling.
+        order = list(dict.fromkeys(order))
         rewound = (tuple(resumed[-2:]) if len(resumed) >= 2 and None not in resumed[-2:]
                    and resumed[-1] < resumed[-2] else None)
         dangling = [child for child in order if admitted.get(child)]

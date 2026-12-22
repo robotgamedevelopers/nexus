@@ -54,9 +54,13 @@ SHOWN = 16
 # session's prior_turn_count fell from 74 to 65 and the counter from 286 to 130). Each such spawn leaves its admission
 # held for good: after 63 of them every spawn is refused root_capacity_exhausted, and no restart frees them.
 CONFLICT = "owner attempt predecessor conflicts with the durable admission"
-# How many admissions left unstarted in a session's log (muse_account.settle_session_subagents) say it is stuck: half
-# of Muse's most slots (subagent_limit.MUSE_MOST_CAPACITY).
-DANGLING = 32
+
+
+def dangling_threshold(limit):
+    """How many admissions left unstarted in a session's log (muse_account.settle_session_subagents) say on their own
+    that it is stuck: half the slots the driver gave Muse (limit), 32 at the 64 it gives by default
+    (subagent_limit.muse_capacity of the default max_subagents)."""
+    return max(1, limit // 2)
 
 
 def stuck_line(limit=MUSE_SLOTS):
@@ -67,14 +71,25 @@ def stuck_line(limit=MUSE_SLOTS):
             "person for a fresh session.")
 
 
+def full_line(live):
+    """The line an AI gets, once a host, when Muse refuses a spawn as full while few of its sub-agents run here and
+    nothing this host saw says why: it names no cause, since a refusal alone does not show one."""
+    return (f"Muse refused your sub-agent spawn as full (root_capacity_exhausted) while only {live} of your sub-agents "
+            "are running here. If this keeps happening, tell the person.")
+
+
 def conflicted(method, item):
-    """Whether a tool call failed with Muse's admission conflict (CONFLICT), in its failure reason or its output. Only
-    a failed call: an answer that succeeded may quote the words (a child's summary) and says nothing of the session."""
+    """Whether a sub-agent tool call (subagent_*) failed with Muse's admission conflict (CONFLICT), read in its failure
+    reason, else its output. Only a failed call of Muse's sub-agent tools: an answer that succeeded may quote the words
+    (a child's summary), and any other tool's output is the AI's own work (a shell command that greps a log holding the
+    words and exits non-zero), so neither says anything of the session."""
     if (method != "item/completed" or not isinstance(item, dict) or item.get("kind") != "toolCall"
+            or not isinstance(item.get("tool"), str) or not item["tool"].startswith("subagent_")
             or item.get("status") != "failed"):
         return False
-    return any(isinstance(item.get(field), str) and CONFLICT in item[field]
-               for field in ("failureReason", "visibleOutput"))
+    reason = item.get("failureReason")
+    said = reason if isinstance(reason, str) and reason else item.get("visibleOutput")
+    return isinstance(said, str) and CONFLICT in said
 
 # Muse's answer to a sub-agent tool call (subagent_status, subagent_wait, subagent_cancel and the rest) naming a child it
 # no longer knows: the child is no longer Muse's to run, so it holds nothing and runs nothing, whatever its item said
@@ -152,6 +167,9 @@ class SpawnSlots:
         self.notice = False     # the free-slot line, owed to the AI's next turn
         self.stuck = False      # the stuck-session line was told, or is owed, on this host
         self.stuck_owed = False # the stuck-session line, owed to the AI's next turn
+        self.evidence = None    # what this host saw of a session that cannot start workers (a conflict, or
+                                # admissions its log left unstarted), for a refusal with few live children to lean on
+        self.full_told = False  # the neutral full-while-few line (full_line) was said on this host
 
     def used(self):
         return 1 + len(self.holders)
@@ -162,8 +180,10 @@ class SpawnSlots:
         self.holders.clear()
         if self.refused:
             self.refused, self.notice = False, True
-        # The stuck-session line is said once a host: a new one may say it again, unless it is still owed.
+        # The stuck-session line is said once a host: a new one may say it again, unless it is still owed. What the
+        # last host saw is that host's: the new one's settle read (backends.muse_settled) says it again if it holds.
         self.stuck = self.stuck_owed
+        self.evidence, self.full_told = None, False
 
     def stuck_once(self):
         """Whether the stuck-session line is still to be said on this host; it is not again until the next."""
@@ -218,11 +238,12 @@ class SpawnSlots:
         self.notice = not said
 
     def take_notice(self):
-        """The free-slot line for a turn that starts, once (Start)."""
+        """The free-slot line for a turn that starts, once (Start); never on a host whose session is stuck, where each
+        spawn keeps another slot (the stuck-session line is said, or owed, instead)."""
         if not self.notice:
             return None
         self.notice = False
-        return FREE
+        return None if self.stuck else FREE
 
     def readout(self):
         """Used, limit and the holders, in a few lines."""

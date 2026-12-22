@@ -3632,10 +3632,11 @@ class AntigravityStalledChild(unittest.TestCase):
 class MuseStalledSpawn(unittest.TestCase):
     """A spawn Muse admitted and never started leaves its subagent item accepted with no update (Aurora, 2026-12-21:
     each spawn that failed with "owner attempt predecessor conflicts with the durable admission" showed as a running
-    pip, 32 of them). Nothing in Muse's stream ties the failed subagent_spawn call to the item, so the driver's stall
-    timer stands for it: past server_limits child_stall_ms it is no pip (models/RpcChildAgents.tla Stall). Time is the
-    test's: the tracker's clock. The failed spawn's messages are constructed, not recorded: the item and tool call
-    shapes of fixtures/muse-1.4.25-subagent-wait.json, with the failure Aurora's tool call returned."""
+    pip, 32 of them). Where the failed subagent_spawn call plainly made the item it ends at once, for display; else the
+    driver's stall timer stands for it: past server_limits child_stall_ms it is no pip (models/RpcChildAgents.tla
+    Stall). Time is the test's: the tracker's clock. The failed spawn's messages are constructed, not recorded: the
+    item and tool call shapes of fixtures/muse-1.4.25-subagent-wait.json, with the failure Aurora's tool call
+    returned."""
 
     def setUp(self):
         self.now = 1000.0
@@ -3649,30 +3650,40 @@ class MuseStalledSpawn(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def child(self, name, status, method="item/updated"):
+    def child(self, name, status, method="item/updated", path=None):
         self.turn.child_agents(self.agents.update(method, {"sessionId": "s", "item": {
             "itemId": f"item-{name}", "kind": "subagent", "status": "inProgress", "subagentId": f"subagent-{name}",
-            "agentPath": f"main/{name}/1", "role": "worker", "controlStatus": status}}))
+            "agentPath": path or f"main/{name}/1", "role": "worker", "controlStatus": status}}))
 
-    def spawn_failed(self, name):
-        """The spawn's tool call, its item admitted, and the call's failure: the item is never updated again."""
-        args = json.dumps({"command_id": f"spawn-{name}", "role": "worker", "task_name": name, "objective": "work"})
+    def call(self, name, task=None):
+        """A subagent_spawn tool call starts; returns its item."""
+        args = json.dumps({"command_id": f"spawn-{name}", "role": "worker", "task_name": task or name,
+                           "objective": "work"})
         call = {"itemId": f"call-{name}", "kind": "toolCall", "tool": "subagent_spawn", "callId": f"call_{name}",
                 "args": args, "status": "inProgress"}
         self.turn.child_agents(self.agents.update("item/started", {"sessionId": "s", "item": call}))
-        self.child(name, "accepted", "item/started")
+        return call
+
+    def fail(self, call):
         failure = ("background task failed: owner attempt predecessor conflicts with the durable admission")
         done = {**call, "status": "failed", "failureReason": failure, "visibleOutput": "tool failed: " + failure}
         self.turn.child_agents(self.agents.update("item/completed", {"sessionId": "s", "item": done}))
+
+    def spawn_failed(self, name):
+        """The spawn's tool call, its item admitted, and the call's failure: the item is never updated again."""
+        call = self.call(name)
+        self.child(name, "accepted", "item/started")
+        self.fail(call)
 
     def tick(self, seconds):
         self.now += seconds
         self.turn._stall_check()
 
     def test_a_spawn_admitted_and_never_started_is_no_pip_past_the_threshold(self):
+        # Its item started with no spawn call open, so nothing ties it to a failure: the stall timer finds it.
         self.child("a", "accepted", "item/started")
         self.child("a", "running")
-        self.spawn_failed("b")
+        self.child("b", "accepted", "item/started")
         self.assertEqual(self.out[-1]["count"], 2)
         self.tick(899)
         self.assertEqual(self.out[-1]["count"], 2)
@@ -3682,6 +3693,64 @@ class MuseStalledSpawn(unittest.TestCase):
         self.assertEqual(self.agents.stalled, {"item-b"})
         self.assertEqual(self.turn.children, 2)
         self.assertEqual(self.agents.labels(), ["main/a/1", "main/b/1"])    # the live first
+
+    def test_a_failed_spawn_ends_its_item_at_once(self):
+        self.child("a", "running", "item/started")
+        self.spawn_failed("b")
+        self.assertEqual(self.out[-1], {"kind": "child-agents", "count": 1, "labels": ["main/a/1"]})
+        self.assertEqual(sorted(self.agents.running), ["item-a", "item-b"])     # still tracked: only shown
+        self.assertEqual(self.agents.stalled, {"item-b"})
+        self.assertIsNone(self.agents.next_stall_at())
+        self.assertEqual(self.agents.spawns, {})
+
+    def test_a_later_update_brings_a_failed_spawns_item_back(self):
+        self.spawn_failed("b")
+        self.assertEqual(self.out[-1]["count"], 0)
+        self.child("b", "accepted")                 # Muse said more of it: live again, and timed from now
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.assertEqual(self.agents.stalled, set())
+        self.tick(899)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.tick(1)
+        self.assertEqual(self.out[-1]["count"], 0)
+        self.child("b", "running")
+        self.assertEqual(self.out[-1]["count"], 1)
+
+    def test_two_items_of_the_same_task_name_in_the_window_end_neither(self):
+        first, second = self.call("b1", task="b"), self.call("b2", task="b")
+        self.child("b1", "accepted", "item/started", path="main/b/1")
+        self.child("b2", "accepted", "item/started", path="main/b/2")
+        self.fail(first)
+        self.fail(second)
+        self.assertEqual(self.out[-1]["count"], 2)
+        self.assertEqual(self.agents.stalled, set())
+        self.tick(900)                              # the stall timer still finds them
+        self.assertEqual(self.out[-1]["count"], 0)
+
+    def test_only_a_failed_call_ends_and_only_the_item_it_plainly_made(self):
+        # A spawn that succeeds ends nothing, though its item is still accepted when the call completes.
+        call = self.call("a")
+        self.child("a", "accepted", "item/started")
+        self.turn.child_agents(self.agents.update("item/completed", {"sessionId": "s", "item": {
+            **call, "status": "completed", "visibleOutput": '{"status":"accepted","subagent_id":"subagent-a"}'}}))
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (1, set()))
+        # An item of another task_name in the window, or one that started before the call, is not its.
+        self.child("c", "accepted", "item/started")
+        call = self.call("b")
+        self.child("d", "accepted", "item/started")
+        self.fail(call)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (3, set()))
+        # One already running when the call fails is no spawn that never started.
+        call = self.call("e")
+        self.child("e", "accepted", "item/started")
+        self.child("e", "running")
+        self.fail(call)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (4, set()))
+        # A child's own child (main/f/1/g/1) is not main/<task_name>/<n>.
+        call = self.call("f")
+        self.child("g", "accepted", "item/started", path="main/f/1/g/1")
+        self.fail(call)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (5, set()))
 
     def test_a_running_child_never_stalls(self):
         # Muse sends no update while a child works: quiet is no sign.
