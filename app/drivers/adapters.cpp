@@ -2663,9 +2663,20 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 proto::Error err;
                 err.turn = active_turn;
                 err.code = rejected->code;
-                err.cause = rejected->code == proto::ErrorCode::ModelLimit   ? "Claude reported its model's limit"
-                            : rejected->code == proto::ErrorCode::UsageLimit ? "Claude reported a usage limit"
-                                                                             : "Claude reported a rate limit";
+                // The cause is Claude's own words for the failed turn, as v1 takes them (driver.ts:2484: the result
+                // when the subtype is success, else its errors joined); nexus adds none of its own.
+                std::string said;
+                if (doc.get_str("subtype").value_or("") == "success") {
+                    said = doc.get_str("result").value_or("");
+                } else if (const JsonValue* errs = doc.get("errors"); errs && errs->as_array()) {
+                    for (const auto& e : *errs->as_array()) {
+                        const auto text = e.as_string();
+                        if (!text) continue;
+                        if (!said.empty()) said += "; ";
+                        said += *text;
+                    }
+                }
+                err.cause = std::move(said);
                 if (rejected->code != proto::ErrorCode::ModelLimit) err.resets_at = rejected->resets_at;
                 events_out.push_back(std::move(err));
             }

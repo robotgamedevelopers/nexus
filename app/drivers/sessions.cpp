@@ -1071,6 +1071,13 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (it->second.snap.config.account != cfg.account ||
         it->second.snap.config.account_home != cfg.account_home) {
         if (it->second.snap.config.account != cfg.account) {
+            // A switch of account takes the out away: the credits that ran out were the old account's. A start held for
+            // them lifts (not a sign-in hold), and the limit's own "go on" goes no more: nothing is sent from here (v1
+            // Supervisor::setAccount, supervisor.cpp:660-676).
+            if (it->second.snap.credits.out()) {
+                if (!it->second.snap.sign_in_held) it->second.snap.driver_down = false;
+                it->second.snap.wake_pending = false;
+            }
             it->second.snap.credits.account_changed();
         }
         if (it->second.snap.sign_in_held) {
@@ -1905,6 +1912,15 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     if (!person && !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
         return Status::refused("stopped by the person: held until the person prompts");
     }
+    // Held for credits, nothing but the person's own words go to the account: the person's turn opens while held, and
+    // another AI's message does not steer into it (v1 Drivers::preparePrompt refuses a send not the person's before it
+    // steers, drivers.cpp:1268-1277).
+    if (now_ms > 0) last_now_ms_ = now_ms;
+    if (!person && !faults_.peer_steer_while_held &&
+        !rt.snap.credits.can_auto_send(now_ms > 0 ? now_ms : last_now_ms_, rt.snap.config.harness,
+                                       rt.snap.config.account_has_fallback)) {
+        return Status::refused("held for credits: another AI's message waits for the reset");
+    }
     if (text.size() > max_write_line_bytes(rt.snap.config.harness)) {
         return Status::refused(std::string(kSteerLineTooLarge));
     }
@@ -2440,7 +2456,11 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             }
             if (rt.snap.credits.held_out(now_ms != 0 ? now_ms : last_now_ms_)) {
                 rt.snap.driver_down = true;
-                rt.snap.wake_pending = true;
+                // The go-on is for the work the limit cut: only a limit that came in an open turn owes it (v1
+                // limitInterrupted_, set only while Working, supervisor.cpp:1408-1414), once per reset time.
+                if (failed_turn != 0 && rt.snap.credits.reset_at() > rt.snap.credits.last_woke_reset_at()) {
+                    rt.snap.wake_pending = true;
+                }
             }
         } else if (er->code == proto::ErrorCode::RateLimit) {
             rt.snap.credits.throttled(er->resets_at);

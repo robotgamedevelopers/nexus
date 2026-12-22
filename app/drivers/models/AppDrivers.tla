@@ -31,7 +31,7 @@ CONSTANTS
 
 ASSUME Fault \in {"none", "overlappingturns", "wakewhilethrottled", "adminstartzero",
                   "unverifiedcli", "concurrentsteer", "losequeued", "openwipessteers", "phantomsteer",
-                  "noencodedcheck", "retrytoolarge", "submitskips"}
+                  "noencodedcheck", "retrytoolarge", "submitskips", "peersteerwhileheld"}
 ASSUME MaxTurns >= 1 /\ MaxTime >= 1
 ASSUME OpenFailures \in BOOLEAN
 
@@ -73,17 +73,19 @@ VARIABLES
     nextId,             \* [s -> Nat]: history: the id the next prompt submitted gets
     openedId,           \* [s -> Nat]: history: the id of the prompt the last turn opened with (0: none yet)
     tooLargeKept,       \* [s -> BOOLEAN]: the queue holds a prompt its open refused for size
-    noticed             \* [s -> Nat]: history: queued prompts taken out with a notice, never sent
+    noticed,            \* [s -> Nat]: history: queued prompts taken out with a notice, never sent
+    peerSteered         \* [s -> BOOLEAN]: history: another AI's message was steered into the open turn since it opened
+                        \* (steer_open_turn with person false answered ok)
 
 vars == <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, openWake>>
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, openWake, peerSteered>>
 
 qVars == <<q, nextId, openedId, tooLargeKept, noticed>>
 steerVars == <<queuedTotal, fromQueue, steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId,
-               tooLargeKept, noticed>>
+               tooLargeKept, noticed, peerSteered>>
 
 ZeroMap == [s \in Sessions |-> 0]
 FalseMap == [s \in Sessions |-> FALSE]
@@ -127,6 +129,7 @@ TypeOK ==
     /\ openedId \in [Sessions -> Nat]
     /\ tooLargeKept \in [Sessions -> BOOLEAN]
     /\ noticed \in [Sessions -> Nat]
+    /\ peerSteered \in [Sessions -> BOOLEAN]
 
 Init ==
     /\ clock = 0
@@ -166,6 +169,7 @@ Init ==
     /\ openedId = ZeroMap
     /\ tooLargeKept = FalseMap
     /\ noticed = ZeroMap
+    /\ peerSteered = FalseMap
 
 \* Held (v1.0.80 src/server/credits.h:86-112): out of credits with a reset time ahead. Nothing but the person's own
 \* prompt goes to the account then; with no reset time (resetAt = 0) nothing is held. Fallback credits play no part:
@@ -179,12 +183,13 @@ OpenClearsSteers(s) ==
     /\ steerKeptHist' = [steerKeptHist EXCEPT ![s] = FALSE]
     /\ ackAwait' = [ackAwait EXCEPT ![s] = FALSE]
     /\ steerLive' = [steerLive EXCEPT ![s] = FALSE]
+    /\ peerSteered' = [peerSteered EXCEPT ![s] = FALSE]
 
 \* Done (or a quota cut) ends the turn: nothing is awaited; the records stay until a turn opens.
 TurnEndsSteers(s) ==
     /\ ackAwait' = [ackAwait EXCEPT ![s] = FALSE]
     /\ steerLive' = [steerLive EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<queuedTotal, fromQueue, steerKept, steerKeptHist>>
+    /\ UNCHANGED <<queuedTotal, fromQueue, steerKept, steerKeptHist, peerSteered>>
     /\ UNCHANGED qVars
 
 Tick ==
@@ -253,7 +258,7 @@ QueuePrompt(s, big) ==
                          children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                          signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                          cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, fromQueue, steerKept,
-                         steerKeptHist, ackAwait, steerLive, openedId, tooLargeKept, noticed>>
+                         steerKeptHist, ackAwait, steerLive, openedId, tooLargeKept, noticed, peerSteered>>
 
 \* Output of the open turn (a child it started, a tool line: mark_turn_answered) is its answer, as text is: the credits
 \* are back (v1 supervisor.cpp:1448-1450, 1531-1533; markTurnAnswered). With no turn open it answers nothing.
@@ -467,6 +472,21 @@ BackToBackSteer(s) ==
                  cliCanaryOk, cliUpdating, mcpWait>>
     /\ UNCHANGED steerVars
 
+\* Another AI's message steered into the open turn (the engine's bus delivery, steer_open_turn with person false). Held
+\* for credits, nothing but the person's own words go: it waits for the reset, the person's open turn notwithstanding
+\* (v1 Drivers::preparePrompt, drivers.cpp:1268-1277). The walk's harness takes a steer at once, so no steer is left in
+\* flight. Fault "peersteerwhileheld" steers while held.
+PeerSteer(s) ==
+    /\ openTurns[s] = 1
+    /\ (~IsHeld(s) \/ Fault = "peersteerwhileheld")
+    /\ peerSteered' = [peerSteered EXCEPT ![s] = TRUE]
+    /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+                 children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
+    /\ UNCHANGED <<queuedTotal, fromQueue, steerKept, steerKeptHist, ackAwait, steerLive>>
+    /\ UNCHANGED qVars
+
 \* Done, or an admin start, opens a turn with the queue's oldest prompt (drain_queue_internal). The queue here is the
 \* person's: credits never hold it, only a held start does (driverDown after a timed limit, v1 held_).
 TakeQueued(s) ==
@@ -511,7 +531,7 @@ OpenFails(s) ==
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
-                 steerKeptHist, ackAwait, steerLive>>
+                 steerKeptHist, ackAwait, steerLive, peerSteered>>
 
 \* A steer's line is written into the open turn (ok), or refused for size or its write fails (~ok): then the
 \* adapter forgets the steer it recorded as it encoded the line (forget_unsent_steer).
@@ -527,7 +547,7 @@ SteerWrite(s, ok) ==
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
-                 steerKept, steerKeptHist>>
+                 steerKept, steerKeptHist, peerSteered>>
     /\ UNCHANGED qVars
 
 \* The harness acks the steer (taken in, or given back as refused at the turn's end): it is recorded.
@@ -540,7 +560,7 @@ SteerSettled(s) ==
     /\ UNCHANGED <<openWake, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
-                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue>>
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, peerSteered>>
     /\ UNCHANGED qVars
 
 \* The queue's oldest grows over the cap after it was queued: a RETURNED notice owed since goes with it.
@@ -552,7 +572,7 @@ HeadGrows(s) ==
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept,
-                 steerKeptHist, ackAwait, steerLive, nextId, openedId, tooLargeKept, noticed>>
+                 steerKeptHist, ackAwait, steerLive, nextId, openedId, tooLargeKept, noticed, peerSteered>>
 
 \* The open of a queued prompt whose line is over the cap is refused: it can never be sent, so it leaves the
 \* queue with a notice the person sees (drain_queue_internal), and is never tried again.
@@ -571,7 +591,7 @@ OpenTooLarge(s) ==
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept,
-                 steerKeptHist, ackAwait, steerLive, nextId, openedId>>
+                 steerKeptHist, ackAwait, steerLive, nextId, openedId, peerSteered>>
 
 Next ==
     \/ Tick
@@ -595,6 +615,7 @@ Next ==
         \/ PersonSteerPreemptMcp(s)
         \/ KillChild(s)
         \/ BackToBackSteer(s)
+        \/ PeerSteer(s)
         \/ OpenFailures /\ TakeQueued(s)
         \/ OpenFailures /\ OpenFails(s)
         \/ OpenFailures /\ SteerWrite(s, TRUE)
@@ -608,8 +629,9 @@ Spec == Init /\ [][Next]_vars
 
 \* Pure real-state safety invariants (zero shadow fields, zero fault flags):
 OneTurn == \A s \in Sessions: openTurns[s] <= 1
-\* While held nothing but the person's own prompt goes: no wake turn is open while the account is held.
-NothingSentWhileHeld == \A s \in Sessions: (IsHeld(s) /\ openTurns[s] = 1) => ~openWake[s]
+\* While held nothing but the person's own prompt goes: no wake turn is open while the account is held, and no other
+\* AI's message has been steered into the turn that is open.
+NothingSentWhileHeld == \A s \in Sessions: (IsHeld(s) /\ openTurns[s] = 1) => (~openWake[s] /\ ~peerSteered[s])
 AdminStartRespectsZeroQuota == \A s \in Sessions:
     ((creditsOut[s] \/ (quotaZero[s] /\ ~hasFallback[s])) /\ ~driverAlive[s]) => driverDown[s]
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]

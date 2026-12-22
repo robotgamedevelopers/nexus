@@ -152,6 +152,7 @@ int main(int argc, char** argv) {
     if (faulty == "cancelonpreempt") faults.send_cancel_on_person_preempt = true;
     if (faulty == "ignorekillsubagent") faults.ignore_manage_subagents_kill = true;
     if (faulty == "concurrentsteer") faults.unbounded_queue_steers = true;
+    if (faulty == "peersteerwhileheld") faults.peer_steer_while_held = true;
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
@@ -292,6 +293,36 @@ int main(int argc, char** argv) {
                     if (mgr->send_automated_wake("s1", "illegal-early-wake", clock * 1000ULL).is_ok()) {
                                                 fault_fired = true;
                         trace.push_back(emit_state("wake"));
+                        break;
+                    }
+                }
+            } else if (faulty == "peersteerwhileheld") {
+                // Another AI's message steered into the person's turn that opened while held (AppDrivers.tla
+                // PeerSteer): the manager's own check is off, so the steer goes, and the model has no such step.
+                if (drain_and_switch(false, Harness::Mock)) continue;
+                if (snap->driver_down && !snap->credits.out()) {
+                    if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                        trace.push_back(emit_state("admin_start"));
+                        continue;
+                    }
+                }
+                if (snap->open_turn == 0 && (is_held || !snap->driver_down)) {
+                    if (mgr->submit_prompt("s1", is_held ? "check" : "pre-limit", nullptr, false,
+                                           clock * 1000ULL).is_ok()) {
+                        trace.push_back(emit_state("open"));
+                        continue;
+                    }
+                }
+                if (snap->open_turn != 0 && !is_held) {
+                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "limit"));
+                    if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    trace.push_back(emit_state("quota_limit"));
+                    continue;
+                }
+                if (snap->open_turn != 0 && is_held) {
+                    if (mgr->steer_open_turn("s1", "peer-while-held", false, nullptr, clock * 1000ULL).is_ok()) {
+                        fault_fired = true;
+                        trace.push_back(emit_state("peer_steer"));
                         break;
                     }
                 }
@@ -466,15 +497,46 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(make_meter_quota_json(next_qz));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             trace.push_back(emit_state("meter_quota", next_qz));
-        } else if (c < 46 && snap->open_turn != 0 && !has_fallback) {
+        } else if (c < 46 && snap->open_turn != 0 && (!has_fallback || (children_shadow == 0 && !snap->mcp_wait_active))) {
             const bool untimed = cfg.harness == Harness::Mock && next_rand() % 3u == 0;
             host.enqueue_stdout_all(
                 make_usage_limit_json(cfg.harness, snap->open_turn, untimed ? 0 : clock + 1, "usage limit"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
             trace.push_back(emit_state("quota_limit", untimed));
+        } else if (c < 58 && is_held && snap->wake_pending && snap->open_turn == 0 && snap->driver_alive &&
+                   cfg.harness == Harness::Mock) {
+            // A wake the harness sends while held is kept (v1 heldWake_), with nothing the model sees changing: it
+            // goes first at the reset, through the engine's reset path below. No record: no model step.
+            const TraceStep before = emit_state("kept");
+            host.enqueue_stdout_all(proto::encode_driver_message(proto::Wake{"kept-wake"}));
+            if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+            const TraceStep after = emit_state("kept");
+            if (after.open_turns != before.open_turns || after.wake_pending != before.wake_pending ||
+                after.driver_down != before.driver_down || after.credits_out != before.credits_out ||
+                after.reset_at != before.reset_at || after.driver_alive != before.driver_alive ||
+                after.children != before.children || after.in_flight_steers != before.in_flight_steers) {
+                std::fprintf(stderr, "app_drivers_walk: a wake kept while held changed the session\n");
+                return 1;
+            }
         } else if (c < 58 && snap->wake_pending && snap->open_turn == 0 && !is_held) {
-            if (mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
-                                                trace.push_back(emit_state("wake"));
+            // Out of credits, the reset is the engine's own path (engine.cpp's tick: check_session_credit_reset), which
+            // puts a kept wake first, else opens the limit's go-on. Any other owed wake, or one the reset no longer
+            // sends (its reset time woke once already), goes as an automated wake.
+            bool woke = false;
+            if (snap->credits.out()) {
+                if (!mgr->check_session_credit_reset("s1", clock * 1000ULL, woke).is_ok()) return 1;
+                if (woke) {
+                    if (mgr->session("s1")->open_turn == 0) {
+                        std::fprintf(stderr, "app_drivers_walk: the reset woke and opened no turn\n");
+                        return 1;
+                    }
+                    TraceStep st = emit_state("wake");
+                    st.via = "reset";
+                    trace.push_back(std::move(st));
+                }
+            }
+            if (!woke && mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
+                trace.push_back(emit_state("wake"));
             }
         } else if (c < 66 && snap->driver_down && !snap->credits.out()) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
@@ -556,6 +618,12 @@ int main(int argc, char** argv) {
             } else if (ures.end == UpdateResult::End::RolledBack) {
                 // Keeps BrokenOnce refused; next_patch tries next version cleanly.
                 trace.push_back(emit_state("try_cli", false, true, false));
+            }
+        } else if (c >= 97 && c < 99 && snap->open_turn != 0 && cfg.harness == Harness::Mock &&
+                   faulty != "peersteerwhileheld") {
+            // Another AI's message into the open turn, as the engine's bus delivery steers it: refused while held.
+            if (mgr->steer_open_turn("s1", "peer-steer", false, nullptr, clock * 1000ULL).is_ok()) {
+                trace.push_back(emit_state("peer_steer"));
             }
         } else {
             ++clock;

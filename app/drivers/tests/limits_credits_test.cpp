@@ -172,15 +172,20 @@ struct Rig {
     // Another AI's message, delivered as the engine's bus delivery does it. This is a copy of the gate in
     // app/engine/engine.cpp EngineBusWakeSink::deliver, not that code: the class is private to engine.cpp, and the
     // engine needs a whole store and bus to drive. In its order: stopped by the person, or the person's own prompt
-    // first in the queue, waits; a down driver is refused; a held one waits; else the manager's submit_prompt as peer.
-    // True when it opened a turn and reached the driver.
-    bool bus_delivers(const char* id, const char* text, std::uint64_t now_s) {
+    // first in the queue, waits; a down driver is refused; a held one waits; into an open turn it steers (`steer`,
+    // the bus's turn-open steer) or waits; else the manager's submit_prompt as peer. The steer is the manager's own
+    // steer_open_turn, which holds for credits as well. True when it reached the driver.
+    bool bus_delivers(const char* id, const char* text, std::uint64_t now_s, bool steer = false) {
         const SessionSnapshot& s = snap(id);
         if (s.stopped_by_person ||
             (s.open_turn == 0 && !s.queue.empty() && !s.queue.front().is_peer && !s.queue.front().is_wake))
             return false;
-        if (!s.driver_alive || s.driver_down || s.open_turn != 0) return false;
+        if (!s.driver_alive || s.driver_down) return false;
         if (held(id, now_s)) return false;
+        if (s.open_turn != 0) {
+            return steer && mgr->steer_open_turn(id, text, /*person=*/false, nullptr, ms(now_s)).is_ok() &&
+                   reached_driver(text);
+        }
         std::uint64_t turn = 0;
         return mgr->submit_prompt(id, text, &turn, true, ms(now_s)).is_ok() && turn != 0 && reached_driver(text);
     }
@@ -402,6 +407,94 @@ void person_prompt_drops_the_limit_go_on() {
     r.say(failed);
     r.poll("ada", kT0 + 3);
     SETUP(r.snap("ada").open_turn == 0 && r.snap("ada").credits.out());
+    const std::size_t written = r.written.size();
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    r.poll("ada", kReset);
+    V1(r.snap("ada").open_turn == 0);
+    V1(r.written.size() == written);
+}
+
+// v1: drivers.cpp:1268-1277 (Drivers::preparePrompt refuses a send that is not the person's while held, before it
+// would steer it into an open turn) and supervisor.cpp:867. The person's check turn opens while held; another AI's
+// message neither steers into it nor reaches the driver.
+// v1 test: supervisor_test.cpp testCreditsHeld ("A prompt of the server's: not taken").
+void held_peer_steer_waits_for_reset() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    const auto turn = r.person("ada", "check", kT0 + 2);
+    SETUP(turn.has_value() && *turn != 0);
+    V1(r.held("ada", kT0 + 3));
+    V1(!r.mgr->steer_open_turn("ada", "from bo", /*person=*/false, nullptr, ms(kT0 + 3)).is_ok());
+    V1(!r.bus_delivers("ada", "from bo", kT0 + 3, /*steer=*/true));
+    V1(!r.reached_driver("from bo"));
+    // The person's own steer still goes into the turn.
+    V1(r.mgr->steer_open_turn("ada", "and mine", /*person=*/true, nullptr, ms(kT0 + 3)).is_ok());
+    V1(r.reached_driver("and mine"));
+    // After the reset, the same steer goes.
+    V1(r.bus_delivers("ada", "from bo", kReset + 1, /*steer=*/true));
+}
+
+// v1: supervisor.cpp:660-676 (Supervisor::setAccount: with the credits out, a hold the limit put on starting lifts,
+// unless it is a sign-in's; the limit's own wake goes; nothing is sent from there).
+// v1 test: supervisor_test.cpp testCreditsSwitch.
+void account_switch_lifts_hold() {
+    Rig r;
+    SessionConfig cfg = r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    SETUP(r.snap("ada").driver_down && r.snap("ada").wake_pending);
+    const std::size_t written = r.written.size();
+    cfg.account = "other";
+    SETUP(r.mgr->create_or_update_session(cfg).is_ok());
+    V1(!r.snap("ada").credits.out());
+    V1(!r.snap("ada").driver_down);
+    V1(!r.snap("ada").wake_pending);
+    V1(!r.held("ada", kT0 + 2));
+    V1(r.snap("ada").open_turn == 0);
+    // Nothing goes at the old account's reset time either.
+    (void)r.mgr->check_reset_auto_wakes(ms(kReset));
+    r.poll("ada", kReset);
+    V1(r.snap("ada").open_turn == 0);
+    V1(r.written.size() == written);
+}
+
+// v1: supervisor.cpp:549 and 1967-1978 (lastWokeResetAt_: a reset time wakes once; the same reset time reported again
+// arms nothing and lifts nothing again).
+// v1 test: supervisor_test.cpp testCreditsResetAutoWake part 1 ("Same resetAt returned again ... anti-spin").
+void same_reset_wakes_once() {
+    Rig r;
+    r.add("ada");
+    r.limit("ada", r.first_turn("ada", kT0), kReset, kT0 + 1);
+    const auto woke = r.mgr->check_reset_auto_wakes(ms(kReset));
+    V1(woke.size() == 1);
+    const std::uint64_t go_on = r.snap("ada").open_turn;
+    V1(go_on != 0);
+    // The go-on meets the same limit again, with the same reset time: still out, nothing owed.
+    r.limit("ada", go_on, kReset, kReset + 1);
+    V1(r.snap("ada").credits.out());
+    V1(!r.snap("ada").wake_pending);
+    const std::size_t written = r.written.size();
+    bool again = true;
+    V1(r.mgr->check_session_credit_reset("ada", ms(kReset + 5), again).is_ok());
+    V1(!again);
+    V1(r.mgr->check_reset_auto_wakes(ms(kReset + 6)).empty());
+    V1(r.snap("ada").open_turn == 0);
+    V1(r.written.size() == written);
+}
+
+// v1: supervisor.cpp:1408-1414 (limitInterrupted_ is set only while Working) and 549 (the limit's wake is armed only
+// for awaiting or interrupted work). A limit reported with no turn open holds the start but owes no go-on.
+// v1 test: supervisor_test.cpp testCreditsAtStart (out at start: held, no wake owed).
+void limit_without_turn_owes_no_go_on() {
+    Rig r;
+    r.add("ada");
+    r.first_turn("ada", kT0);
+    r.answer("ada", kT0 + 1);
+    SETUP(r.snap("ada").open_turn == 0 && !r.snap("ada").credits.out());
+    r.limit("ada", 0, kReset, kT0 + 2);
+    SETUP(r.snap("ada").credits.out());
+    V1(r.held("ada", kT0 + 3));
+    V1(!r.snap("ada").wake_pending);
     const std::size_t written = r.written.size();
     (void)r.mgr->check_reset_auto_wakes(ms(kReset));
     r.poll("ada", kReset);
@@ -716,6 +809,10 @@ const Case kCases[] = {
     {"person_prompt_goes_past_held_wake", person_prompt_goes_past_held_wake},
     {"limit_wake_owed_only_with_a_reset", limit_wake_owed_only_with_a_reset},
     {"person_prompt_drops_the_limit_go_on", person_prompt_drops_the_limit_go_on},
+    {"held_peer_steer_waits_for_reset", held_peer_steer_waits_for_reset},
+    {"account_switch_lifts_hold", account_switch_lifts_hold},
+    {"same_reset_wakes_once", same_reset_wakes_once},
+    {"limit_without_turn_owes_no_go_on", limit_without_turn_owes_no_go_on},
     {"no_reset_peer_is_the_check", no_reset_peer_is_the_check},
     {"no_reset_wake_is_the_check", no_reset_wake_is_the_check},
     {"no_reset_person_prompt_goes", no_reset_person_prompt_goes},

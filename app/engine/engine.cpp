@@ -97,6 +97,13 @@ public:
             out.detail = "driver session offline: " + sid;
             return out;
         }
+        // Held for credits: nothing but the person's own prompt goes, a steer into the person's open turn included
+        // (v1 Drivers::preparePrompt refuses every send not the person's before it steers, drivers.cpp:1268-1277).
+        if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "driver session held for credits: " + sid;
+            return out;
+        }
         if (snap->open_turn != 0) {
             if (req.is_turn_open_steer) {
                 const auto st = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
@@ -112,11 +119,6 @@ public:
             }
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = "driver turn already open: " + sid;
-            return out;
-        }
-        if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver session held for credits: " + sid;
             return out;
         }
         std::uint64_t turn_id = 0;

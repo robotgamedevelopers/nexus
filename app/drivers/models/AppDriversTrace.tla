@@ -11,7 +11,7 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, openWake, cursor
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, openWake, peerSteered, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
 
@@ -20,7 +20,7 @@ allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, 
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
                   steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
-                  openWake>>
+                  openWake, peerSteered>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
@@ -40,6 +40,7 @@ TraceStep(r) ==
       [] r.op = "preempt_mcp"  -> M!PersonSteerPreemptMcp(r.s)
       [] r.op = "kill_child"   -> M!KillChild(r.s)
       [] r.op = "steer_fifo"   -> M!BackToBackSteer(r.s)
+      [] r.op = "peer_steer"   -> M!PeerSteer(r.s)
       [] OTHER -> FALSE
 
 TraceInit == M!Init /\ cursor = 1
