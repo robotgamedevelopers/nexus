@@ -1,6 +1,7 @@
 // Unit tests of layer 2's files (core/boot): install, install_boot, mark_good, the two service files and the verbs,
-// every refusal, on a real directory tree in the test's own working directory. No process is started and no clock
-// is read (launch_test.cpp starts builds).
+// every refusal, on a real directory tree in the test's own working directory. No process is started
+// (launch_test.cpp starts builds). The held judge.lock case launches a build that cannot start: once on the real
+// clock, whose wait it pays (50 ms), and on fake clocks (CountingClock) that pass no real time.
 #include <filesystem>
 #include <fstream>
 
