@@ -3,10 +3,10 @@
 
 In v1 an AI's nexus_rough_edge call is checked by its driver before anything reaches the server
 (drivers/claude/src/house.ts houseFields, drivers/rpc/nexus_rpc/house_tool.py house_fields, the same checks and
-words): a refusal is answered at once, isError true, and nothing is recorded. This runs main's own RPC driver code
-(01058c7a) on each case and writes driver.jsonl; it also writes tool.json, v1's tools/list entry for the tool.
+words): a refusal is answered at once, isError true, and nothing is recorded. This runs v1's own RPC driver code
+(release v1.0.80) on each case and writes driver.jsonl; it also writes tool.json, v1's tools/list entry for the tool.
 
-    git archive 01058c7a drivers/rpc/nexus_rpc | tar -x -C "$TMP"
+    git archive v1.0.80 drivers/rpc/nexus_rpc | tar -x -C "$TMP"
     python3 -I gen_v1_driver_cases.py "$TMP/drivers/rpc" .
 
 Each case: {"id", "cites", "args", "text", "is_error": true}. Invented example data only.
@@ -17,7 +17,7 @@ from pathlib import Path
 
 rpc_dir, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(rpc_dir))
-from nexus_rpc import house_tool, served  # noqa: E402  (main's own code, 01058c7a)
+from nexus_rpc import house_tool, served  # noqa: E402  (v1's own code, v1.0.80)
 
 DID, HAPPENED, EXPECTED = "Ran nexus_widget list with no arguments", "It printed every widget twice", "Each widget once"
 FULL = {"did": DID, "happened": HAPPENED, "expected": EXPECTED}
