@@ -297,6 +297,12 @@ void test_session_cursor_decoders_adversarial() {
         CHECK(!sync_ns::decode_session_credits_record(bad_flag, out));
         CHECK(!sync_ns::decode_session_credits_record(
             sync_ns::encode_session_credits_record({0u, false, 0u, ""}), out));
+        // Not out yet carrying a reset time or an account: refused.
+        CHECK(sync_ns::decode_session_credits_record(sync_ns::encode_session_credits_record({9u, false, 0u, ""}), out));
+        CHECK(!sync_ns::decode_session_credits_record(
+            sync_ns::encode_session_credits_record({9u, false, 1800000000u, ""}), out));
+        CHECK(!sync_ns::decode_session_credits_record(
+            sync_ns::encode_session_credits_record({9u, false, 0u, "main"}), out));
     }
 
     // --- decode_session_agents_record ---
