@@ -24,4 +24,18 @@ std::string temp_path(const std::string& path);
 Status open_spare_handle(Handle& out);
 Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std::uint64_t fail_after_chunks);
 
+#if !defined(_WIN32)
+// A forked child's process group (Process::spawn's fork path), set as v1 sets it (src/server/service_process.cpp):
+// the parent alone puts the child in a group of its own while the child waits before exec, then opens the gate. On
+// Darwin, a setpgid from each side at once can answer EPERM even when both ask for the same group (measured on
+// macOS 27.3 under load: the parent's 1 in 1,400 to 1 in 2,900 spawns, the child's 1 in 4,300; never with one side).
+using SetGroup = int (*)(int pid, int pgid);
+// The parent's half: 0 once set_group put pid in its own group and the gate has its byte, else the errno that says
+// why not, with the gate left shut (so the child ends before exec).
+int group_then_open_gate(int pid, SetGroup set_group, int gate_fd);
+// The child's half (async-signal-safe): true once the gate opens, false when it is shut (the parent refused, or is
+// gone).
+bool wait_for_gate(int gate_fd);
+#endif
+
 }  // namespace nexus::core::platform::internal
