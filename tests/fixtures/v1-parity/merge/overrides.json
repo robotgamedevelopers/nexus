@@ -1,0 +1,41 @@
+{
+  "about": "The name action keeps the short name show sessions lists, and does not claim the window session menu shows it.",
+  "overrides": [
+    {
+      "case": "name-lowercased",
+      "reason": "set_menu_name writes an in-memory map that only show sessions reads, and a restart drops it. The window session menu does not read that map, so the answer does not say the menu shows the name.",
+      "patch": {
+        "expect": {
+          "text": "This session is named \"inky release\". show sessions lists it. The window's session menu does not read this name, and it is lost when the server restarts."
+        }
+      }
+    },
+    {
+      "case": "name-first-line-trimmed",
+      "reason": "set_menu_name writes an in-memory map that only show sessions reads, and a restart drops it. The window session menu does not read that map, so the answer does not say the menu shows the name.",
+      "patch": {
+        "expect": {
+          "text": "This session is named \"two words\". show sessions lists it. The window's session menu does not read this name, and it is lost when the server restarts."
+        }
+      }
+    },
+    {
+      "case": "name-cut-at-48-chars",
+      "reason": "set_menu_name writes an in-memory map that only show sessions reads, and a restart drops it. The window session menu does not read that map, so the answer does not say the menu shows the name.",
+      "patch": {
+        "expect": {
+          "text": "This session is named \"abcdefghijabcdefghijabcdefghijabcdefghijabcdefgh…\". show sessions lists it. The window's session menu does not read this name, and it is lost when the server restarts."
+        }
+      }
+    },
+    {
+      "case": "name-1024-chars-taken",
+      "reason": "set_menu_name writes an in-memory map that only show sessions reads, and a restart drops it. The window session menu does not read that map, so the answer does not say the menu shows the name.",
+      "patch": {
+        "expect": {
+          "text": "This session is named \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb…\". show sessions lists it. The window's session menu does not read this name, and it is lost when the server restarts."
+        }
+      }
+    }
+  ]
+}

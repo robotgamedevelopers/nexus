@@ -1,7 +1,7 @@
 # v1 parity fixture: /merge (card merge)
 
 v1's behaviour for `/merge` and `/close all` as data, from main `01058c7a` (v1.0.73), for the v2 acceptance test in
-`tests/behaviour/v1-parity/merge/`. Every expected value is v1's: copied from v1's own unit-test assertions or composed
+`tests/behaviour/v1-parity/merge/`. The status-query action list in `cases.json` is regenerated from v1.0.80 (`6f6b54693`, `drivers/rpc/nexus_rpc/bus_tool.py`), which lists `restart` beside `start`; the other recorded answers stay the `01058c7a` transcription. Every expected value is v1's: copied from v1's own unit-test assertions or composed
 from v1's source text, and each case lists the lines it comes from (`source`, as `01058c7a:<path>:<lines>`). Example
 data only: invented AI names (`ada`, `bea`, `rowan` as a label), ids and times (`time_zero_ms` 1796762460000 is
 2026-12-08 20:41:00Z, `tests/sync/merge_test.cpp:39`).

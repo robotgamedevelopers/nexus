@@ -79,8 +79,8 @@ MCP_TOOL_SCHEMAS = {
         "props": {
             "to": {"type": "string", "min_len": 1, "max_len": 64},
             "subject": {"type": "string", "min_len": 1, "max_len": 256},
-            "body": {"type": "string", "min_len": 1, "max_len": 65536},
-            "re": {"type": "string", "min_len": 1, "max_len": 128},
+            "body": {"type": "string", "min_len": 1, "max_len": 32768},
+            "reply_to": {"type": "string", "min_len": 1, "max_len": 128},
         },
     },
 }

@@ -1,7 +1,7 @@
 {
  "feature": "merge",
  "v1_commit": "01058c7aa",
- "about": "v1's /merge and /close all as data: the words (format), the model and effort chosen (choice), the state machine (run), the server's handling of the person's command over sessions (hub), and the AI's MCP calls (mcp). README.md says what each kind means and how the v2 test drives it.",
+ "about": "v1's /merge and /close all as data: the words (format), the model and effort chosen (choice), the state machine (run), the server's handling of the person's command over sessions (hub), and the AI's MCP calls (mcp). The merge words are from 01058c7a. The status action list, including restart, is v1.0.80 (6f6b54693). README.md says what each kind means and how the v2 test drives it.",
  "time_zero_ms": 1796762460000,
  "cases": [
   {
@@ -2948,7 +2948,7 @@
    },
    "expect": {
     "is_error": true,
-    "text": "Invalid status query: action is one of show sessions, who, pending, show agents, show codex-agents, show codex-wake, delivery, status, notify, start, name, scheduled, cancel, board, board all, board post, board read, board save, board take; delivery also takes id, the nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes text, taking or both; notify may take on or off; cancel, board read, board save and board take take the id scheduled or board lists; board post takes text, and to and attach if given; board save also a name if given; the others take nothing else."
+    "text": "Invalid status query: action is one of show sessions, who, pending, show agents, show codex-agents, show codex-wake, delivery, status, notify, start, restart, name, scheduled, cancel, board, board all, board post, board read, board save, board take; delivery also takes id, the nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes text, taking or both; notify may take on or off; cancel, board read, board save and board take take the id scheduled or board lists; board post takes text, and to and attach if given; board save also a name if given; the others take nothing else."
    }
   },
   {
@@ -2968,7 +2968,7 @@
    },
    "expect": {
     "is_error": true,
-    "text": "Invalid status query: action is one of show sessions, who, pending, show agents, show codex-agents, show codex-wake, delivery, status, notify, start, name, scheduled, cancel, board, board all, board post, board read, board save, board take; delivery also takes id, the nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes text, taking or both; notify may take on or off; cancel, board read, board save and board take take the id scheduled or board lists; board post takes text, and to and attach if given; board save also a name if given; the others take nothing else."
+    "text": "Invalid status query: action is one of show sessions, who, pending, show agents, show codex-agents, show codex-wake, delivery, status, notify, start, restart, name, scheduled, cancel, board, board all, board post, board read, board save, board take; delivery also takes id, the nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes text, taking or both; notify may take on or off; cancel, board read, board save and board take take the id scheduled or board lists; board post takes text, and to and attach if given; board save also a name if given; the others take nothing else."
    }
   },
   {
@@ -2989,7 +2989,7 @@
    },
    "expect": {
     "is_error": true,
-    "text": "Invalid status query: action is one of show sessions, who, pending, show agents, show codex-agents, show codex-wake, delivery, status, notify, start, name, scheduled, cancel, board, board all, board post, board read, board save, board take; delivery also takes id, the nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes text, taking or both; notify may take on or off; cancel, board read, board save and board take take the id scheduled or board lists; board post takes text, and to and attach if given; board save also a name if given; the others take nothing else."
+    "text": "Invalid status query: action is one of show sessions, who, pending, show agents, show codex-agents, show codex-wake, delivery, status, notify, start, restart, name, scheduled, cancel, board, board all, board post, board read, board save, board take; delivery also takes id, the nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes text, taking or both; notify may take on or off; cancel, board read, board save and board take take the id scheduled or board lists; board post takes text, and to and attach if given; board save also a name if given; the others take nothing else."
    }
   },
   {
@@ -3009,7 +3009,7 @@
    },
    "expect": {
     "is_error": true,
-    "text": "Invalid status query: action is one of show sessions, who, pending, show agents, show codex-agents, show codex-wake, delivery, status, notify, start, name, scheduled, cancel, board, board all, board post, board read, board save, board take; delivery also takes id, the nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes text, taking or both; notify may take on or off; cancel, board read, board save and board take take the id scheduled or board lists; board post takes text, and to and attach if given; board save also a name if given; the others take nothing else."
+    "text": "Invalid status query: action is one of show sessions, who, pending, show agents, show codex-agents, show codex-wake, delivery, status, notify, start, restart, name, scheduled, cancel, board, board all, board post, board read, board save, board take; delivery also takes id, the nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes text, taking or both; notify may take on or off; cancel, board read, board save and board take take the id scheduled or board lists; board post takes text, and to and attach if given; board save also a name if given; the others take nothing else."
    }
   },
   {

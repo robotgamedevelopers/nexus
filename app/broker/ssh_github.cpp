@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/bus_mcp.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
 #include "app/broker/registry_tool.h"
@@ -1239,7 +1240,7 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         return handle_nova_config(caller, tool_name, args, policy, dir, runner, inherited_env);
     }
     static const std::set<std::string_view> allowed = {
-        "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
+        "action", "args", "to", "subject", "body", "re", "reply_to", "id", "tool", "name", "full",
         "query", "text", "waitSeconds", "timeoutSeconds",
     };
     static const std::set<std::string_view> spoof = {
@@ -1304,15 +1305,23 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         writes = true;
         std::vector<std::string> recipients;
         if (const JsonValue* tv = args.find("to")) {
-            if (tv->is_string() && !tv->string_val.empty()) recipients.push_back(tv->string_val);
-            else if (tv->is_array()) {
-                for (const auto& r : tv->array_val) if (r.is_string() && !r.string_val.empty()) recipients.push_back(r.string_val);
+            if (tv->is_array()) {
+                return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
+                                    kArrayToRefusal);
             }
+            if (tv->is_string() && !tv->string_val.empty()) recipients.push_back(tv->string_val);
         }
-        std::string subject, body, re_id;
+        std::string subject, body, reply, re_id;
         args.get_string("subject", subject);
         args.get_string("body", body);
-        args.get_string("re", re_id);
+        const bool has_reply = args.get_string("reply_to", reply);
+        const bool has_re = args.get_string("re", re_id);
+        if (has_reply && has_re && reply != re_id) {
+            return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
+                                "Give reply_to once.");
+        }
+        if (!has_reply) reply = re_id;
+        re_id = reply;
         if (recipients.empty() || subject.empty() || body.empty() || has_ctrl_or_nul(subject) || has_nul(body)) {
             return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
                                 "nexus_bus_send requires valid to, subject, and body");

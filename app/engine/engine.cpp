@@ -2093,9 +2093,6 @@ Status UnifiedServerEngine::open_components(
     bcfg.redactor_override = broker_redactor_.get();
     broker_timer_port_ = std::make_unique<broker::BusTimerPort>(*bus_);
     bcfg.timer_port = broker_timer_port_.get();
-    duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
-    bcfg.duty_host = duty_host_.get();
-
     auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
     if (!cfg_.async_jobs_manual_executor) {
         if (Status ws = created_jobs->open_wakeup(); !ws.ok()) return ws;
@@ -2301,6 +2298,24 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
+    auto duty = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
+    bcfg.duty_host = duty.get();
+    bcfg.peer_bus_host = duty.get();
+    duty_host_ = std::move(duty);
+    // start and restart are not served here. They land with #2144, once a person-stopped AI stays
+    // stopped and any other stop ends. Empty callbacks answer that; this tool does not call admin_start
+    // or restart_driver.
+    session_tools_ = std::make_unique<broker::BusSessionTools>(
+        *bus_,
+        [this](std::uint64_t id) -> std::optional<std::pair<std::string, std::string>> {
+            if (drivers_ == nullptr) return std::nullopt;
+            const auto* snap = drivers_->session(std::to_string(id));
+            if (snap == nullptr) return std::nullopt;
+            return std::make_pair(snap->config.model, snap->config.effort);
+        },
+        broker::BusSessionTools::AnswerFn{},
+        broker::BusSessionTools::AnswerFn{});
+    bcfg.session_tools = session_tools_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -2365,6 +2380,7 @@ void UnifiedServerEngine::close() {
     stop_sync_channel();
     broker_.reset();
     ui_layer_host_.reset();
+    session_tools_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
     broker_redactor_.reset();

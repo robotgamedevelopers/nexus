@@ -98,11 +98,9 @@ BrokerInfraResult handle_timer_send(const CallerContext& caller, const JsonValue
     call.session_id = caller.session_id;
     const JsonValue* to = args.find("to");
     if (to != nullptr && to->is_array()) {
-        if (to->array_val.size() != 1 || !to->array_val[0].is_string()) {
-            return refuse("schedule", cap, caller,
-                          "A timed message goes to yourself or to one AI of this nexus; give one `to`.");
-        }
-        call.to = to->array_val[0].string_val;
+        return refuse("schedule", cap, caller,
+                      std::string("Give to as one name. An array of recipients is not accepted. ") +
+                          "A timed message goes to yourself or to one AI of this nexus.");
     } else if (!optional_string(args, "to", call.to, why)) {
         return refuse("schedule", cap, caller, why);
     }
