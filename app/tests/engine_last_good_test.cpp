@@ -250,7 +250,7 @@ void test_broken_boot_without_kept_refuses() {
     }
 
     // A damaged kept record is refused by name and never goes live.
-    CHECK(s->transact([](store::Transaction& tx) {
+    CHECK(s->transact([&](store::Transaction& tx) {
         store::Bytes v = engine::encode_kept_bundle(engine::canonical_game_root(root.string()),
                                                     {{"scripts/tools/ping.star", "def bundle_id():\n    return 9\n"}});
         v.back() ^= 0x40;
@@ -265,7 +265,7 @@ void test_broken_boot_without_kept_refuses() {
     }
 
     // A whole kept record that no longer compiles (kept by a build whose Starlark read it differently) is refused too.
-    CHECK(s->transact([](store::Transaction& tx) {
+    CHECK(s->transact([&](store::Transaction& tx) {
         return tx.put(engine::kLastGoodKind, engine::kLastGoodKey,
                       engine::encode_kept_bundle(engine::canonical_game_root(root.string()),
                                                  {{"scripts/tools/ping.star", "def bundle_id(:\n"}}));
