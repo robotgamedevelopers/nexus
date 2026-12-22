@@ -11,6 +11,8 @@
 #include "app/broker/ssh_github.h"
 #include "tests/check.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -96,6 +98,7 @@ struct Bridge {
         JsonValue doc;
         std::string why;
         is_err = true;
+        if (std::getenv("FLEET_SECRETS_TEST_DEBUG") != nullptr) std::fprintf(stderr, "%s\n", reply.c_str());
         if (!parse_json(reply, doc, why)) return reply;
         const JsonValue* res = doc.find("result");
         if (!res) return reply;
