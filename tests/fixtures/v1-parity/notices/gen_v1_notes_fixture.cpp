@@ -1,7 +1,7 @@
-// Generates tests/fixtures/v1-parity/notices/notes.jsonl by running v1's own FriendNotes (main 01058c7a,
+// Generates tests/fixtures/v1-parity/notices/notes.jsonl by running v1's own FriendNotes (release v1.0.80,
 // src/sync/friend_notes.{h,cpp}) over synthetic scenarios: the expected outputs are what v1 says, never transcribed.
 //
-// Build against a v1 checkout (main 01058c7a), from its root:
+// Build against a v1 checkout (release v1.0.80, 6f6b54693; first run at main 01058c7a), from its root:
 //   c++ -std=c++20 -I src -I . tests/fixtures/v1-parity/notices/gen_v1_notes_fixture.cpp src/sync/friend_notes.cpp \
 //       -o /tmp/gen_v1_notes && /tmp/gen_v1_notes > notes.jsonl
 // friend_notes.cpp needs only friend_notes.h and the inline busSentLine of src/sync/bus_peer.h.

@@ -1,12 +1,13 @@
-"""Writes notify.jsonl and prompt.jsonl: v1 behaviour (main 01058c7a) that lives in the Hub and the drivers, so
-cannot be run standalone the way gen_v1_notes_fixture.cpp runs FriendNotes. Every string below is transcribed from
-the source lines cited on its case; synthetic names only. Run with `python3 -I make_v1_transcribed.py` in this
-directory."""
+"""Writes notify.jsonl and prompt.jsonl: v1 behaviour (release v1.0.80, 6f6b54693) that lives in the Hub and the
+drivers, so cannot be run standalone the way gen_v1_notes_fixture.cpp runs FriendNotes. Every string below is
+transcribed from the source lines cited on its case, which are main 01058c7a's (v1.0.73); the cited text is the same
+at v1.0.80 except the kind list, which gained stalled. Synthetic names only.
+Run with `python3 -I make_v1_transcribed.py` in this directory."""
 import json
 
 KINDS = ["working", "turn-ended", "session-broke", "off-duty", "stopped", "credits", "credits-low", "online",
          "account", "model", "goal", "compaction", "ai-added", "ai-removed", "restart", "delivery",
-         "wake-from-others", "blocked"]
+         "wake-from-others", "blocked", "stalled"]  # v1.0.80 src/sync/friend_notes.cpp:12-14 (stalled: 86902f63b)
 
 
 def shown(off):
