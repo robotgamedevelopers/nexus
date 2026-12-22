@@ -4476,20 +4476,6 @@ Status UnifiedServerEngine::restore_handover(const std::vector<std::uint8_t>& da
 // UnifiedWindowEngine
 // ---------------------------------------------------------------------------
 
-namespace {
-class AutoUnlockAuth final : public window::LockAuthenticator {
-public:
-    window::PlatformAuthKind kind() const noexcept override {
-        return window::PlatformAuthKind::AppleLocalAuthentication;
-    }
-    std::string method_label() const override { return "Touch ID"; }
-    void request(std::uint64_t attempt, Callback cb) override {
-        if (cb) cb(attempt, window::LockAnswer::Granted, "");
-    }
-    void cancel() override {}
-};
-}  // namespace
-
 static sync::TranscriptView transcript_view(const window::WindowShell& shell) {
     if (!shell.hide_mode()) return sync::TranscriptView::Full;
     return shell.hide_mode_config().peer_talk == window::PeerTalkMode::Fold
@@ -4500,7 +4486,8 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
     if (cfg_.fold_peer_talk) shell_.hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
-    shell_.set_authenticator(std::make_unique<AutoUnlockAuth>());
+    // The client lock is off (the desktop asks for no separate unlock), and the shell keeps its platform
+    // authenticator, which never grants by itself: no stand-in that grants every request is compiled in here.
     shell_.set_viewport(
         window::FormFactor::Desktop,
         static_cast<float>(cfg_.viewport_w) / cfg_.scale,
