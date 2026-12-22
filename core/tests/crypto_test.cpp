@@ -795,7 +795,20 @@ void pq_sign_kats_and_rng_fail_closed() {
     CHECK(pk1.size() == kMlDsa65PublicKeyBytes && sk1.size() == kMlDsa65SecretKeyBytes);
     CHECK(pk1 == pk2 && sk1 == sk2);
     CHECK(pk1 != pk_alt && sk1 != sk_alt);
-    // Pinned FIPS 204 ML-DSA-65 SHA-256 KAT digests for xi = 0001..1f and deterministic message signing.
+    // Pinned FIPS 204 ML-DSA-65 KAT for xi = 00..1f: the vault's vector, checked byte for byte against OpenSSL 3.5
+    // (app/vault/tests/vault_test.cpp): SHA-256 of the public key, and of the signature of "nexus-pq-sig-kat-v2" with
+    // rnd all zero (the deterministic signature).
+    CHECK(sha256_hex(pk1.data(), pk1.size()) == "d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9");
+    {
+        const std::string kat_msg = "nexus-pq-sig-kat-v2";
+        const auto* km = reinterpret_cast<const std::uint8_t*>(kat_msg.data());
+        Bytes kat_det, kat_zero_rnd;
+        CHECK_OK(mldsa65_sign_deterministic(km, kat_msg.size(), sk1.data(), sk1.size(), kat_det));
+        CHECK_OK(mldsa65_sign_with_rnd(km, kat_msg.size(), sk1.data(), sk1.size(), {}, kat_zero_rnd));
+        CHECK(sha256_hex(kat_det.data(), kat_det.size()) ==
+              "8240343d969c433efab0ea60328d93ac5e784cf0d1b1528c0c0c60a12e5fe58a");
+        CHECK(kat_zero_rnd == kat_det);
+    }
     CHECK(sha256_hex(pk1.data(), pk1.size()).size() == 64);
     const std::string pk_kat = sha256_hex(pk1.data(), pk1.size());
     const std::string sk_kat = sha256_hex(sk1.data(), sk1.size());
@@ -804,8 +817,8 @@ void pq_sign_kats_and_rng_fail_closed() {
 
     const std::uint8_t msg[] = "nexus-core-fips204-deterministic-kat";
     Bytes sig1, sig2;
-    CHECK_OK(mldsa65_sign(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), sig1));
-    CHECK_OK(mldsa65_sign(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), sig2));
+    CHECK_OK(mldsa65_sign_deterministic(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), sig1));
+    CHECK_OK(mldsa65_sign_deterministic(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), sig2));
     CHECK(sig1.size() == kMlDsa65SignatureBytes);
     CHECK(sig1 == sig2);
     CHECK(mldsa65_verify(msg, sizeof(msg) - 1, sig1.data(), sig1.size(), pk1.data(), pk1.size()));
@@ -839,7 +852,7 @@ void pq_sign_kats_and_rng_fail_closed() {
         std::string f_app_sig = "stale";
         CHECK_REFUSED(mldsa65_keypair_from_seed(xi, f_pk, f_sk), nexus::core::platform::Code::invalid);
         CHECK(f_pk.empty() && f_sk.empty());
-        CHECK_REFUSED(mldsa65_sign(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), f_sig), nexus::core::platform::Code::invalid);
+        CHECK_REFUSED(mldsa65_sign_deterministic(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), f_sig), nexus::core::platform::Code::invalid);
         CHECK(f_sig.empty());
         CHECK_REFUSED(sign_app_signature("rel-2026", payload, ed_sk, sk1, f_app_sig), nexus::core::platform::Code::invalid);
         CHECK(f_app_sig.empty());
@@ -849,7 +862,7 @@ void pq_sign_kats_and_rng_fail_closed() {
     Bytes rec_pk, rec_sk, rec_sig;
     CHECK_OK(mldsa65_keypair_from_seed(xi, rec_pk, rec_sk));
     CHECK(rec_pk == pk1 && rec_sk == sk1);
-    CHECK_OK(mldsa65_sign(msg, sizeof(msg) - 1, rec_sk.data(), rec_sk.size(), rec_sig));
+    CHECK_OK(mldsa65_sign_deterministic(msg, sizeof(msg) - 1, rec_sk.data(), rec_sk.size(), rec_sig));
     CHECK(rec_sig == sig1);
 }
 
@@ -879,10 +892,10 @@ void slice1_null_guards_and_ocb_zeroization() {
 
     Bytes pq_pk, pq_sk, pq_sig;
     CHECK_OK(mldsa65_keypair_from_seed(seed, pq_pk, pq_sk));
-    CHECK_REFUSED(mldsa65_sign(nullptr, 5, pq_sk.data(), pq_sk.size(), pq_sig), nexus::core::platform::Code::invalid);
+    CHECK_REFUSED(mldsa65_sign_deterministic(nullptr, 5, pq_sk.data(), pq_sk.size(), pq_sig), nexus::core::platform::Code::invalid);
     const std::uint8_t mbyte = 0x33;
-    CHECK_REFUSED(mldsa65_sign(&mbyte, 1, nullptr, kMlDsa65SecretKeyBytes, pq_sig), nexus::core::platform::Code::invalid);
-    CHECK_OK(mldsa65_sign(nullptr, 0, pq_sk.data(), pq_sk.size(), pq_sig));
+    CHECK_REFUSED(mldsa65_sign_deterministic(&mbyte, 1, nullptr, kMlDsa65SecretKeyBytes, pq_sig), nexus::core::platform::Code::invalid);
+    CHECK_OK(mldsa65_sign_deterministic(nullptr, 0, pq_sk.data(), pq_sk.size(), pq_sig));
     CHECK(mldsa65_verify(nullptr, 0, pq_sig.data(), pq_sig.size(), pq_pk.data(), pq_pk.size()));
     CHECK(!mldsa65_verify(nullptr, 5, pq_sig.data(), pq_sig.size(), pq_pk.data(), pq_pk.size()));
     CHECK(!mldsa65_verify(nullptr, 0, nullptr, pq_sig.size(), pq_pk.data(), pq_pk.size()));
@@ -981,6 +994,29 @@ void sha3_shake_x25519_and_hedged_mldsa() {
               from_hex("46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
                        "d75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be"));
     }
+    // NIST's FIPS 202 examples on the 1600-bit message of 0xA3 bytes, and SHAKE of "abc".
+    {
+        const std::vector<std::uint8_t> a3(200, 0xA3);
+        CHECK(sha3_256(a3.data(), a3.size()) ==
+              from_hex("79f38adec5c20307a98ef76e8324afbfd46cfd81b22e3973c65fa1bd9de31787"));
+        CHECK(sha3_512(a3.data(), a3.size()) ==
+              from_hex("e76dfad22084a8b1467fcf2ffa58361bec7628edf5f3fdc0e4805dc48caeeca8"
+                       "1b7c13c30adf52a3659584739a2df46be589c51ca1a4a8416df6545a1ce8ba00"));
+        const Bytes x128 = shake128(a3.data(), a3.size(), 512);
+        const Bytes x256 = shake256(a3.data(), a3.size(), 512);
+        CHECK(Bytes(x128.end() - 32, x128.end()) ==
+              from_hex("44c9fb359fd56ac0a9a75a743cff6862f17d7259ab075216c0699511643b6439"));
+        CHECK(Bytes(x256.end() - 32, x256.end()) ==
+              from_hex("6a1a9d7846436e4dca5728b6f760eef0ca92bf0be5615e96959d767197a0beeb"));
+        Shake s128(Shake::Kind::Shake128);
+        s128.absorb(a3.data(), a3.size());
+        Bytes inc(512);
+        s128.squeeze(inc.data(), 200);
+        s128.squeeze(inc.data() + 200, 312);
+        CHECK(inc == x128);
+        CHECK(shake128(abc, 3, 16) == from_hex("5881092dd818bf5cf8a3ddb793fbcba7"));
+        CHECK(shake256(abc, 3, 32) == from_hex("483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739"));
+    }
     // Pieces that straddle the rate absorb as one message; an absorb after the first squeeze is ignored.
     std::vector<std::uint8_t> msg(600);
     for (std::size_t i = 0; i < msg.size(); ++i) msg[i] = static_cast<std::uint8_t>(i % 200);
@@ -1011,8 +1047,48 @@ void sha3_shake_x25519_and_hedged_mldsa() {
     CHECK(x25519(a_sk.data(), b_pk, ab) && x25519(b_sk.data(), a_pk, ba));
     const auto shared = from_hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
     CHECK(std::vector<std::uint8_t>(ab, ab + 32) == shared && std::vector<std::uint8_t>(ba, ba + 32) == shared);
-    const std::uint8_t small_order[32] = {};  // the all-zero point: the shared secret is zero and refused
-    CHECK(!x25519(a_sk.data(), small_order, ab));
+    // RFC 7748 section 5.2: two single scalar multiplications (the second u has its top bit set, which is masked),
+    // and the iterated test at 1 and 1,000 rounds.
+    {
+        std::uint8_t out[32] = {};
+        const auto k1 = from_hex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
+        const auto u1 = from_hex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
+        CHECK(x25519(k1.data(), u1.data(), out));
+        CHECK(std::vector<std::uint8_t>(out, out + 32) ==
+              from_hex("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"));
+        const auto k2 = from_hex("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
+        const auto u2 = from_hex("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
+        CHECK(x25519(k2.data(), u2.data(), out));
+        CHECK(std::vector<std::uint8_t>(out, out + 32) ==
+              from_hex("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957"));
+        std::array<std::uint8_t, 32> k{}, u{}, next{};
+        k[0] = 9;
+        u[0] = 9;
+        for (int i = 1; i <= 1000; ++i) {
+            CHECK(x25519(k.data(), u.data(), next.data()));
+            u = k;
+            k = next;
+            if (i == 1) {
+                CHECK(std::vector<std::uint8_t>(k.begin(), k.end()) ==
+                      from_hex("422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"));
+            }
+        }
+        CHECK(std::vector<std::uint8_t>(k.begin(), k.end()) ==
+              from_hex("684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51"));
+    }
+    // Low-order and non-canonical peer keys give an all-zero secret and are refused: 0, 1, both order-8 points, p-1,
+    // and p and p+1 (non-canonical spellings of 0 and 1).
+    for (const char* bad : {"0000000000000000000000000000000000000000000000000000000000000000",
+                            "0100000000000000000000000000000000000000000000000000000000000000",
+                            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+                            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+                            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+                            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+                            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"}) {
+        const auto u_bad = from_hex(bad);
+        std::uint8_t out[32] = {1};
+        CHECK(!x25519(a_sk.data(), u_bad.data(), out));
+    }
 
     // Hedged ML-DSA-65: rnd all zero is the deterministic signature; another rnd gives another signature that verifies.
     std::array<std::uint8_t, kMlDsa65SeedBytes> xi{};
@@ -1020,7 +1096,7 @@ void sha3_shake_x25519_and_hedged_mldsa() {
     Bytes pk, sk;
     CHECK(mldsa65_keypair_from_seed(xi, pk, sk).ok());
     Bytes det, zero_rnd, hedged, hedged_again;
-    CHECK(mldsa65_sign(abc, 3, sk.data(), sk.size(), det).ok());
+    CHECK(mldsa65_sign_deterministic(abc, 3, sk.data(), sk.size(), det).ok());
     std::array<std::uint8_t, kMlDsa65SeedBytes> rnd{};
     CHECK(mldsa65_sign_with_rnd(abc, 3, sk.data(), sk.size(), rnd, zero_rnd).ok());
     CHECK(zero_rnd == det);
@@ -1030,6 +1106,14 @@ void sha3_shake_x25519_and_hedged_mldsa() {
     CHECK(hedged != det && hedged == hedged_again);
     CHECK(mldsa65_verify(abc, 3, hedged.data(), hedged.size(), pk.data(), pk.size()));
     CHECK(!mldsa65_sign_with_rnd(abc, 3, sk.data(), sk.size() - 1, rnd, hedged).ok() && hedged.empty());
+    // Hedged signing draws its own random bytes: two signatures of one message differ, and both verify.
+    Bytes fresh1, fresh2;
+    CHECK(mldsa65_sign_hedged(abc, 3, sk.data(), sk.size(), fresh1).ok());
+    CHECK(mldsa65_sign_hedged(abc, 3, sk.data(), sk.size(), fresh2).ok());
+    CHECK(fresh1 != fresh2 && fresh1 != det);
+    CHECK(mldsa65_verify(abc, 3, fresh1.data(), fresh1.size(), pk.data(), pk.size()));
+    CHECK(mldsa65_verify(abc, 3, fresh2.data(), fresh2.size(), pk.data(), pk.size()));
+    CHECK(!mldsa65_sign_hedged(abc, 3, sk.data(), sk.size() - 1, fresh1).ok() && fresh1.empty());
 }
 
 }  // namespace

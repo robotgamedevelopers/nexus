@@ -316,11 +316,29 @@ ScopedPqRngFault::~ScopedPqRngFault() { g_pq_rng.fault = PqRngFault::None; }
 
 }  // namespace internal
 
+namespace {
+// PQClean's ML-DSA-65 keygen and sign leave the secret polynomials (s1, s2, t0), the key, rnd and rho' in their stack
+// frames. After each call, the same depth of stack is overwritten with zeros, so they do not outlive the call. 128 KiB
+// is above the deepest of the two frames (about 70 KiB for signing).
+constexpr std::size_t kPqStackScrubBytes = std::size_t(128) << 10;
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+void scrub_pq_stack() noexcept {
+    std::uint8_t burn[kPqStackScrubBytes];
+    ::crypto_wipe(burn, sizeof burn);
+}
+}  // namespace
+
 platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi, Bytes& pk_out, Bytes& sk_out) {
     pk_out.assign(kMlDsa65PublicKeyBytes, 0);
     sk_out.assign(kMlDsa65SecretKeyBytes, 0);
     internal::ScopedPqRngMode rng(internal::PqRngMode::SeededKeygen32, xi.data());
-    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk_out.data(), sk_out.data()) != 0 || !rng.ok(1)) {
+    const bool made = ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk_out.data(), sk_out.data()) == 0;
+    scrub_pq_stack();
+    if (!made || !rng.ok(1)) {
         ::crypto_wipe(sk_out.data(), sk_out.size()); sk_out.clear();
         ::crypto_wipe(pk_out.data(), pk_out.size()); pk_out.clear();
         return {Code::invalid, 0, "mldsa65_keypair_from_seed failed"};
@@ -328,12 +346,14 @@ platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa
     return Status{};
 }
 
-platform::Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out) {
+platform::Status mldsa65_sign_deterministic(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out) {
     if ((msg == nullptr && msg_len > 0) || sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) { sig_out.clear(); return {Code::invalid, 0, "invalid ML-DSA-65 sign input"}; }
     static constexpr std::uint8_t kEmpty = 0; sig_out.assign(kMlDsa65SignatureBytes, 0); std::size_t siglen = 0;
     internal::ScopedPqRngMode rng(internal::PqRngMode::DeterministicSign32, nullptr);
-    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) != 0 || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
-        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign failed"};
+    const bool signed_ok = ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) == 0;
+    scrub_pq_stack();
+    if (!signed_ok || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
+        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign_deterministic failed"};
     }
     return Status{};
 }
@@ -344,10 +364,24 @@ platform::Status mldsa65_sign_with_rnd(const std::uint8_t* msg, std::size_t msg_
     static constexpr std::uint8_t kEmpty = 0; sig_out.assign(kMlDsa65SignatureBytes, 0); std::size_t siglen = 0;
     // The one-draw seed mode (as keygen uses it): signing draws its 32 random bytes exactly once, and gets rnd.
     internal::ScopedPqRngMode rng(internal::PqRngMode::SeededKeygen32, rnd.data());
-    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) != 0 || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
+    const bool signed_ok = ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) == 0;
+    scrub_pq_stack();
+    if (!signed_ok || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
         ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign_with_rnd failed"};
     }
     return Status{};
+}
+
+platform::Status mldsa65_sign_hedged(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk,
+                                     std::size_t sk_len, Bytes& sig_out) {
+    std::array<std::uint8_t, kMlDsa65SeedBytes> rnd{};
+    if (const platform::Status rs = platform::random_bytes(rnd.data(), rnd.size()); !rs.ok()) {
+        ::crypto_wipe(rnd.data(), rnd.size()); sig_out.clear();
+        return {Code::os, rs.os_error, "mldsa65_sign_hedged: no random bytes: " + rs.what};
+    }
+    const platform::Status s = mldsa65_sign_with_rnd(msg, msg_len, sk, sk_len, rnd, sig_out);
+    ::crypto_wipe(rnd.data(), rnd.size());
+    return s;
 }
 bool mldsa65_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sig, std::size_t sig_len,
                     const std::uint8_t* pk, std::size_t pk_len) {
@@ -454,7 +488,7 @@ platform::Status sign_app_signature(std::string_view key_id, const Bytes& payloa
     if (!valid_key_id(key_id)) return {Code::invalid, 0, "sign_app_signature: invalid key_id"};
     const Bytes ed_sig = ed25519_sign(payload.data(), payload.size(), ed_sk);
     Bytes pq_sig;
-    platform::Status s = mldsa65_sign(payload.data(), payload.size(), mldsa_sk.data(), mldsa_sk.size(), pq_sig);
+    platform::Status s = mldsa65_sign_deterministic(payload.data(), payload.size(), mldsa_sk.data(), mldsa_sk.size(), pq_sig);
     if (!s.ok()) return s;
     out_sig = "NXSIG1 " + std::string(key_id) + " " + bytes_to_hex(ed_sig.data(), ed_sig.size()) + " " + bytes_to_hex(pq_sig.data(), pq_sig.size());
     return Status{};
