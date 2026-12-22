@@ -40,9 +40,10 @@ foreach(case IN LISTS app_drivers_limits_credits_cases)
     set_tests_properties(app_drivers_limits_${case} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
 
-# case, then why v2 does not meet v1 there today (file and line on v2 at the head these tests were written on).
+# case, then why v2 does not meet v1 there today (file and line on v2 at the head these tests were written on). A
+# reason holds no semicolon: CMake would cut the entry there.
 set(app_drivers_limits_credits_expected_fail
-    "claude_rejected_event_alone_is_no_limit|a rejected rate_limit_event is a usage limit at once (adapters.cpp:2463-2474), not only when the turn then fails; the engine's credits tests put Claude out of credits that way, so they move with it")
+    "claude_rejected_event_alone_is_no_limit|a rejected rate_limit_event is a usage limit at once (adapters.cpp:2463-2474), not only when the turn then fails, and the engine's credits tests put Claude out of credits that way, so they move with it")
 
 foreach(entry IN LISTS app_drivers_limits_credits_expected_fail)
     string(FIND "${entry}" "|" bar)
