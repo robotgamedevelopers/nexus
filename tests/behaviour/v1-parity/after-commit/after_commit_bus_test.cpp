@@ -159,8 +159,12 @@ void bus2_failed_file_move_leaves_the_note() {
     // stages the files and the second is the note (board_post). From then on every write fails, so the move and the
     // undo that follows it are both refused.
     int renames = 0;
-    fs.set_step_observer([&fs, &renames](const char* what, const std::string&) {
-        if (std::string(what) == "rename" && ++renames == 2) fs.fail_next_write(1000);
+    bool fault_armed = false;
+    fs.set_step_observer([&fs, &renames, &fault_armed](const char* what, const std::string&) {
+        if (std::string(what) == "rename" && ++renames == 2) {
+            fs.fail_next_write(1000);
+            fault_armed = true;
+        }
     });
 
     std::string id;
@@ -168,6 +172,8 @@ void bus2_failed_file_move_leaves_the_note() {
     const bool posted = host.post("ada", "", "plan for the week",
                                   {broker::BoardUpload{"notes.txt", "hello"}}, id, why);
     fs.set_step_observer({});
+    after_commit::require(fault_armed && st->failed(), "BUS-2",
+                          "the injected write fault never fired inside post() (renames=" + std::to_string(renames) + ")");
 
     bus::BusState state;
     after_commit::require(b.snapshot_checked(state).ok, "BUS-2", "bus state readable after post");
