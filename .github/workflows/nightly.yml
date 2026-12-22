@@ -35,8 +35,8 @@ permissions:
   contents: read
 
 # A GitHub group holds one waiting run and a newer one cancels it, so each run has a group of its own (its run id): it
-# never replaces another. What bounds the load is the nightly runners themselves: each runs one job at a time, so runs that overlap
-# queue job by job on them, and each job keeps its runner's own build directory.
+# never replaces another. What bounds the load is the nightly runners themselves: each runs one job at a time, so runs
+# that overlap queue job by job on them, and each job keeps its runner's own build directory.
 concurrency:
   group: ${{ format('nightly-{0}-{1}', github.event_name, github.run_id) }}
   cancel-in-progress: false
@@ -591,9 +591,8 @@ jobs:
   # WSL2 runners, through WSL interop, which starts it on Windows as the user whose WSL2 distribution that is. It cannot
   # run in the windows job: those runners run as NETWORK SERVICE, which has no WSL2 distribution.
   wsl2-terminal:
-    needs: nightly-marker
+    needs: [nightly-marker, windows-wsl2-test]
     if: needs.nightly-marker.outputs.nightly != 'true' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-terminal '))
-    needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
     steps:
@@ -630,9 +629,8 @@ jobs:
   # under /tmp (--local, no ssh) and keeps mosh's session to it; the test ensures ada's session, sends a prompt and
   # reads it and ada's reply back from the server's state, then queues six and finds each once.
   wsl2-link:
-    needs: nightly-marker
+    needs: [nightly-marker, windows-wsl2-test]
     if: needs.nightly-marker.outputs.nightly != 'true' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-link '))
-    needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
     env:
