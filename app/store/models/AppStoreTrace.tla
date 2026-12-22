@@ -7,9 +7,9 @@ VARIABLE cursor
 allVars == <<cursor, vars>>
 
 Step(r) ==
-    CASE r.op = "lock"           -> AcquireLock(r.p)
-      [] r.op = "unlock"         -> ReleaseLock(r.p)
-      [] r.op = "open"           -> OpenStore(r.p)
+    CASE r.op = "lock"           -> AcquireLock(r.p) /\ UNCHANGED ghosts
+      [] r.op = "unlock"         -> ReleaseLock(r.p) /\ UNCHANGED ghosts
+      [] r.op = "open"           -> OpenStore(r.p) /\ UNCHANGED ghosts
       [] r.op = "begin"          -> /\ openProc = r.p
                                     /\ ~failed
                                     /\ ~pendingTx.present
@@ -19,15 +19,19 @@ Step(r) ==
                                     /\ watches' = IF r.watchEarly
                                                   THEN Append(watches, [seq |-> r.seq, ops |-> r.ops, durableWhenFired |-> (r.seq \in DurableSeqs)])
                                                   ELSE watches
+                                    /\ told' = NoTold
+                                    /\ UNCHANGED servedStale
                                     /\ UNCHANGED <<lockHolder, openProc, failed, refused, diskCorrupted, openedWithMidCorrupt, memState, memHistory,
                                                  logDur, snapTmp, snapDur, acked, truthTx, crashes, compactions>>
-      [] r.op = "sync"           -> SyncLog(r.p)
-      [] r.op = "syncfail"       -> SyncFail(r.p)
-      [] r.op = "compact_write"  -> CompactWriteSnap(r.p)
-      [] r.op = "compact_rename" -> CompactRenameSnap(r.p)
-      [] r.op = "compact_swap"   -> CompactSwapLog(r.p)
-      [] r.op = "crash"          -> IF r.torn THEN CrashTornTail ELSE CrashClean
-      [] r.op = "midcorrupt"     -> InjectMidCorrupt
+      [] r.op = "sync"           -> CommitOk(r.p)
+      \* The code's own answer (r.told) must be what the model tells for that outcome.
+      [] r.op = "syncfail"       -> CommitFailed(r.p) /\ told'.out = r.told
+      [] r.op = "syncuncertain"  -> CommitUncertain(r.p) /\ told'.out = r.told
+      [] r.op = "compact_write"  -> CompactWriteSnap(r.p) /\ UNCHANGED ghosts
+      [] r.op = "compact_rename" -> CompactRenameSnap(r.p) /\ UNCHANGED ghosts
+      [] r.op = "compact_swap"   -> CompactSwapLog(r.p) /\ UNCHANGED ghosts
+      [] r.op = "crash"          -> (IF r.torn THEN CrashTornTail ELSE CrashClean) /\ UNCHANGED ghosts
+      [] r.op = "midcorrupt"     -> InjectMidCorrupt /\ UNCHANGED ghosts
       [] OTHER                   -> FALSE
 
 TraceInit == Init /\ cursor = 1

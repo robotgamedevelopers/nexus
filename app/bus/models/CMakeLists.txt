@@ -45,6 +45,8 @@ app_bus_tlc(app_bus_tlc_migratedrop AppBus witnesses/WAppBusMigrateDrop.cfg inva
 # its id is open without them.
 app_bus_tlc(app_bus_tlc_finishforget AppBus witnesses/WAppBusFinishForget.cfg invariant PROPERTY OneTurnPerMessage)
 app_bus_tlc(app_bus_tlc_postbeforefiles AppBus witnesses/WAppBusPostBeforeFiles.cfg invariant PROPERTY OpenNoteHasFiles)
+# Row 3.8 (BUS-9): a send whose commit is uncertain told refused, as before; the resend would duplicate it.
+app_bus_tlc(app_bus_tlc_uncertainasrefused AppBus witnesses/WAppBusUncertainAsRefused.cfg invariant PROPERTY RefusedMeansAbsent)
 
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_trace_${seed} AppBusTrace AppBusTrace.cfg pass

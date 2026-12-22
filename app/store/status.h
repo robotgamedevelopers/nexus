@@ -12,9 +12,12 @@ namespace nexus::app::store {
 //   Failed    disk I/O failure or unrecoverable mid-log/snapshot corruption; fails loudly with cause & recovery.
 //   Busy      another live writer holds the exclusive OS directory/file lock.
 //   Conflict  optimistic version check (expect_version / put_if_version / erase_if_version) did not match.
+//   Uncertain a commit failed after its batch reached the log (the final directory sync, or the trim of an unsynced
+//             tail, failed): the batch may or may not be durable. Like Failed, the store refuses every later write
+//             until it is reopened; the reopen's recovery decides the outcome. Never treat it as "nothing written".
 class [[nodiscard]] Status {
 public:
-    enum class Code { Ok, Refused, NotFound, Failed, Busy, Conflict };
+    enum class Code { Ok, Refused, NotFound, Failed, Busy, Conflict, Uncertain };
 
     Status() = default;
     static Status ok() { return Status(); }
@@ -23,6 +26,7 @@ public:
     static Status failed(std::string why) { return Status(Code::Failed, std::move(why)); }
     static Status busy(std::string why) { return Status(Code::Busy, std::move(why)); }
     static Status conflict(std::string why) { return Status(Code::Conflict, std::move(why)); }
+    static Status uncertain(std::string why) { return Status(Code::Uncertain, std::move(why)); }
 
     bool is_ok() const { return code_ == Code::Ok; }
     Code code() const { return code_; }
@@ -48,6 +52,8 @@ inline const char* code_name(Status::Code code) {
         return "busy";
     case Status::Code::Conflict:
         return "conflict";
+    case Status::Code::Uncertain:
+        return "uncertain";
     }
     return "unknown";
 }

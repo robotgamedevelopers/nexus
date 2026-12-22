@@ -57,7 +57,13 @@ public:
         return s;
     }
     Status remove(const std::string& path) override { return inner_.remove(path); }
-    Status sync_dir(const std::string& dir) override { return inner_.sync_dir(dir); }
+    Status sync_dir(const std::string& dir) override {
+        if (fail_sync_dir_) return Status::failed("walk: injected directory sync failure");
+        return inner_.sync_dir(dir);
+    }
+    // Row 3.8 (ENG-4): the commit's floor publish fails at its directory sync (store_test.cpp DirectorySync stage),
+    // so the batch is in the synced log and the commit's outcome is uncertain.
+    void fail_sync_dir(bool on) { fail_sync_dir_ = on; }
 
     Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
                        std::uint64_t* size_out) override {
@@ -112,6 +118,7 @@ private:
 
     MemFs& inner_;
     int crash_kind_ = 0;
+    bool fail_sync_dir_ = false;
     MemFs::CrashPlan crash_plan_;
     bool crashed_ = false;
 };
@@ -148,7 +155,8 @@ struct TraceWriter {
     void push(const std::string& op, const std::string& p, bool observed, std::uint64_t mem_seq,
               const std::string& st, const std::string& open_p, bool refused, const std::string& lock_p,
               std::size_t watch_count, std::uint64_t seq = 0, const std::string& ops = "[k1 |-> -1, k2 |-> -1]",
-              int min_maj = 1, int minor = 0, bool watch_early = false, bool torn = false) {
+              int min_maj = 1, int minor = 0, bool watch_early = false, bool torn = false,
+              const std::string& told = "none") {
         std::ostringstream os;
         os << "[op |-> \"" << op << "\", "
            << "p |-> \"" << p << "\", "
@@ -164,7 +172,8 @@ struct TraceWriter {
            << "minMaj |-> " << min_maj << ", "
            << "minor |-> " << minor << ", "
            << "watchEarly |-> " << (watch_early ? "TRUE" : "FALSE") << ", "
-           << "torn |-> " << (torn ? "TRUE" : "FALSE") << "]";
+           << "torn |-> " << (torn ? "TRUE" : "FALSE") << ", "
+           << "told |-> \"" << told << "\"]";
         records.push_back(os.str());
     }
 };
@@ -274,6 +283,7 @@ int main(int argc, char** argv) {
             const std::string ops_s = ops_record(v1, v2);
             const bool do_torn_crash = (choice < 8) && faulty.empty();
             const bool do_sync_fail = (!do_torn_crash && choice >= 8 && choice < 13 && faulty.empty());
+            const bool do_dir_fail = (choice >= 13 && choice < 17 && faulty.empty());
 
             if (do_torn_crash) {
                 MemFs::CrashPlan plan;
@@ -285,6 +295,8 @@ int main(int argc, char** argv) {
             } else if (do_sync_fail) {
                 mem.fail_next_sync(1);
                 wfs.on_sync_fail = [&]() {};
+            } else if (do_dir_fail) {
+                wfs.fail_sync_dir(true);
             }
 
             // Record begin before sync
@@ -300,7 +312,12 @@ int main(int argc, char** argv) {
 
             Status cs = tx->commit();
             wfs.clear_crash();
+            wfs.fail_sync_dir(false);
             mem.clear_faults();
+            // What the code told its caller, checked by AppStoreTrace against what the model tells for the outcome.
+            const std::string told = cs.code() == Status::Code::Uncertain ? "uncertain"
+                                     : cs.is_ok()                         ? "ok"
+                                                                          : "failed";
 
             if (wfs.crashed_this_op()) {
                 wfs.reset_crashed();
@@ -311,10 +328,15 @@ int main(int argc, char** argv) {
                 open_p = "none";
                 tw.push("crash", "none", true, 0, empty_state, "none", false, "none", watches_seen,
                         0, "[k1 |-> -1, k2 |-> -1]", 1, 0, false, true);
+            } else if (!cs.is_ok() && do_dir_fail) {
+                // SyncUncertain: the batch is in the synced log, the store failed, memory does not have it yet
+                tw.push("syncuncertain", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
+                        watches_seen, 0, "[k1 |-> -1, k2 |-> -1]", 1, 0, false, false, told);
+                close_proc();
             } else if (!cs.is_ok()) {
                 // SyncFail: store failed in-memory, log trimmed to durable bytes
                 tw.push("syncfail", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
-                        watches_seen);
+                        watches_seen, 0, "[k1 |-> -1, k2 |-> -1]", 1, 0, false, false, told);
                 close_proc();
             } else {
                 tw.push("sync", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,

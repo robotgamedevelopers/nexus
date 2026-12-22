@@ -12,13 +12,16 @@
 (* answer and records it later (RecordFinishSet), so the tab is not held  *)
 (* and the message is never given twice. A board note and its files are  *)
 (* one commit (BoardPost), never a note without its files.                *)
+(* Row 3.8 (BUS-9): a send whose store commit has an uncertain outcome     *)
+(* (SendUncertain) is durable yet not told Ok; the sender is told it is    *)
+(* uncertain, never refused, so it does not send the message again.       *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs, FinishFaults
 
 Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop",
-          "finishforget", "postbeforefiles"}
+          "finishforget", "postbeforefiles", "uncertainasrefused"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
@@ -53,13 +56,15 @@ VARIABLES
     lostOnMigrate,          \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
     unrecorded,             \* SUBSET 1..MaxMsgs: taken, answered by the driver, finish not committed
                             \* (BusEngine::unrecorded_finishes_, memory only)
-    noteFiles               \* [BoardNotes -> BOOLEAN]: the note's files are stored under its id
+    noteFiles,              \* [BoardNotes -> BOOLEAN]: the note's files are stored under its id
+    refusedTold             \* ghost [1..MaxMsgs -> BOOLEAN]: the sender of m was told its send was refused
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed, legacyBlob, lostOnMigrate, unrecorded, noteFiles>>
-tabVars == <<archived, closed, legacyBlob, lostOnMigrate>>
-migVars == <<legacyBlob, lostOnMigrate>>
+          archived, closed, legacyBlob, lostOnMigrate, unrecorded, noteFiles, refusedTold>>
+\* refusedTold rides in both groups: only SendUncertain and MigrateLegacy name it apart.
+tabVars == <<archived, closed, legacyBlob, lostOnMigrate, refusedTold>>
+migVars == <<legacyBlob, lostOnMigrate, refusedTold>>
 afterVars == <<unrecorded, noteFiles>>
 
 TypeOK ==
@@ -82,6 +87,7 @@ TypeOK ==
     /\ lostOnMigrate \in BOOLEAN
     /\ unrecorded \subseteq 1..MaxMsgs
     /\ noteFiles \in [BoardNotes -> BOOLEAN]
+    /\ refusedTold \in [1..MaxMsgs -> BOOLEAN]
 
 Init ==
     /\ duty = [a \in AIs |-> "on"]
@@ -104,6 +110,7 @@ Init ==
     /\ lostOnMigrate = FALSE
     /\ unrecorded = {}
     /\ noteFiles = [n \in BoardNotes |-> FALSE]
+    /\ refusedTold = [m \in 1..MaxMsgs |-> FALSE]
 
 SendClean(s) ==
     /\ msgCount < MaxMsgs
@@ -127,6 +134,25 @@ SendSecret(s) ==
           /\ msgState' = [msgState EXCEPT ![m] = "queued"]
           /\ msgClean' = [msgClean EXCEPT ![m] = FALSE]
     /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
+                 midTurnDeliveredAvail, deliveredWhileOff>>
+
+\* The send's commit reached the store's synced log and its final directory sync failed (store Uncertain): the
+\* message is durable, but the sender is not told Ok. It is told the outcome is uncertain, with the id the message
+\* has (A2StoreBusBackend answers store_uncertain, BusEngine::send stage Unknown), and the engine fails stop; the
+\* restart (Crash) reopens the store, where the message is. Mode "uncertainasrefused" is the reversed witness: told
+\* refused, as before row 3.8, so the sender sends it again and the AI gets it twice.
+SendUncertain(s) ==
+    /\ msgCount < MaxMsgs
+    /\ LET m == msgCount + 1
+           st == IF duty[Owner[s]] = "off" THEN "held" ELSE "queued"
+       IN /\ msgCount' = m
+          /\ msgTo' = [msgTo EXCEPT ![m] = s]
+          /\ msgState' = [msgState EXCEPT ![m] = st]
+          /\ msgClean' = [msgClean EXCEPT ![m] = TRUE]
+          /\ refusedTold' = [refusedTold EXCEPT ![m] = (Mode = "uncertainasrefused")]
+    /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
                  midTurnDeliveredAvail, deliveredWhileOff>>
@@ -386,7 +412,7 @@ MigrateLegacy ==
             /\ lostOnMigrate' = TRUE
        ELSE /\ msgState' = msgState
             /\ lostOnMigrate' = lostOnMigrate
-    /\ UNCHANGED <<archived, closed>>
+    /\ UNCHANGED <<archived, closed, refusedTold>>
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
@@ -394,7 +420,7 @@ MigrateLegacy ==
 Stutter == UNCHANGED vars
 
 Next ==
-    \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
+    \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ SendUncertain(s) \/ HumanPrompt(s) \/ EndTurn(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
                               \/ FinishFails(m) \/ RecordFinish(m)
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
@@ -419,5 +445,7 @@ ArchivedStaysArchived == \A t \in closed : archived[t]
 NoMessageLostOnMigrate == ~lostOnMigrate
 \* Row 3.8: an open note on the board has its files.
 OpenNoteHasFiles == \A n \in BoardNotes : boardOpen[n] => noteFiles[n]
+\* A sender told its send was refused has no message in the store: a resend cannot make it twice.
+RefusedMeansAbsent == \A m \in 1..MaxMsgs : refusedTold[m] => msgState[m] = "unused"
 
 =============================================================================

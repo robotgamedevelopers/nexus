@@ -111,6 +111,13 @@ struct KeyedDelta {
     bool delete_legacy = false;
 };
 
+// A backend's commit codes for a store that can no longer write (row 3.8, ENG-4 / BUS-9). kStoreUncertain: the
+// commit failed after its batch reached the log, so it may or may not be durable; the store must be reopened (a
+// server restart) to learn which, and a caller must not take it as "nothing written". kStoreFailed: the store
+// refuses every write until it is reopened; nothing of this commit was written.
+inline constexpr const char kStoreUncertain[] = "store_uncertain";
+inline constexpr const char kStoreFailed[] = "store_failed";
+
 // A2 boundary: compare-and-swap versioned store persistence.
 class StoreBackend {
 public:
