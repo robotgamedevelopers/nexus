@@ -155,7 +155,9 @@ void CommittedDefinitionLoader::advance(const std::string& session_id) {
             landed(session_id, generation, std::move(args), std::move(r));
         });
     if (!submitted.ok()) {
+        // Never out: `runs` counts the runs that went out.
         load.in_flight = false;
+        --load.runs;
         finish(session_id, load,
                drivers::Status::refused(load.def.ai_name + "'s home checkout could not be read in its wall: " +
                                         submitted.what),

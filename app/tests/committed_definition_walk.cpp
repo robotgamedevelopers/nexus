@@ -145,6 +145,12 @@ int main(int argc, char** argv) {
     int idle = 0;
     while (static_cast<int>(records.size()) < args.steps + 1 && idle < 1000) {
         const std::size_t had = records.size();
+        if (args.faulty == "disabled-step" && !fault_reached && records.size() == 4) {
+            // A landing for a run that was never made: the model has no such step.
+            fault_reached = true;
+            emit("land", 0, kMaxGen + 1, "finish");
+            continue;
+        }
         const unsigned pick = rnd.below(10);
         const int s = static_cast<int>(rnd.below(kSessions));
         const auto v = loader->view(kIds[s]);
@@ -178,9 +184,6 @@ int main(int argc, char** argv) {
                 ++finishes[ls];
             }
             emit("land", ls, lg, submitted ? "submit" : "finish");
-        } else if (args.faulty == "disabled-step" && !fault_reached && next_gen > 1) {
-            fault_reached = true;
-            emit("land", s, next_gen + 5, "finish");
         }
         idle = records.size() == had ? idle + 1 : 0;
     }
