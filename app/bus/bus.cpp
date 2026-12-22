@@ -1524,9 +1524,10 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     break;
                 }
                 if (m.to_session == session_id &&
-                    (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed) &&
+                    (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed ||
+                     (m.stage == MessageStage::Unknown && !m.unknown_told_to_ai)) &&
                     !(fast_turn_open && m.from_timer)) {
-                    any_for_sess = true;
+                    any_for_sess = true;  // row 2.10: an untold unknown is told without new mail
                 }
             }
             if (!any_held) {
