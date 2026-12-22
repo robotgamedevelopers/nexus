@@ -3,6 +3,7 @@
 // network. Linked against nexus_app_drivers as shipped (not the Mock-for-anyone test variant).
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -143,24 +144,23 @@ void test_restart_stops_then_starts_only_its_ai() {
     std::string notice;
     CHECK(r.mgr->submit_user_command("ada", "  /restart ", &notice).is_ok());
 
-    // The stop path ran on ada's old driver (its queue dropped, as /stop drops it); bo was sent no stop. ada's turn
-    // is open, so its driver ends at that turn's end or the stop's deadline: here the driver never ends it.
+    // The stop path ran on ada's old driver (its queue dropped, as /stop drops it); bo was sent no stop.
+    // The open turn does not delay the restart: ada's driver and its children end now, and a fresh one is up.
     CHECK(r.stop_written_while(2));
     CHECK(r.stops_written() == 1);
     CHECK(r.mgr->session("ada")->queue.empty());
-    CHECK(r.host.spawned_specs().size() == 2);
-    CHECK(notice == "Restarting ada's driver: waiting for open turns to stop before starting replacements "
-                    "on the drivers file and its launcher's files as they are now, resuming this conversation. "
-                    "As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.");
-    CHECK(r.mgr->poll_session("ada", 0, 1000).is_ok());
-    CHECK(r.host.spawned_specs().size() == 2);
-    CHECK(r.mgr->poll_session("ada", 0, 10999).is_ok());
-    CHECK(r.host.spawned_specs().size() == 2);
-    CHECK(r.mgr->poll_session("ada", 0, 11000).is_ok());
+    CHECK(notice == "Restarting ada's driver: the work that ran is stopped and its driver ends with its child agents, "
+                    "then it starts again on the drivers file and its launcher's files as they are now, resuming this "
+                    "conversation. As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.");
     bool cut = false;
     for (const auto& t : r.mgr->session("ada")->transcript)
-        cut = cut || t.text == "This turn was ended by the restart: its driver did not stop it within 10 s.";
+        cut = cut || t.text == "This turn was ended by the restart: its driver was ended with its child agents before the turn's end.";
     CHECK(cut);
+    CHECK(r.mgr->poll_session("ada", 0, 11000).is_ok());
+    CHECK(!std::any_of(r.mgr->session("ada")->transcript.begin(), r.mgr->session("ada")->transcript.end(),
+                       [](const SessionSnapshot::TranscriptItem& t) {
+                           return t.text.find("within 10 s") != std::string::npos;
+                       }));
     // A fresh driver for ada, ready: alive, not down, no turn open, nothing owed for a cut the person asked for.
     CHECK(r.host.spawned_specs().size() == 3);
     const SessionSnapshot* ada = r.mgr->session("ada");

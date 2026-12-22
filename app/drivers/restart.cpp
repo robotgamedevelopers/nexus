@@ -1,18 +1,16 @@
-// /restart: the restart of one AI, on the server (v1 #2018, rowan/restart-on-1903 @ ede2c0499: Drivers::restartAnswer,
-// restartAsk, Supervisor::restart, restartCut, exited; Glenn, 2026-12-11: "Restart should restart. It takes priority." /
-// "Just. Restart." / "you should probably implicitly /stop before you restart" / "both should clear everything";
-// 2026-12-12: "restart is only meant to restart that AI that is driving the session", "blank slate").
+// /restart: the person's /stop path itself (blank_slate, the call /stop makes), then a fresh driver.
+// Glenn: never refused, never waits for an open turn, asks no confirmation. Mid-turn it stops the work and ends
+// the driver with its children. Peer mail to a stopped AI stays held (origin/main 66e16fe09, kStopHoldsPeerMail).
+// An admin restart leaves a stop the person already made (origin/main 5428802e3, Drivers::adminRestart).
 //
 // For every session of the AI (never another AI's):
-//   1. the person's stop: blank_slate, the very call /stop makes (app/common/stop_rule.h), so whatever /stop clears a
-//      restart clears too and the two cannot drift;
-//   2. the old driver ends: at once with no turn open (its sub-agents with it); with a turn open, at that turn's end
-//      after the stop, or at the driver's exit, or past the stop's deadline (10 s, v1 Timing::stop), the turn then cut
+//   1. blank_slate, so whatever /stop clears a restart clears too and the two cannot drift;
+//   2. the old driver ends now, with its child agents, even when a turn is open. That turn is cut in the session
 //      with the restart named. Never shown as a crash and owed no RETURNED: the person asked for it;
-//   3. a fresh driver starts on the same vendor session (the context is the one thing kept). The person's restart lifts
-//      a sign-in hold; another's keeps it. The AI is told at its next prompt what of its old driver's background work
-//      ended (v1 endedWorkBlock), and nothing else.
-// Nothing in it refuses or asks. The answer, in v1's words, says what it did; a failed start is said there.
+//   3. a fresh driver starts on the same vendor session (the context is the one thing kept). The person's restart
+//      lifts a sign-in hold; another's keeps it. The AI is told at its next prompt what of its old driver's
+//      background work ended, and nothing else.
+// Nothing in it refuses or asks. The answer says what it did; a failed start is said there.
 #include "sessions.h"
 
 #include <ctime>
@@ -54,23 +52,26 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
     const std::uint64_t now = last_now_ms_;
     const std::string name = me->second.snap.config.ai_name;
 
-    // Every session of the AI (v1 liveSessionsOf), and what ran in them before the stop (v1 restartAnswer's busy/alive).
+    // Every session of the AI (v1 liveSessionsOf). A turn that is open is stopped and the driver ends now:
+    // /restart does not wait for that turn, for its done, or for the stop's deadline.
     std::vector<std::string> sids;
-    bool busy = false;
+    bool saw_open_turn = false;
     bool alive = false;
     for (const auto& [sid, rt] : sessions_) {
         if (rt.snap.config.ai_name != name) continue;
         sids.push_back(sid);
-        busy = busy || rt.snap.open_turn != 0 || rt.snap.child_count != 0;
         alive = alive || (rt.snap.driver_alive && rt.proc != nullptr);
     }
 
     std::vector<std::string> failed;
-    bool pending = false;
+    bool stayed_stopped = false;
     for (const std::string& sid : sids) {
         Runtime& rt = sessions_.find(sid)->second;
+        const bool already_stopped = rt.snap.stopped_by_person;
+        const bool open_live = rt.snap.open_turn != 0 && rt.proc != nullptr && rt.snap.driver_alive;
+        saw_open_turn = saw_open_turn || open_live;
         std::string why;
-        // Only the person's own restart lifts a hold for a sign-in (v1 Supervisor::restart keepSignIn, re-8ef092a8).
+        // Only the person's own restart lifts a hold for a sign-in (v1 Supervisor::restart keepSignIn).
         const bool keep_sign_in = !person && rt.snap.sign_in_held;
         if (keep_sign_in) {
             why = "its harness needs a sign-in, which only the person gives: ask them to sign in in " + name + "'s tab";
@@ -78,37 +79,39 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
             rt.snap.sign_in_held = false;
             rt.snap.driver_down = false;
         }
-        // 1. The person's stop, /stop's own code.
+        // 1. The person's stop, /stop's own code. 2 and 3. End this driver and its children now, then start fresh.
         (void)blank_slate(sid);
-        // 2 and 3. A turn open waits for its end (restart_step at each poll); anything else ends and starts now.
-        if (rt.snap.open_turn != 0 && rt.proc != nullptr && rt.snap.driver_alive) {
-            rt.restart_pending = true;
-            pending = true;
-            rt.restart_requested_by_person = rt.restart_requested_by_person || person;
-            if (!rt.restart_since_ms && now != 0) rt.restart_since_ms = now;
-            (void)persist_session(rt.snap);
-            continue;
+        std::string cut;
+        if (open_live) {
+            cut = "This turn was ended by the restart: its driver was ended with its child agents before the turn's end.";
         }
         if (keep_sign_in) {
-            restart_end_and_start(rt, sid, now, std::string(), nullptr);  // ends; the hold stops the start below
+            restart_end_and_start(rt, sid, now, cut, nullptr);  // ends; the hold stops the start below
         } else {
-            restart_end_and_start(rt, sid, now, std::string(), &why);
+            restart_end_and_start(rt, sid, now, cut, &why);
         }
         if (!why.empty()) failed.push_back((sids.size() > 1 ? "in session " + sid + ", " : std::string()) + why);
+        // An admin restart does not lift a stop the person already made (origin/main Drivers::adminRestart).
+        if (!person && already_stopped) stayed_stopped = true;
     }
 
-    // The command can return before a replacement starts or completes its harness handshake.
     std::string line = "Restarting " + name + (sids.size() > 1 ? "'s " + std::to_string(sids.size()) + " drivers"
                                                                   : std::string("'s driver"));
     if (!failed.empty()) {
-        line += busy ? ": what ran was stopped, but the start failed: " : ": the start failed: ";
+        line += saw_open_turn ? ": what ran was stopped, but the start failed: " : ": the start failed: ";
         for (std::size_t i = 0; i < failed.size(); ++i) line += (i ? "; " : "") + failed[i];
         line += ".";
-    } else {
-        line += pending ? ": waiting for open turns to stop before starting replacements"
-                        : alive ? ": it ends now and starts again" : ": it starts now";
+    } else if (saw_open_turn) {
+        line += ": the work that ran is stopped and its driver ends with its child agents, then it starts again";
         line += " on the drivers file and its launcher's files as they are now, resuming this conversation.";
         line += " As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.";
+    } else {
+        line += alive ? ": it ends now and starts again" : ": it starts now";
+        line += " on the drivers file and its launcher's files as they are now, resuming this conversation.";
+        line += " As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.";
+    }
+    if (stayed_stopped) {
+        line += " The person had stopped " + name + ", so it stays stopped until the person prompts it.";
     }
     if (answer_out) *answer_out = scrub_text(line);
     return Status::ok();

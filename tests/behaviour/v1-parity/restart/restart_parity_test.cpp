@@ -12,8 +12,8 @@
 // delivery's reader) and the bus's friend notes. Each driven case's setup is a scenario below, named by the case's
 // "setup"; its expected outputs are the fixture's, compared exactly where the fixture gives an exact string.
 //
-// Cases the fixture marks "driven": false need a v2 seam that does not exist yet (the person's stop mark, ais.json
-// listing at the drivers layer, `nexus-server restart-ai`); they are listed, never counted as passed.
+// Cases the fixture marks "driven": false have no v2 seam (docs/v2-restart-parity-wip.md). They are listed,
+// never counted as passed.
 
 #include "../window_prompt.h"
 #include "app/drivers/json.h"
@@ -59,6 +59,8 @@ struct Actual {
     std::string delivery;                     // nexus_bus_status delivery <id>, as the sender reads it
     std::vector<std::string> friend_notes;    // the sender's friend notes, ready after the restart
     std::string message_id;                   // the sender's message id, for {id} in the fixture
+    bool stopped_after = false;               // the AI is still stopped after the command
+    int exit_code = 0;                        // 1 when the restart's start failed (v1 CLI exit)
 };
 
 class World {
@@ -251,18 +253,14 @@ std::map<std::string, Scenario> scenarios() {
         if (sid.empty()) return false;
         // The driver never ends the stopped turn: check both sides of v1's 10-second deadline.
         const auto old_driver = w.pid(sid);
-        bool ends_at_deadline = false;
-        restart_in(w, sid, in, a, [&] {
-            w.poll();
-            w.clock().advance(9'999);
-            w.poll();
-            const bool still_running = w.pid(sid) == old_driver && w.eng().drivers().session(sid)->open_turn != 0;
-            w.clock().advance(1);
-            w.poll();
-            ends_at_deadline = still_running && w.pid(sid) > 0 && w.pid(sid) != old_driver;
-            w.clock().advance(60'000);
-        });
-        return ends_at_deadline;
+        restart_in(w, sid, in, a);
+        // The driver is replaced in the restart itself. Advancing past the old 10 s stop deadline starts nothing else.
+        if (!(w.pid(sid) > 0 && w.pid(sid) != old_driver && w.eng().drivers().session(sid)->open_turn == 0))
+            return false;
+        const auto replaced = w.pid(sid);
+        w.clock().advance(60'000);
+        w.poll();
+        return w.pid(sid) == replaced;
     };
     s["working_exit"] = [](World& w, const std::string& in, Actual& a) {
         const std::string sid = working_wren(w);
@@ -340,6 +338,15 @@ std::map<std::string, Scenario> scenarios() {
         w.say(proto::encode_driver_message(nc));
         w.settle();
         if (!d.session(sid)->sign_in_held) return false;
+        if (in.find("restart-ai") != std::string::npos) {
+            std::string answer;
+            if (!d.restart_driver(sid, false, w.clock().now_ms(), &answer).is_ok()) return false;
+            a.answer = std::move(answer);
+            a.status_ok = true;
+            a.sign_in_held_after = d.session(sid)->sign_in_held;
+            a.exit_code = a.answer.find("the start failed") != std::string::npos ? 1 : 0;
+            return a.sign_in_held_after;
+        }
         restart_in(w, sid, in, a);
         return true;
     };
@@ -378,8 +385,17 @@ std::map<std::string, Scenario> scenarios() {
         if (!dr::parse_json(sent, doc).is_ok() || !doc.get_str("message_id")) return false;
         a.message_id = *doc.get_str("message_id");
         w.settle();
-        const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
-        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        const bool admin = in.find("restart-ai") != std::string::npos;
+        if (admin) {
+            std::string answer;
+            if (!w.eng().drivers().restart_driver(sid, false, w.clock().now_ms(), &answer).is_ok()) return false;
+            a.answer = std::move(answer);
+            a.status_ok = true;
+            w.settle();
+        } else {
+            const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
+            restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        }
         if (!w.eng().bus().set_duty("wren", bus::Duty::On).ok) return false;
         auto receipt = [&]() -> std::string {
             const auto status = w.eng().handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + a.message_id + R"("})");
@@ -394,6 +410,67 @@ std::map<std::string, Scenario> scenarios() {
         for (auto i = start; i < w.writes(); ++i) a.send_after |= is_send(w.written()[i]);
         a.delivery_later = receipt();
         a.friend_notes = w.eng().bus().take_ready_friend_notes("ivy");
+        return true;
+    };
+    s["peer_held_in_hub"] = s["peer_waiting_bus"];
+    s["peer_written_into_stopped_turn"] = [](World& w, const std::string& in, Actual& a) {
+        if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
+        const std::string sid = w.open("wren", true);
+        if (sid.empty() || w.open("ivy", true).empty()) return false;
+        if (!w.eng().drivers().submit_prompt(sid, "long work", nullptr, false, w.clock().now_ms()).is_ok()) return false;
+        w.settle();
+        a.sent_at = bus::utc_time(w.clock().now_ms());
+        const std::string sent = w.eng().handle_rpc(
+            "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"written while the turn is open"})");
+        dr::JsonValue doc;
+        if (!dr::parse_json(sent, doc).is_ok() || !doc.get_str("message_id")) return false;
+        a.message_id = *doc.get_str("message_id");
+        w.settle();
+        const std::uint64_t turn = w.eng().drivers().session(sid)->open_turn;
+        if (turn == 0) return false;
+        restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
+        a.friend_notes = w.eng().bus().take_ready_friend_notes("ivy");
+        return true;
+    };
+    s["stopped_peer_queued"] = [](World& w, const std::string& in, Actual& a) {
+        (void)in;
+        if (!w.add_ai("wren") || !w.add_ai("ivy")) return false;
+        const std::string sid = w.open("wren", true);
+        if (sid.empty() || w.open("ivy", true).empty()) return false;
+        w.settle();
+        if (!w.eng().bus().stop_by_person("wren").ok) return false;
+        if (!w.eng().drivers().blank_slate(sid).is_ok()) return false;
+        a.sent_at = bus::utc_time(w.clock().now_ms());
+        const std::string sent = w.eng().handle_rpc(
+            "ivy", R"({"op":"bus.send","to":"wren","subject":"hello","body":"while wren is stopped"})");
+        dr::JsonValue doc;
+        if (!dr::parse_json(sent, doc).is_ok() || !doc.get_str("message_id")) return false;
+        a.message_id = *doc.get_str("message_id");
+        w.settle();
+        const auto status = w.eng().handle_rpc("ivy", R"({"op":"bus.status","message_id":")" + a.message_id + R"("})");
+        dr::JsonValue st;
+        if (!dr::parse_json(status, st).is_ok()) return false;
+        a.delivery = st.get_str("delivery").value_or("");
+        a.status_ok = true;
+        a.stopped_after = w.eng().bus().stopped("wren");
+        return !a.delivery.empty();
+    };
+    s["person_stopped"] = [](World& w, const std::string& in, Actual& a) {
+        const std::string sid = idle_wren(w);
+        if (sid.empty()) return false;
+        if (!w.eng().bus().stop_by_person("wren").ok) return false;
+        if (!w.eng().drivers().blank_slate(sid).is_ok()) return false;
+        if (in.find("restart-ai") != std::string::npos) {
+            std::string answer;
+            if (!w.eng().drivers().restart_driver(sid, false, w.clock().now_ms(), &answer).is_ok()) return false;
+            a.answer = std::move(answer);
+            a.status_ok = true;
+            const auto* session = w.eng().drivers().session(sid);
+            a.stopped_after = w.eng().bus().stopped("wren") && session && session->stopped_by_person;
+            return true;
+        }
+        restart_in(w, sid, in, a);
+        a.stopped_after = w.eng().bus().stopped("wren");
         return true;
     };
     return s;
@@ -469,6 +546,14 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
             if (a.delivery != want) fail(key, want, a.delivery);
         } else if (key == "friend_note_contains") {
             if (!any_contains(a.friend_notes, want)) fail(key, want, a.friend_notes.empty() ? "(no notes)" : a.friend_notes[0]);
+        } else if (key == "answer_suffix") {
+            if (a.answer.size() < want.size() || a.answer.compare(a.answer.size() - want.size(), want.size(), want) != 0)
+                fail(key, want, a.answer);
+        } else if (key == "stopped_after") {
+            if (a.stopped_after != v.as_bool().value_or(false))
+                fail(key, want, a.stopped_after ? "true" : "false");
+        } else if (key == "exit") {
+            if (std::to_string(a.exit_code) != want) fail(key, want, std::to_string(a.exit_code));
         } else {
             fail("fixture key unknown to this test", key, "(add it here)");
         }

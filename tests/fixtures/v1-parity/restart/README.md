@@ -3,8 +3,8 @@
 Card `restart`. Feature: `/restart` is the person's `/stop` of the tab's AI (the same code), then a fresh driver;
 never refused, never asks; it says in the session what it did; the AI is told what ended, and senders can see why their mail waits.
 
-`cases.jsonl`: one case per line, 38 cases, 14 driven by
-`tests/behaviour/v1-parity/restart/restart_parity_test.cpp`, 24 listed (fixture only). Fields:
+`cases.jsonl`: one case per line, 38 cases, 20 driven by
+`tests/behaviour/v1-parity/restart/restart_parity_test.cpp`, 18 listed (fixture only). Fields:
 
 - `id`: the case.
 - `driven`: true when the behaviour test drives it on v2 today; false when v2 has no seam to set the case up yet
@@ -53,14 +53,25 @@ again after an hour on the manual clock. `{sent}` is the original send time in U
 - The sender sees `STOPPED` in the held delivery receipt. The message keeps its ID
   and the sender receives no instruction to resend it.
 
-## Listed, not driven: the v2 seams missing
+## Driven on a v2 seam since this branch
 
-- The person's stop mark (stopped / ready after): `person-restart-ends-stop`, `admin-keeps-stop`,
-  `hold-reason-stopped`, `stale-composed-before`.
-- ais.json listing, the drivers file's line, a draining server, at the drivers layer: `not-in-ais`,
-  `busy-then-failed`, `multi-failed`, `server-stopping`, `cannot-start-whys`, `owed-start-dropped`.
-- `nexus-server restart-ai` (the admin AI's and a shell's path) and its control verb: `no-session`,
-  `admin-keeps-sign-in`, `admin-friend-note`, `cli-*`.
-- Hub-held mail (held outside the driver) and mail written into a stopped turn: `friend-note-person`,
-  `friend-note-turn-written`.
-- `session-gone`, `no-drivers`, `who-last-end`, `window-own` (the window's, never the server's).
+- Friend notes after a restart must not say the mail was dropped: `friend-note-person`,
+  `friend-note-turn-written`, `admin-friend-note` (the last is `restart_driver` with person false).
+- The STOPPED delivery string while the person has stopped the AI: `hold-reason-stopped`.
+- An admin restart (`restart_driver`, person false) keeps a stop the person already made, and keeps a
+  sign-in hold: `admin-keeps-stop`, `admin-keeps-sign-in`. The kept-stop sentence is origin/main
+  `5428802e3` `Drivers::adminRestart`, not the frozen suffix.
+
+The answer tail on the driven rows is origin/main `66e16fe09` (`kStopHoldsPeerMail`): queued person prompts
+and self-wakes are cleared, and peer mail stays held. Mid-turn, the driver ends in the restart. Glenn:
+`/restart` never waits for an open turn.
+
+## Listed, not driven: no v2 seam
+
+Why each one stays listed is in `docs/v2-restart-parity-wip.md`.
+
+- `person-restart-ends-stop`, `stale-composed-before`.
+- `not-in-ais`, `busy-then-failed`, `multi-failed`, `server-stopping`, `cannot-start-whys`,
+  `owed-start-dropped`.
+- `no-session`, `cli-up`, `cli-start-failed`, `cli-wait-limit`, `cli-usage`, `cli-bad-name`.
+- `session-gone`, `no-drivers`, `who-last-end`, `window-own`.

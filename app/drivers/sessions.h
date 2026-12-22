@@ -267,13 +267,11 @@ public:
 
     Status check_session_credit_reset(const std::string& session_id, std::uint64_t now_ms, bool& woke);
 
-    // /restart of the AI whose session this is (v1 #2018, rowan/restart-on-1903; app/drivers/restart.cpp): every
-    // session of that AI, never another AI's. Each gets the person's stop, the very blank_slate /stop runs, then its
-    // driver ends (at once if no turn is open; else at the stopped turn's end, its driver's exit, or the stop's 10 s
-    // deadline, cut with the restart named) and a fresh one starts on the same vendor session: the context is the one
-    // thing kept. Never refused and never asks: the answer (v1's words) says what it did, a failed start included,
-    // and is the only thing returned besides not_found. The person's own restart lifts a sign-in hold; another's
-    // (person == false, nexus-server restart-ai) keeps it. answer_out gets the one-line answer.
+    // /restart of the AI whose session this is (app/drivers/restart.cpp): every session of that AI, never
+    // another AI's. Each gets the person's stop, the very blank_slate /stop runs, then its driver ends now with its
+    // child agents (an open turn is stopped, not waited on) and a fresh one starts on the same vendor session: the
+    // context is the one thing kept. Never refused and never asks. The person's own restart lifts a sign-in hold;
+    // another's (person == false) keeps it, and keeps a stop the person already made. answer_out gets the one line.
     Status restart_driver(const std::string& session_id, bool person = true, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
