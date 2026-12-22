@@ -2313,8 +2313,8 @@ Status UnifiedServerEngine::open_components(
             if (snap == nullptr) return std::nullopt;
             return std::make_pair(snap->config.model, snap->config.effort);
         },
-        {},
-        {});
+        broker::BusSessionTools::AnswerFn{},
+        broker::BusSessionTools::AnswerFn{});
     bcfg.session_tools = session_tools_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
