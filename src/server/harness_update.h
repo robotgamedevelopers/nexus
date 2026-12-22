@@ -56,8 +56,9 @@ struct Updater {
     // Its install puts the new version in a file of its own and switches a link to it, never writing the file a running
     // turn uses (Claude, Codex, Grok; not Antigravity, whose `agy update` replaces its file, nor Muse, which has none).
     bool beside = false;
-    // Its install is nexus's own fetcher (ownCopy): it places the version beside the one before and prints the new file's
-    // path as its last line, and the step switches the program's link to it (the program made a link if it was a file).
+    // Its install is nexus's own fetcher (ownCopy): it places the version beside the one before and prints the new
+    // file's path as its last line, and the step switches the program's link to it (the program made a link if it was a
+    // file).
     bool places = false;
     bool automatic() const { return !install.empty(); }
     bool canCheck() const { return !check.empty(); }

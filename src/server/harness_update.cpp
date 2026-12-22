@@ -570,7 +570,8 @@ Result update(const Updater& u, const std::string& program, const std::string& t
         // The fetcher's last line: the new version's file, placed beside the one before; the program's link switched to
         // it in one rename (a program that was a file becomes a link; the file is kept above, and its hold runs on).
         std::string placed = installed.out;
-        while (!placed.empty() && (placed.back() == '\n' || placed.back() == '\r' || placed.back() == ' ')) placed.pop_back();
+        while (!placed.empty() && (placed.back() == '\n' || placed.back() == '\r' || placed.back() == ' '))
+            placed.pop_back();
         placed = placed.substr(placed.find_last_of('\n') == std::string::npos ? 0 : placed.find_last_of('\n') + 1);
         if (placed.empty() || placed[0] != '/') {
             r.end = Result::End::Failed;
