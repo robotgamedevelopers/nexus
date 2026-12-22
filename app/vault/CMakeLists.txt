@@ -1,6 +1,6 @@
 # Engine Layer A3: Post-Quantum C++ Vault (n2-app-3-vault, docs/design/nexus-2-layers.md).
 # Standalone fast-building C++17 subtree with zero UI, zero Python/Go/sops/age CLI dependency,
-# and zero external crypto library dependency.
+# and zero external crypto library dependency: its hashes come from nexus's own core/crypto.
 cmake_minimum_required(VERSION 3.20)
 project(nexus_app_vault LANGUAGES CXX)
 
@@ -32,6 +32,14 @@ else()
     set(vault_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
 endif()
 
+# core/crypto is the one copy of the hashes and signatures the vault calls. Built here when app/vault is configured on
+# its own; the unified build has already added core.
+if(NOT TARGET nexus_core_crypto)
+    set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_CORE_MODELS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../core" "${CMAKE_CURRENT_BINARY_DIR}/core" EXCLUDE_FROM_ALL)
+endif()
+
 add_library(nexus_app_vault STATIC
     src/crypto_hash.cpp
     src/crypto_aead.cpp
@@ -49,6 +57,7 @@ add_library(n2_app_3_vault ALIAS nexus_app_vault)
 target_include_directories(nexus_app_vault PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(nexus_app_vault PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_options(nexus_app_vault PRIVATE ${vault_warnings})
+target_link_libraries(nexus_app_vault PUBLIC nexus_core_crypto)
 if(WIN32)
     target_link_libraries(nexus_app_vault PUBLIC bcrypt)
 endif()

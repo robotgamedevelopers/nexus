@@ -81,6 +81,51 @@ bool contains(std::string_view hay, std::string_view needle) {
     return hay.find(needle) != std::string_view::npos;
 }
 
+// The vault's hashes over core/crypto give what its own copies gave: published vectors, and digests of long inputs
+// that this same test pinned on the vault's own SHA-2, SHA-3 and SHAKE before the switch (branch
+// rowan/v2-lows-security-vault-hash-pin on v2).
+void test_crypto_hash_pins() {
+    phase("crypto_hash_pins");
+    std::vector<std::uint8_t> m(1000);
+    for (std::size_t i = 0; i < m.size(); ++i) m[i] = static_cast<std::uint8_t>((i * 7) % 256);
+    auto h256 = crypto::sha256(m.data(), m.size());
+    CHECK(crypto::hex_encode(h256.data(), h256.size()) ==
+          "89f4ff56a25dd1db06a4ce6033603775d705fb96f30f8693733fef602a1ca532");
+    auto h512 = crypto::sha512(m.data(), m.size());
+    CHECK(crypto::hex_encode(h512.data(), h512.size()) ==
+          "5c3d2be85b82f8ace3dbd4cf34e814cf68201a9f3e5730253ee42fd46fbe6db2"
+          "e68ab158e76a103df431f3ad279d8fa3ff6b148e21ced56feb321a6d28d101f1");
+    auto s3 = crypto::sha3_512("abc", 3);  // FIPS 202
+    CHECK(crypto::hex_encode(s3.data(), s3.size()) ==
+          "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
+          "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0");
+    auto s3m = crypto::sha3_512(m.data(), m.size());
+    CHECK(crypto::hex_encode(s3m.data(), s3m.size()) ==
+          "fc789f726d84fa28ae1b295d75e5c7f4c6120fd47c2d655b1ce95d1a98d0408d"
+          "eb8d2ebbc2fc41daf4da7488d16f8becf1a2e4040e9527f476bc344185b385c6");
+    const std::string k131(131, static_cast<char>(0xaa));  // RFC 4231 test case 6: the key is hashed first
+    const std::string d6 = "Test Using Larger Than Block-Size Key - Hash Key First";
+    auto mac = crypto::hmac_sha256(k131.data(), k131.size(), d6.data(), d6.size());
+    CHECK(crypto::hex_encode(mac.data(), mac.size()) ==
+          "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    // ShakeState in pieces that straddle the rate, squeezed in two parts, as ML-DSA and ML-KEM use it.
+    std::vector<std::uint8_t> msg(600);
+    for (std::size_t i = 0; i < msg.size(); ++i) msg[i] = static_cast<std::uint8_t>(i % 200);
+    for (const std::size_t rate : {std::size_t{168}, std::size_t{136}}) {
+        crypto::ShakeState st(rate, 0x1F);
+        st.absorb(msg.data(), 1);
+        st.absorb(msg.data() + 1, 170);
+        st.absorb(msg.data() + 171, msg.size() - 171);
+        std::vector<std::uint8_t> out(300);
+        st.squeeze(out.data(), 100);
+        st.squeeze(out.data() + 100, 200);
+        auto d = crypto::sha256(out.data(), out.size());
+        CHECK(crypto::hex_encode(d.data(), d.size()) ==
+              (rate == 168 ? "a7418decdeb14669922f8819c2c2fb0ae17429c150d913add40e995c6a10c599"
+                           : "5a41a57dbda73c3c934a2c5d5ef044b3a019247fbde7ea07cf4541d7349e06a2"));
+    }
+}
+
 void test_crypto_kats() {
     phase("crypto_kats");
     // 1. FIPS 180-4 SHA-256("abc") and SHA-512("abc")
@@ -1284,6 +1329,7 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
 
 int main() {
     test_crypto_kats();
+    test_crypto_hash_pins();
     test_pq_envelope_and_refusals();
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
