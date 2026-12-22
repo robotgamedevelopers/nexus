@@ -233,8 +233,12 @@ private:
 
     Status apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
                              std::vector<WatchEvent>* out_events);
-    Status decode_snapshot(ByteSpan payload);
-    Bytes encode_snapshot() const;
+    // The snapshot payload, written to and read from a Writer/Reader or their streamed forms (snapshot_stream.h);
+    // `wide`: 64-bit counts (SNA3).
+    template <class R>
+    Status read_snapshot_payload(R& r, bool wide);
+    template <class W>
+    void write_snapshot_payload(W& w, bool wide) const;
     void append_history_unlocked(HistoryEntry entry);
     void trim_history_unlocked();
     void dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,
