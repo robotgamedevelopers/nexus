@@ -937,6 +937,8 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             }
             if (auto m = sync::read_replicated_session_meter(win, t.session_id)) {
                 meters_[t.session_id] = std::move(*m);
+            } else {
+                meters_.erase(t.session_id);
             }
             if (auto ag = sync::read_replicated_session_agents(win, t.session_id)) {
                 session_agents_[t.session_id] = std::move(*ag);

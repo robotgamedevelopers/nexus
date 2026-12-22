@@ -829,9 +829,13 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
     const auto agents_it = agents_.find(session_id);
     const std::optional<SessionAgentsRecord> saved_agents =
         agents_it == agents_.end() ? std::nullopt : std::optional<SessionAgentsRecord>(agents_it->second);
+    const auto meter_it = meters_.find(session_id);
+    const std::optional<SessionMeter> saved_meter =
+        meter_it == meters_.end() ? std::nullopt : std::optional<SessionMeter>(meter_it->second);
     const auto saved_primaries = ledger_.primary_sessions;
     sessions_.erase(it);
     agents_.erase(session_id);
+    meters_.erase(session_id);  // v1 Hub drops a closed session's usage (src/sync/hub.cpp:719)
     ledger_.open_sessions.erase(session_id);
     // The primary never names a closed session: re-pick the AI's lowest open session, or none.
     bool primary_moved = false;
@@ -864,11 +868,14 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!dc.is_ok()) return dc;
         auto da = tx.erase(kKindSessionAgents, std::to_string(session_id));
         if (!da.is_ok()) return da;
+        auto dm = tx.erase(kKindSessionMeter, std::to_string(session_id));
+        if (!dm.is_ok()) return dm;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     if (!st.is_ok()) {
         sessions_[session_id] = saved_session;
         if (saved_agents) agents_[session_id] = *saved_agents;
+        if (saved_meter) meters_[session_id] = *saved_meter;
         ledger_.open_sessions.insert(session_id);
         ledger_.primary_sessions = saved_primaries;
         return Status::make(Code::Failed, st.message());
@@ -1082,6 +1089,18 @@ Status SessionCursorEngine::set_session_agents(const SessionAgentsRecord& rec) {
         return tx.put(kKindSessionAgents, std::to_string(norm.session_id), encode_session_agents_record(norm));
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+Status SessionCursorEngine::clear_session_meter(std::uint64_t session_id) {
+    if (session_id == 0) return Status::make(Code::Refused, "invalid session_id for meter");
+    std::lock_guard<std::mutex> g(mu_);
+    auto st = store_.transact([&](store::Transaction& tx) {
+        if (!tx.get(kKindSessionMeter, std::to_string(session_id))) return store::Status::ok();
+        return tx.erase(kKindSessionMeter, std::to_string(session_id));
+    });
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    meters_.erase(session_id);
+    return Status::ok();
 }
 
 Status SessionCursorEngine::clear_session_agents(std::uint64_t session_id) {
