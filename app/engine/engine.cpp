@@ -2184,6 +2184,20 @@ Status UnifiedServerEngine::open_components(
         };
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
     }
+    if (drivers_ && store_) {
+        VendorUpdates::Config vcfg;
+        vcfg.state_dir = cfg_.state_dir;
+        vcfg.jobs = created_jobs;
+        vcfg.conn = default_async_conn_;
+        vcfg.runner = walled_runner_.get();
+        vcfg.store = store_.get();
+        vcfg.drivers = drivers_.get();
+        vcfg.starlark = starlark_.get();
+        vcfg.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+        vcfg.file_ports = [] { return drivers::vendor_update::Ports{}; };   // WIP: posix_file_ports() lands with its branch
+        vendor_updates_ = std::make_unique<VendorUpdates>(std::move(vcfg));
+        vendor_updates_->open();
+    }
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
@@ -2471,7 +2485,9 @@ std::size_t UnifiedServerEngine::announce_bus_set_aside() {
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
+    if (vendor_updates_) vendor_updates_->close();   // its workers' waits end before the coordinator joins them
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
+    vendor_updates_.reset();
     walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -3219,6 +3235,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
         if (cfg_.allow_window_prompt && !dispatch_window_prompts(now_ms).is_ok()) {
             std::fprintf(stderr, "nexus engine: prompt delivery needs recovery\n");
         }
+        if (vendor_updates_) vendor_updates_->tick();
         const auto local_routes = window_prompt_routes();
         driver_polling_.tick(
             [this](const std::string& after) { return drivers_->next_session_id(after); },

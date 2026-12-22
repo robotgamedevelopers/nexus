@@ -190,6 +190,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/vendor_updates.h
+        engine/vendor_updates.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/session_facts.h

@@ -416,6 +416,7 @@ Note Engine::checked(const std::string& harness, std::uint64_t now, const CheckR
         b->target = r.latest;
         b->check_note = note("newer", at);
         b->check_note.fields["harness"] = harness;
+        if (u->beside && b->linked) b->check_note.fields["beside"] = "yes";   // installed while turns run
     } else if (b->refused.count(r.latest) != 0) {
         b->check_note = note("stays-refused", at);
     } else if (u != nullptr && !u->ceiling.empty() && compare_versions(r.latest, u->ceiling) > 0) {

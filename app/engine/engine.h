@@ -13,6 +13,7 @@
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/walled_runner.h"
+#include "app/engine/vendor_updates.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
@@ -425,6 +426,7 @@ private:
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
     std::unique_ptr<WalledProcessRunner> walled_runner_;
+    std::unique_ptr<VendorUpdates> vendor_updates_;   // the vendor CLI updater (vendor_updates.h)
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;

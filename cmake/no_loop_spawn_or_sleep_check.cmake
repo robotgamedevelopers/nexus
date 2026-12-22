@@ -44,6 +44,8 @@ set(PINNED_ALLOW_ENTRIES
     "app/engine/engine.h=1"
     # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
     "app/engine/engine.cpp=11"
+    # A vendor update step's worker waiting (bounded wait_for x1) for the walled run it handed to the loop; never the loop.
+    "app/engine/vendor_updates.cpp=1"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
 )

@@ -182,6 +182,11 @@ public:
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
     void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
+    // What a start runs while its harness's vendor CLI is being updated (vendor_update_service.h Service::start):
+    // true with the program to run in place of the session's binary, or false with why the start is held.
+    using ProgramGate = std::function<bool(Harness, const std::string& binary, std::string* program,
+                                           std::string* held)>;
+    void set_program_gate(ProgramGate fn) { program_gate_ = std::move(fn); }
 
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
@@ -338,7 +343,8 @@ public:
     SessionActivity session_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
     SessionActivity shown_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
 
-    // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates).
+    // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates): no turn open and no background
+    // work (a sub-agent) on any of them, as v1.0.80's Drivers::harnessQuiet.
     bool all_turns_quiet(Harness harness) const;
 
     HarnessUpdaterEngine& updater() { return updater_; }
@@ -466,6 +472,7 @@ private:
     std::map<std::string, Runtime> sessions_;
     bool closed_ = false;
     WallWrapper wall_wrapper_;
+    ProgramGate program_gate_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;

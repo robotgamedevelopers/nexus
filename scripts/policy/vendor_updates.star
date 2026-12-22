@@ -69,6 +69,29 @@ def _one(f, inner, back):
     if k == "foreign-install":
         return (g("program") + " is not an install " + g("harness") + "'s own updater can update, so nothing was run; " +
                 "update it the way it was installed")
+    if k == "book-unreadable":
+        return ("the book of vendor updates does not read" + (": " + inner if inner else "") +
+                "; no harness is updated until it does")
+    if k == "book-not-saved":
+        return "the book of vendor updates could not be saved" + (": " + inner if inner else "")
+    if k == "job-not-submitted":
+        return "the step could not be started" + (": " + inner if inner else "")
+    if k == "step-did-not-finish":
+        return "the step ended before it finished"
+    if k == "on-loop":
+        return "the step was asked to run on the server's loop, so nothing ran"
+    if k == "no-jobs":
+        return "the server runs no jobs"
+    if k == "job-refused":
+        return "the server refused the job: " + g("detail")
+    if k == "no-store":
+        return "the server has no store"
+    if k == "store-refused":
+        return "the store refused it: " + g("detail")
+    if k == "start-held-updating":
+        return "a start on " + g("harness") + " waits while it is updated in place"
+    if k == "start-held-going-back":
+        return "a start on " + g("harness") + " waits while it goes back to " + g("from")
     if k == "printed-no-version":
         return "`" + g("program") + " --version` printed no version"
     if k == "check-printed-no-version":
@@ -115,6 +138,9 @@ def _one(f, inner, back):
     if k == "check-failed":
         return "the check failed: " + inner
     if k == "newer":
+        if g("beside") == "yes":
+            return (g("latest") + " is newer than " + _at(f) + "; it is installed beside the version the AIs on " +
+                    g("harness") + " run, which their running turns keep")
         return (g("latest") + " is newer than " + _at(f) + "; it is installed when no AI on " + g("harness") +
                 " works")
     if k == "stays-refused":
@@ -261,6 +287,22 @@ def test_vendor_updates_policy():
                    "why.program": "/srv/harness-binaries/codex"},
          "harness codex: the update failed, nothing changed: /srv/harness-binaries/codex is not an install codex's own " +
          "updater can update, so nothing was run; update it the way it was installed"),
+        ("claude", {"kind": "failed", "why": "book-not-saved", "why.why": "store-refused",
+                    "why.why.detail": "disk full"},
+         "harness claude: the update failed, nothing changed: the book of vendor updates could not be saved: the " +
+         "store refused it: disk full"),
+        ("grok", {"kind": "failed", "why": "job-not-submitted", "why.why": "job-refused", "why.why.detail": "closed"},
+         "harness grok: the update failed, nothing changed: the step could not be started: the server refused the " +
+         "job: closed"),
+        ("claude", {"kind": "newer", "harness": "claude", "installed": "2.1.289", "latest": "2.1.355",
+                    "beside": "yes"},
+         "harness claude: checked: 2.1.355 is newer than 2.1.289; it is installed beside the version the AIs on " +
+         "claude run, which their running turns keep"),
+        ("codex", {"kind": "check-failed", "why": "step-did-not-finish"},
+         "harness codex: checked: the check failed: the step ended before it finished"),
+        ("codex", {"kind": "look-failed", "why": "on-loop"},
+         "harness codex: looked: its version could not be read: the step was asked to run on the server's loop, so " +
+         "nothing ran"),
         ("muse", {"kind": "look-failed", "why": "printed-no-version", "why.program": "/h/bin/muse"},
          "harness muse: looked: its version could not be read: `/h/bin/muse --version` printed no version"),
     ]
@@ -277,6 +319,14 @@ def test_vendor_updates_policy():
         ({"kind": "going-back", "from": "1.0.92"}, "going back to 1.0.92 after a stop in the middle of an update"),
         ({"kind": "phase", "phase": "waiting", "target": "2.1.333"}, "waiting to install 2.1.333"),
         ({"kind": "phase", "phase": "idle"}, "idle"),
+        ({"kind": "book-unreadable", "why": "no-store"},
+         "the book of vendor updates does not read: the server has no store; no harness is updated until it does"),
+        ({"kind": "book-unreadable"}, "the book of vendor updates does not read; no harness is updated until it does"),
+        ({"kind": "no-jobs"}, "the server runs no jobs"),
+        ({"kind": "start-held-updating", "harness": "antigravity"},
+         "a start on antigravity waits while it is updated in place"),
+        ({"kind": "start-held-going-back", "harness": "claude", "from": "2.1.289"},
+         "a start on claude waits while it goes back to 2.1.289"),
         ({"kind": "foreign", "harness": "codex", "version": "0.153.4", "program": "/srv/harness-binaries/codex"},
          "on 0.153.4, at /srv/harness-binaries/codex, which its own updater cannot update; reports its version; " +
          "update it the way it was installed"),
