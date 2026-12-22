@@ -111,6 +111,7 @@ public:
             const auto& [op, j, c] = options[rng_.below(static_cast<unsigned>(options.size()))];
             if (op != "wait") ++taken_;
             bool ok = true;
+            const auto began = std::chrono::steady_clock::now();
             if (op == "start") ok = start(j);
             else if (op == "finish") ok = finish(j, c);
             else if (op == "write") ok = write(j);
@@ -120,6 +121,8 @@ public:
             else if (op == "age") ok = age(j);
             if (!ok) return false;
             record(op, j, c);
+            millis_[op] += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                                 began).count();
         }
         return true;
     }
@@ -176,6 +179,10 @@ public:
         for (const Record& r : records_) ++kinds[r.op];
         std::printf("records %zu", records_.size());
         for (const auto& [k, n] : kinds) std::printf(" %s=%d", k.c_str(), n);
+        std::printf("\n");
+        // How long each kind of step took in all (ms): the walk takes real time.
+        std::printf("milliseconds");
+        for (const auto& [k, ms] : millis_) std::printf(" %s=%lld", k.c_str(), static_cast<long long>(ms));
         std::printf("\n");
         return ok;
     }
@@ -444,6 +451,7 @@ private:
     std::map<std::string, long long> last_out_;
     int taken_ = 0;
     std::vector<Record> records_;
+    std::map<std::string, long long> millis_;
 };
 
 }  // namespace
