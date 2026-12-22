@@ -451,7 +451,7 @@ void check_act_answers(engine::UnifiedServerEngine& eng) {
     CHECK(!call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma"})", out));
     CHECK(out == "reservation release failed: ledger write refused (test)");
     CHECK(call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma","as_value":true})", out));
-    CHECK(out == R"({"ok":false,"why":"reservation release failed: ledger write refused (test)"})");
+    CHECK(out == R"j({"ok":false,"why":"reservation release failed: ledger write refused (test)"})j");
     eng.owned_ledger().refuse_writes_for_test("");
     CHECK(call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma","as_value":true})", out));
     CHECK(out == R"({"ok":true,"why":""})");
