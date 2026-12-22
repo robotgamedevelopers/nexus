@@ -134,6 +134,13 @@ public:
         new_meta_version = 0;
         return commit_keyed(expected_meta_version, delta);
     }
+    // Optional point read (swap row 3.1): the meta record and the one message record stored under message_id,
+    // reading no other record. out.messages holds that record, or nothing when there is none; out.has_legacy
+    // says a single-record bus is still waiting to be migrated. A backend that cannot read one record answers
+    // "unsupported", and the caller reads the whole snapshot instead.
+    virtual Status load_keyed_message(const std::string& /*message_id*/, KeyedSnapshot& /*out*/) {
+        return Status::Refused("unsupported", "keyed point reads not supported", "load the whole snapshot");
+    }
 };
 
 class MemoryStoreBackend final : public StoreBackend {
@@ -188,6 +195,18 @@ public:
         out.board = board_;
         out.has_legacy = has_legacy_;
         out.legacy_bytes = state_.encoded_bytes;
+        return Status::Ok();
+    }
+
+    Status load_keyed_message(const std::string& message_id, KeyedSnapshot& out) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (legacy_mode_) return StoreBackend::load_keyed_message(message_id, out);
+        out = KeyedSnapshot{};
+        out.meta_version = meta_version_;
+        out.has_meta = has_meta_;
+        out.meta_bytes = meta_bytes_;
+        if (const auto it = messages_.find(message_id); it != messages_.end()) out.messages.insert(*it);
+        out.has_legacy = has_legacy_;
         return Status::Ok();
     }
 

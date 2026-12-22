@@ -1227,6 +1227,23 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
     return bus::Status::Ok();
 }
 
+// One message by its id: the meta record and that one bus.msg record, no other (swap row 3.1).
+bus::Status A2StoreBusBackend::load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) {
+    out = bus::KeyedSnapshot{};
+    store::Record rec;
+    if (store_.get_into("bus.meta", "state", rec)) {
+        out.has_meta = true;
+        out.meta_version = rec.version;
+        out.meta_bytes.assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        if (store_.get_into("bus.msg", message_id, rec)) {
+            out.messages[message_id].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        return bus::Status::Ok();
+    }
+    out.has_legacy = store_.get_into("bus_state", "primary", rec);
+    return bus::Status::Ok();
+}
+
 bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) {
     return commit_keyed(expected_meta_version, delta, {});
 }

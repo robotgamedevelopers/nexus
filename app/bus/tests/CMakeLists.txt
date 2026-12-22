@@ -18,6 +18,13 @@ target_compile_options(app_bus_touch_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_touch_test COMMAND app_bus_touch_test)
 set_tests_properties(app_bus_touch_test PROPERTIES LABELS unit TIMEOUT 120)
 
+# Swap row 3.1: a message is found by its id with one record read (a counting backend, 100,000 messages kept).
+add_executable(app_bus_find_by_id_test find_by_id_test.cpp)
+target_link_libraries(app_bus_find_by_id_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_find_by_id_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_find_by_id_test COMMAND app_bus_find_by_id_test)
+set_tests_properties(app_bus_find_by_id_test PROPERTIES LABELS unit TIMEOUT 120)
+
 add_executable(app_bus_walk bus_walk.cpp walk.h)
 target_link_libraries(app_bus_walk PRIVATE nexus_app_bus)
 target_compile_options(app_bus_walk PRIVATE ${app_bus_warnings})
