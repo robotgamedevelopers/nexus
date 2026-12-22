@@ -33,6 +33,8 @@ endfunction()
 
 app_bus_tlc(app_bus_tlc AppBus AppBus.cfg pass)
 app_bus_tlc(app_bus_tlc_silentlylost AppBus witnesses/WAppBusSilentlyLost.cfg invariant PROPERTY NeverSilentlyLost)
+# Set aside (row 3.5): with the notice skipped, a set-aside message goes untold.
+app_bus_tlc(app_bus_tlc_skipnotice AppBus witnesses/WAppBusSkipNotice.cfg invariant PROPERTY SetAsideNoticed)
 app_bus_tlc(app_bus_tlc_doubletake AppBus witnesses/WAppBusDoubleTake.cfg invariant PROPERTY OneTaker)
 app_bus_tlc(app_bus_tlc_midturnavailable AppBus witnesses/WAppBusMidTurnAvailable.cfg invariant PROPERTY AvailableNoMidTurn)
 app_bus_tlc(app_bus_tlc_deliverwhileoff AppBus witnesses/WAppBusDeliverWhileOff.cfg invariant PROPERTY NoneWhileOff)
@@ -49,6 +51,8 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
+app_bus_tlc(app_bus_tlc_trace_faulty_skipnotice AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY skipnotice)
 
 # Swap row 3.1: what the bus forgets (app/bus/prune.h), its two reversed witnesses, and the walk of the real code.
 app_bus_tlc(app_bus_tlc_prune AppBusPrune AppBusPrune.cfg pass)
