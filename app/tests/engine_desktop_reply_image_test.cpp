@@ -53,7 +53,6 @@ window::ReplyImageSlot ask(Desktop& desktop, engine::UnifiedServerEngine& server
                                   const std::string& path, bool job, std::uint64_t frame) {
     auto& cache = desktop.shell().image_cache();
     const std::string key = "test:" + blob_id;
-    std::cerr << "ask: " << blob_id << "\n";
     (void)cache.want(key, path, blob_id, "", frame);
     desktop.pump();
     const auto* slot = cache.find(key);
@@ -82,41 +81,13 @@ void require_refused(const window::ReplyImageSlot& slot, const std::string& code
     }
 }
 
-void run(const char* repo_root) {
-    Scratch state("nexus-reply-image");
-    write_roster_fixtures(
-        state.path,
-        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"bravo","accounts":["fixture"],"admin":true}]})");
-    const fs::path home = state.path / "home";
-    fs::create_directories(home / ".ssh");
-    set_home(home);
-
-    PerSessionMockHost host([](const std::string&, std::string_view) -> std::vector<std::string> { return {}; });
-    bus::ManualClock clock;
-    engine::EngineConfig config;
-    config.state_dir = state.path.string();
-    config.game_dir = repo_root;
-    config.repo_root = repo_root;
-    config.day1_bridge_nova_clis = false;
-    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2c4a1";
-    config.clock_override = &clock;
-    config.driver_process_host_override = &host;
-    config.local_roster_window = true;
-    config.async_jobs_manual_executor = true;
-
-    engine::UnifiedServerEngine server(config);
-    std::cerr << "step: open\n";
-    const auto opening = server.open();
-    if (!opening.ok()) throw std::runtime_error("server open: " + opening.what);
-    std::cerr << "step: desktop\n";
-    Desktop desktop(server, config);
-    std::cerr << "step: tabs\n";
+void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::path& state_path, const fs::path& home) {
     const std::uint64_t alpha = desktop.tab("alpha").session_id;
     const std::uint64_t bravo = desktop.tab("bravo").session_id;
     require(alpha != 0 && bravo != 0 && alpha != bravo, "alpha and bravo have their own sessions");
 
-    const fs::path alpha_work = state.path / "work" / "alpha";
-    const fs::path bravo_work = state.path / "work" / "bravo";
+    const fs::path alpha_work = state_path / "work" / "alpha";
+    const fs::path bravo_work = state_path / "work" / "bravo";
     const fs::path plot = alpha_work / "out" / "plot.png";
     write_bytes(plot, one_pixel_png());
     write_bytes(bravo_work / "secret.png", one_pixel_png());
@@ -179,6 +150,44 @@ void run(const char* repo_root) {
     require(words.ok, "the refusal words are callable from the window");
     require(words.result_json.find("outside the AI's working directory") != std::string::npos,
             "the words say the image is outside the AI's working directory");
+}
+
+void run(const char* repo_root) {
+    Scratch state("nexus-reply-image");
+    write_roster_fixtures(
+        state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"bravo","accounts":["fixture"],"admin":true}]})");
+    const fs::path home = state.path / "home";
+    fs::create_directories(home / ".ssh");
+    set_home(home);
+
+    PerSessionMockHost host([](const std::string&, std::string_view) -> std::vector<std::string> { return {}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.repo_root = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2c4a1";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    config.async_jobs_manual_executor = true;
+
+    engine::UnifiedServerEngine server(config);
+    const auto opening = server.open();
+    if (!opening.ok()) throw std::runtime_error("server open: " + opening.what);
+    Desktop desktop(server, config);
+    // A failed check leaves no read job behind: the engine's close waits for every job to end.
+    try {
+        checks(desktop, server, state.path, home);
+    } catch (const std::exception& e) {
+        std::cerr << "app_engine_desktop_reply_image_test: " << e.what() << "\n";
+        while (server.async_jobs().run_next_manual_work()) {
+        }
+        (void)server.drain_async_completions();
+        throw;
+    }
 }
 
 }  // namespace
