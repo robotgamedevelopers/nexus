@@ -1,0 +1,194 @@
+# The crates in vendor/crates/crates.tar.xz (Git LFS): cargo vendor of every registry crate these lock files name,
+# for every platform:
+#  app/starlark/rust/Cargo.lock
+#  scripts/fleet/harness/Cargo.lock
+#  scripts/runner/Cargo.lock
+#  scripts/sprint/runner/Cargo.lock
+#  scripts/views/rust/Cargo.lock
+# Written by cmake -P cmake/cargo_vendor_pack.cmake; never edited by hand. cargo_vendor_manifest_test checks it
+# against the lock files, and configure checks the archive against its SHA-256 (cmake/cargo_vendor.cmake).
+# archive <SHA-256> <bytes>, then crate <name> <version> <Cargo.lock checksum> <licence, from its Cargo.toml>.
+archive	d8280e3dadb44d206fd41edb373d1217b7476c1bba1e0f5d3f55734b9f372ab9	17794360
+crate	Inflector	0.11.4	fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3	BSD-2-Clause
+crate	aho-corasick	1.1.5	c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba	Unlicense OR MIT
+crate	allocative	0.3.7	6fffa22cfabc0cec55c8eef8e950504374bf61872681e8f82fc35227c426605f	MIT OR Apache-2.0
+crate	allocative_derive	0.3.6	614043c56c1173b800acb007b81fd0cbc0a0d7d717b71ba705fc2230d0760a23	Apache-2.0
+crate	allocator-api2	0.2.21	683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923	MIT OR Apache-2.0
+crate	annotate-snippets	0.9.2	ccaf7e9dfbb6ab22c82e473cd1a8a7bd313c19a5b7e40970f3d89ef5a5c9e81e	Apache-2.0/MIT
+crate	anyhow	1.0.104	330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470	MIT OR Apache-2.0
+crate	arrayvec	0.7.8	d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56	MIT OR Apache-2.0
+crate	async-trait	0.1.92	82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667	MIT OR Apache-2.0
+crate	atomic	0.5.3	c59bdb34bc650a32731b31bd8f0829cc15d24a708ee31559e0bb34f2bc320cba	Apache-2.0/MIT
+crate	atomic-polyfill	1.0.3	8cf2bce30dfe09ef0bfaef228b9d414faaf7e563035494d7fe092dba54b300f4	MIT OR Apache-2.0
+crate	autocfg	1.5.1	f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53	Apache-2.0 OR MIT
+crate	beef	0.5.2	3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1	MIT OR Apache-2.0
+crate	bit-set	0.8.0	08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3	Apache-2.0 OR MIT
+crate	bit-vec	0.8.0	5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7	Apache-2.0 OR MIT
+crate	bitflags	1.3.2	bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a	MIT/Apache-2.0
+crate	bitflags	2.13.2	3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06	MIT OR Apache-2.0
+crate	blake3	1.8.7	6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae	CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception
+crate	block-buffer	0.12.1	d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa	MIT OR Apache-2.0
+crate	bumpalo	3.20.4	87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db	MIT OR Apache-2.0
+crate	bytemuck	1.25.2	95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797	Zlib OR Apache-2.0 OR MIT
+crate	bytemuck_derive	1.12.1	6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c	Zlib OR Apache-2.0 OR MIT
+crate	byteorder	1.5.0	1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b	Unlicense OR MIT
+crate	cc	1.11.3	02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69	MIT OR Apache-2.0
+crate	cfg-if	1.0.5	4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600	MIT OR Apache-2.0
+crate	cfg_aliases	0.1.1	fd16c4719339c4530435d38e511904438d07cce7950afa3718a84ac36c10e89e	MIT
+crate	clipboard-win	5.4.3	052af7878466feccda12ba7a6a67d019d712f296809559b47c12c8cc196d3a9a	BSL-1.0
+crate	cmov	0.5.4	0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a	Apache-2.0 OR MIT
+crate	cmp_any	0.8.1	e9b18233253483ce2f65329a24072ec414db782531bdbb7d0bbc4bd2ce6b7e21	MIT OR Apache-2.0
+crate	cobs	0.3.0	0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1	MIT OR Apache-2.0
+crate	constant_time_eq	0.4.2	3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b	CC0-1.0 OR MIT-0 OR Apache-2.0
+crate	convert_case	0.6.0	ec182b0ca2f35d8fc196cf3404988fd8b8c739a4d270ff118a398feb0cbec1ca	MIT
+crate	cpufeatures	0.3.1	5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566	MIT OR Apache-2.0
+crate	crc	3.4.0	5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d	MIT OR Apache-2.0
+crate	crc-catalog	2.5.0	217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853	MIT OR Apache-2.0
+crate	critical-section	1.2.0	790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b	MIT OR Apache-2.0
+crate	crossbeam-deque	0.8.8	622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a	MIT OR Apache-2.0
+crate	crossbeam-epoch	0.9.21	dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d	MIT OR Apache-2.0
+crate	crossbeam-utils	0.8.23	a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6	MIT OR Apache-2.0
+crate	crypto-common	0.2.2	ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453	MIT OR Apache-2.0
+crate	ctor	1.0.14	ea691ed9f36489d087419b8b2ba3ef27d89621380b4178c73e2445a379e4e0f4	Apache-2.0 OR MIT
+crate	ctutils	0.4.8	261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f	Apache-2.0 OR MIT
+crate	dashmap	6.2.1	e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c	MIT
+crate	debugserver-types	0.5.0	2bf6834a70ed14e8e4e41882df27190bea150f1f6ecf461f1033f8739cd8af4a	MIT
+crate	derivative	2.2.0	fcc3dd5e9e9c0b295d6e1e4d811fb6f157d5ffd784b8d202fc62eac8035a770b	MIT/Apache-2.0
+crate	derive_more	1.0.0	4a9b99b9cbbe49445b21764dc0625032a89b145a2642e67603e1c936f5458d05	MIT
+crate	derive_more-impl	1.0.0	cb7330aeadfbe296029522e6c40f315320aba36fc43a5b3632f3795348f3bd22	MIT
+crate	digest	0.11.3	f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2	MIT OR Apache-2.0
+crate	display_container	0.9.0	0a110a75c96bedec8e65823dea00a1d710288b7a369d95fd8a0f5127639466fa	MIT OR Apache-2.0
+crate	dupe	0.9.1	6ed2bc011db9c93fbc2b6cdb341a53737a55bafb46dbb74cf6764fc33a2fbf9c	MIT OR Apache-2.0
+crate	dupe_derive	0.9.1	83e195b4945e88836d826124af44fdcb262ec01ef94d44f14f4fb5103f19892a	MIT OR Apache-2.0
+crate	either	1.19.0	0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be	MIT OR Apache-2.0
+crate	embedded-io	0.4.0	ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced	MIT OR Apache-2.0
+crate	embedded-io	0.6.1	edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d	MIT OR Apache-2.0
+crate	endian-type	0.1.2	c34f04666d835ff5d62e058c3995147c06f42fe86ff053337632bca83e42702d	MIT
+crate	env_filter	2.1.0	288efae2d67fb0418d01f837feb55c7a9cdc4c5db38d3dee91324a1c7ec6fd31	MIT OR Apache-2.0
+crate	env_logger	0.11.12	82bdfc6e01c305a3ea46ed815b06ac0b379d7c5eac588fa4464048d731c4dcdf	MIT OR Apache-2.0
+crate	equivalent	1.0.3	00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826	Apache-2.0 OR MIT
+crate	erased-serde	0.3.31	6c138974f9d5e7fe373eb04df7cae98833802ae4b11c24ac7039a21d5af4b26c	MIT OR Apache-2.0
+crate	erased-serde	0.4.11	1e59b668157f32d3459d4bd634861a06ffa2503a461ca5f0916b9f0252605e66	MIT OR Apache-2.0
+crate	errno	0.3.15	e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776	MIT OR Apache-2.0
+crate	error-code	3.4.0	0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7	BSL-1.0
+crate	fancy-regex	0.16.2	998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f	MIT
+crate	fastrand	2.5.0	da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223	Apache-2.0 OR MIT
+crate	fd-lock	4.0.4	0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78	MIT OR Apache-2.0
+crate	find-msvc-tools	0.1.15	1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48	MIT OR Apache-2.0
+crate	fluent-uri	0.1.4	17c704e9dbe1ddd863da1e6ff3567795087b1eb201ce80d8fa81162e1516500d	MIT
+crate	fnv	1.0.7	3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1	Apache-2.0 / MIT
+crate	foldhash	0.2.0	77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb	Zlib
+crate	fxhash	0.2.1	c31b6d751ae2c7f11320402d34e41349dd1016f8d5d45e48c4312bc8625af50c	Apache-2.0/MIT
+crate	getrandom	0.4.3	300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099	MIT OR Apache-2.0
+crate	hash32	0.2.1	b0c35f58762feb77d74ebe43bdbc3210f09be9fe6742234d573bacc26ed92b67	MIT OR Apache-2.0
+crate	hashbrown	0.14.5	e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1	MIT OR Apache-2.0
+crate	hashbrown	0.16.1	841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100	MIT OR Apache-2.0
+crate	hashbrown	0.17.1	ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a	MIT OR Apache-2.0
+crate	heapless	0.7.17	cdc6457c0eb62c71aac4bc17216026d8410337c4126773b9c5daba343f17964f	MIT OR Apache-2.0
+crate	home	0.5.12	cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d	MIT OR Apache-2.0
+crate	hybrid-array	0.4.15	27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17	MIT OR Apache-2.0
+crate	indenter	0.3.4	964de6e86d545b246d84badc0fef527924ace5134f30641c203ef52ba83f58d5	MIT OR Apache-2.0
+crate	indexmap	2.14.2	cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855	Apache-2.0 OR MIT
+crate	inventory	0.3.25	6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c	MIT OR Apache-2.0
+crate	itertools	0.14.0	2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285	MIT OR Apache-2.0
+crate	itoa	1.0.19	3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4	MIT OR Apache-2.0
+crate	lazy_static	1.5.1	20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb	MIT OR Apache-2.0
+crate	libc	0.2.191	65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a	MIT OR Apache-2.0
+crate	link-section	0.19.4	4d9aae57673c1a235149777a74d152f3210ebd3e3b13346d2cdb6809e566bd3c	Apache-2.0 OR MIT
+crate	linktime-proc-macro	0.2.3	7e57c38c1e860fd37c604281cdfb1dd2216977fd76a50f85ba2f388ef3219616	Apache-2.0 OR MIT
+crate	linux-raw-sys	0.12.1	32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+crate	lock_api	0.4.14	224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965	MIT OR Apache-2.0
+crate	lock_free_hashtable	0.1.4	ebf3631712f5b790675292ff827af269f5d9f920c920b77dc41d0485e3719612	MIT OR Apache-2.0
+crate	log	0.4.35	5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c	MIT OR Apache-2.0
+crate	logos	0.15.1	ff472f899b4ec2d99161c51f60ff7075eeb3097069a36050d8037a6325eb8154	MIT OR Apache-2.0
+crate	logos-codegen	0.15.1	192a3a2b90b0c05b27a0b2c43eecdb7c415e29243acc3f89cc8247a5b693045c	MIT OR Apache-2.0
+crate	logos-derive	0.15.1	605d9697bcd5ef3a42d38efc51541aa3d6a4a25f7ab6d1ed0da5ac632a26b470	MIT OR Apache-2.0
+crate	lsp-types	0.97.0	53353550a17c04ac46c585feb189c2db82154fc84b79c7a66c96c2c644f66071	MIT
+crate	maplit	1.0.2	3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d	MIT/Apache-2.0
+crate	memchr	2.8.3	cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98	Unlicense OR MIT
+crate	memoffset	0.9.1	488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a	MIT
+crate	nibble_vec	0.1.0	77a5d83df9f36fe23f0c3648c6bbb8b0298bb5f1939c8f2704431371f4b84d43	MIT
+crate	nix	0.28.0	ab2156c4fce2f8df6c499cc1c763e4394b7482525bf2a9701c9d79d215f519e4	MIT
+crate	num-bigint	0.4.8	c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367	MIT OR Apache-2.0
+crate	num-integer	0.1.47	7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b	MIT OR Apache-2.0
+crate	num-traits	0.2.19	071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841	MIT OR Apache-2.0
+crate	once_cell	1.21.4	9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50	MIT OR Apache-2.0
+crate	pagable	0.4.2	f2b6c3024f51bd32fc2fbadedb27783151515348f24cdf2e0ad83270b844f449	Apache-2.0
+crate	pagable_derive	0.4.2	7332d8709796f21d6ffd1b0565e2846717cb56700f3cc1b1a3d0ba242c0b1512	Apache-2.0
+crate	parking_lot	0.12.5	93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a	MIT OR Apache-2.0
+crate	parking_lot_core	0.9.12	2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1	MIT OR Apache-2.0
+crate	paste	1.0.15	57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a	MIT OR Apache-2.0
+crate	postcard	1.2.0	5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca	MIT OR Apache-2.0
+crate	proc-macro2	1.0.107	985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9	MIT OR Apache-2.0
+crate	quickcheck	1.1.0	95c589f335db0f6aaa168a7cd27b1fc6920f5e1470c804f814d9cd6e62a0f70b	Unlicense OR MIT
+crate	quote	1.0.47	1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001	MIT OR Apache-2.0
+crate	r-efi	6.0.0	f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf	MIT OR Apache-2.0 OR LGPL-2.1-or-later
+crate	radix_trie	0.2.1	c069c179fcdc6a2fe24d8d18305cf085fdbd4f922c041943e203685d6a1c58fd	MIT
+crate	rand	0.10.4	8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11	MIT OR Apache-2.0
+crate	rand_core	0.10.1	63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69	MIT OR Apache-2.0
+crate	rayon-core	1.13.0	22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91	MIT OR Apache-2.0
+crate	redox_syscall	0.5.18	ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d	MIT
+crate	ref-cast	1.0.27	7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3	MIT OR Apache-2.0
+crate	ref-cast-impl	1.0.27	92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a	MIT OR Apache-2.0
+crate	regex	1.13.2	9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857	MIT OR Apache-2.0
+crate	regex-automata	0.4.19	41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158	MIT OR Apache-2.0
+crate	regex-syntax	0.8.12	d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6	MIT OR Apache-2.0
+crate	rustc_version	0.4.1	cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92	MIT OR Apache-2.0
+crate	rustix	1.1.6	e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+crate	rustversion	1.0.23	cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f	MIT OR Apache-2.0
+crate	rustyline	14.0.0	7803e8936da37efd9b6d4478277f4b2b9bb5cdb37a113e8d63222e58da647e63	MIT
+crate	schemafy	0.5.2	8aea5ba40287dae331f2c48b64dbc8138541f5e97ee8793caa7948c1f31d86d5	MIT
+crate	schemafy_core	0.5.2	41781ae092f4fd52c9287efb74456aea0d3b90032d2ecad272bd14dbbcb0511b	MIT
+crate	schemafy_lib	0.5.2	e953db32579999ca98c451d80801b6f6a7ecba6127196c5387ec0774c528befa	MIT
+crate	scopeguard	1.2.0	94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49	MIT OR Apache-2.0
+crate	semver	1.0.28	8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd	MIT OR Apache-2.0
+crate	sequence_trie	0.3.6	1ee22067b7ccd072eeb64454b9c6e1b33b61cd0d49e895fd48676a184580e0c3	MIT/Apache-2.0
+crate	serde	1.0.229	4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba	MIT OR Apache-2.0
+crate	serde_core	1.0.229	67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48	MIT OR Apache-2.0
+crate	serde_derive	1.0.229	e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348	MIT OR Apache-2.0
+crate	serde_json	1.0.154	e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6	MIT OR Apache-2.0
+crate	serde_repr	0.1.21	8d3b1629de253c70a0508c3899572da79ca359fdab27c7920ff00406df418906	MIT OR Apache-2.0
+crate	shlex	2.0.1	f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba	MIT OR Apache-2.0
+crate	smallvec	1.16.6	3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59	MIT OR Apache-2.0
+crate	sorted_vector_map	0.2.1	94bf565ee1681b4473aa5a9d71d807347c28021bd1d8947cb626b02f42a0141f	MIT OR Apache-2.0
+crate	spin	0.9.9	3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e	MIT
+crate	stable_deref_trait	1.2.1	6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596	MIT OR Apache-2.0
+crate	starlark	0.14.3	96df274e6a186b63cb91f3f7014a0badd228f1ed174fe0d617ddba41ed0c6459	Apache-2.0
+crate	starlark_derive	0.14.2	797e235eb70936bfa14fabf490bf7453e6f0caaf6b9c56fe4c9aff02aee7e66d	Apache-2.0
+crate	starlark_map	0.14.2	234877898fd216af93b2f5798b08cbbdc1a2e8f16a622a258b1db23a61a1c4ba	Apache-2.0
+crate	starlark_syntax	0.14.2	7492c571c531e68099c911cfd909d32659f1cc0910cf3adee9fce66e39d21f14	Apache-2.0
+crate	static_assertions	1.1.0	a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f	MIT OR Apache-2.0
+crate	static_interner	0.1.3	c0a72d2480db611b8ee9287b4a2e0adc63c4d7fdd647d2a1a65d529fc234fd16	MIT OR Apache-2.0
+crate	strong_hash	0.1.0	0831334aea34390b6b6ec7af0a27f9ee6324ad3a69463e6b240d83d6b7bce9c9	MIT OR Apache-2.0
+crate	strong_hash_derive	0.1.0	ace6b48b7c4383a39bd3b966cca41bc999003aab9f690a2f355525c924296928	MIT OR Apache-2.0
+crate	strsim	0.10.0	73473c0e59e6d5812c5dfe2a064a6444949f089e20eec9a2e5506596494e4623	MIT
+crate	syn	1.0.109	72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237	MIT OR Apache-2.0
+crate	syn	2.0.119	872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297	MIT OR Apache-2.0
+crate	syn	3.0.10	4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79	MIT OR Apache-2.0
+crate	take_mut	0.2.2	f764005d11ee5f36500a149ace24e00e3da98b0158b3e2d53a7495660d3f4d60	MIT
+crate	tempfile	3.27.0	32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd	MIT OR Apache-2.0
+crate	textwrap	0.11.0	d326610f408c7a4eb6f51c37c330e496b08506c9457c9d34287ecc38809fb060	MIT
+crate	thiserror	2.0.21	09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e	MIT OR Apache-2.0
+crate	thiserror-impl	2.0.21	fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524	MIT OR Apache-2.0
+crate	triomphe	0.1.17	0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc	MIT OR Apache-2.0
+crate	typeid	1.0.3	bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c	MIT OR Apache-2.0
+crate	typenum	1.20.1	b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20	MIT OR Apache-2.0
+crate	unicode-ident	1.0.27	a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563	(MIT OR Apache-2.0) AND Unicode-3.0
+crate	unicode-segmentation	1.13.3	c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8	MIT OR Apache-2.0
+crate	unicode-width	0.1.14	7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af	MIT OR Apache-2.0
+crate	unicode-xid	0.2.6	ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853	MIT OR Apache-2.0
+crate	utf8parse	0.2.2	06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821	Apache-2.0 OR MIT
+crate	windows-link	0.2.1	f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5	MIT OR Apache-2.0
+crate	windows-sys	0.52.0	282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d	MIT OR Apache-2.0
+crate	windows-sys	0.59.0	1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b	MIT OR Apache-2.0
+crate	windows-sys	0.61.2	ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc	MIT OR Apache-2.0
+crate	windows-targets	0.52.6	9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973	MIT OR Apache-2.0
+crate	windows_aarch64_gnullvm	0.52.6	32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3	MIT OR Apache-2.0
+crate	windows_aarch64_msvc	0.52.6	09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469	MIT OR Apache-2.0
+crate	windows_i686_gnu	0.52.6	8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b	MIT OR Apache-2.0
+crate	windows_i686_gnullvm	0.52.6	0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66	MIT OR Apache-2.0
+crate	windows_i686_msvc	0.52.6	240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66	MIT OR Apache-2.0
+crate	windows_x86_64_gnu	0.52.6	147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78	MIT OR Apache-2.0
+crate	windows_x86_64_gnullvm	0.52.6	24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d	MIT OR Apache-2.0
+crate	windows_x86_64_msvc	0.52.6	589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec	MIT OR Apache-2.0
+crate	zmij	1.0.23	29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b	MIT

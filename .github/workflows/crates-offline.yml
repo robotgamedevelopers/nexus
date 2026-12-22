@@ -1,13 +1,15 @@
 # The Rust crates build from the vendored sources alone, with no network (roadmap t-sp-later-crates): the archive the
-# Git LFS pointer names (vendor/crates/crates.tar.xz, cmake/cargo_vendor.cmake) is put in the checkout, then every
-# Cargo.lock that v2 builds is configured and built with an empty CARGO_HOME, CARGO_NET_OFFLINE, a dead proxy, and in
-# a network namespace with no network where the runner allows one (unshare -rn), so a crate missing from the archive
-# fails the build rather than being downloaded. The archive also has to resolve for Windows and macOS: their crates
-# are checked by cargo metadata for those targets.
-# Runs when a lock file, a manifest, the archive or this machinery changes, on push to v2, and by hand. The archive is
-# fetched once per machine and SHA-256 (.github/crates-archive.sh); the cargo target directory is the runner's own
-# (fleet-build), so a runner's first run compiles every crate and may pass its 2 minutes: that is "not verified",
-# never red, and the next run on that runner is warm.
+# Git LFS pointer names (vendor/crates/crates.tar.xz, cmake/cargo_vendor.cmake) is put in the checkout, then the two
+# configures that build Rust run, and every Cargo.lock that v2 builds is built, with an empty CARGO_HOME,
+# CARGO_NET_OFFLINE, a dead proxy, and in a network namespace with no network where the runner allows one
+# (unshare -rn), so a crate missing from the archive fails the build rather than being downloaded. The archive also has
+# to resolve for Windows and macOS: their crates are checked by cargo metadata for those targets.
+# Runs when a lock file, a manifest, the archive or this machinery changes, on push to v2, and by hand.
+# What persists, per machine (the nexus-ci cache, shared by its runners, one job at a time by a lock): the archive, one
+# file per SHA-256 (.github/crates-archive.sh); its extraction, at one path, so cargo's fingerprints hold across
+# archives; and one cargo target directory. The builds use cargo's dev profile: the sources are what is checked, and a
+# machine's first run compiles every crate (measured cold on a bench at 8 jobs: 189 s in release, the starlark crate
+# 158 s of it). A first run cut at its 2 minutes is "not verified", never red; the machine's next run is warm (11 s).
 
 name: crates-offline
 
@@ -78,16 +80,23 @@ jobs:
           export PATH="$1:$PATH" CARGO_HOME="$2" CARGO_NET_OFFLINE=true
           export http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 \
             HTTPS_PROXY=http://127.0.0.1:9 CARGO_HTTP_PROXY=http://127.0.0.1:9
+          # One job per machine at a time: the extraction and the target directory are the machine's.
+          mkdir -p "$NEXUS_CACHES/crates-offline"
+          exec 9> "$NEXUS_CACHES/crates-offline/lock"
+          flock 9
+          vendor="$NEXUS_CACHES/crates-offline/vendor"
+          target="$NEXUS_CACHES/crates-offline/target"
           # The two configures that build Rust (scripts/ holds the game's, fleet's, sprint's and views' crates):
           # each runs the offline check for its crates and writes the source replacement in its build directory.
           cmake -S app/starlark -B "$NEXUS_BUILD/starlark" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DNEXUS_STARLARK_TESTS=OFF -DNEXUS_CARGO_VENDOR=ON
-          cmake -S scripts -B "$NEXUS_BUILD/scripts" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_CARGO_VENDOR=ON
+            -DNEXUS_STARLARK_TESTS=OFF -DNEXUS_CARGO_VENDOR=ON -DNEXUS_CARGO_VENDOR_DIR="$vendor"
+          cmake -S scripts -B "$NEXUS_BUILD/scripts" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_CARGO_VENDOR=ON \
+            -DNEXUS_CARGO_VENDOR_DIR="$vendor"
           grep -q nexus-vendored-crates "$NEXUS_BUILD/starlark/.cargo/config.toml"
           grep -q nexus-vendored-crates "$NEXUS_BUILD/scripts/.cargo/config.toml"
           cmake -DREPO_ROOT="$PWD" -P cmake/tests/cargo_vendor_manifest_test.cmake
           # Every lock file's crates (cmake/cargo_vendor.cmake's list), built from a build directory, where its
-          # .cargo/config.toml applies, into one target directory; and resolved for the other platforms v2 builds for.
+          # .cargo/config.toml applies, into the one target directory; and resolved for the other platforms v2 builds for.
           locks=$(sed -n '/^set(NEXUS_CARGO_VENDOR_LOCKS/,/)/p' cmake/cargo_vendor.cmake | grep -o '[^ ()]*Cargo\.lock')
           [ -n "$locks" ]
           src=$PWD
@@ -98,8 +107,8 @@ jobs:
               cargo metadata --locked --offline --format-version 1 --filter-platform "$triple" \
                 --manifest-path "$manifest" > /dev/null
             done
-            env -u CC -u CXX -u CFLAGS -u CXXFLAGS cargo build --release --locked --offline \
-              --manifest-path "$manifest" --target-dir "$NEXUS_CARGO_TARGET_DIR"
+            env -u CC -u CXX -u CFLAGS -u CXXFLAGS cargo build --locked --offline \
+              --manifest-path "$manifest" --target-dir "$target"
             echo "crates-offline: $lock built from the vendored crates"
           done
           EOF
@@ -110,10 +119,11 @@ jobs:
             echo "crates-offline: this runner refuses unshare -rn; offline by CARGO_NET_OFFLINE, an empty CARGO_HOME and a dead proxy"
             bash "$RUNNER_TEMP/crates-offline.sh" "$cargo_bin" "$home"
           fi
-          # Cargo keeps its own lock and usage files in CARGO_HOME; a registry or git directory there would mean a
-          # crate came from somewhere other than the archive.
-          if [ -e "$home/registry" ] || [ -e "$home/git" ]; then
-            find "$home" -maxdepth 3 | head -20
-            echo "::error::cargo put a registry or git source in the empty CARGO_HOME: a crate did not come from the archive"
+          # Cargo keeps its own lock and usage files in CARGO_HOME, and may make an empty registry directory; a crate
+          # file or an unpacked source there would mean a crate came from somewhere other than the archive.
+          fetched=$(find "$home/registry" "$home/git" -mindepth 3 -maxdepth 3 2>/dev/null | head -20)
+          if [ -n "$fetched" ]; then
+            echo "$fetched"
+            echo "::error::cargo put crate sources in the empty CARGO_HOME: a crate did not come from the archive"
             exit 1
           fi
