@@ -152,6 +152,9 @@ jobs:
       # (NOVA_JOB_CORES, no argument) unchanged, as planted (tests/ci/job-cores).
       - name: The job-cores shares, as planted
         run: bash .github/job-cores-selftest.sh
+      # A runner's kept build directories: other job names' unused for NEXUS_BUILD_KEEP_DAYS go at job start, as planted.
+      - name: The build directory prune, as planted
+        run: bash .github/build-prune.sh --selftest
       # The nightly's v2-carries-main check (every v1 release tag on main is merged into v2) on made-up repositories:
       # a release merged, one not merged, no tags, tags that are not releases, a shallow clone, no main.
       - name: The v1 releases merged into v2, as planted
