@@ -49,9 +49,11 @@ endfunction()
 # AppSyncStoreHalf.tla and AppSyncCmdHalf.tla:
 # - Each half's module declares only its own variables, so SANY refuses a guard or an update that
 #   reaches the other half.
-# - Separable (every step changes one half, or clears the stream with a command step) and StoreAlone and
-#   CmdAlone (each half moves as it does alone) are checked by AppSync.cfg, AppSyncStore.cfg,
-#   AppSyncFullStore.cfg and AppSyncFull.cfg.
+# - Separable (every step changes one half, or clears the stream with a command step) is checked by
+#   AppSync.cfg, AppSyncStore.cfg, AppSyncFullStore.cfg and AppSyncFull.cfg. StoreAlone and CmdAlone (each
+#   half moves as it does alone, the composition's new-link steps included) are checked where their half
+#   moves: CmdAlone by AppSync.cfg, StoreAlone by AppSyncFullStore.cfg, both by AppSyncStore.cfg. Each
+#   costs a check per step (both on AppSyncFull.cfg: 446 s became 1,190 s at 2 workers), so not there.
 # AppSyncFull.cfg checks both halves at once at a size that finishes, with every action on. The reversed
 # witnesses are WAppSyncCoupledHalves.cfg (Separable), WAppSyncStoreNotAlone.cfg (StoreAlone) and
 # WAppSyncCmdNotAlone.cfg (CmdAlone).
