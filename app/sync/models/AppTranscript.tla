@@ -32,6 +32,8 @@ CONSTANTS Cap, Vals, Hidden, MaxTx, Views, Bug
 None == "-"
 Pos == 1..Cap
 Empty == [i \in Pos |-> None]
+\* The log remembering nothing (a function, so TLC compares it with the store's like any other).
+NoMemory == [i \in Pos |-> "?"]
 
 VARIABLES src, pub, store, cache, log, floor, win, lastWrites, prevStore
 
@@ -43,7 +45,7 @@ Seen(view, v) == IF view = "hide" /\ v \in Hidden THEN None ELSE v
 Project(view, st) == [i \in Pos |-> Seen(view, st[i])]
 
 \* What the log compares with: its memory, or the store read back when it has none.
-Base == IF cache = "none" THEN store ELSE cache
+Base == IF cache = NoMemory THEN store ELSE cache
 
 \* The positions TranscriptLog::plan writes against base c.
 Writes(c) ==
@@ -60,7 +62,7 @@ Apply(view, v, old) ==
 TypeOK ==
     /\ Len(src) <= Cap
     /\ store \in [Pos -> Vals \cup {None}]
-    /\ cache = "none" \/ cache \in [Pos -> Vals \cup {None}]
+    /\ cache = NoMemory \/ cache \in [Pos -> Vals \cup {None}]
     /\ floor \in 0..Len(log)
     /\ \A w \in Views : win[w].applied \in 0..Len(log) /\ win[w].rec \in [Pos -> Vals \cup {None}]
 
@@ -68,7 +70,7 @@ Init ==
     /\ src = <<>>
     /\ pub = <<>>
     /\ store = Empty
-    /\ cache = "none"
+    /\ cache = NoMemory
     /\ log = <<>>
     /\ floor = 0
     /\ win = [w \in Views |-> [applied |-> 0, rec |-> Empty, up |-> TRUE]]
@@ -111,13 +113,13 @@ PublishFails ==
     LET W == Writes(Base) IN
     /\ W # {}
     /\ cache' = IF Bug = "stalecache" THEN [i \in Pos |-> IF i \in W THEN Want(src, i) ELSE Base[i]]
-                ELSE "none"
+                ELSE NoMemory
     /\ UNCHANGED <<src, pub, store, log, floor, win, lastWrites, prevStore>>
 
 \* Another writer of the store, or a reopened one: the log's memory no longer matches the head.
 Forget ==
-    /\ cache # "none"
-    /\ cache' = "none"
+    /\ cache # NoMemory
+    /\ cache' = NoMemory
     /\ UNCHANGED <<src, pub, store, log, floor, win, lastWrites, prevStore>>
 
 Deliver(w) ==
@@ -167,7 +169,7 @@ Spec == Init /\ [][Next]_vars
 
 StoreHoldsPublished == store = StoreOf(pub)
 
-CacheTruth == cache # "none" => cache = store
+CacheTruth == cache # NoMemory => cache = store
 
 MinimalWrites == lastWrites = {i \in Pos : prevStore[i] # store[i]}
 
