@@ -1,0 +1,150 @@
+// An in-process TLS backend for the outbound tests: no sockets, no clock of its own. A script says what the handshake
+// negotiates and what the server answers; a hook runs at the start of every backend operation, where a test moves its
+// clock or sets the cancel flag.
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "app/outbound/outbound.h"
+
+namespace fake {
+
+using nexus::app::outbound::Io;
+using nexus::app::outbound::IoResult;
+using nexus::app::outbound::PqTlsSessionInfo;
+using nexus::app::outbound::TlsBackend;
+using nexus::app::outbound::TlsDial;
+using nexus::app::outbound::TlsStream;
+
+inline PqTlsSessionInfo hybrid_tls() { return PqTlsSessionInfo{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true}; }
+
+struct Script {
+    bool connect_ok = true;
+    std::string connect_error = "connection refused";
+    PqTlsSessionInfo tls = hybrid_tls();
+    std::string response;                 // what the server sends
+    bool close_at_end = true;             // after the response: closed (close_notify); else the read times out
+    std::vector<std::size_t> read_sizes;  // the most bytes each read gives, cycled; empty: as many as asked
+    std::size_t write_max = 0;            // the most bytes a write takes; 0: all
+    Io write_io = Io::ok;                 // anything else: every write fails so
+    Io read_io = Io::ok;                  // anything else: every read fails so, with read_error
+    std::string read_error;
+    // Called at the start of every operation: "connect", "write", "read".
+    std::function<void(const char* op)> on_op;
+};
+
+// What the server was sent, kept in a buffer reserved once and wiped when it goes (the secret-scan test reads it).
+class Sent {
+public:
+    Sent() { bytes_.reserve(1u << 16); }
+    ~Sent() { wipe(); }
+    void append(const std::uint8_t* d, std::size_t n) {
+        if (bytes_.size() + n > bytes_.capacity()) n = bytes_.capacity() - bytes_.size();
+        bytes_.append(reinterpret_cast<const char*>(d), n);
+    }
+    const std::string& str() const { return bytes_; }
+    void wipe() {
+        if (!bytes_.empty()) nexus::app::vault::wipe_memory(&bytes_[0], bytes_.size());
+        bytes_.clear();
+    }
+
+private:
+    std::string bytes_;
+};
+
+class Stream final : public TlsStream {
+public:
+    Stream(Script& script, Sent& sent, int& reads) : script_(script), sent_(sent), reads_(reads) {}
+
+    PqTlsSessionInfo negotiated() const override { return script_.tls; }
+
+    IoResult write(const std::uint8_t* data, std::size_t size, std::uint64_t, const std::atomic<bool>&) override {
+        if (script_.on_op) script_.on_op("write");
+        if (script_.write_io != Io::ok) return IoResult{script_.write_io, 0, "write refused by the fake"};
+        const std::size_t n = script_.write_max == 0 ? size : std::min(size, script_.write_max);
+        sent_.append(data, n);
+        return IoResult{Io::ok, n, {}};
+    }
+
+    IoResult read(std::uint8_t* out, std::size_t capacity, std::uint64_t, const std::atomic<bool>&) override {
+        if (script_.on_op) script_.on_op("read");
+        ++reads_;
+        if (script_.read_io != Io::ok) return IoResult{script_.read_io, 0, script_.read_error};
+        if (at_ >= script_.response.size()) {
+            return script_.close_at_end ? IoResult{Io::closed, 0, {}} : IoResult{Io::timed_out, 0, "no answer"};
+        }
+        std::size_t n = std::min(capacity, script_.response.size() - at_);
+        if (!script_.read_sizes.empty()) n = std::min(n, script_.read_sizes[next_++ % script_.read_sizes.size()]);
+        std::copy(script_.response.begin() + static_cast<std::ptrdiff_t>(at_),
+                  script_.response.begin() + static_cast<std::ptrdiff_t>(at_ + n), out);
+        at_ += n;
+        return IoResult{Io::ok, n, {}};
+    }
+
+private:
+    Script& script_;
+    Sent& sent_;
+    int& reads_;
+    std::size_t at_ = 0;
+    std::size_t next_ = 0;
+};
+
+class Backend final : public TlsBackend {
+public:
+    Script script;
+    Sent sent;
+    TlsDial last_dial;
+    int connects = 0;
+    int reads = 0;
+
+    const char* name() const override { return "fake"; }
+
+    std::unique_ptr<TlsStream> connect(const TlsDial& dial, std::string& why) override {
+        if (script.on_op) script.on_op("connect");
+        ++connects;
+        last_dial = dial;
+        if (!script.connect_ok) {
+            why = script.connect_error;
+            return nullptr;
+        }
+        return std::make_unique<Stream>(script, sent, reads);
+    }
+};
+
+// A secret source holding one secret per name, copied into the lease's buffer at the moment of use.
+class Secrets final : public nexus::app::outbound::SecretSource {
+public:
+    std::string seat = "emma";
+    std::string name = "DISCORD_TOKEN";
+    const char* value = nullptr;  // not owned (a test keeps it outside the heap)
+    std::string fail_why;
+    int leases = 0;
+
+    bool lease(std::string_view s, std::string_view n, nexus::app::vault::SecretBytes& out, std::string& why) override {
+        ++leases;
+        if (!fail_why.empty()) {
+            why = fail_why;
+            return false;
+        }
+        if (s != seat || n != name || value == nullptr) {
+            why = "no such secret";
+            return false;
+        }
+        out.assign_utf8(value);
+        return true;
+    }
+};
+
+inline std::string ok_response(const std::string& body, const std::string& status = "200 OK") {
+    return "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+}  // namespace fake

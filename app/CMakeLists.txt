@@ -145,6 +145,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
     add_subdirectory(application)
+    # The outbound HTTPS client of nexus_mail, nexus_bsky and nexus_discord (row 1.11).
+    add_subdirectory(outbound)
 
     # The board's BoardHost over the A9 bus and the A2 store (app/broker/board_bus_host.h): the engine hands it to the
     # broker as BrokerConfig::board_host.

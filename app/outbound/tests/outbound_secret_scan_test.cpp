@@ -1,0 +1,175 @@
+// The credential leaves no copy in freed memory: this program replaces operator new and delete, and scans every block
+// as it is freed for the credential and its base64 form. It runs outbound calls that lease the credential and end every
+// way a call ends (ok, too_large, timed_out, cancelled, a failed read, a refusal after the lease, a credential in a JSON
+// body), then destroys the client, and checks that no freed block ever held the credential. Under a sanitizer, which
+// owns the allocator, the scan cannot run and the program says so.
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <string>
+
+#include "app/outbound/outbound.h"
+#include "check.h"
+#include "fake_tls.h"
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(__SANITIZE_MEMORY__)
+#define OUTBOUND_SCAN_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define OUTBOUND_SCAN_SANITIZER 1
+#else
+#define OUTBOUND_SCAN_SANITIZER 0
+#endif
+#else
+#define OUTBOUND_SCAN_SANITIZER 0
+#endif
+
+namespace {
+
+// Neither needle is on the heap, so the scan never finds its own copy.
+constexpr char kSecret[] = "scan-me-credential-0123456789-ABCDEFGHIJKLMNOPQRSTUV";
+constexpr char kSecretB64[] = "c2Nhbi1tZS1jcmVkZW50aWFsLTAxMjM0NTY3ODktQUJDREVGR0hJSktMTU5PUFFSU1RVVg==";
+
+std::atomic<long> g_hits{0};
+std::atomic<long> g_scanned{0};
+
+bool contains(const unsigned char* p, std::size_t n, const char* needle, std::size_t m) {
+    if (m == 0 || n < m) return false;
+    for (std::size_t i = 0; i + m <= n; ++i) {
+        if (p[i] == static_cast<unsigned char>(needle[0]) && std::memcmp(p + i, needle, m) == 0) return true;
+    }
+    return false;
+}
+
+void scan(const void* p, std::size_t n) {
+    const auto* b = static_cast<const unsigned char*>(p);
+    g_scanned.fetch_add(1, std::memory_order_relaxed);
+    if (contains(b, n, kSecret, sizeof(kSecret) - 1) || contains(b, n, kSecretB64, sizeof(kSecretB64) - 1)) {
+        g_hits.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+}  // namespace
+
+#if !OUTBOUND_SCAN_SANITIZER
+// Each block carries its size in a 16-byte header, so that delete can scan it.
+void* operator new(std::size_t size) {
+    void* base = std::malloc(size + 16);
+    if (base == nullptr) throw std::bad_alloc();
+    *static_cast<std::size_t*>(base) = size;
+    return static_cast<unsigned char*>(base) + 16;
+}
+void* operator new[](std::size_t size) { return ::operator new(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    void* base = std::malloc(size + 16);
+    if (base == nullptr) return nullptr;
+    *static_cast<std::size_t*>(base) = size;
+    return static_cast<unsigned char*>(base) + 16;
+}
+void* operator new[](std::size_t size, const std::nothrow_t& t) noexcept { return ::operator new(size, t); }
+void operator delete(void* p) noexcept {
+    if (p == nullptr) return;
+    unsigned char* base = static_cast<unsigned char*>(p) - 16;
+    scan(p, *reinterpret_cast<std::size_t*>(base));
+    std::free(base);
+}
+void operator delete[](void* p) noexcept { ::operator delete(p); }
+void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
+void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
+#endif
+
+namespace ob = nexus::app::outbound;
+
+namespace {
+
+// One call with a fresh fake and client, everything destroyed before the scan count is read.
+long run_one(const char* what, void (*setup)(fake::Backend&, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&)) {
+    const long before = g_hits.load();
+    {
+        fake::Backend backend;
+        fake::Secrets secrets;
+        secrets.value = kSecret;
+        std::uint64_t now = 0;
+        std::atomic<bool> cancel{false};
+        ob::HttpsCall call;
+        call.url = "https://discord.com/api/v10/users/@me";
+        ob::Credential cred;
+        cred.seat = "emma";
+        cred.name = "DISCORD_TOKEN";
+        cred.prefix = "Bot ";
+        call.credential = cred;
+        backend.script.response = fake::ok_response("{\"id\":\"1\"}");
+        backend.script.read_sizes = {7};
+        backend.script.write_max = 9;  // many partial writes of the wire buffer
+        setup(backend, now, cancel, call);
+        {
+            ob::HttpsClient client(backend, &secrets, [&now] { return now; });
+            ob::HttpsAnswer answer = client.call(call, cancel);
+            CHECK(secrets.leases == 1);
+            std::printf("outbound_secret_scan: %s: %s %s\n", what, ob::outcome_name(answer.outcome),
+                        answer.error.c_str());
+        }
+        // The fake's record of what the server was sent holds the credential by design; it wipes itself.
+        backend.sent.wipe();
+    }
+    const long hits = g_hits.load() - before;
+    CHECK_MSG(hits == 0, std::string(what) + ": " + std::to_string(hits) + " freed block(s) held the credential");
+    return hits;
+}
+
+}  // namespace
+
+int main() {
+#if OUTBOUND_SCAN_SANITIZER
+    std::printf("outbound_secret_scan: under a sanitizer the allocator is the sanitizer's: no scan in this build\n");
+    CHECK(true);
+    return check::finish("outbound_secret_scan_test");
+#else
+    // The scan itself finds a credential freed unwiped (its reversed witness).
+    {
+        const long before = g_hits.load();
+        static std::string* volatile leak = nullptr;
+        leak = new std::string(kSecret);
+        delete leak;
+        CHECK(g_hits.load() - before == 1);
+    }
+    run_one("ok", [](fake::Backend&, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&) {});
+    run_one("too_large", [](fake::Backend&, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall& c) {
+        c.max_response_bytes = 3;
+    });
+    run_one("timed_out", [](fake::Backend& b, std::uint64_t& now, std::atomic<bool>&, ob::HttpsCall&) {
+        b.script.on_op = [&now](const char* op) {
+            if (std::string(op) == "read") now += ob::kDefaultTimeoutMs;
+        };
+    });
+    run_one("cancelled", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>& cancel, ob::HttpsCall&) {
+        b.script.on_op = [&cancel](const char* op) {
+            if (std::string(op) == "write") cancel.store(true);
+        };
+    });
+    run_one("read failed", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&) {
+        b.script.read_io = ob::Io::failed;
+        b.script.read_error = "reset by peer";
+    });
+    run_one("write failed", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&) {
+        b.script.write_io = ob::Io::failed;
+    });
+    run_one("json body", [](fake::Backend&, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall& c) {
+        c.method = "POST";
+        c.body = "{\"identifier\":\"emma.example\",\"password\":\"@@SECRET@@\"}";
+        c.credential->into = ob::Credential::Into::json_body;
+        c.credential->body_marker = "@@SECRET@@";
+    });
+    run_one("chunked", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&) {
+        b.script.response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+    });
+    CHECK(g_scanned.load() > 0);
+    return check::finish("outbound_secret_scan_test");
+#endif
+}

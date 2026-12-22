@@ -1,0 +1,41 @@
+# The outbound client's tests: unit tests against the in-process fake (no sockets, no real time), the freed-memory scan
+# of the credential, the trace walk, and the functional test, expected to fail until a TLS library is linked.
+if(MSVC)
+    set(outbound_test_definitions _CRT_SECURE_NO_WARNINGS)
+endif()
+
+function(outbound_test name source label)
+    add_executable(${name} ${source})
+    target_compile_definitions(${name} PRIVATE ${outbound_test_definitions})
+    target_link_libraries(${name} PRIVATE nexus_app_outbound)
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(${name} PRIVATE ${outbound_warnings})
+    set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/${name})
+    file(MAKE_DIRECTORY ${dir})
+    add_test(NAME ${name} COMMAND ${name} WORKING_DIRECTORY ${dir})
+    set_tests_properties(${name} PROPERTIES LABELS ${label} TIMEOUT 60)
+endfunction()
+
+outbound_test(app_outbound_test outbound_test.cpp unit)
+outbound_test(app_outbound_secret_scan_test outbound_secret_scan_test.cpp unit)
+
+# Expected to fail (row 1.11: no TLS library is linked). It passes only on its own line saying so; once a library is
+# linked that line is gone and the test fails by name until its local TLS server is written.
+outbound_test(app_outbound_functional_test outbound_functional_test.cpp functional)
+set_tests_properties(app_outbound_functional_test PROPERTIES
+    PASS_REGULAR_EXPRESSION "outbound_functional: EXPECTED TO FAIL: no TLS backend")
+
+add_executable(app_outbound_walk outbound_walk.cpp)
+target_compile_definitions(app_outbound_walk PRIVATE ${outbound_test_definitions})
+target_link_libraries(app_outbound_walk PRIVATE nexus_app_outbound)
+target_include_directories(app_outbound_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(app_outbound_walk PRIVATE ${outbound_warnings})
+
+# The walk runs in every build (its trace is checked by TLC only with NEXUS_OUTBOUND_MODELS): it must drive the client
+# through 400 steps without a call ending unfinished.
+set(walk_dir ${CMAKE_CURRENT_BINARY_DIR}/run/app_outbound_walk_smoke)
+file(MAKE_DIRECTORY ${walk_dir})
+add_test(NAME app_outbound_walk_smoke
+         COMMAND app_outbound_walk 1 400 ${walk_dir}/OutboundCallTraceData.tla
+         WORKING_DIRECTORY ${walk_dir})
+set_tests_properties(app_outbound_walk_smoke PROPERTIES LABELS unit TIMEOUT 30)
