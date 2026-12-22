@@ -64,12 +64,26 @@ if(NOT TARGET nexus_app_bus)
     add_subdirectory(../bus bus_build EXCLUDE_FROM_ALL)
 endif()
 
-add_library(nexus_app_migration STATIC
+# v1's formats, read only: the JSON and the v1 file readers. The importer and the retired cutover both build on it.
+add_library(nexus_app_migration_v1 STATIC
     v1_types.h
     v1_json.h
     v1_json.cpp
     v1_parsers.h
     v1_parsers.cpp
+)
+target_include_directories(nexus_app_migration_v1 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
+target_include_directories(nexus_app_migration_v1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(nexus_app_migration_v1 PUBLIC
+    nexus_core_crypto
+    nexus_core_platform
+    nexus_app_store
+    nexus_app_vault
+)
+target_compile_options(nexus_app_migration_v1 PRIVATE ${app_migration_warnings})
+
+add_library(nexus_app_migration STATIC
     handover.h
     handover.cpp
 )
@@ -77,6 +91,7 @@ target_include_directories(nexus_app_migration PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 # app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
 target_include_directories(nexus_app_migration PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_migration PUBLIC
+    nexus_app_migration_v1
     nexus_core_supervisor
     nexus_core_crypto
     nexus_core_platform
@@ -90,11 +105,12 @@ if(NEXUS_ENABLE_CUTOVER)
 endif()
 
 # The same sources with the cutover built in, for the tests that rehearse it, whatever the option says.
-add_library(nexus_app_migration_cutover_on STATIC EXCLUDE_FROM_ALL v1_json.cpp v1_parsers.cpp handover.cpp)
+add_library(nexus_app_migration_cutover_on STATIC EXCLUDE_FROM_ALL handover.cpp)
 target_include_directories(nexus_app_migration_cutover_on PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
 target_include_directories(nexus_app_migration_cutover_on PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_migration_cutover_on PUBLIC
+    nexus_app_migration_v1
     nexus_core_supervisor
     nexus_core_crypto
     nexus_core_platform
@@ -105,9 +121,28 @@ target_link_libraries(nexus_app_migration_cutover_on PUBLIC
 target_compile_options(nexus_app_migration_cutover_on PRIVATE ${app_migration_warnings})
 target_compile_definitions(nexus_app_migration_cutover_on PRIVATE NEXUS_ENABLE_CUTOVER=1)
 
+# The side-by-side importer (row 5.1): v1's readers and the store's file system boundary, and nothing that runs a
+# program or names a service: it does not link the cutover (handover.cpp) and cannot reach a launch unit.
+add_library(nexus_app_importer STATIC
+    importer.h
+    importer.cpp
+    importer_kinds.cpp
+    importer_roster.cpp
+)
+target_include_directories(nexus_app_importer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nexus_app_importer PUBLIC
+    nexus_app_migration_v1
+    nexus_app_store
+    nexus_core_crypto
+    nexus_core_platform
+)
+target_compile_options(nexus_app_importer PRIVATE ${app_migration_warnings})
+
 include(cmake/app_migration_inputs.cmake)
+app_migration_check_link_libraries(nexus_app_migration_v1)
 app_migration_check_link_libraries(nexus_app_migration)
 app_migration_check_link_libraries(nexus_app_migration_cutover_on)
+app_migration_check_link_libraries(nexus_app_importer)
 
 add_executable(app_migration_probe tests/probe.cpp)
 target_link_libraries(app_migration_probe PRIVATE nexus_app_migration)

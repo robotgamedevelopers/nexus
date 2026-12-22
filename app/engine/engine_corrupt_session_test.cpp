@@ -214,8 +214,8 @@ int main() {
         std::fprintf(stderr, "H20 FAIL: quarantined record lost or unredacted on reopen: %s\n", status2.c_str());
         return 20;
     }
-    // 5. Status listing cap: 25 quarantined records -> corrupt_sessions_count == 25,
-    //    and corrupt_sessions lists at most the 20 newest entries (newest first).
+    // 5. Status lists every quarantined record (row 3.9: no count cap; it listed only the 20 newest):
+    //    25 quarantined records -> corrupt_sessions_count == 25 and 25 entries, newest first.
     {
         // Clear existing 1 quarantined record and seed 25 deterministic ones with timestamps 1001..1025.
         const auto existing = eng2.store().list("driver_session_quarantined");
@@ -263,16 +263,17 @@ int main() {
                 ++listed;
                 pos += 18;
             }
-            if (listed != 20) {
-                std::fprintf(stderr, "H20 CAP FAIL (%s): expected 20 listed entries, got %zu\n", op, listed);
+            if (listed != 25) {
+                std::fprintf(stderr, "H20 CAP FAIL (%s): expected 25 listed entries, got %zu\n", op, listed);
                 return 25;
             }
-            // Newest 20 (bad-cap-25..bad-cap-06) must be present; oldest 5 (bad-cap-01..bad-cap-05) omitted.
-            if (resp.find("\"bad-cap-25\"") == std::string::npos ||
-                resp.find("\"bad-cap-06\"") == std::string::npos ||
-                resp.find("\"bad-cap-05\"") != std::string::npos ||
-                resp.find("\"bad-cap-01\"") != std::string::npos) {
-                std::fprintf(stderr, "H20 CAP FAIL (%s): newest-20 selection mismatch: %s\n", op, resp.c_str());
+            // All 25, newest first: bad-cap-25 before bad-cap-06 before bad-cap-01.
+            const auto at25 = resp.find("\"bad-cap-25\"");
+            const auto at06 = resp.find("\"bad-cap-06\"");
+            const auto at01 = resp.find("\"bad-cap-01\"");
+            if (at25 == std::string::npos || at06 == std::string::npos || at01 == std::string::npos ||
+                !(at25 < at06 && at06 < at01)) {
+                std::fprintf(stderr, "H20 CAP FAIL (%s): all-25 newest-first mismatch: %s\n", op, resp.c_str());
                 return 26;
             }
         }
