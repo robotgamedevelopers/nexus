@@ -204,6 +204,56 @@ Bytes shake256(const std::uint8_t* data, std::size_t len, std::size_t out_len) {
     if (out_len > 0) ::shake256(out.data(), out_len, len > 0 ? data : &kEmpty, len);
     return out;
 }
+Bytes sha3_256(const std::uint8_t* data, std::size_t len) {
+    if (data == nullptr && len > 0) return {};
+    static constexpr std::uint8_t kEmpty = 0; Bytes out(32);
+    ::sha3_256(out.data(), len > 0 ? data : &kEmpty, len); return out;
+}
+Bytes sha3_512(const std::uint8_t* data, std::size_t len) {
+    if (data == nullptr && len > 0) return {};
+    static constexpr std::uint8_t kEmpty = 0; Bytes out(64);
+    ::sha3_512(out.data(), len > 0 ? data : &kEmpty, len); return out;
+}
+
+Shake::Shake(Kind kind) : kind_(kind) {
+    if (kind_ == Kind::Shake128) { shake128incctx c{}; ::shake128_inc_init(&c); state_ = c.ctx; }
+    else { shake256incctx c{}; ::shake256_inc_init(&c); state_ = c.ctx; }
+}
+Shake::~Shake() {
+    if (state_ == nullptr) return;
+    ::crypto_wipe(state_, PQC_SHAKEINCCTX_BYTES);
+    if (kind_ == Kind::Shake128) { shake128incctx c{state_}; ::shake128_inc_ctx_release(&c); }
+    else { shake256incctx c{state_}; ::shake256_inc_ctx_release(&c); }
+    state_ = nullptr;
+}
+void Shake::absorb(const std::uint8_t* data, std::size_t len) {
+    if (finalized_ || data == nullptr || len == 0) return;
+    if (kind_ == Kind::Shake128) { shake128incctx c{state_}; ::shake128_inc_absorb(&c, data, len); }
+    else { shake256incctx c{state_}; ::shake256_inc_absorb(&c, data, len); }
+}
+void Shake::squeeze(std::uint8_t* out, std::size_t len) {
+    if (kind_ == Kind::Shake128) {
+        shake128incctx c{state_};
+        if (!finalized_) { ::shake128_inc_finalize(&c); finalized_ = true; }
+        if (out != nullptr && len > 0) ::shake128_inc_squeeze(out, len, &c);
+    } else {
+        shake256incctx c{state_};
+        if (!finalized_) { ::shake256_inc_finalize(&c); finalized_ = true; }
+        if (out != nullptr && len > 0) ::shake256_inc_squeeze(out, len, &c);
+    }
+}
+
+void x25519_public_key(const std::uint8_t sk[kX25519Bytes], std::uint8_t pk_out[kX25519Bytes]) {
+    ::crypto_x25519_public_key(pk_out, sk);
+}
+bool x25519(const std::uint8_t sk[kX25519Bytes], const std::uint8_t peer_pk[kX25519Bytes],
+            std::uint8_t shared_out[kX25519Bytes]) {
+    ::crypto_x25519(shared_out, sk, peer_pk);
+    std::uint8_t any = 0;
+    for (std::size_t i = 0; i < kX25519Bytes; ++i) any = static_cast<std::uint8_t>(any | shared_out[i]);
+    return any != 0;
+}
+
 std::string bytes_to_hex(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};
     static constexpr char kHex[] = "0123456789abcdef"; std::string out; out.reserve(len * 2);
@@ -284,6 +334,18 @@ platform::Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len, cons
     internal::ScopedPqRngMode rng(internal::PqRngMode::DeterministicSign32, nullptr);
     if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) != 0 || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
         ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign failed"};
+    }
+    return Status{};
+}
+platform::Status mldsa65_sign_with_rnd(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk,
+                                       std::size_t sk_len, const std::array<std::uint8_t, kMlDsa65SeedBytes>& rnd,
+                                       Bytes& sig_out) {
+    if ((msg == nullptr && msg_len > 0) || sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) { sig_out.clear(); return {Code::invalid, 0, "invalid ML-DSA-65 sign input"}; }
+    static constexpr std::uint8_t kEmpty = 0; sig_out.assign(kMlDsa65SignatureBytes, 0); std::size_t siglen = 0;
+    // The one-draw seed mode (as keygen uses it): signing draws its 32 random bytes exactly once, and gets rnd.
+    internal::ScopedPqRngMode rng(internal::PqRngMode::SeededKeygen32, rnd.data());
+    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) != 0 || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
+        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign_with_rnd failed"};
     }
     return Status{};
 }

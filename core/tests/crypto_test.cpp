@@ -955,6 +955,83 @@ void cnsa2_key_size_guards() {
     static_assert(kMlDsa65PublicKeyBytes == 1952 && kMlDsa65SecretKeyBytes == 4032 && kMlDsa65SignatureBytes == 3309);
 }
 
+
+// SHA-3, incremental SHAKE, X25519 and hedged ML-DSA-65 signing: what app code (the vault) calls instead of keeping
+// its own copies. FIPS 202 and RFC 7748 published vectors.
+void sha3_shake_x25519_and_hedged_mldsa() {
+    phase("sha3, incremental shake, x25519, hedged ml-dsa-65");
+    const std::uint8_t abc[3] = {'a', 'b', 'c'};
+    CHECK(sha3_256(abc, 3) == from_hex("3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"));
+    CHECK(sha3_256(nullptr, 0) == from_hex("a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"));
+    CHECK(sha3_512(abc, 3) == from_hex("b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
+                                       "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"));
+    {
+        Shake s(Shake::Kind::Shake128);
+        std::uint8_t out[32] = {};
+        s.squeeze(out, sizeof out);
+        CHECK(std::vector<std::uint8_t>(out, out + 32) ==
+              from_hex("7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"));
+    }
+    {
+        Shake s(Shake::Kind::Shake256);
+        std::uint8_t out[64] = {};
+        s.squeeze(out, 20);
+        s.squeeze(out + 20, 44);  // squeezes continue the stream
+        CHECK(std::vector<std::uint8_t>(out, out + 64) ==
+              from_hex("46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
+                       "d75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be"));
+    }
+    // Pieces that straddle the rate absorb as one message; an absorb after the first squeeze is ignored.
+    std::vector<std::uint8_t> msg(600);
+    for (std::size_t i = 0; i < msg.size(); ++i) msg[i] = static_cast<std::uint8_t>(i % 200);
+    for (const auto kind : {Shake::Kind::Shake128, Shake::Kind::Shake256}) {
+        Shake s(kind);
+        s.absorb(msg.data(), 1);
+        s.absorb(msg.data() + 1, 170);
+        s.absorb(msg.data() + 171, msg.size() - 171);
+        std::vector<std::uint8_t> got(300);
+        s.squeeze(got.data(), 100);
+        s.absorb(msg.data(), 10);
+        s.squeeze(got.data() + 100, 200);
+        const auto want = kind == Shake::Kind::Shake128 ? shake128(msg.data(), msg.size(), 300)
+                                                        : shake256(msg.data(), msg.size(), 300);
+        CHECK(got == want);
+    }
+
+    // RFC 7748, section 6.1.
+    const auto a_sk = from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    const auto b_sk = from_hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    std::uint8_t a_pk[32] = {}, b_pk[32] = {}, ab[32] = {}, ba[32] = {};
+    x25519_public_key(a_sk.data(), a_pk);
+    x25519_public_key(b_sk.data(), b_pk);
+    CHECK(std::vector<std::uint8_t>(a_pk, a_pk + 32) ==
+          from_hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"));
+    CHECK(std::vector<std::uint8_t>(b_pk, b_pk + 32) ==
+          from_hex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"));
+    CHECK(x25519(a_sk.data(), b_pk, ab) && x25519(b_sk.data(), a_pk, ba));
+    const auto shared = from_hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+    CHECK(std::vector<std::uint8_t>(ab, ab + 32) == shared && std::vector<std::uint8_t>(ba, ba + 32) == shared);
+    const std::uint8_t small_order[32] = {};  // the all-zero point: the shared secret is zero and refused
+    CHECK(!x25519(a_sk.data(), small_order, ab));
+
+    // Hedged ML-DSA-65: rnd all zero is the deterministic signature; another rnd gives another signature that verifies.
+    std::array<std::uint8_t, kMlDsa65SeedBytes> xi{};
+    for (std::size_t i = 0; i < xi.size(); ++i) xi[i] = static_cast<std::uint8_t>(i + 1);
+    Bytes pk, sk;
+    CHECK(mldsa65_keypair_from_seed(xi, pk, sk).ok());
+    Bytes det, zero_rnd, hedged, hedged_again;
+    CHECK(mldsa65_sign(abc, 3, sk.data(), sk.size(), det).ok());
+    std::array<std::uint8_t, kMlDsa65SeedBytes> rnd{};
+    CHECK(mldsa65_sign_with_rnd(abc, 3, sk.data(), sk.size(), rnd, zero_rnd).ok());
+    CHECK(zero_rnd == det);
+    rnd.fill(0x5a);
+    CHECK(mldsa65_sign_with_rnd(abc, 3, sk.data(), sk.size(), rnd, hedged).ok());
+    CHECK(mldsa65_sign_with_rnd(abc, 3, sk.data(), sk.size(), rnd, hedged_again).ok());
+    CHECK(hedged != det && hedged == hedged_again);
+    CHECK(mldsa65_verify(abc, 3, hedged.data(), hedged.size(), pk.data(), pk.size()));
+    CHECK(!mldsa65_sign_with_rnd(abc, 3, sk.data(), sk.size() - 1, rnd, hedged).ok() && hedged.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -969,5 +1046,6 @@ int main() {
     pq_sign_kats_and_rng_fail_closed();
     slice1_null_guards_and_ocb_zeroization();
     cnsa2_key_size_guards();
+    sha3_shake_x25519_and_hedged_mldsa();
     return check::finish("core_crypto_test");
 }
