@@ -1,6 +1,7 @@
 #include "bridge.h"
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 namespace nexus::app::bus {
@@ -290,9 +291,13 @@ InboundResult OutsideBridge::receive(const InboundMail& mail) {
         std::lock_guard<std::mutex> lock(mu_);
         switch (fault_) {
             case BridgeFault::KeyWithoutInbox: key = mail.outside_id; break;
-            case BridgeFault::NoDedupe:
-                key = inbound_key(mail.inbox, mail.outside_id) + "#" + std::to_string(++fault_serial_);
+            case BridgeFault::NoDedupe: {
+                // Unique per delivery across images too (a crash makes a new bridge), so a redelivery is never
+                // a duplicate.
+                static std::atomic<std::uint64_t> deliveries{0};
+                key = inbound_key(mail.inbox, mail.outside_id) + "#" + std::to_string(++deliveries);
                 break;
+            }
             case BridgeFault::None:
             case BridgeFault::RecordBeforeRelay:
             case BridgeFault::FreshKey: key = inbound_key(mail.inbox, mail.outside_id); break;
