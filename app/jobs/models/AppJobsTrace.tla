@@ -28,7 +28,9 @@ Step(r) ==
 
 \* The walk's refused commits (row 3.8): the job row's terminal write, or the ended-work line's after it.
 FailOps == {"fail_stop_row", "fail_stop_line"}
-FailStep(r) == FailStop(IF r.op = "fail_stop_row" THEN "row" ELSE "line")
+\* At "line" the model lets the held exit be kept or retired (with or without an ended-work tracker on the manager); the
+\* walk's record says which the code did.
+FailStep(r) == FailStop(IF r.op = "fail_stop_row" THEN "row" ELSE "line") /\ exitRetired' = r.exitRetired
 
 TraceInit == Init /\ cursor = 1 /\ lastAudit = 0
 TraceNext == IF cursor < Len(Trace)
