@@ -50,6 +50,25 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
 
+# The bridge to the outside message bus (bridge.h): the model, its liveness, its reversed witnesses, and the walk of
+# the real OutsideBridge and BusEngine checked through BusBridgeTrace.tla; each faulty walk must leave the model.
+app_bus_tlc(app_bus_tlc_bridge BusBridge BusBridge.cfg pass)
+app_bus_tlc(app_bus_tlc_bridge_live BusBridge BusBridgeLive.cfg pass)
+app_bus_tlc(app_bus_tlc_bridge_recordbeforerelay BusBridge witnesses/WBusBridgeRecordBeforeRelay.cfg invariant
+            PROPERTY OutNothingLost)
+app_bus_tlc(app_bus_tlc_bridge_freshkey BusBridge witnesses/WBusBridgeFreshKey.cfg invariant PROPERTY OutAppliedOnce)
+app_bus_tlc(app_bus_tlc_bridge_nodedupe BusBridge witnesses/WBusBridgeNoDedupe.cfg invariant PROPERTY InAppliedOnce)
+app_bus_tlc(app_bus_tlc_bridge_keywithoutinbox BusBridge witnesses/WBusBridgeKeyWithoutInbox.cfg invariant
+            PROPERTY InNothingLost)
+foreach(seed 1 2 3)
+    app_bus_tlc(app_bus_tlc_bridge_trace_${seed} BusBridgeTrace BusBridgeTrace.cfg pass
+                WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault recordbeforerelay freshkey nodedupe keywithoutinbox)
+    app_bus_tlc(app_bus_tlc_bridge_trace_faulty_${fault} BusBridgeTrace BusBridgeTrace.cfg deadlock
+                WALK app_bus_bridge_walk DATA BusBridgeTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
+
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
 app_bus_tlc(app_bus_tlc_stophold_notrecorded AppStopHold witnesses/WAppStopHoldNotRecorded.cfg invariant

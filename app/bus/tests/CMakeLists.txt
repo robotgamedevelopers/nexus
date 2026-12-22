@@ -67,3 +67,19 @@ target_compile_options(app_bus_repeat_wakes_walk PRIVATE ${app_bus_warnings})
 if(MSVC)
     target_compile_definitions(app_bus_repeat_wakes_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+
+# The bridge to the outside message bus (bridge.h, models/BusBridge.tla): its unit tests, and the walk that binds it
+# to its model (models/CMakeLists.txt).
+add_executable(app_bus_bridge_test bridge_test.cpp)
+target_link_libraries(app_bus_bridge_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_bridge_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_bridge_test COMMAND app_bus_bridge_test)
+set_tests_properties(app_bus_bridge_test PROPERTIES LABELS unit TIMEOUT 30)
+
+add_executable(app_bus_bridge_walk bridge_walk.cpp walk.h)
+target_link_libraries(app_bus_bridge_walk PRIVATE nexus_app_bus)
+target_compile_options(app_bus_bridge_walk PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_bridge_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(app_bus_bridge_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()

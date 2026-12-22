@@ -749,6 +749,7 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::uint64_t auto_dispatch_sid = 0;
     std::string pending_outside_endpoint;
+    std::string pending_outside_from;
     std::uint64_t pending_outside_seq = 0;
 
     Status mst;
@@ -845,8 +846,10 @@ SendReceipt BusEngine::send(const SendRequest& req) {
                                            "no outside bridge relay configured for '" + target.bridge_endpoint + "'",
                                            "register outside relay callback");
                 }
-                if (!req.upstream_id.empty()) st.seen_upstream_ids.insert(req.upstream_id);
+                // The upstream id is recorded only after the relay took the message (below; BusBridge.tla
+                // RecordedAfterRelay): recorded here, a failed relay would refuse every retry as a duplicate.
                 pending_outside_endpoint = target.bridge_endpoint;
+                pending_outside_from = from_ai;
                 pending_outside_seq = st.next_seq++;
                 return build_message_id(st, req.from_session, pending_outside_seq, rc.message_id);
             } else {
@@ -934,8 +937,23 @@ SendReceipt BusEngine::send(const SendRequest& req) {
                                         "no outside bridge relay configured for '" + pending_outside_endpoint + "'",
                                         "register outside relay callback"));
         }
-        const Status rst = relay_fn(pending_outside_endpoint, req);
+        // What is relayed is what was scanned (redacted under SecretPolicy::Redact), from the resolved sender, under
+        // a key that stays the message's for its life: the sender's upstream id, else the bus's message id.
+        SendRequest relayed = req;
+        relayed.from_ai = pending_outside_from;
+        relayed.subject = subj;
+        relayed.body = body;
+        if (relayed.upstream_id.empty()) relayed.upstream_id = rc.message_id;
+        const Status rst = relay_fn(pending_outside_endpoint, relayed);
         if (!rst.ok) return fail(rst);
+        if (!req.upstream_id.empty()) {
+            // Best effort: the relay already dedupes this key, so a failed commit here sends nothing twice.
+            std::lock_guard<std::mutex> lock(mu_);
+            (void)mutate_writable([&](BusState& st) {
+                st.seen_upstream_ids.insert(req.upstream_id);
+                return Status::Ok();
+            });
+        }
         rc.status = Status::Ok();
         rc.seq = pending_outside_seq;
         rc.sent_at_ms = now_ms;
@@ -981,7 +999,10 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
         }
         const std::string short_part = req.stream_name.substr(6);
         const ResolvedTarget direct = resolve_target(st, short_part);
-        if (direct.kind == ResolvedTarget::Kind::Session) {
+        if (direct.kind == ResolvedTarget::Kind::Session ||
+            direct.kind == ResolvedTarget::Kind::ContinuingNoLiveSession) {
+            // An AI's inbox with no tab open holds the message ("held, no session") as a send to it does; refused
+            // as a retired address, it was acknowledged to the outside bus and lost.
             target_addr = direct.canonical_address;
         } else {
             const RetiredBridgeStream* matched_ret = nullptr;

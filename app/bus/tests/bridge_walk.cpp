@@ -1,0 +1,424 @@
+// The bridge bound to its model: a seeded random walk of the real OutsideBridge and BusEngine (app/bus/bridge.h,
+// bus.h) on memory stores that outlive each crash, written as BusBridgeTraceData.tla for TLC to check against
+// models/BusBridge.tla through models/BusBridgeTrace.tla.
+//
+// Out: a send to an outside name goes through BusEngine::send, whose relay hook is the bridge's enqueue; take_due
+// starts attempts; a fake transport appends each to a fake outside bus that applies a key once, and the walk ends
+// each attempt through finish (Relayed, NotSent, Unknown). In: a fake outside bus delivers each message on its
+// inbox through OutsideBridge::receive into the real BusEngine::receive_bridge until it is acknowledged. A crash
+// drops both objects (their memory) and opens them again on the same stores.
+//
+// After each step the walk writes the model's state as it reads it back from the real objects: the outbox from the
+// bridge's store, the attempts v2 watches from the bridge's memory, what v2 applied from the bus's store; the
+// transport, the outside bus, and the outage and crash counts are the walk's own (the environment).
+//
+// --faulty-KIND sets a BridgeFault (recordbeforerelay, freshkey, nodedupe, keywithoutinbox): each walk must then
+// leave the model, which TLC reports as a deadlock.
+#include "bridge.h"
+#include "bus.h"
+#include "walk.h"
+
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::bus;
+
+constexpr int kOut = 8;
+constexpr int kIn = 8;
+constexpr int kMaxCrashes = 60;
+constexpr int kMaxOutages = 60;
+constexpr int kDrainBound = 100000;
+const char* const kGuid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
+
+std::string inbox_of(int m) { return (m % 2 == 1) ? "a" : "b"; }
+int id_of(int m) { return (m + 1) / 2; }
+std::string out_key(int o) { return "up-" + std::to_string(o); }
+
+std::string set_lit(const std::set<int>& s) {
+    std::string out = "{";
+    bool first = true;
+    for (int v : s) {
+        if (!first) out += ", ";
+        out += std::to_string(v);
+        first = false;
+    }
+    return out + "}";
+}
+
+template <typename F>
+std::string tuple_lit(int n, F f) {
+    std::string out = "<<";
+    for (int i = 1; i <= n; ++i) {
+        if (i > 1) out += ", ";
+        out += f(i);
+    }
+    return out + ">>";
+}
+
+std::string quoted(const std::string& s) { return "\"" + s + "\""; }
+
+enum class Attempt { Idle, Started, Appended };
+
+class World {
+public:
+    explicit World(BridgeFault fault) : fault_(fault) {
+        open();
+        ok_ = bus_->init_home(kGuid).ok && bus_->add_ai("a", "local", {"a-code"}).ok && bus_->add_ai("b").ok;
+    }
+
+    bool ok() const { return ok_; }
+
+    void open() {
+        bridge_.reset();
+        bus_.reset();
+        bus_ = std::make_unique<BusEngine>(bus_store_, clock_, scanner_, sink_);
+        bus_->set_outside_relay_fn([this](const std::string& endpoint, const SendRequest& req) {
+            return bridge_->enqueue(
+                OutboundMail{req.upstream_id, endpoint, req.from_ai, req.subject, req.body, req.reply_to},
+                clock_.now_ms());
+        });
+        bridge_ = std::make_unique<OutsideBridge>(
+            bridge_store_, [this](const BridgeReceiveRequest& r) { return bus_->receive_bridge(r); });
+        bridge_->set_fault_for_test(fault_);
+    }
+
+    // The model's variables, read back.
+    std::string record() const {
+        BridgeState bs;
+        (void)bridge_->load(bs);
+        std::map<int, int> applied_in;
+        for (const auto& msg : bus_->snapshot().messages) {
+            if (msg.subject.rfind("in-", 0) == 0) ++applied_in[std::stoi(msg.subject.substr(3))];
+        }
+        auto outbox = [&](int o) {
+            const std::string k = out_key(o);
+            if (bs.pending.count(k) != 0) return quoted("pending");
+            if (bs.relayed.count(k) != 0) return quoted("relayed");
+            return quoted("none");
+        };
+        auto attempt = [&](int o) {
+            const bool watched = bridge_->in_flight(out_key(o));
+            const Attempt a = attempt_.count(o) != 0 ? attempt_.at(o) : Attempt::Idle;
+            if (!watched) return quoted(a == Attempt::Idle ? "idle" : "unwatched");
+            switch (a) {
+                case Attempt::Idle: return quoted("watched_idle");
+                case Attempt::Started: return quoted("started");
+                case Attempt::Appended: return quoted("appended");
+            }
+            return quoted("?");
+        };
+        std::set<int> stray_set;
+        for (const auto& kv : strays_) stray_set.insert(kv.first);
+        std::string r = "[accepted |-> " + set_lit(accepted_);
+        r += ", outbox |-> " + tuple_lit(kOut, outbox);
+        r += ", attempt |-> " + tuple_lit(kOut, attempt);
+        r += ", strays |-> " + set_lit(stray_set);
+        r += ", outApplied |-> " + tuple_lit(kOut, [&](int o) {
+            return std::to_string(out_applied_.count(o) != 0 ? out_applied_.at(o) : 0);
+        });
+        r += ", published |-> " + set_lit(published_);
+        r += ", handling |-> " + set_lit(handling_);
+        r += ", acked |-> " + set_lit(acked_);
+        r += ", inApplied |-> " + tuple_lit(kIn, [&](int m) {
+            return std::to_string(applied_in.count(m) != 0 ? applied_in.at(m) : 0);
+        });
+        r += ", up |-> " + walk::boolean(up_);
+        r += ", crashes |-> " + std::to_string(crashes_);
+        r += ", outages |-> " + std::to_string(outages_) + "]";
+        return r;
+    }
+
+    // Each step: true when taken (and so recorded).
+    bool accept(int o) {
+        if (accepted_.count(o) != 0) return false;
+        const SendReceipt rc =
+            bus_->send(SendRequest{0, "a", "a-code", "out-" + std::to_string(o), "body", {}, out_key(o)});
+        if (!rc.status.ok) return fail("accept refused: " + rc.status.code);
+        accepted_.insert(o);
+        return true;
+    }
+
+    bool accept_again(int o) {
+        if (accepted_.count(o) == 0) return false;
+        const SendReceipt rc =
+            bus_->send(SendRequest{0, "a", "a-code", "out-" + std::to_string(o), "body", {}, out_key(o)});
+        if (!rc.status.ok && rc.status.code != "duplicate_upstream") return fail("again refused: " + rc.status.code);
+        return true;
+    }
+
+    bool start() {
+        const auto due = bridge_->take_due(clock_.now_ms());
+        for (const auto& mail : due) {
+            const int o = std::stoi(mail.subject.substr(4));
+            attempt_[o] = Attempt::Started;
+            wire_key_[o] = mail.key;
+        }
+        return !due.empty();
+    }
+
+    bool wire(int o) {
+        if (!up_ || attempt_of(o) != Attempt::Started) return false;
+        attempt_[o] = Attempt::Appended;
+        apply_outside(o, wire_key_[o]);
+        return true;
+    }
+
+    bool finish(int o, RelayOutcome outcome) {
+        const Attempt a = attempt_of(o);
+        const bool allowed = (outcome == RelayOutcome::Relayed && a == Attempt::Appended) ||
+                             (outcome == RelayOutcome::NotSent && a == Attempt::Started) ||
+                             (outcome == RelayOutcome::Unknown && a != Attempt::Idle);
+        if (!allowed) return false;
+        if (!bridge_->finish(wire_key_[o], outcome, clock_.now_ms()).ok) return fail("finish refused");
+        if (outcome == RelayOutcome::Unknown && a == Attempt::Started) strays_[o] = wire_key_[o];
+        attempt_[o] = Attempt::Idle;
+        return true;
+    }
+
+    bool stray_wire(int o) {
+        if (!up_ || strays_.count(o) == 0) return false;
+        apply_outside(o, strays_[o]);
+        strays_.erase(o);
+        return true;
+    }
+
+    bool stray_end(int o) { return strays_.erase(o) != 0; }
+
+    bool publish(int m) {
+        if (!up_ || published_.count(m) != 0) return false;
+        published_.insert(m);
+        return true;
+    }
+
+    bool deliver(int m) {
+        if (!up_ || published_.count(m) == 0 || acked_.count(m) != 0 || handling_.count(m) != 0) return false;
+        const InboundResult r = bridge_->receive(InboundMail{"nexus/" + inbox_of(m), "100-" + std::to_string(id_of(m)),
+                                                             "x-code", "in-" + std::to_string(m), "body", {}});
+        if (!r.acknowledge() || r.kind == InboundResult::Kind::Refused) {
+            return fail("inbound not taken: " + r.status.code + " " + r.status.message);
+        }
+        handling_.insert(m);
+        return true;
+    }
+
+    bool ack_in(int m) {
+        if (!up_ || handling_.erase(m) == 0) return false;
+        acked_.insert(m);
+        return true;
+    }
+
+    bool crash() {
+        if (crashes_ >= kMaxCrashes) return false;
+        ++crashes_;
+        for (const auto& kv : attempt_) {
+            if (kv.second == Attempt::Started) strays_[kv.first] = wire_key_[kv.first];
+        }
+        attempt_.clear();
+        handling_.clear();
+        open();
+        return true;
+    }
+
+    bool down() {
+        if (!up_ || outages_ >= kMaxOutages) return false;
+        up_ = false;
+        ++outages_;
+        return true;
+    }
+
+    bool come_up() {
+        if (up_) return false;
+        up_ = true;
+        return true;
+    }
+
+    void advance(std::uint64_t ms) { clock_.advance(ms); }
+
+    // The end: everything accepted relayed, everything published applied and acknowledged.
+    bool drained() const {
+        BridgeState bs;
+        if (!bridge_->load(bs).ok) return false;
+        for (int o : accepted_) {
+            if (bs.relayed.count(out_key(o)) == 0) return false;
+        }
+        return strays_.empty() && published_ == acked_;
+    }
+
+    // One step towards drained; false when none is possible.
+    bool drain_step() {
+        if (!up_) return come_up();
+        for (int o = 1; o <= kOut; ++o) {
+            if (wire(o) || finish(o, RelayOutcome::Relayed)) return true;
+        }
+        for (int o = 1; o <= kOut; ++o) {
+            if (stray_end(o)) return true;
+        }
+        for (int m = 1; m <= kIn; ++m) {
+            if (deliver(m) || ack_in(m)) return true;
+        }
+        std::uint64_t at = 0;
+        if (bridge_->next_due(at)) {
+            if (at > clock_.now_ms()) clock_.advance(at - clock_.now_ms());
+            return start();
+        }
+        return false;
+    }
+
+    bool failed() const { return !error_.empty(); }
+    const std::string& error() const { return error_; }
+
+private:
+    Attempt attempt_of(int o) const { return attempt_.count(o) != 0 ? attempt_.at(o) : Attempt::Idle; }
+
+    // The fake outside bus applies a key it has not seen.
+    void apply_outside(int o, const std::string& key) {
+        if (outside_keys_.insert(key).second) ++out_applied_[o];
+    }
+
+    bool fail(const std::string& why) {
+        if (error_.empty()) error_ = why;
+        return false;
+    }
+
+    BridgeFault fault_;
+    MemoryStoreBackend bus_store_;
+    MemoryStoreBackend bridge_store_;
+    ManualClock clock_{1'796'000'000'000ull};
+    BuiltinSecretScanner scanner_;
+    NullWakeSink sink_;
+    std::unique_ptr<BusEngine> bus_;
+    std::unique_ptr<OutsideBridge> bridge_;
+    bool ok_ = false;
+
+    std::set<int> accepted_;
+    std::map<int, Attempt> attempt_;
+    std::map<int, std::string> wire_key_;
+    std::map<int, std::string> strays_;
+    std::set<std::string> outside_keys_;
+    std::map<int, int> out_applied_;
+    std::set<int> published_, handling_, acked_;
+    bool up_ = true;
+    int crashes_ = 0;
+    int outages_ = 0;
+    std::string error_;
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    walk::Args args;
+    if (!walk::parse(argc, argv, args)) return 1;
+    BridgeFault fault = BridgeFault::None;
+    if (args.faulty == "recordbeforerelay") fault = BridgeFault::RecordBeforeRelay;
+    else if (args.faulty == "freshkey") fault = BridgeFault::FreshKey;
+    else if (args.faulty == "nodedupe") fault = BridgeFault::NoDedupe;
+    else if (args.faulty == "keywithoutinbox") fault = BridgeFault::KeyWithoutInbox;
+    else if (!args.faulty.empty()) {
+        std::fprintf(stderr, "unknown fault %s\n", args.faulty.c_str());
+        return 1;
+    }
+
+    World w(fault);
+    if (!w.ok()) {
+        std::fprintf(stderr, "could not set up the bus\n");
+        return 1;
+    }
+    walk::Random rnd(args.seed);
+    std::vector<std::string> records{w.record()};
+
+    // An opening every walk takes, so that each hazard the reversed witnesses name is met on every seed: a relay cut
+    // after it appended and sent again (fresh key), a message applied and then a crash before its acknowledgement
+    // (no dedupe), the same outside id on the second inbox (key without inbox), a relay refused (record before
+    // relay). Each is a step of the model; the walk then goes on at random.
+    // A faulty walk may leave the model inside the opening (its records already show it) and then go on at random.
+    auto step = [&](bool took, const char* what) {
+        if (!took || w.failed()) {
+            if (!args.faulty.empty() && !w.failed()) return false;
+            std::fprintf(stderr, "walk: the opening step %s was not taken (%s)\n", what, w.error().c_str());
+            std::exit(1);
+        }
+        records.push_back(w.record());
+        return true;
+    };
+    [&] {
+        if (!step(w.accept(1), "accept 1") || !step(w.start(), "start 1") || !step(w.wire(1), "wire 1") ||
+            !step(w.finish(1, RelayOutcome::Unknown), "cut 1")) {
+            return;
+        }
+        w.advance(1000);
+        if (!step(w.start(), "start 1 again") || !step(w.wire(1), "wire 1 again") ||
+            !step(w.finish(1, RelayOutcome::Relayed), "ack 1")) {
+            return;
+        }
+        if (!step(w.publish(1), "publish 1") || !step(w.deliver(1), "deliver 1") || !step(w.crash(), "crash") ||
+            !step(w.deliver(1), "deliver 1 again") || !step(w.ack_in(1), "ack in 1")) {
+            return;
+        }
+        if (!step(w.publish(2), "publish 2") || !step(w.deliver(2), "deliver 2") || !step(w.ack_in(2), "ack in 2")) {
+            return;
+        }
+        (void)(step(w.accept(2), "accept 2") && step(w.start(), "start 2") &&
+               step(w.finish(2, RelayOutcome::NotSent), "fail 2"));
+    }();
+
+    // Each step picks a kind of action, then an instance of it; a pick that is not enabled now is tried again.
+    // The kinds are weighted so that messages arrive across the whole walk, not all at its start.
+    int guard = 0;
+    while (static_cast<int>(records.size()) - 1 < args.steps) {
+        if (++guard > args.steps * 1000) {
+            std::fprintf(stderr, "the walk found no enabled step\n");
+            return 1;
+        }
+        w.advance(500ull * rnd.below(4));
+        const int o = 1 + static_cast<int>(rnd.below(kOut));
+        const int m = 1 + static_cast<int>(rnd.below(kIn));
+        bool took = false;
+        switch (rnd.below(16)) {
+            case 0: took = rnd.below(4) == 0 && w.accept(o); break;
+            case 1: took = w.accept_again(o); break;
+            case 2: took = w.start(); break;
+            case 3: took = w.wire(o); break;
+            case 4: took = w.finish(o, RelayOutcome::Relayed); break;
+            case 5: took = w.finish(o, RelayOutcome::NotSent); break;
+            case 6: took = w.finish(o, RelayOutcome::Unknown); break;
+            case 7: took = w.stray_wire(o); break;
+            case 8: took = w.stray_end(o); break;
+            case 9: took = rnd.below(4) == 0 && w.publish(m); break;
+            case 10: took = w.deliver(m); break;
+            case 11: took = w.ack_in(m); break;
+            case 12: took = rnd.below(2) == 0 && w.crash(); break;
+            case 13: took = rnd.below(2) == 0 && w.down(); break;
+            case 14: took = w.come_up(); break;
+            default: took = w.deliver(m) || w.wire(o); break;
+        }
+        if (w.failed()) {
+            std::fprintf(stderr, "walk: %s\n", w.error().c_str());
+            return 1;
+        }
+        if (took) records.push_back(w.record());
+    }
+    for (int i = 0; !w.drained(); ++i) {
+        if (i > kDrainBound || !w.drain_step()) {
+            std::fprintf(stderr, "walk: could not drain (%s)\n", w.error().c_str());
+            return 1;
+        }
+        if (w.failed()) {
+            std::fprintf(stderr, "walk: %s\n", w.error().c_str());
+            return 1;
+        }
+        records.push_back(w.record());
+    }
+
+    std::string defs = "TraceOut == 1.." + std::to_string(kOut) + "\nTraceInMsgs == 1.." + std::to_string(kIn) +
+                       "\nTraceInboxOf == " + tuple_lit(kIn, [](int m) { return quoted(inbox_of(m)); }) +
+                       "\nTraceIdOf == " + tuple_lit(kIn, [](int m) { return std::to_string(id_of(m)); }) +
+                       "\nTraceMaxCrashes == " + std::to_string(kMaxCrashes) +
+                       "\nTraceMaxOutages == " + std::to_string(kMaxOutages) + "\n";
+    return walk::write(args.out, "BusBridgeTraceData", records, defs) ? 0 : 1;
+}
