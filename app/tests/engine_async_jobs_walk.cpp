@@ -1,8 +1,11 @@
 // Deterministic C++ trace walk binding app/engine/models/EngineAsyncJobs.tla
 // directly to nexus::app::engine::AsyncJobCoordinator (zero real time, threads, or sockets).
+// The coordinator runs with 2 workers (the model's Workers): jobs past them are queued, and the
+// coordinator's own queue (queued_job_ids) is recorded as the model's `waiting` after every step.
 #include "app/engine/async_jobs.h"
 #include "walk.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <map>
@@ -13,7 +16,8 @@
 namespace engine = nexus::app::engine;
 
 namespace {
-constexpr int kMaxJobs = 20;
+constexpr int kMaxJobs = 24;
+constexpr std::size_t kWorkers = 2;
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -21,6 +25,7 @@ int main(int argc, char** argv) {
     if (!walk::parse(argc, argv, args)) return 2;
 
     engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    coord.set_max_workers_for_test(kWorkers);
     bool engine_open = true;
     bool drain_allowed = false;
     std::uint64_t next_gen = 0;
@@ -78,6 +83,17 @@ int main(int argc, char** argv) {
             deliv_count += 1;  // Corrupted duplicate reply count for negative invariant witness.
         }
 
+        auto waiting_ids = coord.queued_job_ids();
+        if (args.faulty == "queue-order") {
+            std::reverse(waiting_ids.begin(), waiting_ids.end());  // A misrecorded queue order for the negative check.
+        }
+        std::string wt = "<<";
+        for (std::size_t i = 0; i < waiting_ids.size(); ++i) {
+            if (i > 0) wt += ", ";
+            wt += std::to_string(waiting_ids[i]);
+        }
+        wt += ">>";
+
         const std::string co = "<<" + walk::boolean(conn_open[1]) + ", " + walk::boolean(conn_open[2]) + ">>";
         const std::string cg = "<<" + std::to_string(conn_gen[1]) + ", " + std::to_string(conn_gen[2]) + ">>";
 
@@ -98,7 +114,8 @@ int main(int argc, char** argv) {
             ", connGen |-> " + cg +
             ", jobState |-> " + js +
             ", groupAlive |-> " + ga +
-            ", workerActive |-> " + wa + "]");
+            ", workerActive |-> " + wa +
+            ", waiting |-> " + wt + "]");
     };
 
     auto do_open_conn = [&](std::uint64_t c) {
@@ -151,16 +168,30 @@ int main(int argc, char** argv) {
 
         std::uint64_t jid = 0;
         if (!coord.submit(std::move(spec), &jid).ok() || jid != expected_id) {
-            std::fprintf(stderr, "walk: submit failed\n");
+            std::fprintf(stderr, "walk: submit failed (a job past the busy workers must queue, never be refused)\n");
             std::exit(1);
         }
+        // A queued job has no process group until a worker takes it.
+        const auto after = coord.snapshot_job(jid);
+        ext_group_alive[static_cast<std::size_t>(jid)] = after && after->state == engine::AsyncJobState::running;
         next_job = jid;
         drain_allowed = false;
         emit("submit", ai, c, jid, tag.generation, "finish");
         return jid;
     };
 
+    // The worker a finishing job frees takes the oldest queued job: its process group starts.
+    auto mark_started = [&](const std::vector<std::uint64_t>& was_queued) {
+        for (const auto q : was_queued) {
+            const auto snap = coord.snapshot_job(q);
+            if (snap && snap->state == engine::AsyncJobState::running) {
+                ext_group_alive[static_cast<std::size_t>(q)] = true;
+            }
+        }
+    };
+
     auto do_worker_finish = [&](std::uint64_t j) {
+        const auto was_queued = coord.queued_job_ids();
         const auto before = coord.snapshot_job(j);
         const bool was_running = before && before->state == engine::AsyncJobState::running;
         ext_group_alive[static_cast<std::size_t>(j)] = false;
@@ -171,11 +202,13 @@ int main(int argc, char** argv) {
         if (was_running && before && coord.is_connection_active(before->conn)) {
             pending_kind[j] = "finish";
         }
+        mark_started(was_queued);
         emit("worker_finish", "emma", before ? before->conn.connection_id : 1,
              j, before ? before->conn.generation : 1, "finish");
     };
 
     auto do_worker_fail = [&](std::uint64_t j) {
+        const auto was_queued = coord.queued_job_ids();
         const auto before = coord.snapshot_job(j);
         ext_group_alive[static_cast<std::size_t>(j)] = false;
         if (!coord.finish_manual_worker(j)) {
@@ -185,6 +218,7 @@ int main(int argc, char** argv) {
         if (before && coord.is_connection_active(before->conn)) {
             pending_kind[j] = "error";
         }
+        mark_started(was_queued);
         emit("worker_fail", "emma", before ? before->conn.connection_id : 1,
              j, before ? before->conn.generation : 1, "error");
     };
@@ -257,8 +291,9 @@ int main(int argc, char** argv) {
     auto do_stop_ai = [&](const std::string& ai) {
         for (std::uint64_t j = 1; j <= next_job; ++j) {
             const auto snap = coord.snapshot_job(j);
-            if (snap && snap->state == engine::AsyncJobState::running && snap->ai_name == ai &&
-                coord.is_connection_active(snap->conn)) {
+            if (snap && (snap->state == engine::AsyncJobState::running ||
+                         snap->state == engine::AsyncJobState::queued) &&
+                snap->ai_name == ai && coord.is_connection_active(snap->conn)) {
                 pending_kind[j] = "stop";
             }
         }
@@ -411,6 +446,72 @@ int main(int argc, char** argv) {
     do_drain_check(79000, /*expect_allowed=*/true);
     do_open_conn(2);
 
+    auto expect = [](bool ok, const char* what) {
+        if (!ok) {
+            std::fprintf(stderr, "walk: %s\n", what);
+            std::exit(1);
+        }
+    };
+    auto state_of = [&](std::uint64_t j) {
+        const auto snap = coord.snapshot_job(j);
+        return snap ? snap->state : engine::AsyncJobState::finished;
+    };
+
+    // 10. Both workers busy: the next three jobs are queued in submission order, never refused.
+    const auto ja = do_submit("emma", 1, "project_shell", 100000, 900000);
+    const auto jb = do_submit("rowan", 2, "project_shell", 100000, 900000);
+    const auto jc = do_submit("emma", 1, "nexus_fleet", 100000, 110000);  // 10 s, counted from its start
+    const auto jd = do_submit("emma", 1, "nexus_ssh", 100000, 0);
+    const auto je = do_submit("rowan", 2, "nexus_ssh", 100000, 0);
+    expect(coord.queued_job_ids() == std::vector<std::uint64_t>{jc, jd, je}, "queue is not jc, jd, je");
+    expect(!coord.finish_manual_worker(jc), "a queued job had a worker to finish");
+    // A queued job's deadline does not run while it waits.
+    expect(coord.check_deadlines(500000) == 0 && state_of(jc) == engine::AsyncJobState::queued,
+           "a queued job timed out while it waited");
+    // Cancel while queued: one cancel reply, and it leaves the queue.
+    do_cancel_req(jd);
+    do_deliver();
+    // ja's worker frees: the oldest queued job (jc) starts in the same step.
+    do_worker_finish(ja);
+    expect(state_of(jc) == engine::AsyncJobState::running, "the oldest queued job did not start");
+    do_deliver();
+    // jc's deadline counts from its start, stamped by the first check after it (600 s): 10 s later.
+    expect(coord.check_deadlines(600000) == 0, "a job started from the queue timed out at its start");
+    expect(coord.snapshot_job(jc)->deadline_ms == 610000, "deadline not counted from the start");
+    expect(coord.check_deadlines(609999) == 0, "deadline expired early");
+    do_deadline_expire(jc, 610000);
+    do_deliver();
+    // AI stopped with a job queued: one stop reply, and it leaves the queue.
+    const auto jf = do_submit("emma", 1, "project_shell", 700000, 0);
+    expect(state_of(jf) == engine::AsyncJobState::queued, "jf should wait: jb runs and jc unwinds");
+    do_stop_ai("emma");
+    do_deliver();
+    do_resume_ai("emma");
+    // Connection 2 closes with rowan's jb running and je queued: both end, no reply, je leaves the queue.
+    do_close_conn(2);
+    expect(coord.drain_completions() == 0, "a closed connection's queued job queued a reply");
+    expect(coord.queued_job_count() == 0, "a queued job of a closed connection stayed queued");
+    do_worker_finish(jc);  // unwinds after its timeout
+    do_worker_finish(jb);  // unwinds after its connection closed
+    do_open_conn(2);
+
+    // 11. Order: two run, two wait; whichever worker frees first takes the oldest waiting job.
+    const auto jg = do_submit("emma", 1, "nexus_health", 800000, 0);
+    const auto jh = do_submit("rowan", 1, "nexus_health", 800000, 0);
+    const auto ji = do_submit("emma", 2, "nexus_health", 800000, 0);
+    const auto jj = do_submit("rowan", 2, "nexus_health", 800000, 0);
+    do_worker_finish(jh);
+    expect(state_of(ji) == engine::AsyncJobState::running && state_of(jj) == engine::AsyncJobState::queued,
+           "the second worker to free did not take the oldest");
+    do_deliver();
+    do_worker_finish(jg);
+    do_deliver();
+    do_worker_finish(jj);
+    do_deliver();
+    do_worker_finish(ji);
+    do_deliver();
+    do_drain_check(900000, /*expect_allowed=*/true);
+
     // Additional seeded steps up to args.steps - 2 if requested.
     walk::Random rnd(args.seed);
     while (static_cast<int>(records.size()) - 1 < args.steps - 2 && next_job + 1 < static_cast<std::uint64_t>(kMaxJobs)) {
@@ -435,13 +536,15 @@ int main(int argc, char** argv) {
 
     bool saw_cancel_req = false;
     bool saw_conn_closed = false;
+    bool saw_queued = false;
     for (const auto& rec_line : records) {
         if (rec_line.find("op |-> \"cancel_req\"") != std::string::npos) saw_cancel_req = true;
         if (rec_line.find("\"conn_closed\"") != std::string::npos) saw_conn_closed = true;
+        if (rec_line.find("\"queued\"") != std::string::npos) saw_queued = true;
     }
-    if (!saw_cancel_req || !saw_conn_closed) {
-        std::fprintf(stderr, "walk: missing cancel_req (%d) or conn_closed (%d) in emitted trace!\n",
-                     saw_cancel_req ? 1 : 0, saw_conn_closed ? 1 : 0);
+    if (!saw_cancel_req || !saw_conn_closed || !saw_queued) {
+        std::fprintf(stderr, "walk: missing cancel_req (%d), conn_closed (%d) or queued (%d) in emitted trace!\n",
+                     saw_cancel_req ? 1 : 0, saw_conn_closed ? 1 : 0, saw_queued ? 1 : 0);
         return 1;
     }
 

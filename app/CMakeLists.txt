@@ -630,6 +630,17 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
             engine_tlc(app_engine_tlc_async_reused_conn EngineAsyncJobs witnesses/WEngineAsyncReusedConnId.cfg
                        invariant PROPERTY NoReplyToWrongGeneration NODEADLOCK)
+            # Queueing (row 3.9): 2 workers and 3 jobs, safety and the liveness of a queued job, and four reversed
+            # witnesses: refusing at capacity, starting out of order, starting a cancelled queued job, never starting.
+            engine_tlc(app_engine_tlc_async_queue EngineAsyncJobs EngineAsyncJobsQueue.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_refuse_at_capacity EngineAsyncJobs witnesses/WEngineAsyncRefuseAtCapacity.cfg
+                       invariant PROPERTY NoCapacityRefusal NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_out_of_order EngineAsyncJobs witnesses/WEngineAsyncStartOutOfOrder.cfg
+                       invariant PROPERTY StartsInSubmissionOrder NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_cancelled_queued_starts EngineAsyncJobs
+                       witnesses/WEngineAsyncStartCancelledQueued.cfg invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_no_start_on_free EngineAsyncJobs witnesses/WEngineAsyncNoStartOnFree.cfg
+                       temporal PROPERTY QueuedEventuallyLeaves NODEADLOCK)
             engine_tlc(app_engine_tlc_async_trace EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg pass
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48)
             engine_tlc(app_engine_tlc_async_trace_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
@@ -638,6 +649,9 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+            engine_tlc(app_engine_tlc_async_trace_queue_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY queue-order)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)

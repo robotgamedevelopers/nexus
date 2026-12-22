@@ -214,25 +214,35 @@ void test_pruning_dropped_completions_and_limits_and_stop() {
     coord.on_connection_closed(99);
     CHECK(coord.tracked_job_count_for_test() <= 4100);
 
-    // 2. Unified cap refusal wording ("async job limit reached (N)") & stopped-AI isolation.
+    // 2. No count of jobs refuses one (row 3.9): with the workers bounded at 2, 2,048 workerless waits and a third,
+    //    fourth job with work are all accepted; the jobs with work past the 2 busy workers are queued, not refused.
     const auto c1 = coord.open_connection(1);
-    coord.set_max_running_jobs_for_test(2);
-    for (int i = 0; i < 2; ++i) {
+    coord.set_max_workers_for_test(2);
+    for (int i = 0; i < 2048; ++i) {
         engine::AsyncJobSpec s;
         s.ai_name = "emma";
         s.conn = c1;
         s.tool_name = "t";
-        CHECK(coord.submit(std::move(s)).ok());
+        CHECK_OK(coord.submit(std::move(s)));
     }
-    engine::AsyncJobSpec over;
-    over.ai_name = "emma";
-    over.conn = c1;
-    over.tool_name = "t";
-    const auto st_over = coord.submit(std::move(over));
-    CHECK(!st_over.ok());
-    CHECK(st_over.what == "async job limit reached (2)");
+    CHECK(coord.running_job_count() == 2048);
+    CHECK(coord.queued_job_count() == 0);
+    for (int i = 0; i < 4; ++i) {
+        engine::AsyncJobSpec s;
+        s.ai_name = "emma";
+        s.conn = c1;
+        s.tool_name = "w";
+        s.work = [](const std::atomic<bool>&) { return std::string("w"); };
+        CHECK_OK(coord.submit(std::move(s)));
+    }
+    CHECK(coord.running_job_count() == 2050);
+    CHECK(coord.queued_job_count() == 2);
+    CHECK(coord.active_worker_count() == 2);
+    coord.on_connection_closed(1);
+    CHECK(coord.running_job_count() == 0);
+    CHECK(coord.queued_job_count() == 0);
 
-    // Non-manual coordinator also reports identical limit message and thread-spawn fault message.
+    // Non-manual coordinator reports the thread-spawn fault message.
     engine::AsyncJobCoordinator live_coord(/*manual_executor=*/false);
     const auto lc = live_coord.open_connection(1);
     live_coord.set_thread_spawn_fault_for_test(true);
@@ -246,11 +256,225 @@ void test_pruning_dropped_completions_and_limits_and_stop() {
     live_coord.shutdown();
 }
 
+// Submits `n` jobs with work on one connection (manual executor, default 1,024 workers) and runs them all: every one
+// completes with exactly one reply, at most 1,024 run at once, and the queued ones start in submission order.
+void check_all_complete(std::size_t n) {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    const auto conn = coord.open_connection(1);
+    std::vector<std::size_t> ran;
+    std::vector<int> replies(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        engine::AsyncJobSpec s;
+        s.ai_name = i % 2 == 0 ? "emma" : "rowan";
+        s.conn = conn;
+        s.tool_name = "project_shell";
+        s.work = [&ran, i](const std::atomic<bool>&) {
+            ran.push_back(i);
+            return std::to_string(i);
+        };
+        s.on_reply = [&replies, i](std::string p) {
+            if (p == std::to_string(i)) ++replies[i];
+        };
+        std::uint64_t jid = 0;
+        CHECK_OK(coord.submit(std::move(s), &jid));
+        CHECK(jid == i + 1);
+    }
+    const std::size_t running = n < engine::kMaxAsyncWorkers ? n : engine::kMaxAsyncWorkers;
+    CHECK(coord.running_job_count() == running);
+    CHECK(coord.active_worker_count() == running);
+    CHECK(coord.queued_job_count() == n - running);
+    const auto ids = coord.queued_job_ids();
+    CHECK(ids.size() == n - running);
+    CHECK(ids.empty() || (ids.front() == running + 1 && ids.back() == n));
+    if (n > running) {
+        const auto first_queued = coord.snapshot_job(running + 1);
+        CHECK(first_queued.has_value() && first_queued->state == engine::AsyncJobState::queued);
+        CHECK(first_queued.has_value() && !first_queued->worker_active && !first_queued->group_alive);
+        CHECK(!coord.finish_manual_worker(running + 1));  // a queued job has no worker to finish
+    }
+    std::size_t steps = 0;
+    std::size_t delivered = 0;
+    while (coord.run_next_manual_work()) {
+        ++steps;
+        if (steps % 64 == 0) {
+            CHECK(coord.active_worker_count() <= engine::kMaxAsyncWorkers);
+            delivered += coord.drain_completions();
+        }
+        if (steps > n) break;
+    }
+    delivered += coord.drain_completions();
+    CHECK(steps == n);
+    CHECK(delivered == n);
+    CHECK(ran.size() == n);
+    bool in_order = ran.size() == n;
+    for (std::size_t i = 0; in_order && i < n; ++i) in_order = ran[i] == i;
+    CHECK(in_order);
+    bool once_each = true;
+    for (std::size_t i = 0; i < n; ++i) once_each = once_each && replies[i] == 1;
+    CHECK(once_each);
+    CHECK(coord.running_job_count() == 0);
+    CHECK(coord.queued_job_count() == 0);
+    CHECK(coord.active_worker_count() == 0);
+    CHECK(coord.format_drain_refusal(0).empty());
+}
+
+void test_1025_and_2048_jobs_all_complete() {
+    check_all_complete(1025);
+    check_all_complete(2048);
+}
+
+// One worker; jobs queue behind it. A queued job is cancelled, stopped, closed or shut down exactly as a running one:
+// one reply (or none when its connection is gone), its work never runs, and it leaves the queue so the rest keep
+// their order. Its deadline counts from its start.
+void test_queued_cancel_stop_close_and_deadline_from_start() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    coord.set_max_workers_for_test(1);
+    const auto c1 = coord.open_connection(1);
+    const auto c2 = coord.open_connection(2);
+
+    struct Seen {
+        int ran = 0;
+        int cancels = 0;
+        std::vector<std::string> replies;
+    };
+    std::vector<Seen> seen(8);
+    auto submit = [&](std::size_t k, const char* ai, engine::AsyncConnectionTag conn, std::uint64_t started,
+                      std::uint64_t deadline) {
+        engine::AsyncJobSpec s;
+        s.ai_name = ai;
+        s.conn = conn;
+        s.tool_name = "project_shell";
+        s.started_at_ms = started;
+        s.deadline_ms = deadline;
+        s.work = [&seen, k](const std::atomic<bool>&) {
+            ++seen[k].ran;
+            return std::string("done");
+        };
+        s.on_cancel = [&seen, k]() { ++seen[k].cancels; };
+        s.on_reply = [&seen, k](std::string p) { seen[k].replies.push_back(std::move(p)); };
+        s.make_cancel_reply = []() { return std::string("cancel"); };
+        s.make_stop_reply = []() { return std::string("stop"); };
+        s.make_timeout_reply = []() { return std::string("timeout"); };
+        std::uint64_t jid = 0;
+        CHECK_OK(coord.submit(std::move(s), &jid));
+        CHECK(jid == k);
+        return jid;
+    };
+
+    const auto a = submit(1, "emma", c1, 1000, 0);         // runs
+    const auto b = submit(2, "emma", c1, 1000, 0);         // queued: cancelled
+    const auto c = submit(3, "emma", c1, 1000, 6000);      // queued: 5 s from its start
+    const auto d = submit(4, "emma", c2, 1000, 0);         // queued: its connection closes
+    const auto e = submit(5, "rowan", c1, 1000, 0);        // queued: its AI is stopped
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{b, c, d, e}));
+    CHECK(coord.format_drain_refusal(3000) ==
+          "async jobs in flight: emma project_shell 2s, emma project_shell 2s (queued), "
+          "emma project_shell 2s (queued), emma project_shell 2s (queued), rowan project_shell 2s (queued)");
+
+    // A queued job's deadline does not run while it waits.
+    const auto c_queued = coord.snapshot_job(c);
+    CHECK(c_queued.has_value() && c_queued->deadline_ms == 0);
+    CHECK(coord.check_deadlines(100000) == 0);
+    CHECK(coord.snapshot_job(c)->state == engine::AsyncJobState::queued);
+
+    // Cancel while queued: one cancel reply, on_cancel once, out of the queue, never runs.
+    CHECK(coord.cancel_job(b));
+    CHECK(!coord.cancel_job(b));
+    CHECK(coord.snapshot_job(b)->state == engine::AsyncJobState::cancelled);
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{c, d, e}));
+    CHECK(coord.drain_completions() == 1);
+    CHECK(seen[2].replies == std::vector<std::string>{"cancel"});
+    CHECK(seen[2].cancels == 1);
+
+    // Connection close while queued: no reply, out of the queue.
+    coord.on_connection_closed(2);
+    CHECK(coord.snapshot_job(d)->state == engine::AsyncJobState::conn_closed);
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{c, e}));
+    CHECK(coord.drain_completions() == 0);
+
+    // AI stopped while queued: one stop reply, out of the queue; the other AI's queued job keeps its place.
+    coord.on_ai_stopped("rowan");
+    CHECK(coord.snapshot_job(e)->state == engine::AsyncJobState::ai_stopped);
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{c}));
+    CHECK(coord.drain_completions() == 1);
+    CHECK(seen[5].replies == std::vector<std::string>{"stop"});
+    coord.on_ai_resumed("rowan");
+
+    // The running job finishes: its worker takes the oldest queued job still waiting (c).
+    CHECK(coord.finish_manual_worker(a));
+    const auto c_started = coord.snapshot_job(c);
+    CHECK(c_started.has_value() && c_started->state == engine::AsyncJobState::running);
+    CHECK(c_started.has_value() && c_started->worker_active && c_started->group_alive);
+    CHECK(coord.queued_job_count() == 0);
+    CHECK(coord.drain_completions() == 1);
+    CHECK(seen[1].replies == std::vector<std::string>{"done"});
+
+    // Its deadline counts from its start: stamped at the first check after it started (200 s), so 5 s later.
+    CHECK(coord.check_deadlines(200000) == 0);
+    CHECK(coord.snapshot_job(c)->started_at_ms == 200000);
+    CHECK(coord.snapshot_job(c)->deadline_ms == 205000);
+    CHECK(coord.check_deadlines(204999) == 0);
+    CHECK(coord.check_deadlines(205000) == 1);
+    CHECK(coord.drain_completions() == 1);
+    CHECK(seen[3].replies == std::vector<std::string>{"timeout"});
+    CHECK(coord.finish_manual_worker(c));  // its worker unwinds; the late result is no second reply
+    CHECK(coord.drain_completions() == 0);
+
+    // Engine shutdown with a job queued: it ends with no reply and never runs.
+    const auto f = submit(6, "emma", c1, 300000, 0);  // runs
+    const auto g = submit(7, "emma", c1, 300000, 0);  // queued
+    CHECK(coord.snapshot_job(f)->state == engine::AsyncJobState::running);
+    CHECK(coord.snapshot_job(g)->state == engine::AsyncJobState::queued);
+    coord.shutdown();
+    CHECK(coord.snapshot_job(g)->state == engine::AsyncJobState::engine_closed);
+    CHECK(coord.drain_completions() == 0);
+
+    // Each job: at most one reply; no queued job that ended ever ran.
+    for (const auto& one : seen) CHECK(one.replies.size() <= 1);
+    CHECK(seen[2].ran == 0 && seen[3].ran == 0 && seen[4].ran == 0 && seen[5].ran == 0 && seen[7].ran == 0);
+    CHECK(seen[1].ran == 1);
+}
+
+// Two workers, five jobs: whichever worker frees first takes the oldest queued job.
+void test_queued_jobs_start_in_submission_order() {
+    engine::AsyncJobCoordinator coord(/*manual_executor=*/true);
+    coord.set_max_workers_for_test(2);
+    const auto conn = coord.open_connection(1);
+    for (int i = 0; i < 5; ++i) {
+        engine::AsyncJobSpec s;
+        s.ai_name = "emma";
+        s.conn = conn;
+        s.tool_name = "t";
+        s.work = [](const std::atomic<bool>&) { return std::string("x"); };
+        s.on_reply = [](std::string) {};
+        CHECK_OK(coord.submit(std::move(s)));
+    }
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{3, 4, 5}));
+    CHECK(coord.finish_manual_worker(2));
+    CHECK(coord.snapshot_job(3)->state == engine::AsyncJobState::running);
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{4, 5}));
+    CHECK(coord.cancel_job(4));
+    CHECK(coord.queued_job_ids() == (std::vector<std::uint64_t>{5}));
+    CHECK(coord.finish_manual_worker(3));
+    CHECK(coord.snapshot_job(5)->state == engine::AsyncJobState::running);
+    CHECK(coord.snapshot_job(1)->state == engine::AsyncJobState::running);
+    CHECK(coord.active_worker_count() == 2);
+    CHECK(coord.finish_manual_worker(1));
+    CHECK(coord.finish_manual_worker(5));
+    CHECK(coord.active_worker_count() == 0);
+    // Raising the bound starts what waits; nothing waits now.
+    coord.set_max_workers_for_test(3);
+    CHECK(coord.queued_job_count() == 0);
+}
+
 }  // namespace
 
 int main() {
     test_state_machine_and_worker_active_and_drain_refusal();
     test_throwing_worker_and_throwing_reply_and_abort_silent();
     test_pruning_dropped_completions_and_limits_and_stop();
+    test_1025_and_2048_jobs_all_complete();
+    test_queued_cancel_stop_close_and_deadline_from_start();
+    test_queued_jobs_start_in_submission_order();
     return check::finish("app_async_jobs_unit_test");
 }

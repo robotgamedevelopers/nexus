@@ -324,8 +324,8 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk
           n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_async_' | sed -n 's/^Total Tests: //p')
-          if [ -z "$n" ] || [ "$n" -lt 7 ]; then
-            echo "::error::expected >= 7 EngineAsyncJobs TLC checks, ctest lists ${n:-none}"
+          if [ -z "$n" ] || [ "$n" -lt 13 ]; then
+            echo "::error::expected >= 13 EngineAsyncJobs TLC checks, ctest lists ${n:-none}"
             exit 1
           fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -V -R '^(app_engine_tlc_async_|app_engine_no_loop_spawn_or_sleep)' -j 2 --output-on-failure
@@ -333,6 +333,7 @@ jobs:
           echo "=== Verified cancel_req & conn_closed trace steps in EngineAsyncJobsTraceData.tla ==="
           grep -n 'op |-> "cancel_req"' "$trace_data"
           grep -n '"conn_closed"' "$trace_data"
+          grep -n '"queued"' "$trace_data"
 
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A

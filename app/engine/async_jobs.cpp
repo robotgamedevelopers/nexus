@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <exception>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -13,8 +14,9 @@ using Code = core::platform::Code;
 using Status = core::platform::Status;
 constexpr std::size_t kMaxRetiredHistory = 4096;
 
-std::string limit_reached_message(std::size_t cap) {
-    return "async job limit reached (" + std::to_string(cap) + ")";
+// Not yet ended: running, or queued for a worker.
+bool is_live(AsyncJobState state) {
+    return state == AsyncJobState::running || state == AsyncJobState::queued;
 }
 }  // namespace
 
@@ -28,6 +30,7 @@ const char* async_job_state_name(AsyncJobState state) noexcept {
         case AsyncJobState::conn_closed: return "conn_closed";
         case AsyncJobState::ai_stopped: return "ai_stopped";
         case AsyncJobState::engine_closed: return "engine_closed";
+        case AsyncJobState::queued: return "queued";
     }
     return "unknown";
 }
@@ -110,6 +113,7 @@ std::uint64_t AsyncJobCoordinator::active_generation(std::uint64_t connection_id
 
 AsyncConnectionTag AsyncJobCoordinator::open_connection(std::uint64_t connection_id) {
     std::vector<AsyncJobSpec::CancelFn> cancels;
+    std::vector<WorkItem> dropped;
     AsyncConnectionTag tag{connection_id, 0};
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -117,7 +121,7 @@ AsyncConnectionTag AsyncJobCoordinator::open_connection(std::uint64_t connection
         // Cancel any lingering jobs on a replaced connection slot before rotating generation.
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
-            if (rec->state == AsyncJobState::running && rec->conn.connection_id == connection_id) {
+            if (is_live(rec->state) && rec->conn.connection_id == connection_id) {
                 rec->state = AsyncJobState::conn_closed;
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;
@@ -142,6 +146,7 @@ AsyncConnectionTag AsyncJobCoordinator::open_connection(std::uint64_t connection
                 ++it;
             }
         }
+        unqueue_ended_locked(dropped);
         const std::uint64_t gen = ++next_generation_;
         active_connections_[connection_id] = gen;
         tag.generation = gen;
@@ -167,12 +172,13 @@ AsyncConnectionTag AsyncJobCoordinator::ensure_connection(std::uint64_t connecti
 
 void AsyncJobCoordinator::on_connection_closed(std::uint64_t connection_id) {
     std::vector<AsyncJobSpec::CancelFn> cancels;
+    std::vector<WorkItem> dropped;
     {
         std::lock_guard<std::mutex> lock(mu_);
         active_connections_.erase(connection_id);
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
-            if (rec->state == AsyncJobState::running && rec->conn.connection_id == connection_id) {
+            if (is_live(rec->state) && rec->conn.connection_id == connection_id) {
                 rec->state = AsyncJobState::conn_closed;
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;
@@ -197,6 +203,7 @@ void AsyncJobCoordinator::on_connection_closed(std::uint64_t connection_id) {
                 ++it;
             }
         }
+        unqueue_ended_locked(dropped);
         prune_retired_jobs_locked();
     }
     for (auto& fn : cancels) {
@@ -213,12 +220,13 @@ void AsyncJobCoordinator::on_ai_stopped(std::string_view ai_name) {
     };
     std::vector<AsyncJobSpec::CancelFn> cancels;
     std::vector<PendingStopReply> to_format;
+    std::vector<WorkItem> dropped;
     {
         std::lock_guard<std::mutex> lock(mu_);
         stopped_ais_.insert(key);
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
-            if (rec->state == AsyncJobState::running && rec->ai_key == key) {
+            if (is_live(rec->state) && rec->ai_key == key) {
                 rec->state = AsyncJobState::ai_stopped;
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;
@@ -238,6 +246,7 @@ void AsyncJobCoordinator::on_ai_stopped(std::string_view ai_name) {
                 }
             }
         }
+        unqueue_ended_locked(dropped);
         prune_retired_jobs_locked();
     }
     for (auto& fn : cancels) {
@@ -298,7 +307,7 @@ void AsyncJobCoordinator::prune_retired_jobs_locked() {
         retired_order_.pop_front();
         const auto it = jobs_.find(old_id);
         if (it != jobs_.end() &&
-            it->second->state != AsyncJobState::running &&
+            !is_live(it->second->state) &&
             !it->second->worker_active &&
             !it->second->on_reply) {
             jobs_.erase(it);
@@ -306,16 +315,14 @@ void AsyncJobCoordinator::prune_retired_jobs_locked() {
     }
 }
 
-Status AsyncJobCoordinator::ensure_worker_capacity_locked() {
+Status AsyncJobCoordinator::ensure_thread_for_start_locked() {
     if (manual_executor_) return Status{};
     if (force_thread_spawn_fault_) {
         return {Code::os, EAGAIN, "async job thread spawn refused: resource temporarily unavailable"};
     }
-    const std::size_t needed = work_queue_.size() + 1;
-    if (idle_workers_ >= needed) return Status{};
-    if (workers_.size() >= max_running_jobs_) {
-        return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
-    }
+    // An idle thread takes it, or, with max_workers_ threads already, one not running a job does: a thread runs only
+    // a job whose worker is busy, and a job is started only when fewer than max_workers_ are.
+    if (idle_workers_ > ready_.size() || workers_.size() >= max_workers_) return Status{};
     try {
         workers_.emplace_back(&AsyncJobCoordinator::worker_loop, this);
     } catch (const std::system_error& e) {
@@ -324,6 +331,38 @@ Status AsyncJobCoordinator::ensure_worker_capacity_locked() {
         return {Code::os, EAGAIN, "async job thread spawn refused"};
     }
     return Status{};
+}
+
+// Starts queued jobs, oldest first, while a worker is free. With caller_takes_one, the calling worker thread (which
+// has just freed its worker) takes the first itself, so no thread is created or woken for it.
+void AsyncJobCoordinator::start_queued_locked(bool caller_takes_one) {
+    while (!shutting_down_ && !work_queue_.empty() && busy_workers_ < max_workers_) {
+        WorkItem item = std::move(work_queue_.front());
+        work_queue_.pop_front();
+        auto& rec = item.rec;
+        rec->state = AsyncJobState::running;
+        rec->worker_active = true;
+        rec->group_alive = true;
+        rec->start_unstamped = true;
+        ++busy_workers_;
+        if (!caller_takes_one) (void)ensure_thread_for_start_locked();
+        ready_.push_back(std::move(item));
+        if (!manual_executor_ && !caller_takes_one) worker_cv_.notify_one();
+        caller_takes_one = false;
+    }
+}
+
+// Takes every job that has ended while queued out of the queue (it never starts); the items go to `dropped`, so
+// their closures are destroyed after mu_ is released.
+void AsyncJobCoordinator::unqueue_ended_locked(std::vector<WorkItem>& dropped) {
+    for (auto it = work_queue_.begin(); it != work_queue_.end();) {
+        if (it->rec->state != AsyncJobState::queued) {
+            dropped.push_back(std::move(*it));
+            it = work_queue_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id) {
@@ -342,11 +381,12 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     if (!is_connection_active_locked(spec.conn)) {
         return {Code::closed, 0, "async job submit: connection is closed or generation expired"};
     }
-    if (running_count_locked() >= max_running_jobs_) {
-        return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
-    }
-    if (spec.work) {
-        if (Status ws = ensure_worker_capacity_locked(); !ws.ok()) return ws;
+    // No count of jobs refuses one: a job with work starts now if a worker is free and none waits, else it is
+    // queued behind the others (row 3.9).
+    const bool with_work = static_cast<bool>(spec.work);
+    const bool start_now = with_work && work_queue_.empty() && busy_workers_ < max_workers_;
+    if (start_now) {
+        if (Status ws = ensure_thread_for_start_locked(); !ws.ok()) return ws;
     }
 
     auto rec = std::make_shared<JobRecord>();
@@ -358,7 +398,16 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     rec->tool_name = std::move(spec.tool_name);
     rec->started_at_ms = spec.started_at_ms;
     rec->deadline_ms = spec.deadline_ms;
-    rec->worker_active = static_cast<bool>(spec.work);
+    rec->worker_active = start_now;
+    if (with_work && !start_now) {
+        // Its deadline counts from its start: none while it waits.
+        rec->state = AsyncJobState::queued;
+        rec->group_alive = false;
+        rec->with_deadline = spec.deadline_ms != 0;
+        rec->timeout_after_start_ms =
+            spec.deadline_ms > spec.started_at_ms ? spec.deadline_ms - spec.started_at_ms : 0;
+        rec->deadline_ms = 0;
+    }
     rec->on_cancel = std::move(spec.on_cancel);
     rec->on_reply = std::move(spec.on_reply);
     rec->make_timeout_reply = std::move(spec.make_timeout_reply);
@@ -370,22 +419,32 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     jobs_.emplace(jid, rec);
     if (out_job_id) *out_job_id = jid;
 
-    if (spec.work) {
-        work_queue_.push_back(WorkItem{rec, std::move(spec.work)});
+    if (start_now) {
+        ++busy_workers_;
+        ready_.push_back(WorkItem{rec, std::move(spec.work)});
         if (!manual_executor_) worker_cv_.notify_one();
+    } else if (with_work) {
+        work_queue_.push_back(WorkItem{rec, std::move(spec.work)});
     }
     return Status{};
 }
 
-void AsyncJobCoordinator::clear_worker_active(const std::shared_ptr<JobRecord>& rec) {
-    if (!rec) return;
-    std::lock_guard<std::mutex> lock(mu_);
-    if (!rec->worker_active) return;
+// The job's worker is free again (its work returned, or it ended before a thread took it): the oldest queued job
+// takes it.
+void AsyncJobCoordinator::release_worker_locked(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one) {
+    if (!rec || !rec->worker_active) return;
     rec->worker_active = false;
+    if (busy_workers_ > 0) --busy_workers_;
     if (rec->state != AsyncJobState::running && !rec->on_reply) {
         retired_order_.push_back(rec->job_id);
         prune_retired_jobs_locked();
     }
+    start_queued_locked(caller_takes_one);
+}
+
+void AsyncJobCoordinator::release_worker(const std::shared_ptr<JobRecord>& rec, bool caller_takes_one) {
+    std::lock_guard<std::mutex> lock(mu_);
+    release_worker_locked(rec, caller_takes_one);
 }
 
 void AsyncJobCoordinator::fail_worker(std::uint64_t job_id, const std::string& err_msg) {
@@ -434,12 +493,13 @@ void AsyncJobCoordinator::fail_worker(std::uint64_t job_id, const std::string& e
     if (need_wake) signal_wakeup();
 }
 
-void AsyncJobCoordinator::execute_work_item(WorkItem& item) {
+void AsyncJobCoordinator::execute_work_item(WorkItem& item, bool caller_takes_one) {
     struct WorkerScope {
         AsyncJobCoordinator* self;
         std::shared_ptr<JobRecord> rec;
-        ~WorkerScope() { self->clear_worker_active(rec); }
-    } scope{this, item.rec};
+        bool caller_takes_one;
+        ~WorkerScope() { self->release_worker(rec, caller_takes_one); }
+    } scope{this, item.rec, caller_takes_one};
 
     std::string payload;
     bool ok = false;
@@ -460,48 +520,49 @@ void AsyncJobCoordinator::execute_work_item(WorkItem& item) {
 }
 
 void AsyncJobCoordinator::worker_loop() {
+    std::unique_lock<std::mutex> lock(mu_);
     for (;;) {
-        WorkItem item;
-        {
-            std::unique_lock<std::mutex> lock(mu_);
+        if (shutting_down_) return;
+        if (ready_.empty()) {
             ++idle_workers_;
-            worker_cv_.wait(lock, [this] { return shutting_down_ || !work_queue_.empty(); });
+            worker_cv_.wait(lock, [this] { return shutting_down_ || !ready_.empty(); });
             --idle_workers_;
-            if (shutting_down_ && work_queue_.empty()) return;
-            if (work_queue_.empty()) continue;
-            item = std::move(work_queue_.front());
-            work_queue_.pop_front();
-            if (item.rec->state != AsyncJobState::running) {
-                item.rec->worker_active = false;
-                if (!item.rec->on_reply) {
-                    retired_order_.push_back(item.rec->job_id);
-                    prune_retired_jobs_locked();
-                }
-                continue;
-            }
+            continue;
         }
-        execute_work_item(item);
+        WorkItem item = std::move(ready_.front());
+        ready_.pop_front();
+        if (item.rec->state != AsyncJobState::running) {
+            // Ended (cancel, timeout, stop, close) before a thread took it: its work never runs.
+            release_worker_locked(item.rec, /*caller_takes_one=*/true);
+            lock.unlock();
+            item = {};
+            lock.lock();
+            continue;
+        }
+        lock.unlock();
+        // This thread frees the job's worker at the end and takes the next started job itself.
+        execute_work_item(item, /*caller_takes_one=*/true);
+        item = {};
+        lock.lock();
     }
 }
 
 bool AsyncJobCoordinator::run_next_manual_work() {
     WorkItem item;
+    std::vector<WorkItem> dropped;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        while (!work_queue_.empty()) {
-            item = std::move(work_queue_.front());
-            work_queue_.pop_front();
+        while (!ready_.empty()) {
+            item = std::move(ready_.front());
+            ready_.pop_front();
             if (item.rec->state == AsyncJobState::running) break;
-            item.rec->worker_active = false;
-            if (!item.rec->on_reply) {
-                retired_order_.push_back(item.rec->job_id);
-                prune_retired_jobs_locked();
-            }
+            release_worker_locked(item.rec, /*caller_takes_one=*/false);
+            dropped.push_back(std::move(item));
             item = {};
         }
         if (!item.rec) return false;
     }
-    execute_work_item(item);
+    execute_work_item(item, /*caller_takes_one=*/false);
     return true;
 }
 
@@ -510,34 +571,25 @@ bool AsyncJobCoordinator::finish_manual_worker(std::uint64_t job_id) {
     bool was_running = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        for (auto it = work_queue_.begin(); it != work_queue_.end(); ++it) {
+        for (auto it = ready_.begin(); it != ready_.end(); ++it) {
             if (it->rec && it->rec->job_id == job_id) {
                 item = std::move(*it);
-                work_queue_.erase(it);
+                ready_.erase(it);
                 was_running = (item.rec->state == AsyncJobState::running);
-                if (!was_running) {
-                    item.rec->worker_active = false;
-                    if (!item.rec->on_reply) {
-                        retired_order_.push_back(item.rec->job_id);
-                        prune_retired_jobs_locked();
-                    }
-                }
+                if (!was_running) release_worker_locked(item.rec, /*caller_takes_one=*/false);
                 break;
             }
         }
         if (!item.rec) {
+            // A queued job has no worker to finish.
             const auto jit = jobs_.find(job_id);
             if (jit == jobs_.end() || !jit->second->worker_active) return false;
-            jit->second->worker_active = false;
-            if (jit->second->state != AsyncJobState::running && !jit->second->on_reply) {
-                retired_order_.push_back(job_id);
-                prune_retired_jobs_locked();
-            }
+            release_worker_locked(jit->second, /*caller_takes_one=*/false);
             return true;
         }
     }
     if (was_running) {
-        execute_work_item(item);
+        execute_work_item(item, /*caller_takes_one=*/false);
     }
     return true;
 }
@@ -572,13 +624,16 @@ bool AsyncJobCoordinator::cancel_job(std::uint64_t job_id) {
     AsyncJobSpec::CancelFn cancel_fn;
     std::function<std::string()> make_cancel_fn;
     std::shared_ptr<JobRecord> target;
+    std::vector<WorkItem> dropped;
     bool send_reply = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto it = jobs_.find(job_id);
-        if (it == jobs_.end() || it->second->state != AsyncJobState::running) return false;
+        if (it == jobs_.end() || !is_live(it->second->state)) return false;
         target = it->second;
+        const bool was_queued = target->state == AsyncJobState::queued;
         target->state = AsyncJobState::cancelled;
+        if (was_queued) unqueue_ended_locked(dropped);
         target->cancel_requested.store(true, std::memory_order_release);
         target->group_alive = false;
         cancel_fn = std::move(target->on_cancel);
@@ -651,6 +706,17 @@ std::size_t AsyncJobCoordinator::check_deadlines(std::uint64_t now_ms) {
         std::lock_guard<std::mutex> lock(mu_);
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
+            if (rec->state == AsyncJobState::running && rec->start_unstamped) {
+                // Started from the queue since the last check: it started now, and its deadline counts from now.
+                rec->start_unstamped = false;
+                rec->started_at_ms = now_ms;
+                if (rec->with_deadline) {
+                    const std::uint64_t t = rec->timeout_after_start_ms;
+                    constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+                    rec->deadline_ms = now_ms <= kMax - t ? now_ms + t : kMax;
+                    if (rec->deadline_ms == 0) rec->deadline_ms = 1;
+                }
+            }
             if (rec->state == AsyncJobState::running && rec->deadline_ms > 0 && now_ms >= rec->deadline_ms) {
                 rec->state = AsyncJobState::timed_out;
                 rec->cancel_requested.store(true, std::memory_order_release);
@@ -747,6 +813,24 @@ std::size_t AsyncJobCoordinator::running_job_count() const {
     return running_count_locked();
 }
 
+std::size_t AsyncJobCoordinator::queued_job_count() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return work_queue_.size();
+}
+
+std::vector<std::uint64_t> AsyncJobCoordinator::queued_job_ids() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::vector<std::uint64_t> out;
+    out.reserve(work_queue_.size());
+    for (const auto& item : work_queue_) out.push_back(item.rec->job_id);
+    return out;
+}
+
+std::size_t AsyncJobCoordinator::worker_thread_count() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return workers_.size();
+}
+
 std::size_t AsyncJobCoordinator::active_worker_count() const {
     std::lock_guard<std::mutex> lock(mu_);
     std::size_t n = 0;
@@ -762,7 +846,7 @@ bool AsyncJobCoordinator::has_active_work() const {
     if (!completions_.empty()) return true;
     for (const auto& [jid, rec] : jobs_) {
         (void)jid;
-        if (rec->state == AsyncJobState::running || rec->worker_active) return true;
+        if (is_live(rec->state) || rec->worker_active) return true;
     }
     return false;
 }
@@ -788,7 +872,7 @@ std::string AsyncJobCoordinator::format_drain_refusal(std::uint64_t now_ms) cons
     bool first = true;
     for (const auto& [jid, rec] : jobs_) {
         (void)jid;
-        if (rec->state != AsyncJobState::running && !rec->worker_active) continue;
+        if (!is_live(rec->state) && !rec->worker_active) continue;
         if (first) {
             out = "async jobs in flight: ";
             first = false;
@@ -797,7 +881,9 @@ std::string AsyncJobCoordinator::format_drain_refusal(std::uint64_t now_ms) cons
         }
         const std::uint64_t elapsed_s = (now_ms >= rec->started_at_ms) ? ((now_ms - rec->started_at_ms) / 1000ULL) : 0ULL;
         out += rec->ai_name + " " + rec->tool_name + " " + std::to_string(elapsed_s) + "s";
-        if (rec->state != AsyncJobState::running && rec->worker_active) {
+        if (rec->state == AsyncJobState::queued) {
+            out += " (queued)";
+        } else if (rec->state != AsyncJobState::running && rec->worker_active) {
             out += " (stopping)";
         }
     }
@@ -833,9 +919,10 @@ std::optional<AsyncJobSnapshot> AsyncJobCoordinator::snapshot_job(std::uint64_t 
         rec->group_alive, rec->worker_active, rec->replies_delivered};
 }
 
-void AsyncJobCoordinator::set_max_running_jobs_for_test(std::size_t cap) {
+void AsyncJobCoordinator::set_max_workers_for_test(std::size_t workers) {
     std::lock_guard<std::mutex> lock(mu_);
-    max_running_jobs_ = cap;
+    max_workers_ = workers;
+    start_queued_locked(/*caller_takes_one=*/false);
 }
 
 void AsyncJobCoordinator::set_thread_spawn_fault_for_test(bool fail) {
@@ -846,18 +933,26 @@ void AsyncJobCoordinator::set_thread_spawn_fault_for_test(bool fail) {
 void AsyncJobCoordinator::shutdown() {
     std::vector<AsyncJobSpec::CancelFn> cancels;
     std::vector<std::thread> to_join;
+    std::vector<WorkItem> dropped;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (shutting_down_ && workers_.empty() && work_queue_.empty()) return;
+        if (shutting_down_ && workers_.empty() && work_queue_.empty() && ready_.empty()) return;
         shutting_down_ = true;
         active_connections_.clear();
-        for (auto& wi : work_queue_) {
-            if (wi.rec) wi.rec->worker_active = false;
+        // Started jobs no thread has taken, and queued ones, never run.
+        for (auto& wi : ready_) {
+            if (wi.rec && wi.rec->worker_active) {
+                wi.rec->worker_active = false;
+                if (busy_workers_ > 0) --busy_workers_;
+            }
+            dropped.push_back(std::move(wi));
         }
+        ready_.clear();
+        for (auto& wi : work_queue_) dropped.push_back(std::move(wi));
         work_queue_.clear();
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
-            if (rec->state == AsyncJobState::running) {
+            if (is_live(rec->state)) {
                 rec->state = AsyncJobState::engine_closed;
                 rec->cancel_requested.store(true, std::memory_order_release);
                 rec->group_alive = false;
@@ -875,6 +970,7 @@ void AsyncJobCoordinator::shutdown() {
     for (auto& fn : cancels) {
         try { fn(); } catch (...) {}
     }
+    dropped.clear();
     for (auto& worker : to_join) {
         if (worker.joinable()) worker.join();
     }
@@ -886,6 +982,7 @@ void AsyncJobCoordinator::shutdown() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         // Release any remaining callback closures after all worker threads have joined.
+        busy_workers_ = 0;
         for (auto& [jid, rec] : jobs_) {
             (void)jid;
             rec->worker_active = false;
