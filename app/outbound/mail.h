@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,7 +32,8 @@ inline constexpr std::size_t kMaxMailSubjectBytes = 250;
 inline constexpr std::size_t kMaxMailBodyBytes = 64000;
 inline constexpr std::size_t kMaxMailRecipients = 20;
 inline constexpr std::size_t kMaxMailReplyBytes = 65536;
-inline constexpr std::uint64_t kMailTimeoutMs = 25000;
+// v1's limit on one nexus_mail call, both sessions of a reply included (mail_call.cpp kMailTimeoutSeconds = 30).
+inline constexpr std::uint64_t kMailTimeoutMs = 30000;
 
 // v1: kMailCrossAiRefusal.
 inline constexpr const char* kMailCrossAiRefusal =
@@ -69,7 +71,7 @@ struct MailEnv {
     std::function<std::int64_t()> unix_seconds;
     std::function<std::string()> unique_token;
     std::size_t session_bytes = 0;  // a bound on what one session keeps; 0: none, as v1 (the walk sets one)
-    std::uint64_t timeout_ms = kMailTimeoutMs;         // each session's deadline, from its dial
+    std::uint64_t timeout_ms = kMailTimeoutMs;  // the whole call's deadline; a session has what is left of it
 };
 
 struct MailAnswer {
@@ -85,11 +87,15 @@ public:
     // Runs one validated request for AI `ai` on its own account: list, read and reply's first half are an IMAP
     // session; send and reply's second half an SMTP session. Blocks: run it on a job's worker (make_mail_job).
     MailAnswer run(const std::string& ai, const MailAccount& account, const MailRequest& req,
-                   const std::atomic<bool>& cancel);
+                   const std::atomic<bool>& cancel) const;
+    std::uint64_t timeout_ms() const noexcept { return env_.timeout_ms; }
 
     void set_observer(HttpsClient::Observer observer) { observer_ = std::move(observer); }
 
 private:
+    MailAnswer run_sessions(const std::string& ai, const MailAccount& account, const MailRequest& req,
+                            const std::atomic<bool>& cancel, std::uint64_t call_end) const;
+
     TlsBackend& backend_;
     SecretSource* secrets_;
     ClockMsFn clock_;
@@ -98,9 +104,10 @@ private:
 };
 
 // The async job that runs one request off the engine's loop, as make_https_job does: the work runs on the coordinator's
-// worker with the job's cancel flag; the deadline covers two sessions (reply's IMAP and SMTP); `on_answer` is called
-// once, on the loop. `client` must outlive the job.
-engine::AsyncJobSpec make_mail_job(MailClient& client, std::string ai, MailAccount account, MailRequest req,
+// worker with the job's cancel flag; its deadline is the client's call deadline (v1's 30 s); `on_answer` is called
+// once, on the loop. The job holds the client until its work is done.
+engine::AsyncJobSpec make_mail_job(std::shared_ptr<const MailClient> client, std::string ai, MailAccount account,
+                                   MailRequest req,
                                    JobOwner owner, std::uint64_t started_at_ms,
                                    std::function<void(MailAnswer)> on_answer);
 

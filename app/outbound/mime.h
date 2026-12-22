@@ -3,6 +3,7 @@
 // no I/O, no clock (a date is an argument).
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -21,10 +22,11 @@ struct Header {
 
 struct Message {
     std::vector<Header> headers;
-    std::string body;  // the bytes after the blank line, line endings as received
+    std::string_view body;  // the bytes after the blank line, as received: a view into the raw message, never a copy
 };
 
-// Splits a message (or a part) into its headers and body. Tolerates LF or CRLF line endings.
+// Splits a message (or a part) into its headers and body. Tolerates LF or CRLF line endings. The body points into `raw`,
+// which must outlive the message: nested parts are views into the one buffer.
 Message parse(std::string_view raw);
 // The first header named `name` (any case), unfolded and trimmed; empty when there is none.
 std::string get(const Message& m, std::string_view name);
@@ -48,13 +50,19 @@ bool has_header_break(std::string_view s);
 std::string decode_transfer(std::string_view body, std::string_view encoding);
 std::string to_utf8(std::string_view bytes, std::string_view charset);
 
+// Python's recursion limit, which bounded how deep v1's email package followed nested multiparts. A message nested
+// deeper is refused whole (too_deep), never read with parts left out.
+inline constexpr int kMaxDepth = 1000;
+
 // v1 extract_body: the text parts joined (else the HTML with its tags taken out), sanitized, at most kMaxReadBytes of
-// UTF-8 then "\n...(truncated)"; and the names of the attachments.
+// UTF-8 then "\n...(truncated)"; and the names of the attachments. `cancel`, when set, stops the walk between parts.
 struct Body {
     std::string text;
     std::vector<std::string> attachments;
+    bool too_deep = false;
+    bool cancelled = false;
 };
-Body extract_body(const Message& m);
+Body extract_body(const Message& m, const std::atomic<bool>* cancel = nullptr);
 
 // The addresses of an address-list header (email.utils.getaddresses), those with an @ only.
 std::vector<std::string> addresses(std::string_view header_value);
@@ -79,7 +87,9 @@ struct Outgoing {
 std::string ai_from(std::string_view ai, std::string_view address);
 std::string build_ai_message(const Outgoing& m);
 
-// SMTP DATA transparency (RFC 5321 4.5.2): CRLF endings, a leading dot doubled, then the closing "\r\n.\r\n".
+// SMTP DATA transparency (RFC 5321 4.5.2): every line ending made CRLF first (a lone CR or a lone LF too, as v1's
+// email generator wrote them, so that no bare CR or LF can end the data early on a lax server), then a leading dot
+// doubled, then the closing ".\r\n".
 std::string smtp_data(std::string_view message);
 
 }  // namespace nexus::app::outbound::mime

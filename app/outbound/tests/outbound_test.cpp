@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,7 +29,9 @@ struct Rig {
     fake::Secrets secrets;
     std::uint64_t now = 1000;
     std::atomic<bool> cancel{false};
-    ob::HttpsClient client{backend, &secrets, [this] { return now; }};
+    std::shared_ptr<ob::HttpsClient> shared =
+        std::make_shared<ob::HttpsClient>(backend, &secrets, [this] { return now; });
+    ob::HttpsClient& client = *shared;
     Rig() { secrets.value = kToken; }
 };
 
@@ -461,7 +464,7 @@ void test_async_job() {
     owner.conn = conn;
     owner.tool_name = "nexus_discord";
     std::uint64_t job = 0;
-    CHECK(coord.submit(ob::make_https_job(r.client, get(), owner, 5000,
+    CHECK(coord.submit(ob::make_https_job(r.shared, get(), owner, 5000,
                                           [&](ob::HttpsAnswer a) { answers.push_back(std::move(a)); }),
                        &job)
               .ok());
@@ -479,7 +482,7 @@ void test_async_job() {
     s.backend.script.response = fake::ok_response("{}");
     std::vector<ob::HttpsAnswer> late;
     std::uint64_t job2 = 0;
-    CHECK(coord.submit(ob::make_https_job(s.client, get(), owner, 6000,
+    CHECK(coord.submit(ob::make_https_job(s.shared, get(), owner, 6000,
                                           [&](ob::HttpsAnswer a) { late.push_back(std::move(a)); }),
                        &job2)
               .ok());

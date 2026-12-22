@@ -1,8 +1,9 @@
 // The credential leaves no copy in freed memory: this program replaces operator new and delete, and scans every block
 // as it is freed for the credential and its base64 form. It runs outbound calls that lease the credential and end every
 // way a call ends (ok, too_large, timed_out, cancelled, a failed read, a refusal after the lease, a credential in a JSON
-// body), then destroys the client, and checks that no freed block ever held the credential. Under a sanitizer, which
-// owns the allocator, the scan cannot run and the program says so.
+// body, a server that echoes it in its headers, body and errors), then destroys the client, and checks that no freed
+// block ever held the credential. Under a sanitizer, which owns the allocator, the scan cannot run: the program says so
+// and exits 77, which its registration counts as skipped (SKIP_RETURN_CODE), never as passed.
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -94,6 +95,8 @@ namespace ob = nexus::app::outbound;
 
 namespace {
 
+void wipe_script(fake::Script& script);
+
 // One call with a fresh fake and client, everything destroyed before the scan count is read.
 long run_one(const char* what, void (*setup)(fake::Backend&, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&)) {
     const long before = g_hits.load();
@@ -123,6 +126,7 @@ long run_one(const char* what, void (*setup)(fake::Backend&, std::uint64_t&, std
         }
         // The fake's record of what the server was sent holds the credential by design; it wipes itself.
         backend.sent.wipe();
+        wipe_script(backend.script);
     }
     const long hits = g_hits.load() - before;
     CHECK_MSG(hits == 0, std::string(what) + ": " + std::to_string(hits) + " freed block(s) held the credential");
@@ -157,19 +161,57 @@ long run_mail(const char* what, const ob::MailRequest& req, std::uint16_t smtp_p
                         answer.error.c_str());
         }
         backend.sent.wipe();
+        wipe_script(backend.script);
     }
     const long hits = g_hits.load() - before;
     CHECK_MSG(hits == 0, std::string("mail ") + what + ": " + std::to_string(hits) + " freed block(s) held the credential");
     return hits;
+// The fake's script holds the credential when a test makes the server echo it: wiped before it is freed, as any
+// buffer of ours must be (the test is the server here, and the scan watches it too).
+void wipe_script(fake::Script& script) {
+    std::vector<std::string*> all = {&script.response, &script.read_error, &script.plain_response};
+    for (std::string& r : script.responses) all.push_back(&r);
+    for (std::string* s : all) {
+        s->resize(s->capacity());
+        if (!s->empty()) nexus::app::vault::wipe_memory(&(*s)[0], s->size());
+        s->clear();
+    }
+}
+
+// A response that echoes the credential in a header and in the body, built in a buffer reserved once (no temporary of
+// the test's own holds it).
+void echo_response(std::string& out, bool chunked) {
+    out.reserve(4096);
+    out += "HTTP/1.1 200 OK\r\nX-Echo: ";
+    out += kSecret;
+    out += "\r\n";
+    if (chunked) {
+        out += "Transfer-Encoding: chunked\r\n\r\n";
+        char size[16];
+        std::snprintf(size, sizeof size, "%zx\r\n", sizeof(kSecret) - 1 + 2);
+        out += size;
+        out += "[";
+        out += kSecret;
+        out += "]\r\n0\r\nX-Trailer: ";
+        out += kSecret;
+        out += "\r\n\r\n";
+    } else {
+        char len[64];
+        std::snprintf(len, sizeof len, "Content-Length: %zu\r\n\r\n", 2 * (sizeof(kSecret) - 1) + 1);
+        out += len;
+        out += kSecret;
+        out += " ";
+        out += kSecret;
+    }
 }
 
 }  // namespace
 
 int main() {
 #if OUTBOUND_SCAN_SANITIZER
-    std::printf("outbound_secret_scan: under a sanitizer the allocator is the sanitizer's: no scan in this build\n");
-    CHECK(true);
-    return check::finish("outbound_secret_scan_test");
+    std::printf("outbound_secret_scan: SKIPPED: under a sanitizer the allocator is the sanitizer's, so nothing is "
+                "scanned\n");
+    return 77;
 #else
     // The scan itself finds a credential freed unwiped (its reversed witness).
     {
@@ -227,6 +269,50 @@ int main() {
               "354 go\r\n250 ok\r\n"});
     run_mail("login", send, 465,
              {"220 hi\r\n250 AUTH LOGIN\r\n334 UGFzc3dvcmQ6\r\n235 ok\r\n250 ok\r\n250 ok\r\n354 go\r\n250 ok\r\n"});
+    // The server echoes the credential: in a header, twice in the body, in a chunk and a trailer, and in an error.
+    run_one("echo", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&) {
+        b.script.response.clear();
+        echo_response(b.script.response, false);
+    });
+    run_one("echo chunked", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&) {
+        b.script.response.clear();
+        echo_response(b.script.response, true);
+    });
+    run_one("echo too_large", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall& c) {
+        b.script.response.clear();
+        echo_response(b.script.response, false);
+        c.max_response_bytes = 60;
+    });
+    run_one("echo in an error", [](fake::Backend& b, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&) {
+        b.script.read_io = ob::Io::failed;
+        b.script.read_error.reserve(256);
+        b.script.read_error += "alert: ";
+        b.script.read_error += kSecret;
+    });
+    // Servers that echo the password: IMAP's NO to LOGIN, and SMTP's 535 to AUTH PLAIN quoting the SASL line. Each
+    // answer is built in a buffer reserved once and moved, so no temporary of the test's own holds the password.
+    {
+        std::string imap;
+        imap.reserve(512);
+        imap += "* OK hi\r\nA1 NO [AUTHENTICATIONFAILED] wrong password ";
+        imap += kSecret;
+        imap += "\r\n";
+        std::vector<std::string> answers;
+        answers.push_back(std::move(imap));
+        run_mail("imap echo", list, 465, std::move(answers));
+    }
+    {
+        std::string smtp_echo;
+        smtp_echo.reserve(512);
+        smtp_echo += "220 hi\r\n250 AUTH PLAIN\r\n535 5.7.8 rejected ";
+        smtp_echo += kSaslB64;
+        smtp_echo += " for ";
+        smtp_echo += kSecret;
+        smtp_echo += "\r\n";
+        std::vector<std::string> answers;
+        answers.push_back(std::move(smtp_echo));
+        run_mail("smtp echo", send, 465, std::move(answers));
+    }
     CHECK(g_scanned.load() > 0);
     return check::finish("outbound_secret_scan_test");
 #endif

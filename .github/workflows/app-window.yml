@@ -99,7 +99,7 @@ jobs:
   apple:
     name: app-window (macos)
     # Not on a pull request (docs/ci-tiers.md, "Which legs run on a pull request"): this macOS leg runs on push to v2
-    # and on manual dispatch, so the three macOS runners serve core, app and v2-unified's macOS legs on pull requests.
+    # and on manual dispatch, so the two macOS runners serve core, app and v2-unified's macOS legs on pull requests.
     # On push only the newest v2 head matters: a newer push cancels this leg, queued or running, through its own group
     # (one per leg and branch; the workflow's group is one per commit on push and never cancels, so the two never
     # meet). A dispatch gets a group of its own run and cancels nothing. The verdict reads a cancelled leg as not
