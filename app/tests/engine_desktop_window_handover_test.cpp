@@ -96,6 +96,12 @@ public:
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
         window_.route_input(enter);
+        // The window sends a command only once its composer checkpoint thread has written it: wait for that write
+        // (through the test hook) before each round, rather than on how fast eight rounds run.
+        for (int round = 0; round < 8 && !shell.draft_for_session(t.session_id).text.empty(); ++round) {
+            require(window_.flush_composer_checkpoint_for_test().ok(), "composer checkpoint written");
+            pump(1);
+        }
         pump();
         require(shell.draft_for_session(t.session_id).text.empty(), "accepted command cleared draft after handover");
     }
