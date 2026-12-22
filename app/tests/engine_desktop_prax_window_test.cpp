@@ -329,7 +329,7 @@ void test_prax_header(const char* repo_root) {
             frame_at(1011);
             key(i % 2 == 0 ? 0xFF51u : 0xF702u);   // Left, as X11 and AppKit name it
             require(desktop.shell().tab_strip().active_tab_id() == order[i],
-                    "Left steps to the tab before, at " + std::to_string(i));
+                    ("Left steps to the tab before, at " + std::to_string(i)).c_str());
         }
         frame_at(1012);
         key(0xFF51u);
