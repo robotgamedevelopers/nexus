@@ -296,6 +296,84 @@ class Verdict(unittest.TestCase):
         self.assertEqual(v.state, "red")
         self.assertEqual(bad(v), [("v2-unified (linux-gcc)", 'failed (step "Build"; then cancelled at the limit)')])
 
+    # Job 157453827781, ci `linux` on PR #2155's own run (amd-2-1, 125 s): the tier_pr tests cut by the fleet's watchdog.
+    JOB_157453827781 = {
+        "name": "linux", "status": "completed", "conclusion": "cancelled",
+        "runner_name": "amd-2-1",
+        "started_at": "2026-12-22T07:34:13Z", "completed_at": "2026-12-22T07:36:18Z",
+        "steps": [
+            {"name": "Set up job", "number": 1, "conclusion": "success"},
+            {"name": "Set up runner", "number": 2, "conclusion": "success"},
+            {"name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 3, "conclusion": "success"},
+            {"name": "The machine's packages", "number": 4, "conclusion": "success"},
+            {"name": "Build directory and caches", "number": 5, "conclusion": "success"},
+            {"name": "Configure with the defaults, started", "number": 6, "conclusion": "success"},
+            {"name": "Configure and build", "number": 7, "conclusion": "success"},
+            {"name": "Only the decided system libraries", "number": 8, "conclusion": "success"},
+            {"name": "Configure with the defaults", "number": 9, "conclusion": "success"},
+            {"name": "ssh localhost, through this job's own sshd", "number": 10, "conclusion": "success"},
+            {"name": "The tier_pr tests", "number": 11, "conclusion": "cancelled"},
+            {"name": "Stop this job's sshd", "number": 12, "conclusion": "success"},
+            {"name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 23, "conclusion": "failure"},
+            {"name": "Complete runner", "number": 24, "conclusion": "failure"},
+            {"name": "Complete job", "number": 25, "conclusion": "success"},
+        ],
+    }
+    # Job 157449812124, app-drivers (windows-msvc) on captain: the build cut at the limit.
+    JOB_157449812124 = {
+        "name": "app-drivers (windows-msvc)", "status": "completed", "conclusion": "cancelled",
+        "runner_name": "captain-win-robotgamedevelopers-nexus-2",
+        "started_at": "2026-12-22T07:40:53Z", "completed_at": "2026-12-22T07:42:59Z",
+        "steps": [
+            {"name": "Set up job", "number": 1, "conclusion": "success"},
+            {"name": "Set up runner", "number": 2, "conclusion": "success"},
+            {"name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 3, "conclusion": "success"},
+            {"name": "Build app/drivers (windows-msvc)", "number": 4, "conclusion": "cancelled"},
+            {"name": "app/drivers tests", "number": 5, "conclusion": "skipped"},
+            {"name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 9, "conclusion": "failure"},
+            {"name": "Complete runner", "number": 10, "conclusion": "failure"},
+            {"name": "Complete job", "number": 11, "conclusion": "success"},
+        ],
+    }
+    # Job 157443830318, app-drivers (windows-clang-cl) on captain: the build cut at the limit.
+    JOB_157443830318 = {
+        "name": "app-drivers (windows-clang-cl)", "status": "completed", "conclusion": "cancelled",
+        "runner_name": "captain-win-robotgamedevelopers-nexus-2",
+        "started_at": "2026-12-22T07:33:06Z", "completed_at": "2026-12-22T07:35:14Z",
+        "steps": [
+            {"name": "Set up job", "number": 1, "conclusion": "success"},
+            {"name": "Set up runner", "number": 2, "conclusion": "success"},
+            {"name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 3, "conclusion": "success"},
+            {"name": "Build app/drivers (windows-clang-cl)", "number": 4, "conclusion": "cancelled"},
+            {"name": "app/drivers tests", "number": 5, "conclusion": "skipped"},
+            {"name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 9, "conclusion": "failure"},
+            {"name": "Complete runner", "number": 10, "conclusion": "failure"},
+            {"name": "Complete job", "number": 11, "conclusion": "success"},
+        ],
+    }
+
+    def test_post_steps_red_after_the_cut_are_timed_out_not_red(self):
+        # The main step cancelled, then "Post Run actions/checkout" and "Complete runner" red as the job was stopped:
+        # the scan for a red step ends at the cancelled step, so each is timed out at the limit, never red.
+        for job in (self.JOB_157453827781, self.JOB_157449812124, self.JOB_157443830318):
+            with self.subTest(job=job["name"]):
+                v = everywhere.judge(OWN, "2m", needs(linux="cancelled"), [job], [])
+                self.assertEqual(v.state, "not-verified")
+                self.assertEqual(bad(v), [(job["name"], "timed out (limit 2m)")])
+                self.assertEqual(v.title, f"{OWN} (not verified: 1 timed out at 2m)")
+                self.assertNotIn("Post Run", v.line)
+                self.assertIsNone(everywhere.red_step(job))
+
+    def test_a_red_step_before_the_cancel_is_still_red_with_red_post_steps(self):
+        # The same record with its build step red before the cancel: red, named by that step.
+        steps = [dict(st, conclusion="failure") if st["name"] == "Configure and build" else st
+                 for st in self.JOB_157453827781["steps"]]
+        v = everywhere.judge(OWN, "2m", needs(linux="cancelled"), [dict(self.JOB_157453827781, steps=steps)], [])
+        self.assertEqual(v.state, "red")
+        self.assertEqual(bad(v), [("linux", 'failed (step "Configure and build"; then cancelled at the limit)')])
+        # The older red fixtures read red as before: a real red step before any cancelled step.
+        self.assertEqual(everywhere.red_step(self.JOB_149575075440), "Core's tests")
+
     def test_limit(self):
         self.assertEqual(everywhere.limit_seconds("2m"), 120)
         self.assertEqual(everywhere.limit_seconds("90s"), 90)
@@ -402,6 +480,34 @@ class PushOnly(unittest.TestCase):
         self.assertEqual(sorted(r["name"] for r in v.unverified),
                          ["apple (needed job; no leg of it listed)", "windows (needed job; no leg of it listed)"])
 
+    def test_every_leg_push_only_and_skipped_is_not_passed(self):
+        # Nothing ran: never "passed" with "every leg that ran passed (0)".
+        v = store(STORE_SKIPPED, needs(apple="skipped", windows="skipped"), "pull_request")
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(v.marker, "not verified: no required leg passed")
+        self.assertEqual(v.title, f"{STORE} (not verified: no required leg passed)")
+        self.assertRegex(v.title, MARKER_RE)
+        self.assertNotIn("passed (0)", v.line)
+        self.assertIn("nothing was checked", v.line)
+
+    def test_every_leg_optional_is_not_passed(self):
+        v = judge([leg("app-ui-kit (macos)", "failure")], needs(macos="failure"), optional=["app-ui-kit (macos)", "macos"])
+        self.assertEqual((v.state, v.marker), ("not-verified", "not verified: no required leg passed"))
+
+    def test_push_superseded_line_says_rerun_only_the_newest_head(self):
+        legs = STORE_LINUX + [leg("app-store (macos)", "cancelled", took=50),
+                              leg("app-store (windows-msvc)", "cancelled", runner=None, took=0, steps=False),
+                              leg("app-store (windows-clang-cl)", "timed_out")]
+        v = store(legs, needs(linux="success", apple="cancelled", windows="cancelled"), "push")
+        self.assertIn("superseded by a newer push to v2 (or no runner); re-run only the newest v2 head: "
+                      "app-store (macos) (cancelled (after 50s)), app-store (windows-msvc)", v.line)
+        # A timeout is no supersession: that leg is to be run again.
+        self.assertIn("to be run again: app-store (windows-clang-cl) (timed out (limit 2m))", v.line)
+
+    def test_pull_request_api_down_notes_no_push_only_pattern(self):
+        v = store(None, STORE_SKIPPED_NEEDS, "pull_request")
+        self.assertFalse(any("PUSH_ONLY" in n for n in v.notes))
+
     def test_push_only_matching_nothing_is_noted(self):
         v = store(STORE_LINUX + STORE_SKIPPED, STORE_SKIPPED_NEEDS, "pull_request",
                   push_only=STORE_PUSH_ONLY + ["app-store (freebsd)"])
@@ -502,6 +608,24 @@ class Main(unittest.TestCase):
         self.assertIn("::notice title=app-ui-kit-everywhere::not run on a pull request", out)
         self.assertNotIn("::warning", out)
         self.assertNotIn("::error", out)
+
+    def test_push_superseded_warning(self):
+        code, out, md, o = self.run_main(
+            [leg("app-ui-kit (linux-gcc)", "success"),
+             leg("app-ui-kit (macos)", "cancelled", runner=None, took=0, steps=False)],
+            needs(linux="success", macos="cancelled"),
+            env_extra={"PUSH_ONLY": "app-ui-kit (macos),macos", "GITHUB_EVENT_NAME": "push"})
+        self.assertEqual((code, o["state"]), (0, "not-verified"))
+        self.assertIn("app-ui-kit (macos): did not run (no runner, or superseded by a newer push); superseded by a newer "
+                      "push to v2 (or no runner); re-run only the newest v2 head", out)
+        self.assertNotIn("::error", out)
+
+    def test_nothing_passed_warns(self):
+        code, out, md, o = self.run_main(
+            [leg("app-ui-kit (macos)", "skipped", runner=None, took=0, steps=False)], needs(macos="skipped"),
+            env_extra={"PUSH_ONLY": "app-ui-kit (macos),macos", "GITHUB_EVENT_NAME": "pull_request"})
+        self.assertEqual((code, o["state"], o["marker"]), (0, "not-verified", "not verified: no required leg passed"))
+        self.assertIn("no required leg passed: nothing was checked", out)
 
     def test_push_requires_push_only_legs(self):
         code, out, md, o = self.run_main(

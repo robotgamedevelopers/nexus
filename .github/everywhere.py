@@ -30,7 +30,10 @@ A leg the workflow names in PUSH_ONLY runs on push and on manual dispatch, never
 On a pull_request event, such a leg that was skipped (and its needed job, skipped) is listed as
   not run on a pull request (runs on push to v2)
 and decides nothing; the verdict's line names every such leg in one clause. Only a skip is excused: a PUSH_ONLY leg that
-ran on a pull request is judged as any other leg, so its red is red. On push and dispatch PUSH_ONLY excuses nothing.
+ran on a pull request is judged as any other leg, so its red is red. On push and dispatch PUSH_ONLY excuses nothing; a
+PUSH_ONLY leg cancelled on push is not verified and named "superseded ...; re-run only the newest v2 head", since
+re-running an older head's leg would enter its concurrency group and cancel the newest head's.
+A check where no required leg passed (and none is red) is never passed: not verified, marker "no required leg passed".
 
 Two jobs carry it, since a job's title is fixed before it runs: X-everywhere-legs runs this script and gives its
 state, marker, verdict and summary as outputs (and is red only when the verdict is red); X-everywhere, the check merge
@@ -62,6 +65,11 @@ from datetime import datetime
 # A row's kind: what it does to the verdict. NOT_ON_PR: a PUSH_ONLY leg skipped on a pull request, as designed.
 PASSED, RED, UNVERIFIED, NOT_ON_PR = "passed", "red", "not verified", "not on a pull request"
 NOT_ON_PR_LABEL = "not run on a pull request (runs on push to v2)"
+# The marker when no required leg passed and none is red or not verified.
+NOTHING_PASSED = "no required leg passed"
+# A PUSH_ONLY leg cancelled on push: its own concurrency group may have cancelled it for a newer v2 head. Re-running
+# this head's leg would enter the same group and cancel the newest head's, so only the newest head is re-run.
+SUPERSEDED = "superseded by a newer push to v2 (or no runner); re-run only the newest v2 head"
 # The step the fleet's job-completed hook shows as (tools/toolkit/assets/fleet/README.md, "CI rules"): it fails a job
 # its 2-minute watchdog stopped, after the job's own steps. Its red is the fleet's limit, never a verdict on the code.
 FLEET_HOOK_STEP = "Complete runner"
@@ -89,11 +97,17 @@ def _seconds(start, end):
 
 
 def red_step(job):
-    """The name of the first step that finished on its own and red, or None. A killed job's steps report success or
-    cancelled, never failure, so a failed step is a verdict the code earned before the cancel. The fleet's
-    job-completed hook (FLEET_HOOK_STEP) is not the code's step: its red on a stopped job is the cut itself."""
+    """The name of the first step that finished on its own and red before the cancel, or None. The scan stops at the
+    first cancelled step: that is where the cancel (the limit, a newer push, a person) reached the job, and every step
+    after it ran in a job already being stopped. Its post steps die with it (the fleet's watchdog kills the job's
+    processes, so "Post Run actions/checkout" fails: ci linux, job 157453827781; app-drivers on captain, jobs
+    157449812124 and 157443830318), and the fleet's job-completed hook (FLEET_HOOK_STEP) fails a stopped job: neither
+    is a verdict on the code. A step red before any cancelled step is: its red stands."""
     for step in job.get("steps") or []:
-        if step.get("conclusion") == "failure" and step.get("name") != FLEET_HOOK_STEP:
+        conclusion = step.get("conclusion")
+        if conclusion == "cancelled":
+            return None
+        if conclusion == "failure" and step.get("name") != FLEET_HOOK_STEP:
             return step.get("name") or f"step {step.get('number', '?')}"
     return None
 
@@ -158,15 +172,18 @@ class Verdict:
         self.unverified = [r for r in rows if r["kind"] == UNVERIFIED and not r["optional"]]
         self.excused = [r for r in rows if r["kind"] not in (PASSED, NOT_ON_PR) and r["optional"]]
         self.not_on_pr = [r for r in rows if r["kind"] == NOT_ON_PR]
+        # Nothing checked is never passed: with no red, no required leg that passed leaves the check not verified
+        # (every leg PUSH_ONLY and skipped on a pull request, or every leg optional).
+        self.nothing_passed = not self.red and not any(r["kind"] == PASSED and not r["optional"] for r in rows)
 
     @property
     def state(self):
-        return "red" if self.red else ("not-verified" if self.unverified else "passed")
+        return "red" if self.red else ("not-verified" if self.unverified or self.nothing_passed else "passed")
 
     @property
     def marker(self):
         if not self.unverified:
-            return ""
+            return MARKER_PREFIX + NOTHING_PASSED if self.nothing_passed else ""
         counts = {g: sum(1 for r in self.unverified if r["group"] == g) for g in GROUPS}
         parts = []
         for g in GROUPS:
@@ -185,12 +202,21 @@ class Verdict:
         if self.red:
             parts.append(f"red: failed: {', '.join(r['name'] for r in self.red)}")
         if self.unverified:
-            parts.append(f"{self.marker}, to be run again: " + ", ".join(f"{r['name']} ({r['label']})" for r in self.unverified))
+            again = [r for r in self.unverified if not r.get("superseded")]
+            superseded = [r for r in self.unverified if r.get("superseded")]
+            said = []
+            if again:
+                said.append("to be run again: " + ", ".join(f"{r['name']} ({r['label']})" for r in again))
+            if superseded:
+                said.append(f"{SUPERSEDED}: " + ", ".join(f"{r['name']} ({r['label']})" for r in superseded))
+            parts.append(f"{self.marker}, " + "; ".join(said))
+        elif self.nothing_passed:
+            parts.append(f"{self.marker}: nothing was checked, to be run again")
         if self.excused:
             parts.append("optional, not passed: " + ", ".join(f"{r['name']} ({r['label']})" for r in self.excused))
         if self.not_on_pr:
             parts.append(self.not_on_pr_line)
-        if not self.red and not self.unverified:
+        if self.state == "passed":
             ran = n - len(self.not_on_pr)
             if self.excused:
                 head = f"every required leg passed ({ran - len(self.excused)})"
@@ -235,16 +261,20 @@ def shown(name):
 
 
 def push_only(name, cls, patterns, event):
-    """A PUSH_ONLY leg's row: skipped on a pull request, it is NOT_ON_PR; cancelled before any runner on push, the
-    cause may be a newer push. Any other result is left as it is, so a red leg that ran is red."""
+    """A PUSH_ONLY leg's row as (label, kind, group, superseded): skipped on a pull request, it is NOT_ON_PR;
+    cancelled on push (before a runner, before its first step, or midway), the cause may be a newer push, and it is
+    marked superseded. Any other result is left as it is, so a red leg that ran is red."""
+    label, kind, group = cls
     if not is_optional(name, patterns):
-        return cls
-    label = cls[0]
+        return label, kind, group, False
     if event == "pull_request" and label == "did not run (skipped)":
-        return NOT_ON_PR_LABEL, NOT_ON_PR, None
-    if event == "push" and label == "did not run (no runner)":
-        return "did not run (no runner, or superseded by a newer push)", cls[1], cls[2]
-    return cls
+        return NOT_ON_PR_LABEL, NOT_ON_PR, None, False
+    if event == "push" and kind == UNVERIFIED and (group == "cancelled" or (group == "did not run"
+                                                                           and label != "did not run (skipped)")):
+        if label == "did not run (no runner)":
+            label = "did not run (no runner, or superseded by a newer push)"
+        return label, kind, group, True
+    return label, kind, group, False
 
 
 def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None):
@@ -255,8 +285,9 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None):
     push_only_patterns = list(push_only_patterns)
 
     def row(name, cls, opt):
-        label, kind, group = push_only(name, cls, push_only_patterns, event)
-        rows.append({"name": shown(name), "label": label, "kind": kind, "group": group, "optional": opt})
+        label, kind, group, superseded = push_only(name, cls, push_only_patterns, event)
+        rows.append({"name": shown(name), "label": label, "kind": kind, "group": group, "optional": opt,
+                     "superseded": superseded})
 
     if legs is not None and not legs and needs:
         notes.append("the run's job list names no leg; judging by the needed jobs alone")
@@ -277,7 +308,7 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None):
         required_kinds = {r["kind"] for r in rows if not r["optional"]}
         all_kinds = {r["kind"] for r in rows}
         for nid, need in sorted(needs.items()):
-            cls = push_only(nid, classify_need((need or {}).get("result")), push_only_patterns, event)
+            cls = push_only(nid, classify_need((need or {}).get("result")), push_only_patterns, event)[:3]
             opt = is_optional(nid, optional)
             kinds = all_kinds if opt else required_kinds
             if cls[1] == PASSED or cls[1] in kinds:
@@ -290,7 +321,7 @@ def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None):
     for p in optional:
         if not any(fnmatch.fnmatchcase(r["name"], p) for r in rows) and p not in needs:
             notes.append(f"OPTIONAL names {p!r}, which matches no leg of this run")
-    for p in push_only_patterns:
+    for p in (push_only_patterns if legs is not None else []):  # leg names are unknown without the job list
         if not any(fnmatch.fnmatchcase(r["name"], p) for r in rows) and p not in needs:
             notes.append(f"PUSH_ONLY names {p!r}, which matches no leg of this run")
     rows.sort(key=lambda r: r["name"])
@@ -358,8 +389,11 @@ def main(argv):
     for r in v.red:
         print(f"::error title={own}::{r['name']} failed")
     for r in v.unverified:
-        print(f"::warning title={v.title}::{r['name']}: {r['label']}; not verified, to be run again "
-              "(never read as red, never as passed)")
+        then = SUPERSEDED if r.get("superseded") else "not verified, to be run again"
+        print(f"::warning title={v.title}::{r['name']}: {r['label']}; {then} (never read as red, never as passed)")
+    if v.nothing_passed and not v.unverified:
+        print(f"::warning title={v.title}::no required leg passed: nothing was checked, to be run again "
+              "(never read as passed)")
     for r in v.excused:
         print(f"::warning title={own}::{r['name']}: {r['label']} (optional, so it does not decide {own})")
     if v.not_on_pr:
