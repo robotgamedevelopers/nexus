@@ -17,6 +17,9 @@ list(LENGTH found count)
 if(count GREATER 0)
     list(SUBLIST found 0 5 first)
     string(REPLACE "\n" "" first "${first}")
+    # A plain message first, on one line: CMake wraps an error's text into lines, so the reversed
+    # witness's PASS_REGULAR_EXPRESSION ("holds Prax: [1-9]") could fall across a line break with a long BINARY path.
+    message("no_prax_check holds Prax: ${count} symbols")
     message(FATAL_ERROR "no_prax_check: ${BINARY} holds Prax: ${count} symbols, such as ${first}")
 endif()
 message("no_prax_check: ${BINARY} holds no Prax symbol")
