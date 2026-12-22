@@ -42,6 +42,18 @@ public:
     void seen(boot::Step step, const std::string&, const char*) override { steps.push_back(step); }
 };
 
+// A fake clock: each sleep moves it step ms (0: it never moves) and is counted. No real time passes.
+class CountingClock : public boot::Clock {
+public:
+    explicit CountingClock(std::int64_t step) : step_(step) {}
+    int sleeps = 0;
+    std::int64_t now_ms() override { return now_; }
+    void sleep_ms(int) override { ++sleeps; now_ += step_; }
+private:
+    std::int64_t step_;
+    std::int64_t now_ = 1000;
+};
+
 void installs(const std::string& root) {
     std::printf("-- installs\n");
     write("build-a", "build a");
@@ -253,6 +265,15 @@ int main() {
             CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + tid + "/judge.lock", jlock));
             platform::ExitStatus ended{};
             CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::busy);
+            CHECK(!fs::exists(root + "/cores/" + tid + "/refused"));
+            // The held judge.lock is waited on for 50 ms of the clock, not for 50 counted sleeps: under a clock whose
+            // 1 ms sleep lasts a 16 ms Windows timer tick it is busy after at most 4 sleeps (counted, it took 50,
+            // about 0.75 s). A clock that never moves still ends, at the 50 tries.
+            CountingClock tick(16), frozen(0);
+            CHECK_REFUSED(boot::launch(root, tick, boot::LaunchOptions{}, ended), Code::busy);
+            CHECK(tick.sleeps >= 1 && tick.sleeps <= 4);
+            CHECK_REFUSED(boot::launch(root, frozen, boot::LaunchOptions{}, ended), Code::busy);
+            CHECK(frozen.sleeps == 50);
             CHECK(!fs::exists(root + "/cores/" + tid + "/refused"));
         }
 
