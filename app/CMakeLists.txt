@@ -166,6 +166,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/session_facts.cpp
         engine/ui_layer_store.h
         engine/window_facts.h
+        engine/window_record_kinds.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
@@ -439,6 +440,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts
+                session_name
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
