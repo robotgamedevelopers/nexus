@@ -31,7 +31,8 @@ Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std:
 // macOS 27.3 under load: the parent's 1 in 1,400 to 1 in 2,900 spawns, the child's 1 in 4,300; never with one side).
 using SetGroup = int (*)(int pid, int pgid);
 // The parent's half: 0 once set_group put pid in its own group and the gate has its byte, else the errno that says
-// why not, with the gate left shut (so the child ends before exec).
+// why not, with the gate left shut (so the child ends before exec). The caller has SIGPIPE blocked; an EPIPE (the child
+// already gone) leaves no SIGPIPE pending that the write raised.
 int group_then_open_gate(int pid, SetGroup set_group, int gate_fd);
 // The child's half (async-signal-safe): true once the gate opens, false when it is shut (the parent refused, or is
 // gone).

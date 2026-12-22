@@ -488,10 +488,27 @@ int group_then_open_gate(int pid, SetGroup set_group, int gate_fd) {
     int answer;
     while ((answer = set_group(pid, pid)) != 0 && errno == EINTR) {}
     if (answer != 0) return errno;
+    // The caller has SIGPIPE blocked. A child killed before it read leaves the gate with no reader: the write answers
+    // EPIPE and raises a SIGPIPE that would stay pending and kill this process once the mask is put back, so a SIGPIPE
+    // that this write raised (none was pending before it) is taken here.
+    sigset_t pipe_only, pending_before;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    sigemptyset(&pending_before);
+    (void)::sigpending(&pending_before);
     const char go = 'G';
     ssize_t n;
     while ((n = ::write(gate_fd, &go, 1)) < 0 && errno == EINTR) {}
-    return n == 1 ? 0 : (n < 0 ? errno : EIO);
+    if (n == 1) return 0;
+    const int err = n < 0 ? errno : EIO;
+    sigset_t pending_after;
+    sigemptyset(&pending_after);
+    if (err == EPIPE && !sigismember(&pending_before, SIGPIPE) && ::sigpending(&pending_after) == 0 &&
+        sigismember(&pending_after, SIGPIPE)) {
+        int taken = 0;
+        (void)::sigwait(&pipe_only, &taken);
+    }
+    return err;
 }
 
 bool wait_for_gate(int gate_fd) {
@@ -953,6 +970,9 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         gate_read.reset();
         group_err = internal::group_then_open_gate(static_cast<int>(pid), set_group, static_cast<int>(gate_write.get()));
         gate_write.reset();
+        // A refused child is ended now, not left at its gate: another thread's child forked meanwhile may hold this
+        // gate's write end until its own exec, and two such spawns would each wait on the other's child below.
+        if (group_err != 0) (void)::kill(pid, SIGKILL);
     }
     ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
     report_write.reset();

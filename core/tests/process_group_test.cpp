@@ -6,6 +6,8 @@
 
 #if !defined(_WIN32)
 #include <cerrno>
+#include <csignal>
+#include <pthread.h>
 #include <unistd.h>
 #include <vector>
 
@@ -89,6 +91,44 @@ void child_goes_only_on_the_byte() {
     CHECK(!internal::wait_for_gate(other.fds[0]));
 }
 
+bool sigpipe_pending() {
+    sigset_t pending;
+    sigemptyset(&pending);
+    CHECK(::sigpending(&pending) == 0);
+    return sigismember(&pending, SIGPIPE) == 1;
+}
+
+// The child was killed before it read: the gate has no reader. The write's EPIPE is the answer, and the SIGPIPE it
+// raised (SIGPIPE is blocked, as in spawn) is not left pending to kill the process when the mask is put back. A
+// SIGPIPE that was already pending before is not this write's, and stays.
+void a_gone_child_leaves_no_sigpipe() {
+    sigset_t pipe_only, before;
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    CHECK(::pthread_sigmask(SIG_BLOCK, &pipe_only, &before) == 0);
+    CHECK(!sigpipe_pending());
+    {
+        Gate gate;
+        ::close(gate.fds[0]);
+        gate.fds[0] = -1;
+        CHECK(run({0}, gate) == EPIPE);
+        CHECK(!sigpipe_pending());
+    }
+    {
+        CHECK(::pthread_kill(::pthread_self(), SIGPIPE) == 0);
+        CHECK(sigpipe_pending());
+        Gate gate;
+        ::close(gate.fds[0]);
+        gate.fds[0] = -1;
+        CHECK(run({0}, gate) == EPIPE);
+        CHECK(sigpipe_pending());  // the earlier one is still there; take it before the mask goes back
+        int taken = 0;
+        CHECK(::sigwait(&pipe_only, &taken) == 0 && taken == SIGPIPE);
+        CHECK(!sigpipe_pending());
+    }
+    CHECK(::pthread_sigmask(SIG_SETMASK, &before, nullptr) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -96,6 +136,7 @@ int main() {
     interrupted_call_is_asked_again();
     refusal_keeps_the_gate_shut();
     child_goes_only_on_the_byte();
+    a_gone_child_leaves_no_sigpipe();
     return check::finish("core_process_group_test");
 }
 #else
