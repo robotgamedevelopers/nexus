@@ -122,6 +122,10 @@ def ssh_identity_words(refusal, allow_file = ALLOW_FILE):
 
 def kill_words(refusal):
     """The sentence for app/guards nexus_kill_refusal(): {"shown": [...], "hits": [{"pid", "args"}]}."""
+    if refusal.get("too_deep", False):
+        # v2's own words: v1 reached the same end when JavaScript ran out of stack ("could not check this call").
+        return ("nexus refuses `" + _shown(refusal.get("shown", [])) + "`: it nests commands deeper than nexus reads, " +
+                "so whether it ends nexus's own processes cannot be proven.")
     hits = refusal.get("hits", [])
     named = []
     for hit in hits[:HITS_SHOWN]:
@@ -181,6 +185,9 @@ def test_admin_guards_words():
          "has it, and drivers carry hosts, paths and accounts on theirs. List yours first with `pgrep -fl <pattern>` and " +
          "kill those pids, or narrow the pattern until it matches only your own.")
 
+    _expect(kill_words({"too_deep": True, "shown": ["echo x"], "hits": []}),
+            "nexus refuses `echo x`: it nests commands deeper than nexus reads, so whether it ends nexus's own " +
+            "processes cannot be proven.")
     _expect(unchecked_words("allow_list_shape"),
             "nexus could not check this call (~/.nexus/server/ssh-identities.json is not {\"allow\": [paths under ~/.ssh]}), so it is refused")
     _expect(unchecked_words("allow_list_read", "/srv/n/ssh-identities.json"),

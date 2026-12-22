@@ -101,6 +101,14 @@ void test_the_night_pkill_in_words(const StarlarkHost& host) {
     CHECK_DETAIL(has(why, "pgrep -fl"), why);
 }
 
+void test_kill_past_the_nesting_bound_in_words(const StarlarkHost& host) {
+    const nexus::guards::KillRefusal r{{"echo $(pkill x)"}, {}, true};
+    const std::string why = say(host, "kill_words", nexus::guards::to_json(r));
+    CHECK_DETAIL(why == "nexus refuses `echo $(pkill x)`: it nests commands deeper than nexus reads, so whether it ends "
+                        "nexus's own processes cannot be proven.",
+                 why);
+}
+
 void test_could_not_check(const StarlarkHost& host) {
     std::vector<std::string> list;
     std::string cause;
@@ -126,6 +134,7 @@ int main() {
         test_every_reason_has_words(host);
         test_the_night_pkill_in_words(host);
         test_could_not_check(host);
+        test_kill_past_the_nesting_bound_in_words(host);
     }
     return guards_check::finish("app_guards_words_test");
 }

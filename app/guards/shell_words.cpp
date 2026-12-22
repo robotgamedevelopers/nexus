@@ -49,6 +49,9 @@ std::vector<SimpleCommand> simple_commands(std::string_view line) {
     std::string word;
     bool in_word = false;
     std::optional<std::string> heredoc;
+    // Open parentheses of an arithmetic expansion or command, $(( )) or (( )), whose << is a shift, not a
+    // here-document (0 outside one).
+    size_t arith_parens = 0;
     auto flush = [&]() {
         if (in_word) words.push_back(word);
         word.clear();
@@ -68,16 +71,33 @@ std::vector<SimpleCommand> simple_commands(std::string_view line) {
             heredoc.reset();
             continue;
         }
-        if (c == '\\' && i + 1 < line.size()) {
+        if (c == '\\' && i + 1 < line.size() && line[i + 1] == '\n') {
+            // A line continuation: the shell drops backslash-newline, joining the lines (v1 read `\⏎-F` as a word).
+            ++i;
+        } else if (c == '\\' && i + 1 < line.size()) {
             word += line[++i];
             in_word = true;
         } else if (c == '\'' || c == '"') {
             const size_t close = line.find(c, i + 1);
             const size_t stop = close == std::string_view::npos ? line.size() : close;
-            word.append(line.substr(i + 1, stop - (i + 1)));
+            std::string quoted(line.substr(i + 1, stop - (i + 1)));
+            if (c == '"') {  // inside double quotes too, backslash-newline is dropped
+                for (size_t at = quoted.find("\\\n"); at != std::string::npos; at = quoted.find("\\\n", at)) {
+                    quoted.erase(at, 2);
+                }
+            }
+            word.append(quoted);
             in_word = true;
             i = stop;
-        } else if (c == '<' && i + 1 < line.size() && line[i + 1] == '<' && (i + 2 >= line.size() || line[i + 2] != '<')) {
+        } else if (c == '#' && !in_word) {
+            // A comment, to the end of its line: nothing in it runs, a << in it included (v1 read it as words).
+            const size_t nl = line.find('\n', i);
+            i = (nl == std::string_view::npos ? line.size() : nl) - 1;
+        } else if (c == '<' && i + 2 < line.size() && line[i + 1] == '<' && line[i + 2] == '<') {
+            // A here-string, <<<: its word is the text, and no here-document starts (v1 read <<x out of <<<x).
+            flush();
+            i += 2;
+        } else if (c == '<' && i + 1 < line.size() && line[i + 1] == '<' && arith_parens == 0) {
             flush();
             size_t len = 0;
             std::string delim;
@@ -88,6 +108,16 @@ std::vector<SimpleCommand> simple_commands(std::string_view line) {
                 ++i;
             }
         } else if (c == ';' || c == '&' || c == '|' || c == '(' || c == ')' || c == '\n') {
+            if (c == '(') {
+                if (arith_parens > 0) {
+                    ++arith_parens;
+                } else if (i + 1 < line.size() && line[i + 1] == '(' &&
+                           ((i > 0 && line[i - 1] == '$') || (words.empty() && !in_word))) {
+                    arith_parens = 1;  // $(( or a command's ((: the second ( counts on
+                }
+            } else if (c == ')' && arith_parens > 0) {
+                --arith_parens;
+            }
             end();
         } else if (c == ' ' || c == '\t') {
             flush();
@@ -98,6 +128,36 @@ std::vector<SimpleCommand> simple_commands(std::string_view line) {
     }
     end();
     return out;
+}
+
+bool prefix_option_takes_value(std::string_view prefix, std::string_view option) {
+    // Each prefix's own options with a separate value (sudo(8), env(1), nice(1), xargs(1), ionice(1), stdbuf(1),
+    // caffeinate(8)); the rest take none.
+    struct Valued {
+        std::string_view prefix;
+        std::string_view options;  // space-separated
+    };
+    static constexpr Valued kValued[] = {
+        {"sudo", "-u -g -C -D -h -p -r -t -U -T --user --group --chdir --host --prompt --role --type --other-user"},
+        {"env", "-u -C -P --unset --chdir"},
+        {"nice", "-n --adjustment"},
+        {"xargs", "-I -L -n -P -s -E -d -a --max-args --max-procs --max-chars --delimiter --arg-file"},
+        {"ionice", "-c -n -p -P -u --class --classdata"},
+        {"stdbuf", "-i -o -e"},
+        {"caffeinate", "-t -w"},
+        {"exec", "-a"},
+    };
+    for (const auto& v : kValued) {
+        if (v.prefix != prefix) continue;
+        size_t at = 0;
+        while (at < v.options.size()) {
+            size_t sp = v.options.find(' ', at);
+            if (sp == std::string_view::npos) sp = v.options.size();
+            if (v.options.substr(at, sp - at) == option) return true;
+            at = sp + 1;
+        }
+    }
+    return false;
 }
 
 RealPath spelled_realpath() {

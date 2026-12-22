@@ -321,6 +321,91 @@ void test_nesting_past_the_bound_is_refused() {
     CHECK(!ssh_refusal(shallow).has_value());
 }
 
+/** A word with the shell's specials escaped, so the tokenizer gives it back as written. */
+std::string escaped(const std::string& t) {
+    std::string out;
+    for (const char c : t) {
+        if (std::string(" ()\\'\"`;&|<>$#\n\t").find(c) != std::string::npos) out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+/** `levels` command substitutions, each inside the last, around `inner`: echo $(echo $(... inner)). */
+std::string nested(const std::string& inner, int levels) {
+    std::string t = inner;
+    for (int i = 0; i < levels; ++i) t = "echo $\\(" + escaped(t) + "\\)";
+    return t;
+}
+
+/** The cold reader's cases (2026-12-22): each refused, where v1 or part 1 let it through. */
+void test_cold_reader_cases() {
+    // A pid spelled with leading zeros is the pid: -0000000000000000001 is kill -1, the server's pid padded.
+    CHECK(kill_refusal("kill -9 -- -0000000000000000001").has_value());
+    CHECK(kill_refusal("kill -TERM 0000000000000076322").has_value());
+    CHECK(kill_refusal("kill -TERM 00000000000000000000000000000076322").has_value());
+    CHECK(!kill_refusal("kill 0000000000000002781").has_value());  // the AI's own git, padded, still goes
+    // A line continuation is dropped, as the shell drops it: a -F or -A after it is read.
+    expect("ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes \\\n-F ~/.ssh/config root@h", true, "reads_config");
+    expect("ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes \\\n-A root@h", true, "agent_flag");
+    expect("ssh -F /dev/null -i ~/.ssh/rowan-pq -o \"IdentitiesOnly=y\\\nes\" root@h", false, "");
+    expect("ssh -F /dev/null -i ~/.ssh/rowan-pq \\\n  -o IdentitiesOnly=yes root@h", false, "");
+    // A here-document starts only where the shell starts one: not in a comment, a here-string or arithmetic.
+    expect("true # <<X\nssh root@h\nX", true, "reads_ssh_config");
+    expect("cat <<<x\nssh root@h\nx", true, "reads_ssh_config");
+    expect("echo $((1<<X))\nssh root@h\nX", true, "reads_ssh_config");
+    expect("((n = 1 << X))\nssh root@h\nX", true, "reads_ssh_config");
+    expect("cat <<X\nssh root@h\nX\nls", false, "");  // a real one is still text
+    expect("echo hi # ; ssh root@h", false, "");      // a comment runs nothing
+    expect("echo a#b; ssh root@h", true, "reads_ssh_config");  // # inside a word is no comment
+    CHECK(kill_refusal("true # <<X\npkill -f nova-bus\nX").has_value());
+    CHECK(kill_refusal("echo $((1<<X))\npkill -f nova-bus\nX").has_value());
+    // The one-line fixes of the reader's list: bash -lc, sudo -s, `command -v` only as the command, ssh's % tokens,
+    // an option's value is not the command (sudo -u u), a literal pid beside a pgrep.
+    expect("bash -lc 'ssh root@h true'", true, "reads_ssh_config");
+    expect("zsh -ec 'ssh root@h true'", true, "reads_ssh_config");
+    expect("sudo -s ssh root@h", true, "reads_ssh_config");
+    expect("ssh root@h command -v x", true, "reads_ssh_config");
+    expect("ssh -F /dev/null -i %d/.ssh/rowan-pq -o IdentitiesOnly=yes root@h", true, "key_variable");
+    CHECK(kill_refusal("sudo -u nova pkill -f nova-bus").has_value());
+    CHECK(kill_refusal("sudo -s pkill -f nova-bus").has_value());
+    CHECK(kill_refusal("kill 2781 $(pgrep -f nexus_rpc)").has_value());
+    CHECK(kill_refusal("pgrep -f nexus_rpc | xargs kill 2781").has_value());
+    // The kill guard refuses past the nesting bound on its own, reading no table.
+    const std::string deep = nested("pkill -f nova-bus", 3);
+    CHECK(kill_refusal(deep).has_value() && !kill_refusal(deep)->too_deep);  // read, and refused for its hits
+    int reads = 0;
+    const auto counted = [&]() {
+        ++reads;
+        return guards_cases::proc_table();
+    };
+    const auto bounded = nexus::guards::nexus_kill_refusal(deep, counted, guards_cases::kServer, guards_cases::kHarness, 2);
+    CHECK(bounded.has_value() && bounded->too_deep && bounded->hits.empty() && reads == 0);
+    CHECK(!nexus::guards::nexus_kill_refusal(nested("echo ok", 1), counted, guards_cases::kServer, guards_cases::kHarness, 2));
+}
+
+/** One very long line and one very deep line: an answer, and the right one, with no crash. */
+void test_very_long_and_very_deep_lines() {
+    const std::string mb(1 << 20, 'x');
+    expect("ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes root@h " + mb, false, "");
+    expect("echo " + mb + "; ssh root@h", true, "reads_ssh_config");
+    expect("echo '" + mb + "' <<EOF\n" + mb + "\nEOF\nssh root@h", true, "reads_ssh_config");
+    CHECK(kill_refusal("echo " + mb + "; pkill -f nova-bus").has_value());
+    CHECK(!kill_refusal("echo " + mb).has_value());
+    // Deep: a hundred thousand evals, parentheses and substitutions.
+    std::string evals;
+    for (int i = 0; i < 100000; ++i) evals += "eval ";
+    const auto r = ssh_refusal(evals + "ssh root@h");
+    CHECK(r && r->frames.size() == 1 && chain_of(r) == "too_deep");
+    const std::string parens = std::string(100000, '(') + "ssh root@h" + std::string(100000, ')');
+    expect(parens, true, "reads_ssh_config");
+    CHECK(kill_refusal(std::string(100000, '(') + "pkill -f nova-bus" + std::string(100000, ')')).has_value());
+    std::string subs;
+    for (int i = 0; i < 100000; ++i) subs += "$(";
+    expect("echo \"" + subs + "ssh root@h" + std::string(100000, ')') + "\"", true, "");
+    (void)kill_refusal("echo \"" + subs + "pkill -f nova-bus" + std::string(100000, ')') + "\"");
+}
+
 void test_json_for_the_words() {
     const auto r = ssh_refusal("ssh -F /dev/null -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes 'root@h\"x\\y'");
     CHECK(r.has_value());
@@ -388,6 +473,8 @@ int main() {
     test_table_read_only_for_a_kill();
     test_pattern_that_does_not_compile_is_text();
     test_nesting_past_the_bound_is_refused();
+    test_cold_reader_cases();
+    test_very_long_and_very_deep_lines();
     test_json_for_the_words();
     test_arbitrary_text_never_breaks_the_guards();
     return guards_check::finish("app_guards_test");
