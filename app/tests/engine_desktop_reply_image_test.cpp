@@ -54,11 +54,7 @@ window::ReplyImageSlot ask(Desktop& desktop, engine::UnifiedServerEngine& server
     auto& cache = desktop.shell().image_cache();
     const std::string key = "test:" + blob_id;
     (void)cache.want(key, path, blob_id, "", frame);
-    std::cerr << "dbg want " << blob_id << std::endl;
-    desktop.pump(1);
-    std::cerr << "dbg pumped 1" << std::endl;
     desktop.pump();
-    std::cerr << "dbg pumped" << std::endl;
     const auto* slot = cache.find(key);
     require(slot != nullptr, "the image has a slot");
     if (job) {
@@ -67,7 +63,6 @@ window::ReplyImageSlot ask(Desktop& desktop, engine::UnifiedServerEngine& server
         require(server.server_sync()->blobs_awaited() == 1, "the server awaits one read");
         require(server.running_async_job_count() == 1, "the read runs as an async job");
         require(server.async_jobs().run_next_manual_work(), "the read job ran");
-        std::cerr << "dbg ran" << std::endl;
         require(server.drain_async_completions() == 1, "the read's answer was delivered on the loop");
         require(desktop.pump_until([&] { return cache.find(key)->state != window::ReplyImageState::Fetching; }),
                 "the window has the read's answer");

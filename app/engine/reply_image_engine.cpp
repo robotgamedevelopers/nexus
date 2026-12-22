@@ -71,7 +71,7 @@ sync::ServerSync::BlobResolution UnifiedServerEngine::resolve_window_blob(const 
         scope.denied.push_back(cfg_.state_dir);
     }
     // Another AI's directory inside this one is that AI's, not this session's.
-    for (std::string other = drivers_->next_session_id({}); !other.empty(); other = drivers_->next_session_id(other)) {
+    for (const std::string& other : drivers_->session_ids()) {
         const drivers::SessionSnapshot* o = drivers_->session(other);
         if (o == nullptr || o->config.ai_name == config.ai_name) continue;
         if (strictly_under(o->config.project_dir, config.project_dir)) scope.denied.push_back(o->config.project_dir);
