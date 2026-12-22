@@ -1,0 +1,2 @@
+prax-window-tracer: write: Broken pipe
+Nexus.app application window: write: Broken pipe

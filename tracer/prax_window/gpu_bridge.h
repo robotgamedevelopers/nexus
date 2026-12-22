@@ -5,7 +5,8 @@
 //   - a slot acquired with no CPU lock (a GPU render writes the surface; nothing maps it);
 //   - a read-only lock, for the tracer's PNGs;
 //   - any number of slots (v2's has three), and the slot's pixel format (BGRA8 as v2's, or half-float RGBA to see
-//     whether Metal renders into one; core accepts only BGRA8 and RGBA8 today).
+//     whether Metal renders into one; core accepts only BGRA8 and RGBA8 today);
+//   - optionally, the capability file made once for a slot instead of once for every frame.
 // What the real port needs of v2's bridge is this list.
 
 #pragma once
@@ -39,7 +40,9 @@ public:
                                  std::string& error) = 0;
 };
 
-// `slots` IOSurfaces a size (v2's bridge has three). `halfFloat`: RGBA16F slots instead of BGRA8.
-std::unique_ptr<GpuBridge> makeGpuBridge(std::uint32_t slots, bool halfFloat);
+// `slots` IOSurfaces a size (v2's bridge has three). `halfFloat`: RGBA16F slots instead of BGRA8. `capPerSlot`: a
+// slot's capability file is made once and its descriptor duplicated for each frame, where v2's bridge makes, writes
+// and unlinks a temporary file for every frame.
+std::unique_ptr<GpuBridge> makeGpuBridge(std::uint32_t slots, bool halfFloat, bool capPerSlot);
 
 } // namespace tracer

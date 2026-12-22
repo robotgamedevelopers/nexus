@@ -1,0 +1,22 @@
+nova-reserve: HELD mode=shared slot=2/2 pid=53395
+-- configuring the v1 tree: NEXUS_V1_LEGACY=ON
+-- nexus: signing ad hoc (NEXUS_MAC_SIGN_IDENTITY=-); macOS privacy grants to Nexus.app last one build
+-- Found Python3: /Users/glenn/sdk/bin/python3.15 (found suitable version "3.15.2", minimum required is "3.9") found components: Interpreter
+-- Test tiers: tier_pr_build builds 184 targets for the tier_pr tests
+-- Test tiers: 638 on every pull request (tier_pr), 2360 in the nightly (tier_nightly)
+-- Configuring done (1.6s)
+-- Generating done (0.4s)
+-- Build files have been written to: /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/build-v1
+nova-reserve: HELD mode=shared slot=2/2 pid=54241
+[0/2] Re-checking globbed directories...
+[1/11] Linking CXX static library tracer/prax_window/libnexus_prax_window_tracer_v2.a
+[2/11] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/entry.cpp.o
+[3/11] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/input_map.cpp.o
+[4/11] Building OBJCXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_seam.dir/gpu_bridge.mm.o
+[5/11] Building OBJCXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/gpu_target.mm.o
+[6/11] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_seam.dir/v2_side.cpp.o
+[7/11] Linking CXX static library tracer/prax_window/libnexus_prax_window_tracer_seam.a
+[8/11] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/v2_link_port.cpp.o
+[9/11] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/prax_window.cpp.o
+[10/11] Linking CXX shared library tracer/prax_window/prax_window_tracer.dylib
+-rwxr-xr-x  1 glenn  staff  37896360 Dec 22 03:39 /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/build-v1/tracer/prax_window/prax_window_tracer.dylib

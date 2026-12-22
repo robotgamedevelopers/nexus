@@ -95,7 +95,10 @@ echo "run $name: started in gui/$uid; waiting up to ${wait_s}s for $run/out/DONE
 ended=timeout
 while [ $(( $(date +%s) - started )) -lt "$wait_s" ]; do
     if [ -f "$run/out/DONE" ]; then ended=done; break; fi
-    if ! launchctl print "gui/$uid/$label" 2>/dev/null | grep -q "state = running"; then ended=exited; break; fi
+    # Not in the first seconds: straight after the bootstrap the agent can still be "spawn scheduled", not yet running
+    # (three runs in a row ended "exited after 0s" that way, with the app in fact starting).
+    if [ $(( $(date +%s) - started )) -ge 3 ] &&
+        ! launchctl print "gui/$uid/$label" 2>/dev/null | grep -q "state = running"; then ended=exited; break; fi
     sleep 1
 done
 echo "run $name: $ended after $(( $(date +%s) - started ))s"

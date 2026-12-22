@@ -23,6 +23,9 @@
 //                         default 07-reply-complete)
 //   NEXUS_TRACER_HALF     1 (with GPU): half-float RGBA slots, rendered as Prax renders for HDR (v2_side.cpp makes them)
 //   NEXUS_TRACER_SLOTS    how many IOSurfaces the bridge keeps (v2_side.cpp; default 3)
+//   NEXUS_TRACER_CAP      slot: the bridge makes a slot's capability file once, not once for every frame (v2_side.cpp)
+//   NEXUS_TRACER_NO_PNG   1: no PNG is written (a PNG of a 5K frame takes over a second, between two frames), for a
+//                         run that measures the frame rate alone
 
 #include <algorithm>
 #include <atomic>
@@ -125,10 +128,12 @@ struct Spread {
 // recorded); encode is the barrier, the target's pass, prDrawFrameRender and the submit; gpuwait is the wall time from
 // the submit to the command buffer's completion (prGpuDeviceWait); gputime is Metal's own GPUEndTime - GPUStartTime
 // for that command buffer, which lies inside gpuwait and is added to no total.
+// commit is the whole commit to core; c-export, c-submit and c-beat are its parts (V2Side::commitParts).
 const char* const kPhaseNames[] = {"begin", "link", "layout", "play", "acquire", "clear", "render", "swizzle", "prepare",
-                                   "encode", "gpuwait", "gputime", "commit", "total", "interval"};
+                                   "encode", "gpuwait", "gputime", "commit", "c-export", "c-submit", "c-beat", "total",
+                                   "interval"};
 enum PhaseIndex { kBegin, kLink, kLayout, kPlay, kAcquire, kClear, kRender, kSwizzle, kPrepare, kEncode, kGpuWait,
-                  kGpuTime, kCommit, kTotal, kInterval, kPhaseCount };
+                  kGpuTime, kCommit, kCommitExport, kCommitSubmit, kCommitBeat, kTotal, kInterval, kPhaseCount };
 
 enum class Step { WaitReady, Settle, Typing, Typed, Entered, Bubble, Person, Growing, Complete, Idle, Done };
 
@@ -220,7 +225,7 @@ private:
     std::uint32_t forceW_ = 0, forceH_ = 0;
     float forceScale_ = 0;
     bool rgba_ = false;
-    bool gpu_ = false, half_ = false, compare_ = false;
+    bool gpu_ = false, half_ = false, compare_ = false, noPng_ = false;
     std::string comparePngs_ = "07-reply-complete";
 
     // v1's window with no window (tests/window/test_frames.cpp Window).
@@ -325,6 +330,7 @@ PraxWindow::PraxWindow(V2Side& side) : side_(side), link_(side) {
     if (const char* f = std::getenv("NEXUS_TRACER_HALF")) half_ = gpu_ && std::strcmp(f, "1") == 0;
     if (const char* c = std::getenv("NEXUS_TRACER_COMPARE")) compare_ = gpu_ && !half_ && std::strcmp(c, "1") == 0;
     if (const char* c = std::getenv("NEXUS_TRACER_COMPARE_PNG")) comparePngs_ = c;
+    if (const char* n = std::getenv("NEXUS_TRACER_NO_PNG")) noPng_ = std::strcmp(n, "1") == 0;
     say("tracer: out=%s prompt=%zu bytes size=%ux%u@%.2f path=%s", out_.c_str(), prompt_.size(), forceW_, forceH_,
         double(forceScale_), gpu_ ? (half_ ? "gpu-metal-into-iosurface-rgba16f" : "gpu-metal-into-iosurface-bgra8")
                                   : rgba_ ? "cpu-rgba+swizzle" : "cpu-bgra-direct");
@@ -682,6 +688,10 @@ std::uint8_t halfTo8(std::uint16_t half) {
 // The PNG of a slot's pixels as they are: in the CPU path the mapped slot the render wrote, in the GPU path the
 // IOSurface mapped read-only after the GPU finished (the bytes core will show).
 void PraxWindow::dump(const std::string& name, const V2Slot& slot) {
+    if (noPng_) {
+        say("png skipped %s (NEXUS_TRACER_NO_PNG)", name.c_str());
+        return;
+    }
     const double began = nowMs();
     const std::uint32_t w = slot.widthPx, h = slot.heightPx;
     const std::uint8_t* pixels = slot.bgra;
@@ -885,6 +895,7 @@ bool PraxWindow::onFrame(const V2Frame& frame, std::string& error) {
     (void)beforeStep;
     if (!side_.commit(slot, frame.number, scale, error)) return false;
     lap(kCommit);
+    side_.commitParts(&t[kCommitExport], &t[kCommitSubmit], &t[kCommitBeat]);
     hitch_.end();
     const double committedAt = nowMs();
     t[kTotal] = (committedAt - tickAt) - tracerOwn;
@@ -908,13 +919,20 @@ bool PraxWindow::onFrame(const V2Frame& frame, std::string& error) {
     }
     const Tab* tab = aiTab();
     say("frame %llu tick=%llu %ux%u@%.2f step=%s interval=%.2f begin=%.2f link=%.2f layout=%.2f play=%.2f acquire=%.2f "
-        "clear=%.2f render=%.2f swizzle=%.2f prepare=%.2f encode=%.2f gpuwait=%.2f gputime=%.2f commit=%.2f total=%.2f "
-        "wants=%d tabs=%zu entries=%zu outgoing=%zu open=%zu",
+        "clear=%.2f render=%.2f swizzle=%.2f prepare=%.2f encode=%.2f gpuwait=%.2f gputime=%.2f commit=%.2f "
+        "(export=%.2f submit=%.2f beat=%.2f) total=%.2f wants=%d tabs=%zu entries=%zu outgoing=%zu open=%zu",
         static_cast<unsigned long long>(frames_), static_cast<unsigned long long>(frame.number), w, h, double(scale),
         stepName(step_), t[kInterval], t[kBegin], t[kLink], t[kLayout], t[kPlay], t[kAcquire], t[kClear], t[kRender],
-        t[kSwizzle], t[kPrepare], t[kEncode], t[kGpuWait], t[kGpuTime], t[kCommit], t[kTotal], wantedNext_ ? 1 : 0,
+        t[kSwizzle], t[kPrepare], t[kEncode], t[kGpuWait], t[kGpuTime], t[kCommit], t[kCommitExport], t[kCommitSubmit],
+        t[kCommitBeat], t[kTotal], wantedNext_ ? 1 : 0,
         model_.tab_count(), tab != nullptr ? tab->transcript.size() : std::size_t(0), view_.outgoing.size(),
         tab != nullptr && host_.mirror.open(tab->id) != nullptr ? host_.mirror.open(tab->id)->text.size() : std::size_t(0));
+    if (frames_ % 120 == 0) {
+        double resident = 0, footprint = 0;
+        memoryMb(&resident, &footprint);
+        say("memory at frame %llu: resident=%.1f MB footprint=%.1f MB", static_cast<unsigned long long>(frames_),
+            resident, footprint);
+    }
     // What Prax's renderer did for the frame, now and then (it changes little from frame to frame).
     if (gpu_ && (frames_ <= 3 || frames_ % 120 == 0))
         say("gpu-stats frame %llu: passes=%u layer-passes=%u layers=%u layer-pixels=%llu kept-layers=%u draws=%u "
@@ -1087,7 +1105,8 @@ void PraxWindow::summary(const char* why) {
     for (const auto& [step, spreads] : spreads_)
         for (int i = 0; i < kPhaseCount; ++i)
             if (i == kLayout || i == kRender || i == kTotal || i == kInterval || i == kBegin || i == kCommit ||
-                i == kPrepare || i == kEncode || i == kGpuWait || i == kGpuTime)
+                i == kPrepare || i == kEncode || i == kGpuWait || i == kGpuTime || i == kCommitExport ||
+                i == kCommitSubmit || i == kCommitBeat)
                 say("SUMMARY step=%-10s %-9s %s", stepName(step), kPhaseNames[i], spreads[std::size_t(i)].say().c_str());
     say("SUMMARY sync-change-to-frame-committed ms: %s (changes=%llu)", syncToFrame_.say().c_str(),
         static_cast<unsigned long long>(syncChanges_));

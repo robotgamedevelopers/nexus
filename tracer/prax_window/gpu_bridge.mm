@@ -49,6 +49,7 @@ struct Slot {
     std::uint64_t token = 0;
     std::uint32_t stride = 0;
     bool writeLocked = false;
+    int capFd = -1;     // capPerSlot: the slot's capability file, made once
 };
 
 kern_return_t registerBootstrapPort(const char* name, mach_port_t port) noexcept {
@@ -65,7 +66,8 @@ std::atomic<std::uint64_t> gTokenSeq{100};
 
 class Bridge final : public GpuBridge {
 public:
-    Bridge(std::uint32_t slots, bool halfFloat) : count_(slots < 1 ? 1 : slots), halfFloat_(halfFloat) {}
+    Bridge(std::uint32_t slots, bool halfFloat, bool capPerSlot)
+        : count_(slots < 1 ? 1 : slots), halfFloat_(halfFloat), capPerSlot_(capPerSlot) {}
     ~Bridge() override { shutdown(); }
 
     bool resize(std::uint32_t w, std::uint32_t h, std::string& error) override {
@@ -159,19 +161,32 @@ public:
         std::memcpy(cap.name, serviceName_, sizeof(cap.name));
         cap.name[sizeof(cap.name) - 1] = '\0';
 
-        char tmpl[] = "/tmp/nexus_nxio_XXXXXX";
-        const int fd = ::mkstemp(tmpl);
-        if (fd < 0) {
-            error = std::string("gpu bridge: mkstemp failed: ") + std::strerror(errno);
-            return false;
+        // v2's bridge makes, writes and unlinks a temporary file for every frame's capability. A slot's capability
+        // never changes (its slot number, its token, the service's name), so with capPerSlot the file is made once for
+        // the slot and each frame sends a duplicate of its descriptor: no file system work in a frame.
+        int fd = -1;
+        if (capPerSlot_ && slots_[slot].capFd >= 0) {
+            fd = ::fcntl(slots_[slot].capFd, F_DUPFD_CLOEXEC, 0);
+            if (fd < 0) {
+                error = std::string("gpu bridge: duplicating the capability descriptor failed: ") + std::strerror(errno);
+                return false;
+            }
+        } else {
+            char tmpl[] = "/tmp/nexus_nxio_XXXXXX";
+            fd = ::mkstemp(tmpl);
+            if (fd < 0) {
+                error = std::string("gpu bridge: mkstemp failed: ") + std::strerror(errno);
+                return false;
+            }
+            ::unlink(tmpl);
+            if (::pwrite(fd, &cap, sizeof(cap), 0) != static_cast<ssize_t>(sizeof(cap))) {
+                ::close(fd);
+                error = "gpu bridge: failed writing the NXIO capability";
+                return false;
+            }
+            (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
+            if (capPerSlot_) slots_[slot].capFd = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
         }
-        ::unlink(tmpl);
-        if (::pwrite(fd, &cap, sizeof(cap), 0) != static_cast<ssize_t>(sizeof(cap))) {
-            ::close(fd);
-            error = "gpu bridge: failed writing the NXIO capability";
-            return false;
-        }
-        (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
 
         meta = core::interface::Surface{};
         meta.frame_number = frame;
@@ -262,6 +277,7 @@ private:
                 if (sl.writeLocked) IOSurfaceUnlock(sl.surf, 0, nullptr);
                 CFRelease(sl.surf);
             }
+            if (sl.capFd >= 0) ::close(sl.capFd);
             sl = Slot{};
         }
     }
@@ -308,6 +324,7 @@ private:
 
     const std::uint32_t count_;
     const bool halfFloat_;
+    const bool capPerSlot_;
     std::mutex mu_;
     std::vector<Slot> slots_;
     mach_port_t recvPort_ = MACH_PORT_NULL;
@@ -322,8 +339,8 @@ private:
 
 } // namespace
 
-std::unique_ptr<GpuBridge> makeGpuBridge(std::uint32_t slots, bool halfFloat) {
-    return std::make_unique<Bridge>(slots, halfFloat);
+std::unique_ptr<GpuBridge> makeGpuBridge(std::uint32_t slots, bool halfFloat, bool capPerSlot) {
+    return std::make_unique<Bridge>(slots, halfFloat, capPerSlot);
 }
 
 } // namespace tracer

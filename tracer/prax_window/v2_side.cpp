@@ -14,6 +14,7 @@
 #include "sync.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -242,18 +243,34 @@ public:
     }
 
     bool commit(const V2Slot& slot, std::uint64_t frame, float scale, std::string& error) override {
+        using Clock = std::chrono::steady_clock;
+        const auto ms = [](Clock::time_point a, Clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        const auto began = Clock::now();
         ci::Surface surface;
         Handle handle;
         if (!surface_->commitAndExport(slot.index, frame, scale, surface, handle, error)) return false;
+        const auto exported = Clock::now();
         if (Status ss = host_.submit_surface(conn_, surface, std::move(handle)); !ss.ok()) {
             error = ss.what;
             return false;
         }
+        const auto submitted = Clock::now();
         if (Status hs = host_.send_heartbeat(conn_, frame); !hs.ok()) {
             error = hs.what;
             return false;
         }
+        exportMs_ = ms(began, exported);
+        submitMs_ = ms(exported, submitted);
+        beatMs_ = ms(submitted, Clock::now());
         return true;
+    }
+
+    void commitParts(double* exportMs, double* submitMs, double* beatMs) const override {
+        *exportMs = exportMs_;
+        *submitMs = submitMs_;
+        *beatMs = beatMs_;
     }
 
     std::string stateDir() const override {
@@ -266,13 +283,16 @@ private:
     const Handle& conn_;
     sync::WindowSync& win_;
     // The tracer's own bridge (gpu_bridge.h), for the CPU path too. NEXUS_TRACER_SLOTS: how many IOSurfaces (v2's
-    // bridge has three). NEXUS_TRACER_HALF=1: half-float RGBA slots.
+    // bridge has three). NEXUS_TRACER_HALF=1: half-float RGBA slots. NEXUS_TRACER_CAP=slot: the capability file made
+    // once for a slot, not once for every frame as v2's bridge makes it (the default here too).
     bool acquireSlot(bool lock, std::uint32_t w, std::uint32_t h, V2Slot& out, std::string& error) {
         if (!surface_) {
             const char* slots = std::getenv("NEXUS_TRACER_SLOTS");
             const char* half = std::getenv("NEXUS_TRACER_HALF");
+            const char* cap = std::getenv("NEXUS_TRACER_CAP");
             const int n = slots != nullptr ? std::atoi(slots) : 3;
-            surface_ = makeGpuBridge(static_cast<std::uint32_t>(n > 0 ? n : 3), half != nullptr && std::strcmp(half, "1") == 0);
+            surface_ = makeGpuBridge(static_cast<std::uint32_t>(n > 0 ? n : 3), half != nullptr && std::strcmp(half, "1") == 0,
+                                     cap != nullptr && std::strcmp(cap, "slot") == 0);
         }
         if (!surface_->resize(w, h, error)) return false;
         out = V2Slot{};
@@ -283,6 +303,7 @@ private:
     }
 
     std::unique_ptr<GpuBridge> surface_;
+    double exportMs_ = 0, submitMs_ = 0, beatMs_ = 0;
 };
 
 Status syncStatus(const sync::Status& status) {

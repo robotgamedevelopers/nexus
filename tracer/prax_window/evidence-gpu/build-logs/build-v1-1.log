@@ -1,0 +1,1737 @@
+nova-reserve: HELD mode=shared slot=2/2 pid=88613
+-- configuring the v1 tree: NEXUS_V1_LEGACY=ON
+-- The C compiler identification is AppleClang 21.0.0.21000503
+-- The CXX compiler identification is AppleClang 21.0.0.21000503
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- The OBJCXX compiler identification is AppleClang 21.0.0.21000503
+-- Detecting OBJCXX compiler ABI info
+-- Detecting OBJCXX compiler ABI info - done
+-- Check for working OBJCXX compiler: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++ - skipped
+-- nexus: signing ad hoc (NEXUS_MAC_SIGN_IDENTITY=-); macOS privacy grants to Nexus.app last one build
+-- Found Git: /usr/bin/git (found version "2.54.0 (Apple Git-157)")
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Found ZLIB: /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk/usr/lib/libz.tbd (found version "1.2.12")
+-- Looking for C++ include sys/uio.h
+-- Looking for C++ include sys/uio.h - found
+-- Looking for C++ include endian.h
+-- Looking for C++ include endian.h - not found
+-- Looking for C++ include sys/endian.h
+-- Looking for C++ include sys/endian.h - found
+-- Looking for C++ include strings.h
+-- Looking for C++ include strings.h - found
+-- Looking for C++ include CommonCrypto/CommonCrypto.h
+-- Looking for C++ include CommonCrypto/CommonCrypto.h - found
+-- Looking for IP_MTU_DISCOVER
+-- Looking for IP_MTU_DISCOVER - not found
+-- Looking for IP_RECVTOS
+-- Looking for IP_RECVTOS - found
+-- Looking for clock_gettime
+-- Looking for clock_gettime - found
+-- Looking for mach_absolute_time
+-- Looking for mach_absolute_time - found
+-- Looking for gettimeofday
+-- Looking for gettimeofday - found
+-- Looking for posix_memalign
+-- Looking for posix_memalign - found
+-- Looking for OSSwapHostToBigInt64
+-- Looking for OSSwapHostToBigInt64 - found
+-- Looking for ffs
+-- Looking for ffs - found
+-- Looking for be64toh
+-- Looking for be64toh - found
+-- Looking for betoh64
+-- Looking for betoh64 - not found
+-- Looking for bswap64
+-- Looking for bswap64 - found
+-- Performing Test HAVE_DECL___BUILTIN_CTZ
+-- Performing Test HAVE_DECL___BUILTIN_CTZ - Success
+-- Performing Test HAVE_DECL___BUILTIN_BSWAP64
+-- Performing Test HAVE_DECL___BUILTIN_BSWAP64 - Success
+-- Found Python3: /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 (found suitable version "3.9.6", minimum required is "3.9") found components: Interpreter
+-- The Swift compiler identification is Apple 6.4.4
+-- Check for working Swift compiler: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc
+-- Check for working Swift compiler: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc - works
+-- Test tiers: tier_pr_build builds 184 targets for the tier_pr tests
+-- Test tiers: 638 on every pull request (tier_pr), 2359 in the nightly (tier_nightly)
+-- Configuring done (11.2s)
+-- Generating done (0.4s)
+-- Build files have been written to: /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/build-v1
+nova-reserve: HELD mode=shared slot=2/2 pid=90133
+[0/2] Re-checking globbed directories...
+[1/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/assert.cpp.o
+[2/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/base64.cpp.o
+[3/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/environment.cpp.o
+[4/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/resource.cpp.o
+[5/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/float.cpp.o
+[6/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/file.cpp.o
+[7/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/blob.cpp.o
+[8/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/checksum.cpp.o
+[9/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/pixels.cpp.o
+[10/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/mutex.cpp.o
+[11/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/memory.cpp.o
+[12/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/integer.cpp.o
+[13/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/notifier.cpp.o
+[14/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/random.cpp.o
+[15/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/status.cpp.o
+[16/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/string_ops.cpp.o
+[17/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/raw_string.cpp.o
+[18/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/sha1.cpp.o
+[19/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/text_buffer.cpp.o
+[20/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/thread.cpp.o
+[21/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/time.cpp.o
+[22/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/vec.cpp.o
+[23/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/vmem.cpp.o
+[24/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/xxh64.cpp.o
+[25/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/no_threads/src/core_no_threads_thread.cpp.o
+[26/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/float_convert.cpp.o
+[27/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/libc/src/core_libc.cpp.o
+[28/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/platform/posix/src/posix_string.cpp.o
+[29/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/utf8.cpp.o
+[30/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/posix/src/core_posix_random.cpp.o
+[31/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/posix/src/core_posix_environment.cpp.o
+[32/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/posix/src/core_posix_fail.cpp.o
+[33/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/src/date_time.cpp.o
+[34/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/posix/src/core_posix_vmem.cpp.o
+[35/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/posix/src/core_posix_time.cpp.o
+[36/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/posix/src/core_posix_thread.cpp.o
+[37/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/posix/src/core_posix_file.cpp.o
+[38/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/shared/src/core_shared_resource.cpp.o
+[39/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/apple/src/core_apple_time.cpp.o
+[40/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core_cpp.dir/cpp/src/arena.cpp.o
+[41/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core_cpp.dir/cpp/src/hash_index.cpp.o
+[42/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core_cpp.dir/cpp/src/atom_table.cpp.o
+[43/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core_cpp.dir/cpp/src/number_list.cpp.o
+[44/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core_cpp.dir/cpp/src/writer.cpp.o
+[45/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core_cpp.dir/cpp/src/format.cpp.o
+[46/806] Building CXX object _deps/prax-build/lib/task/CMakeFiles/pr_task.dir/src/task.cpp.o
+[47/806] Building CXX object _deps/prax-build/lib/surface/CMakeFiles/pr_surface.dir/src/surface.cpp.o
+[48/806] Building CXX object _deps/prax-build/lib/task/CMakeFiles/pr_task.dir/backends/builtin/src/task_builtin.cpp.o
+[49/806] Building CXX object _deps/prax-build/lib/color/CMakeFiles/pr_color.dir/src/color.cpp.o
+[50/806] Building CXX object _deps/prax-build/lib/geom/CMakeFiles/pr_geom.dir/src/rect_pack.cpp.o
+[51/806] Building CXX object _deps/prax-build/lib/geom/CMakeFiles/pr_geom.dir/src/geom.cpp.o
+[52/806] Building CXX object _deps/prax-build/lib/mime/CMakeFiles/pr_mime.dir/src/mime.cpp.o
+[53/806] Building CXX object _deps/prax-build/lib/color/CMakeFiles/pr_color.dir/src/color_space.cpp.o
+[54/806] Building CXX object _deps/prax-build/lib/color/CMakeFiles/pr_color.dir/src/color_profile.cpp.o
+[55/806] Building CXX object _deps/prax-build/lib/mime/CMakeFiles/pr_mime.dir/src/mime_sniff.cpp.o
+[56/806] Building CXX object _deps/prax-build/lib/lz4/CMakeFiles/pr_lz4.dir/src/lz4.cpp.o
+[57/806] Building CXX object _deps/prax-build/lib/brotli/CMakeFiles/pr_brotli.dir/src/brotli_tables.cpp.o
+[58/806] Building CXX object _deps/prax-build/lib/zstd/CMakeFiles/pr_zstd.dir/src/zstd_format.cpp.o
+[59/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress.dir/src/compress.cpp.o
+[60/806] Building CXX object _deps/prax-build/lib/lzfse/CMakeFiles/pr_lzfse.dir/src/lzfse.cpp.o
+[61/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress.dir/backends/deflate/src/compress_deflate.cpp.o
+[62/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress.dir/src/compress_frame.cpp.o
+[63/806] Building CXX object _deps/prax-build/lib/bc/CMakeFiles/pr_bc.dir/src/bc.cpp.o
+[64/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress.dir/backends/brotli/src/compress_brotli.cpp.o
+[65/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress.dir/backends/lzfse/src/compress_lzfse.cpp.o
+[66/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress.dir/backends/lz4/src/compress_lz4.cpp.o
+[67/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress.dir/backends/zstd/src/compress_zstd.cpp.o
+[68/806] Building OBJCXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/backends/apple/src/core_apple_resource.mm.o
+[69/806] Building OBJCXX object _deps/prax-build/lib/core/CMakeFiles/pr_core.dir/platform/apple/src/apple_string.mm.o
+[70/806] Building CXX object _deps/prax-build/lib/brotli/CMakeFiles/pr_brotli.dir/src/brotli.cpp.o
+[71/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress.dir/backends/apple/src/compress_apple.cpp.o
+[72/806] Building CXX object _deps/prax-build/lib/deflate/CMakeFiles/pr_deflate.dir/src/deflate.cpp.o
+[73/806] Building CXX object _deps/prax-build/lib/bmp/CMakeFiles/pr_bmp.dir/src/bmp.cpp.o
+[74/806] Building CXX object _deps/prax-build/lib/texture/CMakeFiles/pr_texture.dir/src/texture_source.cpp.o
+[75/806] Linking CXX static library _deps/prax-build/lib/core/libpr_core.a
+[76/806] Building CXX object _deps/prax-build/lib/texture/CMakeFiles/pr_texture.dir/src/texture_catalog.cpp.o
+[77/806] Building CXX object _deps/prax-build/lib/etc2/CMakeFiles/pr_etc2.dir/src/etc2.cpp.o
+[78/806] Building CXX object _deps/prax-build/lib/locale/CMakeFiles/pr_locale.dir/src/locale.cpp.o
+[79/806] Linking CXX static library _deps/prax-build/lib/core/libpr_core_cpp.a
+[80/806] Building CXX object _deps/prax-build/lib/texture/CMakeFiles/pr_texture.dir/src/texture_cache.cpp.o
+[81/806] Building CXX object _deps/prax-build/lib/locale/CMakeFiles/pr_locale.dir/src/locale_data.cpp.o
+[82/806] Building CXX object _deps/prax-build/lib/zstd/CMakeFiles/pr_zstd.dir/src/zstd.cpp.o
+[83/806] Building CXX object _deps/prax-build/lib/png/CMakeFiles/pr_png.dir/src/png_text.cpp.o
+[84/806] Building CXX object _deps/prax-build/lib/texture/CMakeFiles/pr_texture.dir/src/texture.cpp.o
+[85/806] Linking CXX static library _deps/prax-build/lib/geom/libpr_geom.a
+[86/806] Building CXX object _deps/prax-build/lib/basis/CMakeFiles/pr_basis.dir/src/basis_uastc.cpp.o
+[87/806] Linking CXX static library _deps/prax-build/lib/task/libpr_task.a
+[88/806] Building CXX object _deps/prax-build/lib/basis/CMakeFiles/pr_basis.dir/src/basis_etc1s.cpp.o
+[89/806] Linking CXX static library _deps/prax-build/lib/deflate/libpr_deflate.a
+[90/806] Linking CXX static library _deps/prax-build/lib/mime/libpr_mime.a
+[91/806] Linking CXX static library _deps/prax-build/lib/lzfse/libpr_lzfse.a
+[92/806] Linking CXX static library _deps/prax-build/lib/surface/libpr_surface.a
+[93/806] Linking CXX static library _deps/prax-build/lib/brotli/libpr_brotli.a
+[94/806] Linking CXX static library _deps/prax-build/lib/color/libpr_color.a
+[95/806] Linking CXX static library _deps/prax-build/lib/lz4/libpr_lz4.a
+[96/806] Linking CXX static library _deps/prax-build/lib/zstd/libpr_zstd.a
+[97/806] Linking CXX static library _deps/prax-build/lib/bc/libpr_bc.a
+[98/806] Linking CXX static library _deps/prax-build/lib/bmp/libpr_bmp.a
+[99/806] Building CXX object _deps/prax-build/lib/ico/CMakeFiles/pr_ico.dir/src/ico.cpp.o
+[100/806] Building CXX object _deps/prax-build/lib/png/CMakeFiles/pr_png.dir/src/png.cpp.o
+[101/806] Linking CXX static library _deps/prax-build/lib/compress/libpr_compress.a
+[102/806] Building CXX object _deps/prax-build/lib/tiff/CMakeFiles/pr_tiff.dir/src/tiff.cpp.o
+[103/806] Building CXX object _deps/prax-build/lib/emjc/CMakeFiles/pr_emjc.dir/src/emjc.cpp.o
+[104/806] Building CXX object _deps/prax-build/lib/exr/CMakeFiles/pr_exr.dir/src/exr_compress.cpp.o
+[105/806] Building CXX object _deps/prax-build/lib/gif/CMakeFiles/pr_gif.dir/src/gif.cpp.o
+[106/806] Building CXX object _deps/prax-build/lib/psd/CMakeFiles/pr_psd.dir/src/psd.cpp.o
+[107/806] Building CXX object _deps/prax-build/lib/exr/CMakeFiles/pr_exr.dir/src/exr_piz.cpp.o
+[108/806] Building CXX object _deps/prax-build/lib/exr/CMakeFiles/pr_exr.dir/src/exr_dwa.cpp.o
+[109/806] Building CXX object _deps/prax-build/lib/hdr/CMakeFiles/pr_hdr.dir/src/hdr.cpp.o
+[110/806] Building CXX object _deps/prax-build/lib/qoi/CMakeFiles/pr_qoi.dir/src/qoi.cpp.o
+[111/806] Building CXX object _deps/prax-build/lib/tga/CMakeFiles/pr_tga.dir/src/tga.cpp.o
+[112/806] Linking CXX static library _deps/prax-build/lib/etc2/libpr_etc2.a
+[113/806] Building CXX object _deps/prax-build/lib/jpeg/CMakeFiles/pr_jpeg.dir/src/jpeg.cpp.o
+[114/806] Linking CXX static library _deps/prax-build/lib/basis/libpr_basis.a
+[115/806] Building CXX object _deps/prax-build/lib/ktx/CMakeFiles/pr_ktx.dir/src/ktx_texture_source.cpp.o
+[116/806] Building CXX object _deps/prax-build/lib/webp/CMakeFiles/pr_webp.dir/src/vp8_tables.cpp.o
+[117/806] Building CXX object _deps/prax-build/lib/dds/CMakeFiles/pr_dds.dir/src/dds_texture_source.cpp.o
+[118/806] Building CXX object _deps/prax-build/lib/exr/CMakeFiles/pr_exr.dir/src/exr.cpp.o
+[119/806] Building CXX object _deps/prax-build/lib/ktx/CMakeFiles/pr_ktx.dir/src/ktx.cpp.o
+[120/806] Building CXX object _deps/prax-build/lib/dds/CMakeFiles/pr_dds.dir/src/dds.cpp.o
+[121/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/cells.cpp.o
+[122/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/flatten.cpp.o
+[123/806] Building CXX object _deps/prax-build/lib/webp/CMakeFiles/pr_webp.dir/src/webp.cpp.o
+[124/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/path_measure.cpp.o
+[125/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/arrangement.cpp.o
+[126/806] Building CXX object _deps/prax-build/lib/webp/CMakeFiles/pr_webp.dir/src/vp8l.cpp.o
+[127/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/path_data.cpp.o
+[128/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/path.cpp.o
+[129/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/path_rasterizer.cpp.o
+[130/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/path_polyline.cpp.o
+[131/806] Linking CXX static library _deps/prax-build/lib/locale/libpr_locale.a
+[132/806] Linking CXX static library _deps/prax-build/lib/png/libpr_png.a
+[133/806] Linking CXX static library _deps/prax-build/lib/jpeg/libpr_jpeg.a
+[134/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/path_sparse.cpp.o
+[135/806] Linking CXX static library _deps/prax-build/lib/gif/libpr_gif.a
+[136/806] Linking CXX static library _deps/prax-build/lib/ico/libpr_ico.a
+[137/806] Linking CXX static library _deps/prax-build/lib/tiff/libpr_tiff.a
+[138/806] Linking CXX static library _deps/prax-build/lib/emjc/libpr_emjc.a
+[139/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/path_stroke.cpp.o
+[140/806] Linking CXX static library _deps/prax-build/lib/exr/libpr_exr.a
+[141/806] Linking CXX static library _deps/prax-build/lib/hdr/libpr_hdr.a
+[142/806] Linking CXX static library _deps/prax-build/lib/psd/libpr_psd.a
+[143/806] Linking CXX static library _deps/prax-build/lib/qoi/libpr_qoi.a
+[144/806] Linking CXX static library _deps/prax-build/lib/tga/libpr_tga.a
+[145/806] Building CXX object _deps/prax-build/lib/path/CMakeFiles/pr_path.dir/src/path_tessellator.cpp.o
+[146/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/src/image_exif.cpp.o
+[147/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/shared/src/image_shared.cpp.o
+[148/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/src/image.cpp.o
+[149/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/shared/src/metadata.cpp.o
+[150/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/bmp/src/image_bmp.cpp.o
+[151/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/src/image_process.cpp.o
+[152/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/src/convert.cpp.o
+[153/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/emjc/src/image_emjc.cpp.o
+[154/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/dds/src/image_dds.cpp.o
+[155/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/src/image_texture_source.cpp.o
+[156/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/exr/src/image_exr.cpp.o
+[157/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/hdr/src/image_hdr.cpp.o
+[158/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/gif/src/image_gif.cpp.o
+[159/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/ico/src/image_ico.cpp.o
+[160/806] Building CXX object _deps/prax-build/lib/webp/CMakeFiles/pr_webp.dir/src/vp8.cpp.o
+[161/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/jpeg/src/image_jpeg.cpp.o
+[162/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/ktx/src/image_ktx.cpp.o
+[163/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/png/src/image_png.cpp.o
+[164/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/psd/src/image_psd.cpp.o
+[165/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/qoi/src/image_qoi.cpp.o
+[166/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/tga/src/image_tga.cpp.o
+[167/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/tiff/src/image_tiff.cpp.o
+[168/806] Linking CXX static library _deps/prax-build/lib/webp/libpr_webp.a
+[169/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/webp/src/image_webp.cpp.o
+[170/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/font_hinter.cpp.o
+[171/806] Linking CXX static library _deps/prax-build/lib/path/libpr_path.a
+[172/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/colr.cpp.o
+[173/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/font_math_unicode.cpp.o
+[174/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/cff.cpp.o
+[175/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/font_math.cpp.o
+[176/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/glyph_metrics.cpp.o
+[177/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/font.cpp.o
+[178/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/outline.cpp.o
+[179/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/glyf.cpp.o
+[180/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image.dir/backends/imageio/src/image_imageio.cpp.o
+[181/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/hvgl.cpp.o
+[182/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/font_subset.cpp.o
+[183/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/font_set.cpp.o
+[184/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode.cpp.o
+[185/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_bidi_data.cpp.o
+[186/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_grapheme.cpp.o
+[187/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_idna_data.cpp.o
+[188/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_idna.cpp.o
+[189/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_bidi.cpp.o
+[190/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_data.cpp.o
+[191/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/backends/coretext/src/font_coretext.cpp.o
+[192/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_line_break_data.cpp.o
+[193/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_line_break.cpp.o
+[194/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/sfnt.cpp.o
+[195/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_normalization_data.cpp.o
+[196/806] Building CXX object _deps/prax-build/lib/unicode/CMakeFiles/pr_unicode.dir/src/unicode_normalization.cpp.o
+[197/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text_break.cpp.o
+[198/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text_estimate.cpp.o
+[199/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text_grid.cpp.o
+[200/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text_transform.cpp.o
+[201/806] Linking CXX static library _deps/prax-build/lib/unicode/libpr_unicode.a
+[202/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text_layout.cpp.o
+[203/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text_font.cpp.o
+[204/806] Building CXX object _deps/prax-build/lib/font/CMakeFiles/pr_font.dir/src/woff.cpp.o
+[205/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text.cpp.o
+[206/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/backends/shared/src/text_shared_font_cache.cpp.o
+[207/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_application.cpp.o
+[208/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_data.cpp.o
+[209/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text_shaping.cpp.o
+[210/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/src/text_itemize.cpp.o
+[211/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_device.cpp.o
+[212/806] Linking CXX static library _deps/prax-build/lib/font/libpr_font.a
+[213/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_display.cpp.o
+[214/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_event.cpp.o
+[215/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_input.cpp.o
+[216/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_menu.cpp.o
+[217/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_popup.cpp.o
+[218/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_shell.cpp.o
+[219/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_user_preferences.cpp.o
+[220/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/src/app_window.cpp.o
+[221/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/backends/coretext/src/text_coretext.cpp.o
+[222/806] Building CXX object _deps/prax-build/lib/text/CMakeFiles/pr_text.dir/backends/simple/src/text_simple.cpp.o
+[223/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/shared/src/app_shared_data.cpp.o
+[224/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/shared/src/app_shared_delivery.cpp.o
+[225/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/shared/src/app_shared_displays.cpp.o
+[226/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/shared/src/app_shared_drag.cpp.o
+[227/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/shared/src/app_shared_events.cpp.o
+[228/806] Building CXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/shared/src/app_shared_title_bar.cpp.o
+[229/806] Linking CXX static library _deps/prax-build/lib/text/libpr_text.a
+[230/806] Building OBJCXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/appkit/src/app_appkit_shell.mm.o
+[231/806] Building OBJCXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/appkit/src/app_appkit_display.mm.o
+[232/806] Building OBJCXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/appkit/src/app_appkit_input.mm.o
+[233/806] Building OBJCXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/appkit/src/app_appkit_menu.mm.o
+[234/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_style.cpp.o
+[235/806] Building OBJCXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/appkit/src/app_appkit_data.mm.o
+[236/806] Building OBJCXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/appkit/src/app_appkit.mm.o
+[237/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_animation.cpp.o
+[238/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_anchor.cpp.o
+[239/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_bidi.cpp.o
+[240/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_background.cpp.o
+[241/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_exclusion.cpp.o
+[242/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_box.cpp.o
+[243/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_cache.cpp.o
+[244/806] Building OBJCXX object _deps/prax-build/lib/app/CMakeFiles/pr_app.dir/backends/appkit/src/app_appkit_window.mm.o
+[245/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_compositor.cpp.o
+[246/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_float.cpp.o
+[247/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_effects.cpp.o
+[248/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_fragment.cpp.o
+[249/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_fragmentation.cpp.o
+[250/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_frame.cpp.o
+[251/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_grid_template.cpp.o
+[252/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_block.cpp.o
+[253/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_itemize.cpp.o
+[254/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_flow.cpp.o
+[255/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_flex.cpp.o
+[256/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_intrinsic.cpp.o
+[257/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_logical.cpp.o
+[258/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_justify.cpp.o
+[259/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_line_align.cpp.o
+[260/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_multicol.cpp.o
+[261/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_page.cpp.o
+[262/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_position.cpp.o
+[263/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_replaced.cpp.o
+[264/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_scrollbar.cpp.o
+[265/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_inline.cpp.o
+[266/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_scrollbars.cpp.o
+[267/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_sizing.cpp.o
+[268/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_scene.cpp.o
+[269/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_scroller.cpp.o
+[270/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_query.cpp.o
+[271/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_shaping.cpp.o
+[272/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_math.cpp.o
+[273/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_space.cpp.o
+[274/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_paint.cpp.o
+[275/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_sticky.cpp.o
+[276/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_text_position.cpp.o
+[277/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_grid.cpp.o
+[278/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_unit.cpp.o
+[279/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_stacking.cpp.o
+[280/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_wheel.cpp.o
+[281/806] Building CXX object _deps/prax-build/lib/charset/CMakeFiles/pr_charset.dir/src/charset_labels.cpp.o
+[282/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_value.cpp.o
+[283/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_worker.cpp.o
+[284/806] Linking CXX static library _deps/prax-build/lib/app/libpr_app.a
+[285/806] Building CXX object _deps/prax-build/lib/charset/CMakeFiles/pr_charset.dir/src/charset.cpp.o
+[286/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_walk.cpp.o
+[287/806] Building CXX object _deps/prax-build/lib/text_edit/CMakeFiles/pr_text_edit.dir/src/text_edit_command.cpp.o
+[288/806] Compiling lib/gpu/backends/shared/src/gpu_shared_mipmaps.slang
+[289/806] Linking CXX static library _deps/prax-build/lib/charset/libpr_charset.a
+[290/806] Building CXX object _deps/prax-build/lib/url/CMakeFiles/pr_url.dir/src/url_data.cpp.o
+[291/806] Building CXX object _deps/prax-build/lib/text_edit/CMakeFiles/pr_text_edit.dir/src/text_edit_layout.cpp.o
+[292/806] Building CXX object _deps/prax-build/lib/url/CMakeFiles/pr_url.dir/src/url_file.cpp.o
+[293/806] Building CXX object _deps/prax-build/lib/text_edit/CMakeFiles/pr_text_edit.dir/src/text_edit_motion.cpp.o
+[294/806] Building CXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/backends/shared/src/gpu_shared_ranges.cpp.o
+[295/806] Building CXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/backends/shared/src/gpu_shared_device.cpp.o
+[296/806] Building CXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/backends/shared/src/gpu_shared_upload.cpp.o
+[297/806] Building CXX object _deps/prax-build/lib/text_edit/CMakeFiles/pr_text_edit.dir/src/text_edit.cpp.o
+[298/806] Building CXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/src/gpu.cpp.o
+[299/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_tree.cpp.o
+[300/806] Building CXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/backends/memory/src/gpu_memory.cpp.o
+[301/806] Building CXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/src/gpu_graph.cpp.o
+[302/806] Building CXX object _deps/prax-build/lib/url/CMakeFiles/pr_url.dir/src/url_percent.cpp.o
+[303/806] Building CXX object _deps/prax-build/lib/url/CMakeFiles/pr_url.dir/src/url_public_suffix.cpp.o
+[304/806] Building CXX object _deps/prax-build/lib/url/CMakeFiles/pr_url.dir/src/url.cpp.o
+[305/806] Building CXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/backends/shared/src/gpu_shared_memory.cpp.o
+[306/806] Building CXX object _deps/prax-build/lib/url/CMakeFiles/pr_url.dir/src/url_scheme.cpp.o
+[307/806] Building CXX object _deps/prax-build/lib/layout/CMakeFiles/pr_layout.dir/src/layout_table.cpp.o
+[308/806] Building CXX object _deps/prax-build/lib/net/CMakeFiles/pr_net.dir/src/net.cpp.o
+[309/806] Building CXX object _deps/prax-build/lib/net/CMakeFiles/pr_net.dir/backends/sockets/src/net_sockets.cpp.o
+[310/806] Building CXX object _deps/prax-build/lib/net/CMakeFiles/pr_net.dir/backends/sockets/src/net_sockets_platform_posix.cpp.o
+[311/806] Building CXX object _deps/prax-build/lib/net/CMakeFiles/pr_net.dir/backends/null/src/net_null.cpp.o
+[312/806] Building CXX object _deps/prax-build/lib/url/CMakeFiles/pr_url.dir/src/url_record.cpp.o
+[313/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_geometry.cpp.o
+[314/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_class.cpp.o
+[315/806] Linking CXX static library _deps/prax-build/lib/url/libpr_url.a
+[316/806] Building OBJCXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/src/gpu_corevideo.mm.o
+[317/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_agent.cpp.o
+[318/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_attribute.cpp.o
+[319/806] Building CXX object _deps/prax-build/lib/xml/CMakeFiles/pr_xml.dir/src/xml.cpp.o
+[320/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom.cpp.o
+[321/806] Linking CXX static library _deps/prax-build/lib/xml/libpr_xml.a
+[322/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_collection.cpp.o
+[323/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_custom.cpp.o
+[324/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_element_state.cpp.o
+[325/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_abort.cpp.o
+[326/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_control.cpp.o
+[327/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_event_handler.cpp.o
+[328/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_flat.cpp.o
+[329/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_event.cpp.o
+[330/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_hooks.cpp.o
+[331/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_microsyntax.cpp.o
+[332/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_mutation.cpp.o
+[333/806] Building OBJCXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/backends/metal/src/gpu_metal.mm.o
+[334/806] Building OBJCXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/backends/metal4/src/gpu_metal4.mm.o
+[335/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_selection.cpp.o
+[336/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_tag.cpp.o
+[337/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_range.cpp.o
+[338/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_select.cpp.o
+[339/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_slot.cpp.o
+[340/806] Building OBJCXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu.dir/backends/shared/src/gpu_shared_metal.mm.o
+[341/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_traversal.cpp.o
+[342/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_resource.cpp.o
+[343/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_xml.cpp.o
+[344/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_use.cpp.o
+[345/806] Linking CXX static library _deps/prax-build/lib/gpu/libpr_gpu.a
+[346/806] Linking CXX static library _deps/prax-build/lib/net/libpr_net.a
+[347/806] Building CXX object _deps/prax-build/lib/tls/CMakeFiles/pr_tls.dir/src/tls.cpp.o
+[348/806] Building C object _deps/prax-build/lib/core/CMakeFiles/pr_quickjs.dir/__/__/__/quickjs-src-e7dff0172e04/dtoa.c.o
+[349/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom.dir/src/dom_node.cpp.o
+[350/806] Linking CXX static library _deps/prax-build/lib/texture/libpr_texture.a
+[351/806] Linking CXX static library _deps/prax-build/lib/ktx/libpr_ktx.a
+[352/806] Building C object _deps/prax-build/lib/core/CMakeFiles/pr_quickjs.dir/__/__/__/quickjs-src-e7dff0172e04/libunicode.c.o
+[353/806] Linking CXX static library _deps/prax-build/lib/dds/libpr_dds.a
+[354/806] Building C object _deps/prax-build/lib/core/CMakeFiles/pr_quickjs.dir/__/__/__/quickjs-src-e7dff0172e04/libregexp.c.o
+[355/806] Building CXX object _deps/prax-build/lib/tls/CMakeFiles/pr_tls.dir/backends/apple/src/tls_apple.cpp.o
+[356/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_keyframes.cpp.o
+[357/806] Linking CXX static library _deps/prax-build/lib/image/libpr_image.a
+[358/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_at_rule.cpp.o
+[359/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_animations.cpp.o
+[360/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_animate.cpp.o
+[361/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_boxes.cpp.o
+[362/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_animation.cpp.o
+[363/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css.cpp.o
+[364/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_color.cpp.o
+[365/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_color_value.cpp.o
+[366/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_computed.cpp.o
+[367/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_counter_style.cpp.o
+[368/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_counter.cpp.o
+[369/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_filter.cpp.o
+[370/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_counter_pass.cpp.o
+[371/806] Compiling lib/draw/backends/triangles/src/draw_triangles.slang
+[372/806] Compiling lib/draw/src/draw_display.slang
+[373/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_gradient.cpp.o
+[374/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_font_face.cpp.o
+[375/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_grid.cpp.o
+[376/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_highlight.cpp.o
+[377/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_cascade.cpp.o
+[378/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_grammar.cpp.o
+[379/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_hints.cpp.o
+[380/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_keyword.cpp.o
+[381/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_inline_style.cpp.o
+[382/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_intersection_observer.cpp.o
+[383/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_media.cpp.o
+[384/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_object.cpp.o
+[385/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_owner.cpp.o
+[386/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_math.cpp.o
+[387/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_match.cpp.o
+[388/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_parser.cpp.o
+[389/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_parse.cpp.o
+[390/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_page.cpp.o
+[391/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_path.cpp.o
+[392/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_parse_terminal.cpp.o
+[393/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_presentation_hooks.cpp.o
+[394/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_presentation_svg.cpp.o
+[395/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_property.cpp.o
+[396/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_pseudo.cpp.o
+[397/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_root.cpp.o
+[398/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_resize_observer.cpp.o
+[399/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_presentation_page.cpp.o
+[400/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_serialize.cpp.o
+[401/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_selector.cpp.o
+[402/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_rule.cpp.o
+[403/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_shape.cpp.o
+[404/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_style_group.cpp.o
+[405/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_selector_match.cpp.o
+[406/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_supports.cpp.o
+[407/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_syntax_definition.cpp.o
+[408/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_terminal.cpp.o
+[409/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_syntax_rule.cpp.o
+[410/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_syntax.cpp.o
+[411/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_transform.cpp.o
+[412/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_unit.cpp.o
+[413/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_shorthand.cpp.o
+[414/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_style.cpp.o
+[415/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_value_def.cpp.o
+[416/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_value.cpp.o
+[417/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core_quickjs_cpp.dir/quickjs_cpp/src/quickjs_callback.cpp.o
+[418/806] Building CXX object _deps/prax-build/lib/storage/CMakeFiles/pr_storage.dir/src/storage.cpp.o
+[419/806] Linking CXX static library _deps/prax-build/lib/tls/libpr_tls.a
+[420/806] Building CXX object _deps/prax-build/lib/storage/CMakeFiles/pr_storage.dir/src/storage_disk.cpp.o
+[421/806] Building CXX object _deps/prax-build/lib/storage/CMakeFiles/pr_storage.dir/src/storage_index.cpp.o
+[422/806] Building CXX object _deps/prax-build/lib/storage/CMakeFiles/pr_storage.dir/src/storage_memory.cpp.o
+[423/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_view.cpp.o
+[424/806] Building CXX object _deps/prax-build/lib/core/CMakeFiles/pr_core_quickjs_cpp.dir/quickjs_cpp/src/quickjs_binding.cpp.o
+[425/806] Building CXX object _deps/prax-build/lib/http/CMakeFiles/pr_http.dir/src/http.cpp.o
+[426/806] Building CXX object _deps/prax-build/lib/html_entity/CMakeFiles/pr_html_entity.dir/src/html_entity.cpp.o
+[427/806] Building CXX object _deps/prax-build/lib/tex/CMakeFiles/pr_tex.dir/src/tex.cpp.o
+[428/806] Building CXX object _deps/prax-build/lib/tex/CMakeFiles/pr_tex.dir/src/tex_dictionary.cpp.o
+[429/806] Building CXX object _deps/prax-build/lib/tex/CMakeFiles/pr_tex.dir/src/tex_spacing.cpp.o
+[430/806] Building CXX object _deps/prax-build/lib/http/CMakeFiles/pr_http.dir/backends/builtin/src/http_builtin.cpp.o
+[431/806] Building CXX object _deps/prax-build/lib/tex/CMakeFiles/pr_tex.dir/src/tex_symbols.cpp.o
+[432/806] Building CXX object _deps/prax-build/lib/webidl/CMakeFiles/pr_webidl.dir/src/webidl.cpp.o
+[433/806] Building CXX object _deps/prax-build/lib/webidl/CMakeFiles/pr_webidl.dir/src/webidl_error.cpp.o
+[434/806] Building CXX object _deps/prax-build/lib/text_view/CMakeFiles/pr_text_view.dir/src/text_view.cpp.o
+[435/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css.dir/src/css_presentation.cpp.o
+[436/806] Building CXX object _deps/prax-build/lib/mathml/CMakeFiles/pr_mathml.dir/src/mathml.cpp.o
+[437/806] Building CXX object _deps/prax-build/lib/mathml/CMakeFiles/pr_mathml.dir/src/mathml_dictionary.cpp.o
+[438/806] Building CXX object _deps/prax-build/lib/mathml/CMakeFiles/pr_mathml.dir/src/mathml_element.cpp.o
+[439/806] Building CXX object _deps/prax-build/lib/mathml/CMakeFiles/pr_mathml.dir/src/mathml_operator.cpp.o
+[440/806] Building CXX object _deps/prax-build/lib/mathml/CMakeFiles/pr_mathml.dir/src/mathml_boxes.cpp.o
+[441/806] Building CXX object _deps/prax-build/lib/mathml/CMakeFiles/pr_mathml.dir/src/mathml_attribute.cpp.o
+[442/806] Linking CXX static library _deps/prax-build/lib/storage/libpr_storage.a
+[443/806] Building CXX object _deps/prax-build/lib/mathml/CMakeFiles/pr_mathml.dir/src/mathml_hints.cpp.o
+[444/806] Building CXX object _deps/prax-build/lib/json/CMakeFiles/pr_json.dir/src/json.cpp.o
+[445/806] Linking CXX static library _deps/prax-build/lib/http/libpr_http.a
+[446/806] Building CXX object _deps/prax-build/lib/fetch/CMakeFiles/pr_fetch.dir/src/fetch_blob.cpp.o
+[447/806] Building CXX object _deps/prax-build/lib/fetch/CMakeFiles/pr_fetch.dir/src/fetch_load.cpp.o
+[448/806] Building CXX object _deps/prax-build/lib/fetch/CMakeFiles/pr_fetch.dir/src/fetch.cpp.o
+[449/806] Building CXX object _deps/prax-build/lib/audio/CMakeFiles/pr_audio.dir/src/audio.cpp.o
+[450/806] Building CXX object _deps/prax-build/lib/fetch/CMakeFiles/pr_fetch.dir/backends/intercept/src/fetch_intercept.cpp.o
+[451/806] Building CXX object _deps/prax-build/lib/tex/CMakeFiles/pr_tex.dir/src/tex_parse.cpp.o
+[452/806] Building CXX object _deps/prax-build/lib/fetch/CMakeFiles/pr_fetch.dir/backends/builtin/src/fetch_cache.cpp.o
+[453/806] Building CXX object _deps/prax-build/lib/audio/CMakeFiles/pr_audio.dir/backends/memory/src/audio_memory.cpp.o
+[454/806] Building CXX object _deps/prax-build/lib/audio/CMakeFiles/pr_audio.dir/src/audio_mixer.cpp.o
+[455/806] Building CXX object _deps/prax-build/lib/media/CMakeFiles/pr_media.dir/src/media.cpp.o
+[456/806] Building CXX object _deps/prax-build/lib/media/CMakeFiles/pr_media.dir/src/media_audio.cpp.o
+[457/806] Building CXX object _deps/prax-build/lib/fetch/CMakeFiles/pr_fetch.dir/backends/builtin/src/fetch_builtin.cpp.o
+[458/806] Building CXX object _deps/prax-build/lib/audio/CMakeFiles/pr_audio.dir/backends/apple/src/audio_apple.cpp.o
+[459/806] Building CXX object _deps/prax-build/lib/media/CMakeFiles/pr_media.dir/src/media_source_decoder.cpp.o
+[460/806] Building CXX object _deps/prax-build/lib/media/CMakeFiles/pr_media.dir/src/media_source.cpp.o
+[461/806] Building CXX object _deps/prax-build/lib/media/CMakeFiles/pr_media.dir/backends/builtin/src/media_builtin.cpp.o
+[462/806] Linking CXX static library _deps/prax-build/lib/html_entity/libpr_html_entity.a
+[463/806] Compiling lib/draw/backends/fragment/src/draw_fragment.slang
+[464/806] Linking CXX static library _deps/prax-build/lib/tex/libpr_tex.a
+[465/806] Building CXX object _deps/prax-build/lib/markdown/CMakeFiles/pr_markdown.dir/src/markdown_html.cpp.o
+[466/806] Compiling lib/draw/backends/fragment/src/draw_fragment.slang
+[467/806] Building CXX object _deps/prax-build/lib/markdown/CMakeFiles/pr_markdown.dir/src/markdown.cpp.o
+[468/806] Building CXX object _deps/prax-build/lib/media/CMakeFiles/pr_media.dir/src/media_segment.cpp.o
+[469/806] Building CXX object _deps/prax-build/lib/markdown/CMakeFiles/pr_markdown.dir/src/markdown_scan.cpp.o
+[470/806] Building CXX object _deps/prax-build/lib/markdown/CMakeFiles/pr_markdown.dir/src/markdown_inline.cpp.o
+[471/806] Building CXX object _deps/prax-build/lib/markdown/CMakeFiles/pr_markdown.dir/src/markdown_block.cpp.o
+[472/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw.cpp.o
+[473/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_display.cpp.o
+[474/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_commands.cpp.o
+[475/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/identity.cpp.o
+[476/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_host_texture.cpp.o
+[477/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_filter.cpp.o
+[478/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_projection.cpp.o
+[479/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_glyph.cpp.o
+[480/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_renderer.cpp.o
+[481/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_structure.cpp.o
+[482/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_transform.cpp.o
+[483/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_writer.cpp.o
+[484/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/shared/src/draw_shared_memory.cpp.o
+[485/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_list.cpp.o
+[486/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/triangles/src/draw_triangles_device.cpp.o
+[487/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/src/draw_lower.cpp.o
+[488/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/cpu/src/draw_cpu.cpp.o
+[489/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/cpu/src/cpu_filter.cpp.o
+[490/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/shared/src/draw_shared_atlas.cpp.o
+[491/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/fragment/src/draw_fragment.cpp.o
+[492/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/cpu/src/cpu_pixels.cpp.o
+[493/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/fragment/src/draw_fragment_group.cpp.o
+[494/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/fragment/src/draw_fragment_filter.cpp.o
+[495/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/triangles/src/draw_triangles.cpp.o
+[496/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/fragment/src/draw_fragment_finish.cpp.o
+[497/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/fragment/src/draw_fragment_reference.cpp.o
+[498/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/shared/src/draw_shared_writer.cpp.o
+[499/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/fragment/src/draw_fragment_kept.cpp.o
+[500/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/svg/src/draw_svg.cpp.o
+[501/806] Building CXX object _deps/prax-build/lib/markdown/CMakeFiles/pr_markdown.dir/src/markdown_tree.cpp.o
+[502/806] Linking CXX static library _deps/prax-build/lib/webidl/libpr_webidl.a
+[503/806] Building OBJCXX object _deps/prax-build/lib/media/CMakeFiles/pr_media.dir/backends/apple/src/media_apple.mm.o
+[504/806] Building CXX object _deps/prax-build/lib/webidl/CMakeFiles/pr_webidl_quickjs_cpp.dir/quickjs_cpp/src/webidl_observable_array_quickjs.cpp.o
+[505/806] Building C object _deps/prax-build/lib/core/CMakeFiles/pr_quickjs.dir/__/__/__/quickjs-src-e7dff0172e04/quickjs.c.o
+[506/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/fragment/src/draw_fragment_walk.cpp.o
+[507/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg.cpp.o
+[508/806] Building CXX object _deps/prax-build/lib/webidl/CMakeFiles/pr_webidl_quickjs_cpp.dir/quickjs_cpp/src/webidl_quickjs.cpp.o
+[509/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_animate_names.cpp.o
+[510/806] Linking C static library _deps/prax-build/lib/core/libpr_quickjs.a
+[511/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_attribute.cpp.o
+[512/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_document.cpp.o
+[513/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/pdf/src/draw_pdf.cpp.o
+[514/806] Linking CXX static library _deps/prax-build/lib/core/libpr_core_quickjs_cpp.a
+[515/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_cascade.cpp.o
+[516/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_animate_value.cpp.o
+[517/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_glyph.cpp.o
+[518/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_font.cpp.o
+[519/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_animate.cpp.o
+[520/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_filter.cpp.o
+[521/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_hints.cpp.o
+[522/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_draw.cpp.o
+[523/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_parse.cpp.o
+[524/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_element.cpp.o
+[525/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_image.cpp.o
+[526/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_query.cpp.o
+[527/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_style.cpp.o
+[528/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw.dir/backends/fragment/src/draw_fragment_device.cpp.o
+[529/806] Building CXX object _deps/prax-build/lib/canvas/CMakeFiles/pr_canvas.dir/src/canvas_path.cpp.o
+[530/806] Building CXX object _deps/prax-build/lib/canvas/CMakeFiles/pr_canvas.dir/src/canvas_text.cpp.o
+[531/806] Building CXX object _deps/prax-build/lib/canvas/CMakeFiles/pr_canvas.dir/src/canvas.cpp.o
+[532/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_types.cpp.o
+[533/806] Building CXX object _deps/prax-build/lib/ui/CMakeFiles/pr_ui.dir/src/ui_text_edit.cpp.o
+[534/806] Building CXX object _deps/prax-build/lib/ui/CMakeFiles/pr_ui.dir/src/ui_text_view.cpp.o
+[535/806] Linking CXX static library _deps/prax-build/lib/json/libpr_json.a
+[536/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_render.cpp.o
+[537/806] Linking CXX static library _deps/prax-build/lib/fetch/libpr_fetch.a
+[538/806] Linking CXX static library _deps/prax-build/lib/audio/libpr_audio.a
+[539/806] Linking CXX static library _deps/prax-build/lib/draw/libpr_draw.a
+[540/806] Linking CXX static library _deps/prax-build/lib/media/libpr_media.a
+[541/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_tree.cpp.o
+[542/806] Linking CXX static library _deps/prax-build/lib/markdown/libpr_markdown.a
+[543/806] Linking CXX static library _deps/prax-build/lib/webidl/libpr_webidl_quickjs_cpp.a
+[544/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg.dir/src/svg_text.cpp.o
+[545/806] Building CXX object _deps/prax-build/lib/url/CMakeFiles/pr_url_quickjs.dir/quickjs/src/url_quickjs.cpp.o
+[546/806] Linking CXX static library _deps/prax-build/lib/layout/libpr_layout.a
+[547/806] Building CXX object _deps/prax-build/lib/ui/CMakeFiles/pr_ui.dir/src/ui.cpp.o
+[548/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_boxes.cpp.o
+[549/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom_quickjs.dir/quickjs/src/dom_geometry_quickjs.cpp.o
+[550/806] Linking CXX static library _deps/prax-build/lib/text_edit/libpr_text_edit.a
+[551/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_canvas.cpp.o
+[552/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_adjust.cpp.o
+[553/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_charset.cpp.o
+[554/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html.cpp.o
+[555/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_error.cpp.o
+[556/806] Linking CXX static library _deps/prax-build/lib/dom/libpr_dom.a
+[557/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_document.cpp.o
+[558/806] Linking CXX static library _deps/prax-build/lib/text_view/libpr_text_view.a
+[559/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_message.cpp.o
+[560/806] Linking CXX static library _deps/prax-build/lib/css/libpr_css.a
+[561/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_history.cpp.o
+[562/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_page.cpp.o
+[563/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_focus.cpp.o
+[564/806] Building CXX object _deps/prax-build/lib/dom/CMakeFiles/pr_dom_quickjs.dir/quickjs/src/dom_quickjs.cpp.o
+[565/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_forms.cpp.o
+[566/806] Linking CXX static library _deps/prax-build/lib/mathml/libpr_mathml.a
+[567/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_performance.cpp.o
+[568/806] Linking CXX static library _deps/prax-build/lib/canvas/libpr_canvas.a
+[569/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_image.cpp.o
+[570/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_image_source.cpp.o
+[571/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_link.cpp.o
+[572/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_markdown.cpp.o
+[573/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_serialize.cpp.o
+[574/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_hints.cpp.o
+[575/806] Linking CXX static library _deps/prax-build/lib/svg/libpr_svg.a
+[576/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_render_blocking.cpp.o
+[577/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_storage.cpp.o
+[578/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_table.cpp.o
+[579/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_structure.cpp.o
+[580/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_svg_image.cpp.o
+[581/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_parser.cpp.o
+[582/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_media_source.cpp.o
+[583/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_media.cpp.o
+[584/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_xml.cpp.o
+[585/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_icons.dir/icons/src/studio_icon.cpp.o
+[586/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_command.dir/command/src/command.cpp.o
+[587/806] Linking CXX static library _deps/prax-build/lib/ui/libpr_ui.a
+[588/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_tokenizer.cpp.o
+[589/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_command.dir/command/src/command_keymap.cpp.o
+[590/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_command.dir/command/src/command_ui.cpp.o
+[591/806] Building CXX object _deps/prax-build/lib/backend/CMakeFiles/pr_backend.dir/src/backend.cpp.o
+[592/806] Building CXX object _deps/prax-build/lib/process/CMakeFiles/pr_process.dir/src/process.cpp.o
+[593/806] Building CXX object _deps/prax-build/lib/process/CMakeFiles/pr_process.dir/backends/shared/src/process_shared_piped.cpp.o
+[594/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_window.cpp.o
+[595/806] Building CXX object _deps/prax-build/lib/ui/CMakeFiles/pr_ui_cpp.dir/cpp/src/ui_element.cpp.o
+[596/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html.dir/src/html_view.cpp.o
+[597/806] Building CXX object _deps/prax-build/lib/fetch/CMakeFiles/pr_fetch_quickjs.dir/quickjs/src/fetch_blob_quickjs.cpp.o
+[598/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_input.cpp.o
+[599/806] Building CXX object _deps/prax-build/lib/process/CMakeFiles/pr_process.dir/backends/posix/src/process_posix.cpp.o
+[600/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_iterm.cpp.o
+[601/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm.cpp.o
+[602/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_parser.cpp.o
+[603/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_report.cpp.o
+[604/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_link.cpp.o
+[605/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_notification.cpp.o
+[606/806] Linking CXX static library _deps/prax-build/lib/url/libpr_url_quickjs.a
+[607/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_sixel.cpp.o
+[608/806] Building CXX object _deps/prax-build/lib/fetch/CMakeFiles/pr_fetch_quickjs.dir/quickjs/src/fetch_quickjs.cpp.o
+[609/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_graphics.cpp.o
+[610/806] Linking CXX static library _deps/prax-build/lib/dom/libpr_dom_quickjs.a
+[611/806] Linking CXX static library _deps/prax-build/lib/ui/libpr_ui_cpp.a
+[612/806] Linking CXX static library _deps/prax-build/lib/html/libpr_html.a
+[613/806] Building CXX object _deps/prax-build/lib/vterm/CMakeFiles/pr_vterm.dir/src/vterm_screen.cpp.o
+[614/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css_quickjs.dir/quickjs/src/css_animations_quickjs.cpp.o
+[615/806] Linking CXX static library _deps/prax-build/lib/studio/libpr_studio_icons.a
+[616/806] Building CXX object _deps/prax-build/lib/canvas/CMakeFiles/pr_canvas_quickjs.dir/quickjs/src/canvas_quickjs.cpp.o
+[617/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_box.cpp.o
+[618/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_button.cpp.o
+[619/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit.cpp.o
+[620/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css_quickjs.dir/quickjs/src/css_quickjs.cpp.o
+[621/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_command.cpp.o
+[622/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_collection.cpp.o
+[623/806] Building CXX object _deps/prax-build/lib/css/CMakeFiles/pr_css_quickjs.dir/quickjs/src/css_typed_om_quickjs.cpp.o
+[624/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_data.cpp.o
+[625/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_choice.cpp.o
+[626/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_image.cpp.o
+[627/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_color.cpp.o
+[628/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_icon.cpp.o
+[629/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_panel.cpp.o
+[630/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_timeline.cpp.o
+[631/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_text.cpp.o
+[632/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_theme.cpp.o
+[633/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_menu.cpp.o
+[634/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_graph.cpp.o
+[635/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_dock.cpp.o
+[636/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_input.cpp.o
+[637/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_kit.dir/kit/src/kit_title_bar.cpp.o
+[638/806] Building CXX object CMakeFiles/nexus_model.dir/src/cursor.cpp.o
+[639/806] Linking CXX static library _deps/prax-build/lib/studio/libpr_studio_command.a
+[640/806] Building CXX object CMakeFiles/nexus_model.dir/src/toggle_motion.cpp.o
+[641/806] Building CXX object CMakeFiles/nexus_model.dir/src/client_reload_attempts.cpp.o
+[642/806] Building CXX object CMakeFiles/nexus_model.dir/src/overlay.cpp.o
+[643/806] Building CXX object CMakeFiles/nexus_model.dir/src/credits_bubble.cpp.o
+[644/806] Building CXX object CMakeFiles/nexus_model.dir/src/prompt_quotes.cpp.o
+[645/806] Building CXX object CMakeFiles/nexus_model.dir/src/client_lock.cpp.o
+[646/806] Building CXX object CMakeFiles/nexus_hitch.dir/src/hitch.cpp.o
+[647/806] Building CXX object CMakeFiles/nexus_model.dir/src/attachments.cpp.o
+[648/806] Building CXX object CMakeFiles/nexus_model.dir/src/notice_tray.cpp.o
+[649/806] Building CXX object CMakeFiles/nexus_reply_images.dir/src/image_check.cpp.o
+[650/806] Building CXX object CMakeFiles/nexus_scroll.dir/src/scroll_glide.cpp.o
+[651/806] Building CXX object CMakeFiles/nexus_scroll.dir/src/finger_scroll.cpp.o
+[652/806] Building CXX object CMakeFiles/nexus_reply_images.dir/src/image_clip.cpp.o
+[653/806] Building CXX object CMakeFiles/nexus_reply_images.dir/src/reply_images.cpp.o
+[654/806] Building CXX object CMakeFiles/nexus_config.dir/src/config.cpp.o
+[655/806] Building CXX object CMakeFiles/nexus_terminal_launch.dir/src/launch_paths.cpp.o
+[656/806] Building CXX object CMakeFiles/nexus_foreground.dir/src/wsl_foreground.cpp.o
+[657/806] Building CXX object CMakeFiles/nexus_terminal_watch.dir/src/terminal_watch.cpp.o
+[658/806] Linking CXX static library _deps/prax-build/lib/backend/libpr_backend.a
+[659/806] Building CXX object CMakeFiles/nexus_model.dir/src/model.cpp.o
+[660/806] Building CXX object _deps/prax-build/lib/compress/CMakeFiles/pr_compress_select.dir/select/src/compress_select.cpp.o
+[661/806] Building CXX object CMakeFiles/nexus_terminal_launch.dir/src/terminal_launch.cpp.o
+[662/806] Linking CXX static library _deps/prax-build/lib/process/libpr_process.a
+[663/806] Building CXX object _deps/prax-build/lib/gpu/CMakeFiles/pr_gpu_select.dir/select/src/gpu_select.cpp.o
+[664/806] Linking CXX static library _deps/prax-build/lib/fetch/libpr_fetch_quickjs.a
+[665/806] Building CXX object _deps/prax-build/lib/image/CMakeFiles/pr_image_select.dir/select/src/image_select.cpp.o
+[666/806] Building CXX object CMakeFiles/nexus_foreground.dir/src/foreground.cpp.o
+[667/806] Building CXX object _deps/prax-build/lib/draw/CMakeFiles/pr_draw_select.dir/select/src/draw_select.cpp.o
+[668/806] Linking CXX static library _deps/prax-build/lib/vterm/libpr_vterm.a
+[669/806] Linking CXX static library _deps/prax-build/lib/css/libpr_css_quickjs.a
+[670/806] Linking CXX static library _deps/prax-build/lib/canvas/libpr_canvas_quickjs.a
+[671/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/custom_elements_quickjs.cpp.o
+[672/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg_quickjs.dir/quickjs/src/svg_quickjs.cpp.o
+[673/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_clone_quickjs.cpp.o
+[674/806] Building CXX object _deps/prax-build/lib/svg/CMakeFiles/pr_svg_quickjs.dir/quickjs/src/svg_types_quickjs.cpp.o
+[675/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_media_source_quickjs.cpp.o
+[676/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_message_quickjs.cpp.o
+[677/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_elements_quickjs.cpp.o
+[678/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_performance_quickjs.cpp.o
+[679/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_console_quickjs.cpp.o
+[680/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_forms_quickjs.cpp.o
+[681/806] Linking CXX static library _deps/prax-build/lib/studio/libpr_studio_kit.a
+[682/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_terminal.dir/terminal/src/terminal_link.cpp.o
+[683/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_bindings_quickjs.cpp.o
+[684/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_terminal.dir/terminal/src/terminal_draw.cpp.o
+[685/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_terminal.dir/terminal/src/terminal_shell.cpp.o
+[686/806] Building CXX object _deps/prax-build/lib/html/CMakeFiles/pr_html_quickjs.dir/quickjs/src/html_quickjs.cpp.o
+[687/806] Building CXX object CMakeFiles/nexus_wire.dir/schema/gen/NexuswireView.cpp.o
+[688/806] Building CXX object _deps/prax-build/lib/studio/CMakeFiles/pr_studio_terminal.dir/terminal/src/terminal.cpp.o
+[689/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/platform/common.cpp.o
+[690/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/gen/NexuscoreView.cpp.o
+In file included from /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/NexuscoreView.cpp:9:
+In file included from /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/NexuscoreView.h:25:
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16622:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16622:14: note: add missing switch cases
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18673:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18673:14: note: add missing switch cases
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18783:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18783:14: note: add missing switch cases
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:36623:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 36623 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:36623:18: note: add missing switch cases
+ 36623 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18673:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30594:17: note: in instantiation of function template specialization 'nexuscore::PacketPackMeasure<nexuscore::TableArenaCtx>' requested here
+ 30594 |         below = PacketPackMeasure( ctx, seen, root );
+       |                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18673:14: note: add missing switch cases
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableArenaCtx, false>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30601:27: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableArenaCtx, false>' requested here
+ 30601 |     int64_t root_extent = PacketExtent( ctx, root );
+       |                           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16622:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18776:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentPack<nexuscore::TableArenaCtx>' requested here
+ 18776 |     if ( !PacketExtentPack( ctx, src, dst, extent, at, room ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30626:10: note: in instantiation of function template specialization 'nexuscore::PacketPack<nexuscore::TableArenaCtx>' requested here
+ 30626 |         !PacketPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16622:14: note: add missing switch cases
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18783:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18777:12: note: in instantiation of function template specialization 'nexuscore::PacketPackEdges<nexuscore::TableArenaCtx>' requested here
+ 18777 |     return PacketPackEdges( ctx, seen, src, dst, base, capacity, used );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30626:10: note: in instantiation of function template specialization 'nexuscore::PacketPack<nexuscore::TableArenaCtx>' requested here
+ 30626 |         !PacketPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18783:14: note: add missing switch cases
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30762:12: note: in instantiation of function template specialization 'nexuscore::PacketNumber<nexuscore::TableRegionCtx>' requested here
+ 30762 |     return PacketNumber( ctx, numbering, root );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30773:10: note: in instantiation of function template specialization 'nexuscore::PacketNumberFrom<nexuscore::TableRegionCtx>' requested here
+ 30773 |     if ( PacketNumberFrom( ctx, numbering, root ) && !numbering.shared )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30820:12: note: in instantiation of function template specialization 'nexuscore::PacketMeasureWire<nexuscore::TableRegionCtx>' requested here
+ 30820 |     return PacketMeasureWire( ctx, *root, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30807:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFields<nexuscore::TableRegionCtx>' requested here
+ 30807 |     bool ok = PacketSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30827:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWire<nexuscore::TableRegionCtx>' requested here
+ 30827 |     return PacketSaveWire( ctx, *root, buffer, capacity, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30762:12: note: in instantiation of function template specialization 'nexuscore::PacketNumber<nexuscore::TableArenaCtx>' requested here
+ 30762 |     return PacketNumber( ctx, numbering, root );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30773:10: note: in instantiation of function template specialization 'nexuscore::PacketNumberFrom<nexuscore::TableArenaCtx>' requested here
+ 30773 |     if ( PacketNumberFrom( ctx, numbering, root ) && !numbering.shared )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30835:12: note: in instantiation of function template specialization 'nexuscore::PacketMeasureWire<nexuscore::TableArenaCtx>' requested here
+ 30835 |     return PacketMeasureWire( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30807:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFields<nexuscore::TableArenaCtx>' requested here
+ 30807 |     bool ok = PacketSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30843:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWire<nexuscore::TableArenaCtx>' requested here
+ 30843 |     return PacketSaveWire( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), buffer, capacity, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30748:24: note: in instantiation of function template specialization 'nexuscore::PacketCycleSlots<nexuscore::TableRegionCtx>' requested here
+ 30748 |         case 1: return PacketCycleSlots( ctx, cycle, *(const Packet *) node );
+       |                        ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:31192:51: note: in instantiation of function template specialization 'nexuscore::PacketCycleNode<nexuscore::TableRegionCtx>' requested here
+ 31192 |             TableCycleAcyclic( cycle, cycle_ctx, &PacketCycleNode<TableRegionCtx> );
+       |                                                   ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30748:24: note: in instantiation of function template specialization 'nexuscore::PacketCycleSlots<nexuscore::TableArenaCtx>' requested here
+ 30748 |         case 1: return PacketCycleSlots( ctx, cycle, *(const Packet *) node );
+       |                        ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:31395:51: note: in instantiation of function template specialization 'nexuscore::PacketCycleNode<nexuscore::TableArenaCtx>' requested here
+ 31395 |             TableCycleAcyclic( cycle, cycle_ctx, &PacketCycleNode<TableArenaCtx> );
+       |                                                   ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:36623:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 36623 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43316:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFieldsRetain<nexuscore::TableRegionCtx>' requested here
+ 43316 |     bool ok = PacketSaveBodyFieldsRetain( ctx, numbering, w, ids, root, retain, TableRetainPathRoot( (const void *) &root, 1 ) ) &&
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43345:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWireRetain<nexuscore::TableRegionCtx>' requested here
+ 43345 |     return PacketSaveWireRetain( ctx, *root, retain, buffer, capacity, report );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:36623:18: note: add missing switch cases
+ 36623 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableRegionCtx, true>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46609:33: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableRegionCtx, true>' requested here
+ 46609 |     const int64_t root_extent = PacketExtent<Ctx, true>( ctx, root );
+       |                                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46652:54: note: in instantiation of function template specialization 'nexuscore::PacketCookLayout<nexuscore::TableRegionCtx>' requested here
+ 46652 |     if ( PacketNumberFrom( ctx, numbering, root ) && PacketCookLayout( ctx, root, numbering, region ) )
+       |                                                      ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46762:12: note: in instantiation of function template specialization 'nexuscore::PacketCookMeasureFrom<nexuscore::TableRegionCtx>' requested here
+ 46762 |     return PacketCookMeasureFrom( ctx, *root, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44507:11: note: in instantiation of function template specialization 'nexuscore::PacketCookBody<nexuscore::TableRegionCtx>' requested here
+ 44507 |     if ( !PacketCookBody( ctx, region, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableRegionCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46769:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableRegionCtx>' requested here
+ 46769 |     return PacketCookFrom( ctx, *root, out, capacity, order, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44509:11: note: in instantiation of function template specialization 'nexuscore::PacketCookExtent<nexuscore::TableRegionCtx>' requested here
+ 44509 |     if ( !PacketCookExtent( ctx, region, at + 80, extent_at, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableRegionCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46769:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableRegionCtx>' requested here
+ 46769 |     return PacketCookFrom( ctx, *root, out, capacity, order, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableArenaCtx, true>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46609:33: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableArenaCtx, true>' requested here
+ 46609 |     const int64_t root_extent = PacketExtent<Ctx, true>( ctx, root );
+       |                                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46652:54: note: in instantiation of function template specialization 'nexuscore::PacketCookLayout<nexuscore::TableArenaCtx>' requested here
+ 46652 |     if ( PacketNumberFrom( ctx, numbering, root ) && PacketCookLayout( ctx, root, numbering, region ) )
+       |                                                      ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46779:12: note: in instantiation of function template specialization 'nexuscore::PacketCookMeasureFrom<nexuscore::TableArenaCtx>' requested here
+ 46779 |     return PacketCookMeasureFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44507:11: note: in instantiation of function template specialization 'nexuscore::PacketCookBody<nexuscore::TableArenaCtx>' requested here
+ 44507 |     if ( !PacketCookBody( ctx, region, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableArenaCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46787:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableArenaCtx>' requested here
+ 46787 |     return PacketCookFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44509:11: note: in instantiation of function template specialization 'nexuscore::PacketCookExtent<nexuscore::TableArenaCtx>' requested here
+ 44509 |     if ( !PacketCookExtent( ctx, region, at + 80, extent_at, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableArenaCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46787:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableArenaCtx>' requested here
+ 46787 |     return PacketCookFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+27 warnings generated.
+[691/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/runtime/loader.cpp.o
+[692/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/codec.cpp.o
+[693/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/runtime/runtime.cpp.o
+[694/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/platform/posix.cpp.o
+[695/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/schema.cpp.o
+[696/806] Building CXX object CMakeFiles/nexus_wire.dir/schema/gen/NexusTable.cpp.o
+[697/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/journal.cpp.o
+[698/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/mem_fs.cpp.o
+[699/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/posix_fs.cpp.o
+[700/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/gen/CoreTable.cpp.o
+In file included from /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.cpp:9:
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16622:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16622:14: note: add missing switch cases
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18673:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18673:14: note: add missing switch cases
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18783:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18783:14: note: add missing switch cases
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:36623:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 36623 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:36623:18: note: add missing switch cases
+ 36623 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18673:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30594:17: note: in instantiation of function template specialization 'nexuscore::PacketPackMeasure<nexuscore::TableArenaCtx>' requested here
+ 30594 |         below = PacketPackMeasure( ctx, seen, root );
+       |                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18673:14: note: add missing switch cases
+ 18673 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableArenaCtx, false>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30601:27: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableArenaCtx, false>' requested here
+ 30601 |     int64_t root_extent = PacketExtent( ctx, root );
+       |                           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16622:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18776:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentPack<nexuscore::TableArenaCtx>' requested here
+ 18776 |     if ( !PacketExtentPack( ctx, src, dst, extent, at, room ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30626:10: note: in instantiation of function template specialization 'nexuscore::PacketPack<nexuscore::TableArenaCtx>' requested here
+ 30626 |         !PacketPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16622:14: note: add missing switch cases
+ 16622 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18783:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18777:12: note: in instantiation of function template specialization 'nexuscore::PacketPackEdges<nexuscore::TableArenaCtx>' requested here
+ 18777 |     return PacketPackEdges( ctx, seen, src, dst, base, capacity, used );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30626:10: note: in instantiation of function template specialization 'nexuscore::PacketPack<nexuscore::TableArenaCtx>' requested here
+ 30626 |         !PacketPack( ctx, seen, root, *destination, packed, total, used ) || used != total )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18783:14: note: add missing switch cases
+ 18783 |     switch ( src.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30762:12: note: in instantiation of function template specialization 'nexuscore::PacketNumber<nexuscore::TableRegionCtx>' requested here
+ 30762 |     return PacketNumber( ctx, numbering, root );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30773:10: note: in instantiation of function template specialization 'nexuscore::PacketNumberFrom<nexuscore::TableRegionCtx>' requested here
+ 30773 |     if ( PacketNumberFrom( ctx, numbering, root ) && !numbering.shared )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30820:12: note: in instantiation of function template specialization 'nexuscore::PacketMeasureWire<nexuscore::TableRegionCtx>' requested here
+ 30820 |     return PacketMeasureWire( ctx, *root, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30807:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFields<nexuscore::TableRegionCtx>' requested here
+ 30807 |     bool ok = PacketSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30827:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWire<nexuscore::TableRegionCtx>' requested here
+ 30827 |     return PacketSaveWire( ctx, *root, buffer, capacity, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30762:12: note: in instantiation of function template specialization 'nexuscore::PacketNumber<nexuscore::TableArenaCtx>' requested here
+ 30762 |     return PacketNumber( ctx, numbering, root );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30773:10: note: in instantiation of function template specialization 'nexuscore::PacketNumberFrom<nexuscore::TableArenaCtx>' requested here
+ 30773 |     if ( PacketNumberFrom( ctx, numbering, root ) && !numbering.shared )
+       |          ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30835:12: note: in instantiation of function template specialization 'nexuscore::PacketMeasureWire<nexuscore::TableArenaCtx>' requested here
+ 30835 |     return PacketMeasureWire( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18534:14: note: add missing switch cases
+ 18534 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 15269 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30807:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFields<nexuscore::TableArenaCtx>' requested here
+ 30807 |     bool ok = PacketSaveBodyFields( ctx, numbering, w, ids, root ) && TableNodeTableSave( ctx, w, ids, numbering );
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30843:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWire<nexuscore::TableArenaCtx>' requested here
+ 30843 |     return PacketSaveWire( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), buffer, capacity, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:15269:18: note: add missing switch cases
+ 15269 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30748:24: note: in instantiation of function template specialization 'nexuscore::PacketCycleSlots<nexuscore::TableRegionCtx>' requested here
+ 30748 |         case 1: return PacketCycleSlots( ctx, cycle, *(const Packet *) node );
+       |                        ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:31192:51: note: in instantiation of function template specialization 'nexuscore::PacketCycleNode<nexuscore::TableRegionCtx>' requested here
+ 31192 |             TableCycleAcyclic( cycle, cycle_ctx, &PacketCycleNode<TableRegionCtx> );
+       |                                                   ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:30748:24: note: in instantiation of function template specialization 'nexuscore::PacketCycleSlots<nexuscore::TableArenaCtx>' requested here
+ 30748 |         case 1: return PacketCycleSlots( ctx, cycle, *(const Packet *) node );
+       |                        ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:31395:51: note: in instantiation of function template specialization 'nexuscore::PacketCycleNode<nexuscore::TableArenaCtx>' requested here
+ 31395 |             TableCycleAcyclic( cycle, cycle_ctx, &PacketCycleNode<TableArenaCtx> );
+       |                                                   ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:18603:14: note: add missing switch cases
+ 18603 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:36623:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 36623 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43316:15: note: in instantiation of function template specialization 'nexuscore::PacketSaveBodyFieldsRetain<nexuscore::TableRegionCtx>' requested here
+ 43316 |     bool ok = PacketSaveBodyFieldsRetain( ctx, numbering, w, ids, root, retain, TableRetainPathRoot( (const void *) &root, 1 ) ) &&
+       |               ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43345:12: note: in instantiation of function template specialization 'nexuscore::PacketSaveWireRetain<nexuscore::TableRegionCtx>' requested here
+ 43345 |     return PacketSaveWireRetain( ctx, *root, retain, buffer, capacity, report );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:36623:18: note: add missing switch cases
+ 36623 |         switch ( value.body.type )
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableRegionCtx, true>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46609:33: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableRegionCtx, true>' requested here
+ 46609 |     const int64_t root_extent = PacketExtent<Ctx, true>( ctx, root );
+       |                                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46652:54: note: in instantiation of function template specialization 'nexuscore::PacketCookLayout<nexuscore::TableRegionCtx>' requested here
+ 46652 |     if ( PacketNumberFrom( ctx, numbering, root ) && PacketCookLayout( ctx, root, numbering, region ) )
+       |                                                      ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46762:12: note: in instantiation of function template specialization 'nexuscore::PacketCookMeasureFrom<nexuscore::TableRegionCtx>' requested here
+ 46762 |     return PacketCookMeasureFrom( ctx, *root, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44507:11: note: in instantiation of function template specialization 'nexuscore::PacketCookBody<nexuscore::TableRegionCtx>' requested here
+ 44507 |     if ( !PacketCookBody( ctx, region, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableRegionCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46769:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableRegionCtx>' requested here
+ 46769 |     return PacketCookFrom( ctx, *root, out, capacity, order, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44509:11: note: in instantiation of function template specialization 'nexuscore::PacketCookExtent<nexuscore::TableRegionCtx>' requested here
+ 44509 |     if ( !PacketCookExtent( ctx, region, at + 80, extent_at, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableRegionCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46769:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableRegionCtx>' requested here
+ 46769 |     return PacketCookFrom( ctx, *root, out, capacity, order, allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16612:11: note: in instantiation of function template specialization 'nexuscore::PacketExtentAt<nexuscore::TableArenaCtx, true>' requested here
+ 16612 |     if ( !PacketExtentAt<Ctx, schema_cook_extent>( ctx, value, at ) ) { return -1; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46609:33: note: in instantiation of function template specialization 'nexuscore::PacketExtent<nexuscore::TableArenaCtx, true>' requested here
+ 46609 |     const int64_t root_extent = PacketExtent<Ctx, true>( ctx, root );
+       |                                 ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46652:54: note: in instantiation of function template specialization 'nexuscore::PacketCookLayout<nexuscore::TableArenaCtx>' requested here
+ 46652 |     if ( PacketNumberFrom( ctx, numbering, root ) && PacketCookLayout( ctx, root, numbering, region ) )
+       |                                                      ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46779:12: note: in instantiation of function template specialization 'nexuscore::PacketCookMeasureFrom<nexuscore::TableArenaCtx>' requested here
+ 46779 |     return PacketCookMeasureFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:16554:14: note: add missing switch cases
+ 16554 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 43983 |         switch ( value.body.type )
+       |                  ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44507:11: note: in instantiation of function template specialization 'nexuscore::PacketCookBody<nexuscore::TableArenaCtx>' requested here
+ 44507 |     if ( !PacketCookBody( ctx, region, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableArenaCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46787:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableArenaCtx>' requested here
+ 46787 |     return PacketCookFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:43983:18: note: add missing switch cases
+ 43983 |         switch ( value.body.type )
+       |                  ^
+ 43984 |         {
+ 43985 |             case BodyType::Hello: if ( !HelloCookBody( ctx, region, at + 0 + 8, value.body.hello, order ) ) { return false; } break;
+ 43986 |             case BodyType::HelloReply: if ( !HelloReplyCookBody( ctx, region, at + 0 + 8, value.body.hello_reply, order ) ) { return false; } break;
+ 43987 |             case BodyType::Ready: if ( !ReadyCookBody( ctx, region, at + 0 + 8, value.body.ready, order ) ) { return false; } break;
+ 43988 |             case BodyType::Heartbeat: if ( !HeartbeatCookBody( ctx, region, at + 0 + 8, value.body.heartbeat, order ) ) { return false; } break;
+ 43989 |             case BodyType::Handover: if ( !HandoverCookBody( ctx, region, at + 0 + 8, value.body.handover, order ) ) { return false; } break;
+ 43990 |             case BodyType::Channel: if ( !ChannelCookBody( ctx, region, at + 0 + 8, value.body.channel, order ) ) { return false; } break;
+ 43991 |             case BodyType::ProcessRequest: if ( !ProcessRequestCookBody( ctx, region, at + 0 + 8, value.body.process_request, order ) ) { return false; } break;
+ 43992 |             case BodyType::ProcessNotice: if ( !ProcessNoticeCookBody( ctx, region, at + 0 + 8, value.body.process_notice, order ) ) { return false; } break;
+ 43993 |             case BodyType::FrameTick: if ( !FrameTickCookBody( ctx, region, at + 0 + 8, value.body.frame_tick, order ) ) { return false; } break;
+ 43994 |             case BodyType::Surface: if ( !SurfaceCookBody( ctx, region, at + 0 + 8, value.body.surface, order ) ) { return false; } break;
+ 43995 |             case BodyType::Input: if ( !InputCookBody( ctx, region, at + 0 + 8, value.body.input, order ) ) { return false; } break;
+ 43996 |             default: break; // every byte outside the set arm stays zero
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: warning: enumeration value 'None' not explicitly handled in switch [-Wswitch-enum]
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^~~~~~~~~~~~~~~
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44509:11: note: in instantiation of function template specialization 'nexuscore::PacketCookExtent<nexuscore::TableArenaCtx>' requested here
+ 44509 |     if ( !PacketCookExtent( ctx, region, at + 80, extent_at, at, value, order ) ) { return false; }
+       |           ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46699:18: note: in instantiation of function template specialization 'nexuscore::PacketCookNode<nexuscore::TableArenaCtx>' requested here
+ 46699 |             ok = PacketCookNode( ctx, region, region.base, root, order );
+       |                  ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:46787:12: note: in instantiation of function template specialization 'nexuscore::PacketCookFrom<nexuscore::TableArenaCtx>' requested here
+ 46787 |     return PacketCookFrom( ctx, *(const Packet *) TableArenaAt( builder.arena, (uint32_t) builder.root_ref.value ), out, capacity, order, builder.arena.allocator );
+       |            ^
+/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/core/gen/CoreTable.h:44322:14: note: add missing switch cases
+ 44322 |     switch ( value.body.type ) // body: the set arm is the edge
+       |              ^
+27 warnings generated.
+[701/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/prompt_outbox.cpp.o
+[702/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/wire.cpp.o
+[703/806] Building OBJCXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/application/surface_bridge_mac.mm.o
+[704/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/store/store.cpp.o
+[705/806] Linking CXX static library libnexus_model.a
+[706/806] Linking CXX static library libnexus_hitch.a
+[707/806] Linking CXX static library libnexus_reply_images.a
+[708/806] Linking CXX static library libnexus_scroll.a
+[709/806] Linking CXX static library libnexus_config.a
+[710/806] Linking CXX static library libnexus_terminal_launch.a
+[711/806] Linking CXX static library libnexus_foreground.a
+[712/806] Linking CXX static library libnexus_terminal_watch.a
+[713/806] Linking CXX static library libnexus_wire.a
+[714/806] Linking CXX static library _deps/prax-build/lib/compress/libpr_compress_select.a
+[715/806] Linking CXX static library _deps/prax-build/lib/gpu/libpr_gpu_select.a
+[716/806] Linking CXX static library _deps/prax-build/lib/image/libpr_image_select.a
+[717/806] Linking CXX static library _deps/prax-build/lib/draw/libpr_draw_select.a
+[718/806] Linking CXX static library _deps/prax-build/lib/svg/libpr_svg_quickjs.a
+[719/806] Linking CXX static library _deps/prax-build/lib/html/libpr_html_quickjs.a
+[720/806] Linking CXX static library _deps/prax-build/lib/studio/libpr_studio_terminal.a
+[721/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/core/interface/interface.cpp.o
+[722/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/window_sync.cpp.o
+[723/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_seam.dir/v2_side.cpp.o
+[724/806] Linking CXX static library tracer/prax_window/libnexus_prax_window_tracer_seam.a
+[725/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/session_cursor.cpp.o
+[726/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer_v2.dir/__/__/app/sync/server_sync.cpp.o
+[727/806] Linking CXX static library tracer/prax_window/libnexus_prax_window_tracer_v2.a
+[728/806] Generating policy-rust/release/libnexus_policy_runtime.a, nexus-policy
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling libc v0.2.191
+   Compiling serde_core v1.0.229
+   Compiling cfg-if v1.0.5
+   Compiling memchr v2.8.3
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling semver v1.0.28
+   Compiling autocfg v1.5.1
+   Compiling rustc_version v0.4.1
+   Compiling smallvec v1.16.6
+   Compiling aho-corasick v1.1.5
+   Compiling regex-syntax v0.8.12
+   Compiling crossbeam-utils v0.8.23
+   Compiling getrandom v0.4.3
+   Compiling parking_lot_core v0.9.12
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling num-traits v0.2.19
+   Compiling lazy_static v1.5.1
+   Compiling rand_core v0.10.1
+   Compiling crossbeam-epoch v0.9.21
+   Compiling scopeguard v1.2.0
+   Compiling typenum v1.20.1
+   Compiling regex-automata v0.4.19
+   Compiling log v0.4.35
+   Compiling lock_api v0.4.14
+   Compiling hybrid-array v0.4.15
+   Compiling rayon-core v1.13.0
+   Compiling shlex v2.0.1
+   Compiling crossbeam-deque v0.8.8
+   Compiling thiserror v2.0.21
+   Compiling equivalent v1.0.3
+   Compiling syn v1.0.109
+   Compiling find-msvc-tools v0.1.15
+   Compiling byteorder v1.5.0
+   Compiling serde_json v1.0.154
+   Compiling cc v1.11.3
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling dupe_derive v0.9.1
+   Compiling regex v1.13.2
+   Compiling heapless v0.7.17
+   Compiling env_filter v2.1.0
+   Compiling ref-cast v1.0.27
+   Compiling either v1.19.0
+   Compiling cmov v0.5.4
+   Compiling typeid v1.0.3
+   Compiling stable_deref_trait v1.2.1
+   Compiling itoa v1.0.19
+   Compiling ctutils v0.4.8
+   Compiling env_logger v0.11.12
+   Compiling blake3 v1.8.7
+   Compiling num-integer v0.1.47
+   Compiling ref-cast-impl v1.0.27
+   Compiling hash32 v0.2.1
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling parking_lot v0.12.5
+   Compiling rand v0.10.4
+   Compiling logos-codegen v0.15.1
+   Compiling allocative v0.3.7
+   Compiling anyhow v1.0.104
+   Compiling linktime-proc-macro v0.2.3
+   Compiling bitflags v2.13.2
+   Compiling once_cell v1.21.4
+   Compiling bit-vec v0.8.0
+   Compiling erased-serde v0.4.11
+   Compiling rustix v1.1.6
+   Compiling foldhash v0.2.0
+   Compiling allocator-api2 v0.2.21
+   Compiling atomic v0.5.3
+   Compiling crc-catalog v2.5.0
+   Compiling link-section v0.19.4
+   Compiling crc v3.4.0
+   Compiling lock_free_hashtable v0.1.4
+   Compiling hashbrown v0.16.1
+   Compiling ctor v1.0.14
+   Compiling bit-set v0.8.0
+   Compiling digest v0.11.3
+   Compiling quickcheck v1.1.0
+   Compiling num-bigint v0.4.8
+   Compiling cobs v0.3.0
+   Compiling itertools v0.14.0
+   Compiling allocative_derive v0.3.6
+   Compiling strong_hash_derive v0.1.0
+   Compiling serde_repr v0.1.21
+   Compiling bytemuck_derive v1.12.1
+   Compiling errno v0.3.15
+   Compiling constant_time_eq v0.4.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling hashbrown v0.14.5
+   Compiling arrayvec v0.7.8
+   Compiling bumpalo v3.20.4
+   Compiling cfg_aliases v0.1.1
+   Compiling hashbrown v0.17.1
+   Compiling unicode-width v0.1.14
+   Compiling fnv v1.0.7
+   Compiling beef v0.5.2
+   Compiling bytemuck v1.25.2
+   Compiling dashmap v6.2.1
+   Compiling sorted_vector_map v0.2.1
+   Compiling nix v0.28.0
+   Compiling indexmap v2.14.2
+   Compiling convert_case v0.6.0
+   Compiling strong_hash v0.1.0
+   Compiling schemafy_core v0.5.2
+   Compiling postcard v1.2.0
+   Compiling Inflector v0.11.4
+   Compiling fancy-regex v0.16.2
+   Compiling static_interner v0.1.3
+   Compiling triomphe v0.1.17
+   Compiling dupe v0.9.1
+   Compiling pagable_derive v0.4.2
+   Compiling async-trait v0.1.92
+   Compiling static_assertions v1.1.0
+   Compiling take_mut v0.2.2
+   Compiling sequence_trie v0.3.6
+   Compiling starlark_map v0.14.2
+   Compiling bitflags v1.3.2
+   Compiling inventory v0.3.25
+   Compiling unicode-xid v0.2.6
+   Compiling fluent-uri v0.1.4
+   Compiling logos-derive v0.15.1
+   Compiling derive_more-impl v1.0.0
+   Compiling schemafy_lib v0.5.2
+   Compiling pagable v0.4.2
+   Compiling fxhash v0.2.1
+   Compiling nibble_vec v0.1.0
+   Compiling memoffset v0.9.1
+   Compiling paste v1.0.15
+   Compiling endian-type v0.1.2
+   Compiling radix_trie v0.2.1
+   Compiling schemafy v0.5.2
+   Compiling lsp-types v0.97.0
+   Compiling logos v0.15.1
+   Compiling fd-lock v4.0.4
+   Compiling annotate-snippets v0.9.2
+   Compiling derivative v2.2.0
+   Compiling indenter v0.3.4
+   Compiling starlark v0.14.3
+   Compiling home v0.5.12
+   Compiling utf8parse v0.2.2
+   Compiling rustyline v14.0.0
+   Compiling display_container v0.9.0
+   Compiling starlark_derive v0.14.2
+   Compiling debugserver-types v0.5.0
+   Compiling derive_more v1.0.0
+   Compiling textwrap v0.11.0
+   Compiling erased-serde v0.3.31
+   Compiling nexus-policy-runtime v0.1.0 (/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/policy/native)
+   Compiling maplit v1.0.2
+   Compiling fastrand v2.5.0
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[92997]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <AC0D75A8-23BF-301F-B7CE-3E5CC0C1BC06> /Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/build-v1/policy-rust/release/deps/libLLVM.dylib' (no such file), '/Users/glenn/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `nexus-policy-runtime` (build script) generated 1 warning
+   Compiling strsim v0.10.0
+   Compiling cmp_any v0.8.1
+   Compiling tempfile v3.27.0
+   Compiling starlark_syntax v0.14.2
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[93279]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <AC0D75A8-23BF-301F-B7CE-3E5CC0C1BC06> /Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/build-v1/policy-rust/release/deps/libLLVM.dylib' (no such file), '/Users/glenn/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `nexus-policy-runtime` (bin "nexus-policy") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 31.30s
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[92997]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <AC0D75A8-23BF-301F-B7CE-3E5CC0C1BC06> /Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/build-v1/policy-rust/release/deps/libLLVM.dylib' (no such file), '/Users/glenn/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `nexus-policy-runtime` (build script) generated 1 warning
+   Compiling nexus-policy-runtime v0.1.0 (/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/src/policy/native)
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+  |
+  = note: dyld[93310]: Library not loaded: @rpath/libLLVM.dylib
+            Referenced from: <AC0D75A8-23BF-301F-B7CE-3E5CC0C1BC06> /Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy
+            Reason: tried: '/Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/glenn/sdk/rust-1.98.1/lib/rustlib/aarch64-apple-darwin/bin/../lib/libLLVM.dylib' (no such file), '/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/build-v1/policy-rust/release/deps/libLLVM.dylib' (no such file), '/Users/glenn/lib/libLLVM.dylib' (no such file), '/usr/local/lib/libLLVM.dylib' (no such file), '/usr/lib/libLLVM.dylib' (no such file, not in dyld cache)
+          
+
+warning: `nexus-policy-runtime` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1.25s
+  Executable unittests src/lib.rs (policy-rust/release/deps/nexus_policy_runtime-afa37bc89ef66dd7)
+[729/806] Building CXX object CMakeFiles/nexus_policy.dir/src/policy/session.cpp.o
+[730/806] Building CXX object CMakeFiles/nexus_policy.dir/src/policy/limits.cpp.o
+[731/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/actions.cpp.o
+[732/806] Embedding the help sheet's banner
+[733/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/pacer.cpp.o
+[734/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/formats.cpp.o
+[735/806] Building CXX object CMakeFiles/nexus_policy.dir/src/policy/host.cpp.o
+[736/806] Building CXX object CMakeFiles/nexus_view.dir/src/clip_write.cpp.o
+[737/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/sessions.cpp.o
+[738/806] Building CXX object CMakeFiles/nexus_view.dir/src/native_tabs.cpp.o
+[739/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/tables_actions.cpp.o
+[740/806] Building CXX object CMakeFiles/nexus_view.dir/src/chat_selection.cpp.o
+[741/806] Building CXX object CMakeFiles/nexus_view.dir/src/chat_markdown.cpp.o
+[742/806] Building CXX object CMakeFiles/nexus_view.dir/src/ui_layer.cpp.o
+[743/806] Building CXX object CMakeFiles/nexus_view.dir/src/help_sheet.cpp.o
+[744/806] Building CXX object CMakeFiles/nexus_view.dir/src/font_prefetch.cpp.o
+[745/806] Building CXX object CMakeFiles/nexus_accounts.dir/src/accounts/registry.cpp.o
+[746/806] Building CXX object CMakeFiles/nexus_view.dir/src/client_bundle.cpp.o
+[747/806] Building CXX object CMakeFiles/nexus_view.dir/generated/help_banner.cpp.o
+[748/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/client.cpp.o
+[749/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/tab_sessions.cpp.o
+[750/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/ai_strip.cpp.o
+[751/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/mirror.cpp.o
+[752/806] Building CXX object CMakeFiles/nexus_view.dir/src/window_app.cpp.o
+[753/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/friend_notes.cpp.o
+[754/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/tables_codec.cpp.o
+[755/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/disconnected.cpp.o
+[756/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/redial.cpp.o
+[757/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/dashboards.cpp.o
+[758/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/secrets.cpp.o
+[759/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/problem_lines.cpp.o
+[760/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/sign_in_notices.cpp.o
+[761/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/attention.cpp.o
+[762/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/bus_envelope.cpp.o
+[763/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/signin.cpp.o
+[764/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/terminal_state.cpp.o
+[765/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/notes.cpp.o
+[766/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/ui_bundle.cpp.o
+[767/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/ledger.cpp.o
+[768/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/remote.cpp.o
+[769/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/sprint.cpp.o
+[770/806] Building CXX object CMakeFiles/nexus_signin_gate.dir/src/signin_gate.cpp.o
+[771/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/command.cpp.o
+[772/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/merge.cpp.o
+[773/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/client_home.cpp.o
+[774/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/server_choice.cpp.o
+[775/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/frame_trace.cpp.o
+[776/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/bus_line.cpp.o
+[777/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/client_restart.cpp.o
+[778/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/transcript_find.cpp.o
+[779/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/peer_talk.cpp.o
+[780/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/hub_merge.cpp.o
+[781/806] Building CXX object CMakeFiles/nexus_frame.dir/src/url_opener.cpp.o
+[782/806] Building CXX object CMakeFiles/nexus_window_logic.dir/src/tab_order.cpp.o
+[783/806] Linking CXX static library libnexus_policy.a
+[784/806] Linking CXX static library libnexus_accounts.a
+[785/806] Linking CXX static library libnexus_signin_gate.a
+[786/806] Linking CXX static library libnexus_window_logic.a
+[787/806] Building CXX object CMakeFiles/nexus_board.dir/src/board.cpp.o
+[788/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/entry.cpp.o
+[789/806] Building CXX object CMakeFiles/nexus_frame.dir/src/signin_forward.cpp.o
+[790/806] Building CXX object CMakeFiles/nexus_terminals.dir/src/terminals.cpp.o
+[791/806] Building CXX object CMakeFiles/nexus_frame.dir/src/client_home_keep.cpp.o
+[792/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/input_map.cpp.o
+[793/806] Building CXX object CMakeFiles/nexus_frame.dir/src/window_lock.cpp.o
+[794/806] Building CXX object CMakeFiles/nexus_view.dir/src/view.cpp.o
+[795/806] Linking CXX static library libnexus_view.a
+[796/806] Linking CXX static library libnexus_board.a
+[797/806] Linking CXX static library libnexus_terminals.a
+[798/806] Building CXX object CMakeFiles/nexus_sync.dir/src/sync/hub.cpp.o
+[799/806] Linking CXX static library libnexus_sync.a
+[800/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/v2_link_port.cpp.o
+[801/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/__/__/src/offscreen.cpp.o
+[802/806] Building CXX object tracer/prax_window/CMakeFiles/nexus_prax_window_tracer.dir/prax_window.cpp.o
+[803/806] Building CXX object CMakeFiles/nexus_frame.dir/src/frame_host.cpp.o
+[804/806] Linking CXX static library libnexus_frame.a
+[805/806] Linking CXX shared library tracer/prax_window/prax_window_tracer.dylib
+-rwxr-xr-x  1 glenn  staff  37879112 Dec 22 03:33 /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/build-v1/tracer/prax_window/prax_window_tracer.dylib

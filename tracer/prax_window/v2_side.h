@@ -106,6 +106,9 @@ public:
     virtual bool lockRead(const V2Slot& slot, const std::uint8_t** pixels, std::uint32_t* stride, std::string& error) = 0;
     virtual void unlockRead(const V2Slot& slot) = 0;
     virtual bool commit(const V2Slot& slot, std::uint64_t frame, float scale, std::string& error) = 0;
+    // The last commit's parts, milliseconds: writing the NXIO capability (a temporary file made, written and unlinked),
+    // sending the surface message with its descriptor to core, and sending the heartbeat.
+    virtual void commitParts(double* exportMs, double* submitMs, double* beatMs) const = 0;
     // --state-dir, as the launcher gave it to the child (NEXUS_ENGINE_STATE_DIR).
     virtual std::string stateDir() const = 0;
 };
