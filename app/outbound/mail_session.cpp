@@ -92,37 +92,74 @@ std::string lower(std::string_view s) {
 }
 
 // Lines and counted bytes from the server, through the connection, keeping at most its bound.
+// v1's own line limits: imaplib's _MAXLINE (1,000,000 bytes) and smtplib's _MAXLINE (8192).
+constexpr std::size_t kImapMaxLine = 1000000;
+constexpr std::size_t kSmtpMaxLine = 8192;
+
+// Lines and counted bytes from the server, through the connection. What the server sends may echo the password: the
+// buffer grows only by moving to a new one after wiping the old, is wiped whole when done, and every line and literal
+// is scrubbed before the caller sees it. Reading is linear: consumed bytes are skipped by an offset, and the buffer is
+// compacted only when the consumed part is the larger.
 class Wire {
 public:
-    explicit Wire(Connection& conn) : conn_(conn), buf_(16384) {}
+    Wire(Connection& conn, std::size_t max_line, const char* line_too_long)
+        : conn_(conn), buf_(16384), max_line_(max_line), line_too_long_(line_too_long) {}
+    Wire(const Wire&) = delete;
+    Wire& operator=(const Wire&) = delete;
+    ~Wire() { wipe_all(in_); }
 
     std::optional<Stop> line(std::string& out) {
         for (;;) {
-            const std::size_t nl = in_.find('\n', scan_);
+            const std::size_t nl = in_.find('\n', pos_ + scan_);
             if (nl != std::string::npos) {
                 std::size_t end = nl;
-                if (end > 0 && in_[end - 1] == '\r') --end;
-                out.assign(in_, 0, end);
-                in_.erase(0, nl + 1);
-                scan_ = 0;
+                if (end > pos_ && in_[end - 1] == '\r') --end;
+                if (end - pos_ > max_line_) return Stop{Outcome::failed, line_too_long_};
+                out.assign(in_, pos_, end - pos_);
+                consume(nl + 1 - pos_);
+                conn_.scrub(out);
                 return std::nullopt;
             }
-            scan_ = in_.size();
+            scan_ = in_.size() - pos_;
+            if (scan_ > max_line_) return Stop{Outcome::failed, line_too_long_};
             if (auto stop = fill()) return stop;
         }
     }
 
     std::optional<Stop> bytes(std::size_t n, std::string& out) {
-        while (in_.size() < n) {
+        while (in_.size() - pos_ < n) {
             if (auto stop = fill()) return stop;
         }
-        out.assign(in_, 0, n);
-        in_.erase(0, n);
-        scan_ = 0;
+        out.assign(in_, pos_, n);
+        consume(n);
+        conn_.scrub(out);
         return std::nullopt;
     }
 
 private:
+    void consume(std::size_t n) {
+        vault::wipe_memory(&in_[pos_], n);
+        pos_ += n;
+        scan_ = 0;
+        if (pos_ == in_.size()) {
+            in_.clear();
+            pos_ = 0;
+        }
+    }
+
+    void append(const std::uint8_t* data, std::size_t n) {
+        if (in_.size() + n > in_.capacity()) {
+            // Move to a larger buffer (dropping what was consumed), wiping the old one before it is freed.
+            std::string bigger;
+            bigger.reserve(std::max<std::size_t>(2 * (in_.size() - pos_ + n), 4096));
+            bigger.append(in_, pos_, std::string::npos);
+            wipe_all(in_);
+            in_.swap(bigger);
+            pos_ = 0;
+        }
+        in_.append(reinterpret_cast<const char*>(data), n);
+    }
+
     std::optional<Stop> fill() {
         const std::size_t max = conn_.max_bytes();  // 0: no bound, as v1
         std::size_t want = buf_.size();
@@ -130,7 +167,8 @@ private:
         IoResult r;
         if (auto stop = conn_.read(buf_.data(), want, r)) return stop;
         if (r.io == Io::closed) return Stop{Outcome::failed, "the server closed the connection"};
-        in_.append(reinterpret_cast<const char*>(buf_.data()), r.bytes);
+        append(buf_.data(), r.bytes);
+        vault::wipe_memory(buf_.data(), r.bytes);
         total_ += r.bytes;
         conn_.kept(total_);
         if (max != 0 && total_ > max) {
@@ -140,10 +178,13 @@ private:
     }
 
     Connection& conn_;
-    std::vector<std::uint8_t> buf_;
+    vault::SecretBytes buf_;
     std::string in_;
+    std::size_t pos_ = 0;
     std::size_t scan_ = 0;
     std::size_t total_ = 0;
+    std::size_t max_line_;
+    const char* line_too_long_;
 };
 
 std::optional<Stop> send_text(Connection& conn, const std::string& text) {
@@ -275,7 +316,7 @@ public:
         : account_(account),
           credential_(Credential{account.seat, account.secret_name, Credential::Into::header, "", "", ""}),
           conn_(backend, secrets, clock, observer, cancel, timeout_ms, bound, credential_),
-          wire_(conn_),
+          wire_(conn_, kImapMaxLine, "got more than 1000000 bytes"),
           imap_(conn_, wire_) {}
 
     // Opens, reads the greeting, logs in and examines `folder` (read-only, as v1's select(readonly=True)).
@@ -408,7 +449,7 @@ BeforeTls starttls(const std::string& helo) {
                     in.erase(0, nl + 1);
                     return std::nullopt;
                 }
-                if (in.size() > 65536) return Stop{Outcome::failed, "SMTP send failed: a reply line is too long"};
+                if (in.size() > kSmtpMaxLine) return Stop{Outcome::failed, "SMTP send failed: Line too long."};
                 const IoResult r = plain.read(buf.data(), buf.size(), deadline, cancel);
                 if (r.io != Io::ok || r.bytes == 0) {
                     return Stop{Outcome::failed, "SMTP send failed: " + (r.error.empty() ? std::string("closed") : r.error)};
@@ -449,7 +490,7 @@ public:
         : account_(account),
           credential_(Credential{account.seat, account.secret_name, Credential::Into::header, "", "", ""}),
           conn_(backend, secrets, clock, observer, cancel, timeout_ms, bound, credential_),
-          wire_(conn_) {}
+          wire_(conn_, kSmtpMaxLine, "SMTP send failed: Line too long.") {}
 
     Connection& conn() { return conn_; }
 
@@ -775,8 +816,23 @@ bool validate_mail_request(const MailRequest& req, std::string& why) {
 MailClient::MailClient(TlsBackend& backend, SecretSource* secrets, ClockMsFn clock, MailEnv env)
     : backend_(backend), secrets_(secrets), clock_(std::move(clock)), env_(std::move(env)) {}
 
-MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, const MailRequest& req_in,
-                           const std::atomic<bool>& cancel) {
+MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, const MailRequest& req,
+                           const std::atomic<bool>& cancel) const {
+    // One deadline for the whole call, as v1's one child had (both sessions of a reply share it).
+    const std::uint64_t call_end = (clock_ ? clock_() : 0) + env_.timeout_ms;
+    MailAnswer answer = run_sessions(ai, account, req, cancel, call_end);
+    if (answer.outcome == Outcome::timed_out) {
+        answer.error = "Mox email call timed out after " + std::to_string(env_.timeout_ms / 1000) + " s.";
+    }
+    return answer;
+}
+
+MailAnswer MailClient::run_sessions(const std::string& ai, const MailAccount& account, const MailRequest& req_in,
+                                    const std::atomic<bool>& cancel, std::uint64_t call_end) const {
+    auto left = [&]() -> std::uint64_t {
+        const std::uint64_t now = clock_ ? clock_() : 0;
+        return call_end > now ? call_end - now : 0;
+    };
     MailRequest req = req_in;
     if (req.folder.empty()) req.folder = "INBOX";
     MailAnswer refused;
@@ -788,7 +844,7 @@ MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, co
     }
 
     if (req.action == "list") {
-        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, env_.timeout_ms);
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, left());
         if (auto stop = s.begin(req.folder)) return end(s, stop, {});
         std::vector<Untagged> untagged;
         Tagged done;
@@ -830,7 +886,7 @@ MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, co
     }
 
     if (req.action == "read") {
-        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, env_.timeout_ms);
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, left());
         if (auto stop = s.begin(req.folder)) return end(s, stop, {});
         std::vector<Untagged> untagged;
         Tagged done;
@@ -843,7 +899,13 @@ MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, co
             return end(s, Stop{Outcome::failed, "Message uid=" + req.uid + " not found"}, {});
         }
         const mime::Message msg = mime::parse(raw);
-        const mime::Body body = mime::extract_body(msg);
+        const mime::Body body = mime::extract_body(msg, &cancel);
+        if (body.cancelled) return end(s, Stop{Outcome::cancelled, "cancelled"}, {});
+        if (body.too_deep) {
+            return end(s, Stop{Outcome::failed, "Message uid=" + req.uid + " nests its parts more than " +
+                                                     std::to_string(mime::kMaxDepth) + " deep"},
+                       {});
+        }
         std::vector<std::string> lines = {kMailBanner, "UID: " + mime::sanitize(req.uid),
                                           "From: " + mime::clean_header_value(mime::get(msg, "From")),
                                           "To: " + mime::clean_header_value(mime::get(msg, "To"))};
@@ -878,7 +940,7 @@ MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, co
         out.to = req.to;
         out.subject = req.subject;
     } else {
-        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, env_.timeout_ms);
+        ImapSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, left());
         if (auto stop = s.begin(req.folder)) return end(s, stop, {});
         std::vector<Untagged> untagged;
         Tagged done;
@@ -898,7 +960,10 @@ MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, co
         out.to = req.to;
         if (out.to.empty()) {
             const std::string reply_to = mime::get(orig, "Reply-To");
-            out.to = mime::addresses(mime::decode_words(reply_to.empty() ? mime::get(orig, "From") : reply_to));
+            for (const std::string& addr :
+                 mime::addresses(mime::decode_words(reply_to.empty() ? mime::get(orig, "From") : reply_to))) {
+                if (valid_recipient(addr)) out.to.push_back(addr);  // what a reply goes to is checked as `to` is
+            }
             if (out.to.empty()) {
                 MailAnswer a;
                 a.error = "Original message uid=" + req.uid + " has no valid Reply-To/From address.";
@@ -931,7 +996,7 @@ MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, co
         }
     }
     const std::string message = mime::build_ai_message(out);
-    SmtpSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, env_.timeout_ms);
+    SmtpSession s(backend_, secrets_, clock_, observer_, cancel, account, env_.session_bytes, left());
     if (auto stop = s.submit(out.to, message)) return end(s, stop, {});
     const std::string from = mime::ai_from(ai, account.address);
     if (req.action == "send") {
@@ -943,7 +1008,8 @@ MailAnswer MailClient::run(const std::string& ai, const MailAccount& account, co
                    (orig_id.empty() ? std::string("none") : orig_id) + ", Message-ID: " + out.message_id + ")");
 }
 
-engine::AsyncJobSpec make_mail_job(MailClient& client, std::string ai, MailAccount account, MailRequest req,
+engine::AsyncJobSpec make_mail_job(std::shared_ptr<const MailClient> client, std::string ai, MailAccount account,
+                                   MailRequest req,
                                    JobOwner owner, std::uint64_t started_at_ms,
                                    std::function<void(MailAnswer)> on_answer) {
     struct Job {
@@ -955,7 +1021,7 @@ engine::AsyncJobSpec make_mail_job(MailClient& client, std::string ai, MailAccou
     auto job = std::make_shared<Job>(Job{std::move(ai), std::move(account), std::move(req), {}});
     auto answer = std::make_shared<std::function<void(MailAnswer)>>(std::move(on_answer));
     const std::string tool = owner.tool_name;
-    const std::uint64_t timeout_ms = 2 * kMailTimeoutMs;
+    const std::uint64_t timeout_ms = client->timeout_ms();
 
     engine::AsyncJobSpec spec;
     spec.ai_name = std::move(owner.ai_name);
@@ -964,8 +1030,8 @@ engine::AsyncJobSpec make_mail_job(MailClient& client, std::string ai, MailAccou
     spec.tool_name = std::move(owner.tool_name);
     spec.started_at_ms = started_at_ms;
     spec.deadline_ms = started_at_ms + timeout_ms;
-    spec.work = [&client, job](const std::atomic<bool>& cancel) {
-        job->answer = client.run(job->ai, job->account, job->req, cancel);
+    spec.work = [client, job](const std::atomic<bool>& cancel) {
+        job->answer = client->run(job->ai, job->account, job->req, cancel);
         return std::string("ok");
     };
     spec.on_reply = [job, answer](std::string kind) {

@@ -95,6 +95,8 @@ namespace ob = nexus::app::outbound;
 
 namespace {
 
+void wipe_script(fake::Script& script);
+
 // One call with a fresh fake and client, everything destroyed before the scan count is read.
 long run_one(const char* what, void (*setup)(fake::Backend&, std::uint64_t&, std::atomic<bool>&, ob::HttpsCall&)) {
     const long before = g_hits.load();
@@ -159,6 +161,7 @@ long run_mail(const char* what, const ob::MailRequest& req, std::uint16_t smtp_p
                         answer.error.c_str());
         }
         backend.sent.wipe();
+        wipe_script(backend.script);
     }
     const long hits = g_hits.load() - before;
     CHECK_MSG(hits == 0, std::string("mail ") + what + ": " + std::to_string(hits) + " freed block(s) held the credential");
@@ -166,7 +169,9 @@ long run_mail(const char* what, const ob::MailRequest& req, std::uint16_t smtp_p
 // The fake's script holds the credential when a test makes the server echo it: wiped before it is freed, as any
 // buffer of ours must be (the test is the server here, and the scan watches it too).
 void wipe_script(fake::Script& script) {
-    for (std::string* s : {&script.response, &script.read_error}) {
+    std::vector<std::string*> all = {&script.response, &script.read_error, &script.plain_response};
+    for (std::string& r : script.responses) all.push_back(&r);
+    for (std::string* s : all) {
         s->resize(s->capacity());
         if (!s->empty()) nexus::app::vault::wipe_memory(&(*s)[0], s->size());
         s->clear();
@@ -284,6 +289,30 @@ int main() {
         b.script.read_error += "alert: ";
         b.script.read_error += kSecret;
     });
+    // Servers that echo the password: IMAP's NO to LOGIN, and SMTP's 535 to AUTH PLAIN quoting the SASL line. Each
+    // answer is built in a buffer reserved once and moved, so no temporary of the test's own holds the password.
+    {
+        std::string imap;
+        imap.reserve(512);
+        imap += "* OK hi\r\nA1 NO [AUTHENTICATIONFAILED] wrong password ";
+        imap += kSecret;
+        imap += "\r\n";
+        std::vector<std::string> answers;
+        answers.push_back(std::move(imap));
+        run_mail("imap echo", list, 465, std::move(answers));
+    }
+    {
+        std::string smtp_echo;
+        smtp_echo.reserve(512);
+        smtp_echo += "220 hi\r\n250 AUTH PLAIN\r\n535 5.7.8 rejected ";
+        smtp_echo += kSaslB64;
+        smtp_echo += " for ";
+        smtp_echo += kSecret;
+        smtp_echo += "\r\n";
+        std::vector<std::string> answers;
+        answers.push_back(std::move(smtp_echo));
+        run_mail("smtp echo", send, 465, std::move(answers));
+    }
     CHECK(g_scanned.load() > 0);
     return check::finish("outbound_secret_scan_test");
 #endif

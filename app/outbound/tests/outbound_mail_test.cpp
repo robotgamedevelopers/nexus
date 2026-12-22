@@ -2,6 +2,7 @@
 // in-process fake backend (fake_tls.h): scripted IMAP and SMTP servers, no sockets, no real time. Expected words are
 // v1.0.80's (src/server/mail_call.cpp); dates and address lists were checked against Python's email package.
 #include <atomic>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -42,7 +43,9 @@ struct Rig {
     std::uint64_t now = 0;
     std::atomic<bool> cancel{false};
     ob::MailEnv env{[] { return std::int64_t{1797955501}; }, [] { return std::string("20261222160501.1.42"); }};
-    ob::MailClient client{backend, &secrets, [this] { return now; }, env};
+    std::shared_ptr<ob::MailClient> shared =
+        std::make_shared<ob::MailClient>(backend, &secrets, [this] { return now; }, env);
+    ob::MailClient& client = *shared;
     Rig() {
         secrets.name = "MOX_EMMA";
         secrets.value = kPassword;
@@ -113,6 +116,37 @@ void test_mime_bodies() {
     // CRLF inside a text part: each CR becomes a space, as v1's sanitize made it (Python kept the CRLF).
     CHECK(mime::extract_body(mime::parse("\r\nline one\r\nline two\r\n")).text == "line one \nline two");
 
+    // Linear on what anyone can send: 200000 unclosed encoded-word starts, and 200000 '<' with no '>' (quadratic
+    // scans would not finish inside this test's limit).
+    std::string words;
+    for (int i = 0; i < 200000; ++i) words += "=?a";
+    CHECK(mime::decode_words(words) == words);
+    std::string badq;
+    for (int i = 0; i < 100000; ++i) badq += "=?a?z?x";
+    badq += "?=";
+    CHECK(mime::decode_words(badq) == badq);
+    const std::string lt = "Content-Type: text/html\r\n\r\n" + std::string(200000, '<');
+    CHECK(mime::extract_body(mime::parse(lt)).text.size() == mime::kMaxReadBytes + 15);
+
+    // Nesting: kMaxDepth levels of multipart are read; one more refuses the message, never drops its parts.
+    auto nested = [](int levels) {
+        std::string head, tail;
+        for (int i = 0; i < levels; ++i) {
+            const std::string b = "b" + std::to_string(i);
+            head += "Content-Type: multipart/mixed; boundary=" + b + "\r\n\r\n--" + b + "\r\n";
+        }
+        for (int i = levels - 1; i >= 0; --i) tail += "\r\n--b" + std::to_string(i) + "--";
+        return head + "Content-Type: text/plain\r\n\r\ndeep" + tail + "\r\n";
+    };
+    const std::string at_limit = nested(mime::kMaxDepth);
+    const mime::Body deep_ok = mime::extract_body(mime::parse(at_limit));
+    CHECK(!deep_ok.too_deep && deep_ok.text == "deep");
+    const std::string past_limit = nested(mime::kMaxDepth + 1);
+    const mime::Body too_deep = mime::extract_body(mime::parse(past_limit));
+    CHECK(too_deep.too_deep && too_deep.text.empty());
+    std::atomic<bool> stop{true};
+    CHECK(mime::extract_body(mime::parse(at_limit), &stop).cancelled);
+
     const mime::Body latin = mime::extract_body(mime::parse("Content-Type: text/plain; charset=iso-8859-1\r\n\r\nJ\xF6rg"));
     CHECK(latin.text == "J\xC3\xB6rg");
 
@@ -159,6 +193,9 @@ void test_mime_writing() {
     const std::string utf = mime::build_ai_message(o);
     CHECK(has(utf, "Subject: =?utf-8?b?Q2Fmw6k=?=\r\n") && has(utf, "Content-Transfer-Encoding: base64\r\n"));
     CHECK(mime::smtp_data("a\n.b\r\n..c") == "a\r\n..b\r\n...c\r\n.\r\n");
+    // Smuggling: a lone CR or LF is a line ending of its own before the dot-stuffing, so "\r.\r\n" cannot end DATA.
+    CHECK(mime::smtp_data("x\r.\r\n.") == "x\r\n..\r\n..\r\n.\r\n");
+    CHECK(mime::smtp_data("a\rb\nc") == "a\r\nb\r\nc\r\n.\r\n");
 }
 
 // v1's request checks and words. Catches a request v1 refused let through, or other words.
@@ -285,6 +322,11 @@ void test_imap_failures() {
     CHECK(c.outcome == ob::Outcome::refused && has(c.error, "PQ-TLS refused") && has(c.error, "mail.example"));
     CHECK(classical.backend.sent.str().empty() && classical.secrets.leases == 0);
 
+    Rig huge;
+    huge.backend.script.response = "* OK " + std::string(1000001, 'x') + "\r\n";
+    const ob::MailAnswer h = huge.run(list());
+    CHECK_MSG(h.outcome == ob::Outcome::failed && has(h.error, "got more than 1000000 bytes"), h.error);
+
     Rig greeting;
     greeting.backend.script.response = "* BYE go away\r\n";
     const ob::MailAnswer g = greeting.run(list());
@@ -316,7 +358,7 @@ void test_session_limits() {
         if (std::string(op) == "read" && ++reads == 4) slow.now += ob::kMailTimeoutMs;
     };
     const ob::MailAnswer t = slow.run(list());
-    CHECK(t.outcome == ob::Outcome::timed_out && t.error == "timed out after 25000 ms");
+    CHECK_MSG(t.outcome == ob::Outcome::timed_out && t.error == "Mox email call timed out after 30 s.", t.error);
 
     Rig cancelled;
     cancelled.backend.script.response = imap_login_examine();
@@ -457,6 +499,18 @@ void test_send_starttls() {
     CHECK(r.backend.plain_sent == "EHLO mail.example\r\nSTARTTLS\r\n");
     CHECK(r.backend.sent.str().rfind(std::string("EHLO mail.example\r\nAUTH PLAIN ") + kSasl, 0) == 0);
 
+    // STARTTLS injection: bytes after the 220 that starts TLS would be read as if TLS had carried them; refused.
+    Rig inject;
+    inject.backend.script.plain_response = "220 hi\r\n250 STARTTLS\r\n220 go\r\n250 AUTH PLAIN\r\n";
+    const ob::MailAnswer inj = inject.run(send_req(), 587);
+    CHECK_MSG(inj.outcome == ob::Outcome::failed && has(inj.error, "bytes after STARTTLS's answer"), inj.error);
+    CHECK(inject.backend.sent.str().empty() && inject.secrets.leases == 0);
+
+    // A plain reply line longer than smtplib's 8192 bytes.
+    Rig longline;
+    longline.backend.script.plain_response = "220 " + std::string(9000, 'x') + "\r\n";
+    CHECK(has(longline.run(send_req(), 587).error, "Line too long."));
+
     Rig plain;
     plain.backend.script.plain_response = "220 hi\r\n250 SIZE 1000\r\n";
     const ob::MailAnswer p = plain.run(send_req(), 587);
@@ -487,6 +541,15 @@ void test_reply() {
     CHECK(has(w, "Subject: Re: Plans\r\n") && has(w, "In-Reply-To: <m1@x.org>\r\nReferences: <m0@x.org> <m1@x.org>\r\n"));
     CHECK(r.backend.connects == 2 && r.secrets.leases == 2);
 
+    // Reply-To's addresses are checked as `to` is: the invalid one is left out.
+    Rig mixed;
+    mixed.backend.script.responses = {
+        imap_login_examine() + "* 1 FETCH (UID 4 RFC822.HEADER " +
+            literal("Reply-To: bad@nodot, <ok@x.org>\r\nSubject: s\r\n\r\n") + ")\r\nA3 OK\r\n",
+        "220 hi\r\n" + kSmtpAfterGreeting};
+    CHECK_MSG(mixed.run(req).outcome == ob::Outcome::ok, "reply to the valid address only");
+    CHECK(has(mixed.backend.sent.str(), "RCPT TO:<ok@x.org>\r\nDATA") && !has(mixed.backend.sent.str(), "bad@nodot"));
+
     Rig none;
     none.backend.script.responses = {
         imap_login_examine() + "* 1 FETCH (UID 4 RFC822.HEADER " + literal("Subject: x\r\n\r\n") + ")\r\nA3 OK\r\n"};
@@ -506,13 +569,13 @@ void test_mail_job() {
     owner.tool_name = "nexus_mail";
     std::vector<ob::MailAnswer> answers;
     std::uint64_t id = 0;
-    CHECK(coord.submit(ob::make_mail_job(r.client, "emma", account(), list(), owner, 100,
+    CHECK(coord.submit(ob::make_mail_job(r.shared, "emma", account(), list(), owner, 100,
                                          [&](ob::MailAnswer a) { answers.push_back(std::move(a)); }),
                        &id)
               .ok());
     CHECK(r.backend.connects == 0);
     const auto snap = coord.snapshot_job(id);
-    CHECK(snap && snap->deadline_ms == 100 + 2 * ob::kMailTimeoutMs);
+    CHECK(snap && snap->deadline_ms == 100 + ob::kMailTimeoutMs && ob::kMailTimeoutMs == 30000);
     CHECK(coord.run_next_manual_work());
     CHECK(answers.empty());
     CHECK(coord.drain_completions() == 1);

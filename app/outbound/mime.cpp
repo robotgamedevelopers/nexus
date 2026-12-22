@@ -9,8 +9,6 @@
 namespace nexus::app::outbound::mime {
 namespace {
 
-constexpr int kMaxDepth = 16;  // nested multiparts followed; deeper parts are not read
-
 char lower_char(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 
 std::string lower(std::string_view s) {
@@ -206,35 +204,48 @@ std::string part_text(const Message& part) {
     return to_utf8(decoded, param(get(part, "Content-Type"), "charset"));
 }
 
-void walk(const Message& m, int depth, std::vector<std::string>& plain, std::vector<std::string>& html,
-          std::vector<std::string>& attachments) {
+// False when the message nests deeper than kMaxDepth or the walk was cancelled (out says which).
+bool walk(const Message& m, int depth, std::vector<std::string>& plain, std::vector<std::string>& html,
+          Body& out, const std::atomic<bool>* cancel) {
+    if (cancel != nullptr && cancel->load(std::memory_order_acquire)) {
+        out.cancelled = true;
+        return false;
+    }
     const std::string type = media_type(get(m, "Content-Type"));
     if (type.rfind("multipart/", 0) == 0) {
-        if (depth >= kMaxDepth) return;
-        for (const std::string_view raw : split_parts(m.body, param(get(m, "Content-Type"), "boundary"))) {
-            walk(parse(raw), depth + 1, plain, html, attachments);
+        if (depth >= kMaxDepth) {
+            out.too_deep = true;
+            return false;
         }
-        return;
+        for (const std::string_view raw : split_parts(m.body, param(get(m, "Content-Type"), "boundary"))) {
+            if (!walk(parse(raw), depth + 1, plain, html, out, cancel)) return false;
+        }
+        return true;
     }
     const std::string disposition_value = get(m, "Content-Disposition");
     const std::string disposition = lower(trim(std::string_view(disposition_value).substr(0, disposition_value.find(';'))));
     std::string filename = param(disposition_value, "filename");
     if (filename.empty()) filename = param(get(m, "Content-Type"), "name");
     if (disposition == "attachment" || !filename.empty()) {
-        attachments.push_back(clean_header_value(filename.empty() ? std::string("attachment") : filename));
-        return;
+        out.attachments.push_back(clean_header_value(filename.empty() ? std::string("attachment") : filename));
+        return true;
     }
     if (type == "text/plain") plain.push_back(part_text(m));
     else if (type == "text/html") html.push_back(part_text(m));
+    return true;
 }
 
+// Linear: once a '<' finds no '>', no later '<' can, and the rest is copied as it is.
 std::string strip_tags(std::string_view html) {
     std::string out;
     out.reserve(html.size());
+    bool no_close = false;
     for (std::size_t i = 0; i < html.size(); ++i) {
-        if (html[i] == '<') {
+        if (html[i] == '<' && !no_close) {
             const std::size_t close = html.find('>', i + 1);
-            if (close != std::string_view::npos && close > i + 1) {
+            if (close == std::string_view::npos) {
+                no_close = true;
+            } else if (close > i + 1) {
                 out.push_back(' ');
                 i = close;
                 continue;
@@ -251,6 +262,25 @@ std::string strip_tags(std::string_view html) {
     return std::string(trim(collapsed));
 }
 
+// The next position of `needle` at or after `from`, remembered: when the queries never go backwards, each part of the
+// text is searched once (so a scan for encoded words stays linear however many "=?" a header holds).
+class NextFind {
+public:
+    NextFind(std::string_view text, std::string_view needle) : text_(text), needle_(needle) {}
+    std::size_t at_or_after(std::size_t from) {
+        if (searched_ && (found_ == std::string_view::npos || found_ >= from) && from >= from_) return found_;
+        from_ = from;
+        found_ = text_.find(needle_, from);
+        searched_ = true;
+        return found_;
+    }
+
+private:
+    std::string_view text_, needle_;
+    bool searched_ = false;
+    std::size_t from_ = 0, found_ = std::string_view::npos;
+};
+
 }  // namespace
 
 Message parse(std::string_view raw) {
@@ -263,7 +293,7 @@ Message parse(std::string_view raw) {
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
         pos = eol == std::string_view::npos ? raw.size() : eol + 1;
         if (line.empty()) {
-            m.body = std::string(raw.substr(pos));
+            m.body = raw.substr(pos);
             return m;
         }
         if ((line.front() == ' ' || line.front() == '\t') && !m.headers.empty()) {
@@ -363,13 +393,17 @@ std::string decode_words(std::string_view raw) {
     std::string out;
     std::string pending_space;
     bool last_was_word = false;
+    NextFind q1s(raw, "?"), q2s(raw, "?"), ends(raw, "?=");
+    bool words_possible = true;
     std::size_t i = 0;
     while (i < raw.size()) {
-        if (raw.substr(i, 2) == "=?") {
-            const std::size_t q1 = raw.find('?', i + 2);
-            const std::size_t q2 = q1 == std::string_view::npos ? q1 : raw.find('?', q1 + 1);
-            const std::size_t end = q2 == std::string_view::npos ? q2 : raw.find("?=", q2 + 1);
-            if (end != std::string_view::npos && q2 == q1 + 2) {
+        if (words_possible && raw.substr(i, 2) == "=?") {
+            const std::size_t q1 = q1s.at_or_after(i + 2);
+            const std::size_t q2 = q1 == std::string_view::npos ? q1 : q2s.at_or_after(q1 + 1);
+            const std::size_t end = q2 == std::string_view::npos ? q2 : ends.at_or_after(q2 + 1);
+            if (end == std::string_view::npos) {
+                words_possible = false;  // no later word can close either
+            } else if (q2 == q1 + 2) {
                 std::string_view charset = raw.substr(i + 2, q1 - i - 2);
                 charset = charset.substr(0, charset.find('*'));  // RFC 2231 language
                 const char enc = lower_char(raw[q1 + 1]);
@@ -415,12 +449,12 @@ bool has_header_break(std::string_view s) {
     return false;
 }
 
-Body extract_body(const Message& m) {
+Body extract_body(const Message& m, const std::atomic<bool>* cancel) {
     std::vector<std::string> plain, html;
     Body out;
     const std::string type = media_type(get(m, "Content-Type"));
     if (type.rfind("multipart/", 0) == 0) {
-        walk(m, 0, plain, html, out.attachments);
+        if (!walk(m, 0, plain, html, out, cancel)) return out;
     } else if (type == "text/html") {
         html.push_back(part_text(m));
     } else {
@@ -576,22 +610,24 @@ std::string build_ai_message(const Outgoing& m) {
 }
 
 std::string smtp_data(std::string_view message) {
-    std::string out;
-    out.reserve(message.size() + 16);
-    bool line_start = true;
+    // First every line ending CRLF (CRLF, a lone CR, a lone LF), then the dot-stuffing on the lines that makes.
+    std::vector<std::string_view> lines;
+    std::size_t start = 0;
     for (std::size_t i = 0; i < message.size(); ++i) {
-        const char c = message[i];
-        if (c == '\r' && i + 1 < message.size() && message[i + 1] == '\n') continue;
-        if (c == '\n') {
-            out += "\r\n";
-            line_start = true;
-            continue;
+        if (message[i] == '\r' || message[i] == '\n') {
+            lines.push_back(message.substr(start, i - start));
+            if (message[i] == '\r' && i + 1 < message.size() && message[i + 1] == '\n') ++i;
+            start = i + 1;
         }
-        if (line_start && c == '.') out.push_back('.');
-        out.push_back(c);
-        line_start = false;
     }
-    if (!line_start) out += "\r\n";
+    if (start < message.size()) lines.push_back(message.substr(start));
+    std::string out;
+    out.reserve(message.size() + lines.size() * 3 + 8);
+    for (const std::string_view line : lines) {
+        if (!line.empty() && line.front() == '.') out.push_back('.');
+        out.append(line.data(), line.size());
+        out += "\r\n";
+    }
     out += ".\r\n";
     return out;
 }

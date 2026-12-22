@@ -95,6 +95,8 @@ std::string Connection::stop_words(Outcome o) const {
 void Connection::step(const char* name, Phase phase) {
     state_.step = name;
     state_.phase = phase;
+    // Read from the buffers themselves, not a flag the code sets: what the model calls secretHeld.
+    state_.secret_held = !secret_.empty() || !forms_.empty();
     if (observer_) observer_(state_);
 }
 
@@ -146,7 +148,6 @@ std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port
             return Stop{Outcome::failed, "credential '" + credential_->name + "' unavailable: " +
                                              (lease_why.empty() ? "empty" : lease_why)};
         }
-        state_.secret_held = true;
         forms_.clear();
         forms_.emplace_back(secret_.data(), secret_.size());
         forms_.push_back(base64_secret(secret_.data(), secret_.size()));
@@ -248,7 +249,6 @@ void Connection::scrub(std::string& text) const {
 void Connection::wipe() {
     secret_.clear();
     forms_.clear();
-    state_.secret_held = false;
     stream_.reset();
 }
 
