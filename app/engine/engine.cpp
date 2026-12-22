@@ -3962,7 +3962,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "jobs_now_ms") {
         handled = true;
         const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-        out_json = std::to_string(now % 1000000000ULL);
+        out_json = std::to_string(now);
         return true;
     }
 

@@ -356,6 +356,19 @@ impl EvalLimiter {
         }
     }
 
+    // Game M10: the deadline also bounds host calls. A call is not started once the deadline has passed, and a
+    // call that returns after it fails the evaluation instead of handing its answer on. A script that waits on
+    // the host otherwise ran past its deadline until its next 64th step, or to its end.
+    fn check_deadline(&self) -> anyhow::Result<()> {
+        if self.is_cancelled_or_expired() {
+            anyhow::bail!(
+                "wall-clock deadline exceeded ({} ms)",
+                self.limits.max_duration_ms
+            );
+        }
+        Ok(())
+    }
+
     fn is_aborted(&self) -> bool {
         self.abort_kind.load(Ordering::Relaxed) != ABORT_NONE
     }
@@ -442,6 +455,7 @@ impl EvalContext {
         let Some(invoke) = self.callbacks.host_invoke else {
             return Ok(None);
         };
+        self.limiter.check_deadline()?;
         let args_str = serde_json::to_string(args)?;
         let mut resp = NexusA13RespBuf { ok: false, data: Vec::new() };
         unsafe {
@@ -454,6 +468,7 @@ impl EvalContext {
                 &mut resp as *mut NexusA13RespBuf,
             );
         }
+        self.limiter.check_deadline()?;
         let text = String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
         if !resp.ok {
             anyhow::bail!("{}", text);
@@ -477,6 +492,7 @@ impl EvalContext {
             .callbacks
             .host_invoke
             .ok_or_else(|| anyhow::anyhow!("host capability '{}' is not wired", cap))?;
+        self.limiter.check_deadline()?;
         let args_str = serde_json::to_string(args)?;
         let mut resp = NexusA13RespBuf {
             ok: false,
@@ -492,6 +508,7 @@ impl EvalContext {
                 &mut resp as *mut NexusA13RespBuf,
             );
         }
+        self.limiter.check_deadline()?;
         let text =
             String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
         if !resp.ok {
