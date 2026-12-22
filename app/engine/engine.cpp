@@ -8,6 +8,7 @@
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
+#include "app/vault/include/nexus/vault/wrap_platform.h"
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
@@ -1716,7 +1717,7 @@ Status UnifiedServerEngine::open_components(
     }
 
     // A3: Post-Quantum Vault
-    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault");
+    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault", cfg_.vault_wrap_store);
     if (const auto vs = vault_->load(); !vs.ok()) {
         return Status{Code::os, 0, "A3 VaultStore::load failed: " + vs.message};
     }
@@ -5719,6 +5720,13 @@ int run_unified_l6_side(
             !rs.ok()) {
             write_opt_error(options, "nexus_app_run_server: " + rs.what);
             return static_cast<int>(rs.code);
+        }
+        if (!cfg.vault_wrap_store) {
+            if (const vault::Status ws = vault::make_server_wrap_key_store(cfg.state_dir, cfg.vault_wrap_store);
+                !ws.ok()) {
+                write_opt_error(options, "nexus_app_run_server: " + ws.format());
+                return static_cast<int>(Code::invalid);
+            }
         }
         // The L6 application host provides a local IPC connection. SSP constructs
         // its own engine and leaves roster-backed window prompts disabled.

@@ -1107,6 +1107,7 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
         protected_paths.push_back(h + "/.ssh");
         protected_paths.push_back(h + "/.config/nova-bus");
         protected_paths.push_back(h + "/.config/nova-secrets");
+        protected_paths.push_back(h + "/.nexus-vault-wrap"); // the vault's seat-key wrapping key (app/vault wrap.h)
         protected_paths.push_back(h + "/Documents");
         protected_paths.push_back(h + "/Desktop");
         protected_paths.push_back(h + "/Downloads");

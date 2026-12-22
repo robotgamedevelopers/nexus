@@ -275,7 +275,8 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     const std::string nx_harness = login_home + "/.nexus/server/harness/agy";
     for (const auto& d : {ai_home, tmp_dir, sdk, nx_builds, nx_harness, login_home + "/.ssh",
                           login_home + "/.config/nova-bus", login_home + "/Documents",
-                          login_home + "/Music", login_home + "/.nexus/server/keys"}) {
+                          login_home + "/Music", login_home + "/.nexus/server/keys",
+                          login_home + "/.nexus-vault-wrap"}) {
         fs::create_directories(d);
     }
 
@@ -290,6 +291,8 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
         login_home + "/.nexus/server/keys",
         login_home + "/Documents",
         login_home + "/Music/Apple Music",
+        login_home + "/.nexus-vault-wrap",
+        login_home + "/.nexus-vault-wrap/0123.key",
         ai_home + "/../sibling",
         sdk,
         ai_home,
@@ -310,7 +313,9 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.ssh") == kept.end());
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus/server/keys") == kept.end());
     CHECK(std::find(kept.begin(), kept.end(), login_home + "/Documents") == kept.end());
-    CHECK(dropped.size() == 12);
+    CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap") == kept.end());
+    CHECK(std::find(kept.begin(), kept.end(), login_home + "/.nexus-vault-wrap/0123.key") == kept.end());
+    CHECK(dropped.size() == 14);
 
     // Command pre-flight refusals.
     for (const char* bad : {

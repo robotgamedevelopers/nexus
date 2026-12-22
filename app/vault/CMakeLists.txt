@@ -42,6 +42,7 @@ add_library(nexus_app_vault STATIC
     src/vault_format.cpp
     src/vault_seat.cpp
     src/vault_compat.cpp
+    src/vault_wrap.cpp
     src/redactor.cpp
 )
 add_library(nexus::app::vault ALIAS nexus_app_vault)
@@ -55,6 +56,16 @@ endif()
 
 include(cmake/vault_inputs.cmake)
 vault_check_link_libraries(nexus_app_vault)
+
+# The server's wrapping-key store for seat keys (include/nexus/vault/wrap_platform.h): the macOS keychain lives here,
+# apart from nexus_app_vault, which links nothing outside the C++ library.
+add_library(nexus_app_vault_platform STATIC src/wrap_platform.cpp)
+if(APPLE)
+    target_sources(nexus_app_vault_platform PRIVATE src/wrap_keychain_apple.cpp)
+    target_link_libraries(nexus_app_vault_platform PUBLIC "-framework Security" "-framework CoreFoundation")
+endif()
+target_link_libraries(nexus_app_vault_platform PUBLIC nexus_app_vault)
+target_compile_options(nexus_app_vault_platform PRIVATE ${vault_warnings})
 
 add_executable(nexus_vault_probe tests/probe.cpp)
 target_link_libraries(nexus_vault_probe PRIVATE nexus_app_vault)

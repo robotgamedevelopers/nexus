@@ -1,0 +1,448 @@
+#include "nexus/vault/wrap.h"
+
+#include "nexus/vault/crypto.h"
+#include "nexus/vault/fs.h"
+#include "nexus/vault/vault.h"
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <sstream>
+
+namespace nexus::app::vault {
+namespace {
+
+constexpr std::string_view kKeyFileMagic = "NXWRAPK1";
+constexpr std::string_view kMarkerHeader = "# nexus-vault-wrap-v1";
+constexpr std::string_view kCheckLabel = "nexus vault wrap-key check v1";
+constexpr std::string_view kSealInfo = "nexus vault seat-key wrap v1";
+constexpr std::size_t kSaltBytes = 32;
+constexpr std::size_t kIdHexChars = kWrapIdBytes * 2;
+constexpr std::size_t kHeaderBytes = 8 + kIdHexChars + kSaltBytes + crypto::kChaChaNonceBytes;
+
+bool is_lower_hex(std::string_view s, std::size_t want) {
+    if (s.size() != want) return false;
+    for (char c : s) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+std::string seal_aad(std::string_view seat, std::string_view id) {
+    std::string aad(kWrappedSeatKeyMagic);
+    aad += id;
+    aad.push_back('\0');
+    aad += seat;
+    return aad;
+}
+
+bool derive_seal_key(const SecretBytes& wrap_key, const std::uint8_t* salt, SecretBytes& out) {
+    out = SecretBytes(crypto::kAeadKeyBytes);
+    return crypto::hkdf_sha256(salt, kSaltBytes, wrap_key.data(), wrap_key.size(), kSealInfo.data(), kSealInfo.size(),
+                               out.data(), out.size());
+}
+
+// Component-wise: is `inner` equal to or under `outer`? Both lexically normal and absolute.
+bool under_or_equal(const std::filesystem::path& inner, const std::filesystem::path& outer) {
+    auto i = inner.begin();
+    for (auto o = outer.begin(); o != outer.end(); ++o, ++i) {
+        if (o->empty()) continue; // a trailing separator
+        if (i == inner.end() || *i != *o) return false;
+    }
+    return true;
+}
+
+std::filesystem::path clean(std::string_view p) {
+    std::string s(p);
+    while (s.size() > 1 && (s.back() == '/' || s.back() == '\\')) s.pop_back();
+    return std::filesystem::path(s).lexically_normal();
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------------------------------------------
+// FileWrapKeyStore
+
+std::string FileWrapKeyStore::where(std::string_view id) const { return dir_ + "/" + std::string(id) + ".key"; }
+
+WrapRead FileWrapKeyStore::read(std::string_view id, SecretBytes& key_out, std::string& why) {
+    key_out.clear();
+    if (!is_lower_hex(id, kIdHexChars)) {
+        why = "malformed wrapping key id";
+        return WrapRead::failed;
+    }
+    SecretBytes raw;
+    const Status rs = fs::secure_read_file(where(id), 4096, raw, true);
+    if (rs.code == ErrorCode::missing_key) return WrapRead::missing;
+    if (!rs.ok()) {
+        why = rs.format();
+        return WrapRead::failed;
+    }
+    if (raw.size() != kKeyFileMagic.size() + kWrapKeyBytes ||
+        std::memcmp(raw.data(), kKeyFileMagic.data(), kKeyFileMagic.size()) != 0) {
+        why = "not a wrapping key file: " + where(id);
+        return WrapRead::failed;
+    }
+    key_out.assign(raw.data() + kKeyFileMagic.size(), kWrapKeyBytes);
+    return WrapRead::found;
+}
+
+bool FileWrapKeyStore::add(std::string_view id, const SecretBytes& key, std::string& why) {
+    if (!is_lower_hex(id, kIdHexChars) || key.size() != kWrapKeyBytes) {
+        why = "malformed wrapping key or id";
+        return false;
+    }
+    if (const Status ds = fs::ensure_private_dir(dir_); !ds.ok()) {
+        why = ds.format();
+        return false;
+    }
+    // Never written over. One writer: the server that holds this vault (the vault's registry lock is held around
+    // the open pass), so a check before the write is enough here.
+    std::error_code ec;
+    if (std::filesystem::exists(std::filesystem::symlink_status(where(id), ec))) {
+        why = "an item is already there, and is not written over: " + where(id);
+        return false;
+    }
+    SecretBytes body(kKeyFileMagic.size() + kWrapKeyBytes);
+    std::memcpy(body.data(), kKeyFileMagic.data(), kKeyFileMagic.size());
+    std::memcpy(body.data() + kKeyFileMagic.size(), key.data(), kWrapKeyBytes);
+    const Status ws = fs::durable_replace(where(id), body.data(), body.size());
+    if (!ws.ok()) {
+        why = ws.format();
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Where the key is kept
+
+Status resolve_wrap_location(std::string_view state_dir, std::string_view env_wrap_dir, std::string_view login_home,
+                             bool apple, WrapLocation& out) {
+    out = WrapLocation{};
+    const std::filesystem::path state = clean(state_dir);
+    if (state_dir.empty() || !state.is_absolute() || state == state.root_path()) {
+        return Status::fail(ErrorCode::invalid_argument,
+                            "the state directory must be an absolute path that is not a filesystem root");
+    }
+    std::filesystem::path dir;
+    if (!env_wrap_dir.empty()) {
+        dir = clean(env_wrap_dir);
+        if (!dir.is_absolute()) {
+            return Status::fail(ErrorCode::invalid_argument,
+                                "NEXUS_VAULT_WRAP_DIR must be an absolute path, not '" + std::string(env_wrap_dir) + "'",
+                                {}, {}, {}, "set NEXUS_VAULT_WRAP_DIR to an absolute directory outside the state "
+                                            "directory, or unset it");
+        }
+    } else if (apple && !login_home.empty() && clean(login_home).is_absolute() &&
+               state == clean(login_home) / ".nexus") {
+        out.kind = WrapLocation::Kind::keychain;
+        return Status::success();
+    } else {
+        dir = std::filesystem::path(state.string() + "-vault-wrap");
+    }
+    if (under_or_equal(dir, state) || under_or_equal(state, dir)) {
+        return Status::fail(ErrorCode::invalid_argument,
+                            "the vault's wrapping key directory " + dir.string() +
+                                " must be outside the state directory " + state.string(),
+                            {}, {}, {}, "set NEXUS_VAULT_WRAP_DIR to a directory outside " + state.string());
+    }
+    out.kind = WrapLocation::Kind::file;
+    out.dir = dir.string();
+    return Status::success();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Keys, ids and check values
+
+Status new_wrap_id(std::string& id_out) {
+    std::uint8_t raw[kWrapIdBytes];
+    if (!crypto::random_bytes(raw, sizeof raw)) {
+        return Status::fail(ErrorCode::io_error, "no randomness for a wrapping key id");
+    }
+    id_out = crypto::hex_encode(raw, sizeof raw);
+    return Status::success();
+}
+
+Status new_wrap_key(SecretBytes& key_out) {
+    key_out = SecretBytes(kWrapKeyBytes);
+    if (!crypto::random_bytes(key_out.data(), key_out.size())) {
+        key_out.clear();
+        return Status::fail(ErrorCode::io_error, "no randomness for a wrapping key");
+    }
+    return Status::success();
+}
+
+std::string wrap_key_check(const SecretBytes& key) {
+    const auto mac = crypto::hmac_sha256(key.data(), key.size(), kCheckLabel.data(), kCheckLabel.size());
+    return crypto::hex_encode(mac.data(), mac.size());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Seat key files
+
+bool is_wrapped_seat_key(const SecretBytes& file_bytes) noexcept {
+    return file_bytes.size() >= kWrappedSeatKeyMagic.size() &&
+           std::memcmp(file_bytes.data(), kWrappedSeatKeyMagic.data(), kWrappedSeatKeyMagic.size()) == 0;
+}
+
+std::string wrapped_seat_key_id(const SecretBytes& file_bytes) {
+    if (!is_wrapped_seat_key(file_bytes) || file_bytes.size() < kHeaderBytes) return {};
+    return std::string(reinterpret_cast<const char*>(file_bytes.data()) + 8, kIdHexChars);
+}
+
+Status seal_seat_key(std::string_view seat, std::string_view id, const SecretBytes& wrap_key,
+                     std::string_view plain_key_file, std::vector<std::uint8_t>& out) {
+    out.clear();
+    if (!is_lower_hex(id, kIdHexChars) || wrap_key.size() != kWrapKeyBytes || plain_key_file.empty()) {
+        return Status::fail(ErrorCode::invalid_argument, "cannot wrap a seat key: malformed id, key or input",
+                            std::string(seat));
+    }
+    std::uint8_t salt_nonce[kSaltBytes + crypto::kChaChaNonceBytes];
+    if (!crypto::random_bytes(salt_nonce, sizeof salt_nonce)) {
+        return Status::fail(ErrorCode::io_error, "no randomness to wrap a seat key", std::string(seat));
+    }
+    SecretBytes k;
+    if (!derive_seal_key(wrap_key, salt_nonce, k)) {
+        return Status::fail(ErrorCode::io_error, "key derivation failed while wrapping a seat key", std::string(seat));
+    }
+    const std::string aad = seal_aad(seat, id);
+    std::vector<std::uint8_t> ct;
+    if (!crypto::chacha20_poly1305_seal(k.data(), salt_nonce + kSaltBytes, aad.data(), aad.size(),
+                                        plain_key_file.data(), plain_key_file.size(), ct)) {
+        return Status::fail(ErrorCode::io_error, "sealing failed while wrapping a seat key", std::string(seat));
+    }
+    out.reserve(kHeaderBytes + ct.size());
+    out.insert(out.end(), kWrappedSeatKeyMagic.begin(), kWrappedSeatKeyMagic.end());
+    out.insert(out.end(), id.begin(), id.end());
+    out.insert(out.end(), salt_nonce, salt_nonce + sizeof salt_nonce);
+    out.insert(out.end(), ct.begin(), ct.end());
+    return Status::success();
+}
+
+Status open_seat_key(std::string_view seat, std::string_view id, const SecretBytes& wrap_key,
+                     const SecretBytes& file_bytes, SecretBytes& plain_out) {
+    plain_out.clear();
+    if (!is_wrapped_seat_key(file_bytes) || file_bytes.size() < kHeaderBytes + crypto::kTagBytes) {
+        return Status::fail(ErrorCode::tampered_or_corrupt, "seat key file is not a wrapped seat key",
+                            std::string(seat));
+    }
+    if (wrapped_seat_key_id(file_bytes) != id) {
+        return Status::fail(ErrorCode::registry_drift,
+                            "seat key is wrapped under another wrapping key than this vault's", std::string(seat), {},
+                            {}, "restore the seat key file from the same backup as the vault's wrap.nvmeta");
+    }
+    const std::uint8_t* salt = file_bytes.data() + 8 + kIdHexChars;
+    const std::uint8_t* nonce = salt + kSaltBytes;
+    SecretBytes k;
+    if (!derive_seal_key(wrap_key, salt, k)) {
+        return Status::fail(ErrorCode::io_error, "key derivation failed while unwrapping a seat key",
+                            std::string(seat));
+    }
+    const std::string aad = seal_aad(seat, id);
+    if (!crypto::chacha20_poly1305_open(k.data(), nonce, aad.data(), aad.size(), file_bytes.data() + kHeaderBytes,
+                                        file_bytes.size() - kHeaderBytes, plain_out)) {
+        plain_out.clear();
+        return Status::fail(ErrorCode::tampered_or_corrupt,
+                            "wrapped seat key does not open for seat '" + std::string(seat) + "'", std::string(seat),
+                            {}, {}, "restore keys/" + std::string(seat) + ".nxkey from backup, or rekey the seat "
+                                    "with the recovery key");
+    }
+    return Status::success();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The marker
+
+std::string wrap_marker_path(const std::string& vault_root) { return vault_root + "/wrap.nvmeta"; }
+
+Status read_wrap_marker(const std::string& vault_root, WrapMarker& out) {
+    out = WrapMarker{};
+    std::string text;
+    const Status rs = fs::secure_read_public_file(wrap_marker_path(vault_root), 4096, text);
+    if (rs.code == ErrorCode::missing_key) return Status::success();
+    if (!rs.ok()) return rs;
+    std::istringstream in(text);
+    std::string line;
+    bool header = false;
+    std::string state;
+    while (std::getline(in, line)) {
+        if (!header) {
+            if (line != kMarkerHeader) break;
+            header = true;
+            continue;
+        }
+        if (line.rfind("STATE\t", 0) == 0) state = line.substr(6);
+        else if (line.rfind("ID\t", 0) == 0) out.id = line.substr(3);
+        else if (line.rfind("CHECK\t", 0) == 0) out.check = line.substr(6);
+        else if (!line.empty()) {
+            header = false;
+            break;
+        }
+    }
+    const bool id_ok = is_lower_hex(out.id, kIdHexChars);
+    if (header && id_ok && state == "pending" && out.check.empty()) {
+        out.state = WrapMarker::State::pending;
+        return Status::success();
+    }
+    if (header && id_ok && state == "active" && is_lower_hex(out.check, 64)) {
+        out.state = WrapMarker::State::active;
+        return Status::success();
+    }
+    out = WrapMarker{};
+    return Status::fail(ErrorCode::tampered_or_corrupt, "the vault's wrap.nvmeta is malformed", {}, {}, {},
+                        "restore " + wrap_marker_path(vault_root) + " from the backup the vault came from");
+}
+
+Status write_wrap_marker(const std::string& vault_root, const WrapMarker& marker) {
+    if (marker.state == WrapMarker::State::absent || !is_lower_hex(marker.id, kIdHexChars) ||
+        (marker.state == WrapMarker::State::active) != !marker.check.empty()) {
+        return Status::fail(ErrorCode::invalid_argument, "malformed wrap marker");
+    }
+    std::string body(kMarkerHeader);
+    body += "\nSTATE\t";
+    body += marker.state == WrapMarker::State::active ? "active" : "pending";
+    body += "\nID\t" + marker.id + "\n";
+    if (!marker.check.empty()) body += "CHECK\t" + marker.check + "\n";
+    return fs::durable_replace(wrap_marker_path(vault_root), body.data(), body.size());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// VaultStore's open pass and its seat key files (models/VaultWrap.tla names each step)
+
+Status VaultStore::open_wrap() {
+    wrap_key_.clear();
+    wrap_id_.clear();
+    if (!wrap_store_) return Status::success();
+
+    WrapMarker marker;
+    if (Status ms = read_wrap_marker(root_dir_, marker); !ms.ok()) return ms;
+    if (marker.state == WrapMarker::State::absent) {
+        // WritePending: choose the id first, so a crash before the key is stored never leaves a key the vault forgot.
+        if (Status is = new_wrap_id(marker.id); !is.ok()) return is;
+        marker.state = WrapMarker::State::pending;
+        if (Status ws = write_wrap_marker(root_dir_, marker); !ws.ok()) return ws;
+    }
+
+    const std::string where = wrap_store_->where(marker.id);
+    SecretBytes key;
+    std::string why;
+    const WrapRead got = wrap_store_->read(marker.id, key, why);
+    if (got == WrapRead::failed) {
+        return Status::fail(ErrorCode::io_error,
+                            "the vault's wrapping key could not be read from " + where + ": " + why, {}, {}, {},
+                            "make " + where + " readable to this server (unlock the keychain, or restore the "
+                            "file's owner and 0600 mode) and start it again; nothing in the vault was changed");
+    }
+    if (marker.state == WrapMarker::State::pending) {
+        if (got == WrapRead::missing) {
+            // AddKey: a new key, added (never over an item), then read back before the marker names it.
+            if (Status ks = new_wrap_key(key); !ks.ok()) return ks;
+            if (!wrap_store_->add(marker.id, key, why)) {
+                return Status::fail(ErrorCode::io_error, "the vault's wrapping key could not be stored at " + where +
+                                                             ": " + why);
+            }
+            SecretBytes back;
+            if (wrap_store_->read(marker.id, back, why) != WrapRead::found || back.size() != key.size() ||
+                !crypto::ct_equal(back.data(), key.data(), key.size())) {
+                return Status::fail(ErrorCode::io_error,
+                                    "the wrapping key read back from " + where + " is not the one just stored");
+            }
+        }
+        // Activate.
+        marker.check = wrap_key_check(key);
+        marker.state = WrapMarker::State::active;
+        if (Status ws = write_wrap_marker(root_dir_, marker); !ws.ok()) return ws;
+    } else if (got == WrapRead::missing) {
+        // Refuse: every seat key is wrapped under this key; a new one would lose them all.
+        return Status::fail(ErrorCode::missing_key,
+                            "the vault's wrapping key is missing from " + where +
+                                "; the vault is not opened and no new key is made, since every seat key is "
+                                "wrapped under it",
+                            {}, {}, {},
+                            "restore the wrapping key to " + where +
+                                " from the backup kept with it, or recover each seat with the recovery key");
+    } else {
+        const std::string check = wrap_key_check(key);
+        if (check.size() != marker.check.size() ||
+            !crypto::ct_equal(check.data(), marker.check.data(), check.size())) {
+            return Status::fail(ErrorCode::registry_drift,
+                                "the wrapping key at " + where + " is not the one this vault's seat keys are "
+                                "wrapped under; the vault is not opened",
+                                {}, {}, {}, "restore the vault's own wrapping key to " + where);
+        }
+    }
+    wrap_key_ = std::move(key);
+    wrap_id_ = marker.id;
+
+    // WrapOne, for each seat key still in plaintext: the migration of a vault made before keys were wrapped.
+    namespace fs_std = std::filesystem;
+    std::error_code ec;
+    std::vector<std::string> seats;
+    for (const auto& entry : fs_std::directory_iterator(root_dir_ + "/keys", ec)) {
+        const fs_std::path p = entry.path();
+        if (p.extension() != ".nxkey") continue;
+        const std::string seat = p.stem().string();
+        if (is_valid_seat_name(seat)) seats.push_back(seat);
+    }
+    if (ec) return Status::fail(ErrorCode::io_error, "cannot list " + root_dir_ + "/keys: " + ec.message());
+    std::sort(seats.begin(), seats.end());
+    for (const std::string& seat : seats) {
+        const std::string path = key_file_path(seat);
+        SecretBytes raw;
+        if (Status rs = fs::secure_read_file(path, 16384, raw, true); !rs.ok()) return rs;
+        if (is_wrapped_seat_key(raw)) continue;
+        std::vector<std::uint8_t> sealed;
+        if (Status ss = seal_seat_key(seat, wrap_id_, wrap_key_, raw.view_utf8(), sealed); !ss.ok()) return ss;
+        if (Status ws = fs::durable_replace(path, sealed.data(), sealed.size()); !ws.ok()) return ws;
+        record_audit({"wrap_seat_key", {}, seat, {}, {}, "ok", ""});
+    }
+    return Status::success();
+}
+
+Status VaultStore::to_seat_key_file(std::string_view seat, std::string& encoded) const {
+    if (wrap_key_.empty()) {
+        std::error_code ec;
+        if (std::filesystem::exists(wrap_marker_path(root_dir_), ec)) {
+            wipe_memory(encoded.data(), encoded.size());
+            encoded.clear();
+            return Status::fail(ErrorCode::missing_key,
+                                "this vault's seat keys are wrapped and it was opened without its wrapping key; "
+                                "no plaintext seat key is written into it",
+                                std::string(seat), {}, {}, "open the vault with its wrapping-key store");
+        }
+        return Status::success();
+    }
+    std::vector<std::uint8_t> sealed;
+    Status ss = seal_seat_key(seat, wrap_id_, wrap_key_, encoded, sealed);
+    wipe_memory(encoded.data(), encoded.size());
+    encoded.clear();
+    if (!ss.ok()) return ss;
+    encoded.assign(reinterpret_cast<const char*>(sealed.data()), sealed.size());
+    return Status::success();
+}
+
+Status VaultStore::from_seat_key_file(std::string_view seat, SecretBytes& file_bytes) const {
+    const bool wrapped = is_wrapped_seat_key(file_bytes);
+    if (wrapped && wrap_key_.empty()) {
+        file_bytes.clear();
+        return Status::fail(ErrorCode::missing_key,
+                            "seat key for '" + std::string(seat) + "' is wrapped and this vault was opened without "
+                            "its wrapping key",
+                            std::string(seat), {}, {}, "open the vault with its wrapping-key store");
+    }
+    if (!wrapped && !wrap_key_.empty()) {
+        file_bytes.clear();
+        return Status::fail(ErrorCode::registry_drift,
+                            "a plaintext seat key for '" + std::string(seat) + "' is in a vault whose seat keys are "
+                            "wrapped",
+                            std::string(seat), {}, {}, "start the server again: its open wraps every plaintext seat key");
+    }
+    if (!wrapped) return Status::success();
+    SecretBytes plain;
+    Status os = open_seat_key(seat, wrap_id_, wrap_key_, file_bytes, plain);
+    file_bytes = std::move(plain);
+    return os;
+}
+
+} // namespace nexus::app::vault

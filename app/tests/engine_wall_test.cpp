@@ -336,6 +336,12 @@ void test_walled_job_and_driver_enforcement() {
         vs.wall.ro_paths.clear();
         vs.wall.rw_paths = {(state_dir / "store").string()};
         CHECK(!eng.jobs().submit(vs, rec).ok());
+
+        // The seat keys' wrapping key beside the state dir (t-sp-later-vault) is on the floor too.
+        vs.name = "wall-vault-wrap-ro";
+        vs.wall.rw_paths = {allowed_dir.string()};
+        vs.wall.ro_paths = {state_dir.string() + "-vault-wrap"};
+        CHECK(!eng.jobs().submit(vs, rec).ok());
     }
 
     // 4. [Item 3] Sensitive credential dirs (.ssh, .config/nova-bus, .config/nova-secrets) refused!

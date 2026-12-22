@@ -15,6 +15,13 @@ function(vault_test name source label)
 endfunction()
 
 vault_test(vault_unit_test vault_test.cpp unit)
+vault_test(vault_wrap_test vault_wrap_test.cpp unit)
+target_link_libraries(vault_wrap_test PRIVATE nexus_app_vault_platform)
+if(APPLE)
+    # Reaches the real login keychain (a test service of its own, removed after): functional, never a unit test.
+    vault_test(vault_keychain_functional_test vault_keychain_functional_test.cpp functional)
+    target_link_libraries(vault_keychain_functional_test PRIVATE nexus_app_vault_platform)
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(vault_unit_test PRIVATE Threads::Threads)
 
@@ -33,6 +40,18 @@ target_compile_definitions(vault_fuzz_corpus_test PRIVATE
 target_compile_options(vault_fuzz_corpus_test PRIVATE ${vault_warnings})
 add_test(NAME vault_fuzz_corpus_test COMMAND vault_fuzz_corpus_test)
 set_tests_properties(vault_fuzz_corpus_test PROPERTIES LABELS check TIMEOUT 30)
+
+add_executable(vault_wrap_walk vault_wrap_walk.cpp)
+target_compile_definitions(vault_wrap_walk PRIVATE ${test_definitions})
+target_link_libraries(vault_wrap_walk PRIVATE nexus_app_vault)
+target_include_directories(vault_wrap_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(vault_wrap_walk PRIVATE ${vault_warnings})
+set(wrap_walk_smoke_dir ${CMAKE_CURRENT_BINARY_DIR}/run/vault_wrap_walk_smoke)
+file(MAKE_DIRECTORY ${wrap_walk_smoke_dir})
+add_test(NAME vault_wrap_walk_smoke
+         COMMAND vault_wrap_walk 1 200 ${wrap_walk_smoke_dir}/VaultWrapTraceData.tla
+         WORKING_DIRECTORY ${wrap_walk_smoke_dir})
+set_tests_properties(vault_wrap_walk_smoke PROPERTIES LABELS unit TIMEOUT 60)
 
 # Verify trace walk builds & passes sanity check even when NEXUS_VAULT_MODELS is OFF.
 set(walk_smoke_dir ${CMAKE_CURRENT_BINARY_DIR}/run/vault_walk_smoke)

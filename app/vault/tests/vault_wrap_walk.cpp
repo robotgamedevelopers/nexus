@@ -1,0 +1,254 @@
+// Trace walk for models/VaultWrap.tla: drives the real VaultStore over a fake wrapping-key store (wrap_fake.h), with
+// injected write failures for crashes, and records after every durable step the code's own state read back from
+// disk and the store: the marker file, the key stored under the marker's id, each seat's key file (absent, plaintext,
+// or wrapped under which key), and the open phase. VaultWrapTrace.tla checks each record is one VaultWrap step and
+// that the model's state is the recorded one. --faulty-* mislabel one observation, so the check must fail.
+
+#include "nexus/vault/fs.h"
+#include "nexus/vault/vault.h"
+#include "nexus/vault/wrap.h"
+#include "walk.h"
+#include "wrap_fake.h"
+
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace fs_std = std::filesystem;
+using namespace nexus::app::vault;
+
+namespace {
+
+const char* const kSeats[3] = {"s1", "s2", "s3"};
+
+std::string q(const std::string& s) { return "\"" + s + "\""; }
+
+std::string read_all(const fs_std::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+struct Walk {
+    fs_std::path root;
+    std::shared_ptr<wrapfake::MemoryWrapKeyStore> store = std::make_shared<wrapfake::MemoryWrapKeyStore>();
+    std::string phase = "closed";
+    std::string first_id;       // "i1": the first marker id seen on disk
+    SecretBytes k1;             // "k1": the first key the code added to the store
+    std::vector<std::string> records;
+    std::string context;        // "wrap" inside load(), "create" inside create_seat_identity
+    std::string last_renamed;   // the path of the durable write in flight
+    int crash_countdown = 0;    // > 0: fail that many-th marker or key write from now
+    bool crashed = false;
+    std::string fault;          // --faulty-*
+    bool fault_done = false;
+
+    std::string marker_state(WrapMarker& m) const {
+        if (!read_wrap_marker(root.string(), m).ok()) return "corrupt";
+        switch (m.state) {
+        case WrapMarker::State::absent: return "absent";
+        case WrapMarker::State::pending: return "pending";
+        case WrapMarker::State::active: return "active";
+        }
+        return "corrupt";
+    }
+
+    std::string key_name(const SecretBytes& k) const {
+        if (k.empty()) return "none";
+        if (!k1.empty() && k.size() == k1.size() && std::memcmp(k.data(), k1.data(), k.size()) == 0) return "k1";
+        return "wrong";
+    }
+
+    std::string file_state(const std::string& seat, const std::string& id) const {
+        const fs_std::path p = root / "keys" / (seat + ".nxkey");
+        std::error_code ec;
+        if (!fs_std::exists(p, ec)) return "absent";
+        const std::string raw = read_all(p);
+        const SecretBytes bytes(reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size());
+        if (!is_wrapped_seat_key(bytes)) return "plain";
+        SecretBytes plain;
+        if (!k1.empty() && open_seat_key(seat, id, k1, bytes, plain).ok()) return "k1";
+        return "unopenable";
+    }
+
+    void record(const std::string& op, const std::string& seat = "none") {
+        WrapMarker m;
+        const std::string marker = marker_state(m);
+        if (first_id.empty() && !m.id.empty()) first_id = m.id;
+        const std::string mid = m.id.empty() ? "none" : (m.id == first_id ? "i1" : "other");
+        std::string check = "none";
+        if (m.state == WrapMarker::State::active) check = (!k1.empty() && m.check == wrap_key_check(k1)) ? "k1" : "other";
+        std::string store_key = "none";
+        if (!m.id.empty()) {
+            auto it = store->items.find(m.id);
+            if (it != store->items.end()) store_key = key_name(it->second);
+        }
+        std::string files[3];
+        for (int i = 0; i < 3; ++i) files[i] = file_state(kSeats[i], m.id);
+        if (fault == "regenerate" && !fault_done && op == "refused" && store_key == "none") {
+            check = "k2";
+            fault_done = true;
+        }
+        if (fault == "plainafteropen" && !fault_done && op == "opened") {
+            files[0] = "plain";
+            fault_done = true;
+        }
+        records.push_back("[op |-> " + q(op) + ", seat |-> " + q(seat) + ", phase |-> " + q(phase) +
+                          ", marker |-> " + q(marker) + ", mid |-> " + q(mid) + ", check |-> " + q(check) +
+                          ", storeKey |-> " + q(store_key) + ", files |-> [s1 |-> " + q(files[0]) + ", s2 |-> " +
+                          q(files[1]) + ", s3 |-> " + q(files[2]) + "]]");
+    }
+
+    // A marker or seat key file: the durable writes the model names.
+    static bool tracked(const std::string& path) {
+        return path.find("wrap.nvmeta") != std::string::npos ||
+               (path.find("/keys/") != std::string::npos && path.size() > 6 &&
+                path.compare(path.size() - 6, 6, ".nxkey") == 0);
+    }
+
+    Status hook(fs::FsOp op, const std::string& path) {
+        if (op == fs::FsOp::rename_temp) {
+            last_renamed.clear();
+            if (!tracked(path)) return Status::success();
+            if (crash_countdown > 0 && --crash_countdown == 0) {
+                crashed = true;
+                return Status::fail(ErrorCode::io_error, "walk: simulated crash");
+            }
+            last_renamed = path;
+            return Status::success();
+        }
+        if (op == fs::FsOp::sync_dir && !last_renamed.empty()) {
+            // The rename has landed: this step is on disk.
+            const std::string path_done = last_renamed;
+            last_renamed.clear();
+            if (path_done.find("wrap.nvmeta") != std::string::npos) {
+                WrapMarker m;
+                record(marker_state(m) == "pending" ? "pending" : "active");
+            } else {
+                const std::string seat = fs_std::path(path_done).stem().string();
+                record(context, seat);
+            }
+        }
+        return Status::success();
+    }
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+    walk::Args args;
+    if (!walk::parse(argc, argv, args)) return 2;
+    if (!args.faulty.empty() && args.faulty != "regenerate" && args.faulty != "plainafteropen") {
+        std::fprintf(stderr, "unknown fault kind: %s\n", args.faulty.c_str());
+        return 2;
+    }
+
+    Walk w;
+    w.fault = args.faulty;
+    w.root = fs_std::current_path() / "vault-wrap-walk" / "vault";
+    std::error_code ec;
+    fs_std::remove_all(w.root.parent_path(), ec);
+
+    // Before this row: two seats whose keys are plaintext.
+    {
+        VaultStore bare(w.root.string());
+        PqIdentity a, b;
+        if (!bare.load().ok() || !bare.create_seat_identity("s1", "s1", Owner::glenn, a, true, false).ok() ||
+            !bare.create_seat_identity("s2", "s2", Owner::glenn, b, false, false).ok()) {
+            std::fprintf(stderr, "walk: setup failed\n");
+            return 1;
+        }
+    }
+    w.store->on_add = [&](const std::string& id) {
+        if (w.k1.empty()) w.k1 = w.store->items.at(id);
+        w.record("add");
+    };
+    fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) { return w.hook(op, path); });
+    w.record("start");
+
+    std::unique_ptr<VaultStore> open;
+    walk::Random rnd(args.seed);
+    bool s3_made = false;
+    int failures = 0;
+
+    auto begin = [&]() {
+        w.phase = "opening";
+        w.record("begin");
+        w.context = "wrap";
+        w.crashed = false;
+        w.crash_countdown = rnd.below(3) == 0 ? static_cast<int>(1 + rnd.below(4)) : 0;
+        auto v = std::make_unique<VaultStore>(w.root.string(), w.store);
+        const Status s = v->load();
+        w.crash_countdown = 0;
+        if (s.ok()) {
+            w.phase = "open";
+            w.record("opened");
+            open = std::move(v);
+        } else if (w.crashed) {
+            w.phase = "closed";
+            w.record("close");
+        } else if (s.code == ErrorCode::missing_key || s.code == ErrorCode::registry_drift) {
+            w.phase = "refused";
+            w.record("refused");
+        } else {
+            std::fprintf(stderr, "walk: load failed unexpectedly: %s\n", s.format().c_str());
+            ++failures;
+        }
+    };
+
+    WrapMarker m;
+    // Until the trace holds `steps` steps after its start (each pass below adds at least one record, or none when its
+    // pick does not apply, so the bound on passes only stops a walk that cannot move).
+    const std::size_t want = static_cast<std::size_t>(args.steps) + 1;
+    for (int pass = 0; w.records.size() < want && failures == 0 && pass < args.steps * 50; ++pass) {
+        const bool active = w.marker_state(m) == "active";
+        const unsigned pick = rnd.below(10);
+        // The regenerate fault needs a refusal for a missing key: lose the key once, early.
+        const bool force_lose = w.fault == "regenerate" && !w.fault_done && active &&
+                                w.store->items.count(m.id) != 0 && w.phase != "opening";
+        if (force_lose || (pick == 0 && active && w.store->items.count(m.id) != 0)) {
+            w.store->items.erase(m.id);
+            w.record("lose");
+        } else if (pick == 1 && active) {
+            auto it = w.store->items.find(m.id);
+            if (it != w.store->items.end() && w.key_name(it->second) == "wrong") continue;
+            SecretBytes other;
+            if (!new_wrap_key(other).ok()) return 1;
+            w.store->items[m.id] = other;
+            w.record("wrong");
+        } else if (pick <= 3 && active && !w.k1.empty()) {
+            auto it = w.store->items.find(m.id);
+            if (it != w.store->items.end() && w.key_name(it->second) == "k1") continue;
+            w.store->items[m.id] = w.k1;
+            w.record("restore");
+        } else if (w.phase == "closed" || w.phase == "refused") {
+            begin();
+        } else if (w.phase == "open" && !s3_made && pick <= 6) {
+            w.context = "create";
+            PqIdentity c;
+            const Status cs = open->create_seat_identity("s3", "s3", Owner::glenn, c, false, false);
+            if (!cs.ok()) {
+                std::fprintf(stderr, "walk: create failed: %s\n", cs.format().c_str());
+                ++failures;
+            }
+            s3_made = true;
+        } else if (w.phase == "open") {
+            open.reset();
+            w.phase = "closed";
+            w.record("close");
+        }
+    }
+
+    fs::set_fault_hook_for_test({});
+    open.reset();
+    fs_std::remove_all(w.root.parent_path(), ec);
+    if (failures != 0) return 1;
+    if (!w.fault.empty() && !w.fault_done) {
+        std::fprintf(stderr, "walk: fault %s was never injected\n", w.fault.c_str());
+        return 1;
+    }
+    return walk::write(args.out, "VaultWrapTraceData", w.records) ? 0 : 1;
+}

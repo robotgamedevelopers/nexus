@@ -1,6 +1,7 @@
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
 #include "app/runtime/loader.h"
+#include "app/vault/include/nexus/vault/wrap_platform.h"
 
 #include <charconv>
 #include <iostream>
@@ -126,6 +127,14 @@ int main(int argc, char** argv) {
         }
         std::error_code ec_clean;
         if (ephemeral_state) std::filesystem::remove_all(cfg.state_dir, ec_clean);
+        // A check of a kept state dir opens its vault as the server does, with the seat keys' wrapping key.
+        if (!ephemeral_state && !cfg.vault_wrap_store) {
+            if (const auto ws = nexus::app::vault::make_server_wrap_key_store(cfg.state_dir, cfg.vault_wrap_store);
+                !ws.ok()) {
+                std::fprintf(stderr, "nexus-engine self-check failed: %s\n", ws.format().c_str());
+                return 1;
+            }
+        }
         UnifiedServerEngine eng(cfg);
         if (const auto st = eng.open(false); !st.ok()) {
             std::fprintf(stderr, "nexus-engine self-check failed: %s\n", st.what.c_str());

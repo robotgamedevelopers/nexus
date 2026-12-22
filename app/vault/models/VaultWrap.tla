@@ -1,0 +1,217 @@
+------------------------------ MODULE VaultWrap ------------------------------
+(***************************************************************************)
+(* Seat keys wrapped under a key held outside the state directory          *)
+(* (roadmap t-sp-later-vault; app/vault/src/vault_wrap.cpp and the wrap    *)
+(* pass in VaultStore::load, app/vault/src/vault_seat.cpp).                *)
+(*                                                                         *)
+(* The vault's marker file (<vault>/wrap.nvmeta) is absent, pending (an    *)
+(* id chosen, no file wrapped yet) or active (id and the key's check       *)
+(* value recorded). The wrapping key lives in a store outside the state    *)
+(* directory (the macOS keychain, or a file in its own directory), by id.  *)
+(* One open pass, each step durable on its own so a crash can fall between *)
+(* any two:                                                                *)
+(*   absent  -> write pending(id)                                          *)
+(*   pending -> the store's key for id, or a new one added (never written  *)
+(*              over) -> write active(id, check)                           *)
+(*   active  -> the store's key must match check, else REFUSE (never make *)
+(*              a new one) -> wrap each plaintext seat key file -> open    *)
+(* Once open, a new seat's key file is written wrapped. The environment    *)
+(* can lose the stored key, put a wrong one in its place, or restore it.   *)
+(***************************************************************************)
+EXTENDS FiniteSets
+
+CONSTANTS
+    Seats,       \* seat key files
+    Ids,         \* wrapping-key ids (one is used per vault; the rest give TLC room)
+    Keys,        \* wrapping keys
+    InitPlain,   \* seats whose plaintext key exists before the first wrapped open
+    BadMode
+
+ASSUME InitPlain \subseteq Seats
+ASSUME BadMode \in {"none", "regenerate", "wrapearly", "openplain"}
+
+NoId == "none"
+NoKey == "none"
+WrongKey == "wrong"
+FileStates == {"absent", "plain"} \cup Keys
+StoreValues == Keys \cup {NoKey, WrongKey}
+
+VARIABLES
+    phase,        \* "closed" | "opening" | "open" | "refused"
+    marker,       \* "absent" | "pending" | "active"
+    markerId,     \* Ids \cup {NoId}
+    markerCheck,  \* Keys \cup {NoKey}: the key the active marker's check value names
+    store,        \* [Ids -> StoreValues]: what the store outside the state dir holds
+    files,        \* [Seats -> FileStates]: each seat's key file, plaintext or wrapped under a key
+    usedIds,      \* history: ids ever chosen (an id is never reused)
+    firstCheck    \* history: the check the marker first became active with
+
+vars == <<phase, marker, markerId, markerCheck, store, files, usedIds, firstCheck>>
+
+TypeOK ==
+    /\ phase \in {"closed", "opening", "open", "refused"}
+    /\ marker \in {"absent", "pending", "active"}
+    /\ markerId \in Ids \cup {NoId}
+    /\ markerCheck \in Keys \cup {NoKey}
+    /\ store \in [Ids -> StoreValues]
+    /\ files \in [Seats -> FileStates]
+    /\ usedIds \subseteq Ids
+    /\ firstCheck \in Keys \cup {NoKey}
+
+StoreAt == IF markerId = NoId THEN NoKey ELSE store[markerId]
+
+UsedKeys == {store[i] : i \in Ids} \cup {files[s] : s \in Seats} \cup {markerCheck}
+
+Init ==
+    /\ phase = "closed"
+    /\ marker = "absent"
+    /\ markerId = NoId
+    /\ markerCheck = NoKey
+    /\ store = [i \in Ids |-> NoKey]
+    /\ files = [s \in Seats |-> IF s \in InitPlain THEN "plain" ELSE "absent"]
+    /\ usedIds = {}
+    /\ firstCheck = NoKey
+
+Begin ==
+    /\ phase \in {"closed", "refused"}
+    /\ phase' = "opening"
+    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, usedIds, firstCheck>>
+
+WritePending(id) ==
+    /\ phase = "opening"
+    /\ marker = "absent"
+    /\ id \notin usedIds
+    /\ marker' = "pending"
+    /\ markerId' = id
+    /\ usedIds' = usedIds \cup {id}
+    /\ UNCHANGED <<phase, markerCheck, store, files, firstCheck>>
+
+\* Pending and the store has nothing under the id: a new key, added (the store never writes over an item).
+AddKey(k) ==
+    /\ phase = "opening"
+    /\ marker = "pending"
+    /\ store[markerId] = NoKey
+    /\ k \notin UsedKeys
+    /\ store' = [store EXCEPT ![markerId] = k]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, usedIds, firstCheck>>
+
+Activate ==
+    /\ phase = "opening"
+    /\ marker = "pending"
+    /\ store[markerId] \in Keys
+    /\ marker' = "active"
+    /\ markerCheck' = store[markerId]
+    /\ firstCheck' = IF firstCheck = NoKey THEN store[markerId] ELSE firstCheck
+    /\ UNCHANGED <<phase, markerId, store, files, usedIds>>
+
+WrapOne(s) ==
+    /\ phase = "opening"
+    /\ \/ /\ marker = "active"
+          /\ StoreAt = markerCheck
+       \/ /\ BadMode = "wrapearly"
+          /\ marker = "pending"
+          /\ StoreAt \in Keys
+    /\ files[s] = "plain"
+    /\ files' = [files EXCEPT ![s] = StoreAt]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, usedIds, firstCheck>>
+
+Opened ==
+    /\ phase = "opening"
+    /\ marker = "active"
+    /\ StoreAt = markerCheck
+    /\ BadMode = "openplain" \/ \A s \in Seats : files[s] # "plain"
+    /\ phase' = "open"
+    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, usedIds, firstCheck>>
+
+\* The stored key is missing or is not the one the marker names: refuse, write nothing.
+Refuse ==
+    /\ phase = "opening"
+    /\ marker = "active"
+    /\ StoreAt # markerCheck
+    /\ ~(BadMode = "regenerate" /\ StoreAt = NoKey)
+    /\ phase' = "refused"
+    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, usedIds, firstCheck>>
+
+\* Reversed witness: a missing key is silently replaced and the marker rewritten (the seat keys are lost).
+Regenerate(k) ==
+    /\ BadMode = "regenerate"
+    /\ phase = "opening"
+    /\ marker = "active"
+    /\ StoreAt = NoKey
+    /\ k \notin UsedKeys
+    /\ store' = [store EXCEPT ![markerId] = k]
+    /\ markerCheck' = k
+    /\ UNCHANGED <<phase, marker, markerId, files, usedIds, firstCheck>>
+
+\* A crash, or a failed write that ends the pass (the code returns at once), or an orderly close.
+Close ==
+    /\ phase \in {"opening", "open"}
+    /\ phase' = "closed"
+    /\ UNCHANGED <<marker, markerId, markerCheck, store, files, usedIds, firstCheck>>
+
+CreateSeat(s) ==
+    /\ phase = "open"
+    /\ files[s] = "absent"
+    /\ files' = [files EXCEPT ![s] = markerCheck]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, store, usedIds, firstCheck>>
+
+\* The environment: the stored key is lost, a wrong one put in its place, or the right one restored.
+Lose ==
+    /\ marker = "active"
+    /\ store[markerId] # NoKey
+    /\ store' = [store EXCEPT ![markerId] = NoKey]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, usedIds, firstCheck>>
+
+PutWrong ==
+    /\ marker = "active"
+    /\ store[markerId] # WrongKey
+    /\ store' = [store EXCEPT ![markerId] = WrongKey]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, usedIds, firstCheck>>
+
+Restore ==
+    /\ marker = "active"
+    /\ store[markerId] # markerCheck
+    /\ store' = [store EXCEPT ![markerId] = markerCheck]
+    /\ UNCHANGED <<phase, marker, markerId, markerCheck, files, usedIds, firstCheck>>
+
+Next ==
+    \/ Begin
+    \/ \E id \in Ids : WritePending(id)
+    \/ \E k \in Keys : AddKey(k)
+    \/ Activate
+    \/ \E s \in Seats : WrapOne(s)
+    \/ Opened
+    \/ Refuse
+    \/ \E k \in Keys : Regenerate(k)
+    \/ Close
+    \/ \E s \in Seats : CreateSeat(s)
+    \/ Lose
+    \/ PutWrong
+    \/ Restore
+
+Spec == Init /\ [][Next]_vars
+
+(***************************************************************************)
+(* Invariants                                                              *)
+(***************************************************************************)
+
+\* A wrapped seat key exists only under an active marker, and only under the key that marker names.
+WrappedOnlyUnderActive ==
+    \A s \in Seats : files[s] \in Keys => (marker = "active" /\ files[s] = markerCheck)
+
+\* An active marker never changes its key: a missing key is refused, never made again.
+CheckNeverChanges ==
+    marker = "active" => markerCheck = firstCheck
+
+\* An open vault has no plaintext seat key left.
+OpenMeansWrapped ==
+    phase = "open" => \A s \in Seats : files[s] # "plain"
+
+\* A refusal has a cause: the stored key is missing or wrong.
+RefusedHasCause ==
+    phase = "refused" => (marker = "active" /\ StoreAt # markerCheck)
+
+\* Every wrapped seat key opens with the stored key, unless the environment took it away.
+WrappedKeyRecoverable ==
+    (marker = "active" /\ StoreAt = markerCheck) => \A s \in Seats : files[s] \in Keys => files[s] = StoreAt
+=============================================================================

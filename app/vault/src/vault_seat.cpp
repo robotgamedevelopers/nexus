@@ -45,6 +45,9 @@ bool is_mas_key_name(std::string_view key_name) {
 
 VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)) {}
 
+VaultStore::VaultStore(std::string root_dir, std::shared_ptr<WrapKeyStore> wrap_store)
+    : root_dir_(std::move(root_dir)), wrap_store_(std::move(wrap_store)) {}
+
 std::string VaultStore::seat_file_path(std::string_view seat) const {
     return root_dir_ + "/seats/" + std::string(seat) + ".nv2";
 }
@@ -80,7 +83,7 @@ Status VaultStore::load() {
 
     std::string raw;
     Status rs = fs::secure_read_public_file(registry_path(), 1024u * 1024u, raw);
-    if (rs.code == ErrorCode::missing_key) return Status::success();
+    if (rs.code == ErrorCode::missing_key) return open_wrap();
     if (!rs.ok()) return rs;
 
     std::map<std::string, SeatRecord, std::less<>> loaded_seats;
@@ -171,7 +174,8 @@ Status VaultStore::load() {
     }
     seats_ = std::move(loaded_seats);
     recovery_recipient_ = std::move(loaded_rec);
-    return recover_intents();
+    if (Status ri = recover_intents(); !ri.ok()) return ri;
+    return open_wrap();
 }
 
 Status VaultStore::save_registry_unlocked() {
@@ -395,7 +399,8 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     // Write key and initial empty seat vault durably BEFORE committing registry.nvmeta (C13):
     // a crash at any point before save_registry() leaves the seat unregistered so the next boot
     // recreates it cleanly instead of bricking with missing_key.
-    const std::string encoded = encode_private_identity(id);
+    std::string encoded = encode_private_identity(id);
+    if (Status ks = to_seat_key_file(seat, encoded); !ks.ok()) return ks;
     Status ws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
     if (!ws.ok()) return ws;
 
@@ -475,6 +480,7 @@ Status VaultStore::load_local_identity(std::string_view seat, PqIdentity& identi
                                 ", or rekey seat '" + std::string(seat) + "' with the recovery key",
                             rs.os_error);
     }
+    if (Status us = from_seat_key_file(seat, raw); !us.ok()) return us;
     PqIdentity parsed;
     Status ds = decode_private_identity(raw.view_utf8(), parsed);
     if (!ds.ok()) return ds;
@@ -876,6 +882,7 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     };
     if (update_local_key) {
         encoded_key = encode_private_identity(*new_identity);
+        if (Status ks = to_seat_key_file(seat, encoded_key); !ks.ok()) return abort_rekey(ks, false);
         if (Status st_k = fs::durable_replace(staged_key, encoded_key.data(), encoded_key.size()); !st_k.ok()) {
             return abort_rekey(st_k, false);
         }

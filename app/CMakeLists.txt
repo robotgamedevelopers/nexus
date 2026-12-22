@@ -191,6 +191,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_board_host
         nexus_app_store
         nexus_app_vault
+        nexus_app_vault_platform
         nexus_app_wall
         nexus_app_users
         nexus_app_jobs

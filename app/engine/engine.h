@@ -85,6 +85,9 @@ struct EngineConfig {
     bool fold_peer_talk = false;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
+    // Where the vault's seat keys are wrapped (app/vault/include/nexus/vault/wrap.h). The server's entry points set
+    // it from its state dir (make_server_wrap_key_store); nullptr leaves seat keys as they are on disk (tests).
+    std::shared_ptr<vault::WrapKeyStore> vault_wrap_store;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:

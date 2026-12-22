@@ -230,6 +230,7 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
         forbidden_state.push_back(c_state + "/audit");
         forbidden_state.push_back(c_state + "/link");
         forbidden_state.push_back(c_state + "/bus");
+        forbidden_state.push_back(c_state + "-vault-wrap"); // the seat keys' wrapping key, beside the state dir
     }
 
     auto check_path = [&](const std::string& raw, bool is_write) -> Status {
