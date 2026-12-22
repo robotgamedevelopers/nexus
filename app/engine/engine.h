@@ -273,7 +273,9 @@ public:
     [[nodiscard]] std::shared_ptr<AsyncJobCoordinator> shared_async_jobs() const;
     AsyncJobCoordinator& async_jobs() noexcept { return *async_jobs_; }
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
-    AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
+    // child is fixed by the acceptor. It is not part of AsyncConnectionTag equality
+    // and is never taken from the RPC JSON.
+    AsyncConnectionTag open_async_connection(std::uint64_t connection_id, bool child = false);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
     void on_async_connection_closed(std::uint64_t connection_id);
     void stop_ai_async_jobs(std::string_view ai_name);
@@ -303,10 +305,12 @@ public:
     [[nodiscard]] const std::string& roster_org() const noexcept { return roster_org_; }
 
     // Credential issued for one seat at driver spawn. Presenting it authenticates that
-    // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
+    // seat. child is the spawn flag stored on the credential. An unknown credential is
+    // nobody: it does not fall back to the owner or to admin. Neither field is read from JSON.
     [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
 
-    [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
+    [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential,
+                                                                 bool child = false);
     [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
     [[nodiscard]] std::string handle_driver_rpc_async(std::string_view credential, std::string_view request_json,
@@ -345,7 +349,15 @@ private:
     bool open_ = false;
     std::string server_guid_;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
-                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+                                               bool credential_child = false);
+    [[nodiscard]] std::string handle_rpc_async_transport(const std::string& caller_ai, std::string_view request_json,
+                                                         AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+                                                         bool credential_child);
+    [[nodiscard]] std::string finish_rpc_reply(std::string reply);
+    [[nodiscard]] bool driver_credential_principal(std::string_view credential, std::string& seat,
+                                                   bool& is_child) const;
+    [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -419,8 +431,15 @@ private:
     std::string roster_owner_;
     std::string roster_org_;
     std::string roster_admin_;
-    std::map<std::string, std::string> driver_credentials_;
+    struct DriverCredential {
+        std::string seat;
+        bool is_child = false;
+    };
+    std::map<std::string, DriverCredential> driver_credentials_;
     mutable std::mutex driver_cred_mu_;
+    // connection_id -> child accept. Not folded into AsyncConnectionTag equality.
+    std::map<std::uint64_t, bool> async_conn_child_;
+    mutable std::mutex async_conn_child_mu_;
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;

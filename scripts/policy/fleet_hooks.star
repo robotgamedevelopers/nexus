@@ -16,6 +16,17 @@ def decide_fleet_play(context):
         return {"allowed": True, "capability": "fleet.run"}
     return {"allowed": False, "reason": "FLEET REFUSED: unknown fleet verb '" + verb + "'"}
 
+def decide_fleet_secrets(context):
+    # nexus_fleet secrets is secrets.exec. is_child is the connection, not the request.
+    secrets = context.get("secrets", [])
+    if type(secrets) != "list" or len(secrets) == 0:
+        return {"allowed": True, "capability": "fleet.read"}
+    is_admin = bool(context.get("is_admin", False))
+    is_child = bool(context.get("is_child", False))
+    if not is_admin or is_child:
+        return {"allowed": False, "reason": "v2-secrets-exec-scope: nexus_secrets exec requires non-child admin seat; use brokered tools"}
+    return {"allowed": True, "capability": "secrets.exec"}
+
 def decide_reserve_grant(context):
     slots = int(context.get("slots", 1))
     capacity = int(context.get("capacity", 8))
@@ -48,3 +59,11 @@ def test_fleet_hooks_policy():
     g = decide_reserve_grant({"slots": 2, "capacity": 8, "exclusive": True, "is_child": False, "minutes": 60})
     if not g["allowed"] or g["slots"] != 8:
         fail("admin exclusive reserve should take full capacity")
+    if decide_fleet_secrets({"secrets": ["API_KEY"], "is_admin": True, "is_child": True})["allowed"]:
+        fail("child admin fleet secrets must refuse")
+    if decide_fleet_secrets({"secrets": ["API_KEY"], "is_admin": False, "is_child": False})["allowed"]:
+        fail("non-admin fleet secrets must refuse")
+    if not decide_fleet_secrets({"secrets": ["API_KEY"], "is_admin": True, "is_child": False})["allowed"]:
+        fail("non-child admin fleet secrets must allow")
+    if not decide_fleet_secrets({"secrets": [], "is_admin": True, "is_child": True})["allowed"]:
+        fail("empty secrets list is not secrets.exec")

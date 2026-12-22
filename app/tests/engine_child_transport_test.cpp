@@ -1,0 +1,130 @@
+// Engine JSON-RPC binds is_child from the accepted connection or the driver
+// credential. The request body cannot set it. An admin child is refused
+// nexus_secrets exec and nexus_fleet secrets; a non-child admin still reaches the runner.
+#include "app/engine/engine.h"
+#include "core/platform/platform.h"
+#include "tests/check.h"
+
+#include <string>
+
+namespace engine = nexus::app::engine;
+namespace platform = nexus::core::platform;
+
+namespace {
+
+int next_id = 1;
+
+std::string rpc(const std::string& tool, const std::string& arguments, const std::string& extra_root = {}) {
+    const int id = next_id++;
+    return std::string("{\"jsonrpc\":\"2.0\",\"id\":") + std::to_string(id) + extra_root +
+           ",\"method\":\"tools/call\",\"params\":{\"name\":\"" + tool +
+           "\",\"arguments\":" + arguments + "}}";
+}
+
+bool scope_refused(const std::string& reply) {
+    return reply.find("v2-secrets-exec-scope") != std::string::npos;
+}
+
+bool reached_runner(const std::string& reply) {
+    if (scope_refused(reply)) return false;
+    return reply.find("SECRETS EXEC ERROR") != std::string::npos ||
+           reply.find("NOVA BRIDGE ERROR") != std::string::npos;
+}
+
+}  // namespace
+
+int main() {
+    const std::string dir = "child-transport-state";
+    (void)platform::remove_tree(dir);
+    CHECK(platform::durable_make_directory(dir).ok());
+    CHECK(platform::durable_make_directory(dir + "/nexus-config").ok());
+    const std::string accounts =
+        "{\"version\":3,\"owner\":\"pat\",\"workspace_org\":\"pat-org\","
+        "\"accounts\":[{\"name\":\"pat-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+    const std::string ais =
+        "{\"version\":2,\"ais\":["
+        "{\"name\":\"ada\",\"accounts\":[\"pat-work\"],\"admin\":false},"
+        "{\"name\":\"quinn\",\"accounts\":[\"pat-work\"],\"admin\":true}]}";
+    CHECK(platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok());
+    CHECK(platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok());
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir;
+    cfg.repo_root = NEXUS_REPO_ROOT;
+    cfg.async_jobs_manual_executor = true;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+    CHECK(eng.seat_is_admin("quinn"));
+    CHECK(!eng.seat_is_admin("ada"));
+
+    const std::string exec_args =
+        R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","x"]})";
+    const std::string fleet_args = R"({"action":"help","secrets":["API_KEY_DEMO"]})";
+    const std::string fleet_plain = R"({"action":"help"})";
+
+    const auto child = eng.open_async_connection(11, true);
+    const auto plain = eng.open_async_connection(12, false);
+
+    const std::string child_exec = eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), child, {});
+    const std::string child_fleet = eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), child, {});
+    CHECK(scope_refused(child_exec));
+    CHECK(scope_refused(child_fleet));
+    CHECK(child_exec.find("SECRETS EXEC ERROR") == std::string::npos);
+    CHECK(child_fleet.find("NOVA BRIDGE ERROR") == std::string::npos);
+
+    // A fleet call that names no secrets is not the secrets.exec gate.
+    const std::string child_plain = eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_plain), child, {});
+    CHECK(reached_runner(child_plain));
+
+    // A false is_child in the JSON body does not clear the accepted connection.
+    const std::string child_json =
+        eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args, ",\"is_child\":false"), child, {});
+    CHECK(scope_refused(child_json));
+
+    const std::string spoof_args =
+        R"({"action":"exec","only":["API_KEY_DEMO"],"command":["/bin/echo","x"],"is_child":false})";
+    const std::string spoof = eng.handle_rpc_async("quinn", rpc("nexus_secrets", spoof_args), child, {});
+    CHECK(spoof.find("SEC REFUSED") != std::string::npos);
+    CHECK(!reached_runner(spoof));
+
+    const std::string admin_exec = eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), plain, {});
+    const std::string admin_fleet = eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), plain, {});
+    CHECK(reached_runner(admin_exec));
+    CHECK(reached_runner(admin_fleet));
+
+    // A true is_child in the JSON body does not mark the connection.
+    const std::string admin_json =
+        eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args, ",\"is_child\":true"), plain, {});
+    CHECK(reached_runner(admin_json));
+
+    const std::string params_spoof =
+        std::string(R"({"jsonrpc":"2.0","id":)") + std::to_string(next_id++) +
+        R"(,"method":"tools/call","params":{"name":"nexus_secrets","is_child":true,"arguments":)" +
+        exec_args + "}}";
+    const std::string params_reply = eng.handle_rpc_async("quinn", params_spoof, plain, {});
+    CHECK(params_reply.find("SEC REFUSED") != std::string::npos);
+    CHECK(!reached_runner(params_reply));
+    CHECK(reached_runner(eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), plain, {})));
+
+    const auto reopened = eng.open_async_connection(11, false);
+    CHECK(reached_runner(eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), reopened, {})));
+
+    // The default connection is the non-child engine path.
+    CHECK(reached_runner(eng.handle_rpc("quinn", rpc("nexus_secrets", exec_args))));
+
+    std::string child_cred;
+    CHECK(eng.issue_driver_credential("quinn", child_cred, true).ok());
+    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
+    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_fleet", fleet_args))));
+    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args, ",\"is_child\":false"))));
+
+    std::string admin_cred;
+    CHECK(eng.issue_driver_credential("quinn", admin_cred, false).ok());
+    CHECK(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args)).find("unknown driver credential") !=
+          std::string::npos);
+    CHECK(reached_runner(eng.handle_driver_rpc(admin_cred, rpc("nexus_secrets", exec_args))));
+    CHECK(reached_runner(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args))));
+    CHECK(reached_runner(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args, ",\"is_child\":true"))));
+
+    return check::finish("engine_child_transport");
+}

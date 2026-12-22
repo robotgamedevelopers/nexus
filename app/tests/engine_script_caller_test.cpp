@@ -666,6 +666,7 @@ int main() {
                  {"scripts/policy/housekeeping.star", "plan_housekeeping"},
                  {"scripts/policy/fleet_hooks.star", "decide_fleet_play"},
                  {"scripts/policy/fleet_hooks.star", "decide_reserve_grant"},
+                 {"scripts/policy/fleet_hooks.star", "decide_fleet_secrets"},
              }) {
             CHECK(engine_refused(rpc_starlark(eng, "rowan", pmod, pfn, "[{}]")));
             CHECK(engine_refused(mcp_game_call(eng, "rowan", pmod, pfn, "[{}]")));
