@@ -80,8 +80,10 @@ public:
         std::function<void(const std::string& harness, const Note& line)> log;
     };
 
-    // `keep_dir`: where copies are kept (each harness under keep_dir/<harness>, as v1's harness-keep).
-    Service(Hooks hooks, std::string keep_dir, Engine engine = Engine());
+    // `keep_dir`: where copies are kept (each harness under keep_dir/<harness>, as v1's harness-keep). `server_dir`:
+    // where nexus places its own copies (harness_binaries()); a program there is updated as nexus placed it
+    // (own_copy()); empty: none is.
+    Service(Hooks hooks, std::string keep_dir, std::string server_dir = {}, Engine engine = Engine());
 
     // Reads the book (on the loop, once, before any tick). False with why when it is there and does not read: the
     // service then takes no step until a later open() reads it.
@@ -113,8 +115,10 @@ private:
     void say(const std::string& harness, const Note& n) const;
     bool save_book(const std::string& harness);
 
+    Updater updater_for(const std::string& harness, const Probe& p) const;
     Hooks hooks_;
     std::string keep_dir_;
+    std::string server_dir_;
     Engine engine_;
     std::thread::id loop_;
     bool opened_ = false;

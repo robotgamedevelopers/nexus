@@ -184,7 +184,7 @@ struct Rig {
             return true;
         };
         h.log = [this](const std::string& harness, const Note& n) { said.emplace_back(harness, n); };
-        svc = std::make_unique<Service>(std::move(h), "/keep", Engine(table()));
+        svc = std::make_unique<Service>(std::move(h), "/keep", std::string(), Engine(table()));
     }
     // Runs the oldest job's work off this thread, then its done here (the loop).
     bool run() {

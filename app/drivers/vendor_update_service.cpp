@@ -30,8 +30,15 @@ struct Service::Job {
     Result result;
 };
 
-Service::Service(Hooks hooks, std::string keep_dir, Engine engine)
-    : hooks_(std::move(hooks)), keep_dir_(std::move(keep_dir)), engine_(std::move(engine)) {}
+Service::Service(Hooks hooks, std::string keep_dir, std::string server_dir, Engine engine)
+    : hooks_(std::move(hooks)), keep_dir_(std::move(keep_dir)), server_dir_(std::move(server_dir)),
+      engine_(std::move(engine)) {}
+
+// The table's updater, or nexus's own fetch for a program it placed itself (v1's ownCopy).
+Updater Service::updater_for(const std::string& harness, const Probe& p) const {
+    const Updater& u = *engine_.updater(harness);
+    return server_dir_.empty() || p.real.empty() ? u : own_copy(u, p.real, server_dir_);
+}
 
 bool Service::open(Note* why) {
     loop_ = std::this_thread::get_id();
@@ -112,7 +119,7 @@ void Service::tick(std::uint64_t now, const std::vector<InUse>& in_use, const Po
             return;
         }
         const Probe& p = pit->second;
-        say(u.harness, engine_.use(u.harness, u.program, p.linked));
+        say(u.harness, engine_.use(u.harness, u.program, p.linked, updater_for(u.harness, p).places));
         const Book* b = engine_.book(u.harness);
         if (b == nullptr) continue;
         if (b->phase == Phase::Waiting && !p.version.empty() && p.version != b->installed) {
@@ -175,14 +182,15 @@ void Service::submit_probe(const InUse& u) {
 void Service::submit_step(const InUse& u, const Step& s, std::uint64_t now) {
     const std::string h = u.harness;
     const Probe p = probes_[h];
-    const Updater up = *engine_.updater(h);
+    const Updater up = updater_for(h, p);
     Book* b = engine_.book(h);
     const bool changes = s.kind == StepKind::Update || s.kind == StepKind::Recover;
     if (s.kind == StepKind::Update) {
-        if (p.version == b->from) engine_.begin_step(h, p.kept.unit, p.kept.program);
+        if (p.version == b->from) engine_.begin_step(h, p.kept.unit, p.kept.program, p.kept.was);
         // Beside, through the link its updater switches: starts run the file the program resolved to, which the
-        // install never writes. Else (in place, or no link to switch) they are held until the step ends.
-        if (up.beside && p.linked && !p.real.empty()) pinned_[h] = p.real;
+        // install never writes. Else (in place, or no link to switch: nexus's own copy that is itself the file is
+        // made a link to the version placed, so its name would run that one) they are held until the step ends.
+        if (up.beside && p.linked && !p.real.empty() && p.real != u.program) pinned_[h] = p.real;
         else held_.insert(h);
     } else if (s.kind == StepKind::Recover) {
         if (!p.pin.empty()) pinned_[h] = p.pin;
@@ -216,10 +224,11 @@ void Service::submit_step(const InUse& u, const Step& s, std::uint64_t now) {
     const std::string keep = keep_dir_ + "/" + h;
     const std::set<std::string> refused = b->refused;
     const std::string kept_unit = b->kept_unit;
+    const std::string kept_was = b->kept_was;
     const std::thread::id loop = loop_;
     auto ports_of = hooks_.ports;
     const std::vector<std::string> ais = u.ais;
-    auto work = [job, up, target, keep, refused, kept_unit, loop, ports_of, ais]() {
+    auto work = [job, up, target, keep, refused, kept_unit, kept_was, loop, ports_of, ais]() {
         if (std::this_thread::get_id() == loop) {
             job->on_loop = true;
             return;
@@ -229,7 +238,9 @@ void Service::submit_step(const InUse& u, const Step& s, std::uint64_t now) {
             case StepKind::Look: job->checked = look(job->program, ports); break;
             case StepKind::Check: job->checked = check(up, job->program, ports); break;
             case StepKind::Update: job->result = update(up, job->program, target, keep, refused, ports); break;
-            case StepKind::Recover: job->result = recover(job->program, target, kept_unit, keep, ports); break;
+            case StepKind::Recover:
+                job->result = recover(job->program, target, kept_unit, keep, ports, kept_was);
+                break;
         }
         job->ok = true;
     };

@@ -3,6 +3,7 @@
 #include "app/engine/vendor_updates.h"
 
 #include "app/drivers/sessions.h"
+#include "app/drivers/vendor_fetch.h"
 #include "app/starlark/json_lite.h"
 #include "app/starlark/starlark.h"
 #include "app/store/store.h"
@@ -100,6 +101,36 @@ VendorUpdates::VendorUpdates(Config cfg) : cfg_(std::move(cfg)) {
             }
             return true;
         };
+        // nexus's own copy (vendor_fetch.h): the release and the archive through the same walled curl.
+        p.fetch = vu::fetch_port(vu::harness_binaries(cfg_.state_dir),
+                                 [this, seat](const std::string& url, std::size_t limit, std::string* body, vu::Note* why) {
+                                     const vu::Run r = run_as(seat, {"/usr/bin/curl", "-fsSL", "--max-time",
+                                                                     std::to_string(vu::kFetchSeconds), url},
+                                                              vu::kFetchSeconds);
+                                     if (r.end != vu::Run::End::Exited || r.code != 0) {
+                                         static const std::map<vu::Run::End, std::string> ends = {
+                                             {vu::Run::End::Exited, "exited"},
+                                             {vu::Run::End::Signaled, "signaled"},
+                                             {vu::Run::End::NotFound, "not-found"},
+                                             {vu::Run::End::NotStarted, "not-started"},
+                                             {vu::Run::End::TimedOut, "timed-out"}};
+                                         why->kind = "command";
+                                         why->fields["command"] = "/usr/bin/curl -fsSL " + url;
+                                         why->fields["end"] = ends.at(r.end);
+                                         why->fields["code"] = std::to_string(r.code);
+                                         why->fields["seconds"] = std::to_string(vu::kFetchSeconds);
+                                         why->fields["said"] = r.err.substr(0, r.err.find('\n'));
+                                         return false;
+                                     }
+                                     if (r.out.size() > limit) {
+                                         why->kind = "fetch-too-large";
+                                         why->fields["url"] = url;
+                                         why->fields["limit"] = std::to_string(limit);
+                                         return false;
+                                     }
+                                     *body = r.out;
+                                     return true;
+                                 });
         (void)harness;
         return p;
     };
@@ -135,7 +166,7 @@ VendorUpdates::VendorUpdates(Config cfg) : cfg_(std::move(cfg)) {
         return true;
     };
     h.log = [this](const std::string& harness, const vu::Note& n) { log(harness, n); };
-    service_ = std::make_unique<vu::Service>(std::move(h), cfg_.state_dir + "/harness-keep");
+    service_ = std::make_unique<vu::Service>(std::move(h), cfg_.state_dir + "/harness-keep", cfg_.state_dir);
 }
 
 VendorUpdates::~VendorUpdates() { close(); }
