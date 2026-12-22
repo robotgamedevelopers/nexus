@@ -1110,7 +1110,11 @@ BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonVal
     PolicyQuery pq{caller, "nexus_session_open", "open", name, true, args};
     const PolicyDecision dec = policy.evaluate(pq);
     if (!dec.allowed) return make_refusal("open", name, dec.capability, dec.domain, dec.key_names, dec.reason);
-    if (session_host == nullptr) return make_refusal("open", name, dec.capability, dec.domain, {}, "refused: session manager host unavailable");
+    // The server leaves session_host null, so an old client reaches this refusal. Only the person creates sessions.
+    if (session_host == nullptr) {
+        return make_refusal("open", name, dec.capability, dec.domain, {},
+                            "refused: only the person creates sessions");
+    }
 
     SessionOpenRequest req;
     req.ai = caller.ai_name;

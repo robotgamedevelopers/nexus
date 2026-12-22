@@ -239,8 +239,8 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     JsonValue list_doc;
     CHECK(parse_json(list_r, list_doc, why));
     const JsonValue* tools = list_doc.find("result")->find("tools");
-    CHECK(tools && tools->is_array() && tools->array_val.size() == 22);
-    CHECK(build_broker_tool_registry(false).size() == 11);
+    CHECK(tools && tools->is_array() && tools->array_val.size() == 21);
+    CHECK(build_broker_tool_registry(false).size() == 10);
 
     // Stringified JSON Arguments rough edge (re-fc59146b) works cleanly!
     const std::string stringified_call =
@@ -657,17 +657,36 @@ void test_r241_nexus_secrets_live_vault_prompt() {
 }
 
 void test_r242_nexus_session_open() {
+    // The name stays callable for an old client, and the list no longer offers it. With no session host, which is
+    // how the server is built, the call is refused and says the person creates sessions.
+    {
+        BrokerConfig bare;
+        bare.directory = sample_directory();
+        McpServer unadvertised(std::move(bare));
+        CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "sess-main", false, {}, {}, "glenn-acct"};
+        const std::string bare_list = unadvertised.handle_json(
+            emma, R"({"jsonrpc":"2.0","id":197,"method":"tools/list"})");
+        CHECK(bare_list.find("nexus_session_open") == std::string::npos);
+        bool bare_err = false;
+        const std::string bare_text = extract_text(
+            call_tool_json(unadvertised, emma, 198, "nexus_session_open",
+                           R"({"name":"hydrogen pro","brief":"Monitor tank telemetry quietly."})"),
+            bare_err);
+        CHECK(bare_err);
+        CHECK(bare_text.find("only the person creates sessions") != std::string::npos);
+    }
+
     RecordingSessionHost sess_host;
     BrokerConfig cfg;
     cfg.directory = sample_directory();
     cfg.session_host = &sess_host;
     McpServer srv(std::move(cfg));
 
-    // Verify tool is advertised cleanly in tools/list.
+    // A host injected by a test does not put the tool back on the list.
     const std::string list_resp = srv.handle_json(
         CallerContext{"emma", "glenn", "mas-bandwidth", false, "sess-main", false, {}, {}, ""},
         R"({"jsonrpc":"2.0","id":200,"method":"tools/list"})");
-    CHECK(list_resp.find("nexus_session_open") != std::string::npos);
+    CHECK(list_resp.find("nexus_session_open") == std::string::npos);
 
     CallerContext non_admin{"emma", "glenn", "robotgamedevelopers", false, "sess-main", false, {}, {}, "glenn-acct"};
     bool is_err = false;
