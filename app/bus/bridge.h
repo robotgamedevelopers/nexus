@@ -12,9 +12,12 @@
 //   NotSent  refused before anything was appended (the outside bus down, nova-bus refused): pending again, tried
 //            after a backoff, so the outside bus being down for a long time only keeps messages pending;
 //   Unknown  cut before its answer, appended or not: settled as unknown, never sent again; the sending AI is told,
-//            in v1's words, that it may or may not have reached its addressee (tell).
-// A message still marked sending when v2 starts (a crash between the mark and its answer) is unknown too (recover):
-// never resent blindly. Settled keys are kept for settled_kept_ms, then forgotten.
+//            in v1's words, that it may or may not have reached its addressee (tell);
+//   Refused  nova-bus refused it for good, or it could not be run (nova_bus.h sort_nova_bus_send): settled as not
+//            sent, never retried, and the sending AI is told why, in v1's words.
+// A message still marked sending that no attempt of this image runs (a crash between the mark and its answer, or a
+// finish whose save failed) is unknown too (recover, at start and on every tick): never resent blindly. Settled keys
+// are kept for settled_kept_ms, then forgotten.
 //
 // In (the outside to v2). The outside bus delivers a message on one of v2's inboxes until v2 acknowledges it
 // (nova-bus hook --exec: exit 0 is the delivery; v1 src/server/bus_listener.h). receive applies it through
@@ -58,7 +61,8 @@ enum class OutboxStage : std::uint8_t {
     Pending = 0,  // waiting for an attempt
     Sending = 1,  // handed to the transport (durable before it is)
     Relayed = 2,  // the transport took it
-    Unknown = 3   // an attempt ended without an answer: never sent again
+    Unknown = 3,  // an attempt ended without an answer: never sent again
+    NotSent = 4   // refused for good: never sent
 };
 
 struct OutboxEntry {
@@ -68,8 +72,9 @@ struct OutboxEntry {
     std::uint64_t failed_attempts = 0;  // attempts ended NotSent
     std::uint64_t next_attempt_ms = 0;  // Pending: not handed to the transport before this time
     std::uint64_t settled_at_ms = 0;    // Relayed, Unknown: when
-    bool told = false;                  // Unknown: the sending AI was told
-    std::string detail;                 // why the last attempt ended as it did (Unknown: how it was cut)
+    bool told = false;                  // Unknown, NotSent: the sending AI was told (or there is none left to tell)
+    std::string detail;                 // Relayed: the outside bus's id for it; Unknown: how it was cut; NotSent,
+                                        // Pending: why it was refused
 };
 
 // The bridge's durable record: every key it holds, by key.
@@ -79,8 +84,9 @@ struct BridgeState {
 
 enum class RelayOutcome : std::uint8_t {
     Relayed = 0,  // the transport took the message (nova-bus send exited 0)
-    NotSent = 1,  // refused before anything was appended
-    Unknown = 2   // cut before its answer: it may or may not have been appended
+    NotSent = 1,  // refused before anything was appended, for now (the transport could not start it): tried again
+    Unknown = 2,  // cut before its answer: it may or may not have been appended
+    Refused = 3   // refused for good (nova-bus refused it, or it could not be run): never tried again
 };
 
 // One message the outside bus delivered on one of v2's inboxes.
@@ -140,13 +146,16 @@ public:
     // The pending messages due by now_ms, each marked sending in the store before it is returned. Empty when the
     // mark could not be written: nothing is handed to the transport that the store does not say is being sent.
     std::vector<OutboundMail> take_due(std::uint64_t now_ms);
-    // Ends the attempt take_due started for key. how: Unknown's cause, in the words the AI is told ("it ran past
-    // 15 s"). Refused not_in_flight for a key no attempt of this bridge runs.
+    // Ends the attempt take_due started for key. how: Relayed's outside bus id; Unknown's cause ("it ran past 15 s")
+    // or Refused's, in the words the AI is told. Refused not_in_flight for a key no attempt of this bridge runs.
     Status finish(const std::string& key, RelayOutcome outcome, std::uint64_t now_ms, std::string how = {});
-    // At start: every message the store says is sending, which no attempt of this image runs (the last image ended
-    // between its mark and its answer), is settled unknown, never resent.
+    // At start and on every tick: every message the store says is sending, which no attempt of this image runs (the
+    // last image ended between its mark and its answer, or a finish could not save its answer), is settled unknown,
+    // never resent.
     Status recover(std::uint64_t now_ms);
-    // Tells each sending AI of its messages that ended unknown and were not yet told; the count told.
+    // Tells each sending AI of its messages that ended unknown or not sent and were not yet told; the count told. A
+    // sender no longer on the bus (removed: the notice is refused unknown_ai) has no one to tell: marked told, so its
+    // key ages out.
     std::size_t tell(std::uint64_t now_ms);
     // The earliest next attempt among pending messages; false when there is none.
     bool next_due(std::uint64_t& at_ms) const;
@@ -164,6 +173,8 @@ public:
     // What the sending AI is told of a message that ended unknown (v1 src/server/bus_relay.cpp outcome).
     static std::string unknown_subject(const OutboundMail& mail);
     static std::string unknown_body(const OutboundMail& mail, std::string_view how);
+    static std::string not_sent_subject(const OutboundMail& mail);
+    static std::string not_sent_body(const OutboundMail& mail, std::string_view cause);
 
     void set_fault_for_test(BridgeFault fault);
 

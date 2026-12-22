@@ -76,6 +76,13 @@ target_compile_options(app_bus_bridge_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_bridge_test COMMAND app_bus_bridge_test)
 set_tests_properties(app_bus_bridge_test PROPERTIES LABELS unit TIMEOUT 30)
 
+# The transport's half that runs nothing (nova_bus.h): v1's nova-bus send command and its sorting of the result.
+add_executable(app_bus_nova_bus_test nova_bus_test.cpp)
+target_link_libraries(app_bus_nova_bus_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_nova_bus_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_nova_bus_test COMMAND app_bus_nova_bus_test)
+set_tests_properties(app_bus_nova_bus_test PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(app_bus_bridge_walk bridge_walk.cpp walk.h)
 target_link_libraries(app_bus_bridge_walk PRIVATE nexus_app_bus)
 target_compile_options(app_bus_bridge_walk PRIVATE ${app_bus_warnings})

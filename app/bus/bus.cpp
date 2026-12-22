@@ -1,4 +1,5 @@
 #include "bus.h"
+#include "nova_bus.h"
 
 #include "common/stop_rule.h"
 
@@ -964,7 +965,9 @@ SendReceipt BusEngine::send_shown(const SendRequest& req, std::string_view shown
         rc.stage = MessageStage::Queued;
         rc.outside_bridge = true;
         rc.resolved_address = pending_outside_endpoint;
-        rc.status_line = "QUEUED " + utc_time(now_ms) + ": relayed to outside endpoint " + pending_outside_endpoint;
+        // Queued, not relayed: the bridge has it in its outbox; it is relayed (or its sender told why not) later.
+        rc.status_line = "QUEUED " + utc_time(now_ms) + ": waiting to be sent on the message bus to " +
+                         pending_outside_endpoint;
         return rc;
     }
     if (opts_.auto_dispatch && auto_dispatch_sid != 0) {
@@ -988,6 +991,12 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
     }
     if (req.upstream_id.empty()) {
         return fail(Status::Refused("missing_upstream_id", "bridge message missing upstream_id", "supply upstream id"));
+    }
+    // The sender's name is printed outside its marks ("Nexus message from <name>"): only a name the outside bus can
+    // hold (v1 src/sync/bus_peer.h busPeerName); one with '/' is never an AI outside nexus (v1 BusInbox::receive).
+    if (!bus_peer_name(req.sender_name)) {
+        return fail(Status::Refused("bad_sender", "bridge message sender is not an outside bus name",
+                                    "an outside bus name is 1 to 128 of A-Z a-z 0-9 . _ -"));
     }
 
     const std::uint64_t now_ms = clock_.now_ms();
@@ -1037,11 +1046,7 @@ SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
     // "In reply to: <id>", as v1 shows an outside reply (src/sync/bus_envelope.cpp busPrompt), and only in the shape
     // of an outside bus id (v1 src/sync/hub.cpp busId: digits, one inner '-'; at most 64 bytes), since it stands
     // outside the sender's marks.
-    const std::string& re = req.reply_to;
-    const std::size_t dash = re.find('-');
-    const bool bus_id = !re.empty() && re.size() <= 64 && re.find_first_not_of("0123456789-") == std::string::npos &&
-                        dash != std::string::npos && dash == re.rfind('-') && re.front() != '-' && re.back() != '-';
-    return send_shown(sreq, bus_id ? std::string_view(re) : std::string_view{});
+    return send_shown(sreq, outside_bus_id(req.reply_to) ? std::string_view(req.reply_to) : std::string_view{});
 }
 
 Status BusEngine::notice(std::string_view to_ai, std::string_view subject, std::string_view body) {

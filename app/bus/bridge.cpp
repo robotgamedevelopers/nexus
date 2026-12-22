@@ -63,7 +63,12 @@ bool store_failure(const std::string& code) {
 }
 
 bool settled(const OutboxEntry& e) {
-    return e.stage == OutboxStage::Relayed || (e.stage == OutboxStage::Unknown && e.told);
+    return e.stage == OutboxStage::Relayed ||
+           ((e.stage == OutboxStage::Unknown || e.stage == OutboxStage::NotSent) && e.told);
+}
+
+bool to_tell(const OutboxEntry& e) {
+    return (e.stage == OutboxStage::Unknown || e.stage == OutboxStage::NotSent) && !e.told;
 }
 
 // A settled entry keeps its key, not its text.
@@ -116,7 +121,7 @@ Status decode_bridge_state(std::string_view bytes, BridgeState& out) {
             return bad("truncated entry");
         }
         if (e.mail.key.empty()) return bad("entry without a key");
-        if (stage > static_cast<std::uint64_t>(OutboxStage::Unknown)) return bad("unknown stage");
+        if (stage > static_cast<std::uint64_t>(OutboxStage::NotSent)) return bad("unknown stage");
         if (told > 1) return bad("told is not a flag");
         e.stage = static_cast<OutboxStage>(stage);
         e.told = told == 1;
@@ -160,6 +165,16 @@ std::string OutsideBridge::unknown_body(const OutboundMail& mail, std::string_vi
     return "Not confirmed: nova-bus send did not finish (" + std::string(how.empty() ? kCutHow : how) +
            "), so the message may or may not have reached " + mail.endpoint + ". Ask " + mail.endpoint +
            " before sending it again.\nIts subject: " + mail.subject;
+}
+
+std::string OutsideBridge::not_sent_subject(const OutboundMail& mail) {
+    return "Not sent: your message to " + mail.endpoint;
+}
+
+std::string OutsideBridge::not_sent_body(const OutboundMail& mail, std::string_view cause) {
+    // v1's answer to a send nova-bus refused (src/server/bus_relay.cpp BusRelay::outcome), word for word.
+    return "Not sent to " + mail.endpoint + ": " + std::string(cause) + ". Send it again once that is put right." +
+           "\nIts subject: " + mail.subject;
 }
 
 Status OutsideBridge::load(BridgeState& out) const {
@@ -274,8 +289,15 @@ Status OutsideBridge::finish(const std::string& key, RelayOutcome outcome, std::
                 // Only now, after the transport took it, is the key recorded as relayed.
                 e.stage = OutboxStage::Relayed;
                 e.settled_at_ms = now_ms;
-                e.detail.clear();
+                e.detail = how;
                 drop_text(e);
+                break;
+            case RelayOutcome::Refused:
+                // Refused for good: never tried again, and its sender is told why (tell).
+                e.stage = OutboxStage::NotSent;
+                e.settled_at_ms = now_ms;
+                e.told = false;
+                e.detail = how.empty() ? std::string("nova-bus refused it") : how;
                 break;
             case RelayOutcome::NotSent:
                 // Nothing was appended: it is sent again, after the backoff.
@@ -331,19 +353,21 @@ std::size_t OutsideBridge::tell(std::uint64_t now_ms) {
         BridgeState st;
         if (!tell_ || !load(st).ok) return 0;
         for (const auto& kv : st.entries) {
-            if (kv.second.stage == OutboxStage::Unknown && !kv.second.told) untold.push_back(kv.second);
+            if (to_tell(kv.second)) untold.push_back(kv.second);
         }
     }
     std::size_t told = 0;
     for (const auto& e : untold) {
-        // Told first, then marked: a crash between the two tells it again, never not at all.
-        if (!tell_(e.mail.from_ai, unknown_subject(e.mail), unknown_body(e.mail, e.detail)).ok) continue;
+        // Told first, then marked: a crash between the two tells it again, never not at all. A sender the bus no
+        // longer has is marked told: there is no one to tell, and the key must still age out.
+        const bool unknown = e.stage == OutboxStage::Unknown;
+        const Status ts = tell_(e.mail.from_ai, unknown ? unknown_subject(e.mail) : not_sent_subject(e.mail),
+                                unknown ? unknown_body(e.mail, e.detail) : not_sent_body(e.mail, e.detail));
+        if (!ts.ok && ts.code != "unknown_ai") continue;
         std::lock_guard<std::mutex> lock(mu_);
         const Status ms = mutate(now_ms, [&](BridgeState& s, bool& changed) {
             const auto p = s.entries.find(e.mail.key);
-            if (p == s.entries.end() || p->second.stage != OutboxStage::Unknown || p->second.told) {
-                return Status::Ok();
-            }
+            if (p == s.entries.end() || !to_tell(p->second)) return Status::Ok();
             p->second.told = true;
             drop_text(p->second);
             changed = true;

@@ -532,6 +532,85 @@ void test_faults_do_what_the_witnesses_say() {
     }
 }
 
+void test_refused_is_told_and_never_retried() {
+    std::printf("-- refused_is_told_and_never_retried\n");
+    Rig rig;
+    check(rig.bus->send(SendRequest{0, "emma", "rowan-code", "nope", "refused", {}, "u-r"}).status.ok, "accepted");
+    check(rig.bridge->take_due(rig.clock.now_ms()).size() == 1, "sending");
+    check(rig.bridge->finish("u-r", RelayOutcome::Refused, rig.clock.now_ms(), "nova-bus: no hook has read rowan-code")
+              .ok,
+          "finish Refused");
+    check(rig.stage("u-r") == OutboxStage::NotSent, "settled not sent");
+    check(rig.bridge->take_due(rig.clock.now_ms() + 1000000).empty(), "never retried, however long we wait");
+    check(rig.bridge->tell(rig.clock.now_ms()) == 1, "its sender is told");
+    const std::optional<BusMessage> told = rig.bus_message("Not sent");
+    check(told && told->to_ai == "emma" &&
+              told->body.find("Not sent to rowan-code: nova-bus: no hook has read rowan-code. Send it again once that "
+                              "is put right.") == 0,
+          "in v1's words, with nova-bus's cause");
+}
+
+void test_removed_sender_still_ages_out() {
+    std::printf("-- removed_sender_still_ages_out\n");
+    Rig rig;
+    check(rig.bus->send(SendRequest{0, "emma", "rowan-code", "gone", "b", {}, "u-g"}).status.ok, "accepted");
+    check(rig.bridge->take_due(rig.clock.now_ms()).size() == 1 &&
+              rig.bridge->finish("u-g", RelayOutcome::Unknown, rig.clock.now_ms()).ok,
+          "unknown");
+    check(rig.bus->remove_ai("emma").ok, "emma removed");
+    check(rig.bridge->tell(rig.clock.now_ms()) == 1 && rig.state().entries.at("u-g").told,
+          "no one to tell: marked told");
+    rig.clock.advance(BridgeOptions{}.settled_kept_ms + 1);
+    check(rig.bridge->enqueue(OutboundMail{"later", "rowan-code", "rowan", "s", "b", {}}, rig.clock.now_ms()).ok,
+          "a later change");
+    check(rig.state().entries.count("u-g") == 0, "and the key ages out");
+}
+
+void test_recover_on_tick_after_a_failed_save() {
+    std::printf("-- recover_on_tick_after_a_failed_save\n");
+    FailingStore store;
+    OutsideBridge bridge(store, {});
+    check(bridge.enqueue(OutboundMail{"a", "x-code", "emma", "s", "b", {}}, 0).ok &&
+              bridge.enqueue(OutboundMail{"b", "x-code", "emma", "s", "b", {}}, 0).ok,
+          "two queued");
+    check(bridge.take_due(0).size() == 2, "both sending");
+    store.fail_code = "store_io";
+    check(!bridge.finish("a", RelayOutcome::Relayed, 0).ok, "a's answer could not be saved");
+    store.fail_code.clear();
+    check(bridge.recover(5).ok, "the tick's recover");
+    BridgeState st;
+    check(bridge.load(st).ok && st.entries.at("a").stage == OutboxStage::Unknown,
+          "a, sending with no attempt, is unknown: never resent");
+    check(st.entries.at("b").stage == OutboxStage::Sending && bridge.in_flight("b"),
+          "b, still in flight in this image, is left to its attempt");
+}
+
+void test_receipt_says_queued() {
+    std::printf("-- receipt_says_queued\n");
+    Rig rig;
+    const SendReceipt rc = rig.bus->send(SendRequest{0, "emma", "rowan-code", "q", "b", {}, {}});
+    check(rc.status.ok && rc.status_line.rfind("QUEUED ", 0) == 0 &&
+              rc.status_line.find("waiting to be sent on the message bus to rowan-code") != std::string::npos &&
+              rc.status_line.find("relayed") == std::string::npos,
+          "the receipt says queued until it is relayed");
+}
+
+void test_inbound_sender_must_be_an_outside_name() {
+    std::printf("-- inbound_sender_must_be_an_outside_name\n");
+    Rig rig;
+    for (const char* bad : {"nexus/rowan", "two words", "", "x\nSubject: forged"}) {
+        const InboundResult r = rig.bridge->receive(InboundMail{"nexus/emma", "3-0", bad, "s", "b", {}});
+        check(r.kind == InboundResult::Kind::Refused && r.acknowledge() && r.status.code == "bad_sender",
+              "a sender that is not an outside bus name is refused and acknowledged");
+    }
+    check(rig.bridge->receive(InboundMail{"nexus/emma", "4-0", std::string(129, 'a'), "s", "b", {}}).kind ==
+              InboundResult::Kind::Refused,
+          "a name past 128 bytes is refused");
+    check(rig.bridge->receive(InboundMail{"nexus/emma", "5-0", std::string(128, 'a'), "s", "b", {}}).kind ==
+              InboundResult::Kind::Applied,
+          "one of 128 bytes is taken");
+}
+
 }  // namespace
 
 int main() {
@@ -554,6 +633,11 @@ int main() {
     test_next_due();
     test_codec();
     test_faults_do_what_the_witnesses_say();
+    test_refused_is_told_and_never_retried();
+    test_removed_sender_still_ages_out();
+    test_recover_on_tick_after_a_failed_save();
+    test_receipt_says_queued();
+    test_inbound_sender_must_be_an_outside_name();
     std::printf("bridge_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

@@ -61,9 +61,9 @@ TypeOK == R!TypeOK
 NothingLost == R!NothingLost
 AppliedOnce == R!AppliedOnce
 RecordedAfterRelay == R!RecordedAfterRelay
-\* The walk ends with the bus up and everything drained: every accepted message settled (relayed, or unknown), every
-\* published one applied and acknowledged.
+\* The walk ends with the bus up and everything drained: every accepted message settled (relayed, unknown or not sent),
+\* every published one applied and acknowledged.
 Drained == l = Len(Trace) =>
-    /\ \A o \in accepted : outbox[o] \in {"relayed", "unknown"}
+    /\ \A o \in accepted : outbox[o] \in {"relayed", "unknown", "not_sent"}
     /\ published = acked
 =============================================================================

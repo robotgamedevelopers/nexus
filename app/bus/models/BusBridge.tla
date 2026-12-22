@@ -13,9 +13,12 @@
 (* take_due marks it sending in the store before the transport has it    *)
 (* (as v1 notes a nonce before its send); finish ends the attempt:        *)
 (* Relayed records it relayed, only now; NotSent (nothing appended) makes *)
-(* it pending again; Unknown (cut, appended or not) settles it unknown,   *)
-(* never sent again, its sender told it may or may not have arrived. A    *)
-(* message still sending when v2 starts again (recover) is unknown too.   *)
+(* it pending again; Refused (nova-bus refused it for good) settles it    *)
+(* not sent, its sender told why; Unknown (cut, appended or not) settles  *)
+(* it unknown, never sent again, its sender told it may or may not have   *)
+(* arrived. An answer whose save fails leaves it sending; a message       *)
+(* sending that no attempt runs (after that, or a crash) is unknown too   *)
+(* (recover, at start and on every tick).                                  *)
 (* An attempt cut, or orphaned by a crash, may still append (a stray).     *)
 (*                                                                         *)
 (* In: the outside to v2. The outside bus delivers a message on one of   *)
@@ -62,7 +65,7 @@ ASSUME \A m1, m2 \in InMsgs : (m1 # m2) => (InboxOf[m1] # InboxOf[m2] \/ IdOf[m1
 DefaultInboxOf == [m \in InMsgs |-> IF m = 1 THEN "a" ELSE "b"]
 DefaultIdOf == [m \in InMsgs |-> 1]
 
-OutboxStates == {"none", "pending", "sending", "relayed", "unknown"}
+OutboxStates == {"none", "pending", "sending", "relayed", "unknown", "not_sent"}
 AttemptStates == {"idle", "started", "appended"}
 
 VARIABLES
@@ -179,6 +182,28 @@ Cut(o) ==
     /\ strays' = IF attempt[o] = "started" THEN strays \cup {o} ELSE strays
     /\ UNCHANGED <<accepted, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
 
+\* finish(Refused): nova-bus refused it for good (nothing appended): not sent, never retried, its sender told.
+Refuse(o) ==
+    /\ attempt[o] = "started"
+    /\ attempt' = [attempt EXCEPT ![o] = "idle"]
+    /\ outbox' = Ended(o, "not_sent")
+    /\ UNCHANGED <<accepted, strays, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
+
+\* The attempt ended but finish could not save its answer: the store still says sending, and no attempt runs. An
+\* attempt that had not appended may still append (its answer may have been a cut).
+LoseAnswer(o) ==
+    /\ attempt[o] \in {"started", "appended"}
+    /\ attempt' = [attempt EXCEPT ![o] = "idle"]
+    /\ strays' = IF attempt[o] = "started" THEN strays \cup {o} ELSE strays
+    /\ UNCHANGED <<accepted, outbox, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
+
+\* recover on the tick: every message the store says is sending that no attempt runs is unknown, never resent.
+Orphans == {o \in Out : outbox[o] = "sending" /\ attempt[o] = "idle"}
+Recover ==
+    /\ Orphans # {}
+    /\ outbox' = [o \in Out |-> IF o \in Orphans THEN Unclear ELSE outbox[o]]
+    /\ UNCHANGED <<accepted, attempt, strays, outApplied>> /\ UNCHANGED inVars /\ UNCHANGED envVars
+
 StrayWire(o) ==
     /\ up
     /\ o \in strays
@@ -254,8 +279,9 @@ Up ==
     /\ UNCHANGED outVars /\ UNCHANGED inVars /\ UNCHANGED <<crashes, outages>>
 
 Next ==
-    \/ \E o \in Out : Accept(o) \/ AcceptAgain(o) \/ Wire(o) \/ Ack(o) \/ Fail(o) \/ Cut(o)
-                      \/ StrayWire(o) \/ StrayEnd(o)
+    \/ \E o \in Out : Accept(o) \/ AcceptAgain(o) \/ Wire(o) \/ Ack(o) \/ Fail(o) \/ Cut(o) \/ Refuse(o)
+                      \/ LoseAnswer(o) \/ StrayWire(o) \/ StrayEnd(o)
+    \/ Recover
     \/ \E S \in SUBSET Out : StartSet(S)
     \/ \E m \in InMsgs : Publish(m) \/ Deliver(m) \/ AckIn(m)
     \/ Crash \/ Down \/ Up
@@ -267,12 +293,13 @@ Spec == Init /\ [][Next]_vars
 Fairness ==
     /\ \A o \in Out : WF_vars(Start(o)) /\ SF_vars(Wire(o)) /\ SF_vars(Ack(o)) /\ WF_vars(StrayEnd(o))
     /\ \A m \in InMsgs : SF_vars(Deliver(m)) /\ SF_vars(AckIn(m))
-    /\ WF_vars(Up)
+    /\ WF_vars(Up) /\ WF_vars(Recover)
 LiveSpec == Spec /\ Fairness
 
 ----------------------------------------------------------------------------
 \* Nothing lost silently: an accepted outbound message is in the outbox until it settles, relayed (and so applied
-\* outside) or unknown (its sender told it may or may not have arrived); an acknowledged inbound message was applied.
+\* outside), unknown (its sender told it may or may not have arrived) or not sent (its sender told why); an
+\* acknowledged inbound message was applied.
 OutNothingLost == \A o \in accepted : outbox[o] # "none" /\ (outbox[o] = "relayed" => outApplied[o] >= 1)
 InNothingLost == \A m \in acked : inApplied[m] >= 1
 NothingLost == OutNothingLost /\ InNothingLost
@@ -288,8 +315,8 @@ RecordedAfterRelay == \A o \in Out : outbox[o] = "relayed" => outApplied[o] >= 1
 \* Only an accepted message is ever relayed or applied outside.
 OnlyAccepted == \A o \in Out : (outbox[o] # "none" \/ outApplied[o] > 0) => o \in accepted
 
-\* Every accepted message settles (relayed, or unknown and told); every published one is applied by v2 and
+\* Every accepted message settles (relayed, unknown or not sent); every published one is applied by v2 and
 \* acknowledged.
-OutSettles == \A o \in Out : (o \in accepted) ~> (outbox[o] \in {"relayed", "unknown"})
+OutSettles == \A o \in Out : (o \in accepted) ~> (outbox[o] \in {"relayed", "unknown", "not_sent"})
 InArrives == \A m \in InMsgs : (m \in published) ~> (m \in acked /\ inApplied[m] = 1)
 =============================================================================
