@@ -799,7 +799,10 @@ void test_json_parser_and_protocol() {
     std::vector<std::string> lines;
     CHECK(lr.feed("{\"kind\":", lines).is_ok() && lines.empty());
     CHECK(lr.feed("\"ready\"}\r\n{\"a\":1}\n", lines).is_ok() && lines.size() == 2);
-    CHECK(lr.feed(std::string(40, 'z'), lines).code() == st::Status::Code::Refused);
+    // A line past the limit is skipped, not an error: nothing is delivered, and the line after it is.
+    CHECK(lr.feed(std::string(40, 'z'), lines).is_ok() && lines.empty());
+    CHECK(lr.feed("\n{\"b\":2}\n", lines).is_ok() && lines.size() == 1 && lines[0] == "{\"b\":2}");
+    CHECK(lr.dropped_oversized_lines() == 1);
 
     std::printf("  PASS test_json_parser_and_protocol\n");
 }
@@ -3492,11 +3495,11 @@ void test_zero_alloc_steady_state_line_scanner_and_adversarial() {
     CHECK(g_alloc_count == 0);
 #endif
 
-    // Adversarial oversized frame exceeding max_line_bytes must fail cleanly and clear buffer.
+    // Adversarial oversized frame exceeding max_line_bytes is skipped (not an error) and the buffer is cleared.
     proto::LineReader tight(32);
     const std::string too_big(40, 'x');
-    CHECK(!tight.scan(too_big, [&](std::string_view) { return Status::ok(); }).is_ok());
-    CHECK(tight.buffered_bytes() == 0);
+    CHECK(tight.scan(too_big, [&](std::string_view) { return Status::ok(); }).is_ok());
+    CHECK(tight.buffered_bytes() == 0 && tight.discarding());
     std::printf("  PASS test_zero_alloc_steady_state_line_scanner_and_adversarial\n");
 }
 
@@ -6012,29 +6015,257 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     CHECK(mgr->feed_raw_chunk("s-h6-claude", claude_reader, claude_chunk, 2000ULL).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 0);
 
-    // 3. [RED-FIRST Item 1] Oversized Claude `result` line (>1 MiB) during an open turn with NO trailing Done
-    //    MUST close open_turn with an explicit error Notice (never wedge open_turn forever!).
+    // 3. Row 1.15: a Claude `result` line over 1 MiB is no longer cut: the vendor reader takes 64 MiB, so the
+    //    1.1 MiB result is read whole and ends the turn as any result does, with no error notice.
     CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 2 (huge result)", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 2);
     {
-        proto::LineReader big_reader(proto::kMaxLineBytes);
+        proto::LineReader big_reader(proto::kMaxVendorLineBytes);
         const std::string huge_result =
             std::string("{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"") +
             std::string(1100u * 1024u, 'R') + "\"}\n";
         CHECK(mgr->feed_raw_chunk("s-h6-claude", big_reader, huge_result, 2100ULL).is_ok());
         const auto* snap = mgr->session("s-h6-claude");
         CHECK(snap != nullptr && snap->open_turn == 0);
-        bool saw_oversized_notice = false;
+        CHECK(big_reader.dropped_oversized_lines() == 0);
         for (const auto& item : snap->transcript) {
-            if (item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
-                item.text.find("exceeded 1 MiB") != std::string::npos) {
-                saw_oversized_notice = true;
-            }
+            CHECK(!(item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+                    item.text.find("exceeded") != std::string::npos));
         }
-        CHECK(saw_oversized_notice);
     }
 }
 
+
+// Row 1.15: the vendor reader's limit is v1's RPC_LINE_LIMIT (64 MiB, drivers/rpc/nexus_rpc/driver.py:109). A line
+// just under it, and one at it, is delivered whole although it came in 4,096 reads; a line one byte past it is
+// skipped without being held, recorded with its size and first bytes, and the next line is delivered. Nothing near
+// the limit is allocated up front, growth stops at the limit, and a long line's buffer is given back after it.
+void test_vendor_line_cap_64mib_reader() {
+    std::printf("  [drivers] test_vendor_line_cap_64mib_reader\n");
+    constexpr std::size_t kMax = proto::kMaxVendorLineBytes;
+    static_assert(kMax == (std::size_t{64} << 20), "v1 RPC_LINE_LIMIT is 64 MiB");
+    const std::string chunk(16384, 'a');
+    const std::size_t full_chunks = kMax / chunk.size();
+    CHECK(full_chunks * chunk.size() == kMax);
+
+    proto::LineReader r(kMax);
+    CHECK(r.max_line_bytes() == kMax);
+    // Capacities are checked with a little slack: a standard library may round an allocation up.
+    constexpr std::size_t kSlack = 64;
+    CHECK(r.buffer_capacity() <= proto::LineReader::kInitialBytes + kSlack);
+
+    std::vector<std::size_t> sizes;
+    std::vector<std::string> small;
+    bool long_lines_all_a = true;
+    auto on_line = [&](std::string_view line) {
+        sizes.push_back(line.size());
+        if (line.size() < 1024) small.emplace_back(line);
+        else if (line.find_first_not_of('a') != std::string_view::npos) long_lines_all_a = false;
+        return Status::ok();
+    };
+
+    // 1. Just under the limit (64 MiB - 1 bytes), in 4,096 reads, then its newline.
+    for (std::size_t i = 0; i + 1 < full_chunks; ++i) CHECK(r.scan(chunk, on_line).is_ok());
+    CHECK(r.scan(std::string_view(chunk).substr(1), on_line).is_ok());
+    CHECK(sizes.empty());
+    CHECK(r.buffered_bytes() == kMax - 1);
+    CHECK(r.buffer_capacity() <= kMax + kSlack);
+    CHECK(r.scan("\n", on_line).is_ok());
+    CHECK(sizes.size() == 1 && sizes[0] == kMax - 1);
+    CHECK(long_lines_all_a);
+    CHECK(r.buffered_bytes() == 0);
+    CHECK(r.buffer_capacity() <= proto::LineReader::kKeepBytes);
+
+    // 2. Exactly at the limit: still delivered whole.
+    for (std::size_t i = 0; i < full_chunks; ++i) CHECK(r.scan(chunk, on_line).is_ok());
+    CHECK(r.buffered_bytes() == kMax && !r.discarding());
+    CHECK(r.buffer_capacity() <= kMax + kSlack);
+    CHECK(r.scan("\n", on_line).is_ok());
+    CHECK(sizes.size() == 2 && sizes[1] == kMax);
+    CHECK(long_lines_all_a);
+    CHECK(r.dropped_oversized_lines() == 0);
+
+    // 3. One byte past it: skipped, no longer held; the rest of it only counted; the next line delivered.
+    for (std::size_t i = 0; i < full_chunks; ++i) CHECK(r.scan(chunk, on_line).is_ok());
+    CHECK(r.scan("b", on_line).is_ok());
+    CHECK(r.discarding());
+    CHECK(r.buffered_bytes() == 0);
+    CHECK(r.buffer_capacity() <= proto::LineReader::kKeepBytes);
+    for (int i = 0; i < 64; ++i) CHECK(r.scan(chunk, on_line).is_ok());
+    CHECK(r.buffered_bytes() == 0);
+    CHECK(r.buffer_capacity() <= proto::LineReader::kKeepBytes);
+    CHECK(sizes.size() == 2);
+    CHECK(r.scan("\n{\"next\":1}\n", on_line).is_ok());
+    CHECK(!r.discarding());
+    CHECK(sizes.size() == 3 && small.size() == 1 && small[0] == "{\"next\":1}");
+    CHECK(r.dropped_oversized_lines() == 1);
+    std::vector<proto::OversizedLine> skipped;
+    r.take_oversized(skipped);
+    CHECK(skipped.size() == 1);
+    CHECK(!skipped.empty() && skipped[0].bytes == kMax + 1 + 64 * chunk.size());
+    CHECK(!skipped.empty() && skipped[0].head == std::string(proto::kOversizedHeadBytes, 'a'));
+    skipped.clear();
+    r.take_oversized(skipped);
+    CHECK(skipped.empty());
+    std::printf("  PASS test_vendor_line_cap_64mib_reader\n");
+}
+
+// Row 1.15, the reader's rule at a small limit: a line split across one-byte reads, a line at the limit, and an
+// over-limit line that ends in the chunk it started in or in a later one, each followed by a line that is delivered.
+void test_vendor_line_cap_split_reads_and_skips() {
+    std::printf("  [drivers] test_vendor_line_cap_split_reads_and_skips\n");
+    proto::LineReader r(16);
+    std::vector<std::string> got;
+    auto on_line = [&](std::string_view line) {
+        got.emplace_back(line);
+        return Status::ok();
+    };
+    const std::string split = "{\"split\":12345}";
+    for (char c : split) CHECK(r.scan(std::string_view(&c, 1), on_line).is_ok());
+    CHECK(got.empty() && r.buffered_bytes() == split.size());
+    CHECK(r.scan("\r", on_line).is_ok() && r.scan("\n", on_line).is_ok());
+    CHECK(got.size() == 1 && got[0] == split);
+
+    CHECK(r.scan("0123456789ABCDEF\n", on_line).is_ok());
+    CHECK(got.size() == 2 && got[1] == "0123456789ABCDEF");
+
+    // Over the limit and ended inside one chunk.
+    CHECK(r.scan("0123456789ABCDEFG\nok\n", on_line).is_ok());
+    CHECK(got.size() == 3 && got[2] == "ok");
+    // Over the limit across chunks: the head is the held part then the chunk's.
+    CHECK(r.scan("0123456789", on_line).is_ok());
+    CHECK(r.scan("ABCDEFG\nok2\n", on_line).is_ok());
+    CHECK(got.size() == 4 && got[3] == "ok2");
+    // Over the limit with no newline in the chunk that passes it, ended many reads later.
+    CHECK(r.scan("0123456789ABCDEFGHIJ", on_line).is_ok());
+    CHECK(r.discarding() && r.buffered_bytes() == 0);
+    for (int i = 0; i < 100; ++i) CHECK(r.scan("zzzz", on_line).is_ok());
+    CHECK(r.scan("\nok3\n", on_line).is_ok());
+    CHECK(got.size() == 5 && got[4] == "ok3");
+
+    std::vector<proto::OversizedLine> skipped;
+    r.take_oversized(skipped);
+    CHECK(skipped.size() == 3);
+    if (skipped.size() == 3) {
+        CHECK(skipped[0].bytes == 17 && skipped[0].head == "0123456789ABCDEFG");
+        CHECK(skipped[1].bytes == 17 && skipped[1].head == "0123456789ABCDEFG");
+        CHECK(skipped[2].bytes == 420 && skipped[2].head == "0123456789ABCDEFGHIJ");
+    }
+
+    // Records kept between takes are bounded; the count is not.
+    for (std::size_t i = 0; i < proto::LineReader::kMaxOversizedRecords + 6; ++i)
+        CHECK(r.scan(std::string(20, 'x') + "\n", on_line).is_ok());
+    CHECK(r.dropped_oversized_lines() == 3 + proto::LineReader::kMaxOversizedRecords + 6);
+    skipped.clear();
+    r.take_oversized(skipped);
+    CHECK(skipped.size() == proto::LineReader::kMaxOversizedRecords);
+    CHECK(got.size() == 5);
+    std::printf("  PASS test_vendor_line_cap_split_reads_and_skips\n");
+}
+
+// Row 1.15 through the mock process seam (poll_session, the path a real driver takes): a Claude stdout line past
+// 64 MiB, written in 1 MiB pieces across 65 polls, is skipped and logged once with the harness, its size and its
+// first bytes; the turn stays open, the driver is not stopped or started again, the next line's text arrives, and
+// the turn then ends on its own result. Through the reader seam (feed_raw_chunk) the same holds for the nexus
+// protocol, and a secret-shaped head is redacted in the log.
+void test_vendor_line_over_cap_skipped_logged_turn_goes_on() {
+    std::printf("  [drivers] test_vendor_line_over_cap_skipped_logged_turn_goes_on\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/line-cap", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-line-cap", "/mem/home", mgr).is_ok());
+    std::vector<std::string> log;
+    mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+
+    SessionConfig cfg;
+    cfg.session_id = "s-cap";
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("s-cap", "read the big file", nullptr, false).is_ok());
+    CHECK(mgr->session("s-cap")->open_turn == 1);
+    CHECK(host.spawned_specs().size() == 1);
+
+    const std::string head =
+        R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":")";
+    const std::string piece(std::size_t{1} << 20, 'x');
+    host.enqueue_stdout_bytes_all(head);
+    std::uint64_t now = 1000;
+    const std::size_t pieces = (proto::kMaxVendorLineBytes >> 20) + 1;
+    for (std::size_t i = 0; i < pieces; ++i) {
+        host.enqueue_stdout_bytes_all(piece);
+        CHECK(mgr->poll_session("s-cap", 0, ++now).is_ok());
+    }
+    CHECK(log.empty());
+    const std::string tail = "\"}]}}";
+    host.enqueue_stdout_bytes_all(
+        tail + "\n" +
+        R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m-after","content":[{"type":"text","text":"read past the skip"}]}})" +
+        "\n");
+    CHECK(mgr->poll_session("s-cap", 0, ++now).is_ok());
+    {
+        const auto* snap = mgr->session("s-cap");
+        CHECK(snap != nullptr && snap->open_turn == 1);
+        CHECK(snap != nullptr && snap->driver_alive);
+        bool saw_text = false;
+        for (const auto& item : snap->transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::AiText &&
+                item.text.find("read past the skip") != std::string::npos)
+                saw_text = true;
+            CHECK(item.kind != SessionSnapshot::TranscriptItem::Kind::Notice ||
+                  item.text.find("limit") == std::string::npos);
+        }
+        CHECK(saw_text);
+    }
+    CHECK(host.spawned_specs().size() == 1);
+    CHECK(log.size() == 1);
+    if (log.size() == 1) {
+        const std::size_t bytes = head.size() + pieces * piece.size() + tail.size();
+        CHECK(log[0].find("nexus drivers[s-cap]: skipped a claude stdout line of " + std::to_string(bytes) +
+                          " bytes, over the " + std::to_string(proto::kMaxVendorLineBytes) + "-byte limit") == 0);
+        CHECK(log[0].find("It began: " + head.substr(0, proto::kOversizedHeadBytes)) != std::string::npos);
+        CHECK(log[0].find("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") == std::string::npos);
+    }
+    host.enqueue_stdout_bytes_all(R"({"type":"result","subtype":"success","is_error":false,"result":"done"})" "\n");
+    CHECK(mgr->poll_session("s-cap", 0, ++now).is_ok());
+    CHECK(mgr->session("s-cap")->open_turn == 0);
+    CHECK(log.size() == 1);
+
+    // The reader seam, nexus protocol: the skipped line is logged with the harness and the reader's own limit,
+    // a secret-shaped head is redacted, control bytes are shown as '.', and the Done after it closes the turn.
+    log.clear();
+    SessionConfig mcfg;
+    mcfg.session_id = "s-cap-mock";
+    mcfg.ai_name = "emma";
+    mcfg.harness = Harness::Mock;
+    mcfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(mcfg).is_ok());
+    CHECK(mgr->submit_prompt("s-cap-mock", "turn 1", nullptr, false).is_ok());
+    CHECK(mgr->session("s-cap-mock")->open_turn == 1);
+    proto::LineReader reader(64);
+    const std::string planted = "sk-ant-api03-" + std::string(40, 'Q') + "\t" + std::string(60, 'y');
+    CHECK(mgr->feed_raw_chunk("s-cap-mock", reader, planted.substr(0, 30), ++now).is_ok());
+    CHECK(mgr->session("s-cap-mock")->open_turn == 1);
+    CHECK(mgr->feed_raw_chunk("s-cap-mock", reader, planted.substr(30) + "\n", ++now).is_ok());
+    CHECK(mgr->session("s-cap-mock")->open_turn == 1);
+    CHECK(log.size() == 1);
+    if (log.size() == 1) {
+        CHECK(log[0].find("skipped a mock stdout line of " + std::to_string(planted.size()) +
+                          " bytes, over the 64-byte limit") != std::string::npos);
+        CHECK(log[0].find("sk-ant-") == std::string::npos);
+        CHECK(log[0].find("QQQQQQQQ") == std::string::npos);
+        CHECK(log[0].find('\t') == std::string::npos);
+    }
+    proto::Done d1;
+    d1.turn = 1;
+    d1.outcome = proto::Outcome::Ok;
+    CHECK(mgr->feed_raw_chunk("s-cap-mock", reader, proto::encode_driver_message(d1) + "\n", ++now).is_ok());
+    CHECK(mgr->session("s-cap-mock")->open_turn == 0);
+    std::printf("  PASS test_vendor_line_over_cap_skipped_logged_turn_goes_on\n");
+}
 
 void test_posix_host_oversized_stdout_line_recovery() {
 #if !defined(_WIN32)
@@ -6050,8 +6281,9 @@ void test_posix_host_oversized_stdout_line_recovery() {
     std::unique_ptr<ProcessHandle> proc;
     CHECK(host->spawn(spec, {}, proc).is_ok());
 
+    // Row 1.15: the 1.1 MiB line is now under the vendor limit (64 MiB): it arrives whole, and so does the next.
     std::vector<std::string> all_lines;
-    std::size_t total_dropped = 0;
+    std::vector<proto::OversizedLine> skipped;
     bool eof = false;
     // A short pipe read can return immediately. Keep the original 20 s budget
     // even when the writer splits its 1.1 MiB across more than 200 polls.
@@ -6060,16 +6292,14 @@ void test_posix_host_oversized_stdout_line_recovery() {
         std::vector<std::string> chunk;
         const Status rs = proc->read_lines(100, chunk, eof);
         CHECK(rs.is_ok());
-        total_dropped += proc->take_dropped_oversized_lines();
+        proc->take_oversized_lines(skipped);
         for (auto& ln : chunk) all_lines.push_back(std::move(ln));
     }
     CHECK(eof);
-    CHECK(total_dropped >= 1);
-    bool saw_valid_after = false;
-    for (const auto& ln : all_lines) {
-        if (ln == "{\"type\":\"ok\",\"seq\":2}") saw_valid_after = true;
-    }
-    CHECK(saw_valid_after);
+    CHECK(skipped.empty());
+    CHECK(all_lines.size() == 2);
+    CHECK(!all_lines.empty() && all_lines[0] == std::string(1100u * 1024u, 'A'));
+    CHECK(all_lines.size() == 2 && all_lines[1] == "{\"type\":\"ok\",\"seq\":2}");
 #endif
 }
 
@@ -7593,6 +7823,9 @@ int main(int argc, char** argv) {
         test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
         test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
+        test_vendor_line_cap_64mib_reader();
+        test_vendor_line_cap_split_reads_and_skips();
+        test_vendor_line_over_cap_skipped_logged_turn_goes_on();
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();

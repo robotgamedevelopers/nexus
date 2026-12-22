@@ -195,6 +195,11 @@ public:
     }
     const std::vector<std::string>& walled_system_reach() const { return walled_system_reach_; }
 
+    // Where the manager's operational log lines go, one line each without its newline. With none set they go to
+    // stderr. A test sets one to read them.
+    using DriverLog = std::function<void(std::string_view line)>;
+    void set_driver_log(DriverLog fn) { driver_log_ = std::move(fn); }
+
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
     // Late starts must remain refusals until the engine constructs a new manager.
@@ -393,6 +398,11 @@ private:
     void sync_steer_tracking(Runtime& rt);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
+    void log_line(std::string_view line) const;
+    // Logs each stdout line the reader skipped for passing its limit: the harness, the size and the first bytes.
+    // The turn and the driver go on (row 1.15; v1 ended the turn instead, driver.py:432-434).
+    void log_oversized_lines(const Runtime& rt, const std::string& session_id, std::size_t limit,
+                             const std::vector<proto::OversizedLine>& skipped) const;
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
@@ -425,6 +435,7 @@ private:
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
     TurnRedactorFactory redactor_factory_;
+    DriverLog driver_log_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;
 };

@@ -49,7 +49,9 @@ public:
     virtual ProcessExit poll_exit() = 0;
     virtual Status terminate(bool force = false) = 0;
     virtual std::int64_t pid() const = 0;
-    virtual std::size_t take_dropped_oversized_lines() { return 0; }
+    // The stdout lines past proto::kMaxVendorLineBytes skipped since the last call, appended to out oldest first
+    // (LineReader::take_oversized). A skipped line ends nothing: the next line is read as usual.
+    virtual void take_oversized_lines(std::vector<proto::OversizedLine>& out) { (void)out; }
     virtual Status detach_for_handover(HandoverProcessState& out) {
         (void)out;
         return Status::refused("detach_for_handover unsupported on this ProcessHandle");
@@ -89,6 +91,12 @@ public:
     const std::vector<HarnessLaunchSpec>& spawned_specs() const { return spawned_; }
     void inject_crash_all(int sig = 9);
     void enqueue_stdout_all(std::string_view line);
+    // Raw stdout bytes, cut into lines by each live mock driver's own proto::LineReader as the POSIX and Win32
+    // readers cut theirs: a line may span calls, and one past the reader's limit is skipped and reported by
+    // take_oversized_lines. The limit is proto::kMaxVendorLineBytes unless set_stdout_line_limit says otherwise
+    // (for drivers spawned after it).
+    void enqueue_stdout_bytes_all(std::string_view bytes);
+    void set_stdout_line_limit(std::size_t max_line_bytes) { line_limit_ = max_line_bytes; }
     // Each live mock driver closes its stdout but keeps running (read_lines then says EOF, poll_exit not exited).
     void close_stdout_all();
     // Each live mock driver exits on its own with this status.
@@ -99,6 +107,7 @@ private:
     MockReplyFn on_write_;
     std::vector<HarnessLaunchSpec> spawned_;
     std::vector<MockHandle*> handles_;
+    std::size_t line_limit_ = proto::kMaxVendorLineBytes;
 };
 
 } // namespace nexus::app::drivers

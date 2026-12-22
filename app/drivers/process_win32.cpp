@@ -124,7 +124,7 @@ std::vector<wchar_t> build_env_block(const std::map<std::string, std::string>& e
 class Win32Handle final : public ProcessHandle {
 public:
     Win32Handle(HANDLE proc, DWORD pid, HANDLE in_wr, HANDLE out_rd)
-        : proc_(proc), pid_(pid), in_wr_(in_wr), out_rd_(out_rd), reader_(proto::kMaxLineBytes) {}
+        : proc_(proc), pid_(pid), in_wr_(in_wr), out_rd_(out_rd), reader_(proto::kMaxVendorLineBytes) {}
 
     ~Win32Handle() override {
         if (in_wr_ != INVALID_HANDLE_VALUE) ::CloseHandle(in_wr_);
@@ -208,14 +208,14 @@ public:
                 }
                 if (nr > 0) {
                     any_read = true;
-                    std::vector<std::string> chunk_lines;
-                    Status fs = reader_.feed(std::string_view(buf, static_cast<std::size_t>(nr)), chunk_lines);
-                    lines_out.insert(lines_out.end(), std::make_move_iterator(chunk_lines.begin()),
-                                     std::make_move_iterator(chunk_lines.end()));
-                    if (!fs.is_ok()) {
-                        std::fprintf(stderr, "nexus drivers: discarded oversized stdout line (%s)\n",
-                                     fs.message().c_str());
-                    }
+                    // The same rule as the POSIX reader: a line past kMaxVendorLineBytes is skipped inside the
+                    // reader and reported by take_oversized_lines; the lines around it come through.
+                    Status fs = reader_.scan(std::string_view(buf, static_cast<std::size_t>(nr)),
+                                             [&](std::string_view line) {
+                                                 lines_out.emplace_back(line);
+                                                 return Status::ok();
+                                             });
+                    if (!fs.is_ok()) return fs;
                 }
                 if (timeout_ms == 0 && ++chunks == kReadChunksPerTick) {
                     read_slice_full_ = true;
@@ -255,12 +255,7 @@ public:
     }
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
-    std::size_t take_dropped_oversized_lines() override {
-        const std::size_t total = reader_.dropped_oversized_lines();
-        const std::size_t delta = total - reported_dropped_;
-        reported_dropped_ = total;
-        return delta;
-    }
+    void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { reader_.take_oversized(out); }
 
 private:
     HANDLE proc_ = INVALID_HANDLE_VALUE;
@@ -271,7 +266,6 @@ private:
     bool reaped_ = false;
     std::optional<int> exit_status_;
     proto::LineReader reader_;
-    std::size_t reported_dropped_ = 0;
 };
 
 class Win32ProcessHost final : public ProcessHost {

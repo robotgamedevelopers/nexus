@@ -506,6 +506,29 @@ std::unique_ptr<TurnStreamRedactor> DriverSessionManager::make_turn_redactor() c
     return std::make_unique<StructuralTurnRedactor>();
 }
 
+void DriverSessionManager::log_line(std::string_view line) const {
+    if (driver_log_) {
+        driver_log_(line);
+        return;
+    }
+    std::fprintf(stderr, "%.*s\n", static_cast<int>(line.size()), line.data());
+}
+
+void DriverSessionManager::log_oversized_lines(const Runtime& rt, const std::string& session_id, std::size_t limit,
+                                               const std::vector<proto::OversizedLine>& skipped) const {
+    for (const auto& rec : skipped) {
+        // The first bytes go through the turn redactor, then every byte outside printable ASCII is shown as '.'.
+        std::string head = scrub_text(rec.head);
+        for (char& c : head) {
+            const auto u = static_cast<unsigned char>(c);
+            if (u < 0x20 || u > 0x7e) c = '.';
+        }
+        log_line("nexus drivers[" + session_id + "]: skipped a " + std::string(harness_name(rt.snap.config.harness)) +
+                 " stdout line of " + std::to_string(rec.bytes) + " bytes, over the " + std::to_string(limit) +
+                 "-byte limit; the turn goes on. It began: " + head);
+    }
+}
+
 std::string DriverSessionManager::scrub_text(std::string_view in) const {
     if (in.empty()) return {};
     auto r = make_turn_redactor();
@@ -1167,7 +1190,7 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
 Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
     if (rt.closing_since_ms) return Status::ok();
     JsonValue doc;
-    if (!parse_json(line, doc, 64u << 20).is_ok() || doc.get("method") ||
+    if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || doc.get("method") ||
         doc.get_u64("id") != rt.codex_boot_req_id) {
         return Status::ok();
     }
@@ -2441,15 +2464,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             ? "Codex initialize timed out. Restart the driver to retry."
             : "Codex thread open timed out. Restart the driver to retry.");
     }
-    const std::size_t host_dropped = rt.proc->take_dropped_oversized_lines();
-    if (host_dropped > 0 && rt.snap.open_turn != 0) {
-        const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
-        proto::Error err;
-        err.cause = msg;
-        err.turn = rt.snap.open_turn;
-        err.code = proto::ErrorCode::Other;
-        Status as = apply_driver_message(rt, err, now_ms);
-        if (!as.is_ok()) return as;
+    {
+        std::vector<proto::OversizedLine> skipped;
+        rt.proc->take_oversized_lines(skipped);
+        log_oversized_lines(rt, session_id, proto::kMaxVendorLineBytes, skipped);
     }
     if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
@@ -2872,7 +2890,6 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     if (rt.codex_boot_reaping) return Status::ok();
     std::vector<proto::DriverMessage> evs;
     evs.reserve(4);
-    const std::size_t dropped_before = reader.dropped_oversized_lines();
     Status cb_err = Status::ok();
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
@@ -2906,24 +2923,11 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         sync_steer_tracking(rt);
         return Status::ok();
     });
-    const std::size_t dropped_now = reader.dropped_oversized_lines() - dropped_before;
-    if (dropped_now > 0) {
-        std::fprintf(stderr, "nexus drivers[%s]: discarded %zu oversized stdout line(s)\n",
-                     session_id.c_str(), dropped_now);
-    }
+    // A skipped line is logged and nothing else: the turn and the driver go on with the next line.
+    std::vector<proto::OversizedLine> skipped;
+    reader.take_oversized(skipped);
+    log_oversized_lines(rt, session_id, reader.max_line_bytes(), skipped);
     if (!cb_err.is_ok()) return cb_err;
-    if (dropped_now > 0) {
-        if (rt.snap.open_turn != 0) {
-            const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
-            proto::Error err;
-            err.cause = msg;
-            err.turn = rt.snap.open_turn;
-            err.code = proto::ErrorCode::Other;
-            Status as = apply_driver_message(rt, err, now_ms);
-            if (!as.is_ok()) return as;
-        }
-        return Status::ok();
-    }
     return scan_st;
 }
 
