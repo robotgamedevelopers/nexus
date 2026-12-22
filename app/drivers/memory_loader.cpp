@@ -58,6 +58,35 @@ bool is_valid_rel_file(std::string_view rel) {
     return true;
 }
 
+// A string as Python's json.dumps(..., ensure_ascii=False) writes it: \" \\ \n \r \t \b \f, any other byte below
+// 0x20 as \u00XX, everything else (UTF-8 included) as it is.
+std::string python_json_string(std::string_view v) {
+    static const char* hex = "0123456789abcdef";
+    std::string out = "\"";
+    for (const char ch : v) {
+        const auto c = static_cast<unsigned char>(ch);
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    out += "\\u00";
+                    out += hex[c >> 4];
+                    out += hex[c & 0xf];
+                } else {
+                    out += ch;
+                }
+        }
+    }
+    out += "\"";
+    return out;
+}
+
 std::string trim_right_ws(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) {
         s.pop_back();
@@ -357,17 +386,23 @@ Status read_committed_instructions(const CommittedInstructionsRequest& req, Comm
                                   (real_home == trimmed_home ? "" : " (the same folder as " + trimmed_home +
                                                                         ", a link to it)");
 
-    JsonValue::Object def_obj;
-    def_obj["name"] = req.ai_name;
-    def_obj["harness"] = req.harness;
-    if (!req.model.empty()) def_obj["model"] = req.model;
-    if (!req.pronouns.empty()) def_obj["pronouns"] = req.pronouns;
-    if (!req.note.empty()) def_obj["note"] = req.note;
+    // v1: json.dumps(definition, ensure_ascii=False), its keys in the row's order and Python's ", " and ": ".
+    std::string def_json = "{";
+    auto add_field = [&](const char* key, const std::string& value) {
+        if (def_json.size() > 1) def_json += ", ";
+        def_json += python_json_string(key) + ": " + python_json_string(value);
+    };
+    add_field("name", req.ai_name);
+    add_field("harness", req.harness);
+    if (!req.model.empty()) add_field("model", req.model);
+    if (!req.pronouns.empty()) add_field("pronouns", req.pronouns);
+    if (!req.note.empty()) add_field("note", req.note);
+    def_json += "}";
 
     std::vector<std::string> pieces;
     pieces.push_back(req.prefix);
     pieces.push_back(home_line);
-    pieces.push_back("nova-config friend: " + JsonValue(std::move(def_obj)).dump());
+    pieces.push_back("nova-config friend: " + def_json);
 
     for (const auto& file : req.files) {
         if (!is_valid_rel_file(file)) {
@@ -382,6 +417,18 @@ Status read_committed_instructions(const CommittedInstructionsRequest& req, Comm
                              ls_res.stdout_bytes.rfind("100755 blob ", 0) == 0;
         if (!is_blob) {
             return Status::refused(req.ai_name + ": " + file + " is not a committed regular file at HEAD^{commit}");
+        }
+        // v1 committed_home_file: the blob's size first, so one past the startup context's bound is never read.
+        GitExecResult size_res;
+        Status ss = git(req.home_repo_dir, {"cat-file", "-s", revision + ":" + file}, size_res);
+        if (!ss.is_ok() || size_res.exit_status != 0) {
+            return Status::refused(req.ai_name + ": cannot read committed blob " + revision + ":" + file);
+        }
+        const std::string size_text = trim_right_ws(size_res.stdout_bytes);
+        if (size_text.empty() || size_text.size() > 19 ||
+            size_text.find_first_not_of("0123456789") != std::string::npos ||
+            std::stoull(size_text) > kMaxStartupContextBytes) {
+            return Status::refused(req.ai_name + ": " + file + " exceeds the startup context limit");
         }
         GitExecResult cat_res;
         Status cs = git(req.home_repo_dir, {"cat-file", "blob", revision + ":" + file}, cat_res);
