@@ -157,6 +157,7 @@ private:
         AsyncConnectionTag virtual_tag{};
         std::vector<ClientStream> clients;
         std::size_t held_bytes = 0;  // recounted at the start of every pump
+        std::uint64_t accept_paused_until_ms = 0;  // after accept ran out of descriptors
     };
 
     void close_endpoint_record(EndpointRecord& ep);

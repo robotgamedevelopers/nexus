@@ -990,6 +990,9 @@ Status PlatformWallEnforcer::check_state_dir_allowlist(const std::string& seat_n
                                                        const std::string& own_account,
                                                        bool case_fold,
                                                        bool is_write) const {
+    // is_write is kept for the callers: no state-dir rule differs between reading and writing any more (row 1.3's
+    // <state>/mcp read rule is gone: the driver's endpoint directory is held to its exact place instead).
+    (void)is_write;
     const std::string f_state = fold_wall_path(canonical_clean(state_dir_), case_fold);
     if (f_state.empty() || c_path.empty()) return Status{};
 
