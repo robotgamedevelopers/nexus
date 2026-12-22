@@ -72,6 +72,9 @@ struct BrokerDirectory {
     std::vector<std::string> protected_trees;
     std::string ai_work_root_base;
     std::string nova_bin_dir;
+    // Bundled nexus_tools assets (tools/toolkit/assets). Empty: NEXUS_TOOLKIT_ASSETS,
+    // then the NEXUS_TOOLKIT_ASSETS environment variable.
+    std::string toolkit_assets;
     // The server directory (v1: ~/.nexus/server): its tool-grants file holds "<ai> <capability>" lines
     // (nexus_registry, nexus_config writes). Empty: <HOME>/.nexus/server, v1's on the cutover host.
     std::string server_dir;

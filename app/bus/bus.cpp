@@ -2344,6 +2344,33 @@ BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_vie
     return rc;
 }
 
+void BusEngine::waiting_mail_for_ai(std::string_view ai, std::uint64_t now_ms, int& waiting, int& in_driver,
+                                     int& oldest_minutes) const {
+    waiting = 0;
+    in_driver = 0;
+    oldest_minutes = 0;
+    std::uint64_t oldest_sent = 0;
+    bool any = false;
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    for (const BusMessage& m : st.messages) {
+        if (std::string_view(m.to_ai) != ai) continue;
+        if (m.stage != MessageStage::Queued && m.stage != MessageStage::Held &&
+            m.stage != MessageStage::TakenPending) {
+            continue;
+        }
+        if (waiting < 2147483647) ++waiting;
+        if (m.stage == MessageStage::TakenPending && in_driver < 2147483647) ++in_driver;
+        if (!any || m.sent_at_ms < oldest_sent) {
+            oldest_sent = m.sent_at_ms;
+            any = true;
+        }
+    }
+    if (!any || now_ms < oldest_sent) return;
+    const std::uint64_t mins = (now_ms - oldest_sent) / 60000ULL;
+    oldest_minutes = mins > 1000000000ULL ? 1000000000 : static_cast<int>(mins);
+}
+
 BusState BusEngine::snapshot() const {
     std::lock_guard<std::mutex> lock(mu_);
     return load_unlocked();

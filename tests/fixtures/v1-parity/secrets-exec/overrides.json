@@ -1,0 +1,50 @@
+{
+ "about": "Deliberate v2 differences from cases.json. The test applies each by name and reports it.",
+ "cases": [
+  {
+   "name": "admin exec of a name the vault does not hold",
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "SECRETS EXEC REFUSED reason=no-name: unknown secret name(s) NOPE: the calling AI's own vault holds no such name"
+   },
+   "reason": "v2 reads the calling AI's own vault and refuses a name that is absent, before spawn. It does not invent a nova-secrets store path or a 'run: nova-secrets names' instruction."
+  },
+  {
+   "name": "non-admin with a secrets.exec grant",
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, nexus_mail, nexus_discord) instead."
+   },
+   "reason": "secrets exec is admin-only and has no per-name grants. A secrets.exec line does not let a non-admin run it. v1 allowed that grant."
+  },
+  {
+   "name": "non-admin with only secrets.exec-name.API_KEY",
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, nexus_mail, nexus_discord) instead."
+   },
+   "reason": "secrets exec is admin-only and has no per-name grants. v2 does not honor secrets.exec-name.API_KEY. What becomes of v1's named grants is row 5.7, not this tool."
+  },
+  {
+   "name": "non-admin with no grant",
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "SEC REFUSED (v2-secrets-exec-scope): nexus_secrets exec is allowed only for non-child admin AIs; use brokered tools (nexus_ssh, nexus_github, nexus_bsky, nexus_mail, nexus_discord) instead."
+   },
+   "reason": "Both refuse. v2's sentence is the admin-only refusal and does not describe a tool-grants line. secrets exec has no per-name grants."
+  },
+  {
+   "name": "request field ai is not the caller",
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session"
+   },
+   "reason": "Identity comes from the connection, never from a request field. v1 said invalid vault arguments."
+  }
+ ]
+}

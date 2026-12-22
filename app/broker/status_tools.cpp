@@ -2,6 +2,7 @@
 #include "app/broker/status_tools.h"
 
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <cstdio>
 
@@ -174,6 +175,70 @@ BrokerInfraResult handle_version(const CallerContext& caller, const JsonValue& a
     }
     return BrokerInfraResult{true, false, format_version_report(caller.versions), "version.read", "", "version",
                              caller.access_domain(), {}};
+}
+
+std::string format_waiting_mail(int waiting, int in_driver, int oldest_minutes) {
+    std::string line = "Waiting " + std::to_string(waiting);
+    if (in_driver > 0) {
+        const int oldest = oldest_minutes < 0 ? 0 : oldest_minutes;
+        line += " (" + std::to_string(in_driver) + " in driver, oldest " + std::to_string(oldest) + "m)";
+    }
+    return line;
+}
+
+void apply_running_status(CallerContext& caller, const RunningStatus& status) {
+    caller.health.drops.clear();
+    caller.health.bus_kind = status.bus_kind;
+    caller.health.bus_error = status.bus_error;
+    caller.health.bus_text = status.bus_text;
+    caller.health.capacity = status.capacity;
+    caller.health.harness = status.harness.empty() ? "unknown" : status.harness;
+    caller.health.subagent_labels = status.subagent_labels;
+    caller.health.background_programs = status.background_programs;
+    caller.health.subagent_limit = status.subagent_limit;
+    caller.health.meter = status.meter;
+    caller.versions.app_version = status.app_version;
+    caller.versions.build = status.build;
+    caller.versions.commit = status.commit;
+    caller.versions.clients = status.clients;
+    caller.versions.swapped_clients.clear();
+    caller.versions.installed_client_version = status.installed_client_version;
+}
+
+RunningStatus assemble_running_status(std::string app_version, std::string build, std::string commit,
+                                           const SessionReadout& session, bool bus_present,
+                                           const WaitingMail& mail,
+                                           const std::vector<std::string>& client_ids) {
+    RunningStatus status;
+    status.app_version = std::move(app_version);
+    status.build = std::move(build);
+    status.commit = std::move(commit);
+    if (!session.present || session.harness.empty()) {
+        status.harness = "unknown";
+        status.subagent_limit = -1;
+    } else {
+        status.harness = session.harness;
+        status.subagent_labels = session.subagent_labels;
+        status.subagent_limit = session.harness == "antigravity" ? static_cast<std::int64_t>(-1) : session.subagent_limit;
+        if (session.child_count > session.subagent_labels.size()) {
+            status.background_programs = static_cast<std::size_t>(session.child_count) - session.subagent_labels.size();
+        }
+    }
+    // Muse stores no capacity sentence. Leave it empty so the report uses running_readout.
+    if (session.has_meter) status.meter = session.meter;
+    if (bus_present) {
+        status.bus_kind = HealthSnapshot::BusKind::query;
+        status.bus_text = format_waiting_mail(mail.waiting, mail.in_driver, mail.oldest_minutes);
+    } else if (session.present && session.native_bus_sender) {
+        status.bus_kind = HealthSnapshot::BusKind::sender;
+    } else {
+        status.bus_kind = HealthSnapshot::BusKind::none;
+    }
+    status.clients.reserve(client_ids.size());
+    for (const std::string& id : client_ids) {
+        status.clients.push_back(VersionClient{id, "version not reported"});
+    }
+    return status;
 }
 
 BrokerInfraResult handle_health(const CallerContext& caller) {

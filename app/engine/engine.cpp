@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/broker/status_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
@@ -49,6 +50,91 @@
 namespace nexus::app::engine {
 
 namespace {
+
+// Reads and writes the caller's own seat. The path is vault/<ai>/<account>, built by the broker
+// from the connection. The account segment is not a seat: the vault is per AI. No per-name grant.
+class EngineVaultSecretStore final : public broker::VaultSecretStore {
+public:
+    explicit EngineVaultSecretStore(vault::VaultStore& store) : store_(store) {}
+
+    bool write_secret(std::string_view vault_path, std::string_view key_name, std::string_view plaintext_value,
+                      std::string& out_error) override {
+        std::string ai, account;
+        if (!split_caller_path(vault_path, ai, account)) {
+            out_error = "vault path is not this caller's seat";
+            return false;
+        }
+        vault::PqIdentity identity;
+        const vault::Status loaded = store_.load_local_identity(ai, identity);
+        if (!loaded.ok()) {
+            out_error = vault_error(loaded);
+            return false;
+        }
+        vault::SecretBytes value(plaintext_value);
+        const vault::Status stored = store_.accept_secret(ai, key_name, value, identity, 256);
+        if (!stored.ok()) {
+            out_error = vault_error(stored);
+            return false;
+        }
+        out_error.clear();
+        return true;
+    }
+
+    bool read_secret(std::string_view vault_path, std::string_view key_name, std::string& out_value,
+                     bool& out_present, std::string& out_error) override {
+        out_value.clear();
+        out_present = false;
+        out_error.clear();
+        std::string ai, account;
+        if (!split_caller_path(vault_path, ai, account)) {
+            out_error = "vault path is not this caller's seat";
+            return false;
+        }
+        vault::PqIdentity identity;
+        const vault::Status loaded = store_.load_local_identity(ai, identity);
+        if (!loaded.ok()) {
+            out_error = vault_error(loaded);
+            return false;
+        }
+        const vault::Status allowed = store_.authorize_secrets_exec(ai);
+        if (!allowed.ok()) {
+            out_error = vault_error(allowed);
+            return false;
+        }
+        vault::SecretBytes value;
+        const vault::Status got = store_.unwrap_secret(ai, ai, key_name, identity, value);
+        if (got.code == vault::ErrorCode::secret_not_found) return true;
+        if (!got.ok()) {
+            out_error = vault_error(got);
+            return false;
+        }
+        out_value.assign(value.view_utf8().data(), value.view_utf8().size());
+        out_present = true;
+        return true;
+    }
+
+private:
+    static bool split_caller_path(std::string_view path, std::string& ai, std::string& account) {
+        constexpr std::string_view kPrefix = "vault/";
+        if (path.size() <= kPrefix.size() || path.substr(0, kPrefix.size()) != kPrefix) return false;
+        const std::string_view rest = path.substr(kPrefix.size());
+        const std::size_t slash = rest.find('/');
+        if (slash == std::string_view::npos || slash == 0 || slash + 1 >= rest.size()) return false;
+        if (rest.find('/', slash + 1) != std::string_view::npos) return false;
+        ai.assign(rest.data(), slash);
+        account.assign(rest.data() + slash + 1, rest.size() - slash - 1);
+        return !ai.empty() && !account.empty();
+    }
+
+    static std::string vault_error(const vault::Status& st) {
+        if (!st.message.empty()) return st.message;
+        const char* name = vault::error_name(st.code);
+        return name ? std::string(name) : std::string("vault read failed");
+    }
+
+    vault::VaultStore& store_;
+};
+
 
 using core::platform::Code;
 using core::platform::Handle;
@@ -2301,6 +2387,18 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
+    if (vault_) {
+        broker_vault_ = std::make_unique<EngineVaultSecretStore>(*vault_);
+        bcfg.vault_store = broker_vault_.get();
+    }
+    bcfg.directory.nova_bin_dir = cfg_.nova_bin_dir;
+    if (!cfg_.repo_root.empty()) {
+        const std::string toolkit_assets = cfg_.repo_root + "/tools/toolkit/assets";
+        std::error_code assets_ec;
+        if (std::filesystem::is_directory(toolkit_assets, assets_ec)) {
+            bcfg.directory.toolkit_assets = toolkit_assets;
+        }
+    }
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -4057,6 +4155,70 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
     return reply;
 }
 
+
+#ifndef NEXUS_ENGINE_VERSION_STR
+#define NEXUS_ENGINE_VERSION_STR "unknown"
+#endif
+
+void UnifiedServerEngine::fill_caller_from_server(broker::CallerContext& caller) const {
+    broker::SessionReadout session;
+    if (drivers_) {
+        bool saw = false;
+        bool native = false;
+        for (const std::string& id : drivers_->session_ids()) {
+            const drivers::SessionSnapshot* snap = drivers_->session(id);
+            if (snap == nullptr || snap->config.ai_name != caller.ai_name) continue;
+            if (!saw) {
+                saw = true;
+                session.present = true;
+                session.harness = std::string(drivers::harness_name(snap->config.harness));
+                session.subagent_labels = snap->child_labels;
+                session.child_count = snap->child_count;
+                if (snap->config.harness == drivers::Harness::Antigravity) session.subagent_limit = -1;
+                else session.subagent_limit = static_cast<std::int64_t>(snap->config.max_subagents);
+            }
+            if (snap->config.native_bus_sender) native = true;
+            if (!session.has_meter && snap->meter.has_value()) {
+                session.has_meter = true;
+                const drivers::SessionMeter& m = *snap->meter;
+                if (m.context_used) session.meter.context_used = static_cast<std::int64_t>(*m.context_used);
+                if (m.context_window) session.meter.context_window = static_cast<std::int64_t>(*m.context_window);
+                if (m.tokens) {
+                    session.meter.has_tokens = true;
+                    session.meter.tokens_in = m.tokens->input;
+                    session.meter.tokens_out = m.tokens->output;
+                    session.meter.cached_read = m.tokens->cached_read.value_or(0);
+                    session.meter.cached_write = m.tokens->cached_write.value_or(0);
+                }
+                if (m.cost_usd) session.meter.cost_usd = *m.cost_usd;
+                for (const drivers::MeterQuota& q : m.quota) {
+                    broker::SessionMeterSnapshot::QuotaRow row;
+                    row.minutes = static_cast<int>(q.minutes);
+                    row.model = q.model;
+                    row.used_percent = q.used_percent;
+                    session.meter.quota.push_back(std::move(row));
+                }
+            }
+        }
+        session.native_bus_sender = native;
+    }
+    const bool bus_present = bus_ != nullptr;
+    broker::WaitingMail mail;
+    if (bus_present) {
+        const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0;
+        bus_->waiting_mail_for_ai(caller.ai_name, now, mail.waiting, mail.in_driver, mail.oldest_minutes);
+    }
+    std::vector<std::string> clients;
+    if (server_sync_) clients = server_sync_->connected_client_ids();
+    const char* build_env = std::getenv("NEXUS_APP_BUILD_ID");
+    const char* commit_env = std::getenv("NEXUS_SOURCE_COMMIT");
+    const std::string build = (build_env != nullptr && build_env[0] != '\0') ? std::string(build_env) : std::string();
+    const std::string commit = (commit_env != nullptr && commit_env[0] != '\0') ? std::string(commit_env) : std::string();
+    const broker::RunningStatus status = broker::assemble_running_status(
+        NEXUS_ENGINE_VERSION_STR, build, commit, session, bus_present, mail, clients);
+    broker::apply_running_status(caller, status);
+}
+
 std::string UnifiedServerEngine::handle_rpc_async(
     const std::string& caller_ai, std::string_view request_json,
     AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
@@ -4184,6 +4346,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             ~RestoreConn() { slot = prev; }
         } restore_conn{active_async_conn_, active_async_conn_};
         active_async_conn_ = conn;
+        fill_caller_from_server(caller);
         return broker_->handle_json(caller, request_json, std::move(on_reply));
     }
 

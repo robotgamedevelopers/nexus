@@ -1,0 +1,262 @@
+{
+ "about": "v1 record of nexus_secrets exec, written by gen_cases.py. Deliberate v2 differences belong in overrides.json.",
+ "cases": [
+  {
+   "name": "admin exec injects a secret the vault holds",
+   "caller": {
+    "ai": "marlow",
+    "admin": true,
+    "account": "marlow"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "API_KEY"
+    ],
+    "timeoutSeconds": 120
+   },
+   "vault": {
+    "API_KEY": "top-secret-demo-val"
+   },
+   "grants": [],
+   "expect": {
+    "is_error": false,
+    "spawned": true,
+    "timeout_seconds": 120,
+    "env": {
+     "API_KEY": "top-secret-demo-val"
+    },
+    "text_has": "SECRETS EXEC EXIT 0"
+   }
+  },
+  {
+   "name": "admin exec of a name the vault does not hold",
+   "caller": {
+    "ai": "marlow",
+    "admin": true,
+    "account": "marlow"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "NOPE"
+    ]
+   },
+   "vault": {},
+   "grants": [],
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "SECRETS EXEC REFUSED reason=no-name: unknown secret name(s) NOPE: /var/empty/nova-secrets/marlow.yaml holds no such name; run: nova-secrets names --store /var/empty/nova-secrets --as marlow"
+   }
+  },
+  {
+   "name": "non-admin with a secrets.exec grant",
+   "caller": {
+    "ai": "quill",
+    "admin": false,
+    "account": "quill"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "API_KEY"
+    ]
+   },
+   "vault": {
+    "API_KEY": "top-secret-demo-val"
+   },
+   "grants": [
+    "secrets.exec"
+   ],
+   "expect": {
+    "is_error": false,
+    "spawned": true,
+    "timeout_seconds": 120,
+    "env": {
+     "API_KEY": "top-secret-demo-val"
+    },
+    "text_has": "SECRETS EXEC EXIT 0"
+   }
+  },
+  {
+   "name": "non-admin with only secrets.exec-name.API_KEY",
+   "caller": {
+    "ai": "quill",
+    "admin": false,
+    "account": "quill"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "API_KEY"
+    ]
+   },
+   "vault": {
+    "API_KEY": "top-secret-demo-val"
+   },
+   "grants": [
+    "secrets.exec-name.API_KEY"
+   ],
+   "expect": {
+    "is_error": false,
+    "spawned": true,
+    "timeout_seconds": 120,
+    "env": {
+     "API_KEY": "top-secret-demo-val"
+    },
+    "text_has": "SECRETS EXEC EXIT 0"
+   }
+  },
+  {
+   "name": "non-admin with no grant",
+   "caller": {
+    "ai": "quill",
+    "admin": false,
+    "account": "quill"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "API_KEY"
+    ]
+   },
+   "vault": {
+    "API_KEY": "top-secret-demo-val"
+   },
+   "grants": [],
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "requires the secrets.exec capability, which quill does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"quill secrets.exec\" to /var/empty/nexus/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming secrets.exec and what you need it for"
+   }
+  },
+  {
+   "name": "admin timeout of 7200 seconds",
+   "caller": {
+    "ai": "marlow",
+    "admin": true,
+    "account": "marlow"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "API_KEY"
+    ],
+    "timeoutSeconds": 7200
+   },
+   "vault": {
+    "API_KEY": "top-secret-demo-val"
+   },
+   "grants": [],
+   "expect": {
+    "is_error": false,
+    "spawned": true,
+    "timeout_seconds": 7200,
+    "env": {
+     "API_KEY": "top-secret-demo-val"
+    }
+   }
+  },
+  {
+   "name": "admin timeout of 0",
+   "caller": {
+    "ai": "marlow",
+    "admin": true,
+    "account": "marlow"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "API_KEY"
+    ],
+    "timeoutSeconds": 0
+   },
+   "vault": {
+    "API_KEY": "top-secret-demo-val"
+   },
+   "grants": [],
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "timeoutSeconds is a whole number of seconds, 1 or more (any length you want; there is no upper limit)"
+   }
+  },
+  {
+   "name": "admin timeout that is not an integer",
+   "caller": {
+    "ai": "marlow",
+    "admin": true,
+    "account": "marlow"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "API_KEY"
+    ],
+    "timeoutSeconds": "soon"
+   },
+   "vault": {
+    "API_KEY": "top-secret-demo-val"
+   },
+   "grants": [],
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "timeoutSeconds is a whole number of seconds, 1 or more (any length you want; there is no upper limit)"
+   }
+  },
+  {
+   "name": "request field ai is not the caller",
+   "via": "mcp",
+   "caller": {
+    "ai": "quill",
+    "admin": false,
+    "account": "quill"
+   },
+   "args": {
+    "action": "exec",
+    "command": [
+     "/opt/nexus-tools-real/holder"
+    ],
+    "only": [
+     "API_KEY"
+    ],
+    "ai": "marlow"
+   },
+   "vault": {
+    "API_KEY": "top-secret-demo-val"
+   },
+   "grants": [],
+   "expect": {
+    "is_error": true,
+    "spawned": false,
+    "text": "invalid vault arguments"
+   }
+  }
+ ]
+}

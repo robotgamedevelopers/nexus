@@ -77,6 +77,8 @@ add_library(nexus_app_broker STATIC
     broker/social_services.cpp
     broker/status_tools.h
     broker/status_tools.cpp
+    broker/toolkit.h
+    broker/toolkit.cpp
     broker/timer_tools.h
     broker/timer_tools.cpp
     broker/ui_tool.h
@@ -91,6 +93,9 @@ add_library(nexus_app_broker STATIC
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
+set(nexus_toolkit_assets "${CMAKE_CURRENT_SOURCE_DIR}/../tools/toolkit/assets")
+cmake_path(NORMAL_PATH nexus_toolkit_assets)
+target_compile_definitions(nexus_app_broker PRIVATE NEXUS_TOOLKIT_ASSETS="${nexus_toolkit_assets}")
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
@@ -218,6 +223,14 @@ if(NEXUS_UNIFIED_ENGINE)
     if(NEXUS_APP_TESTS)
         target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
     endif()
+    # The server version is the top-level nexus project (1.0.73), not this directory's
+    # project(nexus_app VERSION 1.0.17) and not the application library's 2.0.0.
+    if(CMAKE_PROJECT_NAME STREQUAL "nexus" AND CMAKE_PROJECT_VERSION)
+        set(nexus_engine_version "${CMAKE_PROJECT_VERSION}")
+    else()
+        set(nexus_engine_version "unknown")
+    endif()
+    target_compile_definitions(nexus_app_engine PRIVATE NEXUS_ENGINE_VERSION_STR="${nexus_engine_version}")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(nexus_app_engine PRIVATE
             NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
@@ -772,6 +785,7 @@ if(NEXUS_APP_TESTS)
     # Standalone app builds omit drivers and the top-level parity fixtures.
     if(TARGET nexus_app_drivers)
         add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tests/behaviour/v1-parity/usage v1_parity_usage)
+        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../tests/behaviour/v1-parity/secrets-exec v1_parity_secrets_exec)
     endif()
 endif()
 if(NEXUS_APP_MODELS)

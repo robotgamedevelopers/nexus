@@ -1,5 +1,7 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/toolkit.h"
+#include <limits>
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
 #include "app/broker/registry_tool.h"
@@ -917,10 +919,15 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
         }
         int timeout_s = 120;
         if (const JsonValue* tv = args.find("timeoutSeconds")) {
-            if (!tv->is_int() || tv->int_val < 1 || tv->int_val > 3600) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: timeoutSeconds must be 1..3600");
+            // v1: any whole number of seconds from 1 up. The 3600 product cap is gone. The runner's
+            // parameter is int, so a larger value is still accepted and timed at the widest int.
+            if (!tv->is_int() || tv->int_val < 1) {
+                return make_refusal(action, target, dec.capability, dec.domain, {},
+                                    "timeoutSeconds is a whole number of seconds, 1 or more (any length you want; there is no upper limit)");
             }
-            timeout_s = static_cast<int>(tv->int_val);
+            const std::int64_t asked = tv->int_val;
+            const std::int64_t widest = static_cast<std::int64_t>(std::numeric_limits<int>::max());
+            timeout_s = static_cast<int>(asked > widest ? widest : asked);
         }
 
         std::string raw_cwd, resolved_cwd;
@@ -936,12 +943,50 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
         // F9: Scrub inherited broker environment down to safe minimal PATH/HOME/LANG + ONLY secrets named in `only`.
         spec.env = minimal_safe_env(inherited_env);
         spec.env.push_back("NEXUS_SECRETS_ONLY=" + join_strings(only, ","));
+        // The caller's own vault, then the test map. A name in neither is refused before spawn.
+        // There is no secrets.exec-name.<NAME> grant: exec stays admin-only (policy above).
+        const std::string vault_path = "vault/" + caller.ai_name + "/" + caller.bound_account();
+        std::vector<std::string> missing;
+        std::vector<std::pair<std::string, std::string>> handed;
         for (const std::string& sec_name : only) {
-            const auto it = dir.raw_secrets_for_tests.find(sec_name);
-            if (it != dir.raw_secrets_for_tests.end() && !has_nul(it->second)) {
-                if (redactor != nullptr) redactor->register_secret(it->second);
-                spec.env.push_back(sec_name + "=" + it->second);
+            std::string value;
+            bool have = false;
+            if (vault_store != nullptr) {
+                std::string err;
+                bool present = false;
+                const bool answered = vault_store->read_secret(vault_path, sec_name, value, present, err);
+                if (!err.empty()) {
+                    const std::string why = err.rfind("SECRETS ", 0) == 0 ? err
+                        : ("SECRETS EXEC REFUSED reason=other: " + err);
+                    return make_refusal(action, target, dec.capability, dec.domain, only, why);
+                }
+                if (answered && present) {
+                    if (has_nul(value)) {
+                        missing.push_back(sec_name);
+                        continue;
+                    }
+                    have = true;
+                }
             }
+            if (!have) {
+                const auto it = dir.raw_secrets_for_tests.find(sec_name);
+                if (it != dir.raw_secrets_for_tests.end() && !has_nul(it->second)) {
+                    value = it->second;
+                    have = true;
+                }
+            }
+            if (!have) missing.push_back(sec_name);
+            else handed.emplace_back(sec_name, std::move(value));
+        }
+        if (!missing.empty()) {
+            return make_refusal(action, target, dec.capability, dec.domain, only,
+                                "SECRETS EXEC REFUSED reason=no-name: unknown secret name(s) " +
+                                    join_strings(missing, ", ") +
+                                    ": the calling AI's own vault holds no such name");
+        }
+        for (const auto& kv : handed) {
+            if (redactor != nullptr) redactor->register_secret(kv.second);
+            spec.env.push_back(kv.first + "=" + kv.second);
         }
 
         const CommandOutput out = runner.run(spec, timeout_s, {});
@@ -1221,6 +1266,9 @@ BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_vi
 BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
                                      const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
                                      const std::vector<std::string>& inherited_env) {
+    if (tool_name == "nexus_tools") {
+        return handle_toolkit(caller, args, policy, dir, runner);
+    }
     if (tool_name == "nexus_config") {
         // Only the legacy friend watch (also the default) uses the host bridge.
         const auto* requested = args.find("action");
@@ -1291,15 +1339,7 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     std::vector<std::string> cli_argv;
     bool writes = false;
 
-    if (tool_name == "nexus_tools") {
-        PolicyQuery pq{caller, "nexus_tools", action.empty() ? "help" : action, "nova-tools", false, args};
-        const PolicyDecision dec = policy.evaluate(pq);
-        if (!dec.allowed) return make_refusal(action, "nova-tools", dec.capability, dec.domain, {}, dec.reason);
-        return make_ok(action.empty() ? "help" : action, "nova-tools", dec.capability, dec.domain, {},
-                       "HostNovaBridge active: nova-bus, nova-cairn, nova-config, nova-fleet, nova-go-cache-clean, "
-                       "nova-reserve, nova-roadmap, nova-sandbox, nova-secrets, nova-sprint (server-pinned --as " +
-                       caller.ai_name + ")");
-    } else if (tool_name == "nexus_bus_send") {
+    if (tool_name == "nexus_bus_send") {
         bin_name = "nova-bus";
         writes = true;
         std::vector<std::string> recipients;

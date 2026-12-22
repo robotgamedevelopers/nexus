@@ -1482,8 +1482,8 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
 }
 
 bool is_nova_bridge_tool_name(std::string_view tool_name) {
-    static constexpr std::array<const char*, 12> kBridgeTools = {
-        "nexus_tools", "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
+    static constexpr std::array<const char*, 11> kBridgeTools = {
+        "nexus_bus_send", "nexus_bus_status", "nexus_cairn",
         "nexus_config", "nexus_registry", "nexus_sprint", "nexus_fleet",
         "nexus_reserve", "nexus_sandbox", "nexus_roadmap", "nexus_go_cache_clean",
     };
@@ -1650,6 +1650,11 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         dec.capability = "bus.peer." + query.action;
         dec.allowed = !query.caller.is_child;
         if (!dec.allowed) dec.reason = "Ask from a configured nexus AI's conversation.";
+    } else if (query.tool == "nexus_tools") {
+        // Real catalog and diagnostics (app/broker/toolkit.cpp). Not a host-bridge success line.
+        // secrets exec is unrelated: this tool never reads the vault.
+        dec.capability = "tools." + (query.action.empty() ? "call" : query.action);
+        dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
         if (query.tool == "nexus_cairn" && query.caller.is_child &&

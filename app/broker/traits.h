@@ -226,6 +226,18 @@ class VaultSecretStore {
 public:
     virtual ~VaultSecretStore() = default;
     virtual bool write_secret(std::string_view vault_path, std::string_view key_name, std::string_view plaintext_value, std::string& out_error) = 0;
+    // Exec read of one name in this caller's vault. Return false and leave out_error empty when this store does
+    // not serve reads (the test map is then the seam). Return true with out_present false when the name is absent.
+    // Return false with out_error set when the read itself failed. Default: no read.
+    virtual bool read_secret(std::string_view vault_path, std::string_view key_name, std::string& out_value,
+                             bool& out_present, std::string& out_error) {
+        (void)vault_path;
+        (void)key_name;
+        (void)out_value;
+        out_present = false;
+        out_error.clear();
+        return false;
+    }
 };
 
 using ClockMsFn = std::function<std::uint64_t()>;

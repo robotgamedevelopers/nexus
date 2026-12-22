@@ -139,7 +139,13 @@ public:
     BoardTakeReceipt board_take(std::string_view ai_name, std::string_view note_id);
 
     // Raw stored BusState for tests and migration (app/migration/handover.cpp) only — not an AI/user read surface.
-    BusState snapshot() const;
+        // Mail still waiting for this AI. Queued, Held, and TakenPending, matched on to_ai exactly.
+    // in_driver is TakenPending. oldest_minutes is the oldest sent_at_ms against now_ms (the caller's
+    // clock), or 0 when nothing is waiting or that clock is earlier than the send. Not a raw-store read.
+    void waiting_mail_for_ai(std::string_view ai, std::uint64_t now_ms, int& waiting, int& in_driver,
+                             int& oldest_minutes) const;
+
+BusState snapshot() const;
     Status snapshot_checked(BusState& out) const;
     std::vector<BusMessage> messages_for_session(std::uint64_t session_id) const;
 
