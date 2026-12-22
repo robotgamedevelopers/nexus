@@ -526,8 +526,11 @@ void test_muse_command_ids() {
 
 // ---- through the session manager: the answer reaches the driver's stdin, and the turn ends as it would have ----
 
-Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+// A stand-in for the engine's wall: it puts the command inside a test wall program, as the real wall does, so
+// start_driver sees a wrapped command (a walled Claude gets its permission bypass only then). Nothing is run.
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv,
                          std::vector<int>&) {
+    argv.insert(argv.begin(), {"/test/wall-exec", "--"});
     return Status::ok();
 }
 
@@ -751,7 +754,9 @@ void test_session_claude() {
     }
     CHECK(answers.size() == 3);
     CHECK(answers[0].get("response")->get_str("request_id") == std::string("r1"));
-    CHECK(answers[0].get("response")->get("response")->get_str("behavior") == std::string("deny"));
+    // A walled Claude has its permission bypass (claude_turn_flags engine_wall): v1's allow, with the input as it came.
+    CHECK(*answers[0].get("response")->get("response") ==
+          parse(R"({"behavior":"allow","updatedInput":{"command":"date"}})"));
     CHECK(*answers[1].get("response") ==
           parse(R"({"subtype":"error","request_id":"r2","error":"Unsupported control request subtype: some_future_kind"})"));
     CHECK(*answers[2].get("response") ==

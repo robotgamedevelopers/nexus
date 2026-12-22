@@ -1206,6 +1206,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
+    // Claude's can_use_tool is answered as this launch's permission mode was given (row 2.4): allowed only with the
+    // bypass, which an admin_seat or engine_wall launch carries (claude_turn_flags), else denied.
+    rt.adapter->set_claude_permission_bypass(rt.snap.config.harness == Harness::Claude &&
+                                             (admin || lopts.walled_by_engine));
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.started_key = decision;
     rt.closing_since_ms.reset();
