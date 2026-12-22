@@ -103,6 +103,8 @@ public:
     void set_guard_hooks(bool on) { guard_hooks_ = on; }
     bool guard_hooks() const { return guard_hooks_; }
     std::vector<HookCall> take_hook_calls() { return std::exchange(hook_calls_, {}); }
+    // Claude's init message's claude_code_version: nothing before the message, "" when it did not say.
+    const std::optional<std::string>& claude_init_version() const { return claude_init_version_; }
     std::string encode_session_open(std::uint64_t req_id, std::string_view cwd,
                                     std::string_view resume_id, bool include_mcp,
                                     std::string_view model = {}, std::string_view effort = {},
@@ -302,6 +304,7 @@ private:
 
     // The admin AI's shell guards (hook_calls.h).
     bool guard_hooks_ = false;
+    std::optional<std::string> claude_init_version_;
     std::vector<HookCall> hook_calls_;
 };
 

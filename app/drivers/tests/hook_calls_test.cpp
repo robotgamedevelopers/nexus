@@ -36,7 +36,13 @@ std::string hook_line(const std::string& request_id, const std::string& command,
 }
 
 void test_wire() {
-    CHECK(claude_guard_hooks().dump() == R"({"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"]}]})");
+    // Fail closed: onFailure "block" (no answer, or one that does not read, refuses the call), above nexus's deadline.
+    CHECK(claude_guard_hooks().dump() ==
+          R"({"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"],"onFailure":"block","timeout":30}]})");
+    CHECK(claude_holds_guard_hooks("2.1.322") && claude_holds_guard_hooks("2.1.400") && claude_holds_guard_hooks("2.2.0") &&
+          claude_holds_guard_hooks("3.0.0"));
+    CHECK(!claude_holds_guard_hooks("2.1.321") && !claude_holds_guard_hooks("1.9.999") && !claude_holds_guard_hooks("") &&
+          !claude_holds_guard_hooks("unknown"));
 
     JsonValue doc;
     CHECK(parse_json(hook_line("req-7", "ssh root@h"), doc).is_ok());
@@ -90,7 +96,9 @@ void test_adapter() {
     CHECK(a.encode_initialize(1).find("hooks") == std::string::npos);
     a.set_guard_hooks(true);
     const std::string init = a.encode_initialize(2);
-    CHECK(init.find(R"("hooks":{"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"]}]})") != std::string::npos);
+    CHECK(init.find(R"("hooks":{"PreToolUse":[{"hookCallbackIds":["nexus_admin_guards"],"onFailure":"block","timeout":30}]})") !=
+          std::string::npos);
+    CHECK(!a.claude_init_version().has_value());
     std::vector<proto::DriverMessage> evs;
     CHECK(a.feed_vendor_line(hook_line("req-1", "pkill -f x"), 1, evs, 0).is_ok());
     CHECK(evs.empty());
@@ -101,6 +109,11 @@ void test_adapter() {
     HarnessAdapter b(Harness::Claude);
     CHECK(b.feed_vendor_line(hook_line("req-2", "ls"), 1, evs, 0).is_ok());
     CHECK(b.take_hook_calls().size() == 1);
+    // Claude's init says its version: "" when it does not.
+    CHECK(a.feed_vendor_line(R"({"type":"system","subtype":"init","session_id":"v1","claude_code_version":"2.1.400"})", 1, evs, 0).is_ok());
+    CHECK(a.claude_init_version() == std::optional<std::string>("2.1.400"));
+    CHECK(b.feed_vendor_line(R"({"type":"system","subtype":"init","session_id":"v2"})", 1, evs, 0).is_ok());
+    CHECK(b.claude_init_version() == std::optional<std::string>(""));
     // Codex has no such line.
     HarnessAdapter c(Harness::Codex);
     CHECK(c.encode_initialize(1).find("hooks") == std::string::npos);
@@ -207,6 +220,9 @@ void test_session_walled_and_unguarded() {
     r.host.enqueue_stdout_all(hook_line("req-1", "pkill -f x"));
     CHECK(r.mgr->poll_session("w", 0, 1).is_ok());
     CHECK(r.judged.size() == 1 && !r.judged[0].admin);
+    // The walled harness's pid is the spawned process's: the wall helpers exec in place (sandbox-exec,
+    // nexus-wall-exec: app/wall/wall_exec_main.cpp), so its shells are below it.
+    CHECK(!r.judged.empty() && r.judged[0].harness_pid == r.mgr->driver_pid("w") && r.judged[0].harness_pid > 0);
 
     Rig none(false);
     none.open("adm", "admin");
@@ -218,6 +234,50 @@ void test_session_walled_and_unguarded() {
     CHECK(none.written.size() == 1 && none.written[0] == claude_hook_answer_line("req-1", std::string("unjudged")));
 }
 
+std::string init_line(const std::string& version) {
+    return version == "-" ? std::string(R"({"type":"system","subtype":"init","session_id":"vs-1"})")
+                          : R"({"type":"system","subtype":"init","session_id":"vs-1","claude_code_version":")" + version +
+                                R"("})";
+}
+
+void test_version_gate() {
+    // A Claude that holds the hook closed: judged as ever.
+    {
+        Rig r(true);
+        r.open("adm", "admin");
+        r.host.enqueue_stdout_all(init_line("2.1.322"));
+        r.host.enqueue_stdout_all(hook_line("req-1", "ls"));
+        CHECK(r.mgr->poll_session("adm", 0, 1).is_ok());
+        CHECK(r.judged.size() == 1);
+        CHECK(r.mgr->session("adm")->last_error_code != "guard_claude_version");
+    }
+    // Older, or saying nothing: stopped before it runs a tool, and what it asks meanwhile refused.
+    for (const char* v : {"2.1.300", "-"}) {
+        Rig r(true);
+        r.open("adm", "admin");
+        r.host.enqueue_stdout_all(init_line(v));
+        r.host.enqueue_stdout_all(hook_line("req-1", "ls"));
+        r.written.clear();
+        CHECK(r.mgr->poll_session("adm", 0, 1).is_ok());
+        CHECK(r.judged.empty());
+        CHECK(r.mgr->session("adm")->last_error_code == "guard_claude_version");
+        // The driver is being stopped: its call is refused if the answer still reaches it, never let through.
+        for (const auto& w : r.written) {
+            CHECK(w != claude_hook_answer_line("req-1", std::nullopt));
+            CHECK(w.find("req-1") == std::string::npos ||
+                  w == claude_hook_answer_line("req-1", std::string("guard_claude_version")));
+        }
+    }
+    // An unguarded seat (no judge) is not gated.
+    {
+        Rig r(false);
+        r.open("adm", "admin");
+        r.host.enqueue_stdout_all(init_line("2.1.1"));
+        CHECK(r.mgr->poll_session("adm", 0, 1).is_ok());
+        CHECK(r.mgr->session("adm")->last_error_code != "guard_claude_version");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -226,6 +286,7 @@ int main() {
     test_adapter();
     test_session_admin();
     test_session_walled_and_unguarded();
+    test_version_gate();
     std::printf("app_drivers_hook_calls_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 && g_checks > 0 ? 0 : 1;
 }

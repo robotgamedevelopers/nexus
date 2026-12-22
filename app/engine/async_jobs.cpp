@@ -292,6 +292,15 @@ std::size_t AsyncJobCoordinator::running_count_locked() const {
     return n;
 }
 
+std::size_t AsyncJobCoordinator::running_count_in_room_locked(bool reserved_room) const {
+    std::size_t n = 0;
+    for (const auto& [jid, rec] : jobs_) {
+        (void)jid;
+        if (rec->state == AsyncJobState::running && rec->reserved_room == reserved_room) ++n;
+    }
+    return n;
+}
+
 void AsyncJobCoordinator::prune_retired_jobs_locked() {
     while (retired_order_.size() > kMaxRetiredHistory) {
         const std::uint64_t old_id = retired_order_.front();
@@ -306,14 +315,15 @@ void AsyncJobCoordinator::prune_retired_jobs_locked() {
     }
 }
 
-Status AsyncJobCoordinator::ensure_worker_capacity_locked() {
+Status AsyncJobCoordinator::ensure_worker_capacity_locked(bool reserved_room) {
     if (manual_executor_) return Status{};
     if (force_thread_spawn_fault_) {
         return {Code::os, EAGAIN, "async job thread spawn refused: resource temporarily unavailable"};
     }
     const std::size_t needed = work_queue_.size() + 1;
     if (idle_workers_ >= needed) return Status{};
-    if (workers_.size() >= max_running_jobs_) {
+    // Each room has its own max_running_jobs_ of jobs, so the workers' ceiling is both rooms' together.
+    if (workers_.size() >= (reserved_room ? 2 * max_running_jobs_ : max_running_jobs_)) {
         return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
     }
     try {
@@ -342,15 +352,16 @@ Status AsyncJobCoordinator::submit(AsyncJobSpec spec, std::uint64_t* out_job_id)
     if (!is_connection_active_locked(spec.conn)) {
         return {Code::closed, 0, "async job submit: connection is closed or generation expired"};
     }
-    if (running_count_locked() >= max_running_jobs_) {
+    if (running_count_in_room_locked(spec.reserved_room) >= max_running_jobs_) {
         return {Code::busy, 0, limit_reached_message(max_running_jobs_)};
     }
     if (spec.work) {
-        if (Status ws = ensure_worker_capacity_locked(); !ws.ok()) return ws;
+        if (Status ws = ensure_worker_capacity_locked(spec.reserved_room); !ws.ok()) return ws;
     }
 
     auto rec = std::make_shared<JobRecord>();
     rec->job_id = ++next_job_id_;
+    rec->reserved_room = spec.reserved_room;
     rec->ai_key = key;
     rec->ai_name = std::move(spec.ai_name);
     rec->session_id = std::move(spec.session_id);

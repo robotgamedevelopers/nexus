@@ -30,6 +30,8 @@ inline constexpr std::uint64_t kAdminGuardConnection = 0xA6A6'0000'0000'0001ULL;
 inline constexpr const char* kAdminGuardWordsModule = "scripts/policy/admin_guards.star";
 // How long a judgement may take before the call is refused as unchecked.
 inline constexpr std::uint64_t kAdminGuardDeadlineMs = 20'000;
+static_assert(kAdminGuardDeadlineMs < drivers::kGuardHookTimeoutSeconds * 1000ULL,
+              "nexus refuses an unjudged call itself before Claude's hook timeout blocks it");
 
 struct AdminGuardEnv {
     std::function<std::shared_ptr<AsyncJobCoordinator>()> jobs;

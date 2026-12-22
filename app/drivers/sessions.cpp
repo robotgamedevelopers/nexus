@@ -2701,13 +2701,33 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 }
 
 void DriverSessionManager::begin_hook_launch(Runtime& rt) {
+    rt.guard_version_refused = false;
     rt.hook_calls.begin_launch(++rt.launches);
 }
 
 void DriverSessionManager::dispatch_hook_calls(const std::string& session_id, Runtime& rt) {
     if (!rt.adapter) return;
+    // The version gate: a guarded Claude whose init says it cannot hold the hook closed (onFailure) is stopped before
+    // it runs a tool. Its first tool call comes after its init, and waits on nexus's answer, refused below.
+    if (rt.adapter->guard_hooks() && !rt.guard_version_refused) {
+        if (const auto& v = rt.adapter->claude_init_version(); v && !claude_holds_guard_hooks(*v)) {
+            rt.guard_version_refused = true;
+            rt.snap.last_turn_errored = true;
+            rt.snap.last_error_code = "guard_claude_version";
+            rt.snap.last_error_message = "claude_code_version " + (v->empty() ? std::string("unknown") : *v) +
+                                         " < " + std::string(kGuardHookMinClaudeVersion);
+            std::fprintf(stderr, "nexus drivers[%s]: guarded Claude %s cannot hold the hook closed; stopped\n",
+                         session_id.c_str(), v->empty() ? "(no version)" : v->c_str());
+            (void)persist_session(rt.snap);
+            if (rt.proc) (void)rt.proc->terminate(true);
+        }
+    }
     for (auto& call : rt.adapter->take_hook_calls()) {
         if (!rt.hook_calls.receive(call.request_id)) continue;
+        if (rt.guard_version_refused) {
+            (void)answer_hook_call(session_id, rt.hook_calls.launch(), call.request_id, std::string("guard_claude_version"));
+            continue;
+        }
         GuardCall g;
         g.session_id = session_id;
         g.ai_name = rt.snap.config.ai_name;

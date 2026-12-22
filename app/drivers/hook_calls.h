@@ -24,6 +24,19 @@ namespace nexus::app::drivers {
 // The callback id nexus registers; a hook_callback naming another is not nexus's.
 inline constexpr std::string_view kGuardHookCallbackId = "nexus_admin_guards";
 
+// How long Claude waits on nexus's answer before onFailure decides (seconds): above the engine's own 20 s deadline on
+// a judgement (app/engine/admin_guard_jobs.h kAdminGuardDeadlineMs), which answers a refusal first.
+inline constexpr unsigned kGuardHookTimeoutSeconds = 30;
+
+// The oldest Claude Code whose hook matcher takes onFailure ("block": an error, an answer that does not read, or no
+// answer refuses the call; the default, "continue", runs it). This is the build nexus measures Claude against
+// (wall_spec.h kMeasuredClaudeVersion), where the cold reader of #2306 found the field. A guarded Claude that says it
+// is older, or does not say, is stopped before it runs a tool (DriverSessionManager's version gate).
+inline constexpr std::string_view kGuardHookMinClaudeVersion = "2.1.322";
+
+// Whether a Claude Code version (its init message's claude_code_version) holds the guards' hook closed.
+bool claude_holds_guard_hooks(std::string_view version);
+
 // One PreToolUse call Claude waits on.
 struct HookCall {
     std::string request_id;
@@ -47,7 +60,7 @@ struct GuardCall {
 using GuardJudge = std::function<void(GuardCall)>;
 
 // The hooks field of Claude's initialize request: every tool's PreToolUse goes to nexus's callback (v1 gave no
-// matcher, and read only a shell's command).
+// matcher, and read only a shell's command), failing closed (onFailure "block") after kGuardHookTimeoutSeconds.
 JsonValue claude_guard_hooks();
 
 // A Claude control_request of subtype hook_callback naming nexus's callback: read into out, and true. False for any

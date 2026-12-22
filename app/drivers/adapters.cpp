@@ -2231,6 +2231,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (type == "system") {
             const auto subtype = doc.get_str("subtype").value_or("");
             if (subtype == "init") {
+                claude_init_version_ = doc.get_str("claude_code_version").value_or("");
                 if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
                     vendor_sid_ = *sid;
                     events_out.push_back(proto::Session{*sid});

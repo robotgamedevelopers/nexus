@@ -83,6 +83,7 @@ drivers::GuardJudge make_admin_guard_judge(AdminGuardEnv env_in) {
         spec.session_id = call->session_id;
         spec.conn = jobs->ensure_connection(kAdminGuardConnection);
         spec.tool_name = "admin_guards";
+        spec.reserved_room = true;  // a full queue of other jobs never refuses a guarded call
         spec.started_at_ms = now;
         spec.deadline_ms = env->deadline_ms > 0 ? now + env->deadline_ms : 0;
         spec.work = [env, call](const std::atomic<bool>&) -> std::string {

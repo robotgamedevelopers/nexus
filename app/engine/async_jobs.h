@@ -88,6 +88,11 @@ struct AsyncJobSpec {
     using ReplyFn = std::function<void(std::string)>;
     ReplyFn on_reply;
 
+    // A job in its own room: counted apart from every other job against the same 1024 bound, so ordinary jobs
+    // filling theirs never refuse it. The admin AI's shell guards' judgements (admin_guard_jobs.h) use it: a full
+    // queue must not refuse every guarded shell command as unjudged.
+    bool reserved_room = false;
+
     // Optional formatted reply factories when terminated while connection remains open (invoked outside mu_).
     std::function<std::string()> make_timeout_reply;
     std::function<std::string()> make_cancel_reply;
@@ -181,6 +186,7 @@ private:
         std::atomic<bool> cancel_requested{false};
         bool group_alive = true;
         bool worker_active = false;
+        bool reserved_room = false;
         bool reply_claimed = false;
         std::uint32_t replies_delivered = 0;
         AsyncJobSpec::CancelFn on_cancel;
@@ -204,8 +210,9 @@ private:
     static std::string canonical_ai(std::string_view ai_name);
     [[nodiscard]] bool is_connection_active_locked(AsyncConnectionTag conn) const;
     [[nodiscard]] std::size_t running_count_locked() const;
+    [[nodiscard]] std::size_t running_count_in_room_locked(bool reserved_room) const;
     void prune_retired_jobs_locked();
-    [[nodiscard]] core::platform::Status ensure_worker_capacity_locked();
+    [[nodiscard]] core::platform::Status ensure_worker_capacity_locked(bool reserved_room = false);
     void fail_worker(std::uint64_t job_id, const std::string& err_msg);
     void clear_worker_active(const std::shared_ptr<JobRecord>& rec);
     void execute_work_item(WorkItem& item);

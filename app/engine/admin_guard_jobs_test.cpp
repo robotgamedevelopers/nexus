@@ -188,6 +188,21 @@ void test_what_cannot_be_judged_is_refused() {
     CHECK(said.size() == 1 && said[0] == std::optional<std::string>("admin_guards unchecked unjudged"));
 }
 
+/** The guards' jobs have their own room: other jobs filling theirs never refuse a guarded call as unjudged. */
+void test_reserved_room() {
+    Rig r;
+    r.jobs->set_max_running_jobs_for_test(1);
+    AsyncJobSpec other;
+    other.ai_name = "admin";
+    other.tool_name = "nexus_child_batch";
+    other.conn = r.jobs->ensure_connection(7);
+    CHECK(r.jobs->submit(other).ok());
+    AsyncJobSpec another = other;
+    CHECK(!r.jobs->submit(another).ok());  // the ordinary room is full
+    CHECK(!r.ask(Rig::call("ls")).has_value());  // a guarded call is still judged
+    CHECK(r.ask(Rig::call("ssh root@h")).has_value());
+}
+
 void test_real_reads() {
     std::optional<std::string> text;
     std::string why;
@@ -213,6 +228,7 @@ void test_real_reads() {
 int main() {
     test_judged_off_the_loop_with_words();
     test_what_cannot_be_judged_is_refused();
+    test_reserved_room();
     test_real_reads();
     std::printf("app_engine_admin_guard_jobs_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 && g_checks > 0 ? 0 : 1;

@@ -1,5 +1,7 @@
 #include "hook_calls.h"
 
+#include "harness_update.h"
+
 namespace nexus::app::drivers {
 
 JsonValue claude_guard_hooks() {
@@ -7,9 +9,21 @@ JsonValue claude_guard_hooks() {
     // hookCallbackIds, timeout}]}, matcher and timeout left out as v1 left them.
     JsonValue::Object matcher;
     matcher["hookCallbackIds"] = JsonValue(JsonValue::Array{JsonValue(std::string(kGuardHookCallbackId))});
+    // Fail closed: with no answer (nexus stalled, the line lost, the driver handed over) the call is refused, never
+    // run. v1's SDK left both out, and the default runs the call.
+    matcher["onFailure"] = "block";
+    matcher["timeout"] = static_cast<std::int64_t>(kGuardHookTimeoutSeconds);
     JsonValue::Object hooks;
     hooks["PreToolUse"] = JsonValue(JsonValue::Array{JsonValue(std::move(matcher))});
     return JsonValue(std::move(hooks));
+}
+
+bool claude_holds_guard_hooks(std::string_view version) {
+    std::uint64_t maj = 0;
+    std::uint64_t min = 0;
+    std::uint64_t pat = 0;
+    if (!parse_semver(version, maj, min, pat)) return false;
+    return compare_semver(version, kGuardHookMinClaudeVersion) >= 0;
 }
 
 bool take_claude_hook_callback(const JsonValue& doc, HookCall& out) {

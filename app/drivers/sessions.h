@@ -384,6 +384,9 @@ private:
         // The shell guards' hook calls of the running launch (hook_calls.h); launches counts this session's drivers.
         HookCallLedger hook_calls;
         std::uint64_t launches = 0;
+        // The running guarded Claude said it is too old to hold the hook closed (claude_holds_guard_hooks): it is
+        // stopped, and every call it asks meanwhile is refused.
+        bool guard_version_refused = false;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
