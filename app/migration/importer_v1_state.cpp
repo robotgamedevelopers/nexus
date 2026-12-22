@@ -4,6 +4,7 @@
 #include "v1_json.h"
 #include "v1_parsers.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -70,6 +71,20 @@ std::string v1_server_id(std::string_view epoch) {
     hex[16] = digits[(nibble(hex[16]) & 0x3u) | 0x8u];
     return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" +
            hex.substr(20, 12);
+}
+
+Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<store::Store>& out) {
+    out.reset();
+    std::vector<std::string> names;
+    if (const auto ls = v2.fs().list(v2.root(), names); !ls.is_ok()) {
+        return Status::IoError("import: " + std::string(kind) + ": " + v2.root() + " did not list: " + ls.message());
+    }
+    store::OpenOptions opts;
+    opts.create_if_missing = std::find(names.begin(), names.end(), "store") == names.end();
+    if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, out); !os.is_ok()) {
+        return Status::IoError("import: " + std::string(kind) + ": the v2 store did not open: " + os.message());
+    }
+    return Status::Ok();
 }
 
 std::string v2_instance(std::string_view v1_instance) {

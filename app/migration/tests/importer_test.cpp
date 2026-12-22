@@ -15,21 +15,35 @@
 //   interrupted_at_every_write  a run cut off at each write in turn leaves --to either untouched (no marker yet) or
 //                               marked in progress; marked, the engine's gate refuses it and a re-run refuses
 //   bad_v1_writes_nothing       an unparsable roster, or one file without the other, refuses before --to exists
+//   pinned_store_against_swap   (row 5.3) --to swapped for a link before a kind writes its store: the store's lock,
+//                               gate and records stay in the directory the run opened
+//   hard_link_never_written_through  (row 5.3) a hard link planted as the store's log is refused, its target unchanged
 //   no_roster                   a v1 with no roster imports as complete with a count of 0
+//   overlap_by_identity         a --to inside v1, or holding it, under another spelling (a link; on macOS the
+//                               /System/Volumes/Data firmlink) is refused, compared by (device, inode)
+//   pinned_against_swap         --to renamed away and replaced by a link once the run has it open: every write lands
+//                               in the directory the run opened, nothing through the link
+//   existing_below_root_refused a directory below --to the run did not make, or a file written twice, is refused
+//   marker_race                 another run's marker appearing first: this run is refused and writes nothing
+//   device_leaf_not_opened      a pipe in place of a v1 file is refused by lstat, never opened
 //
 // No real time, no network; everything lives in a directory made under the test's own working directory.
 #include "../importer.h"
 #include "../v1_parsers.h"
 #include "importer_test_fs.h"
+#include "importer_v1_fixture.h"
 
 #include "../../store/fs.h"
+#include "../../store/store.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -166,12 +180,25 @@ void set_tree_read_only(const std::string& root, bool read_only) {
     }
 }
 
-Status import(const std::string& from, const std::string& to, ImportReport& rep, nexus::app::store::Fs* fsx = nullptr) {
+using Wrap = std::function<nexus::app::store::Fs*(nexus::app::store::Fs&)>;
+
+Status import(const std::string& from, const std::string& to, ImportReport& rep, Wrap wrap = {},
+              std::vector<std::unique_ptr<ImportKind>>* kinds = nullptr) {
     ImportOptions o;
     o.from = from;
     o.to = to;
-    o.v2_fs = fsx;
+    o.wrap_v2_fs = std::move(wrap);
+    o.kinds = kinds;
     return run_import(o, rep);
+}
+
+// A shim kept by the test, built on the run's pinned file system when the run calls the seam.
+template <typename Shim, typename... Args>
+Wrap keep(std::optional<Shim>& slot, Args... args) {
+    return [&slot, args...](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+        slot.emplace(pinned, args...);
+        return &*slot;
+    };
 }
 
 ImportState state_of(const std::string& dir) {
@@ -253,14 +280,13 @@ void nothing_outside_to() {
     put(t.path + "/outside/LaunchAgents/com.example.unit.plist", "<plist/>\n");
     put(t.path + "/outside/systemd/user/example.service", "[Unit]\n");
     const std::string before = tree_hash(t.path, to);
-    auto os = nexus::app::store::make_os_fs();
-    RecordingFs rec(*os);
+    std::optional<RecordingFs> rec;
     ImportReport rep;
-    const Status st = import(v1, to, rep, &rec);
+    const Status st = import(v1, to, rep, keep(rec));
     check(st.ok(), "import through the recorder succeeds: " + st.message);
-    check(!rec.ops.empty(), "the recorder saw the v2 writes");
+    check(rec && !rec->ops.empty(), "the recorder saw the v2 writes");
     std::size_t mutating = 0;
-    for (const auto& op : rec.ops) {
+    for (const auto& op : rec ? rec->ops : std::vector<RecordingFs::Op>{}) {
         check(path_within_root(to, op.path), "operation " + op.op + " on " + op.path + " is inside --to");
         if (op.mutating) ++mutating;
     }
@@ -336,27 +362,26 @@ void interrupted_at_every_write() {
     const std::string v1 = t.path + "/v1";
     make_v1(v1);
     // One whole run, recorded, says how many writes a run makes and which one places the marker.
-    auto os = nexus::app::store::make_os_fs();
     std::size_t total = 0;
     std::size_t marker_at = 0;
     {
-        RecordingFs rec(*os);
+        std::optional<RecordingFs> rec;
         ImportReport rep;
-        check(import(v1, t.path + "/whole", rep, &rec).ok(), "a whole run succeeds");
-        for (const auto& op : rec.ops) {
+        check(import(v1, t.path + "/whole", rep, keep(rec)).ok(), "a whole run succeeds");
+        for (const auto& op : rec ? rec->ops : std::vector<RecordingFs::Op>{}) {
             if (!op.mutating) continue;
             ++total;
             if (op.op == "write_new" && op.path == t.path + "/whole/" + kImportMarkerName) marker_at = total;
         }
     }
-    check(marker_at == 2, "the marker is the first thing written after --to itself is made");
+    check(marker_at == 1, "the marker is the first thing written in --to");
     check(total >= 5, "a run makes at least five writes");
     for (std::size_t n = 1; n <= total; ++n) {
         const std::string to = t.path + "/cut-" + std::to_string(n);
-        FaultFs fault(*os, n);
+        std::optional<FaultFs> fault;
         ImportReport rep;
-        const Status st = import(v1, to, rep, &fault);
-        check(!st.ok() && fault.failed, "the run cut at write " + std::to_string(n) + " fails");
+        const Status st = import(v1, to, rep, keep(fault, static_cast<std::uint64_t>(n)));
+        check(!st.ok() && fault && fault->failed, "the run cut at write " + std::to_string(n) + " fails");
         const ImportState s = state_of(to);
         if (n <= marker_at) {
             check(s == ImportState::NotStarted, "cut before the marker: --to is untouched (" + std::to_string(n) + ")");
@@ -395,6 +420,205 @@ void bad_v1_writes_nothing() {
     check(!fs::exists(t.path + "/v2c"), "a linked roster leaves --to absent");
 }
 
+// A shim that lets another import win the race for the marker: just before this run's exclusive create, the other
+// run's marker appears.
+class MarkerRaceFs final : public nexus::app::migration::testing::ShimFs {
+public:
+    using ShimFs::ShimFs;
+
+protected:
+    nexus::app::store::Status before(const char* op, const std::string& path, bool) override {
+        const std::string marker = std::string("/") + kImportMarkerName;
+        if (std::string(op) == "write_new" && path.size() > marker.size() &&
+            path.compare(path.size() - marker.size(), marker.size(), marker) == 0) {
+            const std::string other = "the other import\n";
+            const nexus::app::store::ByteSpan bytes{reinterpret_cast<const std::uint8_t*>(other.data()), other.size()};
+            return inner().write_new(path, bytes);
+        }
+        return nexus::app::store::Status::ok();
+    }
+};
+
+// A kind for the pinned file system's rules: it makes a directory, then makes beneath it (allowed: this run made
+// it), then meets a directory someone else made (refused), or writes the same file twice (refused).
+class ProbeKind final : public ImportKind {
+public:
+    enum class Mode { PlantedDir, SameFileTwice };
+    explicit ProbeKind(Mode mode) : mode_(mode) {}
+    std::string_view name() const noexcept override { return "probe"; }
+    Status read(V1Source&) override { return Status::Ok(); }
+    Status write(V1Source&, ImportSink& v2) override {
+        if (const Status st = v2.make_dirs("made"); !st.ok()) return st;
+        if (const Status st = v2.make_dirs("made/below"); !st.ok()) return st;
+        if (mode_ == Mode::PlantedDir) {
+            fs::create_directories(v2.root() + "/planted");
+            return v2.make_dirs("planted");
+        }
+        if (const Status st = v2.write_file("made/once", "1\n"); !st.ok()) return st;
+        return v2.write_file("made/once", "2\n");
+    }
+    KindTally tally() const override { return {}; }
+
+private:
+    Mode mode_;
+};
+
+void overlap_by_identity() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1(v1);
+    // Another spelling of v1 through a link: --to under it is inside v1.
+    fs::create_symlink(v1, t.path + "/alias");
+    expect_refused(v1, t.path + "/alias/inside", "a --to inside v1 through a linked spelling");
+    check(!fs::exists(v1 + "/inside"), "nothing was made inside v1 through the link");
+    fs::create_symlink(t.path, t.path + "/holder-alias");
+    expect_refused(v1, t.path + "/holder-alias", "a --to that holds v1, through a linked spelling");
+#if defined(__APPLE__)
+    // macOS: /System/Volumes/Data<path> is the same directory as <path> on the data volume (a firmlink), and
+    // realpath leaves the longer spelling as it is. Compared by name the two do not overlap; by inode they do.
+    const std::string firm = "/System/Volumes/Data" + v1;
+    struct stat a{}, b{};
+    if (::stat(firm.c_str(), &a) == 0 && ::stat(v1.c_str(), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
+        expect_refused(v1, firm + "/inside-firm", "a --to inside v1 under its firmlink spelling");
+        check(!fs::exists(v1 + "/inside-firm"), "nothing was made inside v1 under the firmlink spelling");
+        expect_refused(v1, "/System/Volumes/Data" + t.path, "a --to holding v1 under its firmlink spelling");
+        std::printf("overlap_by_identity: firmlink spelling checked (%s)\n", firm.c_str());
+    } else {
+        // /Users is always on the data volume: under it the firmlink spelling must exist, so the case must run.
+        check(t.path.rfind("/Users/", 0) != 0, "under /Users, " + firm + " is the same directory (firmlink)");
+        std::printf("overlap_by_identity: %s is not the same directory here; firmlink case not exercised\n",
+                    firm.c_str());
+    }
+#endif
+}
+
+void pinned_against_swap() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1(v1);
+    fs::create_directories(t.path + "/elsewhere");
+    // Once the run has --to open, --to is renamed away and a link to elsewhere put in its place.
+    ImportReport rep;
+    const Status st = import(v1, to, rep, [&](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+        fs::rename(to, to + "-pinned");
+        fs::create_directory_symlink(t.path + "/elsewhere", to);
+        return &pinned;
+    });
+    check(st.ok(), "the run finishes in the directory it opened: " + st.message);
+    check(fs::is_empty(t.path + "/elsewhere"), "nothing was written through the link put in --to's place");
+    check(slurp(to + "-pinned/nexus-config/ais.json") == kAis, "the roster is in the directory the run opened");
+    check(fs::exists(to + "-pinned/" + kImportReceiptName) && !fs::exists(to + "-pinned/" + kImportMarkerName),
+          "the receipt is there and the marker gone");
+}
+
+// Row 5.3: a store written under --to (the sessions kind's) is locked through the directory the run opened. --to is
+// swapped for a link to elsewhere once pinned: the store's lock, its gate and every record land in the directory the
+// run opened, and nothing elsewhere (the lock once opened the store's directory again by name, through the link).
+void pinned_store_against_swap() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    nexus::app::migration::testing::make_v1_with_sessions(v1);
+    fs::create_directories(t.path + "/elsewhere");
+    ImportReport rep;
+    const Status st = import(v1, to, rep, [&](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+        fs::rename(to, to + "-pinned");
+        fs::create_directory_symlink(t.path + "/elsewhere", to);
+        return &pinned;
+    });
+    check(st.ok(), "the run with a store finishes in the directory it opened: " + st.message);
+    check(fs::is_empty(t.path + "/elsewhere"), "no store, lock or gate was made through the link");
+    auto os = nexus::app::store::make_os_fs();
+    std::unique_ptr<nexus::app::store::Store> s2;
+    nexus::app::store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(nexus::app::store::Store::open(*os, to + "-pinned/store", opts, s2).is_ok() && s2 &&
+              s2->list("driver_session").size() == 3,
+          "the sessions are in the store of the directory the run opened");
+}
+
+// Row 5.3: a file the store opens again without O_EXCL (its log) is never written through a hard link planted under
+// --to: the run refuses it, and the file outside --to the link names is unchanged.
+class PlantLinkFs final : public nexus::app::migration::testing::ShimFs {
+public:
+    PlantLinkFs(nexus::app::store::Fs& inner, std::string outside) : ShimFs(inner), outside_(std::move(outside)) {}
+    bool planted = false;
+
+protected:
+    nexus::app::store::Status before(const char* op, const std::string& path, bool) override {
+        const std::string tail = "/store/log";
+        if (!planted && std::string(op) == "open_append" && path.size() > tail.size() &&
+            path.compare(path.size() - tail.size(), tail.size(), tail) == 0) {
+            planted = true;
+            ::unlink(path.c_str());
+            if (::link(outside_.c_str(), path.c_str()) != 0) planted = false;
+        }
+        return nexus::app::store::Status::ok();
+    }
+
+private:
+    std::string outside_;
+};
+
+void hard_link_never_written_through() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2", outside = t.path + "/outside-log";
+    nexus::app::migration::testing::make_v1_with_sessions(v1);
+    put(outside, "not the store's\n");
+    std::optional<PlantLinkFs> plant;
+    ImportReport rep;
+    const Status st = import(v1, to, rep, keep(plant, outside));
+    check(plant && plant->planted, "a hard link to a file outside --to was planted as the store's log");
+    check(!st.ok() && st.message.find("names") != std::string::npos,
+          "the run refuses to write through it: " + st.message);
+    check(slurp(outside) == "not the store's\n", "the file outside --to is unchanged");
+    check(fs::exists(to + "/" + kImportMarkerName), "the run is left marked in progress");
+}
+
+void existing_below_root_refused() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1(v1);
+    for (const auto mode : {ProbeKind::Mode::PlantedDir, ProbeKind::Mode::SameFileTwice}) {
+        const std::string to = t.path + (mode == ProbeKind::Mode::PlantedDir ? "/planted" : "/twice");
+        std::vector<std::unique_ptr<ImportKind>> kinds;
+        kinds.push_back(std::make_unique<ProbeKind>(mode));
+        ImportReport rep;
+        const Status st = import(v1, to, rep, {}, &kinds);
+        check(st.code == StatusCode::Refused, to + ": an existing directory or file below --to is refused: " +
+                                                  st.message);
+        check(fs::is_directory(to + "/made/below"), to + ": a directory under one the run made is allowed");
+        check(state_of(to) == ImportState::InProgress, to + ": the refused write leaves the run marked");
+    }
+    check(slurp(t.path + "/twice/made/once") == "1\n", "the second write did not touch the first file");
+}
+
+void marker_race() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1(v1);
+    std::optional<MarkerRaceFs> race;
+    ImportReport rep;
+    const Status st = import(v1, to, rep, keep(race));
+    check(st.code == StatusCode::Refused && st.message.find("another import") != std::string::npos,
+          "the run that loses the marker is refused: " + st.message);
+    check(slurp(to + "/" + kImportMarkerName) == "the other import\n", "the winner's marker is untouched");
+    check(!fs::exists(to + "/nexus-config") && !fs::exists(to + "/" + kImportReceiptName),
+          "the losing run wrote nothing");
+}
+
+void device_leaf_not_opened() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1(v1);
+    fs::remove(v1 + "/nexus-config/accounts.json");
+    check(::mkfifo((v1 + "/nexus-config/accounts.json").c_str(), 0600) == 0, "a pipe in place of accounts.json");
+    ImportReport rep;
+    const Status st = import(v1, t.path + "/v2", rep);
+    check(st.code == StatusCode::Refused && st.message.find("not a regular file") != std::string::npos,
+          "a pipe is refused before it is opened: " + st.message);
+    check(!fs::exists(t.path + "/v2"), "a refused v1 leaves --to absent");
+}
+
 void no_roster() {
     TempDir t;
     const std::string v1 = t.path + "/v1", to = t.path + "/v2";
@@ -420,6 +644,13 @@ int main() {
     interrupted_at_every_write();
     bad_v1_writes_nothing();
     no_roster();
+    overlap_by_identity();
+    pinned_against_swap();
+    pinned_store_against_swap();
+    hard_link_never_written_through();
+    existing_below_root_refused();
+    marker_race();
+    device_leaf_not_opened();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_test: %d check(s) failed\n", failures);
         return 1;

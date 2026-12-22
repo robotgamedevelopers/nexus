@@ -1,17 +1,14 @@
 // The v2 bus for the import kinds that add to it (importer_v2_bus.h).
 #include "importer_v2_bus.h"
 
+#include "importer_v1_state.h"
 #include "v1_parsers.h"
 
 namespace nexus::app::migration {
 
 Status open_v2_bus(ImportSink& v2, std::string_view kind, const std::string& v1_id, V2Bus& out) {
     out = V2Bus{};
-    store::OpenOptions opts;
-    opts.create_if_missing = true;
-    if (const auto os = store::Store::open(v2.fs(), v2.root() + "/store", opts, out.store); !os.is_ok()) {
-        return Status::IoError("import: " + std::string(kind) + ": the v2 store did not open: " + os.message());
-    }
+    if (const Status os = open_v2_store(v2, kind, out.store); !os.ok()) return os;
     store::Record rec;
     if (!out.store->get_into("bus.meta", "state", rec)) {
         out.meta.predecessors.push_back(bus::PredecessorServer{v1_id, out.meta.next_session_id});

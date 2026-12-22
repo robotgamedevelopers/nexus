@@ -70,6 +70,7 @@ public:
 
 protected:
     virtual store::Status before(const char* op, const std::string& path, bool mutating) = 0;
+    store::Fs& inner() { return inner_; }
 
 private:
     store::Fs& inner_;
