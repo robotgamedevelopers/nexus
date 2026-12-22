@@ -25,7 +25,9 @@ The rules of the work:
 - Nothing in `app/broker` or `app/engine` runs a program, waits on one, sleeps, or makes a blocking network call on the engine's event loop. That goes through the runner of row 1.4, which takes its wall from the caller's seat; the admin's seat has none.
 - v2 code never compiles a file out of the v1 tree (`src`, `drivers`). What is needed is ported into `app`. The throwaway tracer of row 4.2 is the one exception.
 - Who is calling comes from the connection, never from a field of the request.
-- A recorded v1 answer stays v1's record. A deliberate difference in v2 goes in the suite's `overrides.json` with its reason, read by the shared loader (`tests/behaviour/v1-parity/common/overrides.h`).
+- A recorded v1 answer stays v1's record: the answer of the release in use (v1.0.80 today), made by the suite's generator and never edited by hand. A deliberate difference in v2 goes in the suite's `overrides.json` with its reason, read by the shared loader (`tests/behaviour/v1-parity/common/overrides.h`). Work that is not finished is marked expected to fail, never overridden.
+- A pull request that changes a model, a walk, or the code they describe names the run of its model checks on its own head, with each check's deciding line. While the nightly does not run (row 0.2) that is a run by hand on a bench; a run on another commit, or one that did not finish, is not it.
+- When a third read of one state machine still finds defects, the next step is a model bound to the code by a walk over the real objects, with the code's own state recorded after each step. The fixes come from the traces the checker refuses, not from a fourth read.
 - When a layer is meant to carry an existing piece, its row is done only with a positive proof that it links and calls that piece.
 - Each gate's acceptance also needs the parity suites placed in that gate to be green with no expected-to-fail mark. The placement is the Swap gate column of [the inventory](design/audit-2026-12-22/12-parity-inventory.md); it is a first placement, checked when each acceptance row is run.
 
@@ -61,12 +63,13 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 1.11 Mail, Bluesky and Discord work: a real post-quantum TLS transport, credentials from the vault, and accounts from the registry | ❌ |
 | 1.12 nexus_ssh and nexus_github work: hosts from the registry, the broker's own ssh agent, the GitHub token injected by the broker, and no 3600 s cap | ❌ |
 | 1.13 Claude runs as in v1: permission prompts bypassed with the wall as the guard, so file edits and shell work, and partial messages, so replies stream | ❌ |
-| 1.14 Drivers start with PATH, USER, SHELL and TERM | ❌ |
-| 1.15 A vendor line over 1 MiB no longer ends the turn: the reader takes 64 MiB as v1 did, and an oversized line is skipped and logged | ❌ |
+| 1.14 Drivers start with v1's environment for each harness: Claude gets PATH, USER, LOGNAME, SHELL and TERM from the engine, with a walled seat's PATH and SHELL kept to what its wall can read; Codex, Grok, Antigravity and Muse get PATH=/bin:/usr/bin and nothing else | ✅ |
+| 1.15 A vendor line up to 64 MiB is read whole, and a longer one ends the turn with v1's error and stops the driver | ✅ |
 | 1.16 Each AI starts with its standing instructions and memory index, the Grok profile and the Antigravity room are written, the git read on that path runs inside the wall, and the roster's per-AI settings apply (model, effort, max sub-agents, memory directory, keep-out and read directories) | ❌ |
 | 1.17 The tool parity suites are green on the integrated build and run in CI on every v2 pull request: board, health, timers, duty, registry and child batches, and the eight marked expected to fail (asked, rough-edge, source, sandbox, reserve, roadmap, own, cairn), each driven through the seat endpoint of 1.3 | ❌ |
 | 1.18 Acceptance, the tracer: with every row of this gate closed, the admin AI, beside v1 on a Mac, completes a real Claude turn that calls nexus_bus_send and one helper tool, then a real Codex turn, and the same runs every night on a signed-in bench | ❌ |
 | 1.19 What v1 gained after v1.0.73, the tools: the board from a running session, fleet records through the installed broker, the newer fleet plays and their scoped inputs, remote jobs settled when an AI returns and their output bounded, deploy logins, the person's git and ssh identities kept out of every harness, and the admin AI's two shell guards | ❌ |
+| 1.20 Drivers get the rest of v1's start environment: git's no-prompt names for all five harnesses, Grok's three variables, and, once v2 has the stand-ins, the nova stand-ins first on PATH, the AI's git identity and Claude's environment file | ❌ |
 | 2.1 Before any walled AI runs: each seat has its own tmp directory, and the Linux wall grants /proc/self and a short list, not all of /proc | ❌ |
 | 2.2 A walled AI reaches its own account home (never its ssh or secrets directories), with TMPDIR inside the wall | ❌ |
 | 2.3 Grok, Antigravity and Muse wait for their session id before the first prompt, and history replayed on a session load is dropped | ❌ |
@@ -84,6 +87,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 2.15 Acceptance: with every row of this gate closed and the stop and restart parity suites green, Claude, Codex, Grok, Antigravity and Muse each complete a real turn with a tool call as a walled AI, every night on a signed-in bench | ❌ |
 | 2.16 What v1 gained after v1.0.73, the providers: Grok workers keep their results, have their tools and report a cancel truthfully, a failed Codex turn says why and keeps its host and children, Antigravity sees one project server, close and clear win over work in flight, a quiet turn with mail waiting is shown as stalled and receipts say what happened, driver processes survive cleanup, and Claude's sign-in is renewed | ❌ |
 | 2.17 A walled AI cannot write core's root: the list of trusted signing keys, the pointer to the running core, and the placed builds | ❌ |
+| 2.18 The vendor reader matches v1 at its edges and bounds what a line may cost: a last line with no newline at exit is read, the parser has a limit on the number of values in one line, and the redactor sees the whole of what the log quotes | ❌ |
 | 3.1 The bus writes only when something changed, prunes delivered mail, fired timers and archived sessions, and finds a message by id without reading every message | ❌ |
 | 3.2 A server id is generated at first start and kept, and the built-in default is refused | ❌ |
 | 3.3 No script capability reports success it did not get: store_txn, store_get, job_request and trace_emit refuse unless the engine backs them, and bus_send, the reserve claim, bus_who, the dry-run commit and the sprint compare-and-set return the real result | ❌ |
@@ -147,7 +151,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | The remaining lower findings on drivers, and the earlier ids the audit did not check again (later) | ❌ |
 | The remaining lower findings on the window (later) | ❌ |
 | The remaining lower findings on the engine, bus and store, and the earlier ids still open or not re-read (later) | ❌ |
-| complete | 3% |
+| complete | 5% |
 
 [Source data](roadmap.sexp)
 
