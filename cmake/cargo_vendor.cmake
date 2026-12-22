@@ -255,7 +255,6 @@ function(nexus_cargo_vendor_setup)
     endif()
 
     nexus_cargo_vendor_archive_state("${NEXUS_CARGO_VENDOR_ARCHIVE}" state oid)
-    set_property(GLOBAL PROPERTY NEXUS_CARGO_VENDOR_OID "${oid}")
     if(NOT NEXUS_CARGO_VENDOR OR NOT state STREQUAL "archive")
         if(ours)
             file(REMOVE "${config}")
