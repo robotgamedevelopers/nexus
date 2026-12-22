@@ -606,6 +606,24 @@ void load_replay_dropped(Harness h) {
 
 int main() {
     v1p::card("v1_parity_boot_gate");
+    // The cases v2 fails today (row 2.3), measured with parity on at the merge of v2 0370a6652. Exact: a case that
+    // starts to pass must come off, and a new failing case must be named here.
+    v1p::expected_fail({
+        {"prompt-waits-for-id/grok", "the prompt is written right after session/new, before the session id"},
+        {"prompt-waits-for-id/antigravity", "the prompt is written right after session/new, before the session id"},
+        {"prompt-waits-for-id/muse", "the prompt is written before session/start answers; Muse's id is never read"},
+        {"boot-never-completes/grok", "no 45 s boot deadline: no error, the driver left ready, the prompt lost"},
+        {"boot-never-completes/antigravity", "no 45 s boot deadline: no error, the driver left ready, the prompt lost"},
+        {"boot-never-completes/muse", "no 45 s boot deadline: no error, the driver left ready, the prompt lost"},
+        {"boot-never-completes/codex", "Codex gives up at 30 s, not v1's 45 s"},
+        {"dies-during-boot/grok", "the prompt is written before any session id"},
+        {"dies-during-boot/antigravity", "the prompt is written before any session id"},
+        {"dies-during-boot/muse", "the prompt is written before any session id"},
+        {"load-replay-dropped/grok", "the prompt goes before the load answer; the replay is shown and starts a child"},
+        {"load-replay-dropped/antigravity", "the prompt goes before the load answer; the replay is shown and starts a child"},
+        {"load-replay-dropped/muse", "Muse loads with session/start, not session/resume with excludeItems; the prompt goes first"},
+        {"load-replay-dropped/codex", "Codex resumes without excludeTurns"},
+    });
     const Harness gated[] = {Harness::Grok, Harness::Antigravity, Harness::Muse, Harness::Codex};
     for (Harness h : gated) prompt_waits_for_id(h);
     claude_does_not_wait();
