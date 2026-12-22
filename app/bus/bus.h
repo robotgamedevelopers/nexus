@@ -100,6 +100,10 @@ public:
     // Whether the person stopped the AI (an unreadable store answers true: no turn opens on a guess).
     bool stopped(std::string_view ai_name) const;
     void set_availability(std::string ai_name, RuntimeAvailability avail);
+    // The driver-fed holds of an AI (row 2.6), from DriverSessionManager state: a change is written into its
+    // availability, held mail is released or held again, and every session's retry time is cleared. No change, no
+    // write. Returns whether it changed.
+    bool set_driver_holds(std::string ai_name, const DriverHolds& holds);
     // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
     // Bus-side only; the engine-side checker that calls this is wired separately.
     void set_health_unknown(std::string ai_name, bool unknown);
@@ -166,7 +170,10 @@ private:
 
     mutable std::mutex mu_;
     std::map<std::string, RuntimeAvailability> avail_;
+    std::map<std::string, DriverHolds> driver_holds_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
+    // Session -> the clock millisecond before which dispatch_session does not try it (WakeDeliveryOutcome::retry_at_ms).
+    std::map<std::uint64_t, std::uint64_t> retry_at_;
     // #1919: per-session pip (colour, since it last changed, why), observed in who().
     struct PipState {
         std::string colour;

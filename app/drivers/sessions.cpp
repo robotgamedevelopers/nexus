@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "sessions.h"
+#include "peer_start.h"
 #if !defined(_WIN32)
 #include <unistd.h>
 #endif
@@ -1177,6 +1178,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.driver_down = false;
+    rt.finished_since_start = false;
 
     rt.codex_boot = Runtime::CodexBoot::Ready;
     if (rt.snap.config.harness == Harness::Codex) {
@@ -1313,6 +1315,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
+        // After kMaxFailedStarts in a row nothing starts it until a prompt (submit_prompt) tries again.
+        if (rt.snap.starts_held) {
+            return Status::refused("nexus stopped starting this driver after " + std::to_string(rt.snap.failed_starts) +
+                                   " failed starts in a row; the next prompt tries again");
+        }
         Status ss = start_driver(rt.snap.config.session_id);
         if (!ss.is_ok()) return ss;
     }
@@ -1500,7 +1507,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     // with a notice the person sees, and the next one is tried, so it never holds up the prompts behind it.
     while (true) {
         if (rt.closing_since_ms || rt.restart_pending || rt.snap.queue.empty() || rt.snap.open_turn != 0 ||
-            rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+            rt.snap.driver_down || rt.snap.sign_in_held || rt.snap.starts_held ||
+            !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
         const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
@@ -1557,6 +1565,12 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+
+    // Any prompt, the person's or another AI's, tries a held start again from a count of 0 (v1 supervisor.cpp:927-932).
+    if (rt.snap.starts_held) {
+        rt.snap.starts_held = false;
+        rt.snap.failed_starts = 0;
+    }
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
@@ -1623,6 +1637,16 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
 
         Status cs = can_admin_start(chk);
         if (!cs.is_ok()) return cs;
+        rt.snap.driver_down = false;
+        cleared_down = true;
+    }
+    // Another AI's message starts a driver that is merely not running (v1 Supervisor::startDriver,
+    // supervisor.cpp:2173): one down after a crash, or out of credits with no reset time ahead, is started for it.
+    // A hold (peer_start.h: signed out, out of credits until a time ahead) keeps it down; the bus holds the message.
+    if (is_peer && rt.snap.driver_down) {
+        if (peer_start(rt.snap, effective_now).hold != PeerHold::None) {
+            return Status::refused("held: the driver is down and its account cannot take another AI's message now");
+        }
         rt.snap.driver_down = false;
         cleared_down = true;
     }
@@ -2400,6 +2424,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     }
     if (const auto* dn = std::get_if<proto::Done>(&msg)) {
         if (rt.snap.open_turn == 0 || dn->turn != rt.snap.open_turn) return Status::ok();
+        // A turn finished: this driver's end is no failed start, and the count starts again (v1 supervisor.cpp:2165).
+        rt.finished_since_start = true;
+        rt.snap.failed_starts = 0;
         if (dn->outcome == proto::Outcome::Error) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_turn_failed";
@@ -2555,6 +2582,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         const bool had_children = (rt.snap.child_count > 0);
         rt.proc.reset();
         reset_dead_driver(rt);
+        // A driver that ended before it finished a turn is a failed start (v1 supervisor.cpp:1893-1896); after
+        // kMaxFailedStarts in a row nexus starts it no more until the next prompt (:1916-1929; peer_start.h). A missing
+        // login is its own hold, not a failed start.
+        if (!rt.finished_since_start && !rt.snap.sign_in_held) {
+            ++rt.snap.failed_starts;
+            if (rt.snap.failed_starts >= kMaxFailedStarts) rt.snap.starts_held = true;
+        }
         if ((had_open || had_children) && !faults_.drop_turn_return_on_crash) {
             ++rt.snap.return_owed;
             rt.snap.last_return_notice = "RETURNED: driver exited while turn/background work was open.";

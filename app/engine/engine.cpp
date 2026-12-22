@@ -3,6 +3,7 @@
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/driver_holds_feed.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/application/surface_bridge.h"
@@ -86,10 +87,30 @@ public:
             out.detail = "waiting for the person's prompt: " + sid;
             return out;
         }
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
+        if (snap == nullptr) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
             out.detail = "driver session offline: " + sid;
             return out;
+        }
+        // A driver that is merely not running is started for the message (row 2.6; v1 Supervisor::startDriver,
+        // src/server/supervisor.cpp:2173), unless something holds it (app/drivers/peer_start.h): then not again until
+        // the hold ends, at its time or on a change of state. After its failed starts it is tried again only for new
+        // mail (v1 supervisor.cpp:927-932), and the message's receipt says its wake failed (v1 hub.cpp:2343-2345).
+        const bool running = snap->driver_alive && !snap->driver_down;
+        if (!running) {
+            const auto hold = drivers::peer_start(*snap, clock_.now_ms());
+            if (hold.hold != drivers::PeerHold::None) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+                out.detail = "held: " + sid;
+                out.retry_at_ms = hold.until_ms != 0 ? hold.until_ms : bus::kRetryOnNewMail;
+                return out;
+            }
+            if (snap->starts_held && !req.new_mail) {
+                out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+                out.detail = wake_failed(req.recipient_ai);
+                out.retry_at_ms = bus::kRetryOnNewMail;
+                return out;
+            }
         }
         if (snap->open_turn != 0) {
             if (req.is_turn_open_steer) {
@@ -111,6 +132,7 @@ public:
         if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
             out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
             out.detail = "driver session held for credits: " + sid;
+            out.retry_at_ms = drivers::credits_hold_until_ms(*snap, clock_.now_ms());
             return out;
         }
         std::uint64_t turn_id = 0;
@@ -119,6 +141,20 @@ public:
             out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
             out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
             out.detail = "delivered to driver session " + sid;
+            return out;
+        }
+        if (!running) {
+            if (st.is_ok()) {
+                // Started, and the prompt waits in the driver's queue for it (a Codex boot): taken, never sent again.
+                out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
+                out.vendor_turn_id = "queued-" + sid;
+                out.detail = "queued for driver session " + sid;
+                return out;
+            }
+            // The start failed: tried again at the next pass; the session manager counts the failed starts and holds
+            // them after kMaxFailedStarts (peer_start.h), which the check above then sees.
+            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
+            out.detail = wake_failed(req.recipient_ai);
             return out;
         }
         if (st.code() == drivers::Status::Code::Conflict || turn_id == 0) {
@@ -141,6 +177,11 @@ public:
     }
 
 private:
+    // v1 Hub::busDelivery's words for a failed wake (src/sync/hub.cpp:2343-2345), after "WAKE FAILED <time>: ".
+    static std::string wake_failed(const std::string& ai) {
+        return ai + "'s driver could not be started for it; nexus starts it again for what waits.";
+    }
+
     std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
         if (session_id != 0) {
             const std::string exact = std::to_string(session_id);
@@ -3137,6 +3178,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                 }
             },
             [] { return std::chrono::steady_clock::now(); });
+        feed_driver_holds(*bus_, *drivers_, now_ms);
     }
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();

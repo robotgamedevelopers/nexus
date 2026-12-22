@@ -4,6 +4,16 @@ target_compile_options(app_bus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_test COMMAND app_bus_test)
 set_tests_properties(app_bus_test PROPERTIES LABELS unit)
 
+# Row 2.6 (t-sp-peer-start): the bus's holds fed from driver state, and a next-attempt time.
+add_executable(app_bus_peer_holds_test peer_holds_test.cpp)
+target_link_libraries(app_bus_peer_holds_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_peer_holds_test PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_peer_holds_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME app_bus_peer_holds_test COMMAND app_bus_peer_holds_test)
+set_tests_properties(app_bus_peer_holds_test PROPERTIES LABELS unit TIMEOUT 30)
+
 add_executable(app_bus_walk bus_walk.cpp walk.h)
 target_link_libraries(app_bus_walk PRIVATE nexus_app_bus)
 target_compile_options(app_bus_walk PRIVATE ${app_bus_warnings})
