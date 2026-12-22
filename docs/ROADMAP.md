@@ -12,7 +12,7 @@ The table is the order of work. Each numbered group is a gate. Each gate has an 
 - **1. One AI can work.** No AI is handed its nexus tools today, and the broker behind them cannot run a program. Rows 1.1 and 1.2 close two security holes that are out of reach only because of that, so they land before the connection opens. Row 1.4 is the layer the tool rows stand on: the engine has one event loop, and three tool pull requests each built their own way to run a program on it, one with no wall, before that layer existed. The gate ends with the first real turn v2 has ever run.
 - **2. Every AI, every provider.** Every AI but the admin is walled off from its own sign-in files, three providers send an empty session id, and there is no sign-in path. Row 2.1 lands before 2.2, which is the row that first lets a walled AI run.
 - **3. Months of daily use.** The bus commits on every tick and never prunes, every install shares one server id, and some script capabilities report success for work they did not do. The gate ends with a 72-hour soak.
-- **4. The window.** Glenn, 2026-12-22: "we go with prax. that's the whole point!" The v2 window is v1's Prax window carried into the application layer and fed from v2 sync, as the [design](design/nexus-2.md) says. Row 4.2 is a tracer, [studied here](design/audit-2026-12-22/10-prax-window-tracer.md); row 4.3 is the port itself. Row 4.20 assumes the iPhone and iPad windows must move with the server.
+- **4. The window.** Glenn, 2026-12-22: "we go with prax. that's the whole point!" The v2 window is v1's Prax window carried into the application layer and fed from v2 sync, as the [design](design/nexus-2.md) says. Row 4.2 is a tracer, [studied here](design/audit-2026-12-22/10-prax-window-tracer.md); row 4.3 is the port itself. Row 4.20 assumes the iPhone and iPad windows must move with the server. Both tracers of row 4.2 ran on 2026-12-22 and are [written up](design/audit-2026-12-22/16-window-tracers.md): v1's view code draws inside v2's window process, and Prax's GPU path fits the 120 Hz budget at a laptop's size and at 5K with no change to Prax. The layers that page proposes for the port wait for the owner to settle them.
 - **5. The data.** No importer can read a current v1 server directory, and nothing imports side by side. The in-place cutover stays refused and is retired. The gate ends with an import of a copy of the real v1 directory.
 - **6. The swap.** v2 runs beside v1, AIs live in it, the switch and the switch back are rehearsed, and then the login item is swapped. v1 stays installed for a week.
 
@@ -21,7 +21,7 @@ Gates 2, 3 and 4 touch different code and can run side by side once gate 1's tra
 The rules of the work:
 
 - Every pull request serves one row and is against `v2`; a row may take several.
-- A pull request is ready when three Linux legs are green in CI, `app (linux-gcc)`, `app (linux-clang)` and `v2-unified (linux-gcc)`, and its body names them. A run on a bench is not the proof. Until then it is a draft, and marking it ready is the signal that it can be read.
+- A pull request is ready when the CI legs that run its own tests are green, and its body names those legs and those tests. `app (linux-gcc)`, `app (linux-clang)` and `v2-unified (linux-gcc)` are the least of it, not the proof: a test that no pull-request leg runs proves nothing, and neither does a run on a bench. Until then it is a draft, and marking it ready is the signal that it can be read.
 - Nothing in `app/broker` or `app/engine` runs a program, waits on one, sleeps, or makes a blocking network call on the engine's event loop. That goes through the runner of row 1.4, which takes its wall from the caller's seat; the admin's seat has none.
 - v2 code never compiles a file out of the v1 tree (`src`, `drivers`). What is needed is ported into `app`. The throwaway tracer of row 4.2 is the one exception.
 - Who is calling comes from the connection, never from a field of the request.
@@ -43,12 +43,12 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 0.4 Beside the gate: the v2 PR queue is cleared. 14 closed as superseded, 13 as duplicates, 372 parked after one sweep for security-critical fixes, and 10 kept | ❌ |
 | 0.5 Beside the gate: core's open highs land. The Linux shared-memory SIGBUS (#1370, #1457), the Windows handle closed without an ACK check (#1361), signing trust on first use (#1346) and the unexplained serial tests (#1754) | ❌ |
 | 0.6 Beside the gate: the docs say what is true. The review status re-marked at the head, one pass count per revision, README and AGENTS corrected for v2, and the coverage ledger lists the eight suites expected to fail and marks Health as a formatting test | ❌ |
-| 0.7 A fresh machine builds v2: with the locked crates absent, configure stops with one message that names the one-time cargo fetch command, for every Rust crate in the build (#2141) | ❌ |
+| 0.7 A fresh machine builds v2: with the locked crates absent, configure stops with one message that names the one-time cargo fetch command, for every Rust crate in the build (#2141) | ✅ |
 | 0.8 CI answers a v2 pull request in minutes, not hours: the app-level Windows legs and the macOS per-layer legs run on each push to v2 and not on pull requests, every Linux bench takes pull-request jobs, and the heavy v2-unified legs go to large runners | ❌ |
 | 0.9 v2 carries the v1 in use today: main is merged into v2 through v1.0.80, and a nightly check on v2 fails when main has a release tag v2 has not merged | ❌ |
 | 0.10 Parity is measured against the v1 in use: each change v1 took after v1.0.73, where v2 last merged main, is placed in a gate of this table or recorded as not applying, and the recorded v1 answers the parity suites compare against are made again from v1.0.80 | ❌ |
 | 0.11 Acceptance: for three days the v2 head has been green on every required check and the nightly model checks have passed, with rows 0.1 to 0.3 and 0.7 to 0.10 closed | ❌ |
-| 1.1 Before any AI is connected: store.put and store.get take an allow-list of user kinds and refuse every seat but the owner | ❌ |
+| 1.1 Before any AI is connected: store.put and store.get take an allow-list of user kinds and refuse every seat but the owner | ✅ |
 | 1.2 Before any AI is connected: scripts get the caller from the transport, a script call outside an export list is refused, and no verb trusts a caller, actor or seat argument | ❌ |
 | 1.3 Every driver is handed its nexus tools: a per-seat endpoint bound at the transport, carrying the session id and the child flag, for all five harnesses (Claude, Codex, Grok, Antigravity and Muse) | ❌ |
 | 1.4 The engine can run a program and reply after the handler has returned: the work runs off the one event loop, inside the wall of the caller's seat (the admin's seat has none), with bounded output, a deadline and the reply sent when it ends, and a build check refuses any new fork, exec, wait or sleep in the broker or engine outside the runner | ❌ |
@@ -83,6 +83,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 2.14 Models bound to the code: the engine's turn orchestration, the prompt outbox and queue, and stop and /restart each have a TLA+ model with a trace check in CI, and the engine's jobs trace is checked by TLC | ❌ |
 | 2.15 Acceptance: with every row of this gate closed and the stop and restart parity suites green, Claude, Codex, Grok, Antigravity and Muse each complete a real turn with a tool call as a walled AI, every night on a signed-in bench | ❌ |
 | 2.16 What v1 gained after v1.0.73, the providers: Grok workers keep their results, have their tools and report a cancel truthfully, a failed Codex turn says why and keeps its host and children, Antigravity sees one project server, close and clear win over work in flight, a quiet turn with mail waiting is shown as stalled and receipts say what happened, driver processes survive cleanup, and Claude's sign-in is renewed | ❌ |
+| 2.17 A walled AI cannot write core's root: the list of trusted signing keys, the pointer to the running core, and the placed builds | ❌ |
 | 3.1 The bus writes only when something changed, prunes delivered mail, fired timers and archived sessions, and finds a message by id without reading every message | ❌ |
 | 3.2 A server id is generated at first start and kept, and the built-in default is refused | ❌ |
 | 3.3 No script capability reports success it did not get: store_txn, store_get, job_request and trace_emit refuse unless the engine backs them, and bus_send, the reserve claim, bus_who, the dry-run commit and the sprint compare-and-set return the real result | ❌ |
@@ -96,7 +97,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 3.11 Acceptance: a soak. With every row of this gate closed, ten AIs with timers and mail run for 72 hours on a bench: the store's size and the bytes written in an idle hour stay flat, a restart in the middle loses nothing, and a rollback to the previous build still opens | ❌ |
 | 3.12 What v1 gained after v1.0.73, daily use: the whole config history is kept, a keep mark anywhere inside a folder spares it from housekeeping, unfinished fleet nightlies are recovered, and v1's supervisor, policy, routing and board regression checks are carried over | ❌ |
 | 4.1 Decided: the v2 window is v1's Prax window carried into the application layer, never the Prax-free window of 2026-12-06 (Glenn, 2026-12-22: "we go with prax. that's the whole point!") | ✅ |
-| 4.2 Tracer: v1's view code, on Prax, draws one AI tab inside v2's application window process from v2 sync. It ends when a typed prompt and its streamed reply are on screen in core's window, the frame times are measured, and the adapter's shape is written down | ❌ |
+| 4.2 Tracer: v1's view code, on Prax, draws one AI tab inside v2's application window process from v2 sync. It ends when a typed prompt and its streamed reply are on screen in core's window, the frame times are measured, and the adapter's shape is written down | ✅ |
 | 4.3 Nexus.app's window is v1's Prax view code fed by v2 sync. The hand-drawn window and its 8x16 bitmap font are gone from the app, the link check that forbids Prax in the window layer is gone, and a check proves the window links Prax and calls it | ❌ |
 | 4.4 v2 sync carries everything v1's window shows: tool rows and work groups, per-tab usage, child pips with labels, held bubbles and drafts, attachments and images, notices, the dashboard and the sprint tab | ❌ |
 | 4.5 The composer is the locked table of docs/ui-configuration.md, row by row: Enter holds, an empty Enter releases what is held, Command-Enter and Command-Shift-Enter send and interrupt as the table says, an empty Enter with nothing held takes the queue of a busy AI with unread messages and otherwise gives the nudge, and Shift-Enter is a newline | ❌ |
@@ -125,6 +126,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | 5.6 The in-place cutover cannot run: rollback_to_v1 goes behind the guard now, and the whole in-place path is retired once the side-by-side flip is proven | ❌ |
 | 5.7 v1's named secret grants are resolved against v2's rule (secrets exec for the admin only) before any import | ❌ |
 | 5.8 Acceptance: with every row of this gate closed, a copy of the home machine's real v1.0.80 directory imports, with counts and checksums for sessions, messages, notes, timers and cairns, a reply_to and a timer resolving afterwards, and v1's files unchanged byte for byte | ❌ |
+| 5.9 Script capabilities can be granted and taken back in production, and the owner can hold them: sprint.coordinate and the registry grants | ❌ |
 | 6.1 An AI in v2 and the AIs still in v1 can talk: v2's bus relays to and from the outside bus, and records a dedupe id only after the relay succeeded | ❌ |
 | 6.2 Shadow run: v2 beside v1 with its own state, socket and labels, first on a fleet Mac and then on the home machine, with real AIs working in it for 48 hours and no v1 file changed | ❌ |
 | 6.3 The side-by-side switch and the switch back are rehearsed twice each on a disposable login with work in flight: import, swap the login item, work, swap back | ❌ |
@@ -135,6 +137,8 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | Each AI runs as its own Unix user: the launch-as code exists and nothing calls it (Audit 01 M-1; fable C8). This is part (c) of the milestone, which v1 does not have, so it follows the swap (later) | ❌ |
 | AI sessions survive an application swap: the engine registers drivers as core-held processes and hands them to the new build (core layer 5, the application side) (later) | ❌ |
 | Vault seat keys are wrapped under a key held outside the state directory (later) | ❌ |
+| core's trust list and root are checked for owner and mode, an older signed build cannot be put back without a counter, and the offline commands that change what runs are guarded by origin (later) | ❌ |
+| On Linux core's window appears and takes input, a child cannot make core hold more than the display needs, and frames reach the compositor without a copy (later) | ❌ |
 | The v2 server starts before anyone logs in (Audit 05 M17: a LaunchAgent on macOS, a user unit with no linger on Linux, as in v1) (later) | ❌ |
 | The two kept security PRs land: key shapes and environment dumps redacted from tool results (#1356) and per-AI keys in each AI's vault seat (#1449) (later) | ❌ |
 | The locked crate sources are held by us, in an LFS archive or our own mirror, so a fresh machine builds with no network at all (later) | ❌ |
@@ -143,7 +147,7 @@ Rows marked later are real findings that do not block the swap. Running each AI 
 | The remaining lower findings on drivers, and the earlier ids the audit did not check again (later) | ❌ |
 | The remaining lower findings on the window (later) | ❌ |
 | The remaining lower findings on the engine, bus and store, and the earlier ids still open or not re-read (later) | ❌ |
-| complete | 0% |
+| complete | 3% |
 
 [Source data](roadmap.sexp)
 
