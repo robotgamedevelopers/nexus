@@ -91,18 +91,24 @@ struct L6Server {
     }
 };
 
+// Names the step of check_l6_handover that did not hold, so a failure says which one.
+bool l6_step_failed(int line) {
+    std::fprintf(stderr, "engine_bridge_test.cpp:%d: l6 handover step did not hold\n", line);
+    return false;
+}
+
 bool check_l6_handover(const fs::path& state) {
     ae::EngineConfig cfg;
     cfg.state_dir = state.string();
     L6Server original, replacement;
     ci::Message reply{};
     if (!original.start(cfg, false) || !original.receive(ci::MessageKind::ready, reply) ||
-        !replacement.start(cfg, true)) return false;
+        !replacement.start(cfg, true)) return l6_step_failed(__LINE__);
 
     // A replacement can negotiate while the incumbent still owns the writer.
     ae::UnifiedServerEngine probe(cfg);
     const auto blocked = probe.open();
-    if (blocked.ok() || blocked.what.find("locked by another writer") == std::string::npos) return false;
+    if (blocked.ok() || blocked.what.find("locked by another writer") == std::string::npos) return l6_step_failed(__LINE__);
 
     ci::Message drain{};
     drain.kind = ci::MessageKind::channel;
@@ -112,59 +118,60 @@ bool check_l6_handover(const fs::path& state) {
     if (!original.session.send(original.core_end, drain).ok() ||
         !original.receive(ci::MessageKind::channel, reply) ||
         reply.channel.op != ci::ChannelOp::close || reply.channel.name != drain.channel.name ||
-        reply.channel.id != drain.channel.id || reply.channel.reason.empty() || probe.open().ok()) return false;
+        reply.channel.id != drain.channel.id || reply.channel.reason.empty() || probe.open().ok()) return l6_step_failed(__LINE__);
     ci::Message heartbeat{};
     heartbeat.kind = ci::MessageKind::heartbeat;
     heartbeat.heartbeat = {ci::Side::server, 42};
     if (!original.session.send(original.core_end, heartbeat).ok() ||
-        !original.receive(ci::MessageKind::heartbeat, reply) || reply.heartbeat.round != 42) return false;
+        !original.receive(ci::MessageKind::heartbeat, reply) || reply.heartbeat.round != 42) return l6_step_failed(__LINE__);
     drain.channel.payload.clear();
     ci::Message handover{};
     if (!original.session.send(original.core_end, drain).ok() ||
         !original.receive(ci::MessageKind::handover, handover) ||
-        handover.handover.payload.empty() || handover.handover.generation != 1) return false;
+        handover.handover.payload.empty() || handover.handover.generation != 1) return l6_step_failed(__LINE__);
 
     // Deliberately do not join the original before delivering its frame.
     if (!replacement.session.send(replacement.core_end, handover).ok() ||
-        !replacement.receive(ci::MessageKind::ready, reply)) return false;
+        !replacement.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
     original.finish();
-    if (original.result != 0) return false;
+    if (original.result != 0) return l6_step_failed(__LINE__);
 
     // A stale frame cannot displace the new writer. A refused candidate
     // must report why the transfer failed and never acknowledge readiness.
     L6Server stale;
     if (!stale.start(cfg, true) || !stale.session.send(stale.core_end, handover).ok() ||
-        stale.receive(ci::MessageKind::ready, reply)) return false;
+        stale.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
     stale.finish();
     const std::string error = stale.options.error_buf;
     if (stale.result == 0 || error.find("could not adopt writer") == std::string::npos ||
-        error.find("locked by another writer") == std::string::npos) return false;
+        error.find("locked by another writer") == std::string::npos) return l6_step_failed(__LINE__);
 
     ci::Message next{};
     if (!replacement.session.send(replacement.core_end, drain).ok() ||
         !replacement.receive(ci::MessageKind::handover, next) ||
-        next.handover.generation != 2 || next.handover.payload.empty()) return false;
+        next.handover.generation != 2 || next.handover.payload.empty()) return l6_step_failed(__LINE__);
     replacement.finish();
-    if (replacement.result != 0) return false;
+    if (replacement.result != 0) return l6_step_failed(__LINE__);
 
     // Crash recovery has no predecessor snapshot. Only an explicitly empty
     // frame allows recovery from the store. Corrupt snapshots still fail.
     L6Server corrupt;
     next.handover.payload = {1};
     if (!corrupt.start(cfg, true) || !corrupt.session.send(corrupt.core_end, next).ok() ||
-        corrupt.receive(ci::MessageKind::ready, reply)) return false;
+        corrupt.receive(ci::MessageKind::ready, reply)) return l6_step_failed(__LINE__);
     corrupt.finish();
     if (corrupt.result == 0 ||
-        std::string(corrupt.options.error_buf).find("cursor handover too short") == std::string::npos) return false;
+        std::string(corrupt.options.error_buf).find("cursor handover too short") == std::string::npos) return l6_step_failed(__LINE__);
 
     L6Server recovery;
     next.handover.payload.clear();
     if (!recovery.start(cfg, true) || !recovery.session.send(recovery.core_end, next).ok() ||
         !recovery.receive(ci::MessageKind::ready, reply) || probe.open().ok() ||
         !recovery.session.send(recovery.core_end, drain).ok() ||
-        !recovery.receive(ci::MessageKind::handover, reply) || reply.handover.payload.empty()) return false;
+        !recovery.receive(ci::MessageKind::handover, reply) || reply.handover.payload.empty()) return l6_step_failed(__LINE__);
     recovery.finish();
-    return recovery.result == 0 && probe.open().ok();
+    if (recovery.result != 0 || !probe.open().ok()) return l6_step_failed(__LINE__);
+    return true;
 }
 
 void check_driver_handover(nexus::app::engine::UnifiedServerEngine& before,
@@ -210,7 +217,10 @@ done
         const auto* snapshot = manager.session(session.session_id);
         if (!snapshot) return false;
         if (!manager.submit_prompt(session.session_id, prompt, nullptr, false).is_ok()) return false;
-        for (int i = 0; i < 50 && snapshot->open_turn != 0; ++i) {
+        // Bounded by time, not by polls: a freshly written script's first exec on a loaded Mac took longer than
+        // the 50 polls of 50 ms this loop once allowed. A healthy driver answers in milliseconds.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (snapshot->open_turn != 0 && std::chrono::steady_clock::now() < deadline) {
             if (!manager.poll_session(session.session_id, 50, clock.now_ms()).is_ok()) return false;
         }
         return snapshot->open_turn == 0 &&
