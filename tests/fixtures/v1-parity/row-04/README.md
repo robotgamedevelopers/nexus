@@ -1,6 +1,7 @@
 # v1 parity fixture: PORTS row 4
 
-Row 4 of PORTS.md: v1.0.72, PR #1745 (main `924d16db9`, read at main `01058c7a`). Grok and Muse terminal provider
+Row 4 of PORTS.md: v1.0.72, PR #1745 (main `924d16db9`, read at main `01058c7a`; answers
+checked again at release v1.0.80, `6f6b54693`). Grok and Muse terminal provider
 throttles stay out of automatic recovery. Quota is told apart from capacity, and each limit is logged once. The v2
 home is `app/drivers/adapters.cpp` and `app/drivers/sessions.cpp`.
 
@@ -20,11 +21,12 @@ home is `app/drivers/adapters.cpp` and `app/drivers/sessions.cpp`.
 - `gen_cases.py` writes `cases.json`: `python3 -I gen_cases.py > cases.json`.
 - `validate_v1.py` replays `cases.json` through v1's own `drivers/rpc` code, the same way
   `drivers/rpc/test_throttle.py:test_provider_limits` does: `python3 -I validate_v1.py <main>/drivers/rpc cases.json`.
-  - On amd-2 against `01058c7a`, all 48 cases matched v1.
+  - On amd-2 against `01058c7a`, all 48 cases matched v1. On hulk against v1.0.80 (2026-12-22), all 48 matched again,
+    and `gen_cases.py` wrote `cases.json` byte for byte the same.
   - Against `924d16db9^` (v1 before #1745), only 27 of 48 matched. The 21 failures are every rate-limit case: 15 come
     out as `harness`, and 6 (5 Codex, Grok `global_rate_limit`) were already `rate-limit` with the old cause wording. So the fixture tells the PR apart.
 
-## Where each case comes from (main 01058c7a)
+## Where each case comes from (main 01058c7a, the same at v1.0.80)
 
 | Cases | v1 test | v1 source |
 |---|---|---|

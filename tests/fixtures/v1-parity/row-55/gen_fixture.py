@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerates entries.tsv and synced-transcript-pre-at-ms.hex for PORTS row 55.
 
-put_entry below is a line-for-line transcription of v1's src/store/store.cpp:18-58 at main 01058c7a
+put_entry below is a line-for-line transcription of v1's src/store/store.cpp:18-58 at main 01058c7a (the same at v1.0.80)
 (the at_ms tail added by aa0bcece4); the codec is src/store/codec.cpp (little-endian, strings and
 byte runs are a u32 length then the bytes). Synthetic data only. Run: python3 -I gen_fixture.py <dir>
 """

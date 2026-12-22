@@ -2,8 +2,9 @@
 # which no per-commit workflow calls): src/tailscale/CMakeLists.txt builds it alone, without Prax, so a job is the
 # shim's Go build (nexus's and the test program's), its test program and `ctest -L tailscale` (no test here reaches
 # another machine). Called by ci.yml for every pull request and push to main, with the 2-minute limit of those events,
-# and by cache-warm.yml and nightly.yml, without it. Every job here runs in every call: a call that does not want one
-# does not call this workflow.
+# and by cache-warm.yml and nightly.yml, without it. Every job here runs in every call (a call that does not want one
+# does not call this workflow): ci.yml does not call it on a draft pull request (docs/ci-tiers.md, "A draft pull
+# request"), so that head has no tailscale-macos or tailscale-linux status until the pull request is marked ready.
 #
 # The verdict is a commit status. Each OS's result for a commit is the status tailscale-<os> (tailscale-macos,
 # tailscale-linux, tailscale-windows) on that exact commit: on a pull request its head, which is what these jobs check
@@ -87,8 +88,12 @@ jobs:
   # macOS builds arm64 and x86_64 (joined by lipo) and runs both, the second under Rosetta; with rosetta false (ci.yml),
   # arm64 alone.
   tailscale-macos:
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): in a called workflow github.event is the
+    # caller's, so this is ci.yml's pull request, whose call itself skips a draft; this keeps the rule for any other
+    # caller. cache-warm.yml's and nightly.yml's calls are no pull request's and run it as before.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
-    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}
     strategy:
       fail-fast: false
       matrix:
@@ -202,7 +207,7 @@ jobs:
   # (src/tailscale/NOTICES.md) against the modules the shim links on every platform.
   tailscale-linux:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
+    timeout-minutes: ${{ inputs.prime && 7200 || github.event_name == 'workflow_dispatch' && 2 || 6 }}
     strategy:
       fail-fast: false
       matrix:

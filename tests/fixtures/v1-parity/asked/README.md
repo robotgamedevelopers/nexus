@@ -1,8 +1,11 @@
 # v1 parity fixture: `nexus_asked`
 
-v1's behaviour for `nexus_asked` (show the open round, answer it, round names, refusals), as data, from main at
-`01058c7a`. The v2 acceptance test that drives v2's MCP surface with it is
+v1's behaviour for `nexus_asked` (show the open round, answer it, round names, refusals), as data, from release
+v1.0.80 (`6f6b54693`). The v2 acceptance test that drives v2's MCP surface with it is
 `tests/behaviour/v1-parity/asked/asked_parity_test.cpp`. All names, ids, builds and times are invented.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 ## Files
 
@@ -25,7 +28,7 @@ v1's behaviour for `nexus_asked` (show the open round, answer it, round names, r
 - `oracle/`: checks `cases.json` against v1 itself (main's `house_tool.house_fields` for the driver side, main's
   `House` through `v1_house_cli.cpp` for the server side). Run on a bench, never on the Studio:
   `c++ -std=c++20 -I <main>/src oracle/v1_house_cli.cpp <main>/src/server/house.cpp <main>/src/server/sha256.cpp -o cli`
-  then `python3 -I oracle/check_v1.py <main> ./cli`.
+  then `python3 -I oracle/check_v1.py <main> ./cli`. At v1.0.80 (2026-12-22, hulk): `43 steps, 0 mismatched`.
 
 ## What v1 does (and where)
 

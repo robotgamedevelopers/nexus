@@ -6,7 +6,8 @@ submitted commands recalled in history; the first Command-Enter with queued inpu
 v2 home: S3 one command table (roadmap `v2-one-commands`) in `scripts/views`, A8. Done check: `/select x` refused with
 the hint, `/model` in session 2 leaves session 1 unchanged, Up recalls the last command.
 
-Every case comes from v1 main at `01058c7a` (`git show 01058c7a:<path>`). Synthetic data only: invented AI names
+Every case is v1 release v1.0.80's (`6f6b54693`), the same as main `01058c7a`'s (`git show 01058c7a:<path>`), where
+the lines are cited. Synthetic data only: invented AI names
 (ada, bea), `example.test` addresses, invented origins. Nothing secret, credential or remote.
 
 | PR | commit on main | what it set |

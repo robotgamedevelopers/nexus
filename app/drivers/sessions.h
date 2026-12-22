@@ -9,6 +9,7 @@
 #include "process.h"
 #include "protocol.h"
 #include "status.h"
+#include "stderr_tail.h"
 #include "wall_spec.h"
 
 #include <cstdint>
@@ -68,6 +69,7 @@ struct SessionSnapshot {
     bool driver_alive = false;
     bool durable_live = false; // A2 persisted EndedWork mark
     bool driver_down = false;
+    std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
@@ -149,6 +151,10 @@ public:
     // finish, take the resolved cuts as offsets into that call's output.
     virtual bool mark_cut() = 0;
     virtual std::vector<std::size_t> take_cuts() = 0;
+    // Whether the stream is inside something it has not finished deciding on: input still buffered, or a private key
+    // block (or a secret token) whose rest it swallows as it comes, buffer empty or not. Text fed now would be read as
+    // part of it; a fresh redactor would read it as plain text (row 2.12: a handover waits while this is true).
+    virtual bool holds_input() const = 0;
 };
 
 using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
@@ -168,6 +174,10 @@ public:
     // and the most polls it may take (a bound that holds even if a caller's clock stands still).
     static inline constexpr std::uint64_t kEofReapGraceMs = 250;
     static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
+    // How long a handover waits for a driver's stderr redactor to stop holding input (a key block, a certificate-style
+    // block that holds all after it) before it stops that driver instead, as a restart stops one: v1's stop time
+    // (src/server/supervisor.h Timing::stop, restart.cpp kRestartStopDeadlineMs). Never handed over mid-block.
+    static inline constexpr std::uint64_t kStderrHoldHandoverMs = 10'000;
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
@@ -221,6 +231,7 @@ public:
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
     std::int64_t driver_pid(const std::string& session_id) const;
+    std::set<std::string> seats_with_live_processes() const;
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
@@ -370,6 +381,13 @@ private:
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
+        // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
+        // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
+        std::unique_ptr<StderrTail> stderr_tail;
+        // Since when (the polls' now_ms) its redactor has held input without a break, and the last poll's now_ms:
+        // a handover waits for the hold to end, at most kStderrHoldHandoverMs (detach_session_for_handover).
+        std::optional<std::uint64_t> stderr_holding_since_ms;
+        std::uint64_t stderr_seen_ms = 0;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -412,6 +430,14 @@ private:
     Status handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
                                   const std::vector<proto::OversizedLine>& over, std::uint64_t turn_at_read,
                                   std::uint64_t now_ms);
+    // Row 2.12 (stderr_tail.cpp): the stderr lines the driver's handle read since the last call, each redacted by the
+    // session's stream redactor before it is logged and kept in rt.stderr_tail; one past kMaxStderrLineBytes is
+    // logged by its length only. With `finish`, the driver is gone: the redactor gives up what it still holds.
+    void drain_stderr(Runtime& rt, const std::string& session_id, bool finish = false);
+    // `; its stderr ends "<what v1 quotes>"` for a driver's exit cause, or empty when it wrote nothing.
+    static std::string stderr_ends(const Runtime& rt);
+    // After drain_stderr in a poll: starts, keeps or ends the stderr hold's clock.
+    static void note_stderr_hold(Runtime& rt, std::uint64_t now_ms);
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
