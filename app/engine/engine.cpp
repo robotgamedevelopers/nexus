@@ -5899,9 +5899,10 @@ private:
 
 }  // namespace
 
-// The link binds loopback or this host's tailnet address and nothing else, as v1's rules hold every listener to
-// (the fleet security check's "public": not loopback, link-local or the tailnet's 100.64.0.0/10 and
-// fd7a:115c:a1e0::/48). The unspecified address is refused however it is spelt.
+// The link binds loopback or this host's tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48) and nothing else. This
+// is stricter than v1's rule for listeners (the fleet security check's "public" also lets link-local pass): link-local
+// is refused here too, failing closed, since the link has no use for it. The unspecified address is refused however it
+// is spelt, and a name or a scoped address (fe80::1%eth0) is not an address the link binds.
 Status check_link_bind_address(const std::string& host) {
     using core::link::BindScope;
     const BindScope scope = core::link::udp_address_scope(host);

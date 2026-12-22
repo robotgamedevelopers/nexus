@@ -131,6 +131,11 @@ void test_bind_address() {
         const auto st = engine::check_link_bind_address(other);
         CHECK(!st.ok() && st.what.find("never another network") != std::string::npos);
     }
+    // A scoped address or a name is not an address literal the link binds, loopback's included.
+    for (const char* unparsed : {"fe80::1%eth0", "::1%lo0", "localhost"}) {
+        const auto st = engine::check_link_bind_address(unparsed);
+        CHECK(!st.ok() && st.what.find("not an IPv4 or IPv6 address") != std::string::npos);
+    }
 }
 
 }  // namespace
