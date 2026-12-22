@@ -49,7 +49,7 @@ void set_home(const fs::path& home) {
 // Asks for one blob the way the window's image cache does, runs whatever job the server started, and
 // returns the image's slot once it has its answer. `job` says whether the server should have needed a job
 // (a read of the disk) for it: the checks that need no disk answer on the tick that reads the request.
-const window::ReplyImageSlot& ask(Desktop& desktop, engine::UnifiedServerEngine& server, const std::string& blob_id,
+window::ReplyImageSlot ask(Desktop& desktop, engine::UnifiedServerEngine& server, const std::string& blob_id,
                                   const std::string& path, bool job, std::uint64_t frame) {
     auto& cache = desktop.shell().image_cache();
     const std::string key = "test:" + blob_id;
@@ -124,7 +124,7 @@ void run(const char* repo_root) {
 #if !defined(_WIN32)
     // 1. The image alpha's reply names, in alpha's project: shown, byte for byte, after a read off the loop.
     {
-        const auto& slot = ask(desktop, server, id(alpha, plot), plot.string(), true, frame++);
+        const auto slot = ask(desktop, server, id(alpha, plot), plot.string(), true, frame++);
         require(slot.state == window::ReplyImageState::Shown, "alpha's image is shown");
         require(slot.original_bytes == one_pixel_png(), "the bytes shown are the file's");
         require(slot.header.width_px == 1 && slot.header.height_px == 1, "its size is the PNG's");
