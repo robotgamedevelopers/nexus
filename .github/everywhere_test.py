@@ -523,7 +523,8 @@ class AreaPaths(unittest.TestCase):
     WHY = "none of the 2 changed files is a path app-store builds from (.github/areas.txt): app/engine/a.cpp, docs/x.md"
 
     def judge(self, legs, need_results, event="pull_request", area_run="false"):
-        return everywhere.judge(STORE, "2m", need_results, legs, [], STORE_PUSH_ONLY, event, area_run, self.WHY)
+        return everywhere.judge(STORE, "2m", need_results, legs, [], STORE_PUSH_ONLY, event, area_run=area_run,
+                               area_why=self.WHY)
 
     def test_untouched_area_passes_and_says_why(self):
         v = self.judge(self.SKIPPED, self.NEEDS)
@@ -567,6 +568,250 @@ class AreaPaths(unittest.TestCase):
         self.assertIn("| app-store (linux-gcc) | not run: this pull request changes no path the area builds from | "
                       "not needed |", read(os.path.join(d, "s")))
         self.assertNotIn("::warning", out.getvalue())
+# core.yml on a pull request: its macOS and Windows legs run once the pull request is ready for review (READY_ONLY). A
+# draft's run skips them: the two matrix jobs, each one job named by its unfilled template. The macOS one's template is
+# also the Linux matrix's, so its item names it ("core ($*)=core (macos and ios)").
+CORE = "core-everywhere"
+CORE_READY_ONLY = ["core ($*)=core (macos and ios)", "core (windows-*)", "apple", "windows"]
+CORE_LINUX = [leg(f"core ({t})", "success") for t in ("linux-gcc", "linux-clang", "linux-arm64-gcc", "linux-arm64-clang",
+                                                      "freebsd", "android")]
+CORE_DRAFT_SKIPPED = [leg("core (${{ matrix.target }})", "skipped", runner=None, took=0, steps=False),
+                      leg("core (windows-${{ matrix.compiler }})", "skipped", runner=None, took=0, steps=False)]
+CORE_DRAFT_NEEDS = needs(build="success", apple="skipped", windows="skipped")
+CORE_READY_LEGS = [leg("core (macos)", "success", runner="mini-m5-1"), leg("core (ios)", "success", runner="mini-m5-2"),
+                   leg("core (windows-msvc)", "success", runner="captain-win-robotgamedevelopers-nexus-1"),
+                   leg("core (windows-clang-cl)", "success", runner="captain-win-robotgamedevelopers-nexus-2")]
+CORE_READY_NEEDS = needs(build="success", apple="success", windows="success")
+DRAFT_NAMES = ["core (macos and ios)", "core (windows-*)"]
+
+
+def core(legs, need_results, draft, event="pull_request", ready_only=CORE_READY_ONLY, optional=(), push_only=()):
+    return everywhere.judge(CORE, "2m", need_results, legs, list(optional), list(push_only), event, ready_only, draft)
+
+
+class Draft(unittest.TestCase):
+    """READY_ONLY: the macOS and Windows legs a draft pull request skips leave the check not verified, marker "draft":
+    never passed and never red on their account. Ready, pushed or dispatched, each is required like any other."""
+
+    def test_draft_with_linux_green_is_not_verified_draft(self):
+        v = core(CORE_LINUX + CORE_DRAFT_SKIPPED, CORE_DRAFT_NEEDS, draft=True)
+        self.assertEqual((v.state, v.marker, v.title), ("not-verified", "not verified: draft",
+                                                        f"{CORE} (not verified: draft)"))
+        self.assertRegex(v.title, MARKER_RE)
+        self.assertEqual((v.red, v.unverified), ([], []))
+        self.assertEqual([(r["name"], r["label"]) for r in v.draft],
+                         [(n, "not run on a draft (runs when ready for review)") for n in DRAFT_NAMES])
+        self.assertEqual(v.line, f"{CORE}: not verified: draft; every leg that ran finished green (6); not run on a "
+                                 "draft pull request, by design (they run when it is marked ready for review, and on "
+                                 "each push while it is ready; a re-run of this run skips them again): "
+                                 "core (macos and ios), core (windows-*)")
+        # Never read as passed, never as red, and not "to be run again": a re-run skips them again.
+        self.assertNotIn("passed", v.line)
+        self.assertNotIn("failed", v.line)
+        self.assertNotIn("to be run again", v.line)
+        self.assertNotIn("needed job", " ".join(r["name"] for r in v.rows))
+        self.assertNotIn("${{", " ".join(r["name"] for r in v.rows))
+        self.assertEqual(v.notes, [])
+
+    def test_draft_with_a_linux_leg_red_is_red(self):
+        legs = CORE_LINUX[:1] + [leg("core (linux-clang)", "failure")] + CORE_LINUX[2:] + CORE_DRAFT_SKIPPED
+        v = core(legs, needs(build="failure", apple="skipped", windows="skipped"), draft=True)
+        self.assertEqual(v.state, "red")
+        self.assertEqual(bad(v), [("core (linux-clang)", "failed")])
+        self.assertIn("red: failed: core (linux-clang)", v.line)
+        # The draft's skipped legs are still named, as with a red leg beside a timed-out one; nothing says green.
+        self.assertEqual([r["name"] for r in v.draft], DRAFT_NAMES)
+        self.assertEqual(v.marker, "not verified: draft")
+        self.assertNotIn("finished green", v.line)
+        self.assertNotIn("passed", v.line)
+
+    def test_ready_with_a_macos_leg_cut_at_the_limit_is_timed_out(self):
+        legs = CORE_LINUX + [leg("core (macos)", "cancelled", runner="mini-m5-1", took=120)] + CORE_READY_LEGS[1:]
+        v = core(legs, needs(build="success", apple="cancelled", windows="success"), draft=False)
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(bad(v), [("core (macos)", "timed out (limit 2m)")])
+        self.assertEqual(v.title, f"{CORE} (not verified: 1 timed out at 2m)")
+        self.assertEqual(v.draft, [])
+        self.assertNotIn("draft", v.line)
+        self.assertIn("to be run again: core (macos) (timed out (limit 2m))", v.line)
+        self.assertEqual(v.notes, [])
+
+    def test_ready_all_green_passes(self):
+        v = core(CORE_LINUX + CORE_READY_LEGS, CORE_READY_NEEDS, draft=False)
+        self.assertEqual((v.state, v.marker, v.title), ("passed", "", CORE))
+        self.assertEqual(v.line, f"{CORE}: every leg passed (10)")
+        self.assertEqual(v.notes, [])
+
+    def test_draft_with_a_linux_leg_cut_names_both(self):
+        legs = CORE_LINUX[:5] + [leg("core (android)", "cancelled", took=120)] + CORE_DRAFT_SKIPPED
+        v = core(legs, needs(build="cancelled", apple="skipped", windows="skipped"), draft=True)
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(v.title, f"{CORE} (not verified: draft, 1 timed out at 2m)")
+        self.assertRegex(v.title, MARKER_RE)
+        self.assertEqual(bad(v), [("core (android)", "timed out (limit 2m)")])
+        self.assertIn("to be run again: core (android) (timed out (limit 2m))", v.line)
+        self.assertIn("not run on a draft pull request", v.line)
+
+    def test_draft_skip_of_a_leg_not_ready_only_is_not_called_draft(self):
+        # Skipped for another reason: a Linux leg READY_ONLY does not name is "did not run (skipped)", to be run again.
+        legs = CORE_LINUX[:5] + [leg("core (android)", "skipped", runner=None, took=0, steps=False)] + CORE_DRAFT_SKIPPED
+        v = core(legs, needs(build="success", apple="skipped", windows="skipped"), draft=True)
+        self.assertEqual(bad(v), [("core (android)", "did not run (skipped)")])
+        self.assertEqual(v.marker, "not verified: draft, 1 did not run")
+        self.assertEqual([r["name"] for r in v.draft], DRAFT_NAMES)
+
+    def test_draft_skip_of_the_whole_linux_matrix_is_not_hidden_by_the_shared_template(self):
+        # core's Linux matrix shares the macOS one's name template. Were it skipped as a whole on a draft, its one
+        # job would match "core ($*)" too; its needed job, which READY_ONLY does not name, still shows as skipped.
+        legs = [CORE_DRAFT_SKIPPED[0]] + CORE_DRAFT_SKIPPED
+        v = core(legs, needs(build="skipped", apple="skipped", windows="skipped"), draft=True)
+        self.assertEqual(bad(v), [("build (needed job; no leg of it listed)", "did not run (skipped)")])
+        self.assertEqual(v.marker, "not verified: draft, 1 did not run")
+
+    def test_ready_skip_of_a_ready_only_leg_is_did_not_run(self):
+        # The same skips on a ready pull request are no draft's: each did not run, and is to be run again.
+        v = core(CORE_LINUX + CORE_DRAFT_SKIPPED, CORE_DRAFT_NEEDS, draft=False)
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(v.marker, "not verified: 2 did not run")
+        self.assertEqual(bad(v), [("core (*)", "did not run (skipped)"), ("core (windows-*)", "did not run (skipped)")])
+        self.assertEqual(v.draft, [])
+        self.assertNotIn("draft", v.line)
+
+    def test_push_and_dispatch_require_them(self):
+        # DRAFT is never "true" off a pull request; were it, the event alone still requires every leg.
+        for event in ("push", "workflow_dispatch"):
+            for draft in (False, True):
+                v = core(CORE_LINUX + CORE_DRAFT_SKIPPED, CORE_DRAFT_NEEDS, draft=draft, event=event)
+                self.assertEqual((v.state, v.marker), ("not-verified", "not verified: 2 did not run"), (event, draft))
+                self.assertEqual(v.draft, [], (event, draft))
+            v = core(CORE_LINUX + CORE_READY_LEGS, CORE_READY_NEEDS, draft=False, event=event)
+            self.assertEqual(v.line, f"{CORE}: every leg passed (10)", event)
+
+    def test_draft_ready_only_leg_that_ran_is_judged(self):
+        # READY_ONLY excuses only a skip: a leg that ran on a draft after all is judged, so its red is red.
+        legs = CORE_LINUX + [leg("core (macos)", "failure"), leg("core (ios)", "success"), CORE_DRAFT_SKIPPED[1]]
+        v = core(legs, needs(build="success", apple="failure", windows="skipped"), draft=True)
+        self.assertEqual(v.state, "red")
+        self.assertEqual(bad(v), [("core (macos)", "failed")])
+        self.assertEqual([r["name"] for r in v.draft], ["core (windows-*)"])
+
+    def test_draft_ready_only_leg_cancelled_is_not_called_draft(self):
+        legs = CORE_LINUX + [CORE_DRAFT_SKIPPED[0],
+                             leg("core (windows-msvc)", "cancelled", runner=None, took=0, steps=False)]
+        v = core(legs, needs(build="success", apple="skipped", windows="cancelled"), draft=True)
+        self.assertEqual(bad(v), [("core (windows-msvc)", "did not run (no runner)")])
+        self.assertEqual(v.marker, "not verified: draft, 1 did not run")
+
+    def test_draft_api_down_judges_by_needs(self):
+        v = core(None, CORE_DRAFT_NEEDS, draft=True)
+        self.assertEqual((v.state, v.marker), ("not-verified", "not verified: draft"))
+        self.assertEqual([r["name"] for r in v.draft], ["apple", "windows"])
+        self.assertFalse(any("READY_ONLY" in n for n in v.notes))
+        v = core(None, needs(build="failure", apple="skipped", windows="skipped"), draft=True)
+        self.assertEqual(v.state, "red")
+        v = core(None, CORE_READY_NEEDS, draft=False)
+        self.assertEqual(v.state, "passed")
+
+    def test_ready_only_without_its_job_id_still_waits_for_the_job(self):
+        v = core(CORE_LINUX + CORE_DRAFT_SKIPPED, CORE_DRAFT_NEEDS, draft=True,
+                 ready_only=["core ($*)=core (macos and ios)", "core (windows-*)"])
+        self.assertEqual(sorted(r["name"] for r in v.unverified),
+                         ["apple (needed job; no leg of it listed)", "windows (needed job; no leg of it listed)"])
+        self.assertEqual(v.marker, "not verified: draft, 2 did not run")
+
+    def test_ready_only_matching_nothing_is_noted_on_a_draft_alone(self):
+        ready_only = CORE_READY_ONLY + ["core (watchos)"]
+        v = core(CORE_LINUX + CORE_DRAFT_SKIPPED, CORE_DRAFT_NEEDS, draft=True, ready_only=ready_only)
+        self.assertEqual(v.notes, ["READY_ONLY names 'core (watchos)', which matches no leg of this draft's run"])
+        # Ready, the legs run under their filled-in names, which the items for a skip need not match: no note.
+        v = core(CORE_LINUX + CORE_READY_LEGS, CORE_READY_NEEDS, draft=False, ready_only=ready_only)
+        self.assertEqual(v.notes, [])
+
+    def test_draft_with_nothing_that_ran_is_not_passed(self):
+        v = core(CORE_DRAFT_SKIPPED, needs(apple="skipped", windows="skipped"), draft=True)
+        self.assertEqual((v.state, v.marker), ("not-verified", "not verified: draft, no required leg passed"))
+        self.assertRegex(v.title, MARKER_RE)
+        self.assertIn("nothing was checked", v.line)
+        self.assertNotIn("finished green", v.line)
+
+    def test_draft_beside_push_only_legs(self):
+        # app.yml: app (macos) waits for ready, the Windows legs for the push to v2. A draft names both; ready, the
+        # check passes with the Windows legs named as not run on a pull request.
+        linux = [leg(f"app ({t})", "success") for t in ("linux-gcc", "linux-clang", "freebsd")]
+        skipped_mac = leg("app (${{ matrix.target }})", "skipped", runner=None, took=0, steps=False)
+        skipped_win = leg("app (windows-${{ matrix.compiler }})", "skipped", runner=None, took=0, steps=False)
+        kw = dict(optional=[], push_only_patterns=["app (windows-*)", "windows"], event="pull_request",
+                  ready_only_items=["app ($*)=app (macos)", "apple"])
+        v = everywhere.judge("app-everywhere", "2m", needs(build="success", apple="skipped", windows="skipped"),
+                             linux + [skipped_mac, skipped_win], draft=True, **kw)
+        self.assertEqual((v.state, v.title), ("not-verified", "app-everywhere (not verified: draft)"))
+        self.assertEqual([r["name"] for r in v.draft], ["app (macos)"])
+        self.assertEqual([r["name"] for r in v.not_on_pr], ["app (windows-*)"])
+        self.assertIn("every leg that ran finished green (3)", v.line)
+        self.assertEqual(v.notes, [])
+        v = everywhere.judge("app-everywhere", "2m", needs(build="success", apple="success", windows="skipped"),
+                             linux + [leg("app (macos)", "success"), skipped_win], draft=False, **kw)
+        self.assertEqual((v.state, v.title), ("passed", "app-everywhere"))
+        self.assertIn("every leg that ran passed (4)", v.line)
+
+    def test_draft_of_ci_names_the_called_workflows_macos_job(self):
+        # ci.yml: its macOS jobs by id, and tailscale.yml's macOS job as the call names it. The needed job tailscale
+        # still ran its Linux job, so its result is success and READY_ONLY does not name it.
+        ready_only = ["macos", "macos-link", "python-macos", "go-functional-macos", "tailscale / tailscale-macos*"]
+        skipped = [leg(n, "skipped", runner=None, took=0, steps=False)
+                   for n in ("macos", "macos-link", "python-macos", "go-functional-macos", "tailscale / tailscale-macos")]
+        linux = [leg(n, "success") for n in ("runners", "linux", "tailscale / tailscale-linux (1)")]
+        need = needs(runners="success", linux="success", tailscale="success", macos="skipped",
+                     **{"macos-link": "skipped", "python-macos": "skipped", "go-functional-macos": "skipped"})
+        v = everywhere.judge("ci-everywhere", "2m", need, linux + skipped, [], [], "pull_request", ready_only, True)
+        self.assertEqual((v.state, v.title), ("not-verified", "ci-everywhere (not verified: draft)"))
+        self.assertEqual(len(v.draft), 5)
+        self.assertEqual(v.notes, [])
+        ran = [leg(n, "success") for n in ("macos", "macos-link", "python-macos", "go-functional-macos",
+                                           "tailscale / tailscale-macos (1)")]
+        v = everywhere.judge("ci-everywhere", "2m", needs(**{k: "success" for k in need}), linux + ran, [], [],
+                             "pull_request", ready_only, False)
+        self.assertEqual(v.line, "ci-everywhere: every leg passed (8)")
+
+
+class DraftAndAreaPaths(unittest.TestCase):
+    """A draft pull request whose area is untouched: every leg, the macOS and Windows ones the draft skips among them,
+    was skipped because nothing it builds from changed, so each reads NOT_NEEDED, never DRAFT, and the check passes.
+    A draft that touches the area is judged as any draft (the area's paths excuse nothing then)."""
+    PATHS = "core-everywhere-paths"
+    WHY = "none of the 1 changed files is a path core builds from (.github/areas.txt): app/engine/engine.cpp"
+    LINUX_SKIPPED = [leg("core (${{ matrix.target }})", "skipped", runner=None, took=0, steps=False)]
+
+    def judge(self, legs, need_results, area_run, draft=True):
+        return everywhere.judge(CORE, "2m", need_results, legs, [], [], "pull_request", CORE_READY_ONLY, draft,
+                                area_run=area_run, area_why=self.WHY)
+
+    def test_draft_untouched_area_passes_not_needed_not_draft(self):
+        legs = self.LINUX_SKIPPED + CORE_DRAFT_SKIPPED[1:]
+        v = self.judge(legs, needs(**{self.PATHS: "success", "build": "skipped", "apple": "skipped",
+                                       "windows": "skipped"}), area_run="false")
+        self.assertEqual((v.state, v.marker, v.title), ("passed", "", CORE))
+        self.assertEqual(v.draft, [])
+        self.assertTrue(v.not_needed)
+        self.assertEqual({r["kind"] for r in v.rows}, {everywhere.NOT_NEEDED})
+        self.assertTrue(v.line.startswith(f"{CORE}: no leg needed on this pull request; not run on this pull request, "
+                                          "as it changes no path the area builds from (none of the 1 changed files"))
+        self.assertNotIn("draft", v.line)
+
+    def test_draft_touched_area_is_not_verified_draft(self):
+        v = self.judge(CORE_LINUX + CORE_DRAFT_SKIPPED,
+                       needs(**{self.PATHS: "success", "build": "success", "apple": "skipped", "windows": "skipped"}),
+                       area_run="true")
+        self.assertEqual((v.state, v.title), ("not-verified", f"{CORE} (not verified: draft)"))
+        self.assertEqual([r["name"] for r in v.draft], DRAFT_NAMES)
+        self.assertEqual(v.not_needed, [])
+
+    def test_ready_untouched_area_passes(self):
+        legs = self.LINUX_SKIPPED + CORE_DRAFT_SKIPPED[1:]
+        v = self.judge(legs, needs(**{self.PATHS: "success", "build": "skipped", "apple": "skipped",
+                                       "windows": "skipped"}), area_run="false", draft=False)
+        self.assertEqual((v.state, v.title), ("passed", CORE))
+        self.assertEqual(v.draft, [])
 
 
 class Main(unittest.TestCase):
@@ -681,6 +926,53 @@ class Main(unittest.TestCase):
             env_extra={"PUSH_ONLY": "app-ui-kit (macos),macos", "GITHUB_EVENT_NAME": "pull_request"})
         self.assertEqual((code, o["state"], o["marker"]), (0, "not-verified", "not verified: no required leg passed"))
         self.assertIn("no required leg passed: nothing was checked", out)
+
+    DRAFT_ENV = {"READY_ONLY": "app-ui-kit (macos),macos,app-ui-kit (windows-*),windows", "DRAFT": "true",
+                 "GITHUB_EVENT_NAME": "pull_request"}
+    DRAFT_LEGS = [leg("app-ui-kit (linux-gcc)", "success"),
+                  leg("app-ui-kit (macos)", "skipped", runner=None, took=0, steps=False),
+                  leg("app-ui-kit (windows-${{ matrix.compiler }})", "skipped", runner=None, took=0, steps=False)]
+
+    def test_draft_summary(self):
+        code, out, md, o = self.run_main(self.DRAFT_LEGS, needs(linux="success", macos="skipped", windows="skipped"),
+                                         env_extra=self.DRAFT_ENV)
+        # Not red (exit 0), not passed: the state and the marker say draft.
+        self.assertEqual((code, o["state"], o["marker"]), (0, "not-verified", "not verified: draft"))
+        line = ("Not run on a draft pull request, by design (they run when it is marked ready for review, and on each "
+                "push while it is ready; a re-run of this run skips them again): app-ui-kit (macos), "
+                "app-ui-kit (windows-*).")
+        self.assertIn(f"### {OWN} (not verified: draft)\n\n{line}\n", md)
+        self.assertIn("| app-ui-kit (macos) | not run on a draft (runs when ready for review) | when ready |", md)
+        self.assertIn("| app-ui-kit (windows-*) | not run on a draft (runs when ready for review) | when ready |", md)
+        self.assertIn("| app-ui-kit (linux-gcc) | passed | required |", md)
+        self.assertIn(f"::notice title={OWN} (not verified: draft)::not run on a draft pull request", out)
+        self.assertNotIn("::warning", out)
+        self.assertNotIn("::error", out)
+        self.assertNotIn("${{", md + out)
+        self.assertTrue(o["verdict"].startswith(f"{OWN}: not verified: draft; every leg that ran finished green (1)"))
+
+    def test_draft_red_exits_red(self):
+        legs = [leg("app-ui-kit (linux-gcc)", "failure")] + self.DRAFT_LEGS[1:]
+        code, out, md, o = self.run_main(legs, needs(linux="failure", macos="skipped", windows="skipped"),
+                                         env_extra=self.DRAFT_ENV)
+        self.assertEqual((code, o["state"]), (1, "red"))
+        self.assertIn(f"::error title={OWN}::app-ui-kit (linux-gcc) failed", out)
+
+    def test_ready_env_requires_the_legs(self):
+        # DRAFT "false" (a ready pull request) and DRAFT unset or empty (push, dispatch): the same skips did not run.
+        for draft in ("false", "", None):
+            env = dict(self.DRAFT_ENV)
+            if draft is None:
+                del env["DRAFT"]
+            else:
+                env["DRAFT"] = draft
+            with mock.patch.dict(os.environ):
+                os.environ.pop("DRAFT", None)
+                code, out, md, o = self.run_main(self.DRAFT_LEGS,
+                                                 needs(linux="success", macos="skipped", windows="skipped"),
+                                                 env_extra=env)
+            self.assertEqual((code, o["state"], o["marker"]), (0, "not-verified", "not verified: 2 did not run"), draft)
+            self.assertNotIn("draft", md)
 
     def test_push_requires_push_only_legs(self):
         code, out, md, o = self.run_main(
