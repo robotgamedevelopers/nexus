@@ -254,15 +254,14 @@ waitIn == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt,
 \* set_session_state (and the credits book) write the whole session record from memory: the goal and the stop
 \* reach the store with every such commit.
 SessionCommit ==
-    /\ (ToggleOpen \/ ToggleGoal \/ ToggleCredits
-        \/ (~Faults /\ (ToggleStart \/ ToggleRec \/ ToggleHBusy \/ ToggleChild \/ ToggleQPrompt \/ ToggleQCont \/ ToggleQBus
-                        \/ ToggleBroken)))
+    /\ (ToggleOpen \/ ToggleGoal \/ ToggleCredits \/ ToggleQPrompt \/ ToggleBroken
+        \/ (~Faults /\ (ToggleStart \/ ToggleRec \/ ToggleHBusy \/ ToggleChild \/ ToggleQCont \/ ToggleQBus)))
     /\ goalDisk' = goalActive' /\ stoppedDisk' = stopped
     /\ UNCHANGED <<wakeDisk, stopped, storeFailed>>
 
 \* The wait setters write their own record.
 WaitCommit ==
-    /\ (StepSelfWake \/ (~Faults /\ (ToggleRetry \/ StepOwn \/ StepSsh)))
+    /\ (StepSelfWake \/ StepOwn \/ (~Faults /\ (ToggleRetry \/ StepSsh)))
     /\ wakeDisk' = selfWake'
     /\ UNCHANGED <<goalDisk, stopped, stoppedDisk, storeFailed>>
 
