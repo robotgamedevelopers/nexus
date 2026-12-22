@@ -4834,6 +4834,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         width_points,
         height_points);
 
+    input_frame_seq_ = frame_seq;
     const auto animation = cfg_.frame_time_override
         ? animation_clock_.sample(cfg_.frame_time_override(frame_seq))
         : animation_clock_.sample();
@@ -5084,8 +5085,11 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
 
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
-    const double now_sec =
-        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Input is stamped with the clock frames are drawn on: the test's held time where one is injected
+    // (frame_time_override), so a desktop test holds one time for paint and input alike.
+    const auto input_at = cfg_.frame_time_override ? cfg_.frame_time_override(input_frame_seq_)
+                                                   : AnimationClock::Clock::now();
+    const double now_sec = std::chrono::duration<double>(input_at.time_since_epoch()).count();
     if (cfg_.window_painter && (route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec) ||
                                 route_window_band_key(*cfg_.window_painter, shell_, input, now_sec))) {
         checkpoint_roster_selection();

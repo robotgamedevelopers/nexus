@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace nexus::app::engine {
 
@@ -44,11 +45,14 @@ struct WindowPointer {
     float y = 0.0f;
 };
 
-// What the person did with a pointer event the painter took: a tab chosen, or a tab moved to another place in its
-// strip (counted in the state's order without it). Ids as the state named them.
+// What the person did with a pointer event the painter took: a tab chosen; a click (press and release on it, no drag)
+// on the tab the state selects; or a tab moved to another place in its strip, counted in that strip's order without
+// it, with the strip's tabs in the state's order. Ids as the state named them.
 struct WindowPointerResult {
     std::optional<std::string> chosen_tab;
+    std::optional<std::string> clicked_selected;
     std::optional<std::pair<std::string, std::size_t>> moved_tab;
+    std::vector<std::string> moved_strip;
 };
 
 // A key pressed while the window has the keyboard: one of the keys a strip's tabs move with, unmodified, or any other
@@ -63,13 +67,17 @@ class WindowPainter {
 public:
     virtual ~WindowPainter() = default;
 
-    // Draws its band over the top of the frame; false with the reason when nothing was drawn (the frame is left as
+    // Draws its band (the box of the game's band node) over the frame; false with the reason when nothing was drawn (the frame is left as
     // it was, and the painter takes no input until it draws again).
     virtual bool paint(const WindowPaint& frame, std::string& error) = 0;
 
-    // The band is not drawn this frame (the window is locked, a modal or menu is over it, or its strip is hidden): the
-    // painter takes no input, lets go of any press it held, and its hover leaves.
+    // The band is not drawn this frame (the window is locked, or a dialog covers the header): the painter takes no
+    // input, lets go of any press it held, and its hover leaves.
     virtual void drop(double time_s) = 0;
+
+    // The band stays drawn but takes no input for now (the window lost the focus, Escape during a drag, a menu
+    // opened over it): any press it held is cancelled (a drag goes back) and its hover leaves. Whether a press was held.
+    virtual bool cancel(double time_s) = 0;
 
     // Whether the painter takes this pointer event: a press that begins in its band, and the moves and release of that
     // press wherever they go; a move over its band with no press held anywhere (its hover). A press that began outside

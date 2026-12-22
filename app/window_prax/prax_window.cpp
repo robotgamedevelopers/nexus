@@ -277,17 +277,8 @@ struct PulseSpec {
     double opacity = 1, energy = 0, pulse = 0, flash = 0, period = 1, flash_seconds = 1;
 };
 
-// A dot after a tab's label: its size, colour, corner radius and gap from the label.
-struct PipSpec {
-    float size = 0, radius = 0, gap = 0;
-    PrColor color{};
-    std::optional<PrKitAlign> align;
-    std::optional<PrKitFlex> flex;
-};
-
 struct TabSpec {
     std::string id;
-    std::optional<PipSpec> pip;
     std::uint64_t kit_id = 0;
     bool selected = false;
     std::optional<float> height, margin_left, radius;
@@ -352,20 +343,6 @@ bool read_tab(Reader& r, const jl::JsonValue& node, TabSpec& out, const std::str
         }
         pulse = PulseSpec{*color, *opacity, *energy, *sdr_pulse, *sdr_flash, *period, *flash_seconds};
         out.pulse = pulse;
-    }
-    if (const auto* p = field(node, "pip")) {
-        const std::string at = where + ".pip";
-        std::optional<float> size, radius, gap;
-        std::optional<PrColor> color;
-        std::optional<PrKitAlign> align;
-        std::optional<PrKitFlex> flex;
-        if (!r.length(*p, "size", size, at) || !r.length(*p, "radius", radius, at) || !r.length(*p, "gap", gap, at) ||
-            !r.color(*p, "color", color, at) || !r.choice(*p, "align", kAligns, align, at) ||
-            !r.choice(*p, "flex", kFlexes, flex, at)) {
-            return false;
-        }
-        if (!size || !color) return r.fail(at + " needs size and color");
-        out.pip = PipSpec{*size, radius.value_or(0.0f), gap.value_or(0.0f), *color, align, flex};
     }
     if (const auto* l = field(node, "label")) {
         LabelSpec label;
@@ -480,6 +457,13 @@ struct PraxWindow::Impl {
     std::map<std::string, std::pair<std::string, double>> selected_since;  // the selected tab and since when, by strip
     std::optional<std::string> chosen;          // a tab the kit selected on this round's input
     std::optional<std::pair<std::string, std::size_t>> moved;  // a tab the kit moved within its strip this round, and where
+    std::vector<std::string> moved_strip;       // that strip's tabs in the tree's order
+    struct TabNode {
+        PrLayoutNode node;
+        std::string id;
+        bool selected;
+    };
+    std::vector<TabNode> tab_nodes;             // the last round's tabs, with the game's ids
     std::set<std::string> declared;             // the strips this frame's tree declares
     float width = 0.0f;                         // the last frame's logical size
     float height = 0.0f;
@@ -492,7 +476,6 @@ struct PraxWindow::Impl {
         std::string text;
     };
     std::vector<Keyed> keyed;                   // the last round's keyed nodes
-    std::vector<std::pair<PrLayoutNode, std::string>> tab_nodes;  // the last round's tabs, with the game's ids
 
     ~Impl() {
         for (auto& [key, tabs] : strips) prKitTabsDestroy(tabs);
@@ -654,6 +637,8 @@ struct PraxWindow::Impl {
                 const std::size_t from = down ? lo : hi;
                 const std::size_t to = down ? hi : lo;
                 moved = std::make_pair(node.tabs[from].id, to);
+                moved_strip.clear();
+                for (const auto& t : node.tabs) moved_strip.push_back(t.id);
             }
         }
         PrKitPlace place{};
@@ -685,33 +670,12 @@ struct PraxWindow::Impl {
             if (spec.label && !spec.reserve.empty()) {
                 float widest = 0.0f;
                 for (const auto role : spec.reserve) widest = std::max(widest, advance(spec.label->text, role));
-                const float pip = spec.pip ? spec.pip->size + spec.pip->gap : 0.0f;
-                tab_place.width = prKitPx(widest + pip + sides(tab));
+                tab_place.width = prKitPx(widest + sides(tab));
             }
             prKitPlace(kit, tab, tab_place);
             remember("tab:" + spec.id, tab);
-            tab_nodes.emplace_back(tab, spec.id);
+            tab_nodes.push_back(TabNode{tab, spec.id, spec.selected});
             if (spec.label) label(tab, *spec.label, "tab:" + spec.id + ":label");
-            if (spec.pip) {
-                const auto& pip = *spec.pip;
-                const PrLayoutNode dot = prKitBox(kit, tab, PrKitBox{.key = key_of("pip:" + spec.id), .disabled = false},
-                                                  PrKitBoxStyle{});
-                PrKitPlace dot_place{};
-                dot_place.width = prKitPx(pip.size);
-                dot_place.height = prKitPx(pip.size);
-                dot_place.margin.left = pip.gap;
-                if (pip.align) dot_place.align = *pip.align;
-                if (pip.flex) dot_place.flex = *pip.flex;
-                prKitPlace(kit, dot, dot_place);
-                restyle(dot, [&](PrLayoutStyle& record) {
-                    auto& group = record.groups[PrLayoutGroup_Decoration];
-                    auto decoration = prLayoutDecorationStyleRecord(tree, group);
-                    decoration.background = prColor16FromColor(pip.color);
-                    for (auto& corner : decoration.radii) corner = px_length(pip.radius);
-                    group = prLayoutDecorationStyleIntern(tree, &decoration);
-                });
-                remember("tab:" + spec.id + ":pip", dot);
-            }
         }
         // A click on a tab, or Left or Right on a focused one, selects it in the kit as the strip is declared; the
         // choice goes to the engine, which makes it the window's (v1: src/view.cpp strip, "made through the model's
@@ -947,6 +911,7 @@ bool PraxWindow::refresh(double time_s, std::string& error) {
     // What the person did is this round's: a choice an earlier event made is not reported again.
     w.chosen.reset();
     w.moved.reset();
+    w.moved_strip.clear();
     w.time = time_s;
     w.extent = PrVec2{w.width, w.height};
     PrUiFrameDesc desc{};
@@ -1013,8 +978,8 @@ std::optional<std::string> PraxWindow::focused_tab() const {
     const Impl& w = *impl_;
     if (w.ui == nullptr) return std::nullopt;
     const PrLayoutNode focus = prUiFocus(w.ui);
-    for (const auto& [node, id] : w.tab_nodes) {
-        if (node == focus) return id;
+    for (const auto& t : w.tab_nodes) {
+        if (t.node == focus) return t.id;
     }
     return std::nullopt;
 }
@@ -1025,6 +990,18 @@ void PraxWindow::blur() {
 }
 
 std::optional<std::string> PraxWindow::chosen_tab() const { return impl_->chosen; }
+
+std::vector<std::string> PraxWindow::moved_strip() const { return impl_->moved_strip; }
+
+std::optional<std::pair<std::string, bool>> PraxWindow::tab_at(float x, float y) const {
+    const Impl& w = *impl_;
+    if (w.tree == nullptr) return std::nullopt;
+    for (const auto& t : w.tab_nodes) {
+        const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(w.tree, t.node, PrLayoutCoordinates_Viewport));
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return std::make_pair(t.id, t.selected);
+    }
+    return std::nullopt;
+}
 
 std::optional<std::pair<std::string, std::size_t>> PraxWindow::moved_tab() const { return impl_->moved; }
 

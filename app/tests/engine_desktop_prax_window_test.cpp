@@ -1,8 +1,10 @@
 // The window child draws its header with the Prax window (roadmap row 4.3, part 2): a desktop window engine given the
 // Prax painter, over the real ServerSync and WindowSync, draws the AI tabs' strip with Prax's kit from the game's entry
-// (scripts/views/window.star), at scale 1 and 2; a click on a tab there selects it; a drag that began below the header
-// and ends in it stays the hand-drawn window's; Left and Right step between tabs once a click gave the strip the
-// keyboard; and nothing is painted or taken over a modal or the lock screen.
+// (scripts/views/window.star), at scale 1 and 2; a click on a tab there selects it, and on the selected tab opens its
+// session menu; a drag that began below the header and ends in it stays the hand-drawn window's; a menu or popup keeps
+// the header Prax's but takes its input (read live); focus lost and Escape cancel a press or drag; clicks go through
+// the lock (activity, idle refusal); Left and Right step between tabs once a click gave the strip the keyboard; and
+// nothing is painted or taken under a dialog's scrim or the lock screen.
 //
 // The frame clock is held at one instant (frame_time_override), so the selected pill is drawn at the moment of its
 // choosing: selected_fill #86c5ff at 0.5 * (1 + 2.5 * 0.19) over black, (99, 145, 188). The hand-drawn strip has no
@@ -11,7 +13,9 @@
 
 #include "app/window_prax/prax_painter.h"
 
+#include <chrono>
 #include <cstdint>
+#include <optional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -34,6 +38,9 @@ std::size_t count_near(const std::vector<std::uint8_t>& rgba, std::uint32_t widt
     return n;
 }
 
+// The window's clock, for paint and input alike (frame_time_override): held, and moved on by the test.
+double g_now = 0.0;
+
 void test_prax_header(const char* repo_root) {
     Scratch state("nexus-prax-window");
     write_roster_fixtures(state.path,
@@ -49,7 +56,10 @@ void test_prax_header(const char* repo_root) {
     config.clock_override = &clock;
     config.driver_process_host_override = &host;
     config.local_roster_window = true;
-    config.frame_time_override = [](std::uint64_t) { return engine::AnimationClock::Clock::time_point{}; };
+    config.frame_time_override = [](std::uint64_t) {
+        return engine::AnimationClock::Clock::time_point{} +
+               std::chrono::duration_cast<engine::AnimationClock::Clock::duration>(std::chrono::duration<double>(g_now));
+    };
     config.window_painter = window_prax::make_prax_painter();
 
     engine::UnifiedServerEngine server(config);
@@ -137,6 +147,143 @@ void test_prax_header(const char* repo_root) {
     lift.kind = ci::InputKind::pointer_up;
     desktop.window().route_input(lift);
 
+    const auto render_at = [&](std::uint64_t seq) {
+        require(desktop.window()
+                    .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", seq, kW, kH, rgba,
+                                         1.0f, nullptr, true)
+                    .ok(),
+                "render a frame");
+    };
+    const auto click_at = [&](float x) {
+        ci::Input down;
+        down.kind = ci::InputKind::pointer_down;
+        down.x = x;
+        down.y = y;
+        desktop.window().route_input(down);
+        ci::Input up = down;
+        up.kind = ci::InputKind::pointer_up;
+        desktop.window().route_input(up);
+    };
+    // Where alpha's tab is: left of beta's, found by a click that selects it; then beta again.
+    float alpha_x = 0.0f;
+    for (float x = 4.0f; x < beta_x && alpha_x == 0.0f; x += 6.0f) {
+        click_at(x);
+        if (desktop.shell().tab_strip().active_tab_id() == alpha.tab_id) alpha_x = x;
+    }
+    require(alpha_x > 0.0f, "a click left of beta's tab selects alpha");
+    click_at(beta_x);
+    require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and a click on beta's selects beta again");
+
+    // A click on the selected tab opens its session menu, as the hand-drawn strip's does (window_shell.cpp
+    // click_native_tab; v1.0.80 src/view.cpp routeSessionMenu, anchored on the active tab).
+    render_at(1004);
+    require(desktop.shell().set_tab_sessions(beta.tab_id, {beta.session_id, beta.session_id + 1000}).is_ok(),
+            "beta's tab holds two sessions");
+    click_at(beta_x);
+    require(desktop.shell().active_tab_menu() == window::TabMenuKind::SessionMenu,
+            "a click on the selected tab in the Prax strip opens its session menu");
+    // With the menu open the header stays Prax's, but its input is not: a click there is the shell's, which closes
+    // the menu, and selects no tab.
+    render_at(1005);
+    require(count_near(rgba, kW, band, 99, 145, 188, 8) > 50, "with the session menu open the header is still Prax's");
+    require(!desktop.shell().tab_header_input_clear(), "and takes no input");
+    click_at(alpha_x);
+    require(desktop.shell().active_tab_menu() == window::TabMenuKind::None, "a click in the header closes the menu");
+    require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and selects no tab");
+
+    // A popup of the tree's own (the renderer's menu flag) is read live: the header takes no input while it is open.
+    desktop.shell().renderer().set_active_menu_open(true);
+    require(!desktop.shell().tab_header_input_clear(), "an open popup takes the header's input, read live");
+    desktop.shell().renderer().set_active_menu_open(false);
+    require(desktop.shell().tab_header_input_clear(), "and gives it back when it closes");
+
+    // The archive question's scrim covers the header: the frame's header is the hand-drawn one, and a click there is
+    // the question's (it dismisses it), never a tab's.
+    desktop.shell().set_session_archive_handlers(
+        [&](std::uint64_t, std::uint64_t) -> std::optional<window::SessionArchiveTarget> {
+            return window::SessionArchiveTarget{beta.session_id, "Fix CI", true};
+        },
+        [](std::uint64_t, std::uint64_t) { return false; });
+    window::KeyEvent close{window::KeyCode::CharW};
+    close.super_or_cmd = true;
+    (void)desktop.shell().key_press(close, g_now);
+    require(desktop.shell().archive_question_open(), "the archive question is open");
+    render_at(1006);
+    require(count_near(rgba, kW, band, 99, 145, 188, 8) == 0, "under the question's scrim the header is not Prax's");
+    click_at(alpha_x);
+    require(!desktop.shell().archive_question_open(), "a click in the header dismisses the question");
+    require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and selects no tab");
+
+    // The window losing the focus during a press in the band cancels it: its release chooses nothing.
+    render_at(1007);
+    {
+        ci::Input down;
+        down.kind = ci::InputKind::pointer_down;
+        down.x = alpha_x;
+        down.y = y;
+        desktop.window().route_input(down);
+        ci::Input blur;
+        blur.kind = ci::InputKind::focus;
+        blur.focused = false;
+        desktop.window().route_input(blur);
+        ci::Input up = down;
+        up.kind = ci::InputKind::pointer_up;
+        desktop.window().route_input(up);
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
+                "a press cancelled by the focus going chooses no tab on its release");
+    }
+
+    // Escape during a drag in the band cancels the drag: no tab moves.
+    {
+        const auto order_before = desktop.shell().tab_strip().tabs().front().tab_id;
+        ci::Input down;
+        down.kind = ci::InputKind::pointer_down;
+        down.x = alpha_x + 2.0f;
+        down.y = y;
+        desktop.window().route_input(down);
+        ci::Input move = down;
+        move.kind = ci::InputKind::pointer_move;
+        for (float x = alpha_x; x < beta_x + 40.0f; x += 6.0f) {
+            move.x = x;
+            desktop.window().route_input(move);
+        }
+        ci::Input escape;
+        escape.kind = ci::InputKind::key_down;
+        escape.key_sym = 0xFF1Bu;
+        desktop.window().route_input(escape);
+        ci::Input up = move;
+        up.kind = ci::InputKind::pointer_up;
+        desktop.window().route_input(up);
+        require(desktop.shell().tab_strip().tabs().front().tab_id == order_before, "Escape during a drag moves no tab");
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "nor selects one");
+    }
+
+    // The band's clicks go through the lock as a click does: each is the window's activity (the idle time starts
+    // again), and once the window has been idle past the lock's time a click is refused and selects nothing.
+    {
+        desktop.shell().set_authenticator(window::make_platform_authenticator(
+            window::PlatformAuthKind::LinuxPamPolkit, [](std::uint64_t attempt, window::LockAuthenticator::Callback cb) {
+                cb(attempt, window::LockAnswer::Cancelled, "cancelled");
+            }));
+        auto& lock = desktop.shell().client_lock();
+        lock = window::ClientLock(60.0, true);
+        g_now = 1000.0;
+        require(lock.answer(lock.prompt(), window::LockAnswer::Granted, g_now), "unlocked at 1000 s");
+        g_now = 1040.0;
+        render_at(1008);
+        click_at(alpha_x);
+        require(desktop.shell().tab_strip().active_tab_id() == alpha.tab_id, "a click at 1040 s selects alpha");
+        g_now = 1090.0;   // 90 s after the unlock, 50 s after the click
+        render_at(1009);
+        click_at(beta_x);
+        require(lock.draws_content() && desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
+                "the click was the window's activity: at 1090 s it is still unlocked, and beta is selected");
+        g_now = 1200.0;   // 110 s idle: past the lock's 60
+        click_at(alpha_x);
+        require(!lock.draws_content(), "idle past its time, the window locks on the next click");
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "and the refused click selects no tab");
+        desktop.shell().client_lock() = window::ClientLock(600.0, false);
+        g_now = 0.0;
     // The strip's keys (v1.0.80 src/view.cpp, the strip): a click gives beta's tab the keyboard; Left steps to alpha,
     // and Left on the first tab steps round to the last (window.star strip_key); another key takes the keyboard back.
     {
@@ -156,6 +303,8 @@ void test_prax_header(const char* repo_root) {
             up.kind = ci::InputKind::key_up;
             desktop.window().route_input(up);
         };
+        // One session again, so a click on the selected tab gives it the keyboard and opens no menu.
+        require(desktop.shell().set_tab_sessions(beta.tab_id, {beta.session_id}).is_ok(), "beta's tab holds one session");
         frame_at(1010);
         ci::Input click;
         click.kind = ci::InputKind::pointer_down;
@@ -195,7 +344,7 @@ void test_prax_header(const char* repo_root) {
     require(desktop.shell().open_secret_prompt(beta.tab_id, "beta", "fixture", "EXAMPLE_KEY").is_ok(),
             "open the secret dialog");
     require(desktop.window()
-                .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1002, kW, kH, rgba,
+                .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1202, kW, kH, rgba,
                                      1.0f, nullptr, true)
                 .ok(),
             "render with the dialog open");
@@ -212,7 +361,7 @@ void test_prax_header(const char* repo_root) {
         }));
     require(!desktop.shell().client_lock().draws_content(), "the window is locked");
     require(desktop.window()
-                .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1003, kW, kH, rgba,
+                .render_surface_rgba("scripts/sprint/dashboard.star", "build_sprint_dashboard", "", 1203, kW, kH, rgba,
                                      1.0f, nullptr, true)
                 .ok(),
             "render the locked window");

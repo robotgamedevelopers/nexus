@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace nexus::app::window_prax {
 
@@ -75,14 +76,24 @@ public:
             error = "the game's band '" + game.band + "' was not laid out";
             return false;
         }
-        band_h_ = std::clamp(box->y + box->h, 0.0f, height);
-        const auto rows = static_cast<std::uint32_t>(std::ceil(band_h_ * scale));
-        if (rows == 0) return true;
-        if (!window_->render(pixels_, error, std::min(rows, f.height_px))) return false;
-        const std::size_t row = static_cast<std::size_t>(std::min(pixels_.width_px, f.width_px)) * 4u;
-        for (std::uint32_t y = 0; y < std::min(pixels_.height_px, f.height_px); ++y) {
-            std::memcpy(f.rgba + static_cast<std::size_t>(y) * f.width_px * 4u,
-                        pixels_.rgba.data() + static_cast<std::size_t>(y) * pixels_.width_px * 4u, row);
+        // The band is the box of the game's node, wherever the game put it: only its pixels are copied over the frame.
+        band_x0_ = std::clamp(box->x, 0.0f, width_);
+        band_y0_ = std::clamp(box->y, 0.0f, height);
+        band_x1_ = std::clamp(box->x + box->w, band_x0_, width_);
+        band_y1_ = std::clamp(box->y + box->h, band_y0_, height);
+        const auto px = [scale](float v, bool up) {
+            return static_cast<std::uint32_t>(up ? std::ceil(v * scale) : std::floor(v * scale));
+        };
+        const std::uint32_t y0 = px(band_y0_, false), y1 = std::min(px(band_y1_, true), f.height_px);
+        const std::uint32_t x0 = px(band_x0_, false), x1 = std::min(px(band_x1_, true), f.width_px);
+        if (y1 <= y0 || x1 <= x0) return true;
+        if (!window_->render(pixels_, error, y1)) return false;
+        const std::uint32_t cols = std::min(x1, pixels_.width_px);
+        for (std::uint32_t y = y0; y < std::min(y1, pixels_.height_px); ++y) {
+            if (cols <= x0) break;
+            std::memcpy(f.rgba + (static_cast<std::size_t>(y) * f.width_px + x0) * 4u,
+                        pixels_.rgba.data() + (static_cast<std::size_t>(y) * pixels_.width_px + x0) * 4u,
+                        static_cast<std::size_t>(cols - x0) * 4u);
         }
         painted_ = true;
         return true;
@@ -139,12 +150,26 @@ public:
         owner_ = Owner::None;
         hovering_ = false;
         painted_ = false;
+        press_tab_.reset();
+    }
+
+    bool cancel(double time_s) override {
+        const bool held = owner_ == Owner::Painter;
+        if (window_ && (held || hovering_)) {
+            window_->pointer(held ? PraxWindow::Pointer::Cancel : PraxWindow::Pointer::Leave, -1.0f, -1.0f);
+            std::string error;
+            (void)window_->refresh(time_s, error);
+        }
+        if (owner_ == Owner::Painter) owner_ = Owner::None;
+        hovering_ = false;
+        press_tab_.reset();
+        return held;
     }
 
     bool pointer(const engine::WindowPointer& e, double time_s, engine::WindowPointerResult& result) override {
         result = {};
         using Kind = engine::WindowPointer::Kind;
-        const bool inside = painted_ && e.x >= 0.0f && e.y >= 0.0f && e.x < width_ && e.y < band_h_;
+        const bool inside = painted_ && e.x >= band_x0_ && e.y >= band_y0_ && e.x < band_x1_ && e.y < band_y1_;
         switch (e.kind) {
         case Kind::Down:
             if (!inside) {
@@ -154,9 +179,17 @@ public:
                 return false;
             }
             owner_ = Owner::Painter;
+            press_tab_ = window_->tab_at(e.x, e.y);
+            press_dragged_ = false;
             return take(PraxWindow::Pointer::Down, e, time_s, result);
         case Kind::Move:
-            if (owner_ == Owner::Painter) return take(PraxWindow::Pointer::Move, e, time_s, result);
+            if (owner_ == Owner::Painter) {
+                const auto under = window_->tab_at(e.x, e.y);
+                if (!under || !press_tab_ || under->first != press_tab_->first) press_dragged_ = true;
+                const bool taken = take(PraxWindow::Pointer::Move, e, time_s, result);
+                if (result.moved_tab) press_dragged_ = true;
+                return taken;
+            }
             if (owner_ == Owner::Other) return false;
             if (inside) {
                 hovering_ = true;
@@ -167,13 +200,23 @@ public:
         case Kind::Up:
             if (owner_ == Owner::Painter) {
                 owner_ = Owner::None;
-                return take(PraxWindow::Pointer::Up, e, time_s, result);
+                const auto pressed = std::exchange(press_tab_, std::nullopt);
+                const auto under = window_->tab_at(e.x, e.y);
+                const bool taken = take(PraxWindow::Pointer::Up, e, time_s, result);
+                // A click on the tab the tree selects chooses nothing in the kit; the engine still hears of it (the
+                // hand-drawn strip opens the session menu there: window_shell.cpp click_native_tab).
+                if (!result.chosen_tab && !result.moved_tab && !press_dragged_ && pressed && pressed->second && under &&
+                    under->first == pressed->first) {
+                    result.clicked_selected = pressed->first;
+                }
+                return taken;
             }
             owner_ = Owner::None;
             return false;
         case Kind::Cancel:
             if (owner_ == Owner::Painter) {
                 owner_ = Owner::None;
+                press_tab_.reset();
                 return take(PraxWindow::Pointer::Cancel, e, time_s, result);
             }
             owner_ = Owner::None;
@@ -232,6 +275,7 @@ private:
         if (window_->refresh(time_s, error)) {
             result.chosen_tab = window_->chosen_tab();
             result.moved_tab = window_->moved_tab();
+            if (result.moved_tab) result.moved_strip = window_->moved_strip();
         }
         return true;
     }
@@ -253,7 +297,9 @@ private:
     GameFrame last_;            // the last frame the game returned
     float scale_ = 0.0f;
     float width_ = 0.0f;
-    float band_h_ = 0.0f;
+    float band_x0_ = 0.0f, band_y0_ = 0.0f, band_x1_ = 0.0f, band_y1_ = 0.0f;  // the band's box, logical px
+    std::optional<std::pair<std::string, bool>> press_tab_;  // the tab a held press began on, and whether selected
+    bool press_dragged_ = false;                             // that press left its tab, or moved one
     bool painted_ = false;
     bool hovering_ = false;
     Owner owner_ = Owner::None;
