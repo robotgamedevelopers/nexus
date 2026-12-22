@@ -2052,8 +2052,24 @@ void test_swap_reaps_orphaned_posix_driver() {
     CHECK(open_swap_test_mgr(*store, *host, "g", "/srv", held, swapped).is_ok());
     CHECK(swapped->session_ids().empty());
     CHECK(orphan.held_process && !*orphan.held_process);
-    CHECK(::kill(pid, 0) != 0);
+    // open_for_swap SIGKILLs and does not drain. Close does. A child left running fails here.
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
 }
+
+void test_killed_child_is_reaped_at_close() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read -r line"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    const auto pid = static_cast<pid_t>(proc->pid());
+    CHECK(pid > 0);
+    proc.reset();
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
+}
+
 
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
@@ -8288,6 +8304,9 @@ int main(int argc, char** argv) {
 
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
+#if !defined(_WIN32)
+        test_killed_child_is_reaped_at_close();
+#endif
         test_json_parser_and_protocol();
         test_claude_streamed();
         test_claude_unstreamed();
