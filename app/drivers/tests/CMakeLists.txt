@@ -123,6 +123,12 @@ if(APP_DRIVERS_TESTS)
         antigravity_verification_is_not_sign_in)
     # What v2 does not do yet, each case with why.
     set(app_drivers_sign_in_expected_fail
+        # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
+        # running); ended now, other AIs' mail would be refused for good after the sign-in.
+        held_driver_is_ended
+        # A person's prompt is refused while held; v1's supervisor starts a driver again (v1's hub refuses it only on
+        # the AI's primary session, which the driver layer cannot tell: part 4 routes it in the engine).
+        person_prompt_after_hold_starts_again
         # Codex and Muse never send account/read (nor Muse usage/refresh), and Grok never _x.ai/billing: the
         # account checks v1 makes before a turn (backends.py:1736-1745, muse_account.py:444-457, backends.py:2250).
         codex_account_read_signed_out
