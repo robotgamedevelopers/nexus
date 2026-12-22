@@ -640,7 +640,7 @@ int main() {
             "\"accounts\":[{\"name\":\"acc-main\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
         const std::string s1_ais =
             "{\"version\":2,\"ais\":["
-            "{\"name\":\"rowan\",\"accounts\":[\"acc-main\"],\"admin\":false},"
+            "{\"name\":\"rowan\",\"accounts\":[\"acc-main\"],\"admin\":true},"
             "{\"name\":\"emma\",\"accounts\":[\"acc-main\"],\"admin\":false},"
             "{\"name\":\"stella\",\"accounts\":[\"acc-main\"],\"admin\":false}]}";
         CHECK(platform::durable_replace(dir + "/s1/nexus-config/accounts.json", s1_accounts.data(), s1_accounts.size())
