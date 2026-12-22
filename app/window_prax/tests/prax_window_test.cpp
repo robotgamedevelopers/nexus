@@ -249,6 +249,12 @@ int main() {
     check(at != std::string::npos, "window_tabs.star has tab_title's return");
     if (at == std::string::npos) return 1;
     source.replace(at, title.size(), upper);
+    // The script's own test (run as it compiles) is edited with it, as its author would.
+    const std::string expected = R"(["Ada", "Bo", "Dashboard"])";
+    const auto expected_at = source.find(expected);
+    check(expected_at != std::string::npos, "window_tabs.star's own test names v1's titles");
+    if (expected_at == std::string::npos) return 1;
+    source.replace(expected_at, expected.size(), R"(["ADA", "BO", "Dashboard"])");
     write_file(tabs_file, source);
     bool changed = false;
     const auto edited = game.host.reload_game_tree_if_changed(game.root, &changed);
@@ -273,15 +279,18 @@ int main() {
           "the error is shown over the last good view");
     check(banner && banner->w > 0.0f, "the error line is laid out");
 
-    // 5. An edit that compiles and fails when the view runs: the call fails, and the last good view is drawn with it.
+    // 5. An edit that compiles (its own test passes) and fails when the view runs on a tab the test does not hold:
+    // the call fails, and the last good view is drawn with its error.
     const auto upper_at = source.find(upper);
     check(upper_at != std::string::npos, "the edited return is there");
     if (upper_at == std::string::npos) return 1;
-    source.replace(upper_at, upper.size(), "        return name.upper() + 1\n");
+    source.replace(upper_at, upper.size(),
+                   "        return name.upper() + (1 if tab.get(\"title\") == \"crash\" else \"\")\n");
     write_file(tabs_file, source);
     const auto runs = game.host.reload_game_tree_if_changed(game.root, &changed);
     check(runs.ok && changed, "the edit that fails only when it runs compiles: " + runs.error);
-    const auto failed = game.call("tab_view", "[" + state + ",{}]");
+    const auto failed =
+        game.call("tab_view", R"([{"tabs":[{"id":"4","kind":"ai","ai":"cy","title":"crash"}],"selected":"4"},{}])");
     check(!failed.ok && !failed.error.empty(), "the view fails when it runs");
     const std::string runtime = game.must("with_error", "[" + last_good + "," + json_string(failed.error) + ",{}]");
     check(window.frame(runtime, 14.0, 640.0f, 200.0f, error), "the last good view with the runtime error is drawn");
