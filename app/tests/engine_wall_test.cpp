@@ -487,14 +487,19 @@ void test_walled_job_and_driver_enforcement() {
         fs::create_directories(custom_wrap / "sub", ec);
         engine::PlatformWallEnforcer wenf(state_dir.string());
         wenf.add_vault_wrap_dir(custom_wrap.string());
-        CHECK(std::find(wenf.vault_wrap_dirs().begin(), wenf.vault_wrap_dirs().end(),
-                        state_dir.string() + "-vault-wrap") != wenf.vault_wrap_dirs().end());
+        // The enforcer keeps resolved paths (on macOS the temp dir is under /private/var): compare them so.
+        auto canon = [](const std::string& p) { return fs::weakly_canonical(fs::path(p)).generic_string(); };
+        auto holds = [&](const std::vector<std::string>& list, const std::string& want) {
+            return std::any_of(list.begin(), list.end(), [&](const std::string& d) { return canon(d) == canon(want); });
+        };
+        CHECK(holds(wenf.vault_wrap_dirs(), state_dir.string() + "-vault-wrap"));
+        CHECK(holds(wenf.vault_wrap_dirs(), custom_wrap.string()));
         jobs::WallSpec wspec;
         wspec.profile_id = "emma";
         wspec.rw_paths = {allowed_dir.string()};
         nexus::app::wall::WallPolicySpec built;
         CHECK(wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built).ok());
-        CHECK(std::find(built.deny_dirs.begin(), built.deny_dirs.end(), custom_wrap.string()) != built.deny_dirs.end());
+        CHECK(holds(built.deny_dirs, custom_wrap.string()));
         for (const fs::path& bad : {custom_wrap, custom_parent, custom_wrap / "sub"}) {
             wspec.ro_paths = {bad.string()};
             const auto refused = wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built);
