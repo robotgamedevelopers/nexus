@@ -50,6 +50,23 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
 
+# Another AI's message to an AI whose driver is not running (row 2.6, t-sp-peer-start): the rule, then each reversed
+# case, which must break the invariant named. Its trace binding goes on the engine walk of the session manager and the
+# bus (app/tests/restart_walk.cpp, AppRestart.tla) when that lands.
+app_bus_tlc(app_bus_tlc_peer_start AppPeerStart AppPeerStart.cfg pass)
+app_bus_tlc(app_bus_tlc_peer_start_stopped AppPeerStart witnesses/WAppPeerStartStartsStopped.cfg invariant
+            PROPERTY NoStartWhileHeld)
+app_bus_tlc(app_bus_tlc_peer_start_signedout AppPeerStart witnesses/WAppPeerStartStartsSignedOut.cfg invariant
+            PROPERTY NoStartWhileHeld)
+app_bus_tlc(app_bus_tlc_peer_start_credits AppPeerStart witnesses/WAppPeerStartStartsCredits.cfg invariant
+            PROPERTY NoStartWhileHeld)
+app_bus_tlc(app_bus_tlc_peer_start_endless AppPeerStart witnesses/WAppPeerStartEndlessStarts.cfg invariant
+            PROPERTY StartsBounded)
+app_bus_tlc(app_bus_tlc_peer_start_everytick AppPeerStart witnesses/WAppPeerStartRetryEveryTick.cfg invariant
+            PROPERTY NoAttemptBeforeRetry)
+app_bus_tlc(app_bus_tlc_peer_start_nofeed AppPeerStart witnesses/WAppPeerStartNoFeed.cfg invariant
+            PROPERTY NoAttemptWhileHeld)
+
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
 app_bus_tlc(app_bus_tlc_stophold_notrecorded AppStopHold witnesses/WAppStopHoldNotRecorded.cfg invariant
