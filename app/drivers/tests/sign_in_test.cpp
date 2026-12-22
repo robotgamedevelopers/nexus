@@ -1,0 +1,945 @@
+// Sign-in as v1.0.80 does it (roadmap row 2.5, t-sp-sign-in), stated against v2's real DriverSessionManager.
+//
+// One case per v1 case, each named after it and run as its own ctest (app_drivers_sign_in_<case>). Every case says
+// where v1.0.80 does what it checks (file:line at the tag v1.0.80) and the v1 test it comes from. A case v2 fails
+// today is marked WILL_FAIL in CMakeLists.txt with the reason; the others guard what v2 already does as v1 does.
+//
+// Two kinds of check, so that a case marked to fail can only fail for the reason it is marked:
+//   REQUIRE: the rig and the steps before the behaviour (a session added, a turn opened). A failure aborts, which
+//            ctest reports as an exception, red even under WILL_FAIL.
+//   CHECK:   v1's behaviour. A failure exits 1, which WILL_FAIL inverts.
+//
+// Mock processes only: no real time (now_ms is an argument), no sockets, no network, no files.
+#include "sessions.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+
+int g_checks = 0;
+
+#define REQUIRE(x)                                                              \
+    do {                                                                        \
+        if (!(x)) {                                                             \
+            std::fprintf(stderr, "SETUP FAILED at line %d: %s\n", __LINE__, #x); \
+            std::abort();                                                       \
+        }                                                                       \
+    } while (0)
+
+#define CHECK(x)                                                                    \
+    do {                                                                            \
+        ++g_checks;                                                                 \
+        if (!(x)) {                                                                 \
+            std::fprintf(stderr, "V1 BEHAVIOUR NOT MET at line %d: %s\n", __LINE__, #x); \
+            std::exit(1);                                                           \
+        }                                                                           \
+    } while (0)
+
+Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                         std::vector<int>&) {
+    return Status::ok();
+}
+
+// The mock host with three things the cases need: a line said to ONE driver (the plain mock says it to all), every
+// line written to each driver, and each driver's end. A responder answers a vendor CLI's requests by method.
+class Router final : public ProcessHost {
+public:
+    using Responder = std::function<std::vector<std::string>(const std::string& method, std::uint64_t id)>;
+
+    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                 std::unique_ptr<ProcessHandle>& out) override {
+        std::unique_ptr<ProcessHandle> h;
+        Status s = inner_.spawn(spec, preserve_fds, h);
+        if (s.is_ok()) {
+            ++spawns;
+            out = std::make_unique<Handle>(*this, std::move(h));
+        }
+        return s;
+    }
+
+    void say(std::int64_t pid, std::string line) { pending_[pid].push_back(std::move(line)); }
+
+    // How many lines written to any driver (or to pid's) contain text.
+    std::size_t wrote(std::string_view text, std::int64_t pid = -1) const {
+        std::size_t n = 0;
+        for (const auto& [p, line] : written)
+            if ((pid < 0 || p == pid) && line.find(text) != std::string::npos) ++n;
+        return n;
+    }
+
+    std::size_t spawns = 0;
+    std::vector<std::pair<std::int64_t, std::string>> written;
+    std::set<std::int64_t> ended;
+    Responder respond;
+
+private:
+    class Handle final : public ProcessHandle {
+    public:
+        Handle(Router& r, std::unique_ptr<ProcessHandle> h) : r_(r), h_(std::move(h)) {}
+        Status write_line(std::string_view line) override {
+            r_.written.emplace_back(h_->pid(), std::string(line));
+            Status s = h_->write_line(line);
+            if (r_.respond) {
+                JsonValue doc;
+                if (parse_json(line, doc).is_ok()) {
+                    const auto method = doc.get_str("method");
+                    const auto id = doc.get_u64("id");
+                    if (method && id) {
+                        for (auto& reply : r_.respond(*method, *id)) r_.say(h_->pid(), std::move(reply));
+                    }
+                }
+            }
+            return s;
+        }
+        Status close_stdin() override { return h_->close_stdin(); }
+        Status read_lines(int t, std::vector<std::string>& lines, bool& eof) override {
+            Status s = h_->read_lines(t, lines, eof);
+            auto& q = r_.pending_[h_->pid()];
+            while (!q.empty()) {
+                lines.push_back(std::move(q.front()));
+                q.pop_front();
+            }
+            return s;
+        }
+        ProcessExit poll_exit() override { return h_->poll_exit(); }
+        Status terminate(bool force) override {
+            r_.ended.insert(h_->pid());
+            return h_->terminate(force);
+        }
+        std::int64_t pid() const override { return h_->pid(); }
+
+    private:
+        Router& r_;
+        std::unique_ptr<ProcessHandle> h_;
+    };
+
+    MockProcessHost inner_;
+    std::map<std::int64_t, std::deque<std::string>> pending_;
+};
+
+struct Rig {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    Router host;
+    std::unique_ptr<DriverSessionManager> mgr;
+
+    Rig() {
+        REQUIRE(st::Store::open(mem, "sign-in", st::OpenOptions{}, store).is_ok());
+        open();
+    }
+
+    void open() {
+        REQUIRE(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        mgr->set_wall_wrapper(pass_through_wall);
+        // Linked against the library as shipped: a Mock driver starts only for an admin seat, so every AI is admin.
+        mgr->set_admin_authority([](const std::string&) { return true; });
+        mgr->set_driver_log([](std::string_view) {});
+    }
+
+    // The server restarting: the manager goes, and a new one opens over the same store.
+    void reopen() {
+        mgr->shutdown();
+        mgr.reset();
+        open();
+    }
+
+    void add(const char* id, const char* ai, const char* account, Harness h = Harness::Mock) {
+        SessionConfig cfg;
+        cfg.session_id = id;
+        cfg.ai_name = ai;
+        cfg.account = account;
+        cfg.harness = h;
+        cfg.binary = "/bin/driver";
+        cfg.project_dir = "/srv/project";
+        cfg.include_project_tools = false;
+        REQUIRE(mgr->create_or_update_session(cfg).is_ok());
+    }
+
+    const SessionSnapshot& s(const char* id) const {
+        const SessionSnapshot* snap = mgr->session(id);
+        REQUIRE(snap != nullptr);
+        return *snap;
+    }
+    std::int64_t pid(const char* id) const { return mgr->driver_pid(id); }
+
+    void poll(const char* id, std::uint64_t now) {
+        for (int i = 0; i < 4; ++i) (void)mgr->poll_session(id, 0, now);
+    }
+
+    std::uint64_t person(const char* id, const char* text, std::uint64_t now) {
+        std::uint64_t turn = 0;
+        REQUIRE(mgr->submit_prompt(id, text, &turn, false, now).is_ok());
+        return turn;
+    }
+
+    // The driver protocol (the Mock harness speaks it as v1's drivers did), said to one session's driver.
+    void say(const char* id, const proto::DriverMessage& m, std::uint64_t now) {
+        REQUIRE(pid(id) > 0);
+        host.say(pid(id), proto::encode_driver_message(m));
+        poll(id, now);
+    }
+    void error(const char* id, proto::ErrorCode code, std::optional<std::uint64_t> turn, std::uint64_t now) {
+        proto::Error e;
+        e.cause = code == proto::ErrorCode::NoCredential ? "The named account needs a provider sign-in."
+                                                         : "Can't reach the provider, so the login could not be "
+                                                           "checked. It is kept.";
+        e.code = code;
+        e.turn = turn;
+        say(id, e, now);
+    }
+    void done(const char* id, std::uint64_t turn, proto::Outcome outcome, std::uint64_t now) {
+        proto::Done d;
+        d.turn = turn;
+        d.outcome = outcome;
+        say(id, d, now);
+    }
+
+    // ada's session s1 on acct-a: turn 1 ("q-first") open, then no credential for it (v1 protocol rule 11: the
+    // error, then done with outcome error). queued: prompts the person queued behind turn 1 before it failed.
+    void held(const char* id, std::vector<const char*> queued = {}) {
+        REQUIRE(person(id, "q-first", 1000) == 1);
+        for (const char* q : queued) REQUIRE(person(id, q, 1001) == 0);
+        REQUIRE(s(id).queue.size() == queued.size());
+        error(id, proto::ErrorCode::NoCredential, 1, 1100);
+        done(id, 1, proto::Outcome::Error, 1200);
+    }
+};
+
+constexpr const char* kGoOn = "The session was interrupted. Please continue";  // v1 supervisor.h:100
+
+// ---------------------------------------------------------------------------------------------------------------
+// The server's side, on the driver protocol (src/server/supervisor.cpp, drivers.cpp, src/sync/hub.cpp at v1.0.80).
+// ---------------------------------------------------------------------------------------------------------------
+
+// supervisor.cpp:1428-1442 (no-credential: held_, noCredential_, signInHeld_; "no driver is started again until the
+// person's next prompt"); supervisor.cpp:693-696 (activity Down while held). v1 test: supervisor_test.cpp:1653-1668
+// (testCredentialAndErrors, "No credential (protocol rule 11)"): the prompt waiting is never written, nextTurn 2.
+void hold_on_no_credential() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1", {"q-waits"});
+    CHECK(r.s("s1").sign_in_held);
+    CHECK(r.mgr->session_activity("s1", 1200) == SessionActivity::Down);
+    CHECK(r.s("s1").open_turn == 0);
+    CHECK(r.s("s1").next_turn == 2);
+    CHECK(r.s("s1").queue.size() == 1 && r.s("s1").queue.front().text == "q-waits");
+    CHECK(r.host.wrote("q-waits") == 0);
+    CHECK(r.host.wrote("q-first") == 1);
+}
+
+// supervisor.cpp:1438-1441 (an idle driver is ended at once, a working one at its turn's done: close(), :2167).
+// v1 test: supervisor_test.cpp:1663-1666 (ended(s, o) at the done) and :1670-1679 (no turn open: ended at once).
+void held_driver_is_ended() {
+    {
+        Rig r;
+        r.add("s1", "ada", "acct-a");
+        REQUIRE(r.person("s1", "q-first", 1000) == 1);
+        const std::int64_t pid = r.pid("s1");
+        r.error("s1", proto::ErrorCode::NoCredential, 1, 1100);
+        r.done("s1", 1, proto::Outcome::Error, 1200);
+        CHECK(r.host.ended.count(pid) == 1);
+        CHECK(!r.s("s1").driver_alive);
+    }
+    {
+        Rig r;
+        r.add("s1", "ada", "acct-a");
+        REQUIRE(r.mgr->start_driver("s1").is_ok());
+        const std::int64_t pid = r.pid("s1");
+        r.error("s1", proto::ErrorCode::NoCredential, std::nullopt, 1100);
+        CHECK(r.s("s1").sign_in_held);
+        CHECK(r.host.ended.count(pid) == 1);
+    }
+}
+
+// supervisor.cpp:927-932 (prompt() lifts held_: a prompt that reaches the supervisor starts a driver, which holds
+// again if the login is still missing). v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again") -> Start).
+void person_prompt_after_hold_starts_again() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    const std::size_t spawns = r.host.spawns;
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s1", "q-again", &turn, false, 1300).is_ok());
+    CHECK(!r.s("s1").sign_in_held);
+    CHECK(r.host.spawns == spawns + 1);
+    CHECK(r.host.wrote("q-again") == 1);
+}
+
+// hub.cpp:2091-2095 (holdReason: "<ai>'s account <a> is signed out; nexus gives it to <ai> when it is signed in"),
+// hub.cpp:1813-1820 (held durably, never refused). v1 test: durable_test.cpp:1944-2030 (durable_unit_native_bus_held:
+// QUEUED, released oldest first, each once).
+void peer_prompt_while_held_is_kept() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    REQUIRE(r.s("s1").queue.empty());
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s1", "mail-1", &turn, true, 1300).is_ok());
+    CHECK(r.s("s1").open_turn == 0);
+    CHECK(r.s("s1").queue.size() == 1 && r.s("s1").queue.front().text == "mail-1" && r.s("s1").queue.front().is_peer);
+    CHECK(r.host.wrote("mail-1") == 0);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    r.poll("s1", 1400);
+    CHECK(r.host.wrote("mail-1") == 1);
+    CHECK(r.s("s1").open_turn != 0);
+}
+
+// hub.cpp:1900-1912 (deliverNote: busy while holdReason says signed out, so NotNow; the note is kept and given
+// later, sync/notes.h:10-14, 140-144). v1 has no unit test of a wake while signed out (none found); this states the
+// code's rule: no turn opens, the wake is kept, and it is given once signed in.
+void wake_while_held_waits() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    const std::size_t spawns = r.host.spawns;
+    (void)r.mgr->send_automated_wake("s1", "wake-1", 1300);
+    CHECK(r.s("s1").open_turn == 0);
+    CHECK(r.host.spawns == spawns);
+    CHECK(r.host.wrote("wake-1") == 0);
+    CHECK(r.s("s1").wake_pending);
+    CHECK(r.s("s1").sign_in_held);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    r.poll("s1", 1400);
+    CHECK(r.s("s1").open_turn != 0);
+}
+
+// The hold is the ACCOUNT's: hub.h:1012-1014 (usable(account): refused_ is per account), hub.cpp:2091-2095 (every
+// AI whose session is on that account: its bus mail held), hub.cpp:1908 (its wakes NotNow). Another account's AI is
+// untouched. v1 tests: durable_test.cpp:1944-2030 ("bo's account w is signed out"), signin_test.cpp:1176-1329.
+void setup_two_ais_one_account(Rig& r) {
+    r.add("s1", "ada", "acct-a");
+    r.add("s2", "bo", "acct-a");
+    r.add("s3", "cy", "acct-b");
+    REQUIRE(r.mgr->start_driver("s2").is_ok());
+    REQUIRE(r.mgr->start_driver("s3").is_ok());
+    r.held("s1", {"q-waits"});
+    REQUIRE(r.s("s1").sign_in_held);
+}
+
+void hold_covers_every_session_on_the_account() {
+    Rig r;
+    setup_two_ais_one_account(r);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
+    CHECK(r.s("s2").open_turn == 0);
+    CHECK(r.host.wrote("mail-bo") == 0);
+    CHECK(r.s("s2").queue.size() == 1);
+    (void)r.mgr->send_automated_wake("s2", "wake-bo", 1300);
+    CHECK(r.s("s2").open_turn == 0);
+    CHECK(r.host.wrote("wake-bo") == 0);
+    // acct-b is signed in: cy's mail opens a turn at once.
+    CHECK(r.mgr->submit_prompt("s3", "mail-cy", &turn, true, 1300).is_ok());
+    CHECK(r.s("s3").open_turn != 0);
+    CHECK(r.host.wrote("mail-cy") == 1);
+}
+
+// drivers.cpp:1678-1688 (Drivers::signedIn(account): every held session on that account starts again), hub.cpp:
+// 2109-2150 (deliverHeld: the held mail released oldest first, each once), supervisor.cpp:2378-2379 (writeNext: one
+// waiting prompt per turn). v1 tests: supervisor_test.cpp:649-659 (signedIn -> Start, waiting kept), durable_test.cpp:
+// 1944-2030 (released oldest first, each once).
+void sign_in_releases_every_session_on_the_account() {
+    Rig r;
+    setup_two_ais_one_account(r);
+    std::uint64_t turn = 0;
+    REQUIRE(r.mgr->submit_prompt("s3", "mail-cy", &turn, true, 1300).is_ok());
+    const std::uint64_t cy_turn = r.s("s3").open_turn;
+    REQUIRE(cy_turn != 0);
+    CHECK(r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
+    CHECK(r.host.wrote("mail-bo") == 0);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    r.poll("s1", 1400);
+    r.poll("s2", 1400);
+    CHECK(!r.s("s1").sign_in_held && !r.s("s2").sign_in_held);
+    CHECK(r.host.wrote("q-waits") == 1 && r.s("s1").open_turn != 0);
+    CHECK(r.host.wrote("mail-bo") == 1 && r.s("s2").open_turn != 0);
+    CHECK(r.s("s3").open_turn == cy_turn && r.host.wrote("mail-cy") == 1);
+}
+
+// supervisor.cpp:961-971 (signedIn: held_ cleared, advance), :2378-2379 (writeNext takes waiting.front(), one per
+// turn), :2105-2115 (the cut turn's prompt is never written again). v1 tests: drivers_functional.cpp:2453-2483
+// (ais_functional_secret_sign_in: "q" cut, waiting == {"r"}, after sign-in nextTurn == 3), supervisor_test.cpp:649-659.
+void exactly_one_waiting_prompt_after_sign_in() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1", {"q-r", "q-s"});
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    r.poll("s1", 1400);
+    CHECK(r.host.wrote("q-first") == 1);
+    CHECK(r.host.wrote("q-r") == 1);
+    CHECK(r.host.wrote("q-s") == 0);
+    CHECK(r.s("s1").open_turn == 2);
+    CHECK(r.s("s1").queue.size() == 1 && r.s("s1").queue.front().text == "q-s");
+    r.done("s1", 2, proto::Outcome::Ok, 1500);
+    CHECK(r.host.wrote("q-s") == 1);
+    CHECK(r.s("s1").open_turn == 3);
+    CHECK(r.host.wrote("q-r") == 1 && r.host.wrote("q-first") == 1);
+}
+
+// supervisor.cpp:961-971 with nothing waiting and no turn cut: the hold lifts, nothing starts until a prompt.
+// v1 test: supervisor_test.cpp:669-677 ("Held with nothing waiting").
+void sign_in_with_nothing_waiting_starts_nothing() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    REQUIRE(r.mgr->start_driver("s1").is_ok());
+    r.error("s1", proto::ErrorCode::NoCredential, std::nullopt, 1100);
+    REQUIRE(r.s("s1").sign_in_held);
+    const std::size_t spawns = r.host.spawns;
+    const std::size_t writes = r.host.written.size();
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
+    for (std::uint64_t t : {1400ULL, 30000ULL, 120000ULL}) r.poll("s1", t);
+    CHECK(!r.s("s1").sign_in_held);
+    CHECK(r.s("s1").open_turn == 0);
+    CHECK(r.host.spawns == spawns);
+    CHECK(r.host.written.size() == writes);
+}
+
+// A turn cut by the missing login is owed a recovery (supervisor.cpp:1387 turnErrorRecovers_, :2151-2152 owe), which
+// waits for the sign-in and then, nothing else waiting, sends v1's one "go on" prompt (recover, :2679-2702).
+// v1 test: supervisor_test.cpp:2921-2934 (testRecover: held and owed; signedIn; tick -> Start with waiting ==
+// {kInterruptedPrompt}). v1's backoff after one failure is under 60 s.
+void cut_turn_gets_one_go_on_after_sign_in() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    CHECK(r.host.wrote(kGoOn) == 0);
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 2000);
+    for (std::uint64_t t : {2000ULL, 10000ULL, 62000ULL}) r.poll("s1", t);
+    CHECK(r.host.wrote(kGoOn) == 1);
+    CHECK(r.s("s1").open_turn != 0);
+}
+
+// supervisor.cpp:2451-2452 (a turn opening for anything else settles what was owed, so the "go on" is dropped).
+// v1 test: supervisor_test.cpp:2911-2914 (the person's prompt while a recovery is owed settles it: !owed).
+void waiting_prompt_settles_the_go_on() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1", {"q-r"});
+    (void)r.mgr->clear_account_sign_in_hold("acct-a", 2000);
+    r.poll("s1", 2000);
+    REQUIRE(r.s("s1").open_turn == 2);
+    r.done("s1", 2, proto::Outcome::Ok, 3000);
+    for (std::uint64_t t : {10000ULL, 62000ULL, 200000ULL}) r.poll("s1", t);
+    CHECK(r.host.wrote("q-r") == 1);
+    CHECK(r.host.wrote(kGoOn) == 0);
+    CHECK(r.s("s1").open_turn == 0);
+}
+
+// hub.h:1415 (refused_ is cleared only by a sign-in, a driver reporting a subscription credential, or the login
+// changing on a reload: hub.cpp:3793-3797, supervisor.cpp:1323): another session's output on the same account never
+// lifts the account's hold. Audit fable-whole M17 / drivers L10. v1: durable_test.cpp:1944-2030 (held until signed in).
+void output_never_lifts_the_account_hold() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.add("s2", "bo", "acct-a");
+    REQUIRE(r.person("s2", "bo-work", 900) == 1);
+    r.held("s1");
+    REQUIRE(r.s("s1").sign_in_held);
+    proto::Text text;
+    text.turn = 1;
+    text.delta = "bo's answer";
+    r.say("s2", text, 1300);
+    r.done("s2", 1, proto::Outcome::Ok, 1400);
+    REQUIRE(r.s("s2").open_turn == 0);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s2", "mail-bo-2", &turn, true, 1500).is_ok());
+    CHECK(r.s("s2").open_turn == 0);
+    CHECK(r.host.wrote("mail-bo-2") == 0);
+    CHECK(r.s("s1").sign_in_held);
+}
+
+// hub.h:1415 ("refused for auth in this run ... never read from disk"), hub.h:1005-1010 (an account whose state is
+// unknown after a restart counts as signed in), Supervisor.tla Restarted (:707-708 clears the hold). v1 test:
+// signin_test.cpp:1336 (signin_unit_hub_restart_no_card).
+void restart_forgets_the_hold() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1", {"q-waits"});
+    REQUIRE(r.s("s1").sign_in_held);
+    r.reopen();
+    CHECK(!r.s("s1").sign_in_held);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s1", "after-restart", &turn, false, 5000).is_ok());
+    r.poll("s1", 5000);
+    CHECK(r.host.wrote("q-waits") + r.host.wrote("after-restart") >= 1);
+}
+
+// supervisor.cpp:999-1003 (adminStartable never past a sign-in hold), drivers.cpp:2984-2995 (refused: "needs a
+// sign-in, which only the person can give"). v1 tests: supervisor_test.cpp:543-647 (adminStart does nothing),
+// Supervisor.tla AdminNeverPastSignIn.
+void admin_start_never_passes_a_sign_in_hold() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1", {"q-waits"});
+    const std::size_t spawns = r.host.spawns;
+    CHECK(!r.mgr->admin_start("s1", true, 1300).is_ok());
+    CHECK(r.s("s1").sign_in_held);
+    CHECK(r.host.spawns == spawns);
+    CHECK(r.host.wrote("q-waits") == 0);
+}
+
+// v1.0.80 has no /signin: the sign-in is a SignInClaim from the card, /account <email> or `nexus-server config
+// sign-in` (hub.cpp:4589-4648, 4243-4279), and the hold lifts only when the login lands (hub.cpp:5103-5115 and
+// 4341-4409, then drivers.cpp:1678-1688). So the command never lifts the hold by itself, and nothing waiting runs.
+void signin_command_does_not_lift_the_hold() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1", {"q-waits"});
+    std::string notice;
+    (void)r.mgr->submit_user_command("s1", "/signin", &notice);
+    CHECK(r.s("s1").sign_in_held);
+    CHECK(r.s("s1").open_turn == 0);
+    CHECK(r.host.wrote("q-waits") == 0);
+}
+
+// supervisor.cpp:1422-1427 (unreachable: never signed out, never held; a harness failure owed a recovery).
+// v1 tests: supervisor_test.cpp:3005-3011 (_unreachable), drivers/rpc/test_driver.py:1199 (the login is kept and the
+// next turn is ok).
+void unreachable_is_not_a_hold() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    REQUIRE(r.person("s1", "q-first", 1000) == 1);
+    const std::size_t spawns = r.host.spawns;
+    r.error("s1", proto::ErrorCode::Unreachable, 1, 1100);
+    r.done("s1", 1, proto::Outcome::Error, 1200);
+    CHECK(!r.s("s1").sign_in_held);
+    std::uint64_t turn = 0;
+    CHECK(r.mgr->submit_prompt("s1", "q-next", &turn, false, 1300).is_ok());
+    CHECK(r.host.wrote("q-next") == 1);
+    CHECK(r.host.spawns == spawns);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Each provider's failed login (drivers/claude/src and drivers/rpc/nexus_rpc at v1.0.80), through the vendor CLI's
+// own lines.
+// ---------------------------------------------------------------------------------------------------------------
+
+std::string claude_assistant_error(std::string_view error, std::string_view said) {
+    JsonValue::Object block;
+    block["type"] = "text";
+    block["text"] = std::string(said);
+    JsonValue::Array content;
+    content.push_back(JsonValue(std::move(block)));
+    JsonValue::Object message;
+    message["id"] = "m1";
+    message["type"] = "message";
+    message["role"] = "assistant";
+    message["content"] = JsonValue(std::move(content));
+    JsonValue::Object doc;
+    doc["type"] = "assistant";
+    doc["message"] = JsonValue(std::move(message));
+    doc["session_id"] = "vend-1";
+    doc["error"] = std::string(error);
+    return JsonValue(std::move(doc)).dump();
+}
+
+std::string claude_result_error(std::string_view said) {
+    JsonValue::Object doc;
+    doc["type"] = "result";
+    doc["subtype"] = "success";
+    doc["is_error"] = true;
+    doc["result"] = std::string(said);
+    doc["session_id"] = "vend-1";
+    return JsonValue(std::move(doc)).dump();
+}
+
+// One Claude turn the CLI answers with the SDK's typed error and its words, then the error result.
+void claude_turn_fails(Rig& r, std::string_view error, std::string_view said) {
+    r.add("c1", "ada", "acct-a", Harness::Claude);
+    REQUIRE(r.person("c1", "hi", 1000) == 1);
+    REQUIRE(r.pid("c1") > 0);
+    r.host.say(r.pid("c1"), claude_assistant_error(error, said));
+    r.host.say(r.pid("c1"), claude_result_error(said));
+    r.poll("c1", 1100);
+}
+
+// driver.ts:2714-2723 (authentication_failed with no network words: no-credential), :2519-2521 and :1497-1509
+// (refuseCredential: error, done error, exit). v1 test: driver.test.ts:997.
+void claude_authentication_failed() {
+    Rig r;
+    claude_turn_fails(r, "authentication_failed", "Not logged in");
+    CHECK(r.s("c1").sign_in_held);
+}
+
+// driver.ts:2725-2730 (oauth_org_not_allowed, account_on_hold, verification_required, billing_error: always
+// no-credential). v1 has no unit case for these four (searched driver.test.ts); this states the switch.
+void claude_account_refusals() {
+    for (const char* code : {"oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error"}) {
+        Rig r;
+        claude_turn_fails(r, code, "This organization cannot use Claude Code.");
+        CHECK(r.s("c1").sign_in_held);
+    }
+}
+
+// driver.ts:2717-2720 with reach.ts:8-16 (network words: unreachable, the login kept, the driver goes on).
+// v1 tests: driver.test.ts:1010, drivers/rpc/test_reach.py Signs.test_network_words_are_signs (the same table).
+void claude_auth_failed_without_network_is_unreachable() {
+    for (const char* said : {"OAuth token refresh failed: getaddrinfo ENOTFOUND console.anthropic.com",
+                             "token validation failed due to network error (token may still be valid)",
+                             "connect ECONNREFUSED 1.2.3.4:443",
+                             "dial tcp: connect: network is unreachable",
+                             "dial tcp 1.2.3.4:443: i/o timeout"}) {
+        Rig r;
+        claude_turn_fails(r, "authentication_failed", said);
+        CHECK(!r.s("c1").sign_in_held);
+        const std::size_t spawns = r.host.spawns;
+        std::uint64_t turn = 0;
+        CHECK(r.mgr->submit_prompt("c1", "q-next", &turn, false, 1300).is_ok());
+        CHECK(r.host.wrote("q-next") == 1);
+        CHECK(r.host.spawns == spawns);
+    }
+}
+
+// driver.ts:2731-2749 (rate_limit and overloaded: usage-limit, model-limit or rate-limit, never no-credential).
+// v1 tests: driver.test.ts:830, 851, 863, 888.
+void claude_limits_are_not_sign_in() {
+    const std::pair<const char*, const char*> cases[] = {
+        {"rate_limit", "You've hit your weekly limit \xc2\xb7 resets Nov 14 at 4am"},
+        {"rate_limit", "Fable limit reached"},
+        {"rate_limit", "Too many requests"},
+        {"rate_limit", "You're out of usage credits. Switch to another model to continue."},
+        {"server_error", "Overloaded"},
+    };
+    for (const auto& [code, said] : cases) {
+        Rig r;
+        claude_turn_fails(r, code, said);
+        CHECK(!r.s("c1").sign_in_held);
+    }
+}
+
+std::string rpc_result(std::uint64_t id, std::string_view result_json) {
+    return "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"result\":" + std::string(result_json) + "}";
+}
+std::string rpc_error(std::uint64_t id, std::int64_t code, std::string_view message, std::string_view data_json = {}) {
+    JsonValue::Object err;
+    err["code"] = code;
+    err["message"] = std::string(message);
+    std::string line = "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"error\":";
+    std::string body = JsonValue(std::move(err)).dump();
+    if (!data_json.empty()) body = body.substr(0, body.size() - 1) + ",\"data\":" + std::string(data_json) + "}";
+    return line + body + "}";
+}
+
+const char* harness_label(Harness h) {
+    switch (h) {
+        case Harness::Grok: return "grok";
+        case Harness::Antigravity: return "antigravity";
+        case Harness::Muse: return "muse";
+        case Harness::Codex: return "codex";
+        case Harness::Claude: return "claude";
+        case Harness::Mock: return "mock";
+    }
+    return "?";
+}
+
+bool is_open(Harness h, const std::string& method) {
+    if (h == Harness::Muse) return method == "session/start";
+    if (h == Harness::Codex) return method == "thread/start" || method == "thread/resume";
+    return method == "session/new" || method == "session/load";
+}
+
+// The answers a signed-in CLI gives, unless the case's own answer replaces one: answers[method] is the line's body
+// as a function of the request id (empty: no answer).
+using Answers = std::map<std::string, std::function<std::string(std::uint64_t)>>;
+
+void rpc_turn(Rig& r, Harness h, Answers answers) {
+    r.host.respond = [h, answers](const std::string& method, std::uint64_t id) -> std::vector<std::string> {
+        if (auto it = answers.find(method); it != answers.end()) {
+            std::string line = it->second(id);
+            if (line.empty()) return {};
+            return {std::move(line)};
+        }
+        if (method == "initialize") {
+            if (h == Harness::Codex || h == Harness::Muse) return {rpc_result(id, R"({"userAgent":"fixture"})")};
+            return {rpc_result(id, R"({"protocolVersion":1,"authMethods":[]})")};
+        }
+        if (is_open(h, method)) {
+            if (h == Harness::Codex) return {rpc_result(id, R"({"thread":{"id":"th-1"}})")};
+            return {rpc_result(id, R"({"sessionId":"vend-1"})")};
+        }
+        if (method == "account/read") {
+            if (h == Harness::Codex)
+                return {rpc_result(id, R"({"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"}})")};
+            if (h == Harness::Muse) return {rpc_result(id, R"({"state":"accountLogin","credentialRequired":true})")};
+        }
+        if (method == "usage/refresh") return {rpc_result(id, R"({"subscriptionActive":true,"tierName":"Fixture"})")};
+        if (method == "_x.ai/billing") return {rpc_result(id, R"({"subscription_tier":"SuperGrok","on_demand_enabled":false})")};
+        return {};
+    };
+    r.add("v1", "ada", "acct-a", h);
+    std::uint64_t turn = 0;
+    REQUIRE(r.mgr->submit_prompt("v1", "hi", &turn, false, 1000).is_ok());
+    for (std::uint64_t t : {1001ULL, 1002ULL, 1003ULL, 1004ULL}) r.poll("v1", t);
+}
+
+Answers open_answered_by(Harness h, std::string body_of_error_or_result, bool is_error) {
+    Answers a;
+    const char* methods[] = {"session/new", "session/load", "session/start", "thread/start", "thread/resume"};
+    for (const char* m : methods) {
+        if (!is_open(h, m)) continue;
+        a[m] = [body_of_error_or_result, is_error](std::uint64_t id) {
+            return is_error ? "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"error\":" +
+                                  body_of_error_or_result + "}"
+                            : rpc_result(id, body_of_error_or_result);
+        };
+    }
+    return a;
+}
+
+std::string error_body(std::int64_t code, std::string_view message, std::string_view data_json = {}) {
+    const std::string line = rpc_error(0, code, message, data_json);
+    const std::string key = "\"error\":";
+    const auto at = line.find(key);
+    return line.substr(at + key.size(), line.size() - (at + key.size()) - 1);
+}
+
+// driver.py:540-582 (_call: an error reply to authenticate, account/read, _x.ai/billing, usage/refresh, session/new,
+// session/load, session/start or session/resume, with code -32000 or -32001 and the message, lowered and stripped of
+// ". ", one of seven words, is no-credential, revoked). v1 tests: drivers/rpc/test_driver.py:1222
+// (test_authentication_required_with_the_network_up_is_a_lost_login, "Authentication required"); the other six words
+// are in the code's set and in no v1 test (searched), so they are stated here from driver.py:556-558.
+void rpc_session_refusal(Harness h) {
+    for (const char* words : {"Authentication required", "Authentication required.", "auth required", "Unauthorized",
+                              "invalid token", "invalid_grant", "Not authenticated", "not logged in."}) {
+        for (std::int64_t code : {-32000, -32001}) {
+            Rig r;
+            rpc_turn(r, h, open_answered_by(h, error_body(code, words), true));
+            if (!r.s("v1").sign_in_held) {
+                std::fprintf(stderr, "%s: %lld %s\n", harness_label(h), static_cast<long long>(code), words);
+            }
+            CHECK(r.s("v1").sign_in_held);
+        }
+    }
+}
+void rpc_session_refusal_grok() { rpc_session_refusal(Harness::Grok); }
+void rpc_session_refusal_antigravity() { rpc_session_refusal(Harness::Antigravity); }
+void rpc_session_refusal_muse() { rpc_session_refusal(Harness::Muse); }
+
+// driver.py:553-558 (the method, the code AND the exact words: anything else is a harness failure and the receipt is
+// kept). v1 tests: test_driver.py:1394 (test_temporary_provider_failure_keeps_enrollment, "auth server timed out").
+void rpc_refusal_other_words_is_not_sign_in() {
+    for (Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
+        for (const auto& [code, words] : std::vector<std::pair<std::int64_t, const char*>>{
+                 {-32000, "auth server timed out"},
+                 {-32603, "Authentication required"},
+                 {-32000, "Authentication required for this model"}}) {
+            Rig r;
+            rpc_turn(r, h, open_answered_by(h, error_body(code, words), true));
+            CHECK(!r.s("v1").sign_in_held);
+        }
+    }
+}
+
+// driver.py:553-554 (turn/start and session/prompt are not in the method list: an auth error mid-prompt is a harness
+// failure, never a sign-in); backends.py:169-195 (turn_quota drops 401/403). v1: test_reject_credentials's
+// counterpart, test_driver.py:1404 (the receipt always kept on a turn failure).
+void rpc_prompt_refusal_is_not_sign_in() {
+    for (Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
+        Rig r;
+        Answers a;
+        for (const char* m : {"session/prompt", "turn/start"}) {
+            a[m] = [](std::uint64_t id) { return rpc_error(id, -32000, "Authentication required"); };
+        }
+        rpc_turn(r, h, a);
+        CHECK(!r.s("v1").sign_in_held);
+    }
+}
+
+// reach.py:41-50 and :172-189 (an ambiguous refusal whose own text or data says the network failed is unreachable:
+// the login is kept). v1 test: drivers/rpc/test_reach.py RefusalCut.test_the_refusals_data_is_read. (v1 also reads
+// the harness's stderr tail, its own log and a probe of the sign-in host; those need row 2.12's stderr capture and
+// a network call, so they are not stated here.)
+void rpc_refusal_without_network_is_unreachable() {
+    for (Harness h : {Harness::Grok, Harness::Antigravity, Harness::Muse}) {
+        Rig r;
+        rpc_turn(r, h, open_answered_by(h, error_body(-32000, "Authentication required",
+                                                      R"({"cause":"dial tcp: lookup auth.x.ai: no such host"})"),
+                                        true));
+        CHECK(!r.s("v1").sign_in_held);
+    }
+}
+
+// backends.py:1736-1745 (Codex: account/read with refreshToken false before the turn; no account, or an API key
+// account, is no-credential and revoked; the prompt is never sent), driver.py:553-558 for account/read's own error.
+// v1 test: test_driver.py:607 (test_reject_credentials, codex: {"account":{"type":"apiKey"}} -> no-credential, no
+// `sent`, receipt removed).
+void codex_account_read_signed_out() {
+    const std::function<std::string(std::uint64_t)> answers[] = {
+        [](std::uint64_t id) { return rpc_result(id, R"({"account":null,"requiresOpenaiAuth":true})"); },
+        [](std::uint64_t id) { return rpc_result(id, R"({"account":{"type":"apiKey"}})"); },
+        [](std::uint64_t id) { return rpc_error(id, -32000, "Not logged in"); },
+    };
+    for (const auto& answer : answers) {
+        Rig r;
+        rpc_turn(r, Harness::Codex, Answers{{"account/read", answer}});
+        CHECK(r.s("v1").sign_in_held);
+        CHECK(r.host.wrote("\"turn/start\"") == 0);
+    }
+}
+
+// backends.py:1736-1745 and codex_account.py:467-469 (a ChatGPT account: the turn goes). v1 test: test_driver.py:607
+// (the good receipt's turn is ok).
+void codex_chatgpt_account_is_signed_in() {
+    Rig r;
+    rpc_turn(r, Harness::Codex, {});
+    CHECK(!r.s("v1").sign_in_held);
+    CHECK(r.host.wrote("\"turn/start\"") == 1);
+}
+
+// muse_account.py:444-457 (subscription_tier: account/read loggedOut, or envKey/apiKey, is no-credential and revoked;
+// usage/refresh with subscriptionActive false likewise). v1 tests: test_driver.py:607 (muse: {"state":"loggedOut",
+// "credentialRequired":true}), test_muse_account.py:254.
+void muse_account_read_signed_out() {
+    const Answers cases[] = {
+        {{"account/read", [](std::uint64_t id) { return rpc_result(id, R"({"state":"loggedOut","credentialRequired":true})"); }}},
+        {{"account/read", [](std::uint64_t id) { return rpc_result(id, R"({"state":"apiKey"})"); }}},
+        {{"usage/refresh", [](std::uint64_t id) { return rpc_result(id, R"({"subscriptionActive":false,"tierName":"x"})"); }}},
+    };
+    for (const auto& a : cases) {
+        Rig r;
+        rpc_turn(r, Harness::Muse, a);
+        CHECK(r.s("v1").sign_in_held);
+    }
+}
+
+// muse_account.py:450-457 (an uncertain answer is a harness failure: the login is kept). v1 test:
+// test_muse_account.py:63 (test_uncertain_subscription_preserves_login: revoked False).
+void muse_uncertain_subscription_keeps_the_login() {
+    Rig r;
+    rpc_turn(r, Harness::Muse,
+             Answers{{"usage/refresh", [](std::uint64_t id) { return rpc_result(id, R"({"tierName":"old observation"})"); }}});
+    CHECK(!r.s("v1").sign_in_held);
+}
+
+// backends.py:2250-2253 and :380-392 (Grok: _x.ai/billing after session/new; a free tier is no-credential, revoked).
+// v1 test: test_driver.py:607 (grok: subscription_tier "free").
+void grok_free_tier() {
+    Rig r;
+    rpc_turn(r, Harness::Grok,
+             Answers{{"_x.ai/billing", [](std::uint64_t id) {
+                 return rpc_result(id, R"({"subscription_tier":"free","on_demand_enabled":false})");
+             }}});
+    CHECK(r.s("v1").sign_in_held);
+}
+
+// backends.py:2247-2248 and :380-392 (Antigravity: session/new's _meta.antigravity.tier; free is no-credential).
+// v1 test: test_driver.py:607 (antigravity: tier {"name":"free"}).
+void antigravity_free_tier() {
+    Rig r;
+    rpc_turn(r, Harness::Antigravity,
+             open_answered_by(Harness::Antigravity, R"({"sessionId":"vend-1","_meta":{"antigravity":{"tier":{"name":"free"}}}})", false));
+    CHECK(r.s("v1").sign_in_held);
+}
+
+// backends.py:372-377 (PAID_PLANS): a paid tier is signed in. v1 test: test_driver.py:607 (the good fixture's turn).
+void paid_tiers_are_signed_in() {
+    {
+        Rig r;
+        rpc_turn(r, Harness::Antigravity,
+                 open_answered_by(Harness::Antigravity,
+                                  R"({"sessionId":"vend-1","_meta":{"antigravity":{"tier":{"name":"Google AI Pro"}}}})", false));
+        CHECK(!r.s("v1").sign_in_held);
+    }
+    {
+        Rig r;
+        rpc_turn(r, Harness::Grok, {});
+        CHECK(!r.s("v1").sign_in_held);
+    }
+}
+
+// backends.py:225-230, :276-285, :324-334 (Antigravity's "Verify your account to continue." is account-verification:
+// not revoked, the receipt kept, not fatal). v1 tests: drivers/rpc/test_antigravity_verify.py
+// (test_an_rpc_error_that_says_validation_required_is_one_too, test_the_failure_names_no_link).
+void antigravity_verification_is_not_sign_in() {
+    Rig r;
+    Answers a;
+    a["session/prompt"] = [](std::uint64_t id) { return rpc_error(id, -32603, "Verify your account to continue."); };
+    rpc_turn(r, Harness::Antigravity, a);
+    CHECK(!r.s("v1").sign_in_held);
+}
+
+struct Case {
+    const char* name;
+    void (*run)();
+};
+
+const Case kCases[] = {
+    {"hold_on_no_credential", hold_on_no_credential},
+    {"held_driver_is_ended", held_driver_is_ended},
+    {"person_prompt_after_hold_starts_again", person_prompt_after_hold_starts_again},
+    {"peer_prompt_while_held_is_kept", peer_prompt_while_held_is_kept},
+    {"wake_while_held_waits", wake_while_held_waits},
+    {"hold_covers_every_session_on_the_account", hold_covers_every_session_on_the_account},
+    {"sign_in_releases_every_session_on_the_account", sign_in_releases_every_session_on_the_account},
+    {"exactly_one_waiting_prompt_after_sign_in", exactly_one_waiting_prompt_after_sign_in},
+    {"sign_in_with_nothing_waiting_starts_nothing", sign_in_with_nothing_waiting_starts_nothing},
+    {"cut_turn_gets_one_go_on_after_sign_in", cut_turn_gets_one_go_on_after_sign_in},
+    {"waiting_prompt_settles_the_go_on", waiting_prompt_settles_the_go_on},
+    {"output_never_lifts_the_account_hold", output_never_lifts_the_account_hold},
+    {"restart_forgets_the_hold", restart_forgets_the_hold},
+    {"admin_start_never_passes_a_sign_in_hold", admin_start_never_passes_a_sign_in_hold},
+    {"signin_command_does_not_lift_the_hold", signin_command_does_not_lift_the_hold},
+    {"unreachable_is_not_a_hold", unreachable_is_not_a_hold},
+    {"claude_authentication_failed", claude_authentication_failed},
+    {"claude_account_refusals", claude_account_refusals},
+    {"claude_auth_failed_without_network_is_unreachable", claude_auth_failed_without_network_is_unreachable},
+    {"claude_limits_are_not_sign_in", claude_limits_are_not_sign_in},
+    {"rpc_session_refusal_grok", rpc_session_refusal_grok},
+    {"rpc_session_refusal_antigravity", rpc_session_refusal_antigravity},
+    {"rpc_session_refusal_muse", rpc_session_refusal_muse},
+    {"rpc_refusal_other_words_is_not_sign_in", rpc_refusal_other_words_is_not_sign_in},
+    {"rpc_prompt_refusal_is_not_sign_in", rpc_prompt_refusal_is_not_sign_in},
+    {"rpc_refusal_without_network_is_unreachable", rpc_refusal_without_network_is_unreachable},
+    {"codex_account_read_signed_out", codex_account_read_signed_out},
+    {"codex_chatgpt_account_is_signed_in", codex_chatgpt_account_is_signed_in},
+    {"muse_account_read_signed_out", muse_account_read_signed_out},
+    {"muse_uncertain_subscription_keeps_the_login", muse_uncertain_subscription_keeps_the_login},
+    {"grok_free_tier", grok_free_tier},
+    {"antigravity_free_tier", antigravity_free_tier},
+    {"paid_tiers_are_signed_in", paid_tiers_are_signed_in},
+    {"antigravity_verification_is_not_sign_in", antigravity_verification_is_not_sign_in},
+};
+
+} // namespace
+
+// app_drivers_sign_in_test <case>: runs one case (ctest runs each as its own test). --list names them all.
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--list") == 0) {
+        for (const auto& c : kCases) std::printf("%s\n", c.name);
+        return 0;
+    }
+    // --check-list a,b,...: the list CMake registers is exactly this one, in order, so no case goes unrun.
+    if (argc == 3 && std::strcmp(argv[1], "--check-list") == 0) {
+        std::string want;
+        for (const auto& c : kCases) want += std::string(want.empty() ? "" : ",") + c.name;
+        if (want == argv[2]) return 0;
+        std::fprintf(stderr, "CMake registers:\n%s\nthe binary has:\n%s\n", argv[2], want.c_str());
+        return 1;
+    }
+    if (argc != 2) {
+        std::fprintf(stderr, "usage: app_drivers_sign_in_test <case> | --list | --check-list <a,b,...>\n");
+        std::abort();
+    }
+    for (const auto& c : kCases) {
+        if (std::strcmp(argv[1], c.name) != 0) continue;
+        c.run();
+        std::printf("PASS %s (%d checks)\n", c.name, g_checks);
+        return 0;
+    }
+    std::fprintf(stderr, "unknown case: %s\n", argv[1]);
+    std::abort();
+}
