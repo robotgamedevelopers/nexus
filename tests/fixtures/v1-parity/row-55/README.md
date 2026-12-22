@@ -8,7 +8,7 @@ still loads.
 
 Everything here is synthetic (invented AI names `wren`, `moss`, `ada@example.invalid`, invented times).
 
-## Source (main 01058c7a, introduced by aa0bcece4)
+## Source (main 01058c7a, the same at v1.0.80, `6f6b54693`; introduced by aa0bcece4)
 
 - `src/store/store.h:87-89`: `Entry.at_ms`, ms of the server's wall clock, 0 when not known.
 - `src/store/store.cpp:18-58` (`put_entry`): `at_ms` is the last field of each kind's tail, written only when non-zero,
