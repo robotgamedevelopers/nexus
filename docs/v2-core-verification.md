@@ -2,6 +2,8 @@
 
 The core work set in [roadmap.sexp](roadmap.sexp) contains twelve tasks. Eleven are marked done (91.7%). The count includes eight of the nine numbered layers, the rescue terminal split, Windows rescue and the link startup safeguard. It gives each task equal weight. The application and full desktop have separate acceptance criteria.
 
+Two of the eleven carry open work. Layer 5 (held processes) is not wired into the application: the engine opens its own `core::held::Manager` with an empty table ([`app/engine/engine.cpp`](../app/engine/engine.cpp), the `held_mgr_` setup) and nothing sends a process request to core, so an AI's driver does not outlive an application swap. Layer 8 (window) no longer lets a broken application crash core with SIGBUS (#1370 reads its shared memory with `pread`), but on Linux the window is a bare surface with no toplevel and no input (`core.md` H10, partly fixed, in the [review status](design/v2-review-status.md)). Windows handle passing no longer closes a handle in an unrelated process (`core.md` H13, fixed by #1361). Layer 4 (connection) is the one task still in progress.
+
 ## December 21 regression comparison
 
 On the same Linux host, two fresh Release builds used the same six test source files from `7547db6b8`. The first build used the earlier production code at `91e5bb867`. The second used the candidate at `7547db6b8`. Two of seven test targets passed before the changes. All seven passed afterward.
@@ -16,15 +18,15 @@ On the same Linux host, two fresh Release builds used the same six test source f
 | Local connections | Passed | Passed |
 | Supervisor child continuity with application peers | Passed | Passed |
 
-Both revisions had the same nine completed roadmap tasks. Most of these fixes improve layers already marked done. The December 15 branch recorded eight completed tasks because it still listed the terminal split as pending. Commit `f562c9bb9` had moved that code on December 11.
+Both revisions had the same nine completed roadmap tasks at the time, before the Windows rescue and link-salt tasks closed. Most of these fixes improve layers already marked done. The December 15 branch recorded eight completed tasks because it still listed the terminal split as pending. Commit `f562c9bb9` had moved that code on December 11.
 
-The candidate also passed 53 standalone core tests and 204 selected unified tests on Linux. Those sets overlap. Twelve seeds each passed the supervisor, held-process and reaping trace generators. These runs did not include TLC model checking. The [v1 comparison](v2-v1-coverage.md#december-21-integrated-build) tracks the later application work separately.
+The candidate `7547db6b8` also passed 53 standalone core tests and 204 selected unified tests on Linux. Those sets overlap. Twelve seeds each passed the supervisor, held-process and reaping trace generators. These runs did not include TLC model checking. The [v1 comparison](v2-v1-coverage.md#the-v1-parity-suites-today) tracks the later application work separately.
 
 ## Windows rescue and travel updates
 
 The native Windows [Clang](https://github.com/robotgamedevelopers/nexus/actions/runs/50839316280/job/156906956364) and [MSVC](https://github.com/robotgamedevelopers/nexus/actions/runs/50839316280/job/156906956490) jobs both passed at `70693cd69`. A child inherited a pipe that still identified its creator. The supervisor now binds the pipe to the spawned process before receiving a display handle. The rescue shell opens a private ConPTY and keeps the daemon lifeline separate. The tests require a control reply from the running daemon, record reset, swap and rollback, a held child receiving its wake from the new build, and command output from the shell in the intended directory. This closes the tenth task.
 
-The combined Linux build passed 204 selected tests and the 10,000-seed sync run. The gateway passed seven race tests. The separate [travel runner](../tests/travel/run.py) ran the one-socket interruption twice. Both runs used a synthetic driver. The Mac bundle has a terminal entry point for paired text. Testing a real trip still requires a second machine and an approved test server.
+The combined Linux build recorded with `8264e573a` passed 204 selected tests and the 10,000-seed sync run. The gateway passed seven race tests. The separate [travel runner](../tests/travel/run.py) ran the one-socket interruption twice. Both runs used a synthetic driver. The Mac bundle has a terminal entry point for paired text. Testing a real trip still requires a second machine and an approved test server.
 
 ## What the integration tests establish
 
