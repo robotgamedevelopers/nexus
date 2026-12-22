@@ -1,5 +1,5 @@
 // Roadmap row 3.8, area bus: what the bus has told a driver or a caller must match what its store committed.
-// Sweep: .notes-after-commit/sweep-bus.md (BUS-1, BUS-2). Every check asserts the right outcome and fails on v2 today.
+// Sweep of row 3.8 (its pull request lists every site): BUS-1, BUS-2. Every check asserts the right outcome and fails on v2 today.
 // No real time (ManualClock), no sockets, no network; the store is MemoryStoreBackend or an A2 Store on MemFs.
 // Every name here is made up.
 #include "tests/behaviour/v1-parity/after-commit/check.h"

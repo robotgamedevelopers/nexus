@@ -1,6 +1,6 @@
 // Roadmap row 3.8 (after-commit), area drivers: app/drivers DriverSessionManager must not write to a harness, change a
 // session's turn state or wake another AI before the store has recorded it. Sites from
-// .notes-after-commit/sweep-drivers.md (DRV-1..DRV-4), all at a172a85b1.
+// the row 3.8 sweep (its pull request lists every site) (DRV-1..DRV-4), all at a172a85b1.
 //
 // Each site injects a failed store commit with st::MemFs::fail_next_write (app/store/fs.h:125), as
 // app/drivers/tests/drivers_test.cpp:5362 does; the store then refuses every later write (store.cpp:212, 291), as a

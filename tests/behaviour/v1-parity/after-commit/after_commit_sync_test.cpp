@@ -1,5 +1,5 @@
 // Row 3.8 (after-commit), area sync: a command's outcome is told to the window only when the store knows it.
-// One check per chosen site of .notes-after-commit/sweep-sync.md. Everything is in memory (MemFs, MemoryChannelPair):
+// One check per chosen site of the row 3.8 sweep (its pull request lists every site). Everything is in memory (MemFs, MemoryChannelPair):
 // no real time, sockets, network or files. Every name here is made up.
 #include "tests/behaviour/v1-parity/after-commit/check.h"
 

@@ -1,5 +1,5 @@
 // Roadmap row 3.8 (t-sp-after-commit), area `jobs`: in-memory side effects apply only after their commit succeeds.
-// Sweep: .notes-after-commit/sweep-jobs.md (JOBS-1, JOBS-2). Each check injects one failed durable write with a knob
+// Sweep of row 3.8 (its pull request lists every site): JOBS-1, JOBS-2. Each check injects one failed durable write with a knob
 // the tree already has (a JobStore double; a blocked temp path under core::platform::durable_replace) and asserts the
 // right outcome, so it fails on v2 at a172a85b1 and passes once the sweep's fix lands.
 // No real time (ManualClock), no sockets, no network, no sleeps; every wait is bounded. State lives only under

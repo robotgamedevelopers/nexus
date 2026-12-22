@@ -1,5 +1,5 @@
 // Roadmap row 3.8 (t-sp-after-commit), area engine: the engine's Starlark capabilities answer what their commit did.
-// Sweep: .notes-after-commit/sweep-engine.md (ENG-2, ENG-6). Each check injects a refused store commit with the knob
+// Sweep of row 3.8 (its pull request lists every site): ENG-2, ENG-6. Each check injects a refused store commit with the knob
 // the tree already has, Store::set_max_payload_for_test (app/store/store.cpp:920; journal.cpp:484 refuses any batch
 // over the cap, without marking the store failed, so the cap is put back afterwards), reached through
 // UnifiedServerEngine::store(), and calls the capability the way a script does, through
