@@ -711,7 +711,7 @@ std::string resolve_github_program(const BrokerDirectory& dir) {
 
 BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                        const BrokerDirectory& dir, const std::vector<std::string>& inherited_env,
-                       const std::set<std::string>& supported_key_types) {
+                       const std::set<std::string>& supported_key_types, bool copy_in_scratch) {
     static const std::set<std::string_view> allowed = {"action", "host", "command", "job", "timeoutSeconds", "path", "remote"};
     static const std::set<std::string_view> spoof = {"ai", "user", "login", "key", "identity", "identity_file",
                                                      "ssh_auth_sock", "as", "from"};
@@ -800,7 +800,12 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     spec.argv.emplace_back("--");
     const std::string dest = entry.address.empty() ? entry.host : entry.address;
     std::string scp_local_arg = path;
-    if (is_scp) {
+    if (is_scp && copy_in_scratch) {
+        // The run's scratch directory is its working directory: scp names the file relative to it.
+        scp_local_arg = kScratchCopyFile;
+        plan.stage = stage;
+        plan.copy_in_scratch = true;
+    } else if (is_scp) {
         std::string stage_err;
         if (!create_scp_stage(*stage, stage_err)) {
             return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, stage_err));
@@ -831,7 +836,28 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     plan.ssh_job = job;
     plan.domain = dec.domain;
     plan.key_names = dec.key_names;
+    // The broker's wall: its known_hosts directory read-only, ssh's port out.
+    plan.grant_read_dirs = {std::filesystem::path(known_hosts).parent_path().string()};
+    plan.grant_net_tcp = {"22"};
     return plan;
+}
+
+bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why) {
+    if (!plan.copy_in_scratch || !plan.stage || plan.action != "copy_to") {
+        why = "SSH REFUSED: not a copy_to staged in the run's scratch directory";
+        return false;
+    }
+    return confined_stage_copy_to(plan.stage->target.root, plan.stage->target.rel,
+                                  scratch_dir + "/" + kScratchCopyFile, why);
+}
+
+bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why) {
+    if (!plan.copy_in_scratch || !plan.stage || plan.action != "copy_from") {
+        why = "SSH REFUSED: not a copy_from staged in the run's scratch directory";
+        return false;
+    }
+    return confined_commit_copy_from(scratch_dir + "/" + kScratchCopyFile, plan.stage->target.root,
+                                     plan.stage->target.rel, why);
 }
 
 BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
@@ -841,7 +867,7 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
     if (!out.spawn_error.empty()) {
         return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, plan.capability, host, action, plan.domain, plan.key_names};
     }
-    if (action == "copy_from" && !out.timed_out && out.exit_code == 0 && plan.stage) {
+    if (action == "copy_from" && !out.timed_out && out.exit_code == 0 && plan.stage && !plan.copy_in_scratch) {
         std::string commit_err;
         if (!confined_commit_copy_from(plan.stage->file, plan.stage->target.root, plan.stage->target.rel, commit_err)) {
             return make_refusal(action, host, plan.capability, plan.domain, plan.key_names, commit_err);
@@ -948,6 +974,9 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
     // The token gh reads (GH_TOKEN), from the vault secret dir.github_secret_name: put in gh's environment by the
     // runner after its plan, never in argv or in this plan, and redacted from what gh prints.
     if (!dir.github_secret_name.empty()) plan.secret_env.emplace_back("GH_TOKEN", dir.github_secret_name);
+    // The broker's wall: gh's own config directory read-only, HTTPS out.
+    plan.grant_read_dirs = {dir.github_config_dir};
+    plan.grant_net_tcp = {"443"};
     plan.ready = true;
     plan.timeout_seconds = seconds;
     plan.timeout_ms = deadline_ms(seconds, 0);

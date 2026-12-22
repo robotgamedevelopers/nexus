@@ -1982,7 +1982,13 @@ Status UnifiedServerEngine::open_components(
         (void)::chmod(gh_empty.c_str(), 0700);
 #endif
         bcfg.directory.github_config_dir = gh_empty;
-        bcfg.directory.known_hosts_path = broker_dir + "/known_hosts";
+        // known_hosts in a directory of its own: the broker run's wall grants that directory read-only.
+        const std::string ssh_dir = broker_dir + "/ssh";
+        std::filesystem::create_directories(ssh_dir, ec);
+#if !defined(_WIN32)
+        (void)::chmod(ssh_dir.c_str(), 0700);
+#endif
+        bcfg.directory.known_hosts_path = ssh_dir + "/known_hosts";
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
     }
     if (cfg_.local_roster_window && !s_root.empty()) {

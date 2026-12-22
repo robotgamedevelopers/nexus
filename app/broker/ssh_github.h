@@ -95,16 +95,33 @@ struct BrokerRunPlan {
     AccessDomain domain = AccessDomain::robotgamedevelopers;
     std::vector<std::string> key_names;
     std::shared_ptr<ScpStage> stage;
+    // The broker's own run (the engine's BrokerOwned mode): what its wall grants besides its scratch directory,
+    // the read-only broker directories and the TCP ports the program needs. Never anything of the caller's seat.
+    std::vector<std::string> grant_read_dirs;
+    std::vector<std::string> grant_net_tcp;
+    // A copy planned to stage in the run's scratch directory (its working directory): scp names the relative
+    // kScratchCopyFile, filled by stage_copy_into before the run and read by commit_copy_from after it.
+    bool copy_in_scratch = false;
 };
+
+inline constexpr const char* kScratchCopyFile = "payload";
+
+// copy_to: the checked local file, copied into <scratch_dir>/payload through descriptors (confined_io.h). copy_from:
+// <scratch_dir>/payload written into the checked local place the same way. Run off the loop (the runner's worker),
+// once the scratch directory exists and, for copy_from, once scp has exited 0. False: why says why.
+bool stage_copy_into(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why);
+bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir, std::string& why);
 
 // What the broker does with a plan's finished run: called once, on the broker's owner thread.
 using BrokerRunDone = std::function<void(const CommandOutput&)>;
 
 // `supported_key_types` are the ssh key types the host's ssh knows (`ssh -Q key`); empty takes the fallback set
 // select_ssh_key_algorithms gives. Nothing here runs a program.
+// copy_in_scratch: stage a copy in the run's scratch directory (the walled broker run) rather than in a private
+// /tmp folder made now (the synchronous path).
 BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                        const BrokerDirectory& dir, const std::vector<std::string>& inherited_env,
-                       const std::set<std::string>& supported_key_types);
+                       const std::set<std::string>& supported_key_types, bool copy_in_scratch = false);
 BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
                              OwnedWorkLedger& ledger);
 BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,

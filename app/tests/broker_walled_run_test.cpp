@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -70,6 +71,15 @@ struct ScopedTempDir {
 class FakeSeatWall final : public engine::SeatWallBuilder {
 public:
     mutable int calls = 0;
+    mutable int broker_calls = 0;
+    mutable engine::BrokerWallRequest last_broker;
+    Status wrap_broker_argv(const engine::BrokerWallRequest& req, std::vector<std::string>& argv,
+                            std::vector<std::string>&, std::vector<int>&) const override {
+        ++broker_calls;
+        last_broker = req;
+        argv.insert(argv.begin(), "/fake/broker-wall");
+        return Status{};
+    }
     Status wrap_seat_argv(const engine::SeatWallRequest& req, std::vector<std::string>& argv,
                           std::vector<std::string>&, std::vector<int>&) const override {
         ++calls;
@@ -93,6 +103,8 @@ public:
     WalledPreparedSpawn last;
     std::map<std::string, std::string> last_secrets;
     std::uint64_t last_deadline_ms = 0;
+    std::string staged_seen;           // what a copy_to's scratch payload held while the program ran
+    std::string write_payload;         // what a copy_from's "scp" leaves in the scratch payload
 
     Status execute(const WalledPreparedSpawn& prepared,
                    const std::vector<std::pair<std::string, vault::SecretBytes>>& secrets, std::uint64_t deadline_ms,
@@ -102,6 +114,12 @@ public:
         last_deadline_ms = deadline_ms;
         last_secrets.clear();
         for (const auto& [k, v] : secrets) last_secrets[k] = std::string(v.view_utf8());
+        staged_seen.clear();
+        if (!prepared.scratch_dir.empty()) {
+            std::ifstream in(fs::path(prepared.scratch_dir) / "payload");
+            std::getline(in, staged_seen);
+            if (!write_payload.empty()) std::ofstream(fs::path(prepared.scratch_dir) / "payload") << write_payload;
+        }
         if (cb.on_spawned) cb.on_spawned();
         out.launched = true;
         for (const auto& [kind, text] : next.chunks) {
@@ -120,6 +138,7 @@ const char* const kFakeToken = "fixture-gh-credential-7f3a9c21e5";
 struct Rig {
     ScopedTempDir tmp;
     std::string gh_dir;
+    std::string work_root;
     std::uint64_t now_ms = 5000;
     AsyncJobCoordinator coord{/*manual_executor=*/true};
     AsyncConnectionTag conn;
@@ -135,12 +154,15 @@ struct Rig {
         const fs::path state = tmp.path / "state";
         const fs::path broker_dir = tmp.path / "broker";
         const fs::path gh = broker_dir / "gh";
+        const fs::path ssh = broker_dir / "ssh";
         std::error_code ec;
-        for (const fs::path& p : {state / "work" / "ada", state / "work" / "bo", gh}) fs::create_directories(p, ec);
+        for (const fs::path& p : {state / "work" / "ada", state / "work" / "bo", gh, ssh}) fs::create_directories(p, ec);
 #if !defined(_WIN32)
         (void)::chmod(broker_dir.c_str(), 0700);
         (void)::chmod(gh.c_str(), 0700);
+        (void)::chmod(ssh.c_str(), 0700);
 #endif
+        work_root = (state / "work").string();
         gh_dir = gh.string();
         conn = coord.open_connection(7);
 
@@ -149,6 +171,7 @@ struct Rig {
         wcfg.wall_builder = &wall;
         wcfg.backend = backend;
         wcfg.clock_ms = [this]() { return now_ms; };
+        wcfg.broker_root = broker_dir.string();
         const std::string work = (state / "work").string();
         wcfg.seat_lookup = [this, work](std::string_view ai, AsyncConnectionTag tag) -> std::optional<WalledSeatConfig> {
             seen_conn = tag;
@@ -170,7 +193,8 @@ struct Rig {
         cfg.directory.github_config_dir = gh_dir;
         cfg.directory.github_secret_name = "GH_TOKEN";
         cfg.directory.github_program = "/fake/bin/gh";
-        cfg.directory.known_hosts_path = (broker_dir / "known_hosts").string();
+        cfg.directory.known_hosts_path = (ssh / "known_hosts").string();
+        cfg.directory.ai_work_root_base = (state / "work").string();
         cfg.directory.broker_agent_socket = (broker_dir / "agent.sock").string();
         cfg.directory.ssh_hosts["bench1"] = {"bench1", "100.64.0.9", "bench1", "", AccessDomain::robotgamedevelopers};
         cfg.directory.supported_ssh_key_algorithms = {"ssh-ed25519", "ssh-ed25519-cert-v01@openssh.com"};
@@ -258,11 +282,14 @@ void test_github_admin_token_injected_redacted_no_cap() {
     CHECK(!is_err);
     CHECK(rig.backend->calls == 1);
     CHECK(rig.lookups == 1);
-    CHECK(rig.wall.calls == 0);  // the admin's seat runs unwalled
-    CHECK(rig.backend->last.unwalled);
-    CHECK(!rig.backend->last.argv.empty() && rig.backend->last.argv[0] == "/fake/bin/gh");
-    CHECK(rig.backend->last.argv.size() == 6 && rig.backend->last.argv[1] == "pr" && rig.backend->last.argv[2] == "view");
-    CHECK(contains(rig.backend->last.working_directory, "/broker/gh"));
+    // The broker's own run, walled for the admin too: its own wall, no seat wall, gh's config granted read-only.
+    CHECK(rig.wall.calls == 0 && rig.wall.broker_calls == 1);
+    CHECK(!rig.backend->last.unwalled);
+    CHECK(rig.backend->last.argv.size() == 7 && rig.backend->last.argv[0] == "/fake/broker-wall" &&
+          rig.backend->last.argv[1] == "/fake/bin/gh" && rig.backend->last.argv[2] == "pr");
+    CHECK(rig.wall.last_broker.read_dirs.size() == 1 && contains(rig.wall.last_broker.read_dirs[0], "/broker/gh"));
+    CHECK(rig.wall.last_broker.net_tcp == std::vector<std::string>{"443"});
+    CHECK(contains(rig.backend->last.working_directory, "/broker/runs/ada-"));
     // The token reaches gh only as an injected secret: never in argv, never in the planned environment.
     CHECK(rig.backend->last_secrets.size() == 1 && rig.backend->last_secrets["GH_TOKEN"] == kFakeToken);
     CHECK(!any_holds(rig.backend->last.argv, kFakeToken));
@@ -336,20 +363,61 @@ void test_github_without_token_runs_nothing() {
     CHECK(rig.backend->calls == 0);
 }
 
-// A walled seat never gets gh with the token in a directory it can write: the broker's gh directory lies outside
-// its roots, so the runner refuses before anything is spawned (a broker-owned run for walled seats is the row's
-// next part).
-void test_github_walled_seat_fails_closed() {
+// A non-admin's nexus_github works as in v1: the broker's own run, never the seat's wall or roots, the token
+// injected and redacted, and the scratch directory gone afterwards.
+void test_github_non_admin_runs_as_broker() {
     Rig rig;
+    rig.backend->next.chunks = {{WalledStreamKind::Stdout, std::string("rows ") + kFakeToken + "\n"}};
     bool deferred = false, is_err = false;
     const std::string text = reply_text(
         rig.call(caller_named("bo"), 1, "nexus_github", R"({"args":["pr","list","--repo","robotgamedevelopers/nexus"]})",
                  deferred),
         is_err);
-    CHECK(!deferred && is_err);
-    CHECK(contains(text, "REFUSED:"));
-    CHECK(rig.backend->calls == 0);
-    CHECK(!contains(text, kFakeToken));
+    CHECK(deferred && !is_err);
+    CHECK(rig.backend->calls == 1 && rig.wall.calls == 0 && rig.wall.broker_calls == 1);
+    CHECK(rig.wall.last_broker.run_name == "bo");
+    for (const std::string& rd : rig.wall.last_broker.read_dirs) CHECK(!contains(rd, "/work/"));
+    CHECK(rig.backend->last_secrets["GH_TOKEN"] == kFakeToken);
+    CHECK(contains(text, "rows <GH_TOKEN>") && !contains(text, kFakeToken));
+    std::error_code ec;
+    CHECK(!fs::exists(rig.backend->last.scratch_dir, ec));
+}
+
+// nexus_ssh copies stage in the run's scratch directory, by the runner's worker: copy_to's file is there while scp
+// runs (named relative to the scratch directory, its working directory), and copy_from's lands in the caller's work
+// directory after scp exits 0. Nothing of the copy runs at plan time.
+void test_ssh_copies_stage_in_scratch() {
+    Rig rig;
+    std::ofstream(fs::path(rig.work_root) / "bo" / "a.txt") << "local-bytes";
+    bool deferred = false, is_err = false;
+    (void)reply_text(rig.call(caller_named("bo"), 1, "nexus_ssh",
+                              R"({"action":"copy_to","host":"bench1","path":"a.txt","remote":"r/a.txt"})", deferred),
+                     is_err);
+    CHECK(deferred && !is_err);
+    CHECK(rig.backend->staged_seen == "local-bytes");
+    CHECK(rig.wall.last_broker.net_tcp == std::vector<std::string>{"22"});
+    CHECK(rig.backend->last.argv.size() >= 3);
+    const auto& av = rig.backend->last.argv;
+    CHECK(av[av.size() - 2] == "payload" && av.back() == "100.64.0.9:r/a.txt");
+
+    rig.backend->write_payload = "remote-bytes";
+    (void)reply_text(rig.call(caller_named("bo"), 2, "nexus_ssh",
+                              R"({"action":"copy_from","host":"bench1","path":"b.txt","remote":"r/b.txt"})", deferred),
+                     is_err);
+    CHECK(deferred && !is_err);
+    std::string landed;
+    std::getline(std::ifstream(fs::path(rig.work_root) / "bo" / "b.txt"), landed);
+    CHECK(landed == "remote-bytes");
+
+    // scp failing leaves nothing landed.
+    rig.backend->write_payload = "never-lands";
+    rig.backend->next.exit_code = 1;
+    (void)reply_text(rig.call(caller_named("bo"), 3, "nexus_ssh",
+                              R"({"action":"copy_from","host":"bench1","path":"c.txt","remote":"r/c.txt"})", deferred),
+                     is_err);
+    CHECK(deferred && is_err);
+    std::error_code ec;
+    CHECK(!fs::exists(fs::path(rig.work_root) / "bo" / "c.txt", ec));
 }
 
 // An identity field in the arguments is refused before any plan; an unknown caller seat is refused by the runner.
@@ -383,8 +451,9 @@ void test_ssh_admin_plan_and_deadlines() {
                  deferred),
         is_err);
     CHECK(deferred && !is_err);
-    CHECK(rig.backend->calls == 1 && rig.backend->last.unwalled);
-    CHECK(!rig.backend->last.argv.empty() && rig.backend->last.argv[0] == "/usr/bin/ssh");
+    CHECK(rig.backend->calls == 1 && !rig.backend->last.unwalled && rig.wall.broker_calls == 1);
+    CHECK(rig.backend->last.argv.size() > 1 && rig.backend->last.argv[1] == "/usr/bin/ssh");
+    CHECK(rig.wall.last_broker.read_dirs.size() == 1 && contains(rig.wall.last_broker.read_dirs[0], "/broker/ssh"));
     std::string why;
     CHECK(verify_pq_ssh_argv(rig.backend->last.argv, why));
     CHECK(rig.backend->last.argv.back() == "make -j8");
@@ -530,7 +599,8 @@ int main() {
     test_github_timeout_bounds_as_v1();
     test_github_timed_out_words();
     test_github_without_token_runs_nothing();
-    test_github_walled_seat_fails_closed();
+    test_github_non_admin_runs_as_broker();
+    test_ssh_copies_stage_in_scratch();
     test_identity_from_connection_only();
     test_ssh_admin_plan_and_deadlines();
     test_ssh_timed_out_says_limit();
