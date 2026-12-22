@@ -58,9 +58,16 @@ bool mldsa65_sign_internal(const std::uint8_t* sk, std::size_t sk_len,
 bool mldsa65_sign(const std::uint8_t* sk, std::size_t sk_len,
                   const void* msg, std::size_t msg_len,
                   std::vector<std::uint8_t>& sig_out) {
-    SecretBytes rnd(32);
-    if (!random_bytes(rnd.data(), 32)) return false;
-    return mldsa65_sign_internal(sk, sk_len, msg, msg_len, rnd.data(), sig_out);
+    // Hedged (FIPS 204): core draws fresh random bytes for every signature, wipes them, and fails closed without them.
+    if (!sk || sk_len != kMlDsa65SkBytes || (msg_len > 0 && !msg)) return false;
+    core_crypto::Bytes sig;
+    if (!core_crypto::mldsa65_sign_hedged(msg_len > 0 ? static_cast<const std::uint8_t*>(msg) : nullptr, msg_len, sk,
+                                          sk_len, sig).ok() ||
+        sig.size() != kMlDsa65SigBytes) {
+        return false;
+    }
+    sig_out = std::move(sig);
+    return true;
 }
 
 bool mldsa65_verify(const std::uint8_t* pk, std::size_t pk_len,

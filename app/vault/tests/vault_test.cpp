@@ -175,6 +175,13 @@ void test_crypto_mldsa_pins() {
     CHECK(crypto::mldsa65_keygen_from_seed(xi, pk, sk));
     CHECK(crypto::mldsa65_sign_internal(sk.data(), sk.size(), m.data(), m.size(), rnd, sig));
     CHECK(crypto::mldsa65_verify(pk.data(), pk.size(), m.data(), m.size(), sig.data(), sig.size()));
+    // mldsa65_sign stays hedged after the switch: two signatures of one message differ and both verify.
+    std::vector<std::uint8_t> h1, h2;
+    CHECK(crypto::mldsa65_sign(sk.data(), sk.size(), m.data(), m.size(), h1));
+    CHECK(crypto::mldsa65_sign(sk.data(), sk.size(), m.data(), m.size(), h2));
+    CHECK(h1.size() == crypto::kMlDsa65SigBytes && h1 != h2 && h1 != sig);
+    CHECK(crypto::mldsa65_verify(pk.data(), pk.size(), m.data(), m.size(), h1.data(), h1.size()));
+    CHECK(crypto::mldsa65_verify(pk.data(), pk.size(), m.data(), m.size(), h2.data(), h2.size()));
     auto hpk = crypto::sha256(pk.data(), pk.size());
     auto hsk = crypto::sha256(sk.data(), sk.size());
     auto hsig = crypto::sha256(sig.data(), sig.size());
