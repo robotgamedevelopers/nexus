@@ -158,6 +158,35 @@ void test_crypto_curve_pins() {
     CHECK(ss_hex == "68d0d11d3a7b37ddef3a421a4440d3f98e8c64bfb7d46452b5c9fabba3c53956");
 }
 
+// The vault's ML-DSA-65 over core/crypto gives what its own lattice code gave: keys from a seed and a hedged signature
+// with a fixed rnd, pinned (as SHA-256 digests) on the vault's own code before the switch (branch
+// rowan/v2-lows-security-vault-mldsa-pin on v2). Printed so a pin can be re-taken from the old code.
+void test_crypto_mldsa_pins() {
+    phase("crypto_mldsa_pins");
+    std::uint8_t xi[32]{}, rnd[32]{};
+    for (int i = 0; i < 32; ++i) {
+        xi[i] = static_cast<std::uint8_t>(i * 5 + 2);
+        rnd[i] = static_cast<std::uint8_t>(0xc0 ^ i);
+    }
+    std::vector<std::uint8_t> m(777);
+    for (std::size_t i = 0; i < m.size(); ++i) m[i] = static_cast<std::uint8_t>((i * 13) % 256);
+    std::vector<std::uint8_t> pk, sig;
+    SecretBytes sk;
+    CHECK(crypto::mldsa65_keygen_from_seed(xi, pk, sk));
+    CHECK(crypto::mldsa65_sign_internal(sk.data(), sk.size(), m.data(), m.size(), rnd, sig));
+    CHECK(crypto::mldsa65_verify(pk.data(), pk.size(), m.data(), m.size(), sig.data(), sig.size()));
+    auto hpk = crypto::sha256(pk.data(), pk.size());
+    auto hsk = crypto::sha256(sk.data(), sk.size());
+    auto hsig = crypto::sha256(sig.data(), sig.size());
+    const std::string pk_hex = crypto::hex_encode(hpk.data(), 32);
+    const std::string sk_hex = crypto::hex_encode(hsk.data(), 32);
+    const std::string sig_hex = crypto::hex_encode(hsig.data(), 32);
+    std::printf("PIN mldsa pk=%s sk=%s sig=%s\n", pk_hex.c_str(), sk_hex.c_str(), sig_hex.c_str());
+    CHECK(pk_hex == "PIN_PK");
+    CHECK(sk_hex == "PIN_SK");
+    CHECK(sig_hex == "PIN_SIG");
+}
+
 void test_crypto_kats() {
     phase("crypto_kats");
     // 1. FIPS 180-4 SHA-256("abc") and SHA-512("abc")
@@ -1363,6 +1392,7 @@ int main() {
     test_crypto_kats();
     test_crypto_hash_pins();
     test_crypto_curve_pins();
+    test_crypto_mldsa_pins();
     test_pq_envelope_and_refusals();
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
