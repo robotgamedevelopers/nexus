@@ -1040,7 +1040,13 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
                 return line;
             }
             case MessageStage::WakeFailed:
-                return "WAKE FAILED " + utc_time(m.sent_at_ms) + ": " + m.wake_error;
+            {
+                // v1 Hub::busDelivery (src/sync/hub.cpp:2332, 2343-2345): the message is kept for the driver, and its
+                // wake failed. The take that failed is the time of both here.
+                const std::uint64_t at = m.given_at_ms != 0 ? m.given_at_ms : m.sent_at_ms;
+                return "QUEUED " + utc_time(at) + ": given to " + m.to_ai + "'s driver, for its next turn. WAKE FAILED " +
+                       utc_time(at) + ": " + m.wake_error;
+            }
             case MessageStage::Unknown:
                 return "UNKNOWN: may have been accepted by " + m.to_address;
             case MessageStage::Returned:
