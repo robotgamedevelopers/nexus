@@ -305,7 +305,7 @@ void test_window_frame_installs_ended_compile() {
     }
     std::vector<std::uint8_t> rgba;
     const auto panel_says = [&win](const std::string& word) {
-        return has(win.call_view("scripts/views/panel.star", "surface").result_json, word);
+        return has(win.call_view("scripts/views/panel.star", "surface", "[{}]").result_json, word);
     };
     (void)win.render_surface_rgba("scripts/views/panel.star", "surface", "{}", 1, 64, 48, rgba);
     CHECK(!win.script_reload_in_flight() && panel_says("v1"));
