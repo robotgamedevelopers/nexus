@@ -91,7 +91,12 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     case InputKind::pointer_down: event.kind = WindowPointer::Kind::Down; break;
     case InputKind::pointer_up: event.kind = WindowPointer::Kind::Up; break;
     case InputKind::pointer_cancel: event.kind = WindowPointer::Kind::Cancel; break;
-    default: return false;
+    case InputKind::key_down:
+    case InputKind::key_up:
+    case InputKind::text:
+    case InputKind::scroll:
+    case InputKind::resize:
+    case InputKind::focus: return false;
     }
     if ((input.kind == InputKind::pointer_down || input.kind == InputKind::pointer_up) && input.button != 0) {
         return false;
