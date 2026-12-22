@@ -7,7 +7,8 @@
 //   * a process host of the walk's own (WalkHost below, the mock host with one driver steered at a time): it plays
 //     the drivers, and is the outside world: a driver line, a driver exit, a Codex boot reply or error, a write that
 //     fails because stdin is closed or the queue is full;
-//   * the manual clock the unit tests use. No real time, no socket, no network, nothing outside the working directory.
+//   * the manual clock the unit tests use. No real time, no socket, no network; nothing outside the working directory
+//     but the engine's own fresh state directory under the temporary directory, removed at the end.
 //
 // Two AIs, three tabs: AI a has tabs a1 and a2, AI b has b1. A seed gives one AI the Codex harness (it boots:
 // initialize, then thread open) and the other a harness that does not boot: Mock (the nexus driver protocol itself)
@@ -58,6 +59,12 @@
 #include <string_view>
 #include <variant>
 #include <vector>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <stdlib.h>
+#endif
 
 namespace {
 
@@ -454,13 +461,24 @@ struct Walk {
         fault = faulty;
         host.fault_oldalive = faulty == "oldalive";
         host.fault_deadready = faulty == "deadready";
-        // The state directory is under the working directory, and is removed at the end.
+        // The engine's state directory is a fresh one under the temporary directory, as the engine's own tests make
+        // theirs (engine_bus_delivery_test.cpp, make_temp_dir), and is removed at the end. Not the working directory:
+        // the engine's store syncs every write, and on a build directory's disk those syncs made a step cost a second
+        // and more (100 steps past the 2-minute cap of a check); on CI's and the benches' tmpfs /tmp, milliseconds.
         std::error_code ec;
-        dir = std::filesystem::current_path(ec) / ("restart-walk-state-" + std::to_string(seed) +
-                                                   (faulty.empty() ? "" : "-" + faulty));
+        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+        if (ec) return false;
+        const std::string name = "nexus-restart-walk-" + std::to_string(seed) + (faulty.empty() ? "" : "-" + faulty);
+#if !defined(_WIN32)
+        std::string tmpl = (base / (name + "-XXXXXX")).string();
+        if (::mkdtemp(tmpl.data()) == nullptr) return false;
+        dir = tmpl;
+#else
+        dir = base / (name + "-" + std::to_string(::_getpid()));
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
         if (ec) return false;
+#endif
         const int codex_ai = codex_ai_of(seed);
         const bool plain_is_claude = plain_is_claude_of(seed);
         engine::EngineConfig cfg;
