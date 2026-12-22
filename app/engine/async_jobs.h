@@ -89,8 +89,10 @@ struct AsyncJobSpec {
     using WorkFn = std::function<std::string(const std::atomic<bool>& cancel_requested)>;
     WorkFn work;
 
-    // Invoked synchronously on cancel, timeout, worker exception, connection close, AI stop, or engine shutdown
-    // while the job's external resource / process group is still alive (PR A2 hooks Process::kill_group here).
+    // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
+    // or engine shutdown: for a running job while its external resource / process group may still be alive (PR A2
+    // hooks Process::kill_group here); for a queued job, which never started, there is no group yet, so it must
+    // tolerate having nothing to stop.
     using CancelFn = std::function<void()>;
     CancelFn on_cancel;
 
