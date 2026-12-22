@@ -1090,3 +1090,12 @@ if(TARGET nexus_client_module)
         set_target_properties(${fixture} PROPERTIES PREFIX "" SUFFIX ".bundle")
     endforeach()
 endif()
+
+# Every window test on Linux reads tests/window/fonts.conf: the system's fonts, DejaVu first for sans-serif and monospace,
+# so its measurements are DejaVu's whatever face the machine prefers (fonts.conf says why).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    get_property(window_tests DIRECTORY PROPERTY TESTS)
+    if(window_tests)
+        set_property(TEST ${window_tests} APPEND PROPERTY ENVIRONMENT "FONTCONFIG_FILE=${CMAKE_CURRENT_SOURCE_DIR}/fonts.conf")
+    endif()
+endif()

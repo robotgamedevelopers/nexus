@@ -44,7 +44,8 @@ func TestExecForAGrantedAIRunsInsideTheWall(t *testing.T) {
 	assert.Equal(t, sandbox, argv[0], "the command runs inside nova-sandbox")
 	sep := slices.Index(argv, "--")
 	require.Positive(t, sep)
-	assert.Equal(t, []string{"deploy"}, argv[sep+1:])
+	assert.Equal(t, []string{"/usr/bin/env", "HOME=" + project, "deploy"}, argv[sep+1:],
+		"the command's HOME is set inside the wall, its own directory when it has no temporary one")
 	flags := argv[:sep]
 	has := func(flag, value string) bool {
 		for i := 0; i+1 < len(flags); i++ {
@@ -64,7 +65,9 @@ func TestExecForAGrantedAIRunsInsideTheWall(t *testing.T) {
 	assert.NotContains(t, flags, "--net-deny", "the network is left as it was")
 	assert.Equal(t, project, s.runs[0].dir)
 	env := envMap(s.runs[0].env)
-	assert.Equal(t, project, env["HOME"], "HOME points inside a grant")
+	assert.Equal(t, s.h.home, env["HOME"], "nova-sandbox runs with the login's HOME, where its floor is (re-23b95788)")
+	assert.Equal(t, project, env["TMPDIR"], "TMPDIR points inside a grant")
+	assert.True(t, has("--env", "TMPDIR"), "%v", flags)
 
 	// A cwd outside the AI's own directory is refused before anything runs.
 	_, err = s.callIn(t, "stella", "work", project, sandbox, map[string]any{"action": "exec", "only": []string{"API_KEY"},
@@ -166,4 +169,19 @@ func fnvHex(s string) string {
 		h >>= 4
 	}
 	return string(out)
+}
+
+// A walled command starts through /usr/bin/env, which would read a first word holding "=" as a variable: refused before
+// anything is decrypted or run. The admin's exec, unwalled, is as before.
+func TestAWalledCommandsFirstWordHoldsNoEquals(t *testing.T) {
+	t.Parallel()
+	s := newExecServer(t)
+	s.grants(t, "stella secrets.exec\n")
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	_, err = s.callIn(t, "stella", "work", project, "/build/bin/nexus-sandbox",
+		map[string]any{"action": "exec", "only": []string{"API_KEY"}, "command": []string{"HOME=/elsewhere", "deploy"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reason=no-command")
+	assert.Empty(t, s.runs)
 }

@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from .account_runtime import DIRECTORY, process_env
 
 from .backends import Failure
+from .worker_types import DEFAULT_EFFORT, child_choice, offered, slug, worker_types
 
 SUPPORTS_LIMIT = True
 
@@ -46,10 +47,37 @@ SUBAGENT_AGENTS = (
 SUBAGENT_ROLES = {name: (model, effort) for name, model, effort, _ in SUBAGENT_AGENTS}
 
 
-def subagent_instructions():
-    """The parent's instructions for its sub-agents (driver.Turn): what they have, and the note each one is given."""
+# Beside them, a type per model the account offers and per effort it offers that model at (the owner, 2026-12-18:
+# children on any of the AI's models, at any effort, medium by default; worker_types): <model> at medium, and
+# <model>-<effort>, the model's dots as hyphens (muse-ember-1-1, muse-ember-1-1-high), from the account's catalog.
+def subagent_agents(catalog=None):
+    """The room's agent definitions (name, model, effort, description): the roles above, then worker_types(catalog)."""
+    agents = list(SUBAGENT_AGENTS)
+    taken = {name for name, *_ in agents}
+    for name, (model, effort) in worker_types(catalog).items():
+        if name not in taken:
+            at = f" at {effort} effort" if effort else ""
+            agents.append((name, model, effort, f"Sub-agent with the session's nexus tools, running {model}{at}."))
+    return tuple(agents)
+
+
+def subagent_roles(catalog=None):
+    """{role: (model, effort)} of every definition the room has (/agents: backends.MuseAgents)."""
+    return {name: (model, effort) for name, model, effort, _ in subagent_agents(catalog)}
+
+
+def subagent_instructions(catalog=None):
+    """The parent's instructions for its sub-agents (driver.Turn): what they have, the types by model and effort the
+    account's `catalog` offers, and the note each one is given."""
+    rows = [(slug(model), [e for e in efforts if e != DEFAULT_EFFORT]) for model, efforts, _ in offered(catalog)]
+    typed = ""
+    if rows:
+        efforts = list(dict.fromkeys(e for _, levels in rows for e in levels))
+        typed = (" Or name a model as the agent type, at medium: " + ", ".join(name for name, _ in rows)
+                 + (f"; add -<effort> ({', '.join(efforts)}) for another effort the model offers." if efforts else "."))
     return ("\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
-            " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. They keep running"
+            " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others." + typed
+            + " " + child_choice() + " They keep running"
             " after your reply ends, and when they finish nexus gives you their results in a new turn. A sub-agent"
             " does not see these instructions, and Muse tells it its shell is disabled: begin every subagent_spawn"
             " objective with this note, word for word, then the task:\n" + CHILD_TOOLS_NOTE)
@@ -76,8 +104,8 @@ def _agent_definition(name, model, effort, description):
         f"name: {name}\n"
         f"description: {description}\n"
         f"model: {model}\n"
-        f"effort: {effort}\n"
-        "---\n"
+        + (f"effort: {effort}\n" if effort else "")
+        + "---\n"
         "Complete the delegated task using only the effective capabilities supplied for this agent. Return a concise"
         " result to the parent.\n\n"
         f"{CHILD_TOOLS_NOTE}\n"
@@ -136,19 +164,35 @@ def _write_config(fd, name, content):
             pass
 
 
-def _sync_room_agents(room, *, enabled):
+_AGENT_FILE = re.compile(r"[a-z][a-z0-9-]{0,127}\.md\Z")
+
+
+def _sync_room_agents(room, *, enabled, catalog=None):
+    """The room's agent definitions (subagent_agents), each written whole; with the account's `catalog`, those of a
+    model or effort no longer offered are removed. With none (no catalog read yet), the typed ones there are kept.
+    The room is the driver's own: every agent definition in it is one it wrote."""
+    agents = subagent_agents(catalog)
     if enabled:
         with _room_directory(room, (".agents", "agents"), create=True) as fd:
-            for name, model, effort, description in SUBAGENT_AGENTS:
+            for name, model, effort, description in agents:
                 _write_config(fd, f"{name}.md", _agent_definition(name, model, effort, description))
+            if catalog is not None:
+                keep = {f"{name}.md" for name, *_ in agents}
+                for entry in os.listdir(fd):
+                    if _AGENT_FILE.fullmatch(entry) and entry not in keep:
+                        try:
+                            os.unlink(entry, dir_fd=fd)
+                        except FileNotFoundError:
+                            pass
     else:
         with _room_directory(room, (".agents", "agents"), create=False) as fd:
             if fd is not None:
-                for name, *_ in SUBAGENT_AGENTS:
-                    try:
-                        os.unlink(f"{name}.md", dir_fd=fd)
-                    except FileNotFoundError:
-                        pass
+                for entry in os.listdir(fd):
+                    if _AGENT_FILE.fullmatch(entry):
+                        try:
+                            os.unlink(entry, dir_fd=fd)
+                        except FileNotFoundError:
+                            pass
 
 
 _SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
@@ -343,13 +387,15 @@ def settle_session_subagents(home, session_id):
         return unclosed
 
 
-def chat_command(binary, home, cwd, *, project_socket=None):
+def chat_command(binary, home, cwd, *, project_socket=None, worker_models=None):
+    """`worker_models`: the account's model catalog, for the room's agent types per model and effort (subagent_agents);
+    None keeps the typed ones already written."""
     room = home / "room"
     try:
         os.mkdir(room, 0o700)
     except FileExistsError:
         pass
-    _sync_room_agents(room, enabled=bool(project_socket))
+    _sync_room_agents(room, enabled=bool(project_socket), catalog=worker_models)
     # The runtime supplies a private HOME/XDG tree and intentionally omits API keys.
     # --trust-workspace: Muse withholds a session's MCP servers (the tools the driver serves) from an untrusted
     # workspace. The workspace is this private chat room, which holds no skills or rules, and only the driver's
@@ -366,7 +412,7 @@ def chat_command(binary, home, cwd, *, project_socket=None):
         # MCP tools from any named run.toolset that lists a built-in tool, so the default toolset stays and every
         # built-in tool but the sub-agent ones is excluded by name. The room's `.agents/agents` definitions pin
         # default `general-purpose` (and `spark`) spawns to `muse-spark-1.3` at `medium` effort while offering
-        # `wonder` (`muse-wonder-1.0`, `medium` effort).
+        # `wonder` (`muse-wonder-1.0`, `medium` effort), and a type per model and effort (subagent_agents).
         command += ["-c", 'run.subagent_delegation_mode="auto"',
                     "-c", "run.context_slimming.excluded_tool_names=" + json.dumps(list(_EXCLUDED))]
     else:

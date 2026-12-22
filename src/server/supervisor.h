@@ -214,6 +214,17 @@ struct Config {
 enum class Phase { None, Starting, Idle, Working, Stopping, Ending };
 enum class Stage { None, Closed, Termed, Killed };
 
+// A driver a signal ended while nexus was not ending it (Supervisor::exited): nexus signals a driver only in
+// Phase::Ending, so another process sent it. The why nexus_bus_status who gives, and the words after "<ai>'s driver was
+// ended by signal N (...)" in the failure line, so nobody looks for the cause inside nexus (a deploy, a swap).
+inline constexpr const char* kOutsideSignalWhy =
+    "a signal nexus did not send ended it: a process outside nexus (a kill, pkill or killall whose pattern matched the "
+    "driver's command line) or the system";
+inline std::string outsideSignalText() {
+    return ", a signal nexus did not send: a process outside nexus ended it (a kill, pkill or killall whose pattern "
+           "matched the driver's command line, or the system)";
+}
+
 // What the caller does, in order, once the effects are durable.
 struct Command {
     enum class Kind { Start, Write, CloseInput, Terminate, Kill };
@@ -822,7 +833,7 @@ private:
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
     void putFirst(std::string prompt);
     // What ended the turn a recovery tells the AI to go on from (recover), as nexus recorded it.
-    std::string recoveredWhy() const;
+    std::string recoveredWhy(bool keptWork) const;
     // What ended the turn the end of a usage limit's wait tells the AI to go on from (tryLimitWake).
     std::string limitWhy() const;
     // Said once, with kInterruptedPrompt put first by a recovery or a limit's end (Config::interrupted).

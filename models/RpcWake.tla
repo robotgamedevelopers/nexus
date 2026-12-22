@@ -41,6 +41,11 @@
 \* GreyMeansStopped checks it; NoBusySpec, the driver before the busy line, shows the AI grey on a kept host holding a
 \* result (Aurora's harness, Muse, between its sub-agent's result and its own turn: models/witnesses/WWakeGrey.tla).
 \*
+\* A turn the harness refuses alone, staying up (TurnRefused: a provider's refusal of a Codex turn), ends in its error
+\* and keeps the host as a good end does; the error owes a recovery, which tells the AI to go on through the same driver
+\* while it keeps a host, and ends the driver only when it keeps none (RecoverWith; Supervisor::recover). Neither ends
+\* the AI's work (Stella, 2026-12-18).
+\*
 \* `gave`, `cut` and `lost` are history: how many turns gave each agent's result, the agents a stop, an interrupt, a
 \* harness failure or a crash ended (results and all), and those ended or dropped by anything else. `lost` must stay
 \* empty.
@@ -66,19 +71,21 @@ VARIABLES
     sBusy,      \* the server's (Supervisor::harnessBusy_)
     prompts,    \* prompts the person typed (bounds the space)
     waiting,    \* the person's prompts waiting for a turn (Supervisor state_.waiting)
-    stops       \* stops the person pressed (bounds the space)
+    stops,      \* stops the person pressed (bounds the space)
+    owe         \* the server owes a recovery for work: the last turn's done was an error's (Supervisor owed_, owedWork_)
 
 vars == <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
-          stops>>
+          stops, owe>>
 
 Init ==
     /\ d = "none" /\ up = TRUE /\ run = {} /\ pend = {} /\ gave = [a \in Agents |-> 0] /\ cut = {} /\ lost = {}
     /\ spawned = {} /\ children = 0 /\ dq = <<>> /\ sq = <<>> /\ sOpen = FALSE /\ sCount = 0
     /\ busy = FALSE /\ sBusy = FALSE
-    /\ prompts = 0 /\ waiting = 0 /\ stops = 0
+    /\ prompts = 0 /\ waiting = 0 /\ stops = 0 /\ owe = FALSE
 
 Count(n) == [k |-> "count", n |-> n]
 Done == [k |-> "done", n |-> 0]
+ErrDone == [k |-> "done", n |-> 1]      \* the done of a turn that ended in its error (driver.Turn.run: error, then done)
 WakeLine == [k |-> "wake", n |-> 0]
 SendLine(w, r) == [k |-> "send", w |-> w, r |-> r]
 StopLine == [k |-> "stop", w |-> FALSE]
@@ -104,21 +111,21 @@ Spawn(a) ==
     /\ up /\ d = "turn" /\ a \notin spawned
     /\ run' = run \cup {a} /\ spawned' = spawned \cup {a}
     /\ children' = Cardinality(run') /\ dq' = dq \o CountLines(Cardinality(run'))
-    /\ UNCHANGED <<d, up, pend, gave, cut, lost, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops>>
+    /\ UNCHANGED <<d, up, pend, gave, cut, lost, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops, owe>>
 
 \* An agent ends while the driver reads the host (in a turn, or Turn.idle); its result is held for the AI.
 Finish(a) ==
     /\ up /\ d \in {"turn", "watch"} /\ a \in run
     /\ run' = run \ {a} /\ pend' = pend \cup {a}
     /\ children' = Cardinality(run') /\ dq' = dq \o CountLines(Cardinality(run'))
-    /\ UNCHANGED <<d, up, gave, cut, lost, spawned, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops>>
+    /\ UNCHANGED <<d, up, gave, cut, lost, spawned, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops, owe>>
 
 \* An agent's work is stopped short (Codex's subAgentActivity interrupted, Muse's subagent/stop): it ends with no result.
 Interrupted(a) ==
     /\ up /\ d \in {"turn", "watch"} /\ a \in run
     /\ run' = run \ {a} /\ cut' = cut \cup {a}
     /\ children' = Cardinality(run') /\ dq' = dq \o CountLines(Cardinality(run'))
-    /\ UNCHANGED <<d, up, pend, gave, lost, spawned, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops>>
+    /\ UNCHANGED <<d, up, pend, gave, lost, spawned, sq, sOpen, sCount, busy, sBusy, prompts, waiting, stops, owe>>
 
 \* The AI takes the held results in its turn: Codex's wait_agent returns the agents' final answers waiting in the
 \* parent's mailbox, and backends.codex_prompt drops what it gathered before the wait completed (every result held
@@ -127,7 +134,7 @@ Taken ==
     /\ up /\ d = "turn" /\ pend # {}
     /\ pend' = {} /\ gave' = [a \in Agents |-> IF a \in pend THEN gave[a] + 1 ELSE gave[a]]
     /\ UNCHANGED <<d, up, run, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
-                   stops>>
+                   stops, owe>>
 
 \* What keeps the host when a turn ends well (Turn.run's keep). "fixed": an agent runs or results are held. "running":
 \* only an agent running (the driver of #217, whose codex_prompt held no result of an agent that ended in the turn).
@@ -145,13 +152,28 @@ TurnEndWith(mode, say) ==
        THEN /\ d' = "watch" /\ dq' = dq \o BusyLines(say, TRUE) \o <<Done>> /\ Busy(say, TRUE)
             /\ UNCHANGED <<run, pend, children, lost>>
        ELSE Reaped(lost) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) \o <<Done>> /\ Busy(say, FALSE)
-    /\ UNCHANGED <<up, gave, cut, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
+    /\ UNCHANGED <<up, gave, cut, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops, owe>>
 
-\* The turn ends badly: the harness failed or its stream closed. Turn.run reaps it.
+\* The turn ends badly: the harness failed or its stream closed. Turn.run reaps it, and the turn's error owes a
+\* recovery.
 TurnFail(say) ==
     /\ up /\ d = "turn"
-    /\ Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) \o <<Done>> /\ Busy(say, FALSE)
-    /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
+    /\ Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) \o <<ErrDone>> /\ Busy(say, FALSE)
+    /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops, owe>>
+
+\* The harness refuses this one turn and stays up (Codex's turn/completed with status failed or interrupted: a
+\* provider's refusal, such as OpenAI's cyber_policy; backends.codex_incomplete, Failure.turn_only). The turn ends in
+\* its error (ErrDone, which owes a recovery), and the host is kept as at a good end (Keeps("fixed")): the agents
+\* running on it and the results it holds are the AI's still, and the next turn runs on it. "keep": the driver since
+\* 2026-12-18. "reap": the driver before, which reaped the host and everything on it at every failed turn (Stella,
+\* 2026-12-18: ~60 sub-agents and background programs ended at each of 7 refusals; witness WWakeRefusalReaps).
+TurnRefused(refuse, say) ==
+    /\ up /\ d = "turn"
+    /\ IF refuse = "keep" /\ Keeps("fixed")
+       THEN /\ d' = "watch" /\ dq' = dq \o BusyLines(say, TRUE) \o <<ErrDone>> /\ Busy(say, TRUE)
+            /\ UNCHANGED <<run, pend, children, lost>>
+       ELSE Reaped(lost) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) \o <<ErrDone>> /\ Busy(say, FALSE)
+    /\ UNCHANGED <<up, gave, cut, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops, owe>>
 
 \* Turn.idle returns the wake's prompt: the harness has work for the AI. serve writes the wake and reads no further.
 \* The host stays kept, and busy.
@@ -159,19 +181,19 @@ Wake ==
     /\ up /\ d = "watch" /\ pend # {}
     /\ d' = "woke" /\ dq' = Append(dq, WakeLine)
     /\ UNCHANGED <<up, run, pend, gave, cut, lost, spawned, children, sq, sOpen, sCount, busy, sBusy, prompts, waiting,
-                   stops>>
+                   stops, owe>>
 
 \* Turn.idle's grace passes with nothing running and no results: Turn.release ends the host.
 Timeout(say) ==
     /\ up /\ d = "watch" /\ run = {} /\ pend = {}
     /\ d' = "none" /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) /\ children' = 0 /\ Busy(say, FALSE)
-    /\ UNCHANGED <<up, run, pend, gave, cut, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
+    /\ UNCHANGED <<up, run, pend, gave, cut, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops, owe>>
 
 \* The kept host's harness closes on its own (Turn.idle's reader fails): Turn.release.
 HostCloses(say) ==
     /\ up /\ d = "watch"
     /\ Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) /\ Busy(say, FALSE)
-    /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
+    /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops, owe>>
 
 \* The driver reads the server's next line (serve). A send on a kept host renews the turn on it and gives the AI the
 \* results it holds, and its prompt gives those its words name (r); on none it starts a host. A stop ends the open turn, or, with none open, the kept host.
@@ -190,25 +212,26 @@ DRead(say) ==
           Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) \o <<Done>> /\ Busy(say, FALSE)
           /\ UNCHANGED gave
        ELSE Reaped(cut) /\ dq' = dq \o CountLines(0) \o BusyLines(say, FALSE) /\ Busy(say, FALSE) /\ UNCHANGED gave
-    /\ UNCHANGED <<up, lost, spawned, sOpen, sCount, sBusy, prompts, waiting, stops>>
+    /\ UNCHANGED <<up, lost, spawned, sOpen, sCount, sBusy, prompts, waiting, stops, owe>>
 
 \* The driver dies anywhere; its host and agents end with it, and what was written to it is gone.
 Crash ==
     /\ up
     /\ up' = FALSE /\ Reaped(cut) /\ sq' = <<>> /\ busy' = FALSE
-    /\ UNCHANGED <<gave, lost, spawned, dq, sOpen, sCount, sBusy, prompts, waiting, stops>>
+    /\ UNCHANGED <<gave, lost, spawned, dq, sOpen, sCount, sBusy, prompts, waiting, stops, owe>>
 
 \* ---- The server and the person ----
 
 Type ==
     /\ prompts < MaxPrompt /\ waiting = 0
     /\ prompts' = prompts + 1 /\ waiting' = 1
-    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, stops>>
+    /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sq, sOpen, sCount, busy, sBusy, stops, owe>>
 
 \* The server writes the waiting prompt to an idle driver (Supervisor::writeNext).
 Write ==
     /\ up /\ ~sOpen /\ waiting = 1
     /\ sOpen' = TRUE /\ waiting' = 0 /\ sq' = Append(sq, SendLine(FALSE, {}))
+    /\ owe' = FALSE         \* a turn that opens settles what is owed (Supervisor::writeNext)
     /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sCount, busy, sBusy, prompts, stops>>
 
 \* The person's stop: of the open turn, or, with none open, of the last while the driver counts child agents or says
@@ -217,7 +240,7 @@ Stop ==
     /\ up /\ stops < MaxStop /\ (sOpen \/ sCount # 0 \/ sBusy)
     /\ stops' = stops + 1 /\ sq' = Append(sq, StopLine)
     /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sOpen, sCount, busy, sBusy, prompts,
-                   waiting>>
+                   waiting, owe>>
 
 \* Whether the server opens a turn for a wake it reads. "idle": the driver up, no turn open and nothing waiting
 \* (Supervisor::receive). "always": a server that opens one whatever is open. "never": an older server, which skips it.
@@ -237,37 +260,55 @@ SReadNotes(mode, words, notes) ==
     /\ dq # <<>>
     /\ dq' = Tail(dq)
     /\ LET m == Head(dq) IN
-       CASE m.k = "count" -> sCount' = m.n /\ UNCHANGED <<sOpen, sq, sBusy>>
-         [] m.k = "busy"  -> sBusy' = (m.n = 1) /\ UNCHANGED <<sOpen, sCount, sq>>
-         [] m.k = "done"  -> sOpen' = FALSE /\ UNCHANGED <<sCount, sq, sBusy>>
+       CASE m.k = "count" -> sCount' = m.n /\ UNCHANGED <<sOpen, sq, sBusy, owe>>
+         [] m.k = "busy"  -> sBusy' = (m.n = 1) /\ UNCHANGED <<sOpen, sCount, sq, owe>>
+         \* An error's done owes a recovery for the work (Supervisor::close, owe).
+         [] m.k = "done"  -> sOpen' = FALSE /\ owe' = (m.n = 1) /\ UNCHANGED <<sCount, sq, sBusy>>
          [] OTHER         -> IF Takes(mode)
-                             THEN /\ sOpen' = TRUE /\ UNCHANGED <<sCount, sBusy>>
+                             THEN /\ sOpen' = TRUE /\ owe' = FALSE /\ UNCHANGED <<sCount, sBusy>>
                                   /\ sq' = Append(sq, IF notes THEN SendLine(FALSE, Words(words))
                                                             ELSE SendLine(TRUE, {}))
-                             ELSE UNCHANGED <<sOpen, sCount, sq, sBusy>>
+                             ELSE UNCHANGED <<sOpen, sCount, sq, sBusy, owe>>
     /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, busy, prompts, waiting, stops>>
 
 SReadAll(mode, words) == \E notes \in BOOLEAN : SReadNotes(mode, words, notes)
 
 SReadWith(mode) == SReadAll(mode, "fixed")
 
+\* The recovery owed, at its time (Supervisor::recover), with the driver up and no turn open: the AI is told to go on
+\* (the server's prompt waits, first). "keep": a driver that keeps its harness's host (the server counts its agents or
+\* reads it busy) is kept, and the prompt is written to it (Write); one that keeps nothing is ended, so that a fresh
+\* one resumes the harness session. "end": the server before 2026-12-18, which ended the idle driver whatever it kept,
+\* and every agent on its host with it (witness WWakeRecoverEnds). Ending the driver is never a stop or a crash: what
+\* it ends is lost.
+RecoverWith(mode) ==
+    /\ owe /\ up /\ ~sOpen
+    /\ owe' = FALSE /\ waiting' = 1
+    /\ IF mode = "keep" /\ (sCount # 0 \/ sBusy)
+       THEN UNCHANGED <<d, up, run, pend, lost, children, sq, busy>>
+       ELSE up' = FALSE /\ Reaped(lost) /\ sq' = <<>> /\ busy' = FALSE
+    /\ UNCHANGED <<gave, cut, spawned, dq, sOpen, sCount, sBusy, prompts, stops>>
+
 \* The server sees the driver's exit, once it has read what it wrote: the open turn is cut, the count reset, and the
 \* driver started again.
 Restart ==
     /\ ~up /\ dq = <<>>
     /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0 /\ sBusy' = FALSE /\ sq' = <<>>
-    /\ UNCHANGED <<d, run, pend, gave, cut, lost, spawned, children, dq, busy, prompts, waiting, stops>>
+    /\ UNCHANGED <<d, run, pend, gave, cut, lost, spawned, children, dq, busy, prompts, waiting, stops, owe>>
 
-NextFull(keep, take, say, words) ==
+NextRefusing(keep, take, say, words, refuse, recover) ==
     \/ \E a \in Agents : Spawn(a) \/ Finish(a) \/ Interrupted(a)
-    \/ Taken \/ TurnEndWith(keep, say) \/ TurnFail(say) \/ Wake \/ Timeout(say) \/ HostCloses(say) \/ DRead(say)
-    \/ Crash \/ Type \/ Write \/ Stop \/ SReadAll(take, words) \/ Restart
+    \/ Taken \/ TurnEndWith(keep, say) \/ TurnFail(say) \/ TurnRefused(refuse, say) \/ Wake \/ Timeout(say)
+    \/ HostCloses(say) \/ DRead(say)
+    \/ Crash \/ Type \/ Write \/ Stop \/ SReadAll(take, words) \/ RecoverWith(recover) \/ Restart
+
+NextFull(keep, take, say, words) == NextRefusing(keep, take, say, words, "keep", "keep")
 
 NextAll(keep, take, say) == NextFull(keep, take, say, "fixed")
 
 FairAll(keep, take, say) ==
     /\ WF_vars(TurnEndWith(keep, say)) /\ WF_vars(Wake) /\ WF_vars(DRead(say)) /\ WF_vars(SReadWith(take))
-    /\ WF_vars(Write) /\ WF_vars(Restart) /\ WF_vars(Timeout(say))
+    /\ WF_vars(Write) /\ WF_vars(Restart) /\ WF_vars(Timeout(say)) /\ WF_vars(RecoverWith("keep"))
 
 NextWith(keep, take) == NextAll(keep, take, "fixed")
 FairWith(keep, take) == FairAll(keep, take, "fixed")
@@ -283,7 +324,7 @@ TypeOK ==
     /\ spawned \subseteq Agents /\ gave \in [Agents -> 0..2]
     /\ children \in 0..Cardinality(Agents) /\ sCount \in 0..Cardinality(Agents)
     /\ sOpen \in BOOLEAN /\ prompts \in 0..MaxPrompt /\ waiting \in 0..1 /\ stops \in 0..MaxStop
-    /\ busy \in BOOLEAN /\ sBusy \in BOOLEAN
+    /\ busy \in BOOLEAN /\ sBusy \in BOOLEAN /\ owe \in BOOLEAN
 
 Sends(q) == {j \in DOMAIN q : q[j].k = "send"}
 DriverOpen == IF up /\ d = "turn" THEN 1 ELSE 0
@@ -341,4 +382,10 @@ NoBusySpec == Init /\ [][NextAll("fixed", "idle", "never")]_vars /\ FairAll("fix
 \* The server of 2026-12-05 to 12-08: a wake's turn with friend notes kept the wake's words before them, so the AI was
 \* given each result twice, by the driver and by the prompt (GivenOnce).
 RepeatedSpec == Init /\ [][NextFull("fixed", "idle", "fixed", "repeat")]_vars
+\* The driver before 2026-12-18: a turn the harness refused alone reaped its host, and the agents running on it
+\* (ResultsKept).
+RefusalReapsSpec == Init /\ [][NextRefusing("fixed", "idle", "fixed", "fixed", "reap", "keep")]_vars
+\* The server before 2026-12-18: the recovery of a refused turn ended the idle driver that kept the host, and the agents
+\* running on it (ResultsKept).
+RecoverEndsSpec == Init /\ [][NextRefusing("fixed", "idle", "fixed", "fixed", "keep", "end")]_vars
 =============================================================================

@@ -207,6 +207,110 @@ class McpServerContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((seen["mcp"], seen["dial_fd"]), (spec, 9))
 
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+class RoomMcpAtSessionOpen(unittest.IsolatedAsyncioTestCase):
+    """The server names an Antigravity AI and its sub-agents list, by when the driver writes the room's MCP
+    configuration. agy 1.6.1's recorded behaviour (fixtures/antigravity-1.6.1-mcp-server-names.json): with the room's
+    .agents/mcp_config.json there as session/new or session/load is answered, agy renames the session's own server
+    nexus_project_<hash> and the AI lists the tools twice (Emma, 2026-12-19/20: nexus_project and
+    nexus_project_af5dc2d1, then _5be17800); written after, each lists nexus_project once; with none at all the
+    sub-agents have no tools. A stand-in agy answers from that record: no process, socket, network or clock."""
+
+    def setUp(self):
+        self.cases = json.loads((FIXTURES / "antigravity-1.6.1-mcp-server-names.json").read_text())["cases"]
+        self.room = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.room)
+        self.agents = self.room / ".agents"
+        self.config = self.agents / "mcp_config.json"
+
+    def listed(self, session_server, room_config):
+        """The recorded case: what agy lists given the session's server and when the room's configuration came."""
+        [case] = [c for c in self.cases if c["session_server"] == session_server and c["room_config"] == room_config
+                  and "resumed" not in c]
+        return case
+
+    async def opened(self, spec, *, resume=None, lost=False, stale=True):
+        """backends.acp's Antigravity turn up to its session's open: whether the room's configuration was there when
+        agy answered session/new or session/load, and what it holds after."""
+        self.agents.mkdir(exist_ok=True)
+        if stale:
+            # A kept room's, from the host before (an older nexus wrote it as the room was set up, before agy started).
+            self.config.write_text(json.dumps({"mcpServers": {"nexus_project": {"command": "/usr/bin/nc",
+                                                                                 "args": ["-U", "/old/mcp"]}}}))
+        seen = {}
+        test = self
+
+        class Rpc:
+            events = []
+
+            async def call(self, method, params, handle=None):
+                if method == "initialize":
+                    return {"agentCapabilities": {"promptCapabilities": {"embeddedContext": True},
+                                                  "_meta": {"antigravity": {"systemPrompt": {"append": True}}}}}
+                if method in ("session/new", "session/load"):
+                    seen.setdefault("at_open", []).append(test.config.exists())
+                    seen["method"] = method
+                    seen["servers"] = [entry["name"] for entry in params["mcpServers"]]
+                    if method == "session/load" and lost:
+                        raise backends.Failure("Session not found", "session-not-found")
+                    return {"sessionId": params.get("sessionId", "s-new"),
+                            "_meta": {"antigravity": {"tier": {"id": "g1-pro-tier", "name": "Google AI Pro"}}}}
+                raise AssertionError(f"unexpected {method}")
+
+        def credential(*args):
+            raise Sent()     # the first step after the session is open: what these tests read is done by then
+
+        turn = SimpleNamespace(harness="antigravity", cwd=str(self.room), project_socket=SOCKET, mcp_spec=spec,
+                               resume=resume, missing=lambda: None, instructions="", credential=credential)
+        with mock.patch.object(backends, "generation", lambda *a: ""):
+            try:
+                await backends.acp(Rpc(), turn)
+            except Sent:
+                pass
+        after = json.loads(self.config.read_text()) if self.config.exists() else None
+        room_config = "at_open" if seen["at_open"][-1] else ("after_open" if after else "none")
+        return seen, room_config, after
+
+    async def test_ai_and_sub_agent_each_list_nexus_project_once(self):
+        for name, spec in McpServerContract.SPECS.items():
+            for resume, lost in ((None, False), ("s-old", False), ("s-gone", True)):
+                with self.subTest(name, resume=resume, lost=lost):
+                    seen, room_config, after = await self.opened(spec, resume=resume, lost=lost)
+                    self.assertEqual(seen["method"], "session/load" if resume and not lost else "session/new")
+                    self.assertEqual(seen["servers"], ["nexus_project"])
+                    self.assertEqual(seen["at_open"], [False] * len(seen["at_open"]))
+                    case = self.listed(True, room_config)
+                    self.assertEqual(case["parent_first"], ["nexus_project"])
+                    self.assertEqual(case["parent"], ["nexus_project"])
+                    self.assertEqual(case["worker"], ["nexus_project"])
+                    # The sub-agents' one source of the tools, the same command as the session's.
+                    self.assertEqual(after, {"mcpServers": {"nexus_project": spec}})
+
+    async def test_an_empty_room_gets_its_configuration_too(self):
+        seen, room_config, after = await self.opened(account_runtime.mcp_spec(SOCKET), stale=False)
+        self.assertEqual((seen["at_open"], room_config), ([False], "after_open"))
+        self.assertEqual(after, {"mcpServers": {"nexus_project": account_runtime.mcp_spec(SOCKET)}})
+
+    def test_the_record_holds_the_duplicate_and_the_lost_sub_agent_tools(self):
+        # The reversed witnesses, in agy's own record: the configuration there at the open renames the session's
+        # server (the duplicate); none at all leaves the sub-agents with no tool; no session server leaves the AI's
+        # first request with none (nexus#2116).
+        both = self.listed(True, "at_open")
+        self.assertEqual(len(both["parent"]), 2)
+        self.assertIn("nexus_project", both["parent"])
+        self.assertRegex(next(n for n in both["parent"] if n != "nexus_project"), r"^nexus_project_[0-9a-f]{8}$")
+        self.assertEqual(self.listed(True, "none")["worker"], [])
+        self.assertEqual(self.listed(False, "at_open")["parent_first"], [])
+
+    async def test_grok_writes_no_room_configuration(self):
+        self.agents.mkdir()
+        params = await parent_params(account_runtime.mcp_spec(SOCKET))
+        self.assertEqual(len(params["mcpServers"]), 1)
+        self.assertFalse(self.config.exists())
+
+
 class RealGrok(unittest.IsolatedAsyncioTestCase):
     """A real `grok agent stdio` in a throwaway home, never signed in, through initialize and session/new with the params
     each path sends. Grok checks the params before the login: well-formed ones reach its "Authentication required",

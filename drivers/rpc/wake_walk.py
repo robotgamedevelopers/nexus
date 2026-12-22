@@ -4,17 +4,19 @@ module (RpcWakeTraceData.tla) for models/RpcWakeTrace.tla, under which TLC check
 models/RpcWake.tla.
 
     python3 wake_walk.py <seed> <steps> <out.tla> [--faulty-running-only | --faulty-reap | --faulty-no-busy |
-                                                   --faulty-repeat-notes]
+                                                   --faulty-repeat-notes | --faulty-refusal-reaps |
+                                                   --faulty-recover-ends]
 
 The walk plays Codex's app server in this process, as recorded (fixtures/codex-0.167.2-subagent-*.json): the AI's
 turns, sub-agents spawned in them (subAgentActivity started), each one's own thread completing with its result or its
 work interrupted (subAgentActivity interrupted), the AI's wait_agent call (collabAgentToolCall wait), the turn
-completing or failing, and the app server closing. It
-plays the server too, by nexus-server's rules for a wake (Supervisor::receive) and a stop (Supervisor::stop), reading
-the driver's lines one at a time; and the person, who types and stops. The driver's crash is its stdin closing
+completing, or failing with the app server up (a provider's refusal of the turn: turn-refused), and the app server
+closing. It plays the server too, by nexus-server's rules for a wake (Supervisor::receive), a stop (Supervisor::stop)
+and the recovery a turn's error owes (Supervisor::recover: the go-on prompt, and the idle driver ended only when it
+keeps no host), reading the driver's lines one at a time; and the person, who types and stops. The driver's crash is its stdin closing
 (serve's end, as when the server ends it), and the server then starts a new one. Each step is one record: the step,
-its agent, and the driver's state after it (no host, a turn, a host kept and read, a host kept after a wake), the
-agents it counts as running, the results it holds, the count it last wrote, its last busy line (Turn.busy), and its
+its agent, and the driver's state after it (no host, a turn, a host kept and read, a host kept after a wake), whether
+it is up, the agents it counts as running, the results it holds, the count it last wrote, its last busy line (Turn.busy), and its
 lines not yet read. A wake the
 driver writes on its own is a record of its own after the step that led to it.
 
@@ -25,7 +27,9 @@ only the walk moves (to pass Turn.idle's grace), and nothing leaves the process:
 kept the host only while one ran); --faulty-reap the driver before #214, which reaped the host at every turn's end;
 --faulty-no-busy the driver before the busy line, which left a kept host unsaid (Turn.say_busy); --faulty-repeat-notes
 the server of 2026-12-05 to 12-08, whose wake's turn with friend notes ready was a plain send whose prompt named the
-wake's results again before the notes (Supervisor::writeNext without its notes-only send).
+wake's results again before the notes (Supervisor::writeNext without its notes-only send); --faulty-refusal-reaps the
+driver before 2026-12-18, which reaped the host at a turn the harness refused alone (Failure.turn_only unread); and
+--faulty-recover-ends the server before 2026-12-18, whose recovery ended the idle driver whatever host it kept.
 TLC must reject each one's trace with TraceMatches violated: the binding can fail.
 """
 
@@ -199,6 +203,7 @@ class Walk:
         self.prompts = 0
         self.waiting = 0
         self.stops = 0
+        self.owe = False            # a recovery owed for work: the last done read was an error's
         self.last = 0               # the last turn number written to this driver
         self.next_turn = 1
 
@@ -230,7 +235,8 @@ class Walk:
         return self.turn.busy if self.up and self.turn is not None else False
 
     def record(self, op, a="", d=None, notes=False):
-        self.records.append({"op": op, "a": a, "notes": notes, "d": d or self.d(), "run": sorted(self.run()),
+        self.records.append({"op": op, "a": a, "notes": notes, "d": d or self.d(), "up": self.up,
+                             "run": sorted(self.run()),
                              "pend": sorted(self.pend()), "children": self.children(), "busy": self.busy(),
                              "dq": list(self.lines), "sq": list(self.sq)})
 
@@ -241,7 +247,7 @@ class Walk:
         if kind == "child-agents":
             self.lines.append(("count", fields["count"]))
         elif kind == "done":
-            self.lines.append(("done", 0))
+            self.lines.append(("done", 1 if fields.get("outcome") == "error" else 0))
         elif kind == "wake":
             self.lines.append(("wake", 0))
         elif kind == "busy":
@@ -323,6 +329,14 @@ class Walk:
             driver.IDLE.pop("codex")
         if self.faulty == "no-busy":
             driver.Turn.say_busy = lambda turn, busy: None
+        if self.faulty == "refusal-reaps":
+            real_incomplete = backends.codex_incomplete
+
+            def incomplete(*a, **k):
+                failure = real_incomplete(*a, **k)
+                failure.turn_only = False
+                return failure
+            backends.codex_incomplete = incomplete
 
     # ---- The steps ----
 
@@ -337,7 +351,7 @@ class Walk:
                 c += [(("finish", a), 3) for a in sorted(run)]
                 c += [(("interrupt", a), 1) for a in sorted(run)]
                 c += [(("taken", ""), 2)] if pend else []
-                c += [(("turn-end", ""), 3), (("turn-fail", ""), 1)]
+                c += [(("turn-end", ""), 3), (("turn-refused", ""), 1)]
             if d == "watch":
                 c += [(("finish", a), 4) for a in sorted(run)]
                 c += [(("interrupt", a), 2) for a in sorted(run)]
@@ -348,6 +362,8 @@ class Walk:
             c += [(("crash", ""), 1)] if self.rng.random() < 0.1 else []
             if not self.s_open and self.waiting:
                 c += [(("write", ""), 4)]
+            if self.owe and not self.s_open:
+                c += [(("recover", ""), 3)]
             if self.stops < MAX_STOP and (self.s_open or self.s_count or self.s_busy):
                 c += [(("stop", ""), 1)]
         elif not self.lines:
@@ -361,6 +377,7 @@ class Walk:
     async def step(self, op, a):
         before = len(self.lines)
         notes = False
+        ended = op == "crash"       # the driver's input closed: a crash, or the idle driver ended to recover
         if op == "spawn":
             self.spawned.add(a)
             self.app.spawn(a)
@@ -372,7 +389,7 @@ class Walk:
             self.app.wait()
         elif op == "turn-end":
             self.app.end_turn("completed")
-        elif op == "turn-fail":
+        elif op == "turn-refused":
             self.app.end_turn("failed")
         elif op == "timeout":
             asyncio.get_running_loop().time.now += driver.IDLE_GRACE + 1
@@ -392,6 +409,13 @@ class Walk:
         elif op == "crash":
             self.reader.feed_eof()
             self.sq = []
+        elif op == "recover":
+            self.owe, self.waiting = False, 1
+            if self.faulty == "recover-ends" or not (self.s_count or self.s_busy):
+                # The idle driver ended to recover (endQuietly: its input closed), as a crash ends it.
+                self.reader.feed_eof()
+                self.sq = []
+                ended = True
         elif op == "restart":
             self.up, self.s_open, self.s_count, self.s_busy, self.sq = True, False, 0, False, []
             self.start_driver()
@@ -399,7 +423,7 @@ class Walk:
             self.prompts += 1
             self.waiting = 1
         elif op == "write":
-            self.s_open, self.waiting = True, 0
+            self.s_open, self.waiting, self.owe = True, 0, False
             self.sq.append(("send", False, set()))
         elif op == "stop":
             self.stops += 1
@@ -412,8 +436,9 @@ class Walk:
                 self.s_busy = n == 1
             elif kind == "done":
                 self.s_open = False
+                self.owe = n == 1
             elif self.up and not self.s_open and not self.waiting:
-                self.s_open = True
+                self.s_open, self.owe = True, False
                 notes = self.notes_rng.random() < 0.5
                 if notes:
                     # Friend notes ready: a plain send whose prompt is the notes alone (the driver gives the results
@@ -422,7 +447,7 @@ class Walk:
                 else:
                     self.sq.append(("send", True, set()))
         await self.settle()
-        if op == "crash":
+        if ended:
             await asyncio.gather(self.serving, return_exceptions=True)
             self.up = False
         new = self.lines[before:] if op != "sread" else []
@@ -472,6 +497,7 @@ def write(records, out):
         sq = ", ".join(f'[k |-> "send", w |-> {tla(w)}, r |-> {tla(set(m))}]' if k == "send"
                        else '[k |-> "stop", w |-> FALSE]' for k, w, m in r["sq"])
         rows.append(f'[op |-> {tla(r["op"])}, a |-> {tla(r["a"])}, notes |-> {tla(r["notes"])}, d |-> {tla(r["d"])}, '
+                    f'up |-> {tla(r["up"])}, '
                     f'run |-> {tla(set(r["run"]))}, pend |-> {tla(set(r["pend"]))}, children |-> {r["children"]}, '
                     f'busy |-> {tla(r["busy"])}, '
                     f'dq |-> <<{dq}>>, sq |-> <<{sq}>>]')
@@ -488,7 +514,8 @@ def main():
     seed, steps, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
     faulty = None
     for arg in sys.argv[4:]:
-        if arg in ("--faulty-running-only", "--faulty-reap", "--faulty-no-busy", "--faulty-repeat-notes"):
+        if arg in ("--faulty-running-only", "--faulty-reap", "--faulty-no-busy", "--faulty-repeat-notes",
+                   "--faulty-refusal-reaps", "--faulty-recover-ends"):
             faulty = arg.removeprefix("--faulty-")
         else:
             raise SystemExit(f"wake_walk.py: unknown argument {arg}")

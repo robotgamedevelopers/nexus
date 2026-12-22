@@ -89,6 +89,7 @@ bundle or separately signed program:
 | `nexus-link-relay` (its own program, Linux/WSL2 only) | the Linux program under that name; a link |
 | `Contents/PlugIns/nexus-client-<rev>.bundle` | unchanged: the renderer, loaded into the window's own process (never a process of its own) |
 | the Go helpers in `bin/` (`nexus-roadmap`, `nexus-cairn`, `nexus-reserve`, `nexus-tools`, `nexus-sandbox`, `nexus-secrets`, `nexus-config`, `nexus-sprint`, `nexus-nova`, `nexus-sops`, `nexus-age-keygen`, `nexus-policy`) and `nexus-claude-auth` (a script) | unchanged: plain programs the server and the drivers start on demand, children of the server; becoming verbs of the one program is `t-mh-tools-verbs` |
+| `bin/nexus-nightly` | Optional [nightly service](nightly-install.md) supervised by nexus-server. No driver binding. |
 | the drivers (node, python and the harnesses they start) | unchanged: children of the server |
 
 ## Staging a build of the one program
@@ -103,6 +104,7 @@ bin/nexus-signin-open -> nexus
 bin/nexus-link-relay -> nexus      Linux only
 bin/nexus-roadmap, nexus-cairn, ... the helpers and their .LICENSE files (from the checkout: tools/<dir>/LICENSE); bin/sandbox/ on Linux
 bin/nexus-claude-auth
+bin/nexus-nightly                  operator tool, staged with the server and enabled through services.json
 drivers/, formats                  as before
 drivers/source/                    the checkout's tracked files and NEXUS-SOURCE (setup stages them; docs/house.md)
 ```

@@ -118,7 +118,9 @@
 (* shown is cleared; working, the AI is also told to go on (the server's   *)
 (* prompt, first among the waiting prompts, as a system prompt)           *)
 (* and an idle driver is ended quietly, so that a fresh one resumes the    *)
-(* harness session. A turn that opens settles what is owed.                *)
+(* harness session, unless it keeps its harness's host (agents or busy):   *)
+(* then the prompt goes to it, and what runs there runs on (KeepsWork).    *)
+(* A turn that opens settles what is owed.                                 *)
 (* ForgetRecoveries is the window passing with the AI well: rec goes back  *)
 (* to 0. rcs counts the recoveries of a behaviour (MaxRecovered bounds     *)
 (* them, for TLC); their prompt ids are Recovers. In memory only: a        *)
@@ -239,7 +241,8 @@ Init ==
             agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
             lerr |-> FALSE, thr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
             stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE,
-            sh |-> FALSE, adm |-> FALSE]
+            sh |-> FALSE, adm |-> FALSE, wt |-> 0, quiet |-> FALSE, unans |-> 0, stalled |-> FALSE,
+            hn |-> 0, hage |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -396,6 +399,40 @@ Take(x) ==
          [Fx(x, E("P", 0, p)) EXCEPT !.queue = Tail(@), !.waiting = <<p>>, !.fate[p] = "waiting"]
     ELSE x
 
+\* The stall watch (src/server/turn_stall.h, Drivers::watchStall; rough edge re-f0f12c10, 2026-12-18: Aurora's turn
+\* wedged and the messages sent to her piled up unconsumed for two hours while nexus showed her working). The watch
+\* follows the open turn (wt, the turn it watches: a turn other than it starts the watch again, TurnStall::turn): quiet
+\* is turn_stall_ms passing since its last output or its opening (StallQuiet), unans the messages delivered into it
+\* since (written into it or waiting behind it; the prompt that opened it is not counted), capped at StallMessages
+\* (turn_stall_messages), and any output of the driver's (text, a tool, a turn's end, an error, a child agent's or its
+\* harness's work, a compaction, a limit) clears both (TurnStall::output). stalled is what the server shows (who's
+\* `stalled`, the admin's notice): set at the end of a pass over the session from the watch as it then is (Shown, in
+\* what follows every step and in each step that reads the driver), so it never outlives what made it
+\* (StallTruthful). StallWatch says whether an instance takes it: FALSE here, so the instances before it keep their
+\* state spaces; MCSupervisorStall.cfg turns it on. StallOf is the detector; the witness WSupStallWithoutMessages
+\* puts in one that marks a quiet turn stalled with nothing delivered into it.
+\*
+\* A turn is stalled too when its harness takes in nothing of what is delivered into it, though its driver talks on
+\* (rough edge re-ad3be78a, 2026-12-18: Emma's Antigravity took a session/prompt at 20:44:00Z and never ran it; she
+\* kept working, and 64 messages after it stayed with her driver while nexus showed her working). hn is the messages
+\* delivered into the open turn that its harness has not taken in (Supervisor::held), capped at StallMessages; hage
+\* that the oldest of them has waited turn_stall_ms (StallHeld). Output clears neither: only the harness taking them in
+\* (TakeIn, the driver's queue naming them no more) does, and a turn other than the one watched starts it again. The
+\* witness WSupStallIgnoresHeld puts in the detector before it, silence alone, which StallShown rejects.
+StallWatch == FALSE
+StallMessages == 2
+OutputKinds == {"text", "text-end", "tool", "done", "error", "agents", "busy", "compaction", "limit"}
+Watched(x) == IF x.wt = x.open THEN x
+              ELSE [x EXCEPT !.wt = x.open, !.quiet = FALSE, !.unans = 0, !.hn = 0, !.hage = FALSE]
+StallOf(x) == x.open # 0 /\ ((x.quiet /\ x.unans >= StallMessages) \/ (x.hage /\ x.hn >= StallMessages))
+Shown(x) == IF ~StallWatch THEN x ELSE LET y == Watched(x) IN [y EXCEPT !.stalled = StallOf(y)]
+Heard(x, m) == IF StallWatch /\ m.kind \in OutputKinds THEN [x EXCEPT !.quiet = FALSE, !.unans = 0] ELSE x
+Delivered(x) ==
+    IF StallWatch /\ x.open # 0 /\ x.phase \in {"working", "stopping"}
+    THEN LET y == Watched(x) IN [y EXCEPT !.unans = IF @ < StallMessages THEN @ + 1 ELSE @,
+                                          !.hn = IF @ < StallMessages THEN @ + 1 ELSE @]
+    ELSE x
+
 \* What follows every step. The witnesses break a part through AdvanceAll.
 \* A continuation held: for the person's choice after a model limit (pend), for an account that has not hit its
 \* limit on it (Awaiting), or for a driver configured. Held, nothing follows the step (Supervisor::advance); with a
@@ -403,7 +440,7 @@ Take(x) ==
 Awaiting(x) == x.cont # 0 /\ x.open = 0 /\ ~x.pend /\ x.account \in x.exh
 Held(x) == x.pend \/ Awaiting(x) \/ (x.cont # 0 /\ x.unconf)
 AdvanceAll(Tk(_), Rt(_), Wn(_), x) ==
-    IF Held(x) THEN x ELSE Wn(StartDriver(Rt(IF x.cont = 0 THEN Tk(x) ELSE x)))
+    Shown(IF Held(x) THEN x ELSE Wn(StartDriver(Rt(IF x.cont = 0 THEN Tk(x) ELSE x))))
 AdvanceWith(Tk(_), x) == AdvanceAll(Tk, Retire, WriteNext, x)
 Advance(x) == AdvanceWith(Take, x)
 
@@ -532,9 +569,9 @@ PromptWith(Adv(_)) ==
     /\ UNCHANGED <<restarts, switches>>
     /\ LET p == sent + 1
            x == Fresh
-       IN s' = Adv([Fx(x, E("P", 0, p)) EXCEPT !.waiting = Append(@, p), !.fate[p] = "waiting",
+       IN s' = Adv(Delivered([Fx(x, E("P", 0, p)) EXCEPT !.waiting = Append(@, p), !.fate[p] = "waiting",
                                                 !.blocked = FALSE, !.sh = FALSE,
-                                                !.failed = IF x.blocked THEN 0 ELSE @])
+                                                !.failed = IF x.blocked THEN 0 ELSE @]))
 Prompt == PromptWith(Advance)
 
 \* The person queues prompt p for later, however many are queued (the hub refuses none for that; MaxWaiting only
@@ -586,7 +623,7 @@ Stop == StopWith(Working, CancelStart)
 MessageA(m, Txt(_, _), A(_)) ==
     /\ s.procs > 0 /\ s.phase # "none"
     /\ Keep
-    /\ s' = A(ReceiveWith(Fresh, m, Txt))
+    /\ s' = A(ReceiveWith(Heard(Fresh, m), m, Txt))
 MessageWith(m, Txt(_, _)) == MessageA(m, Txt, Advance)
 Message(m) == MessageWith(m, Gather)
 
@@ -626,9 +663,9 @@ Shutdown ==
     /\ Keep
     /\ s' = LET x == [Fresh EXCEPT !.down = TRUE, !.mark = s.open # 0 \/ OwedWork(s) \/ s.agents \/ s.busy, !.owe = FALSE,
                                    !.owework = FALSE] IN
-            CASE x.phase \in {"none", "ending"} -> x
-              [] x.open # 0                     -> End(x)
-              [] OTHER                          -> QuietEnd(x)
+            Shown(CASE x.phase \in {"none", "ending"} -> x
+                    [] x.open # 0                     -> End(x)
+                    [] OTHER                          -> QuietEnd(x))
 
 \* The server starts again from what is durable. A turn left open is cut; waiting prompts go to a new driver. It reads
 \* its committed AIs list: the AI is in it or out as before, but after a start that held none (known FALSE),
@@ -869,13 +906,17 @@ AddBack == AddBackA(Advance)
 \* the server running, the instance here, the AI in ais.json and a driver configured. The failure shown is cleared.
 \* Working, the AI is also told to go on: the server's prompt for this recovery first among the waiting prompts (unless
 \* the server's prompt is there already), a system prompt that shows nothing, and an idle driver ended quietly, never counted
-\* as a failed start, so that a fresh one resumes the harness session.
+\* as a failed start, so that a fresh one resumes the harness session. An idle driver that keeps its harness's host
+\* (it counts child agents or says busy: the harness refused that one turn and is up, drivers/rpc Failure.turn_only) is
+\* kept, and the prompt is written to it (Advance): ending it would end every sub-agent and background program on that
+\* host (Stella, 2026-12-18; models/RpcWake.tla RecoverWith, its witness WWakeRecoverEnds).
+KeepsWork(y) == y.agents \/ y.busy
 Recovered(x, w) ==
     IF w
     THEN LET r == RecoverOf(x.rcs)
              y == IF x.waiting # <<>> /\ Head(x.waiting) \in ServerPrompts THEN x
                   ELSE PutFirst(x, r)
-         IN IF y.phase = "idle" THEN [QuietEnd(y) EXCEPT !.retiring = TRUE] ELSE y
+         IN IF y.phase = "idle" /\ ~KeepsWork(y) THEN [QuietEnd(y) EXCEPT !.retiring = TRUE] ELSE y
     ELSE x
 Recover ==
     /\ s.owe
@@ -951,6 +992,28 @@ SetHoldWith(ok) ==
     /\ s' = [Fresh EXCEPT !.hold = ~@]
 SetHold == SetHoldWith(HoldChoices = BOOLEAN)
 
+\* turn_stall_ms passes with no output for the open turn (a pass's clock: time is abstract here, as Timeout is).
+StallQuiet ==
+    /\ StallWatch
+    /\ s.open # 0 /\ ~(s.wt = s.open /\ s.quiet)
+    /\ Keep
+    /\ s' = Shown([Watched(Fresh) EXCEPT !.quiet = TRUE])
+
+\* turn_stall_ms passes since the oldest message delivered into the open turn that its harness has not taken in was
+\* written, whatever its driver said meanwhile (rough edge re-ad3be78a).
+StallHeld ==
+    /\ StallWatch
+    /\ s.open # 0 /\ s.wt = s.open /\ s.hn > 0 /\ ~s.hage
+    /\ Keep
+    /\ s' = Shown([Fresh EXCEPT !.hage = TRUE])
+
+\* The harness takes in what was delivered into the open turn: its driver's queue names it no more (Supervisor::taken).
+TakeIn ==
+    /\ StallWatch
+    /\ s.open # 0 /\ s.wt = s.open /\ s.hn > 0
+    /\ Keep
+    /\ s' = Shown([Fresh EXCEPT !.hn = 0, !.hage = FALSE])
+
 \* Every step but the change of limit, with Rf and Ab for the removal and the return: the removal's witness gives its
 \* own removal through this.
 NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
@@ -979,6 +1042,9 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ HiddenWork
     \/ SetHold
     \/ AdminStart
+    \/ StallQuiet
+    \/ StallHeld
+    \/ TakeIn
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==
@@ -1074,9 +1140,20 @@ TypeOK ==
     /\ s.reports \in BOOLEAN /\ s.hold \in BOOLEAN /\ s.hidden \in BOOLEAN
     /\ s.hidden => s.procs = 1 /\ ~s.reports
     /\ s.sh \in BOOLEAN /\ s.adm \in BOOLEAN
+    /\ s.wt \in Nat /\ s.quiet \in BOOLEAN /\ s.unans \in 0 .. StallMessages /\ s.stalled \in BOOLEAN
+    /\ s.hn \in 0 .. StallMessages /\ s.hage \in BOOLEAN /\ (s.hage => s.hn > 0)
 
 \* Starting is held for a sign-in only while it is held (sh: Supervisor::signInHeld).
 SignInHeldIsHeld == s.sh => s.blocked
+
+\* A turn shown stalled is open, has shown no output for turn_stall_ms, and has StallMessages or more messages
+\* delivered into it since, none answered (src/server/turn_stall.h; rough edge re-f0f12c10); or its harness has taken in
+\* none of StallMessages or more delivered into it, the oldest for turn_stall_ms, whatever its driver said (re-ad3be78a).
+StallSo == s.open # 0 /\ s.wt = s.open /\ ((s.quiet /\ s.unans >= StallMessages) \/ (s.hage /\ s.hn >= StallMessages))
+StallTruthful == s.stalled => StallSo
+\* And it is shown once it is so, at the end of the step that made it so: a driver that talks on while its harness
+\* takes in nothing is shown stalled too (WSupStallIgnoresHeld).
+StallShown == StallWatch /\ StallSo => s.stalled
 
 \* An admin's start never passes a hold for a sign-in, which is the person's alone (AGENTS.md rule 5); and no driver
 \* starts while one holds but by the person's own act (a prompt, a queued prompt, a sign-in) or the server's restart:

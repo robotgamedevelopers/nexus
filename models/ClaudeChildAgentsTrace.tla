@@ -17,10 +17,12 @@
 EXTENDS Naturals, Sequences, TLC, ClaudeChildAgentsTraceData
 
 VARIABLES turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, wrote, dq, sCount, sBusy,
-          sOpen, up, i
+          sOpen, up, inner, kin, i
 
+\* The walk runs no workflow (its agents are checked by the driver's unit test, test/unit/driver.test.ts).
 D == INSTANCE ClaudeChildAgents WITH Agents <- TraceAgents, Shells <- TraceShells, Ambient <- TraceAmbient,
-                                     MaxRun <- TraceMaxRun, MaxWork <- TraceMaxWork, MaxLate <- TraceMaxLate
+                                     MaxRun <- TraceMaxRun, MaxWork <- TraceMaxWork, MaxLate <- TraceMaxLate,
+                                     Workflows <- {}, MaxInner <- 0
 
 ASSUME Len(Trace) >= 1
 
@@ -47,7 +49,7 @@ TraceMatches == i > 1 => LET r == Trace[i - 1] IN
     known = r.known /\ queued = r.queued /\ reported = r.reported /\ dbusy = r.busy /\ wrote = r.wrote
 
 traceVars == <<turn, nexus, prompt, pend, live, bg, run, work, late, known, queued, reported, dbusy, wrote, dq, sCount,
-               sBusy, sOpen, up, i>>
+               sBusy, sOpen, up, inner, kin, i>>
 
 TraceInit == D!Init /\ i = 1
 

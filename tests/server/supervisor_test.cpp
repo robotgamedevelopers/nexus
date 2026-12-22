@@ -487,6 +487,54 @@ bool hasArgs(const Output& o, const std::vector<std::string>& args) {
     return false;
 }
 
+// A signal nexus did not send (2026-12-18: an admin AI's `pkill -f git-mas.tailbd3740.ts.net` matched the --git-host
+// flags on every walled driver's command line and ended four AIs' drivers three minutes before a deploy, which was
+// blamed): the failure line and the why `who` gives say a process outside nexus sent it, never "by itself". The same
+// signal while nexus ends the driver (Phase::Ending: it sends SIGTERM then SIGKILL itself) is nexus's own; an exit
+// with a status is still the driver's own. Plant: make `outside` false in Supervisor::exited and the first block fails.
+bool noticeHas(const Output& o, const std::string& part);
+
+void testOutsideSignal() {
+    {
+        Config c = config();
+        c.maxRecoveries = 0;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        o = s.exited("was ended by signal 15 (Terminated: 15)", kStart + 2);
+        CHECK(s.lastEnd().exit == "was ended by signal 15 (Terminated: 15)");
+        CHECK(s.lastEnd().why == kOutsideSignalWhy);
+        CHECK(s.lastEnd().why.find("by itself") == std::string::npos);
+        CHECK(noticeHas(o, "'s driver was ended by signal 15 (Terminated: 15), a signal nexus did not send: a process "
+                           "outside nexus ended it"));
+    }
+    {
+        // Nexus ending it (the server stops): its own SIGTERM, said as nexus's.
+        Output o;
+        Supervisor s(config(), {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.shutdown(kStart + 2);
+        CHECK(s.phase() == Phase::Ending);
+        o = s.exited("was ended by signal 15 (Terminated: 15)", kStart + 3);
+        CHECK(s.lastEnd().why.find("did not send") == std::string::npos);
+        CHECK(!noticeHas(o, "did not send"));
+    }
+    {
+        // An exit with a status: the driver's own, as before.
+        Config c = config();
+        c.maxRecoveries = 0;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        o = s.exited("exited with status 1", kStart + 2);
+        CHECK(s.lastEnd().why.find("by itself") != std::string::npos);
+        CHECK(!noticeHas(o, "did not send"));
+    }
+}
+
 // A session held for want of a credential starts its driver for the prompt waiting the moment the login arrives,
 // without a restart or another prompt; so does one held by failed starts, from a count of 0. One not held is left as
 // it is.
@@ -2602,18 +2650,25 @@ void testServerStops() {
     }
 }
 
-// A recovery wrote the prompt to go on and ended the idle driver, and the server stopped before the driver exited,
-// with child agents still running, so the working mark was kept: the next server tells the AI to go on once, not twice
-// (Supervisor.tla OneResumeAtATime).
+// A recovery wrote the prompt to go on, and the server stopped before the AI answered it, the working mark kept: the
+// next server tells the AI to go on once, not twice (Supervisor.tla OneResumeAtATime). With child agents still running
+// the recovery keeps the driver and writes the prompt to it (testRecoverKeepsHost); with none it ends the idle driver,
+// and a server that stops before that driver exits holds the prompt waiting.
 void testRecoverThenRestart() {
     Supervisor s = recovering();
     s.message(ChildAgents{1}, kStart + 2);
     harnessFails(s, kStart + 3);
     s.tick(kStart + 13);
-    CHECK(s.phase() == Phase::Ending && s.state().working);
-    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    CHECK(s.phase() == Phase::Working && s.state().working && s.state().openTurn == 2);
     Supervisor r = make(committed(s));
     CHECK(r.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !r.state().working);
+
+    Supervisor e = recovering();
+    harnessFails(e, kStart + 3);
+    e.tick(kStart + 13);
+    CHECK(e.phase() == Phase::Ending && e.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    Supervisor f = make(committed(e));
+    CHECK(f.state().waiting == std::vector<std::string>{kInterruptedPrompt} && !f.state().working);
 }
 
 // The policy's limits (policy/limits.h server_limits) adopted by a running supervisor: the next failure's recovery is at
@@ -2627,6 +2682,46 @@ void testRecoverLimitsAdopted() {
     off.adopt(Timing{}, kMaxFailedStarts, 0, 1000, {50});
     harnessFails(off, kStart + 2);
     CHECK(!off.owed() && !off.recoveryDue());
+}
+
+// A turn its harness refused alone (Stella, 2026-12-18: OpenAI's cyber_policy refusing a Codex turn, 7 times in a
+// day), its driver keeping the harness's host with the sub-agents and background programs on it (busy before the done,
+// drivers/rpc Failure.turn_only): the recovery tells the AI to go on through that same driver, never ending it, so
+// nothing the AI started ends (models/RpcWake.tla RecoverWith, witness WWakeRecoverEnds). A driver that keeps nothing
+// is ended to recover as before (testRecover).
+void testRecoverKeepsHost() {
+    std::vector<std::string> told;
+    Config c = config();
+    c.maxRecoveries = 2;
+    c.interrupted = [&told](const std::string& why) { told.push_back(why); };
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("build it", kStart);
+    s.message(Hello{1, "h"}, kStart + 1);
+    s.message(Session{"h-1"}, kStart + 1);
+    s.message(ChildAgents{60}, kStart + 2);
+    s.message(Error{"Codex did not complete the turn: status failed; OpenAI's cybersecurity check refused it.", "", 1,
+        ErrorCode::Harness}, kStart + 3);
+    s.message(Busy{true}, kStart + 3);
+    o = s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 3);
+    CHECK(s.phase() == Phase::Idle && s.turnErrored() && s.owed() && s.owedWork());
+    CHECK(o.commands.empty());
+    CHECK(s.recoveryDue() == kStart + 13);
+    // At its time: the go-on prompt is written to the driver that is up, as turn 2; nothing is closed or started.
+    o = s.tick(kStart + 13);
+    CHECK(sends(o, 2, kInterruptedPrompt));
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Write});
+    CHECK(s.phase() == Phase::Working && !s.retiring() && !s.owed() && s.recoveries() == 1);
+    CHECK(told.size() == 1 && contains(told[0], "did not complete the turn") &&
+          contains(told[0], "nexus ended none of them") && !contains(told[0], "started your driver again"));
+    o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 14);
+    CHECK(o.commands.empty() && s.phase() == Phase::Idle && !s.turnErrored());
+
+    // The same refusal on a driver that kept nothing (no agents, not busy): ended to recover, as testRecover says.
+    Supervisor r = recovering();
+    harnessFails(r, kStart + 2);
+    o = r.tick(kStart + 12);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::CloseInput} && r.phase() == Phase::Ending && r.retiring());
 }
 
 // Why the AI is told to go on (rough edge 9, 2026-12-08: after a 401 auth expiry and after a driver's failure the next
@@ -2950,6 +3045,29 @@ void testAccountVerificationNotRecovered() {
     CHECK(o.effects.empty() && o.commands.empty() && !s.owed());
     o = s.prompt("verified, go on", kStart + 100'001);
     CHECK(sends(o, open + 1, "verified, go on"));
+}
+
+// The red goes when the AI works again (Stella, 2026-12-18: turns OpenAI's cybersecurity check refused, each a harness
+// error recovered as any; Glenn saw the red pip): red while the last turn ended in its error, the recoveries spent or
+// not; not red once a turn opens again; and idle, with no cause given, once that turn answers.
+void testRedClearsOnAnswer() {
+    Supervisor r = recovering();
+    harnessFails(r, kStart + 2);
+    CHECK(r.turnErrored() && r.shownActivity() == sync::Activity::Down && !r.downWhy().empty());
+    r.tick(kStart + 12);
+    r.exited("exited with status 0", kStart + 13);
+    r.message(Hello{1, "h"}, kStart + 14);
+    harnessFails(r, kStart + 15);
+    r.tick(kStart + 45);
+    r.exited("exited with status 0", kStart + 46);
+    r.message(Hello{1, "h"}, kStart + 47);
+    harnessFails(r, kStart + 48);
+    CHECK(!r.owed() && r.turnErrored() && r.shownActivity() == sync::Activity::Down);
+    Output o = r.prompt("go on", kStart + 5001);
+    CHECK(sends(o, 4, "go on") && !r.turnErrored() && r.shownActivity() == sync::Activity::Busy);
+    r.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5002);
+    CHECK(!r.turnErrored() && r.activity() == sync::Activity::Idle && r.shownActivity() == sync::Activity::Idle);
+    CHECK(r.downWhy().empty());
 }
 
 void testRecoverAcrossRestart() {
@@ -5287,6 +5405,7 @@ const Group kGroups[] = {
     {"interrupted", testInterrupted},
     {"recover", testRecover},
     {"recover_says_why", testRecoverSaysWhy},
+    {"recover_keeps_host", testRecoverKeepsHost},
     {"recover_limits", testRecoverLimitsAdopted},
     {"recover_ending_restart", testRecoverThenRestart},
     {"system_prompts", testSystemPrompts},
@@ -5294,6 +5413,7 @@ const Group kGroups[] = {
     {"recover_restart", testRecoverAcrossRestart},
     {"throttle_not_recovered", testThrottleNotRecovered},
     {"account_verification_not_recovered", testAccountVerificationNotRecovered},
+    {"red_clears_on_answer", testRedClearsOnAnswer},
     {"throttle_held", testThrottleHeld},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
@@ -5329,6 +5449,7 @@ const Group kGroups[] = {
     {"stale_kept", testStaleKept},
     {"signin", testSignIn},
     {"admin_start", testAdminStart},
+    {"outside_signal", testOutsideSignal},
     {"steering", testSteering},
     {"bus_backlog", testBusBacklog},
     {"coming_back", testComingBack},

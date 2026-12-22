@@ -3081,7 +3081,8 @@ void plainLeftRightAreNotTheMenus() {
 // held: rowan, stella (three sessions each) and a terminal. Command-Down opens rowan's menu; Command-Right selects
 // stella and the menu is under stella in the frame of the press, stella's shown session lit, the tab cue alone, rowan's
 // session as it was; Command-Right onto the terminal: no menu; Command-Left back to stella: the menu again (it lasts
-// while Command is held); a held repeat of Command-Left carries it to rowan; Command-2 (a tab by number) to stella:
+// while Command is held); a held repeat of Command-Left moves nothing (Glenn, 2026-12-17: "one press per change"), and a
+// second press carries it to rowan; Command-2 (a tab by number) to stella:
 // the menu again. Still for 60 frames, the strip unmoved. Escape closes it there, on stella. Command let go: Command-Left
 // selects rowan with no menu. Plants: close the menu on a step and open none (followSessionMenu does nothing); forget
 // following on the terminal (tabStep: following_ = on && toAI); light the top row (tabStep: hovered_ = 0); open the menu
@@ -3128,7 +3129,9 @@ void commandTabKeysCarryTheMenu() {
     CHECK(w.model.active() == terminal && !w.menuShows() && !w.view.sessionMenu.gesture.open());
     w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
     CHECK(under(stella));
-    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft, true);       // a held key's repeat
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft, true);       // a held key's repeat: no step
+    CHECK(under(stella));
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
     CHECK(under(rowan));
     w.held(PrAppKey('2'), PrAppKeyCode_Digit2);
     CHECK(under(stella));

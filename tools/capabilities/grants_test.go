@@ -96,3 +96,61 @@ func TestRefusalCases(t *testing.T) {
 		}
 	}
 }
+
+// grantsFile writes tool-grants in a directory of its own as the server keeps it (this login's, 0600).
+func grantsFile(t *testing.T, text string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tool-grants"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// secrets.exec hands every name; secrets.exec-name.NAME lines hand exactly theirs, decided from tool-grants alone.
+func TestSecretsRefusalScopesByName(t *testing.T) {
+	t.Parallel()
+	scoped := grantsFile(t, "stella secrets.exec-name.AWS_ACCESS_KEY_ID\nstella secrets.exec-name.AWS_SECRET_ACCESS_KEY\n"+
+		"stella secrets.exec.minimax-m4-probe\nemma secrets.exec\nemma secrets.exec-name.ONLY_THIS\n")
+	for _, c := range []struct {
+		name, ai string
+		names    []string
+		refused  string // "" allowed; else the capability the refusal names
+	}{
+		{"both scoped names", "stella", []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}, ""},
+		{"one scoped name", "stella", []string{"AWS_SECRET_ACCESS_KEY"}, ""},
+		{"an extra name", "stella", []string{"GH_GATE_TOKEN"}, "secrets.exec-name.GH_GATE_TOKEN"},
+		{"mixed: the name outside is named", "stella", []string{"AWS_ACCESS_KEY_ID", "TAILSCALE_API_KEY", "AWS_SECRET_ACCESS_KEY"}, "secrets.exec-name.TAILSCALE_API_KEY"},
+		{"a name that cannot be one", "stella", []string{"AWS_ACCESS_KEY_ID", "A-B"}, "secrets.exec"},
+		{"the whole grant", "emma", []string{"ANYTHING", "ONLY_THIS"}, ""},
+		{"no grant at all", "johnny", []string{"AWS_ACCESS_KEY_ID"}, "secrets.exec"},
+		{"a named job's grant is no name's", "stella", []string{"minimax-m4-probe"}, "secrets.exec"},
+	} {
+		err := SecretsRefusal(scoped, c.ai, c.names)
+		if c.refused == "" {
+			if err != nil {
+				t.Errorf("%s: refused: %v", c.name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: allowed", c.name)
+			continue
+		}
+		if want := Refusal(scoped, c.ai, c.refused).Error(); err.Error() != want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, err, want)
+		}
+	}
+	// A name line grants neither the whole capability nor a named job, and a job's line no name.
+	if Granted(scoped, "stella", SecretsExec) || Granted(scoped, "stella", "secrets.exec.AWS_ACCESS_KEY_ID") {
+		t.Error("a name line granted more than its name")
+	}
+	if !Granted(scoped, "stella", "secrets.exec.minimax-m4-probe") {
+		t.Error("the named job's grant was lost")
+	}
+	// One malformed line grants nothing, names included, as for every capability.
+	broken := grantsFile(t, "stella secrets.exec-name.AWS_ACCESS_KEY_ID\nnot a grant line\n")
+	if err := SecretsRefusal(broken, "stella", []string{"AWS_ACCESS_KEY_ID"}); err == nil {
+		t.Error("a malformed tool-grants granted a name")
+	}
+}

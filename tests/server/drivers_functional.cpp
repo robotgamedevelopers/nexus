@@ -370,7 +370,7 @@ void normal(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.sup().alive());
 }
 
-// Closing a session (sync/hub.h, models/SessionLife.tla): refused while a turn runs in it; once it is idle, closed
+// Closing a session (sync/hub.h, models/SessionLife.tla): closed mid-turn
 // with its driver alive, the driver is ended and collected, nothing more is committed to it (the store refuses every
 // step to a closed session, and the drivers drop what its ending driver reports), and the server keeps serving.
 void closed(Server& s, const std::string& dir, const std::string& fake) {
@@ -380,13 +380,6 @@ void closed(Server& s, const std::string& dir, const std::string& fake) {
     s.send("go");
     CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
     std::string why;
-    CHECK(!s.hub->apply(s.action(sync::ActionKind::Close, ""), &why));
-    CHECK(why.find("was not closed") != std::string::npos && !s.store.closed(kAda));
-    CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
-    // The stop ends the driver once the turn is done (the blank slate); the next prompt starts one, which stays up.
-    CHECK(s.serveUntil([&] { return none(s); }, 10));
-    s.send("again");
-    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
     CHECK(s.sup().alive());
     const pid_t driver = s.drivers->pid(kAda);
     CHECK(driver > 0);

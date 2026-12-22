@@ -34,13 +34,23 @@ from typing import Any, Awaitable, Callable
 
 from . import grok_account, served
 from .account_runtime import acp_session_params, mcp_spec, process_env, walled
+from .worker_types import DEFAULT_EFFORT
 
 TOOL_NAME = "nexus_child_batch"
+_EFFORT = re.compile(r"[a-z]{1,16}\Z")
 SUPPORTED_DEPTH = 1
 MAX_BATCH_TASKS = 256
 MAX_RESULT_CHARS = 8000
 DEFAULT_WAIT_SECONDS = 30.0
-DEFAULT_TASK_TIMEOUT_SECONDS = 900.0
+# A worker runs until its turn ends: no deadline (Glenn: timeouts are never failures, and frontier work has no time
+# limit). The 900 s default this replaced cut 24 of Johnny's 40 workers off mid-work on 2026-12-17 and reported each as
+# "worker failed: " with nothing after it (asyncio's TimeoutError has no text).
+DEFAULT_TASK_TIMEOUT_SECONDS: float | None = None
+# A worker's turn is its task's result only when Grok ended it itself (stopReason end_turn). Any other stop (Grok
+# cancels a worker's whole turn over one refused call) refuses the task with WORKER_STOPPED and what ended it
+# (models/GrokChildBatch.tla ChildEnd; Johnny, 2026-12-17: 56 of 66 tasks "finished" in 20-45 s with only "First I'll
+# read the sources" as their result, each turn cancelled over a refused project_shell call).
+WORKER_STOPPED = "grok worker stopped"
 
 STATES = frozenset({"queued", "working", "waiting", "finished", "refused", "cancelled"})
 ACTIVE_STATES = frozenset({"working", "waiting"})
@@ -104,6 +114,9 @@ class BatchTask:
     prompt: str
     placement: str = "local"
     model: str = ""
+    # The effort the worker runs at (session/set_config_option reasoning_effort); "" is its type's, medium
+    # (grok_account.WORKER: the owner, 2026-12-18, children at any effort, medium by default).
+    effort: str = ""
     state: str = "queued"
     reason: str = ""
     next_step: str = ""
@@ -160,7 +173,7 @@ class GrokBatchState:
         return [t.label or t.id for t in self.active_tasks()]
 
     def active_runs(self) -> list[tuple[str, str]]:
-        return [(t.model, "") for t in self.active_tasks()]
+        return [(t.model, t.effort or DEFAULT_EFFORT) for t in self.active_tasks()]
 
     def counts(self, *, batch_id: str | None = None) -> dict[str, int]:
         out = {s: 0 for s in ("queued", "working", "waiting", "finished", "refused", "cancelled")}
@@ -247,6 +260,8 @@ class GrokBatchState:
             placement_s = placement.strip()[:64] if isinstance(placement, str) and placement.strip() else "local"
             model = item.get("model")
             model_s = model.strip()[:80] if isinstance(model, str) and model.strip() else default_model
+            effort = item.get("effort")
+            effort_s = effort.strip() if isinstance(effort, str) else ""
 
             if tid in self.tasks:
                 existing = self.tasks[tid]
@@ -266,6 +281,25 @@ class GrokBatchState:
                 self.tasks[refused.id] = refused
                 self.order.append(refused.id)
                 submitted.append(refused)
+                continue
+
+            if effort_s and not _EFFORT.fullmatch(effort_s):
+                t = BatchTask(
+                    id=tid,
+                    batch_id=batch_id,
+                    label=label_s,
+                    prompt="",
+                    placement=placement_s,
+                    model=model_s,
+                    state="refused",
+                    reason=f"effort {effort_s[:16]!r} is not an effort level",
+                    next_step="give an effort the model offers (low, medium, high, ...), or none for medium",
+                    created_at=now,
+                    finished_at=now,
+                )
+                self.tasks[tid] = t
+                self.order.append(tid)
+                submitted.append(t)
                 continue
 
             if not isinstance(prompt, str) or not prompt.strip():
@@ -294,6 +328,7 @@ class GrokBatchState:
                 prompt=prompt.strip(),
                 placement=placement_s,
                 model=model_s,
+                effort=effort_s,
                 state="queued",
                 reason="queued for dispatch",
                 next_step="automatic refill will start it when a slot opens",
@@ -426,7 +461,7 @@ class GrokBatchState:
             "tasks": [
                 {
                     "id": t.id, "batch_id": t.batch_id, "label": t.label, "placement": t.placement, "model": t.model,
-                    "state": t.state, "reason": t.reason, "next_step": t.next_step, "result": t.result,
+                    "effort": t.effort, "state": t.state, "reason": t.reason, "next_step": t.next_step, "result": t.result,
                     "created_at": t.created_at, "started_at": t.started_at, "finished_at": t.finished_at,
                 }
                 for t in (self.tasks[tid] for tid in self.order)
@@ -454,7 +489,8 @@ class GrokBatchState:
         for item in record["tasks"]:
             t = BatchTask(
                 id=item["id"], batch_id=item["batch_id"], label=item["label"], prompt="", placement=item["placement"],
-                model=item["model"], state=item["state"], reason=item["reason"], next_step=item["next_step"],
+                model=item["model"], effort=item["effort"] if isinstance(item.get("effort"), str) else "",
+                state=item["state"], reason=item["reason"], next_step=item["next_step"],
                 result=item["result"], created_at=moved(item["created_at"]), started_at=moved(item["started_at"]),
                 finished_at=moved(item["finished_at"]),
             )
@@ -753,6 +789,35 @@ def end_orphaned_workers(home: Path) -> int:
     return ended
 
 
+def refused_tool(params: dict[str, Any], outcome: dict[str, Any]) -> str | None:
+    """The name of the call a permission outcome refused (use_tool's tool_name, else the tool's), None if allowed."""
+    options = {o.get("optionId"): o.get("kind") for o in params.get("options") or [] if isinstance(o, dict)}
+    if outcome.get("outcome") == "selected" and options.get(outcome.get("optionId")) == "allow_once":
+        return None
+    call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+    raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+    meta = call.get("_meta") if isinstance(call.get("_meta"), dict) else {}
+    tool = meta.get("x.ai/tool") if isinstance(meta.get("x.ai/tool"), dict) else {}
+    name = raw.get("tool_name") or call.get("name") or tool.get("name") or call.get("title") or "an unnamed tool"
+    return re.sub(r"\s+", " ", str(name))[:120]
+
+
+def served_now(served: set[str] | frozenset[str] | Callable[[], set[str]]) -> set[str]:
+    """The tools a worker starting now may call: a bound callable's answer now, else the bound set."""
+    return set(served() if callable(served) else served)
+
+
+def stopped_reason(stop: Any, ran: int, refused: list[str], said: str) -> str:
+    """Why a worker whose turn Grok ended other than end_turn is refused: the stop, the tool calls it ran, those nexus
+    refused it, and its last words."""
+    parts = [f"{WORKER_STOPPED}: {stop if isinstance(stop, str) else 'no stopReason'} after {ran} tool call(s) ran"]
+    if refused:
+        parts.append(f"nexus refused {', '.join(dict.fromkeys(refused))}")
+    if said:
+        parts.append(f"its last words: {said[-300:]}")
+    return "; ".join(parts)
+
+
 async def _run_grok_worker_acp(
     task: BatchTask,
     *,
@@ -762,7 +827,7 @@ async def _run_grok_worker_acp(
     project_socket: str | None,
     served_tools: set[str],
     model: str | None,
-    timeout_seconds: float,
+    timeout_seconds: float | None,
     on_waiting: Callable[[str, str], None] | None = None,
     mcp: dict[str, Any] | None = None,
     dial_fd: int | None = None,
@@ -793,6 +858,9 @@ async def _run_grok_worker_acp(
     pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
     chunks: list[str] = []
     child_sid: str | None = None
+    # The tool calls the worker ran to completion, and the calls the driver refused it, by name.
+    ran = 0
+    refused: list[str] = []
 
     def send(msg: dict[str, Any]) -> None:
         assert proc.stdin is not None
@@ -809,6 +877,7 @@ async def _run_grok_worker_acp(
         return await fut
 
     async def reader() -> None:
+        nonlocal ran
         assert proc.stdout is not None
         while True:
             raw = await proc.stdout.readline()
@@ -833,6 +902,9 @@ async def _run_grok_worker_acp(
             if method == "session/request_permission" and mid is not None:
                 params = msg.get("params") or {}
                 outcome = project_tools.permission(params, child_sid, served_tools)
+                found = refused_tool(params, outcome)
+                if found:
+                    refused.append(found)
                 send({"jsonrpc": "2.0", "id": mid, "result": {"outcome": outcome}})
                 await proc.stdin.drain()  # type: ignore[union-attr]
                 continue
@@ -846,6 +918,8 @@ async def _run_grok_worker_acp(
                 elif kind == "tool_call" and on_waiting is not None:
                     title = update.get("title") or update.get("name") or "tool call"
                     on_waiting(task.id, f"running {title}")
+                elif kind == "tool_call_update" and update.get("status") == "completed":
+                    ran += 1
 
         for fut in pending.values():
             if not fut.done():
@@ -872,11 +946,27 @@ async def _run_grok_worker_acp(
                     })
                 except Exception:
                     pass
-            await request("session/prompt", {
+            # The task's own effort; with none, its profile's (grok_account.WORKER: medium). Grok 1.0.88's live option
+            # reasoning_effort "applies effort to the current model without changing the model".
+            if task.effort:
+                try:
+                    await request("session/set_config_option", {
+                        "sessionId": child_sid,
+                        "configId": "reasoning_effort",
+                        "value": task.effort,
+                    })
+                except Exception as err:
+                    print(f"nexus-rpc-driver: grok batch: task {task.id}: effort {task.effort} not set, it runs at its"
+                          f" type's (medium): {err}", file=sys.stderr, flush=True)
+            answer = await request("session/prompt", {
                 "sessionId": child_sid,
                 "prompt": [{"type": "text", "text": task.prompt}],
             })
-            return "".join(chunks).strip()
+            said = "".join(chunks).strip()
+            stop = answer.get("stopReason") if isinstance(answer, dict) else None
+            if stop != "end_turn":
+                raise RuntimeError(stopped_reason(stop, ran, refused, said))
+            return said
 
         return await asyncio.wait_for(drive(), timeout=timeout_seconds)
     except asyncio.CancelledError:
@@ -939,12 +1029,14 @@ class GrokBatchRunner:
         home: Path,
         cwd: str,
         project_socket: str | None,
-        served_tools: set[str],
+        served_tools: set[str] | Callable[[], set[str]],
         model: str | None = None,
-        timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = DEFAULT_TASK_TIMEOUT_SECONDS,
         mcp: dict[str, Any] | None = None,
         dial_fd: int | None = None,
     ) -> None:
+        """`served_tools` may be a callable, read as each worker starts (driver.Turn.run binds one: the tools served
+        when the worker runs, never a set read before the host's project was known; 2026-12-17)."""
         self._context = {
             "binary": binary,
             "home": home,
@@ -952,7 +1044,7 @@ class GrokBatchRunner:
             "project_socket": project_socket,
             "mcp": mcp,
             "dial_fd": dial_fd,
-            "served_tools": set(served_tools),
+            "served_tools": served_tools if callable(served_tools) else frozenset(served_tools),
             "model": model or "",
             "timeout_seconds": timeout_seconds,
         }
@@ -1025,13 +1117,19 @@ class GrokBatchRunner:
             except Exception:
                 pass
 
-    def _launch_promoted(self, promoted: list[BatchTask]) -> None:
+    def _launch_promoted(self, promoted: list[BatchTask], *, notify: bool = True) -> None:
         for task in promoted:
             if task.id in self._jobs:
                 continue
             self._jobs[task.id] = asyncio.create_task(self._run_one(task))
-        if promoted:
+        if promoted and notify:
             self._notify()
+
+    def update_native_running(self, count: int) -> None:
+        previous_capacity = self.state.effective_capacity()
+        self.state.set_native_running(count)
+        if self.state.queue and self.state.effective_capacity() > previous_capacity:
+            self._launch_promoted(self.state.refill())
 
     def _launch_unstarted(self) -> None:
         """A cancel's refill (GrokBatchState.cancel) starts queued tasks in the state: their children start here, so no
@@ -1052,7 +1150,7 @@ class GrokBatchRunner:
                     home=ctx["home"],
                     cwd=ctx["cwd"],
                     project_socket=ctx["project_socket"],
-                    served_tools=ctx["served_tools"],
+                    served_tools=served_now(ctx["served_tools"]),
                     model=ctx.get("model"),
                     timeout_seconds=ctx.get("timeout_seconds", DEFAULT_TASK_TIMEOUT_SECONDS),
                     on_waiting=self._waiting,
@@ -1060,19 +1158,24 @@ class GrokBatchRunner:
                     dial_fd=ctx.get("dial_fd"),
                 )
             next_up = self.state.complete(task.id, output)
-            self._launch_promoted(next_up)
+            self._launch_promoted(next_up, notify=False)
         except asyncio.CancelledError:
             if task.state not in TERMINAL_STATES:
                 self.state.cancel(task_id=task.id, reason="cancelled")
                 self._launch_unstarted()
         except Exception as exc:
+            limit = (self._context or {}).get("timeout_seconds") if self._executor is None else None
+            timed_out = isinstance(exc, (asyncio.TimeoutError, TimeoutError))
+            why = (f"worker timed out after {limit:g} s (the limit set for each worker), not a failure of its work"
+                   if timed_out and limit else f"worker failed: {str(exc) or type(exc).__name__}")
             next_up = self.state.refuse(
                 task.id,
-                f"worker failed: {exc}",
+                why,
                 "inspect the error, check nexus_health, and resubmit with a new id if needed",
             )
-            self._launch_promoted(next_up)
+            self._launch_promoted(next_up, notify=False)
         finally:
+            # Commit the result and any refill together before the new jobs run.
             self._jobs.pop(task.id, None)
             self._notify()
 

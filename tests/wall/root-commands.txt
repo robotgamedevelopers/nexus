@@ -73,3 +73,23 @@ allow	AI	cat <<'EOF' > notes.txt
 allow	AI	go build -o /tmp/bin/x ./cmd/x
 allow	AI	ls ~/NexusWorkspaces/ai
 allow	AI	ls /home/person/NexusWorkspaces/ai/work
+allow	AI	awk '/error.*/ {print}' build.log
+allow	AI	awk '/[0-9]+/ {n++} END {print n}' file
+allow	AI	awk '/./' file
+allow	AI	awk -F: -v OFS=/ '/^#/ {next} {print $1}' file
+allow	AI	gawk '/^\/Users/ {print}' file
+allow	AI	sed '/^$/d' file
+allow	AI	sed -n '/start/,/end/p' file
+allow	AI	sed -E 's/[0-9]+/N/g' file
+refuse	AI	awk '{print}' /
+refuse	AI	awk -f prog.awk /Users
+refuse	AI	sed -e 's/a/b/' /
+refuse	AI	awk -- '/x/' ~
+refuse	AI	sed --expression='s/a/b/' /
+refuse	AI	awk --file=prog.awk /
+refuse	AI	gawk --source='/x/' /
+refuse	AI	sed -n -e p /Volumes
+allow	AI	sed --expression='/^ *$/d' file
+allow	AI	awk --field-separator=/ '/x*/' file
+allow	AI	gawk -e '/[0-9]+/' file
+allow	AI	sed -ne '/x*/p' file

@@ -70,6 +70,29 @@ test -f ~/.nexus/client/policy.bundle.json && build/nexus-policy apply client po
 A host without a bundle already uses the new build's packaged rules. Then check that `nexus-server status` and the
 client's start print no `WARNING:` line.
 
+### Changing policy imports
+
+Starlark reuses heap chunks between modules on the same compiler thread. Reordering
+`load` statements can change the largest allocation counted during a compile, even
+when the policy answers stay the same. The native tests check the shipped import
+order and measure the peak for the complete client and server bundles.
+
+1. Combine the pending policy edits, including any new modules, before measuring.
+2. Run the memory test first. Read both byte counts and confirm that repeated
+   compiles stay below 512 KiB. The evaluator's heap limit remains 2 MiB.
+3. Review any changed imports in `shipped_policy_load_order` in
+   `policy/native/src/lib.rs`. Update its expected order only after measuring
+   the exact order you intend to ship. Run the full native suite.
+
+```sh
+cargo test --release --locked --lib --manifest-path policy/native/Cargo.toml a_compile_counts_its_own_memory -- --nocapture
+cargo test --release --locked --lib --manifest-path policy/native/Cargo.toml
+```
+
+The import check runs only on sources packaged at build time. It neither restricts
+the order in an applied bundle nor guarantees memory headroom for a custom fork.
+Measure a fork with its own rules in the source tree before applying them.
+
 ## Start with the keyboard-driven client
 
 Copy `policy/rules/` into your own profile directory. Use
@@ -255,8 +278,8 @@ pair. Not supported on iOS yet, where it says so.
 
 The fork can return `prompt_command` for a draft that should bypass the account reminder.
 
-`repeating_keys` lists the chords whose bindings run again at each repeat of a held key (by default the tab-switching
-chords; Command-Up/Down, which open the session menu and move its light, run once per press); every other binding runs once per press (`docs/ui-configuration.md`).
+`repeating_keys` lists the chords whose bindings run again at each repeat of a held key (by default none: tab switching
+included, every binding runs once per press; `docs/ui-configuration.md`).
 
 `session_menu_passes` lists the window actions whose bindings still run while the session menu is open, closing it (by
 default `new_session`, `archive_session` and `select_tab`); the open menu takes every other key and does nothing with it.
@@ -397,7 +420,7 @@ Nothing nexus starts may read or write the home directory beyond this list:
 |---|---|
 | nexus-server's own wall | the AIs' work root (`process_wall.work_roots` in `config.json`, `~/NexusWorkspaces` by default), each AI's own directory on this machine (the drivers file's `ai` rows and `ais.json` instances), the temporary directories (TMPDIR as given and resolved, its parent `/private/var/folders/<a>/<b>`, `/tmp`, `/private/tmp`) |
 | what one AI writes | its own directory (`--cwd`), its own temporary directory (`policy::aiTemp`, below), and the extra directories `ais.json` names for that AI (`--write-dir`, each named and justified there); never another AI's directory or the work root, limited or not (`policy::limitedWall`, owner, 2026-11-30: "writes are the AI's own work dir plus tmp, for every AI"). An AI configured admin in `ais.json` (sandbox disabled; any AI may be set so) is unlimited by design, and a `--no-sandbox` a drivers line gives any other AI is taken off: it starts walled |
-| read only | an allow-list of the system's roots (`/usr`, `/bin`, `/sbin`, `/opt/homebrew`, `/opt/local`, `/System/Library`, `/System/Cryptexes`, `/System/Volumes/Preboot/Cryptexes`, `/System/iOSSupport`, `/System/DriverKit`, `/Library/Developer`, `/Library/Frameworks`, `/Library/Apple`, `/Library/Java`, `/Library/Preferences/com.apple.dt.Xcode.plist`, `/private/etc`, `/private/var/select`, `/private/var/db/timezone`, `/dev`), never `/System`, `/Library` or `/Applications` whole (`/System/Volumes/Data` is every home directory by firmlink; `/Library` holds the privacy database), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
+| read only | an allow-list of the system's roots (`/usr`, `/bin`, `/sbin`, `/opt/homebrew`, `/opt/local`, `/System/Library`, `/System/Cryptexes`, `/System/Volumes/Preboot/Cryptexes`, `/System/iOSSupport`, `/System/DriverKit`, `/Library/Developer`, `/Library/Frameworks`, `/Library/Apple`, `/Library/Java`, `/Library/Preferences/com.apple.dt.Xcode.plist`, `/private/etc`, `/private/var/select`, `/private/var/db/timezone`, `/dev`, and `/private/var/run/com.apple.security.cryptexd/mnt`, where cryptexd mounts the Metal Toolchain `xcrun metal` runs), never `/System`, `/Library` or `/Applications` whole (`/System/Volumes/Data` is every home directory by firmlink; `/Library` holds the privacy database), this build's own directory (`~/.nexus/server/builds/<hash>`), and `process_wall.reads` |
 | the harness only | each harness's own state, where its sign-in lives (`~/.nexus/server/harness/<harness>/<account>`, the HOME every RPC harness and Claude run with); never given to a command an AI runs |
 
 Not Music, Pictures, Movies, Documents, Desktop, Downloads, `~/Library` (Mail, Messages), `~/.ssh`, the rest of
@@ -569,6 +592,50 @@ allow-list wall is what holds (a walk is denied at `/Users`, `/Volumes`, `/Libra
 asked). `tests/wall/privacy_scan.cmake` (ctest `privacy_unit_scan`) fails when the macOS client declares a privacy
 usage description, a target links a privacy framework, or nexus's own sources name a privacy API or a guarded folder.
 
+## No kill by pattern reaches nexus's own processes
+
+2026-12-18: an admin AI cleaned up its own hung clones with `pkill -f "git-mas.tailbd3740.ts.net"`. Every walled AI's
+driver carries that host on its command line (`--git-host`, `--ssh-login`), so the pattern matched them too, and four
+AIs' drivers were ended by SIGTERM mid-turn, three minutes before a deploy that was then blamed for it. A walled AI's
+shell cannot signal a driver (its sandbox signals only its own children); an admin AI's can. So the Claude driver's
+PreToolUse hook (`nexus-kill.ts`, for the admin with no sandbox and the walled alike) refuses a `pkill`, `killall`,
+`kill -1`, a `kill` of a listed pid, or a `kill` fed by `pgrep`, when what it selects includes one of nexus's own
+processes: the server, everything it started (each AI's driver, bus hook, service) and below, except what this AI's own
+harness started (its shells and their children), which stays the AI's to end. The refusal names the pids it would have
+hit and says to list with `pgrep -fl` and kill those pids. A command run on another machine (`ssh host pkill ...`) is
+that machine's. The process table is read only for a command that kills.
+
+When a driver is ended by a signal nexus did not send (nexus signals a driver only while it ends it), the server says
+so: the failure line reads `<ai>'s driver was ended by signal 15 (Terminated: 15), a signal nexus did not send: a
+process outside nexus ended it (...)`, and `nexus_bus_status who` gives that as the why, never "by itself".
+
+## An AI never offers the person's own SSH keys
+
+AI sessions on the person's Mac run as the person's login, whose `~/.ssh` holds the person's own keys (`id_*`).
+2026-12-18: a rule in a brief said never to use them, and an admin AI's `ssh -v -F /dev/null root@138.199.242.142` (no
+`-i`, no IdentitiesOnly) offered every `~/.ssh/id_*` to a new host all the same. So the Claude driver's PreToolUse hook
+(`ssh-identity.ts`) refuses a shell command that runs ssh, scp, sftp, rsync to `host:path`, or a git push, fetch, pull,
+clone, ls-remote, `archive --remote`, `remote update` or `submodule update` that is not plainly local or https, unless
+every ssh it starts says `-F /dev/null`, `-i <key>` (or `-o IdentityFile=`) and `-o IdentitiesOnly=yes`, and each key is
+an allowed one. `-F /dev/null` is required because IdentitiesOnly still offers every IdentityFile a matching Host block
+of `~/.ssh/config` names, beside `-i` (the person's config names `~/.ssh/id_ed25519` under `Host *.tailbd3740.ts.net`).
+A key named `id_*` is refused wherever it is and whatever the list says; under `~/.ssh` only the keys on the allow list
+go: `rowan-pq`, `rowan`, `fleet-recovery`, `nova-localhost` and the per-AI keys nexus issues (`nexus-ai-login/*`,
+`nexus-git-mas/*`, `nexus-git-robot/*`), or, when the server has it, `~/.nexus/server/ssh-identities.json`
+(`{"allow": [...]}`, paths under `~/.ssh`, `*` within one segment), which replaces that list; a file that does not read
+refuses every ssh. Agent forwarding (`-A`, ForwardAgent other than no) and jumps (`-J`, ProxyJump) are refused outright.
+
+git's ssh comes from `GIT_SSH_COMMAND` (a prefix, `env`, or an `export` earlier in the line) or
+`git -c core.sshCommand=...`, and must be such an ssh. A remote given by name (`git fetch origin`, a bare `git push`)
+is refused without one: its URL, and so whether it is ssh and which `~/.ssh/config` alias it goes through, is not in the
+command. Fetch with the URL itself (`git@github.com:org/repo.git`), since `-F /dev/null` drops the config's aliases.
+rsync's ssh comes from `-e`/`--rsh` or `RSYNC_RSH`. Variables and zsh arrays the line sets (`S=(ssh -F /dev/null ...)`,
+`"${S[@]}" host`) are read; an ssh whose program or options are a variable the line does not set is refused, saying so.
+
+The hook is the unwalled AI's (`rootHooks`: the admin mark, `--no-sandbox`), whose shell reads `~/.ssh`. A walled AI's
+shell cannot read `~/.ssh` at all (the wall's floor), and its git and bench ssh go through nexus's own routes, so the
+hook is not on it. It reads text, as the kill and root rules do: what a script file or a here-document runs is not seen.
+
 ## Server timers and limits
 
 Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data". The server
@@ -615,6 +682,8 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | `tool_spill_file_bytes` | 67108864 | 65536 to 1073741824 | the most of one answer a spill file holds (its start; the answer says when it was cut) |
 | `tool_spill_keep` | 32 | 1 to 1000 | spill files a driver keeps; it removes its oldest past this |
 | `child_stall_ms` | 900000 | 60000 to 86400000 | a sub-agent that shows no step for this long is shown stalled: left out of the child-agents count (no pip) and named stalled in `nexus_health`, never ended; a step brings it back (Antigravity's driver, the one whose harness reports a sub-agent running while it does nothing) |
+| `turn_stall_ms` | 1200000 | 60000 to 86400000 | a turn open this long with no output of any kind from its driver (no text, no tool call, no child agent's change, no end), while `turn_stall_messages` or more messages delivered into it since wait unanswered, is shown stalled: `nexus_bus_status who` says `stalled` with since when and how many, and each admin AI is told (friend-status kind `stalled`); nothing is ended for it (`src/server/turn_stall.h`, `models/Supervisor.tla` `StallTruthful`) |
+| `turn_stall_messages` | 2 | 1 to 1000 | the messages delivered into a quiet turn, after the one that opened it, that make it stalled (with `turn_stall_ms`) |
 
 The four `tool_*` keys reach each driver as `NEXUS_TOOL_ANSWER`, and `child_stall_ms` as `NEXUS_CHILD_STALL_MS`, when it
 starts, so a change applies to drivers started after it.
@@ -753,6 +822,76 @@ Two readers take the list, in the same form, and answer the same cases (`tests/p
 
 The list is read strictly: an unknown field, a malformed name, port or `repos` entry, `github.com` named, or one alias
 given to two AIs refuses every configured host, naming the place; github.com still answers.
+
+## Deploy logins
+
+`nexus_ssh` `action login` reaches a deploy login: an account whose `authorized_keys` forces a gate
+(`command="<gate>",restrict`) that runs only its own verbs. The AI sends one command line, which reaches the gate
+exactly as written, on the AI's own key, and the call waits for the gate's answer.
+
+**Name only forced-command logins here.** That no AI gets a shell there is the far side's doing, not nexus's: the
+login's every key line must force the gate (`command="...",restrict`). nexus narrows what it sends (below), but an
+entry for a login whose `authorized_keys` runs what it is sent gives each AI listed a command on that machine. The logins are a closed list in the
+server profile's `config.json`, beside `git_hosts`:
+
+```json
+"ssh_logins": {
+  "web": {"host": "web.example.ts.net", "host_key": "web.example.ts.net", "user": "web-deploy", "port": 22,
+          "enabled": true, "ais": ["stella"]}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| name (the key) | What the AI calls the login's `host`: lower case letters, digits and `-` |
+| `host` | The machine's ssh name, connected to as it is (no ssh config is read) |
+| `host_key` | The name its host key is pinned under in the server login's `~/.ssh/known_hosts` (`StrictHostKeyChecking=yes`) |
+| `user` | The deploy login; never `root`, `nova` or the login nexus-server runs as |
+| `port` | Its ssh port, 22 when not given |
+| `enabled` | `true` to give the routes; off when not given |
+| `ais` | The AIs that may use it, each once |
+
+The key is never configuration's. An AI's key for its deploy logins is `~/.ssh/nexus-git-mas/<ai>` under the server
+login's home (taken from its uid, never `HOME`), the per-AI key nexus already keeps; the far side's `authorized_keys`
+holds its public half.
+
+How a call is made, and what is refused:
+
+- **The identity comes from the launcher.** `policy/nexus_policy.py` `ssh_login_flags` reads the list outside every
+  wall and gives a walled AI's driver one `--ssh-login` per enabled entry that lists that AI, tagged with the AI's
+  name as the server started it, with its key and known_hosts path derived from that name. The admin, unwalled, gets
+  none. A `--ssh-login` on the drivers file's line is refused in every spelling the driver's parser would take
+  (`--ssh-login=...`, `--ssh-log ...`).
+- **A driver keeps only its own AI's routes** (`broker_tools.own_logins`; a route for another AI is dropped and
+  logged), refuses a route whose key or known_hosts is not exactly the derivation for its AI (`parse_logins`), and
+  answers each call only from the calling AI's routes (`login_route`): `host` is the login's name (or its `host`) and
+  `login` its `user`. Anything else is refused, naming the AI's own logins.
+- **No ssh configuration takes part.** ssh runs as `ssh -F /dev/null -i <key>` with no agent, PKCS#11 provider, proxy,
+  shared connection, forwarding, sent environment, canonicalisation or local command, the known hosts the server
+  login's alone (`LOGIN_SSH_OPTIONS`). Before it runs, the key and known_hosts must be regular files of the server
+  login's own with no link anywhere in their paths, the key readable by it alone (`check_files`): ssh given a key
+  that is not there would fall back to its default keys, the person's own. A host that is this machine is refused.
+- **One line, as written.** `command` is at most 1024 characters of words one space apart. Each word is either a bare
+  long flag, `--` then a lower case letter and lower case letters, digits and `-` (as `--staging`, in vg-deploy's
+  grammar), or a letter or digit followed by letters, digits and `._:/@=+,-`; and no word has a `..` path segment
+  (`LOGIN_WORD`, `login_command`). So no newline, control or non-ASCII character, quote, shell syntax, short
+  option, flag with a value, or word starting with `/`, `@`, `+`, `=` or `.`. No job script wraps it.
+- **Standard input from the file that was checked.** `path`, when given, is a file in the AI's work directory or tmp,
+  opened by walking from the place's own descriptor with no link, `.` or `..` (`open_in_places`), and that open
+  descriptor is the command's standard input, through a pipe the driver fills with at most the size the file had when
+  it was checked, from its start (`feed_stdin`): the path is never opened again, and a file that grows sends no
+  more. A file over 512 MiB is refused unread (`LOGIN_STDIN_MOST`). `timeoutSeconds` is the AI's own, of any length.
+  With none given there is no deadline: a login runs until the gate answers (a deploy has no time limit). Every broker call's own folder (a
+  copy scp sends or receives, a login's working directory) is under the server login's `~/.nexus/server/broker-tmp`
+  (0700), and a call is refused if it would be in any place the AI writes.
+- **The list is read strictly.** An unknown field (a `key` or `aliases` among them), a malformed value or a reserved
+  user refuses every entry, and the server's log says why (`nexus_policy: no deploy login for <ai>: ...`); the AI's
+  driver still starts.
+- A deploy login is no fleet machine, so `nexus_ssh` `run` and the copies refuse it, and a `run` or copy that names
+  `login` is refused.
+
+The call is one `nexus broker:` line in the server log (`command=login`, the target `<user>@<name>`), never the
+command's text. Example: `{"action": "login", "host": "web", "login": "web-deploy", "command": "sites"}`.
 
 ## Events available in the native hosts
 
@@ -1179,7 +1318,9 @@ window's `prompt_command` (which keeps the account reminder's Enter and the wind
 names, and the server's `server/conversation.star` `_command` answers its server rows, changed together. `/help` stays the reference for what each command does.
 
 nexus uses the paid extra usage or credits an account already has, and never buys them (Glenn, 2026-12-03: "Just don't
-allow *buying it* from inside nexus OK"). A harness's own command that would buy usage, change a plan or turn extra
+allow *buying it* from inside nexus OK"). A turn that draws on them goes on silently: no notice, no bubble, nothing in
+the transcript (Glenn, 2026-12-12: "I don't even want to see this in nexus OK?"); `driver_messages` words no
+`extra_usage`, which the server keeps Quiet for a driver from before that still says it. A harness's own command that would buy usage, change a plan or turn extra
 usage on (`/upgrade`, `/extra-usage`, `/buy`, `/billing`, `/subscribe`, `/purchase`, `/top-up`, `/topup`; any case,
 any words after; `_PURCHASE_COMMANDS` in `server/conversation.star`) is answered by the server in every state with one
 notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings,
@@ -1266,8 +1407,8 @@ bold, its count highlighted (a table cell written `==...==` is drawn as a chip i
 `ui_style.cursor_busy_bright_*`, its ink `ui_colors.table_highlight_ink`). What a harness does not report shows `—`: the
 AI's own turn is the session's effective model and effort; each sub-agent is as its driver reported it at its start (the
 `child-agents` line's `models` and `efforts`, docs/driver-protocol.md), which per harness is: Claude, the model its Agent
-call named (then its own first message's; none named: `—`), no effort; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
-Grok, the model (`subagent_spawned`), no effort; Muse, model and effort from the item, its role definition (`general-purpose`/`spark`/`wonder`), or the parent session; Antigravity, model and effort resolved from `invoke_subagent` (`Model`/`TypeName`) and confirmed from the child's `transcript.jsonl`; a background program, neither. Nothing
+call named (then its own first message's; none named: `—`), and the effort the Agent call named; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
+Grok, the model (`subagent_spawned`) and its worker type's effort (`nexus-worker`: medium), or a batch task's; Muse, model and effort from the item, its role definition (`general-purpose`/`spark`/`wonder`, or a type per model and effort), or the parent session; Antigravity, model and effort resolved from `invoke_subagent` (`Model`/`TypeName`) and confirmed from the child's `transcript.jsonl`; a background program, neither. Nothing
 is looked up over the network for it: only what the drivers and local catalogs already see (`server/conversation.star` `_agents_table`).
 
 Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
@@ -1284,7 +1425,8 @@ The first two list choices or accept a value from the session's harness catalog.
 models resets the effort to the new model's default. Clearing retains the AI, account
 and model settings. Compaction releases the provider session and starts the next turn with
 nexus's bounded transcript handoff. Compaction requires an idle conversation. Clearing stops the current turn, retires its driver, and discards prompts already waiting in that conversation.
-When signed out, the stock client clears its own visible messages on `/clear`.
+Close, clear and stop run even while signed out or out of credits. The server clears the conversation across windows.
+Held messages stay with an archive until it is loaded. A permanent close moves them to the next session of the same AI.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it
 immediately. Plain `/stop` and Command–Escape are the blank slate (below), the same as `/stop all`: Glenn, 2026-12-10,

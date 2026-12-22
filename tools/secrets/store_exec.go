@@ -6,6 +6,13 @@ package main
 // value it was handed and printed as-is replaced by the value's name: hygiene, not a wall (a command can encode or send a
 // value), so only the admin AI or one granted secrets.exec may call it (mcp.go); a granted AI's command runs inside the
 // packaged wall (exec_wall.go).
+//
+// A name the store lacks is looked up in the calling AI's own vault (vault/<AI>/<account>, the one /secrets set writes,
+// bound by the server to the session: mcp.go), never another AI's: the vault is a nova-secrets store of its own, opened
+// here with its owner seat's key as popup.go's show opens it, so a value the owner pasted in nexus's masked dialog runs a
+// command with no second copy in the login's store. The store's value wins for a name both hold. A vault value goes
+// only into the command's environment and is redacted from its output like a store value (Glenn, 2026-12-18: the Robot
+// credentials stored with /secrets set, which exec could not see).
 
 import (
 	"bytes"
@@ -49,6 +56,8 @@ type storeExecRequest struct {
 	// directory, which the wall denies.
 	Walled bool
 	Server string
+	// Vault answers the names the store lacks from the calling AI's own vault (vaultReader); nil asks no vault.
+	Vault func(names []string) (map[string]string, error)
 }
 
 // storeExecHost is what storeExec needs from the machine; tests give it a fake one.
@@ -68,6 +77,8 @@ type storeExecHost struct {
 	tempRoots   []string
 	wallEnv     []string
 	goos        string
+	// vault reads names from one AI's vault on one account, under the server directory root: readVault, or a test's.
+	vault func(root, ai, account string, names []string) (map[string]string, error)
 }
 
 // limitedBuffer keeps the first storeExecOutput bytes of what a command prints, from both of its streams. Write is its
@@ -148,6 +159,9 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	var wall *execWall
 	var snap *protectedSnapshot
 	if q.Walled {
+		if strings.Contains(q.Command[0], "=") {
+			return "SECRETS EXEC REFUSED reason=no-command: a walled command's program name cannot hold = (it starts through " + envProgram + ")\n", 125
+		}
 		w, why := wallFor(h, project, dir, q.Server)
 		if why != "" {
 			return why, 125
@@ -170,7 +184,7 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	handed := map[string]string{}
 	status := 0
 	protectedErr := ""
-	t := tool{strings.NewReader(""), &diag, &diag, h.environ, h.sops, nil, h.lookPath, renameSynced}
+	t := tool{strings.NewReader(""), &diag, &diag, h.environ, h.sops, nil, h.lookPath, renameSynced, q.Vault}
 	t.become = func(argv, env []string) error {
 		for _, kv := range env {
 			if k, v, _ := strings.Cut(kv, "="); slices.Contains(q.Only, k) {
@@ -280,6 +294,7 @@ func serverHost() (storeExecHost, error) {
 		tempRoots: tempRoots(),
 		wallEnv:   extractWallEnv(os.Environ()),
 		goos:      runtime.GOOS,
+		vault:     readVault,
 	}
 	if self, err := os.Executable(); err == nil {
 		if self, err = filepath.EvalSymlinks(self); err == nil {
@@ -309,4 +324,45 @@ func tempRoots() []string {
 		}
 	}
 	return append(roots, "/tmp")
+}
+
+// readVault is the values of names that AI's vault on account holds (vault/<ai>/<account> under root), read under the
+// slot's shared lock with its owner seat's key, as popup.go's show reads one: a vault never made, or made with no store
+// yet, holds none. Its errors are fixed words with no path or value, since exec returns them to the AI.
+func readVault(root, ai, account string, names []string) (map[string]string, error) {
+	var got map[string]string
+	err := lockedSlot(root, ai, account, false, nil, func(t tool) error {
+		var err error
+		got, err = vaultValues(t, names)
+		return err
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the calling AI's own vault (vault/%s/%s) could not be read", ai, account)
+	}
+	return got, nil
+}
+
+// vaultValues decrypts the store t opens with its own seat and keeps only names: nothing else of the vault leaves.
+func vaultValues(t tool, names []string) (map[string]string, error) {
+	o, _, err := t.parse("exec", []string{"--only", strings.Join(names, ",")}, 0, true)
+	if r := (refusal{}); errors.As(err, &r) && r.why == "no-store" { // a vault whose slot is made but holds no store yet
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	all, err := t.decrypt(o, o.as)
+	if err != nil {
+		return nil, err
+	}
+	got := map[string]string{}
+	for _, n := range names {
+		if v, ok := all[n]; ok {
+			got[n] = v
+		}
+	}
+	return got, nil
 }

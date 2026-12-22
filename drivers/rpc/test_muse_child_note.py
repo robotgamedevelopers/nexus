@@ -29,7 +29,8 @@ class ChildToolsNote(unittest.TestCase):
         # Turn's set-up appends them for every Muse AI (driver.Turn, beside the project shell's line).
         source = inspect.getsource(driver)
         self.assertIn("from .muse_account import subagent_instructions", source)
-        self.assertIn("self.instructions += subagent_instructions()", source)
+        # With the account's catalog, for its types by model and effort (worker_types.account_catalog).
+        self.assertIn("self.instructions += subagent_instructions(worker_models)", source)
 
 
 if __name__ == "__main__":

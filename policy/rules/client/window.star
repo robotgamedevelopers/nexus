@@ -201,7 +201,7 @@ _COMMANDS = {
     # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
     # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
     # /compact only marks the next turn to start from Nexus's own transcript handoff (compact_context): it asks the
-    # model for nothing. /clear signed out clears the window's own copy (clear_local).
+    # model for nothing. /clear reaches the server even when signed out.
     "/model": ("server", False),
     "/effort": ("server", False),
     "/goal": ("server", False),
@@ -1337,11 +1337,13 @@ def handle(event, state, config):
         if state.get("ui", {}).get("idiom") == "phone":
             window = _phone(window, state, config)
         # A binding runs once for each press of its key: a held key's repeats run nothing (Glenn, 2026-12-04: "it really
-        # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching is an exception ("for
-        # tab switching, it's OK to let them race"): the chords listed here run again at each repeat of a held key. A
-        # fork replaces the list with repeating_keys in its config; by default it is every chord that selects a tab.
-        # Command-Up and Down, which open the session menu and move its light, are press-only: one step a press.
-        window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
+        # should be keyed only on PRESS"; a held Command-H flickered hide mode). Tab switching too, with no exception:
+        # one press, one tab (Glenn, 2026-12-17: "please change left/right and cmd-left/right on tabs so they are one
+        # press per change. holding arrow keys down in the current form is likely to cause epileptic seizures in
+        # people"). It had raced at each repeat since "for tab switching, it's OK to let them race". A fork may list
+        # chords in repeating_keys in its config to run them again at each repeat; by default none does. Typing and
+        # editing keys in a text field are the field's, not bindings, and repeat as ever.
+        window["repeating_keys"] = config.get("repeating_keys", [])
         window["session_menu_passes"] = config.get("session_menu_passes", _SESSION_MENU_PASSES)
         # How long a terminal Command-W closed keeps its shell, for Command-Shift-T to bring it back; 0 ends it at once,
         # as before (src/terminal_undo.h; Rex holds a closed block for at most 600 s, its undoable_for_secs).
@@ -1405,8 +1407,6 @@ def handle(event, state, config):
         close = _close_words(config)
         if state["key"] == "Enter" and state["text"].strip() == close["confirm"]:
             return [{"op": "close_session"}]
-        if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":
-            return [{"op": "clear_local"}]
         if state["text"] == "/logout":
             if state["key"] == "Enter":
                 return [{"op": "sign_out"}]

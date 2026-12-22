@@ -1,0 +1,35 @@
+{
+  "about": "No keychain for an AI's git (docs/security.md): every AI process, of every harness, walled or admin, and every tool it runs, gets git settings under which git consults no credential helper the person's config names (osxkeychain on a Mac) and never prompts. The launcher (policy/nexus_policy.py no_keychain) puts them in every driver's environment; each driver applies them again to what it builds (drivers/rpc/nexus_rpc/git_grant.py no_keychain_env, drivers/claude/src/env.ts noKeychainGitEnv), once however many layers apply them. policy/test_no_keychain.py, drivers/rpc/test_no_keychain_cases.py and drivers/claude/test/unit/no-keychain-cases.test.ts answer every case below; the rpc test fails if one of its harnesses is missing from 'harnesses' or its environments lack the settings. tests/driver/no_keychain_check.sh (run by hand) proves on a real git that an anonymous clone works, a credentialed one fails at once with no prompt, and ssh remotes are unaffected.",
+  "no_prompt": {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/false", "SSH_ASKPASS": "/usr/bin/false"},
+  "harnesses": {
+    "claude": {"harness": "main.ts startHarness: noKeychainGitEnv on childEnv, walled or admin, before the hardening and the credential scrub; the SDK hands it to Claude and every command it runs", "shell": "Claude's Bash runs in Claude's environment"},
+    "codex": {"harness": "account_runtime.process_env", "shell": "shell_environment_policy.set names every pair again (Codex's shell drops GIT_CONFIG_KEY_n), walled and admin"},
+    "grok": {"harness": "account_runtime.process_env", "shell": "project_shell: guarded() walled, shell_command's admin branch"},
+    "antigravity": {"harness": "account_runtime.process_env", "shell": "project_shell: guarded() walled, shell_command's admin branch"},
+    "muse": {"harness": "account_runtime.process_env", "shell": "project_shell: guarded() walled, shell_command's admin branch"}
+  },
+  "cases": [
+    {"name": "nothing given: one pair, the empty helper",
+     "given": {},
+     "pairs": [["credential.helper", ""]]},
+    {"name": "the launcher's pairs kept, the helper after them",
+     "given": {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "url.x.insteadOf", "GIT_CONFIG_VALUE_0": "y",
+               "GIT_CONFIG_KEY_1": "core.hooksPath", "GIT_CONFIG_VALUE_1": "/guard/git-hooks"},
+     "pairs": [["url.x.insteadOf", "y"], ["core.hooksPath", "/guard/git-hooks"], ["credential.helper", ""]]},
+    {"name": "already the last helper named: added once",
+     "given": {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+               "GIT_CONFIG_KEY_1": "core.hooksPath", "GIT_CONFIG_VALUE_1": "/guard/git-hooks"},
+     "pairs": [["credential.helper", ""], ["core.hooksPath", "/guard/git-hooks"]]},
+    {"name": "a helper named after the empty one: the empty one again, last",
+     "given": {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+               "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": "osxkeychain"},
+     "pairs": [["credential.helper", ""], ["credential.helper", "osxkeychain"], ["credential.helper", ""]]},
+    {"name": "a prompt the environment allowed is turned off",
+     "given": {"GIT_TERMINAL_PROMPT": "1", "GIT_ASKPASS": "/opt/askpass", "SSH_ASKPASS": "/opt/ssh-askpass", "PATH": "/bin"},
+     "pairs": [["credential.helper", ""]], "kept": {"PATH": "/bin"}},
+    {"name": "a count that is no number is refused",
+     "given": {"GIT_CONFIG_COUNT": "x"}, "refused": true},
+    {"name": "a negative count is refused",
+     "given": {"GIT_CONFIG_COUNT": "-1"}, "refused": true}
+  ]
+}

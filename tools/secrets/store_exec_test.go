@@ -39,7 +39,8 @@ func execHost(h *harness, print string, code int, runs *[]ran) storeExecHost {
 			}
 			return "/bin/" + name, nil
 		},
-		h.run, "", "/build/bin/nexus-sandbox", nil, nil, ""}
+		h.run, "", "/build/bin/nexus-sandbox", nil, nil, "",
+		func(string, string, string, []string) (map[string]string, error) { return map[string]string{}, nil }}
 }
 
 func TestStoreExecRunsTheCommandWithOnlyTheNamedValuesAndNeverReturnsOne(t *testing.T) {
