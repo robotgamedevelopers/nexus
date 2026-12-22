@@ -180,12 +180,22 @@ struct Rig {
     }
 };
 
-// Each line the Codex adapter makes of `lines` (one native line each), as the drivers' own protocol lines.
+// Every message one adapter makes of `lines` (one native line each), in order. feed_vendor_line gives each line's
+// messages afresh, so they are gathered here.
+std::vector<proto::DriverMessage> adapter_events(Harness harness, const std::vector<std::string>& lines,
+                                                 std::uint64_t turn) {
+    HarnessAdapter adapter(harness);
+    std::vector<proto::DriverMessage> all;
+    for (const auto& line : lines) {
+        std::vector<proto::DriverMessage> events;
+        SETUP(adapter.feed_vendor_line(line, turn, events, ms(kT0)).is_ok());
+        all.insert(all.end(), events.begin(), events.end());
+    }
+    return all;
+}
+
 std::vector<proto::DriverMessage> codex_events(const std::vector<std::string>& lines, std::uint64_t turn) {
-    HarnessAdapter adapter(Harness::Codex);
-    std::vector<proto::DriverMessage> events;
-    for (const auto& line : lines) SETUP(adapter.feed_vendor_line(line, turn, events, ms(kT0)).is_ok());
-    return events;
+    return adapter_events(Harness::Codex, lines, turn);
 }
 
 std::string codex_rate_limits(const char* primary, const char* secondary, const char* credits) {
@@ -581,16 +591,12 @@ void codex_limit_reset_from_snapshot() {
 // v1 test: drivers/claude/test/unit/driver.test.ts "the usage limit fails the turn with its cause; the driver goes
 // on", and the paid extra usage cases (a rejected window with overage in use, the turn ends well).
 void claude_rejected_event_alone_is_no_limit() {
-    HarnessAdapter adapter(Harness::Claude);
-    std::vector<proto::DriverMessage> events;
-    SETUP(adapter
-              .feed_vendor_line(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected",)"
-                                R"("rateLimitType":"five_hour","resetsAt":1796090400,"utilization":1}})",
-                                7, events, ms(kT0))
-              .is_ok());
-    SETUP(adapter.feed_vendor_line(R"({"type":"result","subtype":"success","is_error":false,"result":"done"})", 7,
-                                   events, ms(kT0))
-              .is_ok());
+    const auto events = adapter_events(
+        Harness::Claude,
+        {R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected",)"
+         R"("rateLimitType":"five_hour","resetsAt":1796090400,"utilization":1}})",
+         R"({"type":"result","subtype":"success","is_error":false,"result":"done"})"},
+        7);
     bool error = false;
     bool done_ok = false;
     for (const auto& e : events) {
