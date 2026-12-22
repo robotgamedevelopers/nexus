@@ -82,6 +82,18 @@ if(APP_DRIVERS_TESTS)
         set_tests_properties(app_drivers_vendor_update_service_${group} PROPERTIES LABELS unit TIMEOUT 60)
     endforeach()
 
+    # The real file ports of a vendor update (vendor_update_posix.h) on a real filesystem, and update() and recover()
+    # over them with a fake run and canary: Claude's, Codex's and a plain file's shapes, in a directory of its own in
+    # the working directory. POSIX only: on Windows the ports refuse.
+    if(NOT WIN32)
+        add_executable(app_drivers_vendor_update_posix_test vendor_update_posix_test.cpp)
+        target_link_libraries(app_drivers_vendor_update_posix_test PRIVATE nexus_app_drivers_base)
+        target_compile_options(app_drivers_vendor_update_posix_test PRIVATE ${app_drivers_test_warnings})
+        add_test(NAME app_drivers_vendor_update_posix COMMAND app_drivers_vendor_update_posix_test)
+        set_tests_properties(app_drivers_vendor_update_posix PROPERTIES LABELS functional TIMEOUT 60
+            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    endif()
+
     add_test(NAME app_drivers_mock_refused COMMAND app_drivers_mock_refused_test --mock-refused)
     set_tests_properties(app_drivers_mock_refused PROPERTIES LABELS unit TIMEOUT 60)
 

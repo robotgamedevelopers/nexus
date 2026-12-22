@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "app/drivers/vendor_update_posix.h"
 #include "app/drivers/vendor_update_service.h"
 #include "app/engine/async_jobs.h"
 #include "app/engine/walled_runner.h"

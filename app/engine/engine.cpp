@@ -2194,7 +2194,7 @@ Status UnifiedServerEngine::open_components(
         vcfg.drivers = drivers_.get();
         vcfg.starlark = starlark_.get();
         vcfg.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
-        vcfg.file_ports = [] { return drivers::vendor_update::Ports{}; };   // WIP: posix_file_ports() lands with its branch
+        vcfg.file_ports = [] { return drivers::vendor_update::posix_file_ports(); };
         vendor_updates_ = std::make_unique<VendorUpdates>(std::move(vcfg));
         vendor_updates_->open();
     }
