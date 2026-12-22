@@ -13,6 +13,7 @@
 
 #include "app/window_prax/prax_painter.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -288,8 +289,8 @@ void test_prax_header(const char* repo_root) {
         g_now = 0.0;
     }
 
-    // The strip's keys (v1.0.80 src/view.cpp, the strip): a click gives beta's tab the keyboard; Left steps to alpha,
-    // and Left on the first tab steps round to the last (window.star strip_key); another key takes the keyboard back.
+    // The strip's keys (v1.0.80 src/view.cpp, the strip): a click gives beta's tab the keyboard; Left steps back, and
+    // Left on the first tab steps round to the last (window.star strip_key); another key takes the keyboard back.
     {
         const auto frame_at = [&](std::uint64_t seq) {
             require(desktop.window()
@@ -318,13 +319,28 @@ void test_prax_header(const char* repo_root) {
         click.kind = ci::InputKind::pointer_up;
         desktop.window().route_input(click);
         require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "a click on the selected tab keeps it");
-        frame_at(1011);
-        key(0xFF51u);   // Left, as X11 names it (AppKit's 0xF702 is the same key to the window)
-        require(desktop.shell().tab_strip().active_tab_id() == alpha.tab_id, "Left on beta's tab selects alpha");
+        // Left steps back through the window's order, one tab a press (with a frame between, as the window draws),
+        // and Left on the first tab steps round to the last.
+        std::vector<std::uint64_t> order;
+        for (const auto& tab : desktop.shell().tab_strip().tabs()) order.push_back(tab.tab_id);
+        const auto at = static_cast<std::size_t>(std::find(order.begin(), order.end(), beta.tab_id) - order.begin());
+        require(at > 0 && at < order.size(), "beta's tab is after the first");
+        for (std::size_t i = at; i-- > 0;) {
+            frame_at(1011);
+            key(i % 2 == 0 ? 0xFF51u : 0xF702u);   // Left, as X11 and AppKit name it
+            require(desktop.shell().tab_strip().active_tab_id() == order[i],
+                    "Left steps to the tab before, at " + std::to_string(i));
+        }
         frame_at(1012);
-        key(0xF702u);
-        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id,
+        key(0xFF51u);
+        require(desktop.shell().tab_strip().active_tab_id() == order.back(),
                 "Left on the first tab steps round to the last, as the game says");
+        // Back to beta for what follows.
+        for (std::size_t i = order.size() - 1; i > at; --i) {
+            frame_at(1012);
+            key(0xFF51u);
+        }
+        require(desktop.shell().tab_strip().active_tab_id() == beta.tab_id, "Left steps back to beta");
         frame_at(1013);
         key('q');
         key(0xFF51u);

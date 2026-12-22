@@ -58,7 +58,7 @@ struct WindowPointerResult {
 // A key pressed while the window has the keyboard: one of the keys a strip's tabs move with, unmodified, or any other
 // key or text (Other), which goes to the hand-drawn window and takes the keyboard from the strip.
 struct WindowKey {
-    enum class Kind : std::uint8_t { Left, Right, Home, End, Other };
+    enum class Kind : std::uint8_t { Left, Right, Other };
     Kind kind = Kind::Other;
     bool repeated = false;
 };

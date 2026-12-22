@@ -71,8 +71,8 @@ public:
     void pointer(Pointer kind, float x, float y);
 
     // A key pressed and released, for the kit to take on the next frame: it moves between a strip's tabs while one of
-    // them has the keyboard (prKitTabStrip: Left and Right, Home and End).
-    enum class Key : std::uint8_t { Left, Right, Home, End };
+    // them has the keyboard (prKitTabStrip: Left and Right; the kit has no Home or End there, nor has v1).
+    enum class Key : std::uint8_t { Left, Right };
     void key(Key k);
 
     // The game's id of the tab that has the keyboard (a click focused it), if one does; blur() takes it away.

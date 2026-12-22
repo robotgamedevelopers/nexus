@@ -221,16 +221,6 @@ bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, c
 #endif
         case 0xFF53u:
         case 0xF703u: key.kind = WindowKey::Kind::Right; break;
-#if defined(_WIN32)
-        case 0x24u:
-#endif
-        case 0xFF50u:
-        case 0xF729u: key.kind = WindowKey::Kind::Home; break;
-#if defined(_WIN32)
-        case 0x23u:
-#endif
-        case 0xFF57u:
-        case 0xF72Bu: key.kind = WindowKey::Kind::End; break;
         default: break;
         }
     }

@@ -112,8 +112,6 @@ public:
         switch (e.kind) {
         case Kind::Left: key = PraxWindow::Key::Left; break;
         case Kind::Right: key = PraxWindow::Key::Right; break;
-        case Kind::Home: key = PraxWindow::Key::Home; break;
-        case Kind::End: key = PraxWindow::Key::End; break;
         case Kind::Other: break;
         }
         window_->key(key);

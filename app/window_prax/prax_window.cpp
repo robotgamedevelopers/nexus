@@ -965,8 +965,6 @@ void PraxWindow::key(Key k) {
     switch (k) {
     case Key::Left: e.keyboard.key = PrAppKey_Left; break;
     case Key::Right: e.keyboard.key = PrAppKey_Right; break;
-    case Key::Home: e.keyboard.key = PrAppKey_Home; break;
-    case Key::End: e.keyboard.key = PrAppKey_End; break;
     }
     e.kind = PrAppEventKind_KeyDown;
     prUiPushEvent(w.ui, kPrUiViewportMain, &e);

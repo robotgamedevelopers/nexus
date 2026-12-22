@@ -78,8 +78,7 @@ a broken layer, on every build.
 Ported so far: the AI tab strip, as v1.0.80 draws it (`src/view.cpp`, `strip`). The window child draws it as its
 header (part 2: `app/engine/window_band.cpp`, `app/window_prax/prax_painter.cpp`). It covers:
 - its titles, order and selection, with a click that selects;
-- its keys: once a click gave a tab the keyboard, Left and Right step between tabs, and Home and End go to the ends, on
-  the press only (a held key's repeats change nothing); at an end, Left or Right goes round to the other end unless
+- its keys: once a click gave a tab the keyboard, Left and Right step between tabs, on the press only (a held key's repeats change nothing); at an end, Left or Right goes round to the other end unless
   `tab_navigation_wrap` is false; any other key, or a press outside the header, takes the keyboard from the strip;
 - the selected pill: fill, radius, no rule, its pulse and its flash (SDR);
 - reserved widths, so the tabs do not move when the selection does;

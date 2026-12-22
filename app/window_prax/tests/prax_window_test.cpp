@@ -526,12 +526,8 @@ int main() {
         check(paint_selected("3", R"({"tab_navigation_wrap":false})"), "a layer that stops at the ends: " + paint_error);
         check(press(KeyKind::Right, false, 10.7, keyed) && !keyed.chosen_tab,
               "with tab_navigation_wrap false, Right on the last tab stays (a live layer edit, no restart)");
-        check(press(KeyKind::Home, false, 10.8, keyed) && keyed.chosen_tab && *keyed.chosen_tab == "2",
-              "Home chooses the first tab: " + keyed.chosen_tab.value_or("(none)"));
-        check(paint_selected("2", "{}"), "the first selected: " + paint_error);
-        check(press(KeyKind::End, false, 10.9, keyed) && keyed.chosen_tab && *keyed.chosen_tab == "3",
-              "End chooses the last tab: " + keyed.chosen_tab.value_or("(none)"));
-        check(paint_selected("3", "{}"), "the last selected: " + paint_error);
+        check(paint_selected("3", "{}"), "the last selected again: " + paint_error);
+
         check(!press(KeyKind::Other, false, 11.0, keyed), "any other key is not the strip's");
         check(!press(KeyKind::Left, false, 11.1, keyed) && !keyed.chosen_tab,
               "and it took the keyboard from the strip: Left goes on to the window");
