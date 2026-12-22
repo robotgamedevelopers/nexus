@@ -6,7 +6,8 @@
 // directory of the test's own, through each place the driver grants one: the start (run.ts prepare), the memory
 // (memory.ts openMemoryDir), the wall (wall.ts wallOptions) and the check (check.ts).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, type PathLike, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -14,7 +15,7 @@ import { after, test } from 'node:test';
 import { checkStart, type CheckSystem } from '../../src/check.js';
 import { kMeasuredClaude, type VersionRun } from '../../src/claude.js';
 import { grantRoot, isOwnRealPath, kGrantRootRule, realRootFs, type RootFs } from '../../src/grant-root.js';
-import { openMemoryDir } from '../../src/memory.js';
+import { openMemoryDir, realMemoryFs, type MemoryFs } from '../../src/memory.js';
 import { prepare, type Place } from '../../src/run.js';
 import { limitOf, wallOptions } from '../../src/wall.js';
 
@@ -86,6 +87,13 @@ void test('a grant root is the directory itself: a link, a path that resolves el
     assert.deepEqual(grantRoot('/tmp/job', mac), { real: '/private/tmp/job' });
     assert.deepEqual(grantRoot('/tmp/l', mac), { why: 'is a symbolic link (to /Users/u)' });
     assert.deepEqual(grantRoot('/tmp/job', { ...mac, platform: 'linux' }), { why: 'is not its own real path (it is /private/tmp/job: a link stands in its path)' });
+});
+
+void test('what stands at the name is looked at first: a link to the same name in another case is refused, not compared', () => {
+    // A volume that tells case apart: /w/Mem is a link to /w/mem, which the case-blind compare alone would take for it.
+    const mac = made({ '/w': { kind: 'dir' }, '/w/mem': { kind: 'dir' }, '/w/Mem': { kind: 'link', to: '/w/mem' } }, 'darwin');
+    assert.deepEqual(grantRoot('/w/Mem', mac), { why: 'is a symbolic link (to /w/mem)' });
+    assert.deepEqual(grantRoot('/w/mem', mac), { real: '/w/mem' });
 });
 
 /** Real directories: a home, a work root with emma's directory, her memory and temporary directory, and the person's own files. */
@@ -249,4 +257,77 @@ void test('the check refuses what the start would: a walled AI\'s directory or m
     }
     assert.deepEqual(await run({ '/work/emma': '/person/files', '/kept/memory': '/person/files' }, ['--no-sandbox']), { kind: 'ready' },
         'the admin has no wall');
+});
+
+// Each grant root is looked at once per start, and what that look found is what the wall grants. Another process may
+// change the name at any moment, so the tests below have one look at a time find another directory, as if a link had
+// stood at the name for that look alone: the k-th look at the name, for every k up to the number of looks a start
+// makes. Whichever look it is, the start is refused or grants the directory itself; it never grants the other one.
+
+/** node:fs itself, whose realpathSync the tests below replace for a time (syncBuiltinESMExports hands it on to every
+ * module that imported it, the driver's among them). */
+const cjsFs = createRequire(import.meta.url)('node:fs') as { realpathSync: typeof realpathSync };
+
+/** Each look at `name` through fs.realpathSync (and its .native, which grant-root.ts uses), while `run` runs: the
+ * k-th finds `elsewhere`. With k 0, none does: the count of looks a start makes. */
+function lookedAt<T>(name: string, elsewhere: string, k: number, run: () => T): { looks: number; result?: T; error?: unknown } {
+    const plain = cjsFs.realpathSync;
+    let looks = 0;
+    const flipped = (p: PathLike): boolean => String(p).replace(/\/+$/, '') === name && ++looks === k;
+    cjsFs.realpathSync = Object.assign((p: PathLike): string => (flipped(p) ? elsewhere : plain(p)),
+        { native: (p: PathLike): string => (flipped(p) ? elsewhere : plain.native(p)) }) as typeof realpathSync;
+    syncBuiltinESMExports();
+    try {
+        const result = run();
+        return { looks, result };
+    } catch (error) {
+        return { looks, error };
+    } finally {
+        cjsFs.realpathSync = plain;
+        syncBuiltinESMExports();
+    }
+}
+
+void test('the memory directory is granted as its one look found it, whichever look finds another directory', () => {
+    const m = machine('memory-looks');
+    let looks = 0, k = 0;
+    const flip = (f: (p: string) => string) => (p: string): string => (p === m.memory && ++looks === k ? m.person : f(p));
+    const fs: MemoryFs = { ...realMemoryFs, realpath: flip((p) => realMemoryFs.realpath(p)), roots: { ...realRootFs, realpath: flip(realRootFs.realpath) } };
+    assert.deepEqual(openMemoryDir(m.memory, m.home, true, fs), { dir: m.memory });
+    const n = looks;
+    assert.ok(n >= 1, String(n));
+    for (k = 1; k <= n; k++) {
+        looks = 0;
+        const r = openMemoryDir(m.memory, m.home, true, fs);
+        assert.ok('cause' in r || r.dir === m.memory, `look ${String(k)} of ${String(n)}: ${JSON.stringify(r)}`);
+    }
+});
+
+void test('the wall grants each directory as its one look found it, whichever look finds another directory', () => {
+    const m = machine('wall-looks');
+    const shared = join(scratch, 'wall-looks', 'work', 'shared'), written = join(scratch, 'wall-looks', 'work', 'written');
+    const read = join(scratch, 'wall-looks', 'work', 'read');
+    for (const d of [shared, written, read]) mkdirSync(d);
+    const env = { PATH: '/usr/bin:/bin', TMPDIR: m.tmp, NEXUS_WALL_READ: `${m.emma}:${shared}:${m.tmp}`,
+        NEXUS_WALL_WRITE: `${m.emma}:${shared}:${m.tmp}` };
+    const granted = (o: ReturnType<typeof wallOptions>): string[] => [...(o.sandbox.filesystem?.allowWrite ?? []),
+        ...(o.sandbox.filesystem?.allowRead ?? []), ...((o as { additionalDirectories?: string[] }).additionalDirectories ?? [])];
+    const elsewhere = realpathSync.native(m.person);
+    const wrong: string[] = [];
+    for (const limited of [false, true]) {
+        const wall = () => wallOptions(m.account, m.home, m.emma, () => undefined, 1, env, { hook: true }, limited, [], [written], [read], m.memory);
+        const names = [m.emma, m.memory, m.tmp, written, read, ...(limited ? [] : [shared])];
+        for (const name of names) {
+            const plain = lookedAt(name, elsewhere, 0, wall);
+            assert.ok(plain.error === undefined, `${name}: ${String(plain.error)}`);
+            assert.ok(plain.result !== undefined && granted(plain.result).includes(name), name);
+            assert.ok(plain.looks >= 1, `${name} is looked at`);
+            for (let k = 1; k <= plain.looks; k++) {
+                const r = lookedAt(name, elsewhere, k, wall);
+                const wide = r.result === undefined ? [] : granted(r.result).filter((p) => p === elsewhere || p.startsWith(`${elsewhere}/`));
+                if (wide.length > 0) wrong.push(`${limited ? 'limited, ' : ''}${name}, look ${String(k)} of ${String(plain.looks)}`);
+            }
+        }
+    }
+    assert.deepEqual(wrong, [], 'each start that granted the other directory');
 });

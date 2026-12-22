@@ -59,29 +59,35 @@ export type GrantRoot = { real: string } | { why: string } | { missing: true };
  * `dir` as the wall may grant it: `real`, its real path (the name itself, but for macOS's aliases). Else `why`: it is
  * a symbolic link, is not its own real path, is not a directory, or belongs to another user. `missing` when nothing is
  * there (the caller makes it or refuses it itself).
+ *
+ * What stands at the name is looked at first, no link followed, as the server and the RPC drivers do: a link at the
+ * name is refused before the name is resolved and compared, so a link to the same name in another case (on a volume
+ * that tells case apart) is never taken for the directory itself. The name is resolved once, here, and `real` is what
+ * the wall grants: a caller hands on `real` and never resolves the name again, so what is granted is what was checked
+ * however the name changes after.
  */
 export function grantRoot(dir: string, fs: RootFs = realRootFs): GrantRoot {
     const named = dir.replace(/\/+$/, '') || '/';
+    const at = fs.lstat(named);
+    if (at === undefined) return { missing: true };
+    if (at.isSymbolicLink()) {
+        const to = (() => { try { return fs.realpath(named); } catch { return undefined; } })();
+        return { why: `is a symbolic link (to ${to ?? 'nothing that is there'})` };
+    }
+    if (!at.isDirectory()) return { why: 'is not a directory' };
+    if (fs.uid !== undefined && at.uid !== fs.uid) {
+        return { why: `belongs to another user (uid ${String(at.uid)}), not the person nexus runs as` };
+    }
     let real: string;
     try {
         real = fs.realpath(named);
     } catch (e) {
-        const at = (() => { try { return fs.lstat(named); } catch { return undefined; } })();
-        if (at?.isSymbolicLink() === true) return { why: 'is a symbolic link (to nothing that is there)' };
         const code = (e as { code?: unknown }).code;
-        if (at === undefined || code === 'ENOENT' || code === 'ENOTDIR') return { missing: true };
+        if (code === 'ENOENT' || code === 'ENOTDIR') return { missing: true };
         return { why: `does not resolve (${typeof code === 'string' ? code : 'error'})` };
     }
     if (!isOwnRealPath(named, real, fs.platform)) {
-        const at = (() => { try { return fs.lstat(named); } catch { return undefined; } })();
-        return { why: at?.isSymbolicLink() === true ? `is a symbolic link (to ${real})`
-            : `is not its own real path (it is ${real}: a link stands in its path)` };
-    }
-    const st = fs.lstat(real);
-    if (st === undefined) return { missing: true };
-    if (!st.isDirectory()) return { why: 'is not a directory' };
-    if (fs.uid !== undefined && st.uid !== fs.uid) {
-        return { why: `belongs to another user (uid ${String(st.uid)}), not the person nexus runs as` };
+        return { why: `is not its own real path (it is ${real}: a link stands in its path)` };
     }
     return { real };
 }

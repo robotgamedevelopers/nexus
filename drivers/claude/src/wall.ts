@@ -149,7 +149,7 @@ export interface Limit {
 export function limitOf(home: string, cwd: string, configDir: string, programs: readonly string[], platform: string,
     env: Readonly<Record<string, string | undefined>>, execPath: string,
     realpath: (p: string) => string = realpathSync, exists: (p: string) => boolean = existsSync,
-    keepsOut: readonly string[] = []): Limit {
+    keepsOut: readonly string[] = [], ownTmps?: readonly string[]): Limit {
     // A data root that is not there holds nothing to read, and only root can make one: left out, since on Linux the
     // sandbox holds a denied path that does not exist open in a way that fails a shell reading it (kClaudeSandboxProtects).
     const extra = keepsOut.filter((r) => isAbsolute(r) && r !== '/');
@@ -185,8 +185,11 @@ export function limitOf(home: string, cwd: string, configDir: string, programs: 
     // And Claude's own, short one (env.ts claudeTmpOf): the sandbox's TMPDIR and each command's output and directory files.
     // With none named, none is written: never os.tmpdir(), which is the server's own (the login's whole temporary
     // directory) or /tmp. wallOptions refuses such a start before it comes to this.
+    // `ownTmps`, when the caller gives them, are those directories as its check found them (wallOptions,
+    // grant-root.ts), taken as they are and never resolved again here.
     const own = env['TMPDIR'] ?? '';
-    const tmps = both([own, ...(own === '' ? [] : [claudeTmpOf(own)])].filter((t) => t !== ''));
+    const tmps = ownTmps !== undefined ? [...ownTmps]
+        : both([own, ...(own === '' ? [] : [claudeTmpOf(own)])].filter((t) => t !== ''));
     // On macOS and Linux reads are an allow-list (owner, 2026-11-30: "file access only by whitelist, not blacklist"): the shell
     // reads nothing under / but what allowRead names, which takes precedence over the deny. So a walk from / or ~
     // (find /, ls -R ~) is denied by the sandbox at /Users, /Volumes, /Library and /System, before macOS's privacy
@@ -251,20 +254,30 @@ export function limitRefusal(cwd: string, home: string, realpath: (p: string) =>
  * policy's process_wall): its directories that exist and are not the root, HOME or above it, each by its real path,
  * those under no system root only (a system root is read already). Undefined when the server named none. Glenn,
  * 2026-11-30: "by default it accesses the one work directory where the AIs are under, and tmp dirs and that's it".
+ *
+ * `checked`, when given, holds each directory of NEXUS_WALL_WRITE as its check found it (wallOptions, grant-root.ts:
+ * the name to its real path), made before this is called: a written directory is then granted only as that check
+ * found it, one not in it (nothing was there) not at all, and a read directory the check found is read as found.
+ * None of them is resolved again here.
  */
 export function processWallDirs(env: Readonly<Record<string, string | undefined>>, home: string, cwd: string,
     realpath: (p: string) => string = realpathSync, isDir: (p: string) => boolean = (p) => {
         try { return statSync(p).isDirectory(); } catch { return false; }
-    }): {read: string[], write: string[]} | undefined {
+    }, checked?: ReadonlyMap<string, string>): {read: string[], write: string[]} | undefined {
     const read = env['NEXUS_WALL_READ'], write = env['NEXUS_WALL_WRITE'];
     if (read === undefined || write === undefined) return undefined;
     const h = (() => { try { return realpath(home); } catch { return home; } })();
     const system = ['/usr', '/bin', '/sbin', '/System', '/Library', '/Applications', '/opt', '/private/etc', '/etc'];
-    const dirs = (list: string): string[] => [...new Set(list.split(':').filter((p) => isAbsolute(p) && isDir(p))
-        .map((p) => realpath(p)))].filter((p) => p !== '/' && !within(h, p) && !system.some((s) => within(p, s)) &&
-        p !== cwd);
-    const w = dirs(write);
-    return {write: w, read: dirs(read).filter((p) => !w.includes(p))};
+    const found = (p: string, written: boolean): string | undefined => {
+        const known = checked?.get(p.replace(/\/+$/, '') || '/');
+        if (known !== undefined || (written && checked !== undefined)) return known;
+        return isDir(p) ? realpath(p) : undefined;
+    };
+    const dirs = (list: string, written: boolean): string[] => [...new Set(list.split(':').filter((p) => isAbsolute(p))
+        .map((p) => found(p, written)).filter((p) => p !== undefined))]
+        .filter((p) => p !== '/' && !within(h, p) && !system.some((s) => within(p, s)) && p !== cwd);
+    const w = dirs(write, true);
+    return {write: w, read: dirs(read, false).filter((p) => !w.includes(p))};
 }
 
 /** The host's nova-reserve ledger (nova-reserve's default --dir), which `nova-reserve run` and `status` write. */
@@ -298,6 +311,17 @@ export function novaReserveDir(lstat: (p: string) => { isDirectory(): boolean; i
  */
 export function configuredDirRefusal(dir: string, home: string, env: Readonly<Record<string, string | undefined>>,
     realpath: (p: string) => string = realpathSync.native, platform: string = process.platform): string | undefined {
+    const found = configuredDir(dir, home, env, realpath, platform);
+    return 'why' in found ? found.why : undefined;
+}
+
+/**
+ * The configured directory `dir` as configuredDirRefusal's check found it: `real`, the one path the wall grants (its
+ * name, which that check found to be its own real path), never the name resolved again; or `why` it is refused.
+ */
+export function configuredDir(dir: string, home: string, env: Readonly<Record<string, string | undefined>>,
+    realpath: (p: string) => string = realpathSync.native, platform: string = process.platform):
+    { real: string } | { why: string } {
     const fold = (p: string): string => (platform === 'darwin' ? p.toLowerCase() : p);
     const under = (p: string, r: string): boolean => fold(p) === fold(r) || r === '/' || fold(p).startsWith(`${fold(r)}/`);
     const named = dir.replace(/\/+$/, '') || '/';
@@ -305,27 +329,27 @@ export function configuredDirRefusal(dir: string, home: string, env: Readonly<Re
     try {
         real = realpath(named);
     } catch {
-        return 'is not an existing directory';
+        return { why: 'is not an existing directory' };
     }
     if (real !== named) {
-        return `is not its own real path (it is ${real}): name the directory itself, with no link in it, in ais.json`;
+        return { why: `is not its own real path (it is ${real}): name the directory itself, with no link in it, in ais.json` };
     }
     const homes = new Set([home.replace(/\/+$/, '')]);
     try { homes.add(realpath(home)); } catch { /* not there: as given */ }
     for (const h of homes) {
-        if (under(h, real)) return 'is the home directory or holds it';
+        if (under(h, real)) return { why: 'is the home directory or holds it' };
         for (const store of kWallFloor) {
             if (under(real, `${h}/${store}`) || under(`${h}/${store}`, real)) {
-                return `is, holds or is inside ~/${store}, which no AI's wall reaches`;
+                return { why: `is, holds or is inside ~/${store}, which no AI's wall reaches` };
             }
         }
     }
     for (const w of (env['NEXUS_AI_WRITERS'] ?? '').split(':').filter((p) => isAbsolute(p) && p !== '/')) {
         if (fold(w) !== fold(real) && under(real, w)) {
-            return `is inside ${w}, a directory an AI writes, which could put a link in its place`;
+            return { why: `is inside ${w}, a directory an AI writes, which could put a link in its place` };
         }
     }
-    return undefined;
+    return { real };
 }
 
 /** The descriptor Claude reads the token from. */
@@ -347,6 +371,16 @@ export function bothForms(path: string, realpath: (p: string) => string = realpa
         // Not there yet: the given path is the one to deny, and it will be the one made.
     }
     return real === given ? [given] : [given, real];
+}
+
+/**
+ * A grant root as its check found it (grant-root.ts): its name and `real`, the real path that check resolved it to,
+ * both when they differ (macOS: /var is /private/var, or the case on disk). Worked out from the two, never by resolving
+ * the name again: the check found them the same directory.
+ */
+export function checkedForms(name: string, real: string): string[] {
+    const given = name.replace(/\/+$/, '') || '/';
+    return given === real ? [real] : [given, real];
 }
 
 /** What the wall keeps every tool from: the logins, and the files that would run a command outside the sandbox. */
@@ -1124,14 +1158,15 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     const wall = wallOf(home, cwd, account.configDir, realpathSync, programs, env);
     // Protect the parent as well as its files, including when it did not exist at the startup check.
     if (layers.projectSettings) wall.config.push(...bothForms(cwd).map(dir => dir + '/.claude'));
-    const writable = [...new Set([home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders',
-        ...(memoryDir === undefined ? [] : [memoryDir])])];
+    const writable = [home, cwd, tmpdir(), '/tmp', '/private/tmp', '/var/folders'];
     // Every directory this wall grants the AI to write is the directory itself at this start (grant-root.ts): its own
     // directory, its memory directory, its temporary directory, and each directory the server's wall names it to
     // write. One that is a link, has a link in its path, is no directory or is another user's refuses the start; it is
     // never resolved and granted as what it names. Claude writes its own sandbox profile from these directories, and
     // nexus cannot add to it a rule that keeps one at its name while the AI runs, so this check at each start is the
     // guard here (nova-sandbox's own profile has such a rule: tools/sandbox/profile.go heldNames).
+    // Each is looked at once, and the real path that look found is the one granted (checkedForms): never the name
+    // resolved again after it, which another process could have changed in between.
     const itself = (what: string, dir: string): string => {
         const root = grantRoot(dir);
         if ('real' in root) return root.real;
@@ -1143,7 +1178,7 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // name paths that way (macOS: /tmp is /private/tmp).
     const realCwd = itself('The AI\'s directory', cwd);
     refuseWildcard(realCwd);
-    if (memoryDir !== undefined) itself('The AI\'s memory directory', memoryDir);
+    const realMemory = memoryDir === undefined ? undefined : itself('The AI\'s memory directory', memoryDir);
     // Its temporary directory is the one the server made for it and named as its TMPDIR, and no other: with none
     // named it is not started, never left to the login's own (os.tmpdir()), which every AI and the person write.
     const ownTmp = env['TMPDIR'] ?? '';
@@ -1151,23 +1186,32 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
         throw new Error('The AI was given no temporary directory of its own (TMPDIR), and it is not left to the login\'s: '
             + 'nexus-server makes one for each AI that is not the admin, and starts none without it');
     }
-    refuseWildcard(itself('The AI\'s temporary directory', ownTmp));
+    const realTmp = itself('The AI\'s temporary directory', ownTmp);
+    refuseWildcard(realTmp);
     // Claude's own short one beside it (env.ts claudeTmpOf, made private by makeClaudeTmp): the same, where it is there.
-    const claudeTmp = grantRoot(claudeTmpOf(ownTmp));
+    const claudeTmpName = claudeTmpOf(ownTmp);
+    const claudeTmp = grantRoot(claudeTmpName);
     if ('why' in claudeTmp) {
-        throw new Error(`Claude's temporary directory ${claudeTmpOf(ownTmp)} ${claudeTmp.why}: ${kGrantRootRule}`);
+        throw new Error(`Claude's temporary directory ${claudeTmpName} ${claudeTmp.why}: ${kGrantRootRule}`);
     }
-    // With no wall named (no NEXUS_WALL_READ), still the allow-list: its own directory and the temporary ones.
-    const wide = limited ? undefined : processWallDirs(env, home, realCwd) ?? {read: [], write: []};
-    if (wide !== undefined) {
+    const tmps = [...new Set([...checkedForms(ownTmp, realTmp),
+        ...('real' in claudeTmp ? checkedForms(claudeTmpName, claudeTmp.real) : [claudeTmpName])])];
+    // Each directory the server's wall names it to write, looked at before anything is granted from that list
+    // (processWallDirs takes them as found here).
+    const wallWrites = new Map<string, string>();
+    if (!limited) {
         for (const dir of (env['NEXUS_WALL_WRITE'] ?? '').split(':').filter((p) => isAbsolute(p))) {
             const root = grantRoot(dir);
             if ('why' in root) throw new Error(`The wall's directory ${dir} ${root.why}: ${kGrantRootRule}`);
+            if ('real' in root) wallWrites.set(dir.replace(/\/+$/, '') || '/', root.real);
         }
     }
-    const here = wide ? realCwd : cwd;
+    // With no wall named (no NEXUS_WALL_READ), still the allow-list: its own directory and the temporary ones.
+    const wide = limited ? undefined
+        : processWallDirs(env, home, realCwd, realpathSync, undefined, wallWrites) ?? {read: [], write: []};
+    const here = realCwd;
     const limit = limited || wide ? limitOf(home, here, account.configDir, programs, process.platform, env, process.execPath,
-        realpathSync, existsSync, keepsOut) : undefined;
+        realpathSync, existsSync, keepsOut, tmps) : undefined;
     // An AI the server walls (limited, or held to the process wall) writes nothing in ~/.nexus with any tool, whatever
     // its directory (one working in HOME too): what is there, nexus-server and the helpers it runs read and obey, and
     // the names there are not all known now. Its shell writes none of it already, and its file tools write only its
@@ -1199,7 +1243,8 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // The AI's own memory (memory.ts), the same on every account: its file tools and shell read and write that one
     // directory, wherever it is (in ~/.nexus, nexus's own place for it), and nothing beside it or above it. Never one
     // that is or holds a login, a keep-out or a file that runs outside the sandbox.
-    const memory = memoryDir === undefined ? [] : bothForms(memoryDir);
+    const memory = memoryDir === undefined || realMemory === undefined ? [] : checkedForms(memoryDir, realMemory);
+    writable.push(...memory);
     if (memory.some((m) => [...wall.secrets, ...keepsOut].some((p) => within(m, p) || within(p, m)) ||
             wall.config.some((p) => within(p, m)))) {
         throw new Error(`The AI's memory directory ${memoryDir ?? ''} is, holds or is inside a login, a keep-out or a file `
@@ -1218,13 +1263,13 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
     // A configured directory is granted only as its own real path: the server checked its name, and a link put in its
     // place since (by whoever writes its parent) would make the wall grant the link's target (~/.ssh, the person's
     // own files, another AI's directory). Refused, never resolved to what it names.
-    for (const dir of [...writeDirs, ...readDirs]) {
-        const refused = configuredDirRefusal(dir, home, env);
-        if (refused !== undefined) {
-            throw new Error(`Configured directory ${dir} ${refused}`);
-        }
-    }
-    const directories = [...new Set(writeDirs.map(dir => realpathSync(dir)))];
+    // Each granted as that check found it, never resolved again.
+    const configured = (dir: string): string => {
+        const found = configuredDir(dir, home, env);
+        if ('why' in found) throw new Error(`Configured directory ${dir} ${found.why}`);
+        return found.real;
+    };
+    const directories = [...new Set(writeDirs.map(configured))];
     // An AI not limited keeps its file tools' reach into its own Claude state (its memory under projects/), as before
     // reads were an allow-list: a working directory for Claude's permissions only, not the sandbox's writes; the deny
     // rules and the hook still keep its settings files (wall.config).
@@ -1246,8 +1291,8 @@ export function wallOptions(account: Account, home: string, cwd: string, stderr:
         }
     }
     // Claude's own limit on its file tools takes the memory as one of its working directories.
-    const memoryRoots = limit && memoryDir !== undefined ? [memoryDir] : [];
-    for (const dir of new Set([...directories, ...readDirs.map(d => realpathSync(d))])) {
+    const memoryRoots = limit && realMemory !== undefined ? [realMemory] : [];
+    for (const dir of new Set([...directories, ...readDirs.map(configured)])) {
         const protectedPaths = [...wall.secrets, ...wall.config, ...keepsOut];
         if (!limit || !statSync(dir).isDirectory() || limitRefusal(dir, home) ||
             protectedPaths.some(p => within(dir, p) || within(p, dir)) || Array.from(dir).some(c => '*?[]'.includes(c))) {
