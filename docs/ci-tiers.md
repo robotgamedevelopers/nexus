@@ -71,6 +71,16 @@ Today (2026-12-22) the runners that take these legs are hetzner-2-1, hetzner-2-2
 
 A runner new to these legs is cold for them: its `v2-unified-<compiler>` build and cargo target directories have never been built. A cold leg is cut at 2 minutes in its build: both legs of #2164's first run were, on vision-5 and vision-6. `cache-warm.yml` does not warm these directories. Before a runner takes these legs, warm it with the very same job (the same build directory, configure and targets, both compilers) on that runner alone, with no time limit: `gh workflow run v2-unified.yml --ref v2 -f prime=true -f runner=<runner name>`, one run per runner, one runner at a time on a shared machine. The macOS leg, the models job and the verdict jobs do not run in it. A prime's own tests can time out when the machine is loaded; its build directory is warm once its build step has passed the build, whatever its tests say.
 
+## What v2-unified runs
+
+`v2-unified`'s Linux legs configure the unified build (`cmake -S .`: core, app and scripts together, the unified engine on), build everything it defines, and run every test it registers that is not labelled `nightly` (`ctest -LE '^nightly$'`, no name list). They are the only pull-request jobs that configure core, app and scripts together. The `app*.yml` jobs build `app/` alone with the unified engine off, where a test such as `app_ui_tool_test` compiles without its Starlark half and passes in 0.00 s: until 2026-12-22 its Starlark tests ran in no pull-request job (#2143), because v2-unified ran a fixed list of names.
+
+After the tests, `.github/unified-tests.py check` reads what the build registers (`ctest --show-only=json-v1`) and what ran (ctest's `--output-junit` file). It fails the leg, by name, for any registered test not labelled `nightly` that did not run (absent, disabled or not run), and when the build registers none. Its planted cases (`tests/ci/unified-tests`) run in `ci.yml`'s `runners` job. A test that belongs in the nightly says so with the label `nightly` in its `CMakeLists.txt`.
+
+MACOS_SENTENCE
+
+To see that your test ran: in a v2-unified leg's log, the build step lists every registered test as `unified-test	pr	<name>	<labels>` (`nightly` in place of `pr` for the nightly's), and ctest's line `Test #N: <name> .....   Passed` is the proof it ran.
+
 ## Tool schemas
 
 A harness that refuses one tool schema refuses the AI's whole toolbox, and the AI cannot run at all: on 2026-12-01
