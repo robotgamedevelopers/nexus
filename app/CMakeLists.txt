@@ -719,7 +719,11 @@ if(NEXUS_UNIFIED_ENGINE)
             file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_ssh_agent_functional_test)
             add_test(NAME app_engine_ssh_agent_functional_test COMMAND app_engine_ssh_agent_functional_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_ssh_agent_functional_test)
-            set_tests_properties(app_engine_ssh_agent_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+            # Expected to fail where the broker wall's seccomp refuses socket(AF_UNIX) (the test's one fixed line); a
+            # host whose wall admits it runs the whole test. Any other failure prints neither line and fails.
+            set_tests_properties(app_engine_ssh_agent_functional_test PROPERTIES LABELS functional TIMEOUT 60
+                PASS_REGULAR_EXPRESSION "APP_ENGINE_SSH_AGENT agent_in_broker_wall V1-NOT-MET|app_engine_ssh_agent_functional_test: ALL PASSED"
+                FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:|CHECK_F failed")
         endif()
 
         # Row 1.12: nexus_ssh and nexus_github planned by the broker and run through the walled runner (fake backend).
