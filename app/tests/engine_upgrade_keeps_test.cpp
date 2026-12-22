@@ -422,7 +422,7 @@ void case_open_turn(const char* repo_root) {
                         snap(server, alpha_sid).open_turn == 1,
                     "inside the deadline the drain still waits and still cuts nothing");
 
-            enqueue_completion(host1, "alpha", "end.", "Working to the end.");
+            enqueue_completion(host1, "alpha", "to the end.", "Working to the end.");
             require(settle(desktop, server, [&] { return turn_settled(desktop, server, alpha, 2); }),
                     "alpha's turn ended by itself");
             const auto done = drain_once(server, payload);
