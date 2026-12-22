@@ -325,11 +325,11 @@ int main(int argc, char** argv) {
                 const std::uint64_t chosen_att = attempts[rng.below(static_cast<unsigned>(attempts.size()))];
                 const std::uint64_t osid = att_sess[chosen_att];
                 std::vector<int> batched;
+                // A confirmation delivers exactly the chosen attempt's messages, so the record names those alone: a
+                // message of another attempt (only a --faulty-dispatchbehind walk has two at once) stays pending.
                 for (const auto& bm : st.messages) {
-                    if (bm.stage == MessageStage::TakenPending && bm.origin_session == osid &&
-                        ((osid == s1 && bm.attempt == chosen_att) || osid == s2 || true)) {
-                        if (bm.attempt == chosen_att || rng.below(2) == 2) batched.push_back(static_cast<int>(bm.seq));
-                    }
+                    if (bm.stage == MessageStage::TakenPending && bm.origin_session == osid && bm.attempt == chosen_att)
+                        batched.push_back(static_cast<int>(bm.seq));
                 }
                 if (rng.below(2) == 0 && !batched.empty()) {
                     if (!engine->confirm_vendor_turn(osid, chosen_att, "vt-" + std::to_string(step)).ok) return 1;
