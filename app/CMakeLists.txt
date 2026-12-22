@@ -166,7 +166,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/bus_set_aside_notice.h
+        engine/bus_set_aside_notice.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -653,6 +655,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_bus_per_record_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_include_directories(app_engine_bus_per_record_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
         target_compile_options(app_engine_bus_per_record_test PRIVATE ${app_warnings})
         if(MSVC)

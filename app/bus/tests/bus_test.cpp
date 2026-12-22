@@ -56,6 +56,248 @@ public:
     }
 };
 
+
+void plant_record(MemoryStoreBackend& store, const char* kind, const std::string& key,
+                  const std::string& bytes) {
+    KeyedSnapshot snap;
+    check(store.load_keyed(snap).ok, "plant: load snapshot");
+    KeyedDelta delta;
+    delta.meta_bytes = snap.meta_bytes;
+    if (std::string(kind) == "msg") delta.msg_puts[key] = bytes;
+    if (std::string(kind) == "wake") delta.wake_puts[key] = bytes;
+    if (std::string(kind) == "board") delta.board_puts[key] = bytes;
+    if (std::string(kind) == "quarantine") delta.quarantine_puts[key] = bytes;
+    if (std::string(kind) == "aside_owed") delta.aside_owed_puts[key] = bytes;
+    check(store.commit_keyed(snap.meta_version, delta).ok, "plant: commit");
+}
+
+void test_bus_quarantine() {
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "quarantine: init home");
+    check(bus.add_ai("emma").ok && bus.add_ai("aurora").ok, "quarantine: add ais");
+    std::uint64_t emma = 0, aurora = 0;
+    check(bus.open_session("emma", emma).ok && bus.open_session("aurora", aurora).ok,
+          "quarantine: sessions");
+    const auto valid = bus.send(SendRequest{emma, {}, "aurora", "Valid", "keep me", {}, {}});
+    check(valid.status.ok, "quarantine: valid send");
+
+    KeyedSnapshot snap0;
+    check(store.load_keyed(snap0).ok, "quarantine: snapshot before planting");
+    const std::string valid_bytes = snap0.messages.at(valid.message_id);
+    std::string newer_bytes = valid_bytes;
+    check(newer_bytes.rfind("NXBUS\t2\n", 0) == 0, "quarantine: record carries a version header");
+    newer_bytes.replace(6, 1, "3");
+    plant_record(store, "msg", "corrupt1", "bad");
+    plant_record(store, "msg", "newer1", newer_bytes);
+    plant_record(store, "wake", "badwake", "bad");
+    plant_record(store, "board", "badnote", "bad");
+
+    // Production's setting (the engine sets it): a record at this build's own
+    // version that fails to decode is set aside, not refused. The strict default
+    // is tested below.
+    BusOptions lax_opts;
+    lax_opts.strict_quarantine = false;
+    BusEngine bus2(store, clock, scanner, sink, lax_opts);
+    const auto loaded = bus2.snapshot();
+    check(std::any_of(loaded.messages.begin(), loaded.messages.end(),
+                      [&](const BusMessage& m) { return m.id == valid.message_id; }),
+          "quarantine: valid message still loads");
+    check(loaded.quarantined.size() == 4, "quarantine: four records set aside at load");
+    check(std::all_of(loaded.quarantined.begin(), loaded.quarantined.end(),
+                      [](const QuarantinedRecord& q) { return !q.error.empty(); }),
+          "quarantine: each set-aside record carries its decode error");
+
+    check(bus2.owed_set_aside_notices().empty(), "quarantine: a load alone moves nothing and owes no notice");
+    const auto second = bus2.send(SendRequest{emma, {}, "aurora", "Second", "move them", {}, {}});
+    check(second.status.ok, "quarantine: send after load commits");
+    {
+        // The commit that moves them owes the person a notice of each, durably: an engine
+        // that starts again on the same store still owes it.
+        BusEngine restarted(store, clock, scanner, sink, lax_opts);
+        const auto moved = restarted.owed_set_aside_notices();
+        check(moved.size() == 4, "quarantine: the moving commit owes a notice of the four records it moved");
+        const auto has = [&](const char* kind, const char* key, bool newer) {
+            return std::any_of(moved.begin(), moved.end(), [&](const SetAsideMove& mv) {
+                return mv.kind == kind && mv.key == key && mv.newer == newer;
+            });
+        };
+        check(has("msg", "corrupt1", false) && has("msg", "newer1", true) && has("wake", "badwake", false) &&
+                  has("board", "badnote", false),
+              "quarantine: each move names its kind, key and whether a newer build wrote it");
+        KeyedSnapshot owed_snap;
+        check(store.load_keyed(owed_snap).ok && owed_snap.aside_owed.size() == 4,
+              "quarantine: the owed notices are in the store, written by the moving commit");
+        check(bus2.owed_set_aside_notices().size() == 4, "quarantine: still owed until told");
+        check(restarted.told_set_aside(moved).ok, "quarantine: told");
+        check(bus2.owed_set_aside_notices().empty() && restarted.owed_set_aside_notices().empty(),
+              "quarantine: once told, nothing is owed");
+    }
+    KeyedSnapshot snap1;
+    check(store.load_keyed(snap1).ok, "quarantine: snapshot after commit");
+    check(snap1.quarantine.at("msg/corrupt1") == "bad", "quarantine: corrupt bytes kept untouched");
+    check(snap1.quarantine.at("msg/newer1") == newer_bytes,
+          "quarantine: newer-build bytes kept untouched for its own build");
+    check(snap1.quarantine.count("wake/badwake") == 1 && snap1.quarantine.count("board/badnote") == 1,
+          "quarantine: wake and board set aside under their own kind");
+    check(snap1.messages.count("corrupt1") == 0 && snap1.messages.count("newer1") == 0,
+          "quarantine: originals moved out of the message kind");
+
+    BusEngine bus3(store, clock, scanner, sink, lax_opts);
+    check(bus3.snapshot().quarantined.size() == 4, "quarantine: later loads still count them");
+    check(bus3.settle_set_aside().ok && bus3.owed_set_aside_notices().empty(),
+          "quarantine: records already moved are not moved or told again");
+
+    BusMessage revived;
+    revived.seq = 50;
+    revived.id = "revived1";
+    revived.from_ai = "emma";
+    revived.to_ai = "aurora";
+    revived.subject = "back";
+    revived.body = "revived";
+    plant_record(store, "quarantine", "msg/revived1", encode_message(revived));
+    plant_record(store, "aside_owed", "msg/revived1", "corrupt");
+    BusEngine bus4(store, clock, scanner, sink, lax_opts);
+    const auto revived_loaded = bus4.snapshot();
+    check(std::any_of(revived_loaded.messages.begin(), revived_loaded.messages.end(),
+                      [&](const BusMessage& m) { return m.id == "revived1"; }),
+          "quarantine: a record this build can decode comes back to life");
+    const auto third = bus4.send(SendRequest{emma, {}, "aurora", "Third", "restore it", {}, {}});
+    check(third.status.ok, "quarantine: send after revival commits");
+    KeyedSnapshot snap2;
+    check(store.load_keyed(snap2).ok, "quarantine: snapshot after revival commit");
+    check(snap2.messages.count("revived1") == 1, "quarantine: revived record is home again");
+    check(snap2.quarantine.count("msg/revived1") == 0, "quarantine: revived copy removed");
+    check(snap2.aside_owed.count("msg/revived1") == 0,
+          "quarantine: a revival drops its owed notice in the same commit (nothing is aside to tell of)");
+
+    check(bus3.snapshot().session_notices.empty(), "quarantine: nothing is written into the meta record");
+
+    // A set-aside copy of an already-live id never duplicates or replaces it.
+    BusMessage stale;
+    stale.seq = 60;
+    stale.id = second.message_id;
+    stale.from_ai = "emma";
+    stale.to_ai = "aurora";
+    stale.subject = "stale copy";
+    plant_record(store, "quarantine", "msg/" + second.message_id, encode_message(stale));
+    BusEngine bus_dup(store, clock, scanner, sink, lax_opts);
+    const auto dup = bus_dup.snapshot();
+    check(std::count_if(dup.messages.begin(), dup.messages.end(),
+                        [&](const BusMessage& m) { return m.id == second.message_id; }) == 1,
+          "quarantine: a set-aside copy of a live id does not duplicate it");
+    const auto fourth = bus_dup.send(SendRequest{emma, {}, "aurora", "Fourth", "still there", {}, {}});
+    check(fourth.status.ok, "quarantine: send after duplicate guard commits");
+    KeyedSnapshot snap3;
+    check(store.load_keyed(snap3).ok, "quarantine: snapshot after duplicate guard");
+    check(snap3.quarantine.count("msg/" + second.message_id) == 1,
+          "quarantine: unrevived copy stays set aside");
+
+    // Strict loads (the tests' own mode) refuse a record at this build's version
+    // that fails to decode, and still set aside a newer build's record.
+    MemoryStoreBackend store4;
+    BusEngine plain(store4, clock, scanner, sink);
+    check(plain.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "strict: init home");
+    check(plain.add_ai("emma").ok && plain.add_ai("aurora").ok, "strict: add ais");
+    std::uint64_t emma4 = 0, aurora4 = 0;
+    check(plain.open_session("emma", emma4).ok && plain.open_session("aurora", aurora4).ok,
+          "strict: sessions");
+    check(plain.send(SendRequest{emma4, {}, "aurora", "Seed", "version two", {}, {}}).status.ok,
+          "strict: seed a version-2 record");
+    plant_record(store4, "msg", "bad1", "bad");
+    BusOptions strict_opts;
+    strict_opts.strict_quarantine = true;
+    BusEngine strict_bus(store4, clock, scanner, sink, strict_opts);
+    check(!strict_bus.add_ai("mallory").ok, "strict: corrupt own-version record refuses the load");
+    BusEngine lax(store4, clock, scanner, sink, lax_opts);
+    check(lax.snapshot().quarantined.size() == 1,
+          "strict: default load sets the corrupt record aside");
+    MemoryStoreBackend store5;
+    BusEngine plain2(store5, clock, scanner, sink);
+    check(plain2.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "strict: newer home");
+    check(plain2.add_ai("emma").ok && plain2.add_ai("aurora").ok, "strict: newer ais");
+    std::uint64_t emma5 = 0, aurora5 = 0;
+    check(plain2.open_session("emma", emma5).ok && plain2.open_session("aurora", aurora5).ok,
+          "strict: newer sessions");
+    check(plain2.send(SendRequest{emma5, {}, "aurora", "Seed", "version two", {}, {}}).status.ok,
+          "strict: newer seed");
+    KeyedSnapshot snap4;
+    check(store5.load_keyed(snap4).ok, "strict: snapshot for newer plant");
+    std::string newer2;
+    for (const auto& kv : snap4.messages) {
+        if (kv.second.rfind("NXBUS\t2\n", 0) == 0) { newer2 = kv.second; break; }
+    }
+    check(!newer2.empty(), "strict: a version-2 record exists to bump");
+    if (!newer2.empty()) newer2.replace(6, 1, "3");
+    plant_record(store5, "msg", "newer9", newer2);
+    BusEngine strict2(store5, clock, scanner, sink, strict_opts);
+    check(strict2.snapshot().quarantined.size() == 1,
+          "strict: newer-build record still sets aside, never refuses");
+    check(BusOptions{}.strict_quarantine, "strict: a BusEngine is strict unless told otherwise");
+
+    // A header whose version is a digit run longer than any build's is damage, never
+    // a newer build: it is not counted (no overflow) and strict loads refuse it.
+    plant_record(store5, "msg", "longhdr", "NXBUS\t" + std::string(40, '9') + "\nMSG\n");
+    BusEngine strict3(store5, clock, scanner, sink, strict_opts);
+    check(!strict3.add_ai("mallory").ok, "version cap: an over-long version refuses a strict load");
+    BusEngine lax3(store5, clock, scanner, sink, lax_opts);
+    {
+        const auto aside = lax3.snapshot().quarantined;
+        check(std::any_of(aside.begin(), aside.end(),
+                          [](const QuarantinedRecord& q) { return q.key == "longhdr" && !q.newer; }),
+              "version cap: an over-long version is set aside as damaged, not as a newer build's");
+    }
+
+    // settle_set_aside: the one commit that moves what a load set aside, reported once;
+    // nothing to move commits nothing; a read-only home keeps the record in its own kind.
+    KeyedSnapshot before_settle;
+    check(store5.load_keyed(before_settle).ok, "settle: snapshot before");
+    check(lax3.settle_set_aside().ok, "settle: moves the set-aside records");
+    KeyedSnapshot after_settle;
+    check(store5.load_keyed(after_settle).ok, "settle: snapshot after");
+    check(after_settle.meta_version != before_settle.meta_version && after_settle.messages.count("longhdr") == 0 &&
+              after_settle.quarantine.count("msg/longhdr") == 1 && after_settle.quarantine.count("msg/newer9") == 1,
+          "settle: one commit moved both records into bus.quarantine");
+    {
+        const auto moved = lax3.owed_set_aside_notices();
+        check(moved.size() == 2, "settle: a notice is owed for both records");
+        check(std::count_if(moved.begin(), moved.end(), [](const SetAsideMove& mv) { return mv.newer; }) == 1,
+              "settle: the newer build's record is owed as such");
+        check(lax3.told_set_aside(moved).ok, "settle: told");
+    }
+    KeyedSnapshot after_told;
+    check(store5.load_keyed(after_told).ok && after_told.aside_owed.empty(), "settle: told marks erased");
+    check(lax3.settle_set_aside().ok, "settle: again with nothing to move");
+    KeyedSnapshot idle_settle;
+    check(store5.load_keyed(idle_settle).ok && idle_settle.meta_version == after_told.meta_version,
+          "settle: nothing to move commits nothing");
+    check(lax3.owed_set_aside_notices().empty(), "settle: nothing moved is nothing owed");
+    check(lax3.set_read_only(true).ok, "settle: home made read-only");
+    plant_record(store5, "msg", "rodamage", "bad");
+    check(lax3.settle_set_aside().ok, "settle: read-only home");
+    KeyedSnapshot ro_after;
+    check(store5.load_keyed(ro_after).ok && ro_after.messages.count("rodamage") == 1 &&
+              ro_after.quarantine.count("msg/rodamage") == 0,
+          "settle: a read-only home keeps the record where it is");
+    check(lax3.snapshot().quarantined.size() == 3 && lax3.owed_set_aside_notices().empty(),
+          "settle: it is still set aside at every load, and nothing was told of a move that did not happen");
+
+    // The meta record itself still refuses: everything else hangs off it.
+    MemoryStoreBackend store2;
+    BusEngine bus5(store2, clock, scanner, sink);
+    check(bus5.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "quarantine: meta home");
+    KeyedSnapshot msnap;
+    check(store2.load_keyed(msnap).ok, "quarantine: meta snapshot");
+    KeyedDelta bad_meta;
+    bad_meta.meta_bytes = "bad";
+    check(store2.commit_keyed(msnap.meta_version, bad_meta).ok, "quarantine: corrupt the meta");
+    BusEngine bus6(store2, clock, scanner, sink);
+    check(!bus6.add_ai("mallory").ok, "quarantine: unreadable meta still refuses the open");
+}
+
 void test_peer_mail_passes_held_peer_timer() {
     MemoryStoreBackend store;
     ManualClock clock(1'796'000'000'000ull);
@@ -765,6 +1007,62 @@ void test_fifo_dispatch_behind_fault() {
     check(send("second").status.ok, "FIFO fault second queued");
     check(bus.dispatch_session(to).attempted_messages == 1 && sink.delivered.size() == 2,
           "fault witness: without the guard, a second batch is taken behind the unconfirmed one");
+}
+
+// A message set aside while taken and unconfirmed comes back pending: it stays set aside while its session holds an
+// unconfirmed batch, and rejoins at a load after that batch is confirmed (AppBus Revive, OneUnconfirmedBatch; Mode
+// "revivebehind" is the model's reversed witness). The hazard: a rollback build sets aside a taken batch and
+// dispatches new mail, and the newer build then revives the old batch beside the new one.
+void test_revive_waits_behind_unconfirmed() {
+    std::printf("-- revive_waits_behind_unconfirmed\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusOptions lax_opts;
+    lax_opts.strict_quarantine = false;
+    BusEngine bus(store, clock, scanner, sink, lax_opts);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "revive wait: init home");
+    check(bus.add_ai("emma").ok && bus.add_ai("rowan").ok, "revive wait: roster");
+    std::uint64_t from = 0, to = 0;
+    check(bus.open_session("emma", from).ok && bus.open_session("rowan", to).ok, "revive wait: sessions");
+    check(bus.send(SendRequest{from, {}, "rowan." + std::to_string(to), "fifo", "new mail", {}, {}}).status.ok,
+          "revive wait: new mail queued");
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.dispatch_session(to).attempted_messages == 1 && !sink.delivered.empty(),
+          "revive wait: new mail taken, awaiting confirmation");
+    if (sink.delivered.empty()) return;
+    const std::uint64_t attempt = sink.delivered.front().expected_attempt;
+
+    // The old batch's record, set aside while it was taken and unconfirmed, readable again by this build.
+    BusMessage old;
+    old.seq = 50;
+    old.id = "old-batch";
+    old.from_ai = "emma";
+    old.to_ai = "rowan";
+    old.subject = "old";
+    old.body = "taken before the rollback";
+    old.to_session = to;
+    old.origin_session = to;
+    old.stage = MessageStage::TakenPending;
+    old.attempt = attempt + 100;
+    plant_record(store, "quarantine", "msg/old-batch", encode_message(old));
+    const auto has = [](const BusState& st, const char* id) {
+        return std::any_of(st.messages.begin(), st.messages.end(), [&](const BusMessage& m) { return m.id == id; });
+    };
+    {
+        BusEngine reload(store, clock, scanner, sink, lax_opts);
+        const BusState st = reload.snapshot();
+        check(!has(st, "old-batch") && st.quarantined.size() == 1 && st.quarantined.front().key == "old-batch",
+              "revive wait: the old taken batch stays set aside behind the session's unconfirmed batch");
+    }
+    check(bus.confirm_vendor_turn(to, attempt, "vt-new").ok, "revive wait: new mail confirmed");
+    {
+        BusEngine reload(store, clock, scanner, sink, lax_opts);
+        const BusState st = reload.snapshot();
+        check(has(st, "old-batch") && st.quarantined.empty(),
+              "revive wait: once the session's batch is confirmed, the old batch rejoins");
+    }
 }
 
 void test_reconcile_and_wake_failures() {
@@ -2026,6 +2324,7 @@ void test_stop_and_stay_stopped(bool fault) {
 
 int main() {
     test_failed_start_finish_commit();
+    test_bus_quarantine();
     test_peer_mail_passes_held_peer_timer();
     test_due_batch_preserves_order();
     test_idle_dispatch_loads();
@@ -2043,6 +2342,7 @@ int main() {
     test_copied_bus_restart();
     test_concurrent_queued_fifo();
     test_fifo_dispatch_behind_fault();
+    test_revive_waits_behind_unconfirmed();
     test_reconcile_and_wake_failures();
     test_scheduled_list_by_due_time();
     test_wake_schedule_bounds();

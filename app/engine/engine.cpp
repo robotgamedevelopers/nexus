@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/engine/bus_set_aside_notice.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
@@ -1217,12 +1218,20 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
         for (const auto& rec : store_.list("bus.board")) {
             out.board[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
         }
-        return bus::Status::Ok();
     }
-    store::Record legacy;
-    if (store_.get_into("bus_state", "primary", legacy)) {
-        out.has_legacy = true;
-        out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+    if (!out.has_meta) {
+        store::Record legacy;
+        if (store_.get_into("bus_state", "primary", legacy)) {
+            out.has_legacy = true;
+            out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+        }
+    }
+    for (const auto& rec : store_.list("bus.quarantine")) {
+        out.quarantine[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()),
+                                       rec.value.size());
+    }
+    for (const auto& rec : store_.list("bus.aside_owed")) {
+        out.aside_owed[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
     }
     return bus::Status::Ok();
 }
@@ -1257,6 +1266,18 @@ bus::Status A2StoreBusBackend::commit_keyed(
         }
         for (const auto& id : delta.board_dels) {
             if (const auto s = tx.erase("bus.board", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.quarantine_puts) {
+            if (const auto s = tx.put("bus.quarantine", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.quarantine_dels) {
+            if (const auto s = tx.erase("bus.quarantine", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.aside_owed_puts) {
+            if (const auto s = tx.put("bus.aside_owed", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.aside_owed_dels) {
+            if (const auto s = tx.erase("bus.aside_owed", id); !s.is_ok()) return s;
         }
         if (delta.delete_legacy) {
             if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
@@ -1951,8 +1972,30 @@ Status UnifiedServerEngine::open_components(
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
     bus::BusOptions bus_opts;
     bus_opts.auto_dispatch = true;
+    // One damaged record must not stop nexus opening: it is set aside (and the person told), not refused.
+    bus_opts.strict_quarantine = false;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
+    {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        for (const auto& q : bus_->snapshot().quarantined) {
+            const std::string safe_key = scrub_str(q.key);
+            const std::string safe_err = scrub_str(q.error);
+            std::fprintf(stderr, "nexus engine: set aside unreadable bus %s record '%s' (%s)\n",
+                         q.kind.c_str(), safe_key.c_str(), safe_err.c_str());
+            if (jobs_audit_) {
+                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                          "bus_quarantine:" + q.kind + "/" + safe_key, "set aside",
+                                          safe_err);
+            }
+        }
+    }
+    // The commit that moves them: the person is told once Starlark is up (announce_bus_set_aside).
+    if (const auto ss = bus_->settle_set_aside(); !ss.ok) {
+        std::fprintf(stderr, "nexus engine: set-aside bus records not moved yet: %s\n", ss.message.c_str());
+    }
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
         return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
     }
@@ -2045,6 +2088,8 @@ Status UnifiedServerEngine::open_components(
             starlark_tests_ = rep.test_count;
         }
     }
+
+    (void)announce_bus_set_aside();
 
     // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
@@ -2362,6 +2407,42 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
         }
     }
     return delivered;
+}
+
+std::size_t UnifiedServerEngine::announce_bus_set_aside() {
+    // No conversation yet: nothing to tell into, and no store read on this tick.
+    if (!bus_ || !starlark_ || !drivers_ || drivers_->session_ids().empty()) return 0;
+    // Owed notices are durable (bus.aside_owed, written by the moving commit): a restart, or a wait for a first
+    // session, keeps them. They are erased only after the notice is saved: at worst one repeated notice.
+    const std::vector<bus::SetAsideMove> owed = bus_->owed_set_aside_notices();
+    if (owed.empty()) return 0;
+    const auto targets = set_aside_notice_sessions(
+        *drivers_, bus_->snapshot(), [this](const std::string& ai) { return seat_is_admin(ai); });
+    if (targets.empty()) return 0;  // no conversation yet: told when one opens
+    const auto words = starlark_->call("scripts/views/bus_notices.star", "set_aside_notice",
+                                       set_aside_notice_args(owed));
+    std::string text;
+    starlark::detail::JsonValue value;
+    std::string why;
+    if (words.ok && starlark::detail::parse_json(words.result_json, value, why)) {
+        if (const auto* t = value.as_string()) text = *t;
+    }
+    if (text.empty()) {
+        if (!set_aside_words_missing_) std::fprintf(stderr, "nexus engine: missing set-aside notice words\n");
+        set_aside_words_missing_ = true;
+        return 0;
+    }
+    set_aside_words_missing_ = false;
+    std::size_t told = 0;
+    for (const auto& sid : targets) {
+        if (drivers_->append_mid_turn_notice(sid, text).is_ok()) ++told;
+    }
+    if (told > 0) {
+        if (const auto ts = bus_->told_set_aside(owed); !ts.ok) {
+            std::fprintf(stderr, "nexus engine: set-aside notice told, not yet marked told: %s\n", ts.message.c_str());
+        }
+    }
+    return told;
 }
 
 void UnifiedServerEngine::close() {
@@ -3148,6 +3229,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
+    (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;

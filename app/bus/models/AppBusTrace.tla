@@ -21,6 +21,9 @@ Step(r) ==
       [] r.op = "close_tab"     -> CloseTab(r.tab)
       [] r.op = "migrate_legacy" -> MigrateLegacy
       [] r.op = "crash"         -> Crash
+      [] r.op = "set_aside"     -> \E m \in r.msgs : SetAside(m)
+      [] r.op = "notice_aside"  -> NoticeAside
+      [] r.op = "revive"        -> \E m \in r.msgs : Revive(m)
       [] OTHER                  -> FALSE
 
 TraceInit == Init /\ cursor = 1
@@ -45,4 +48,6 @@ Matches == LET r == Trace[cursor] IN
         /\ r.arch_3 = archived[3]
         /\ r.arch_4 = archived[4]
         /\ r.legacy_blob = legacyBlob
+        /\ r.aside = Cardinality({m \in 1..MaxMsgs : msgState[m] = "set_aside"})
+        /\ r.told = Cardinality(asideNotice)
 =============================================================================

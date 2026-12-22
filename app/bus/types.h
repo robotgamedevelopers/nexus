@@ -322,6 +322,24 @@ struct [[nodiscard]] BoardTakeReceipt {
     std::uint64_t already_taken_at_ms = 0;
 };
 
+// A store record the load set aside instead of delivering: corrupt, or written by a
+// newer build. The bytes live untouched under the bus.quarantine store kind until a
+// build that can decode them restores them to their own kind at load.
+struct QuarantinedRecord {
+    std::string kind;  // "msg" | "wake" | "board" (the record's own kind)
+    std::string key;
+    std::string bytes;
+    std::string error;
+    bool newer = false;  // header version above this build's: a newer build wrote it
+};
+
+// One record a commit moved into bus.quarantine: what the person is told of it (never its bytes).
+struct SetAsideMove {
+    std::string kind;  // "msg" | "wake" | "board"
+    std::string key;
+    bool newer = false;
+};
+
 struct BusState {
     std::string server_guid;
     std::string epoch = "0000000000000001";
@@ -346,6 +364,9 @@ struct BusState {
     std::vector<ScheduledWake> wakes;
     std::set<std::string> fired_occurrences;                    // "<wake_id>@<due_ms>"
     std::vector<BoardNote> board;
+    // Runtime-only: records set aside at load. Never encoded into the meta record;
+    // the bytes themselves persist under the bus.quarantine store kind.
+    std::vector<QuarantinedRecord> quarantined;
     std::vector<std::string> session_notices;                   // human/system audit notices attached to sessions
     // Stopped by the person (app/common/stop_rule.h; v1 Hub::stopped, "nexus:stopped:<ai>"): lower(ai) -> since_ms.
     // Durable, so a server that starts again finds the AI stopped; only the person's prompt takes it out.
@@ -381,9 +402,12 @@ enum class BusFault : std::uint8_t {
     // The person's stop is not recorded: its negative control (bus_test stop_and_stay_stopped, AppStopHold.tla).
     StopNotRecorded = 8,
     TimerBurst = 9, // a timer fires again while its last occurrence still waits (RepeatWakes.tla Bug "burst")
+    // A commit moves set-aside records into bus.quarantine and reports none of them, so no one is told
+    // (AppBus.tla Mode "skipnotice"; the trace walk's --faulty-skipnotice).
+    SkipAsideNotice = 10,
     // A session's next batch is taken while its last batch is still unconfirmed (AppBus.tla Mode "dispatchbehind";
     // the trace walk's --faulty-dispatchbehind).
-    DispatchBehind = 10
+    DispatchBehind = 11
 };
 
 // Codec & pure string/time helpers (codec.cpp).
