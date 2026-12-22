@@ -682,7 +682,9 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
     };
     r.add("v1", "ada", "acct-a", h);
     std::uint64_t turn = 0;
-    REQUIRE(r.mgr->submit_prompt("v1", "hi", &turn, false, 1000).is_ok());
+    const Status submitted = r.mgr->submit_prompt("v1", "hi", &turn, false, 1000);
+    if (!submitted.is_ok()) std::fprintf(stderr, "%s: %s\n", harness_label(h), submitted.message().c_str());
+    REQUIRE(submitted.is_ok());
     for (std::uint64_t t : {1001ULL, 1002ULL, 1003ULL, 1004ULL}) r.poll("v1", t);
 }
 
