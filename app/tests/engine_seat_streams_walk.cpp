@@ -192,6 +192,7 @@ int main(int argc, char** argv) {
     emit("init", 0, 'x', 0);
 
     // What the walk reached (printed; the key ones are required).
+    std::size_t n_deferred = 0, n_shut_with_calls = 0;
     std::size_t n_refused_at_dispatch = 0, n_replaced = 0, n_small_past = 0, n_stall_close = 0, n_abandoned = 0,
                 n_eof_close_after_calls = 0, n_eof_waited = 0;
 
@@ -253,6 +254,7 @@ int main(int argc, char** argv) {
                 break;
             }
             case 1:
+                if (p.calls > 0) ++n_shut_with_calls;
                 p.shut = true;
                 emit("shut", ch.c, 'x', 0);
                 break;
@@ -288,6 +290,7 @@ int main(int argc, char** argv) {
                 if (line == engine::SeatStreams::Line::request && host.dispatched) {
                     if (a == 0) {
                         ++p.calls;
+                        ++n_deferred;
                     } else {
                         const std::size_t grew = streams.at(i).pending_tx() - tx_before;
                         if (grew == kOwed && a + 1u != kOwed) ++n_replaced;
@@ -337,9 +340,10 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "walk: refused past the limit at their newline %zu, at the budget %zu, at dispatch %zu; answers "
                  "replaced %zu, small answers past the budget %zu; stalled closes %zu, abandoned ended streams %zu, "
-                 "end-of-stream closes after waiting on calls %zu, steps with an ended stream waiting on calls %zu\n",
+                 "end-of-stream closes after waiting on calls %zu, steps with an ended stream waiting on calls %zu; "
+                 "calls answered later %zu, streams ended with calls open %zu\n",
                  n_skip_limit, n_skip_budget, n_refused_at_dispatch, n_replaced, n_small_past, n_stall_close,
-                 n_abandoned, n_eof_close_after_calls, n_eof_waited);
+                 n_abandoned, n_eof_close_after_calls, n_eof_waited, n_deferred, n_shut_with_calls);
     if (n_skip_limit == 0 || n_skip_budget == 0 || n_stall_close == 0 || n_abandoned == 0 ||
         n_eof_close_after_calls == 0 || n_eof_waited == 0) {
         std::fprintf(stderr, "walk: this seed did not reach a refusal past the limit, one at the budget, a stalled "
