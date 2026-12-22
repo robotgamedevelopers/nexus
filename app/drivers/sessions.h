@@ -322,8 +322,10 @@ public:
     Status append_mid_turn_notice(const std::string& session_id, std::string notice_text);
     // Usage per account and per session (usage_book.h), for /usage and who's credits.
     const UsageBook& usage_book() const { return usage_book_; }
+    // The accounts accounts.json names (UsageBook::set_known_accounts), written at once.
+    Status set_known_accounts(const std::set<std::string>& accounts);
 
-        Status apply_model_effort_command(const std::string& session_id, bool model_command,
+    Status apply_model_effort_command(const std::string& session_id, bool model_command,
                                       std::string_view model, std::string_view effort);
     Status submit_user_command(const std::string& session_id, std::string command_text,
                                std::string* notice_out = nullptr);

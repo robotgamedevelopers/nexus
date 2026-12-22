@@ -308,13 +308,27 @@ bool is_silent_turn_error_obj(const JsonValue& error_obj) {
     return false;
 }
 
+// v1 backends.py uncached: an ACP prompt's inputTokens holds its cached reads and writes (acp_usage); the input
+// counted is what is left of it.
+void uncache_input(proto::Usage& u) {
+    if (!u.input) return;
+    const std::uint64_t cached = u.cache_read.value_or(0) + u.cache_write.value_or(0);
+    *u.input -= std::min(*u.input, cached);
+}
+
 bool extract_error_usage(const JsonValue& error_obj, proto::Usage& out) {
     if (const JsonValue* u = error_obj.get("usage"); u && u->is_object()) {
-        if (parse_acp_usage_fields(*u, out)) return true;
+        if (parse_acp_usage_fields(*u, out)) {
+            uncache_input(out);
+            return true;
+        }
     }
     if (const JsonValue* data = error_obj.get("data"); data && data->is_object()) {
         if (const JsonValue* du = data->get("usage"); du && du->is_object()) {
-            if (parse_acp_usage_fields(*du, out)) return true;
+            if (parse_acp_usage_fields(*du, out)) {
+                uncache_input(out);
+                return true;
+            }
         }
     }
     return false;
@@ -2774,13 +2788,26 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
         proto::Usage parsed_usage;
         bool has_usage = false;
-        if (const JsonValue* u = result->get("usage"); u && u->is_object()) {
+        const JsonValue* meta_grok = (harness_ == Harness::Grok) ? result->get("_meta") : nullptr;
+        if (meta_grok && !meta_grok->is_object()) meta_grok = nullptr;
+        if (meta_grok) {
+            // v1 backends.py (Grok's prompt result): the turn's summary is _meta.usage, which replaces its live
+            // counts, and _meta.totalTokens is the context.
+            if (const JsonValue* mu = meta_grok->get("usage"); mu && mu->is_object()) {
+                has_usage = parse_acp_usage_fields(*mu, parsed_usage);
+            }
+            if (auto total = meta_grok->get_u64("totalTokens"); total && *total > 0) {
+                parsed_usage.context_used = total;
+                has_usage = true;
+            }
+        } else if (const JsonValue* u = result->get("usage"); u && u->is_object()) {
             has_usage = parse_acp_usage_fields(*u, parsed_usage);
         } else if (meta_agy) {
             if (const JsonValue* mu = meta_agy->get("usage"); mu && mu->is_object()) {
                 has_usage = parse_acp_usage_fields(*mu, parsed_usage);
             }
         }
+        uncache_input(parsed_usage);
         if (auto cu = result->get_u64("contextUsed").value_or(0); cu > 0 && !parsed_usage.context_used) {
             parsed_usage.context_used = cu;
             has_usage = true;
@@ -3522,6 +3549,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (const auto* usage = params->get("tokenUsage"); harness_ == Harness::Codex && usage) {
             if (const auto* last = usage->get("last")) mu.context_used = last->get_u64("totalTokens");
             mu.context_window = usage->get_u64("modelContextWindow");
+            if (const auto* last = usage->get("last"); last && !usage->get("total")) {
+                // v1 codex_usage: with no total, the call's own counts are added.
+                proto::Usage lu;
+                lu.input = last->get_u64("inputTokens");
+                lu.output = last->get_u64("outputTokens");
+                lu.cache_read = last->get_u64("cachedInputTokens");
+                lu.cache_write = last->get_u64("cacheWriteInputTokens");
+                uncache_input(lu);
+                if (lu.input || lu.output || lu.cache_read || lu.cache_write) events_out.push_back(lu);
+            }
             if (const auto* total = usage->get("total")) {
                 u.input = total->get_u64("inputTokens");
                 u.output = total->get_u64("outputTokens");

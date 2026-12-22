@@ -1028,6 +1028,11 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
             return Status{Code::os, 0, "could not provision the primary driver for " + ai + ": " + created.message()};
         }
     }
+    // v1 Hub::useAccounts (hub.cpp:3775-3778): an account accounts.json no longer names keeps no usage.
+    if (roster.files_present) {
+        (void)manager.set_known_accounts(
+            std::set<std::string>(roster.registry_accounts.begin(), roster.registry_accounts.end()));
+    }
     return Status{};
 }
 
@@ -1151,6 +1156,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.accounts.reserve(reg.ais.size());
     out.account_providers.reserve(reg.ais.size());
     out.account_api_billed.reserve(reg.ais.size());
+    for (const auto& account : reg.accounts) out.registry_accounts.push_back(account.name);
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
         const bool admin = explicit_admin[i] == 1;
         out.ais.push_back(reg.ais[i].name);

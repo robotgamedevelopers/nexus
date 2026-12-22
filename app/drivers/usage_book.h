@@ -128,6 +128,9 @@ public:
     Status set_fallback(const std::string& account, bool subscription, bool fallback_credits);
     // The account's login went: everything known of its usage goes with it.
     Status forget(const std::string& account);
+    // The accounts accounts.json names: any other's readings go, and none is kept for it (v1 hub.cpp:3775-3778,
+    // 3852-3853). Until called, every account is taken.
+    Status set_known_accounts(const std::set<std::string>& accounts);
 
     std::optional<AccountUsage> account(const std::string& account) const;
     std::vector<AccountUsage> accounts() const;
@@ -162,6 +165,8 @@ private:
         bool any = false;
     };
     SessionUsageRecord& session_for(const std::string& session, const std::string& account);
+    void settle_session(const std::string& session, bool existed, const SessionUsageRecord& before);
+    bool known(const std::string& account) const { return !known_ || known_->count(account) > 0; }
     void index_session(const SessionUsageRecord& r, const std::string& old_account);
 
     store::Store& st_;
@@ -175,14 +180,15 @@ private:
     std::set<std::string> stored_accounts_; // keys present in the store
     std::set<std::string> stored_sessions_;
     std::uint64_t commits_ = 0;
+    std::optional<std::set<std::string>> known_;
 };
 
 // One driver event into the book, as v1 counted it for each harness (drivers/rpc/nexus_rpc/health.py Meter and
 // backends.py; the Claude driver's done): a Quota is a window's reading; a Usage is Grok's live count
-// (response_completed, replaced by its turn's summary), Antigravity's or Muse's one prompt or one call (added), or the
-// nexus protocol's session totals (Mock); a MeterUpdate is Codex's thread totals (thread/tokenUsage) or, for an ACP
-// harness or Muse, the context and the cost only (usage_update); a Done is the turn's own count. Anything else is
-// nothing to the book. The caller flushes.
+// (response_completed, replaced by its turn's summary), Antigravity's, Muse's or Codex's one prompt or one call
+// (added; Codex's when its update carries no total), or the nexus protocol's session totals (Mock); a MeterUpdate
+// is Codex's thread totals (thread/tokenUsage) or, for an ACP harness or Muse, the context and the cost only
+// (usage_update); a Done is the turn's own count. Anything else is nothing to the book. The caller flushes.
 void feed_usage(UsageBook& book, Harness harness, const std::string& session, const std::string& account,
                 bool subscription, const proto::DriverMessage& msg, std::uint64_t now_ms);
 

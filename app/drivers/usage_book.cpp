@@ -308,7 +308,7 @@ Status UsageBook::report_quota(const std::string& account, bool subscription, un
     if (minutes > kMaxWindowMinutes || used_percent > kMaxUsedPercent || !valid_model(model)) {
         return Status::refused("invalid quota window");
     }
-    if (!subscription) return Status::ok(); // v1 hub.cpp:3853: an API-billed account has no included usage
+    if (!subscription || !known(account)) return Status::ok(); // v1 hub.cpp:3852-3853
     AccountUsage& u = accounts_[account];
     u.account = account;
     if (put_window(u, minutes, used_percent, model, now_ms, max_windows_)) dirty_accounts_.insert(account);
@@ -329,7 +329,7 @@ Status UsageBook::answered(const std::string& account) {
 Status UsageBook::set_verified(const std::string& account, bool subscription, int weekly, int fable,
                                int short_window, bool fallback_credits, std::uint64_t now_ms) {
     if (!valid_account(account)) return Status::refused("invalid account name");
-    if (!subscription) return Status::ok(); // v1 looks up only a subscription's usage (Hub::lookable)
+    if (!subscription || !known(account)) return Status::ok(); // v1 looks up only a subscription's (Hub::lookable)
     AccountUsage& u = accounts_[account];
     u.account = account;
     bool changed = u.fallback_credits != fallback_credits;
@@ -350,7 +350,7 @@ Status UsageBook::set_verified(const std::string& account, bool subscription, in
 
 Status UsageBook::set_fallback(const std::string& account, bool subscription, bool fallback_credits) {
     if (!valid_account(account)) return Status::refused("invalid account name");
-    if (!subscription) return Status::ok();
+    if (!subscription || !known(account)) return Status::ok();
     AccountUsage& u = accounts_[account];
     u.account = account;
     if (u.fallback_credits == fallback_credits) return Status::ok();
@@ -362,6 +362,22 @@ Status UsageBook::set_fallback(const std::string& account, bool subscription, bo
 Status UsageBook::forget(const std::string& account) {
     if (!valid_account(account)) return Status::refused("invalid account name");
     if (accounts_.erase(account) > 0 || stored_accounts_.count(account) > 0) dirty_accounts_.insert(account);
+    return Status::ok();
+}
+
+Status UsageBook::set_known_accounts(const std::set<std::string>& accounts) {
+    known_ = accounts;
+    std::vector<std::string> gone;
+    for (const auto& [name, _] : accounts_) {
+        if (accounts.count(name) == 0) gone.push_back(name);
+    }
+    for (const auto& name : stored_accounts_) {
+        if (accounts.count(name) == 0) gone.push_back(name);
+    }
+    for (const auto& name : gone) {
+        accounts_.erase(name);
+        dirty_accounts_.insert(name);
+    }
     return Status::ok();
 }
 
@@ -377,6 +393,26 @@ std::vector<AccountUsage> UsageBook::accounts() const {
         if (!u.windows.empty() || u.fallback_credits) out.push_back(u);
     }
     return out;
+}
+
+// A call that changed no number writes nothing; one that only made a record with nothing in it keeps none.
+void UsageBook::settle_session(const std::string& session, bool existed, const SessionUsageRecord& before) {
+    auto it = sessions_.find(session);
+    if (it == sessions_.end()) return;
+    const SessionUsageRecord& r = it->second;
+    const bool empty = !r.has_tokens && !r.saw_session_tokens && !r.context_used && !r.context_window && !r.cost_usd &&
+                       r.input_tokens == 0 && r.output_tokens == 0 && r.cache_read_tokens == 0 &&
+                       r.cache_write_tokens == 0;
+    if (!existed && empty) {
+        auto ait = by_account_.find(r.account);
+        if (ait != by_account_.end()) {
+            ait->second.erase(session);
+            if (ait->second.empty()) by_account_.erase(ait);
+        }
+        sessions_.erase(it);
+        return;
+    }
+    if (!same_numbers(before, r)) dirty_sessions_.insert(session);
 }
 
 void UsageBook::index_session(const SessionUsageRecord& r, const std::string& old_account) {
@@ -405,7 +441,8 @@ Status UsageBook::session_totals(const std::string& session, const std::string& 
                                  std::optional<double> cost_usd) {
     if (!valid_session(session)) return Status::refused("invalid session id");
     if (!account.empty() && !valid_account(account)) return Status::refused("invalid account name");
-    const SessionUsageRecord before = sessions_.count(session) ? sessions_[session] : SessionUsageRecord{};
+    const bool existed = sessions_.count(session) > 0;
+    const SessionUsageRecord before = existed ? sessions_[session] : SessionUsageRecord{};
     SessionUsageRecord& r = session_for(session, account);
     set_context(r, u);
     if (u.input || u.output || u.cache_read || u.cache_write) {
@@ -417,7 +454,7 @@ Status UsageBook::session_totals(const std::string& session, const std::string& 
         r.saw_session_tokens = true;
     }
     if (valid_cost(cost_usd)) r.cost_usd = cost_usd;
-    if (!same_numbers(before, r)) dirty_sessions_.insert(session);
+    settle_session(session, existed, before);
     return Status::ok();
 }
 
@@ -425,22 +462,24 @@ Status UsageBook::session_context(const std::string& session, const std::string&
                                   std::optional<double> cost_usd) {
     if (!valid_session(session)) return Status::refused("invalid session id");
     if (!account.empty() && !valid_account(account)) return Status::refused("invalid account name");
-    const SessionUsageRecord before = sessions_.count(session) ? sessions_[session] : SessionUsageRecord{};
+    const bool existed = sessions_.count(session) > 0;
+    const SessionUsageRecord before = existed ? sessions_[session] : SessionUsageRecord{};
     SessionUsageRecord& r = session_for(session, account);
     set_context(r, u);
     if (valid_cost(cost_usd)) r.cost_usd = cost_usd;
-    if (!same_numbers(before, r)) dirty_sessions_.insert(session);
+    settle_session(session, existed, before);
     return Status::ok();
 }
 
 Status UsageBook::session_add(const std::string& session, const std::string& account, const proto::Usage& u) {
     if (!valid_session(session)) return Status::refused("invalid session id");
     if (!account.empty() && !valid_account(account)) return Status::refused("invalid account name");
-    const SessionUsageRecord before = sessions_.count(session) ? sessions_[session] : SessionUsageRecord{};
+    const bool existed = sessions_.count(session) > 0;
+    const SessionUsageRecord before = existed ? sessions_[session] : SessionUsageRecord{};
     SessionUsageRecord& r = session_for(session, account);
     set_context(r, u);
     if (!r.saw_session_tokens) (void)add_counts(r, u);
-    if (!same_numbers(before, r)) dirty_sessions_.insert(session);
+    settle_session(session, existed, before);
     return Status::ok();
 }
 
@@ -473,17 +512,15 @@ Status UsageBook::turn_done(const std::string& session, const std::string& accou
         live_.erase(lit);
     }
     if (!counts.has_value() && !valid_cost(cost_usd)) return Status::ok();
-    const SessionUsageRecord before = sessions_.count(session) ? sessions_[session] : SessionUsageRecord{};
+    const bool existed = sessions_.count(session) > 0;
+    const SessionUsageRecord before = existed ? sessions_[session] : SessionUsageRecord{};
     SessionUsageRecord& r = session_for(session, account);
     if (valid_cost(cost_usd)) r.cost_usd = cost_usd;
     if (counts.has_value()) {
         set_context(r, *counts);
-        if (!r.saw_session_tokens) {
-            (void)add_counts(r, *counts);
-            r.has_tokens = true;
-        }
+        if (!r.saw_session_tokens) (void)add_counts(r, *counts);
     }
-    if (!same_numbers(before, r)) dirty_sessions_.insert(session);
+    settle_session(session, existed, before);
     return Status::ok();
 }
 
@@ -560,9 +597,9 @@ void feed_usage(UsageBook& book, Harness harness, const std::string& session, co
         switch (harness) {
             case Harness::Grok: (void)book.session_live(session, account, *u); break;
             case Harness::Antigravity:
-            case Harness::Muse: (void)book.session_add(session, account, *u); break;
+            case Harness::Muse:
+            case Harness::Codex: (void)book.session_add(session, account, *u); break;
             case Harness::Claude:
-            case Harness::Codex:
             case Harness::Mock: (void)book.session_totals(session, account, *u, std::nullopt); break;
         }
     } else if (const auto* mu = std::get_if<proto::MeterUpdate>(&msg)) {

@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <memory>
 #include <optional>
+#include <variant>
 #include <string>
 #include <vector>
 
@@ -393,6 +394,99 @@ void tokens_harness_by_harness() {
     }
 }
 
+template <class T>
+std::vector<T> events_of(HarnessAdapter& a, const std::string& line, std::uint64_t turn) {
+    std::vector<proto::DriverMessage> evs;
+    CHECK(a.feed_vendor_line(line, turn, evs).is_ok());
+    std::vector<T> out;
+    for (const auto& e : evs) {
+        if (const auto* t = std::get_if<T>(&e)) out.push_back(*t);
+    }
+    return out;
+}
+
+// The adapters' own counts from real vendor lines, before the book: cached input is counted once.
+void adapters_count_cached_input_once() {
+    {
+        // Grok's prompt result: the turn's summary is _meta.usage, its inputTokens holding the cache reads and writes
+        // (v1 acp_usage, replace_live); the context is _meta.totalTokens.
+        HarnessAdapter grok(Harness::Grok);
+        (void)events_of<proto::Done>(grok, R"({"id":1,"result":{"sessionId":"root"}})", 0);
+        // response_completed's input_tokens is already the uncached input (v1 backends.py, grok-1.0.92): kept.
+        const auto live = events_of<proto::Usage>(
+            grok,
+            R"({"method":"_x.ai/session_notification","params":{"sessionId":"root","update":{"sessionUpdate":"response_completed","usage":{"input_tokens":40,"cache_read_input_tokens":10,"output_tokens":4}}}})",
+            1);
+        CHECK(live.size() == 1 && live[0].input == std::optional<std::uint64_t>(40));
+        const auto done = events_of<proto::Done>(
+            grok,
+            R"({"id":2,"result":{"stopReason":"end_turn","_meta":{"totalTokens":5300,"usage":{"inputTokens":1000,"cachedReadTokens":600,"cacheCreationTokens":100,"outputTokens":50}}}})",
+            1);
+        CHECK(done.size() == 1 && done[0].usage.has_value());
+        CHECK(done[0].usage->input == std::optional<std::uint64_t>(300));
+        CHECK(done[0].usage->cache_read == std::optional<std::uint64_t>(600));
+        CHECK(done[0].usage->cache_write == std::optional<std::uint64_t>(100));
+        CHECK(done[0].usage->output == std::optional<std::uint64_t>(50));
+        CHECK(done[0].usage->context_used == std::optional<std::uint64_t>(5300));
+        // Into the book: the summary replaces the live 40.
+        st::MemFs fs;
+        auto s = open_store(fs, "usage");
+        UsageBook b(*s);
+        feed_usage(b, Harness::Grok, "s", "acct", kSub, live[0], 1);
+        feed_usage(b, Harness::Grok, "s", "acct", kSub, done[0], 2);
+        CHECK(b.session("s")->input_tokens == 300 && b.session("s")->context_used == std::optional<std::uint64_t>(5300));
+    }
+    {
+        // Codex: an update with no total adds its call's own counts, less the cached input (v1 codex_usage).
+        HarnessAdapter codex(Harness::Codex);
+        (void)events_of<proto::Usage>(codex, R"({"method":"turn/started","params":{"threadId":"root","turn":{"id":"t"}}})",
+                                      7);
+        const std::string line =
+            R"({"method":"thread/tokenUsage/updated","params":{"threadId":"root","turnId":"t","tokenUsage":{"last":{"inputTokens":20,"cachedInputTokens":4,"outputTokens":7,"totalTokens":27},"modelContextWindow":200000}}})";
+        st::MemFs fs;
+        auto s = open_store(fs, "usage");
+        UsageBook b(*s);
+        for (int i = 0; i < 2; ++i) {
+            std::vector<proto::DriverMessage> evs;
+            CHECK(codex.feed_vendor_line(line, 7, evs).is_ok());
+            bool saw_usage = false;
+            for (const auto& e : evs) {
+                if (const auto* u = std::get_if<proto::Usage>(&e)) {
+                    saw_usage = true;
+                    CHECK(u->input == std::optional<std::uint64_t>(16) && u->cache_read == std::optional<std::uint64_t>(4));
+                }
+                feed_usage(b, Harness::Codex, "s", "acct", kSub, e, 1);
+            }
+            CHECK(saw_usage);
+        }
+        CHECK(b.session("s")->input_tokens == 32 && b.session("s")->output_tokens == 14);
+        CHECK(b.session("s")->context_window == std::optional<std::uint64_t>(200000));
+    }
+}
+
+// accounts.json names the accounts: any other's readings go and none is kept (v1 hub.cpp:3775-3778, 3852-3853); a
+// call with nothing in it keeps no record.
+void only_named_accounts_and_nothing_from_nothing() {
+    st::MemFs fs;
+    auto s = open_store(fs, "usage");
+    auto b = open_book(*s);
+    CHECK(b->report_quota("kept", kSub, 10080, 10, "", 1).is_ok());
+    CHECK(b->report_quota("gone", kSub, 10080, 20, "", 1).is_ok());
+    CHECK(b->flush().is_ok());
+    CHECK(b->set_known_accounts({"kept"}).is_ok() && b->flush().is_ok());
+    CHECK(!b->account("gone").has_value() && !open_book(*s)->account("gone").has_value());
+    CHECK(b->report_quota("gone", kSub, 10080, 30, "", 2).is_ok());
+    CHECK(b->limit_reached("stranger", kSub, 2).is_ok());
+    CHECK(!b->account("gone").has_value() && !b->account("stranger").has_value());
+    CHECK(b->account("kept").has_value());
+    const auto commits = b->commits();
+    CHECK(b->session_context("g.1", "kept", proto::Usage{}, std::nullopt).is_ok());
+    CHECK(b->session_totals("g.1", "kept", proto::Usage{}, std::nullopt).is_ok());
+    CHECK(b->turn_done("g.1", "kept", proto::Usage{}, std::nullopt).is_ok());
+    CHECK(b->flush().is_ok() && b->commits() == commits);
+    CHECK(!b->session("g.1").has_value() && b->account_tokens("kept").sessions == 0);
+}
+
 Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
                          std::vector<int>&) {
     return Status::ok();
@@ -502,6 +596,8 @@ int main() {
     api_billed_accounts_keep_no_windows();
     session_usage_with_a_restart_in_the_middle();
     tokens_harness_by_harness();
+    adapters_count_cached_input_once();
+    only_named_accounts_and_nothing_from_nothing();
     the_session_manager_keeps_the_book();
     std::printf("usage_book_test: %d checks passed\n", g_checks);
     return 0;

@@ -2124,6 +2124,11 @@ void DriverSessionManager::update_meter_from_usage(Runtime& rt, const proto::Usa
     if (cost) m.cost_usd = cost;
 }
 
+Status DriverSessionManager::set_known_accounts(const std::set<std::string>& accounts) {
+    (void)usage_book_.set_known_accounts(accounts);
+    return usage_book_.flush();
+}
+
 // The account's usage book (usage_book.h): a driver event as v1 counted it for the session's harness (feed_usage).
 void DriverSessionManager::record_usage(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms) {
     const auto& c = rt.snap.config;
