@@ -1,7 +1,7 @@
 {
   "row": 11,
   "feature": "Grok: a prompt refused as 'Internal error' on used-up billing is out of credits",
-  "v1": "main 01058c7a, PR #1037 (b0b6a26c8), shipped v1.0.23",
+  "v1": "release v1.0.80 (6f6b54693), lines at main 01058c7a, PR #1037 (b0b6a26c8), shipped v1.0.23",
   "about": "Each case: the _x.ai/billing answer the turn read at its start ('billing': the JSON-RPC result body, null for none), then the harness refusing a request with a JSON-RPC error ('refusal'). expect.code is the code of the turn's error event ('usage-limit' shows the red Out of credits bubble; 'harness' is the plain red cursor); expect.resets_at is its reset time in Unix seconds, or null. expect.v1_cause is v1's error text, which goes to the server log only (no transcript text), recorded for reference and not compared. Every case runs twice on one session: v1 answers a second refused turn the same way (test_driver.py:1614-1616).",
   "cases": [
     {

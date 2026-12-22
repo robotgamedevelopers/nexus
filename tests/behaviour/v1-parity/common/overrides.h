@@ -9,7 +9,8 @@
 // Name those answers instead:
 //   "answers":[{"index":3,"expect":{...}}] or {"id":"<step id>","isError":false,"text":"..."}
 // index is the 0-based steps index. id matches a step's id. An answer may set expect, or isError
-// and text, and nothing else on the step.
+// and text, and nothing else on the step. A replacement expect must already be on the step and keep
+// that object's keys. isError or text is refused when the recorded answer lives inside expect.
 // Exit-2 failures, each message naming the entry: no such case, an empty reason, a patch and
 // answers together, a patch that replaces steps, an answer that changes nothing or names a step
 // twice, a repeated case, or a result equal to the original case.
@@ -115,8 +116,22 @@ inline bool case_key_is(const JsonValue& item, std::string_view want) {
 // Returns false and sets error on a bad file. named_differences counts applied patches.
 // announce prints one line per applied override. A missing file succeeds with zero.
 
-// Replace one step's answer. expect replaces that object. isError and text are set on the step.
-// Anything else on the answer is refused: the record's arguments stay the record's.
+// Top-level key set. A nested object's own keys belong to the value, not this set.
+inline bool overrides_same_keys(const JsonValue& recorded, const JsonValue& replacement) {
+    if (!recorded.is_object() || !replacement.is_object()) return false;
+    for (const auto& kv : recorded.object_val) {
+        if (replacement.find(kv.first) == nullptr) return false;
+    }
+    for (const auto& kv : replacement.object_val) {
+        if (recorded.find(kv.first) == nullptr) return false;
+    }
+    return true;
+}
+
+// Replace one step's answer. expect replaces that object only when the step already has an
+// expect object and the replacement has the same keys. isError and text are set on the step,
+// and refused when that answer lives inside expect. Anything else on the answer is refused:
+// the record's arguments stay the record's.
 inline bool apply_step_answers(JsonValue& target, const JsonValue& answers, const std::string& case_name,
                                std::string& error) {
     if (!answers.is_array() || answers.array_val.empty()) {
@@ -198,14 +213,27 @@ inline bool apply_step_answers(JsonValue& target, const JsonValue& answers, cons
             return false;
         }
         const std::string step_where = case_name + ": step " + std::to_string(idx);
+        const JsonValue* recorded_expect = step.find("expect");
+        const bool answer_in_expect = recorded_expect != nullptr && recorded_expect->is_object();
+        if ((has_flag || has_text) && answer_in_expect) {
+            error = step_where + ": the answer lives inside expect";
+            return false;
+        }
         if (has_expect) {
             const JsonValue* exp = ans.find("expect");
             if (!exp->is_object()) {
                 error = step_where + ": expect is not an object";
                 return false;
             }
-            const JsonValue* old = step.find("expect");
-            if (old != nullptr && overrides_equal(*old, *exp)) {
+            if (!answer_in_expect) {
+                error = step_where + ": the step has no expect";
+                return false;
+            }
+            if (!overrides_same_keys(*recorded_expect, *exp)) {
+                error = step_where + ": expect must have the same keys as the recorded one";
+                return false;
+            }
+            if (overrides_equal(*recorded_expect, *exp)) {
                 error = step_where + ": expect equals the record";
                 return false;
             }
