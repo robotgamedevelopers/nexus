@@ -1,5 +1,5 @@
 {
- "about": "How v1 lists and refuses the two tools (main 01058c7a): tools/list entries and argument handling. See README.md.",
+ "about": "How v1 lists and refuses the two tools (release v1.0.80, 6f6b54693): tools/list entries and argument handling. See README.md.",
  "listed": [
   {
    "name": "nexus_health",
