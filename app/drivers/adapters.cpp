@@ -2202,7 +2202,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     JsonValue doc;
-    Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes);
+    Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes, kDefaultMaxJsonDepth, proto::kMaxVendorLineValues);
     if (!ps.is_ok()) return ps;
     if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
 

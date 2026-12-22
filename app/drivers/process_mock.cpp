@@ -39,6 +39,13 @@ public:
             pending_lines_.pop_front();
         }
         eof_out = (exited_ || stdout_closed_) && pending_lines_.empty();
+        if (eof_out) {
+            // As the POSIX and Win32 readers do at the pipe's end: a last line with no newline is read (row 2.18).
+            (void)reader_.finish([&](std::string_view line) {
+                lines_out.emplace_back(line);
+                return Status::ok();
+            });
+        }
         return Status::ok();
     }
 

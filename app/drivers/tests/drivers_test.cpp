@@ -6138,7 +6138,7 @@ void test_vendor_line_cap_64mib_reader() {
     r.take_oversized(over);
     CHECK(over.size() == 1);
     CHECK(!over.empty() && over[0].bytes == kMax + 1);
-    CHECK(!over.empty() && over[0].head == std::string(proto::kOversizedHeadBytes, 'a'));
+    CHECK(!over.empty() && over[0].head == std::string(proto::kOversizedRedactBytes, 'a'));
     for (int i = 0; i < 64; ++i) CHECK(r.scan(chunk, on_line).is_ok());
     CHECK(r.buffered_bytes() == 0);
     CHECK(r.buffer_capacity() <= proto::LineReader::kKeepBytes);
@@ -6455,6 +6455,14 @@ void test_vendor_line_over_cap_turn_rule_edges() {
     CHECK(log.size() == 1);
     if (log.size() == 1) CHECK(log[0].find("the driver is already stopping") != std::string::npos);
     CHECK(!noticed("s-closing", "nexus reads"));
+    // Row 2.18: pinned by the state it ends in too. The line did not end the turn; the reap of the driver whose
+    // stdout closed does, as a driver exit with its return owed, never with v1's over-limit sentence.
+    CHECK(mgr->session("s-closing")->open_turn == 1);
+    host.exit_all(0);
+    CHECK(mgr->poll_session("s-closing", 0, now += 1000).is_ok());
+    CHECK(mgr->session("s-closing")->open_turn == 0);
+    CHECK(mgr->session("s-closing")->return_owed == 1);
+    CHECK(mgr->session("s-closing")->last_error_message != sentence64);
 
     // Restarting: the person's /restart waits for the open turn.
     log.clear();
@@ -6473,7 +6481,119 @@ void test_vendor_line_over_cap_turn_rule_edges() {
     CHECK(log.size() == 1);
     if (log.size() == 1) CHECK(log[0].find("the driver is already stopping") != std::string::npos);
     CHECK(!noticed("s-restart", "nexus reads"));
+    // Row 2.18: the restart still waits for the open turn; the line neither ended it nor stopped the driver.
+    CHECK(mgr->session("s-restart")->open_turn == 1);
+    CHECK(mgr->session("s-restart")->driver_alive);
+    CHECK(mgr->session("s-restart")->last_error_message != sentence64);
     std::printf("  PASS test_vendor_line_over_cap_turn_rule_edges\n");
+}
+
+// Row 2.18, the reader's edges.
+//  - LineReader::finish: at the end of the stream a last line with no newline is delivered (a carriage return before
+//    the end dropped), nothing when nothing is held, and the rest of an over-limit line is dropped.
+//  - Through the mock process and poll_session: Claude's final result with no newline, then the driver's exit, is read
+//    and ends the turn as answered, where it used to be dropped and the turn ended as a driver exit with a return owed.
+//  - parse_json's value limit, and the vendor line's: a line with kMaxVendorLineValues values parses, one more is
+//    refused.
+//  - The redactor reads past the 64 quoted bytes: a secret that starts in them and runs past them is not quoted.
+void test_vendor_reader_edges() {
+    std::printf("  [drivers] test_vendor_reader_edges\n");
+    {
+        proto::LineReader r(64);
+        std::vector<std::string> got;
+        auto on_line = [&](std::string_view line) {
+            got.emplace_back(line);
+            return Status::ok();
+        };
+        CHECK(r.finish(on_line).is_ok() && got.empty());
+        CHECK(r.scan("{\"a\":1}\n{\"last\":2}\r", on_line).is_ok());
+        CHECK(got.size() == 1);
+        CHECK(r.finish(on_line).is_ok());
+        CHECK(got.size() == 2 && got[1] == "{\"last\":2}");
+        CHECK(r.buffered_bytes() == 0);
+        CHECK(r.finish(on_line).is_ok() && got.size() == 2);
+        CHECK(r.scan(std::string(100, 'z'), on_line).is_ok() && r.discarding());
+        CHECK(r.finish(on_line).is_ok() && got.size() == 2 && !r.discarding());
+    }
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "reader-edges", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "c-last";
+        cfg.ai_name = "rowan";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/opt/vendor/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("c-last", "one line", nullptr, false).is_ok());
+        CHECK(mgr->session("c-last")->open_turn == 1);
+        host.enqueue_stdout_bytes_all(
+            R"({"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"text","text":"the answer"}]}})"
+            "\n"
+            R"({"type":"result","subtype":"success","is_error":false,"result":"the answer"})");
+        CHECK(mgr->poll_session("c-last", 0, 1000).is_ok());
+        CHECK(mgr->session("c-last")->open_turn == 1);  // no newline yet: the result is held
+        host.exit_all(0);
+        CHECK(mgr->poll_session("c-last", 0, 2000).is_ok());
+        CHECK(mgr->poll_session("c-last", 0, 3000).is_ok());
+        const auto* snap = mgr->session("c-last");
+        CHECK(snap->open_turn == 0);
+        CHECK(snap->return_owed == 0);
+        CHECK(!snap->last_turn_errored);
+    }
+    {
+        JsonValue doc;
+        CHECK(parse_json("[1,2,3]", doc, kDefaultMaxJsonBytes, kDefaultMaxJsonDepth, 4).is_ok());
+        CHECK(parse_json("[1,2,3]", doc, kDefaultMaxJsonBytes, kDefaultMaxJsonDepth, 3).code() == st::Status::Code::Refused);
+        CHECK(parse_json(R"({"a":{"b":[true,null]}})", doc, kDefaultMaxJsonBytes, kDefaultMaxJsonDepth, 5).is_ok());
+        CHECK(!parse_json(R"({"a":{"b":[true,null]}})", doc, kDefaultMaxJsonBytes, kDefaultMaxJsonDepth, 4).is_ok());
+        CHECK(parse_json("[1,2,3]", doc).is_ok());  // no limit unless one is named
+        // A vendor line: the object, the string "noise" and the array are three values (keys are not values); the
+        // rest are the array's zeros.
+        auto line_of = [](std::size_t zeros) {
+            std::string l = R"({"type":"noise","a":[)";
+            l.reserve(l.size() + 2 * zeros + 4);
+            for (std::size_t i = 0; i < zeros; ++i) l += i ? ",0" : "0";
+            l += "]}";
+            return l;
+        };
+        HarnessAdapter adapter(Harness::Claude);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(adapter.feed_vendor_line(line_of(proto::kMaxVendorLineValues - 3), 1, evs, 1000).is_ok());
+        CHECK(!adapter.feed_vendor_line(line_of(proto::kMaxVendorLineValues - 2), 1, evs, 1000).is_ok());
+    }
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "reader-edges-redact", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+        std::vector<std::string> log;
+        mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+        SessionConfig mcfg;
+        mcfg.session_id = "m-redact";
+        mcfg.ai_name = "emma";
+        mcfg.harness = Harness::Mock;
+        mcfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(mcfg).is_ok());
+        CHECK(mgr->start_driver("m-redact").is_ok());
+        // The key starts at byte 50 of the line and runs to byte 102: the quote is bytes 0 to 63.
+        const std::string secret = "sk-ant-api03-" + std::string(40, 'Q');
+        const std::string line = std::string(49, 'x') + " " + secret + " " + std::string(100, 'y');
+        proto::LineReader reader(64);
+        CHECK(mgr->feed_raw_chunk("m-redact", reader, line + "\n", 1000).is_ok());
+        CHECK(log.size() == 1);
+        if (log.size() == 1) {
+            CHECK(log[0].find("sk-ant") == std::string::npos);
+            CHECK(log[0].find("QQQQ") == std::string::npos);
+            CHECK(log[0].find(std::string(49, 'x')) != std::string::npos);
+        }
+    }
+    std::printf("  PASS test_vendor_reader_edges\n");
 }
 
 // Row 1.15 on the real POSIX reader (a functional test: a real /bin/sh child and real pipe reads): a 1.1 MiB line,
@@ -6490,7 +6610,8 @@ void test_posix_host_oversized_stdout_line_recovery() {
         "/bin/sh",
         "-c",
         "dd if=/dev/zero bs=1024 count=1100 2>/dev/null | tr '\\0' 'A'; printf '\\n';"
-        "dd if=/dev/zero bs=1048576 count=65 2>/dev/null | tr '\\0' 'B'; printf '\\n{\"type\":\"ok\",\"seq\":2}\\n'",
+        "dd if=/dev/zero bs=1048576 count=65 2>/dev/null | tr '\\0' 'B'; printf '\\n{\"type\":\"ok\",\"seq\":2}\\n';"
+        "printf '{\"type\":\"ok\",\"seq\":3}'",
     };
     std::unique_ptr<ProcessHandle> proc;
     CHECK(host->spawn(spec, {}, proc).is_ok());
@@ -6508,14 +6629,16 @@ void test_posix_host_oversized_stdout_line_recovery() {
         for (auto& ln : chunk) all_lines.push_back(std::move(ln));
     }
     CHECK(eof);
-    CHECK(all_lines.size() == 2);
+    // Row 2.18: the last line, with no newline, is read at the pipe's end.
+    CHECK(all_lines.size() == 3);
     CHECK(!all_lines.empty() && all_lines[0] == std::string(1100u * 1024u, 'A'));
-    CHECK(all_lines.size() == 2 && all_lines[1] == "{\"type\":\"ok\",\"seq\":2}");
+    CHECK(all_lines.size() >= 2 && all_lines[1] == "{\"type\":\"ok\",\"seq\":2}");
+    CHECK(all_lines.size() == 3 && all_lines[2] == "{\"type\":\"ok\",\"seq\":3}");
     CHECK(over.size() == 1);
     if (over.size() == 1) {
         CHECK(over[0].bytes > proto::kMaxVendorLineBytes);
         CHECK(over[0].bytes <= proto::kMaxVendorLineBytes + 16384u);
-        CHECK(over[0].head == std::string(proto::kOversizedHeadBytes, 'B'));
+        CHECK(over[0].head == std::string(proto::kOversizedRedactBytes, 'B'));
     }
 #endif
 }
@@ -8057,6 +8180,7 @@ int main(int argc, char** argv) {
         test_vendor_line_cap_split_reads_and_skips();
         test_vendor_line_over_cap_ends_turn_and_stops_driver();
         test_vendor_line_over_cap_turn_rule_edges();
+        test_vendor_reader_edges();
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();

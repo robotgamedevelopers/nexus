@@ -525,7 +525,10 @@ Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::stri
     const bool end_turn = same_turn && !stopping;
     for (std::size_t i = 0; i < over.size(); ++i) {
         // The first bytes go through the turn redactor, then every byte outside printable ASCII is shown as '.'.
+        // The redactor reads the whole of what was kept of the line's start (up to kOversizedRedactBytes) before the
+        // log quotes its first kOversizedHeadBytes, so a secret that runs past the quoted bytes is matched whole.
         std::string head = scrub_text(over[i].head);
+        if (head.size() > proto::kOversizedHeadBytes) head.resize(proto::kOversizedHeadBytes);
         for (char& c : head) {
             const auto u = static_cast<unsigned char>(c);
             if (u < 0x20 || u > 0x7e) c = '.';
@@ -1229,7 +1232,8 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
 Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
     if (rt.closing_since_ms) return Status::ok();
     JsonValue doc;
-    if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || doc.get("method") ||
+    if (!parse_json(line, doc, proto::kMaxVendorLineBytes, kDefaultMaxJsonDepth, proto::kMaxVendorLineValues).is_ok() ||
+        doc.get("method") ||
         doc.get_u64("id") != rt.codex_boot_req_id) {
         return Status::ok();
     }

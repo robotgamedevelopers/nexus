@@ -155,7 +155,8 @@ void dump_into(const JsonValue& v, std::string& out) {
 
 class Parser {
 public:
-    Parser(std::string_view input, std::size_t max_depth) : s_(input), max_depth_(max_depth) {}
+    Parser(std::string_view input, std::size_t max_depth, std::size_t max_values)
+        : s_(input), max_depth_(max_depth), max_values_(max_values) {}
 
     Status parse(JsonValue& out) {
         skip_ws();
@@ -321,6 +322,7 @@ private:
 
     Status parse_value(JsonValue& out, std::size_t depth) {
         if (depth > max_depth_) return Status::failed("JSON nesting exceeds maximum depth");
+        if (++values_ > max_values_) return Status::refused("JSON document holds more values than its limit");
         skip_ws();
         if (pos_ >= s_.size()) return Status::failed("unexpected end of JSON input");
         const char c = s_[pos_];
@@ -412,6 +414,8 @@ private:
 
     std::string_view s_;
     std::size_t max_depth_;
+    std::size_t max_values_;
+    std::size_t values_ = 0;
     std::size_t pos_ = 0;
 };
 
@@ -423,11 +427,12 @@ std::string JsonValue::dump() const {
     return out;
 }
 
-Status parse_json(std::string_view text, JsonValue& out, std::size_t max_bytes, std::size_t max_depth) {
+Status parse_json(std::string_view text, JsonValue& out, std::size_t max_bytes, std::size_t max_depth,
+                  std::size_t max_values) {
     if (text.size() > max_bytes) {
         return Status::refused("JSON payload exceeds size limit");
     }
-    Parser p(text, max_depth);
+    Parser p(text, max_depth, max_values);
     return p.parse(out);
 }
 

@@ -129,6 +129,12 @@ public:
                 ::close(out_fd_);
                 out_fd_ = -1;
                 eof_out = true;
+                // A last line with no newline is read, as v1's readline reads it (row 2.18).
+                Status fs = reader_.finish([&](std::string_view line) {
+                    lines_out.emplace_back(line);
+                    return Status::ok();
+                });
+                if (!fs.is_ok()) return fs;
                 break;
             }
             if (errno == EINTR) continue;
