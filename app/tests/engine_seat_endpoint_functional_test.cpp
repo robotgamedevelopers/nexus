@@ -767,7 +767,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
 #if defined(__linux__)
         CHECK(clients_a() == 2u);
 #endif
-        clock.advance_ms(3600000u);
+        clock.advance_ms(3600000u + SEM::kAcceptPauseMs);  // back to the clock before, past the pause
         const std::size_t before_new = clients_a();
         const int c3 = connect_unix_stream(mcp_a->mcp_socket);
         CHECK(c3 >= 0);
@@ -815,6 +815,10 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             std::string rx;
             std::vector<std::string> lines;
             pump_until_lines(eng, x, rx, lines, static_cast<std::size_t>(kRequests), 200000);
+            if (lines.size() != static_cast<std::size_t>(kRequests)) {
+                std::fprintf(stderr, "(l) %zu answers of %d, max held %zu, clients %zu, first '%s'\n", lines.size(),
+                             kRequests, max_held, clients_a(), lines.empty() ? "" : lines[0].c_str());
+            }
             CHECK(lines.size() == static_cast<std::size_t>(kRequests));
             CHECK(!lines.empty() && lines.back().find("-32700") != std::string::npos);
             ::close(x);
