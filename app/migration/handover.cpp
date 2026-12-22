@@ -1333,6 +1333,11 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         if (nexus::core::record::load(l3_dir, rec, nullptr, /*allow_missing=*/true).ok()) {
             if (rec.probation.active)
                 (void)nexus::core::record::rollback_probation(rec, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
+            else if (from_health_fail && rec.last_good.id == opts.v2_build_id)
+                // v2's probation was committed (a cutover stopped after its L3 commit, or a committed one rolled
+                // back): step last_good back to v1 and shun v2, as core's own rollback does (core/supervisor/cli.cpp).
+                // shun_build alone would leave the shunned v2 as last_good.
+                (void)nexus::core::record::step_back_good_ring(rec, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
             else if (from_health_fail)
                 (void)nexus::core::record::shun_build(rec, opts.v2_build_id, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
             if (!opts.v1_bootable_on_rollback) {
@@ -1719,34 +1724,53 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     emit("l3_commit");
 
     // The cutover is committed only when cutover.marker says "committed\n": recover_interrupted reads nothing else,
-    // and rolls any other marker back on the next boot. So the fence comes off first, then the marker is written,
-    // and only then is the cutover committed and reported Ok. A failed write of either fails stop (row 3.8, JOBS-1):
-    // the failure is reported by name, memory stays as the disk now is (probation, never committed, so v1 and v2
-    // both refuse live writes), nothing more is written, and the next boot's recover_interrupted rolls back a v2
-    // that never took a write. Never Ok with a marker a boot would roll back.
+    // and rolls any other marker back. So the fence comes off first, then the marker is written, and only then is
+    // the cutover committed and reported Ok. A failed write of either fails stop (row 3.8, JOBS-1): the failure is
+    // reported by name, memory stays as the disk now is (never V2Committed, so v1 and v2 both refuse live writes),
+    // and nothing more is written. What then settles the host is recover_interrupted (which reads the marker) or
+    // rollback_to_v1; neither has a caller in any build yet, and the cutover itself is built only with
+    // NEXUS_ENABLE_CUTOVER, so the words below say what to run, not that anything runs it.
     auto fail_stop = [&](Status st, std::string_view op) -> HandoverReport {
         emit(op);
         rep.status = std::move(st);
         fill_rep();
         return rep;
     };
+    const std::string settle =
+        "the host stays mid-cutover until HandoverEngine::recover_interrupted (it reads cutover.marker) or "
+        "rollback_to_v1 runs; nothing calls either yet";
     const std::string fence_path = opts.v2_root_dir + "/v2.fenced";
     std::error_code fence_ec;
     fs::remove(fence_path, fence_ec);
     if (fence_ec)
         return fail_stop(Status::IoError("cannot remove " + fence_path + " (" + fence_ec.message() +
                                              "); the cutover is not committed and stops here",
-                                         "remove what blocks v2.fenced, then restart: the boot's recovery rolls back"),
+                                         "remove what blocks v2.fenced; " + settle +
+                                             ", and with \"probation\" in the marker either rolls back to v1"),
                          "fence_remove_failed");
     v2_fenced_ = false;
     emit("unfence");
 
-    if (Status mst = write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n"); !mst.ok())
+    const std::string marker_path = opts.v2_root_dir + "/cutover.marker";
+    if (Status mst = write_durable_text(marker_path, "committed\n"); !mst.ok()) {
+        // durable_replace can fail after its rename landed (the final directory sync): then "committed" is what the
+        // marker says now, but not known durable. That is uncertain, never "not written".
+        std::string now;
+        if (nexus::core::platform::read_file(marker_path, 256, now).ok() && now == "committed\n") {
+            cutover_marker_ = CutoverMarker::Committed;
+            return fail_stop(Status::Uncertain("cutover.marker says \"committed\" but is not known durable (" +
+                                                   mst.message + "); the cutover is not reported committed and "
+                                                   "stops here",
+                                               "do not run the cutover again; " + settle +
+                                                   ", and keeps v2 if the marker still says \"committed\""),
+                             "marker_write_uncertain");
+        }
         return fail_stop(Status::IoError("the committed cutover.marker was not written (" + mst.message +
                                              "); the cutover is not committed and stops here",
-                                         "clear what blocks " + opts.v2_root_dir +
-                                             "/cutover.marker, then restart: the boot's recovery rolls back"),
+                                         "clear what blocks " + marker_path + "; " + settle +
+                                             ", and with \"probation\" in the marker either rolls back to v1"),
                          "marker_write_failed");
+    }
 
     phase_ = HandoverPhase::V2Committed;
     active_engine_ = ActiveEngine::V2;

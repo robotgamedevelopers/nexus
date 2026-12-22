@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -63,9 +64,13 @@ public:
         r.v1_epoch_writes = eng_->v1_epoch_writes();
         r.v2_live_writes = eng_->v2_live_writes();
         records.push_back(std::move(r));
+        if (after_step) after_step(op);
     }
 
     std::vector<TraceRecord> records;
+    // Runs after a step is recorded: the uncertain marker fault (row 3.8) is planted at "unfence", after the L3
+    // commit and before the committed marker's write.
+    std::function<void(std::string_view)> after_step;
 
 private:
     const HandoverEngine* eng_ = nullptr;
@@ -357,9 +362,53 @@ int main(int argc, char** argv) {
             // A boot in L9 Rescue: the marker is not "committed", so recovery rolls back again (and stays in rescue).
             (void)eng.recover_interrupted(opts);
         } else {
-            (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
-            // A boot after a seeded number of v2 writes: "committed" on disk keeps v2 and every write it took.
-            const std::size_t boot_after = static_cast<std::size_t>(rng() % 3);
+            // On seed % 3 == 2 the committed marker's write is uncertain (renamed, directory sync failed): the
+            // cutover fails stop, reported uncertain, and the boot reads "committed" and keeps v2 (POSIX only: the
+            // fault is a directory mode).
+#if defined(_WIN32)
+            const bool uncertain = false;
+#else
+            const bool uncertain = seed % 3 == 2;
+            if (uncertain && ::geteuid() == 0) {
+                std::fprintf(stderr, "app_migration_walk: seed %lu: the uncertain marker fault is a directory mode, "
+                                     "which root ignores: run the walk as an unprivileged user\n", seed);
+                return 1;
+            }
+#endif
+            if (uncertain) {
+                // Once the fence is off, the v2 root is left writable and searchable but not readable (0300): the
+                // marker's rename lands and durable_replace's final directory sync (an open of the directory for
+                // reading) fails. Root ignores the mode, hence the check above. The mode is put back after.
+                obs.after_step = [&](std::string_view op) {
+                    if (op != "unfence") return;
+                    std::error_code pec;
+                    fs::permissions(opts.v2_root_dir, fs::perms::owner_write | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                };
+                fault_from = obs.records.size();
+                const HandoverReport rep =
+                    eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+                obs.after_step = nullptr;
+                fs::permissions(opts.v2_root_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+                if (!fault_reached("marker_uncertain",
+                                   [](const TraceRecord& r) { return r.op == "marker_write_uncertain"; })) {
+                    return 1;
+                }
+                if (rep.status.code != StatusCode::Uncertain || eng.phase() != HandoverPhase::CutoverProbation) {
+                    std::fprintf(stderr,
+                                 "app_migration_walk: seed %lu: the uncertain marker write was reported as %s (%s), "
+                                 "phase %s; want uncertain and a stop in probation\n",
+                                 seed, status_code_name(rep.status.code), rep.status.message.c_str(),
+                                 phase_tla_name(eng.phase()));
+                    return 1;
+                }
+            } else {
+                (void)eng.execute_cutover(opts, [](const std::string&, std::string&) { return true; });
+            }
+            // A boot after a seeded number of v2 writes (at once after the uncertain write): "committed" on disk
+            // keeps v2 and every write it took.
+            const std::size_t drawn = static_cast<std::size_t>(rng() % 3);
+            const std::size_t boot_after = uncertain ? 0 : drawn;
             bool booted = false;
             // A live write v2 refuses records no step: stop by name, never ask again for ever (a cutover that did
             // not commit left this loop spinning, and the model check with no time limit never ended).

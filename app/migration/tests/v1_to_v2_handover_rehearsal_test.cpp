@@ -5,6 +5,7 @@
 #include "../handover.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
+#include "../../../core/record/record.h"
 
 #include <atomic>
 #include <chrono>
@@ -760,6 +761,13 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
         CHECK(ctrl.restore_calls == 1);
         CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
         CHECK(fs::exists(fx.opts.v2_root_dir + "/v2.fenced"));
+        // L3 was committed to v2 before the stop: the rollback steps last_good back to v1 and shuns v2 (never a
+        // shunned v2 left as last_good).
+        nexus::core::record::CoreRecord l3;
+        CHECK(nexus::core::record::load(fx.opts.v2_root_dir + "/core", l3).ok());
+        CHECK(l3.last_good.id == fx.opts.v1_build_id);
+        CHECK(nexus::core::record::is_shunned(l3, fx.opts.v2_build_id));
+        CHECK(booted.l3_last_good() == "v1");
     }
 
     // 2. The marker stays unwritable through the first boot too: that boot cannot write rolled_back and ends in L9
@@ -803,6 +811,46 @@ void check_commit_reported_only_with_committed_marker(const std::string& root) {
         const HandoverReport rec = booted.recover_interrupted(fx.opts);
         CHECK(rec.phase == HandoverPhase::RolledBackToV1 && rec.v2_fenced);
         CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "rolled_back\n");
+    }
+
+    // 6. The marker's rename lands but its directory sync fails (the v2 root made writable but unreadable after the
+    //    fence comes off, so the sync's open of the directory fails): "committed" is on disk, not known durable. Reported uncertain, never
+    //    "not written" and never Ok; the engine stops in probation, and the boot reads "committed" and keeps v2.
+    //    Root ignores the mode: this check needs an unprivileged user, as CI and the benches run it.
+    {
+        CHECK(::geteuid() != 0);
+        auto fx = build_realistic_v1039_tree(root + "_uncertain", HostKind::Linux);
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        // Planted at the "unfence" step, after the L3 commit (whose own saves sync the v2 root) and before the marker.
+        class UnreadableAtUnfence final : public HandoverObserver {
+        public:
+            explicit UnreadableAtUnfence(std::string dir) : dir_(std::move(dir)) {}
+            void on_step(std::string_view op, std::string_view) override {
+                if (op != "unfence") return;
+                std::error_code ec;
+                fs::permissions(dir_, fs::perms::owner_write | fs::perms::owner_exec, fs::perm_options::replace, ec);
+                planted = !ec;
+            }
+            bool planted = false;
+
+        private:
+            std::string dir_;
+        } plant(fx.opts.v2_root_dir);
+        HandoverEngine eng(&plant);
+        const HandoverReport rep = eng.execute_cutover(fx.opts, healthy);
+        CHECK(plant.planted);
+        std::error_code ec;
+        fs::permissions(fx.opts.v2_root_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+        CHECK(rep.status.code == StatusCode::Uncertain);
+        CHECK(rep.status.message.find("cutover.marker") != std::string::npos);
+        CHECK(rep.phase == HandoverPhase::CutoverProbation && rep.marker == CutoverMarker::Committed);
+        CHECK(!eng.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker") == "committed\n");
+        HandoverEngine booted;
+        const HandoverReport rec = booted.recover_interrupted(fx.opts);
+        CHECK(rec.phase == HandoverPhase::V2Committed && !rec.v2_fenced);
+        CHECK(booted.accept_v2_live_write(fx.opts.v2_root_dir).ok());
     }
 
     // 4. A committed cutover: the marker says so, the fence is gone, and a boot (a fresh engine) keeps v2 and takes

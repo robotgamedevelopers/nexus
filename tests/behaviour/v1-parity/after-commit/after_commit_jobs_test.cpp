@@ -541,7 +541,7 @@ mig::HandoverOptions build_v1039_tree_linux(const std::string& root) {
 // A service controller double: activation succeeds, and on the way it plants a non-empty directory at
 // <v2_root>/cutover.marker.tmp, the temporary path core::platform::durable_replace writes cutover.marker through.
 // core/platform/posix.cpp:146-148 refuses a non-empty directory there, so the next marker write (the "committed"
-// one at handover.cpp:1710, the only marker write after activation) fails. Nothing else in v2 is touched.
+// one at handover.cpp:1755, the only marker write after activation) fails. Nothing else in v2 is touched.
 class MarkerBlockingController final : public mig::ServiceController {
 public:
     int activate_calls = 0;
@@ -563,7 +563,8 @@ public:
     }
 };
 
-// JOBS-1: app/migration/handover.cpp:1709-1710 (a172a85b1) HandoverEngine::execute_cutover.
+// JOBS-1: app/migration/handover.cpp:1709-1710 at a172a85b1 (the marker write is at :1755 since the fix,
+// #2312) HandoverEngine::execute_cutover.
 // Applied early / result ignored: after the L3 commit_probation is saved, the units swapped and v2 activated,
 // `(void)write_durable_text(.../cutover.marker, "committed\n")` (and fs::remove(v2.fenced) with ec unread) are
 // ignored; memory goes to V2Committed and the caller is told Ok while the marker on disk still says "probation",
@@ -601,7 +602,7 @@ void check_jobs1_cutover_reports_ok_only_with_committed_marker(const fs::path& w
                             mig::status_code_name(rep.status.code) +
                             (rep.status.message.empty() ? std::string() : " (" + rep.status.message + ")") +
                             ", cutover.marker on disk=\"" + marker + "\"";
-    after_commit::check("JOBS-1 app/migration/handover.cpp:1709-1710", ok,
+    after_commit::check("JOBS-1 app/migration/handover.cpp:1755", ok,
                         "the cutover is reported Ok only with \"committed\\n\" in cutover.marker; a refused "
                         "committed-marker write is reported as a failure naming cutover.marker",
                         got);
