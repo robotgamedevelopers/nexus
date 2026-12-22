@@ -678,7 +678,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 engine_tlc(app_engine_tlc_last_good_trace_${seed} EngineLastGoodTrace EngineLastGoodTrace.cfg pass
                            WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED ${seed} STEPS 40)
             endforeach()
-            engine_tlc(app_engine_tlc_last_good_trace_no_fallback EngineLastGoodTrace EngineLastGoodTrace.cfg deadlock
+            engine_tlc(app_engine_tlc_last_good_trace_no_fallback EngineLastGoodTrace EngineLastGoodTrace.cfg
+                       invariant PROPERTY Matches
                        WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED 1 STEPS 40 FAULTY no-fallback)
             engine_tlc(app_engine_tlc_last_good_trace_early_keep EngineLastGoodTrace EngineLastGoodTrace.cfg deadlock
                        WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED 1 STEPS 40 FAULTY early-keep)
