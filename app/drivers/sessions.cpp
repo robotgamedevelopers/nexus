@@ -1049,6 +1049,15 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.wall.keep_out = rt.snap.config.keep_out;
     lopts.wall.deny_write = rt.snap.config.deny_write;
     if (rt.snap.config.net_tcp.has_value()) lopts.wall.net_tcp = *rt.snap.config.net_tcp;
+    // The base environment, by harness (row 1.14): a Claude driver's names are read from the engine's environment by
+    // name, never the engine's whole environment, and a walled one's PATH and SHELL name only directories its wall
+    // reads; the rpc harnesses get v1's fixed PATH.
+    {
+        std::vector<std::string> reach = walled_system_reach_;
+        if (!rt.snap.config.project_dir.empty()) reach.push_back(rt.snap.config.project_dir);
+        reach.insert(reach.end(), rt.snap.config.read_dirs.begin(), rt.snap.config.read_dirs.end());
+        lopts.base_env = driver_base_env(rt.snap.config.harness, engine_env_, admin, reach);
+    }
     if (dial_fd.has_value()) {
         // The caller owns the dial fd: it joins the kept fds before the wall's own (which WallFdCloser closes).
         lopts.wall.dial_fd = dial_fd;

@@ -653,6 +653,45 @@ std::string directory_owner_name(const std::string& path) {
 #endif
 }
 
+// Row 1.14: the engine's PATH, USER, LOGNAME, SHELL and TERM, read once at open by name
+// (drivers::kDriverEngineEnvNames) and nothing else, for driver_base_env. USER and LOGNAME, when the login's
+// environment lacks one, are the effective user's name from the password database (launchd and systemd set both, as
+// v1's server had them). With `override_env` (EngineConfig::driver_env_override) the names are read from it alone.
+std::map<std::string, std::string> engine_env_for_drivers(const std::map<std::string, std::string>* override_env) {
+    std::map<std::string, std::string> out;
+    for (const std::string_view name : drivers::kDriverEngineEnvNames) {
+        const std::string key(name);
+        if (override_env != nullptr) {
+            const auto it = override_env->find(key);
+            if (it != override_env->end()) out[key] = it->second;
+            continue;
+        }
+        if (const char* v = std::getenv(key.c_str()); v != nullptr && v[0] != '\0') out[key] = v;
+    }
+#if !defined(_WIN32)
+    if (override_env == nullptr && (out.find("USER") == out.end() || out.find("LOGNAME") == out.end())) {
+        const passwd* pw = ::getpwuid(::geteuid());
+        if (pw != nullptr && pw->pw_name != nullptr && pw->pw_name[0] != '\0') {
+            out.emplace("USER", pw->pw_name);
+            out.emplace("LOGNAME", pw->pw_name);
+        }
+    }
+#endif
+    return out;
+}
+
+// The directories every walled driver's wall reads on this platform: a walled PATH or SHELL names only these (and
+// the session's own project and read directories, added by the driver manager).
+std::vector<std::string> walled_driver_system_reach() {
+#if defined(__APPLE__)
+    return wall::darwin_system_roots();
+#elif defined(__linux__)
+    return wall::linux_system_roots();
+#else
+    return {};
+#endif
+}
+
 std::string mint_driver_credential() {
     unsigned char buf[32];
 #if defined(_WIN32)
@@ -1491,6 +1530,13 @@ Status UnifiedServerEngine::open_components(
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
             return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
         });
+    drivers_->set_engine_env(
+        [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
+            const auto it = env.find(std::string(name));
+            if (it == env.end()) return std::nullopt;
+            return it->second;
+        },
+        walled_driver_system_reach());
     drivers_->set_turn_redactor_factory(
         [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
             return std::make_unique<VaultTurnStreamRedactor>(*r);

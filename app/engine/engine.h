@@ -69,6 +69,9 @@ struct EngineConfig {
     std::string wall_exec_bin;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
+    // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
+    // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
+    const std::map<std::string, std::string>* driver_env_override = nullptr;
     // Optional CapabilityChecker for JobManager (jobs.unwalled / jobs.network); nullptr denies privileged jobs.
     jobs::CapabilityChecker* jobs_caps = nullptr;
     std::string fault_mode;
