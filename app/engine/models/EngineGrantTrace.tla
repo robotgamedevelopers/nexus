@@ -5,10 +5,11 @@ VARIABLE cursor
 allVars == <<cursor, vars>>
 
 Step(r) ==
-    CASE r.op = "grant_check" -> GrantCheck
-      [] r.op = "self_grant"  -> SelfGrant
-      [] r.op = "tick"        -> Tick
-      [] OTHER                -> FALSE
+    CASE r.op = "grant_check"  -> GrantCheck
+      [] r.op = "self_grant"   -> SelfGrant
+      [] r.op = "store_access" -> StoreAccess(r.lastStoreCaller, r.lastStoreKind)
+      [] r.op = "tick"         -> Tick
+      [] OTHER                 -> FALSE
 
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
@@ -23,4 +24,8 @@ Matches == LET r == Trace[cursor] IN
     /\ callerIsAdmin = r.callerIsAdmin
     /\ spoofAccepted = r.spoofAccepted
     /\ selfGrantWritten = r.selfGrantWritten
+    /\ lastStoreCaller = r.lastStoreCaller
+    /\ lastStoreKind = r.lastStoreKind
+    /\ lastStoreAllowed = r.lastStoreAllowed
+    /\ storeBreach = r.storeBreach
 =============================================================================

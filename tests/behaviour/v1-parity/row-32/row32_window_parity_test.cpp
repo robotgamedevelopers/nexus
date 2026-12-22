@@ -8,7 +8,7 @@
 //           no WindowShell diagnostic is active and the frame's pixels are the same; the reason is still the
 //           engine's (starlark_last_error names the setting) for whoever asks.
 //   server  UnifiedServerEngine::handle_rpc: "aria" calls into the game (starlark.call), which finds the edit and
-//           refuses it; aria's answer names the setting. "bea", another AI, then makes an unrelated call (store.put):
+//           refuses it; aria's answer names the setting. "bea", another AI, then makes an unrelated call (bus.status):
 //           v1 gives the reason to no other AI (AGENTS.md: "never to another AI, a friend note or a broadcast").
 //
 // Expected on v2 today (2542e007f): window FAILS (render_surface_rgba sets the panel's "script error: ... - showing
@@ -201,7 +201,12 @@ int main(int argc, char** argv) {
                 continue;
             }
             const std::string clean = srv.handle_rpc(
-                "bea", R"({"op":"store.put","kind":"row32","key":"before","value":"synthetic"})");
+                "bea", R"({"op":"bus.status"})");
+            if (!has(clean, "\"ok\":true")) {
+                verdict(id + "/server", false, "baseline unrelated bus.status call failed: " + clean);
+                srv.close();
+                continue;
+            }
             if (has(clean, "starlark_error")) {
                 verdict(id + "/server", false, "a reload error is attached before any edit: " + clean);
                 srv.close();
@@ -220,10 +225,12 @@ int main(int argc, char** argv) {
             verdict(id + "/server-applier", why.empty(), why);
 
             const std::string other = srv.handle_rpc(
-                "bea", R"({"op":"store.put","kind":"row32","key":"after","value":"synthetic"})");
+                "bea", R"({"op":"bus.status"})");
             why.clear();
             if (has(other, "starlark_error") || has(other, named))
                 why = "another AI's unrelated answer carries the refusal: " + other.substr(0, 400);
+            else if (!has(other, "\"ok\":true"))
+                why = "another AI's unrelated bus.status call failed: " + other.substr(0, 400);
             verdict(id + "/server-other-ai", why.empty(), why);
             srv.close();
         }

@@ -3281,19 +3281,41 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         return R"({"ok":true})";
     }
 
-    auto protected_store_kind = [](const std::string& kind) {
-        return kind == "engine_grant" || kind == "roster" ||
-               kind == kKindSessionCreate || kind == sync::kKindPromptOutbox || kind == sync::kSyncDedupKind ||
-               kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
-               kind == sync::kKindSessionPromptQueue;
+    // Allow only "user.<name>" kinds up to 64 bytes for the full kind string
+    // (5-byte "user." prefix + 1..59-byte <name>), where <name> starts with
+    // ASCII [a-z0-9], contains only ASCII [a-z0-9._-], and has no "..".
+    auto allowed_user_store_kind = [](std::string_view kind) {
+        constexpr std::string_view kPrefix = "user.";
+        if (kind.size() <= kPrefix.size() || kind.size() > 64 || kind.substr(0, kPrefix.size()) != kPrefix) {
+            return false;
+        }
+        if (kind.find("..") != std::string_view::npos) {
+            return false;
+        }
+        const std::string_view sub = kind.substr(kPrefix.size());
+        const unsigned char first = static_cast<unsigned char>(sub[0]);
+        if (!((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9'))) {
+            return false;
+        }
+        for (const char ch : sub) {
+            const unsigned char c = static_cast<unsigned char>(ch);
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                            c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
     };
+    const bool owner_store_caller = !roster_owner_.empty() && rpc_caller_ == roster_owner_;
 
     if (op == "store.put") {
-        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
+        if (!owner_store_caller) {
+            return R"({"ok":false,"error":"REFUSED: store.put requires the configured owner principal"})";
+        }
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
         const std::string val = (obj.count("value") && obj.at("value").as_string()) ? *obj.at("value").as_string() : "";
-        if (protected_store_kind(kind)) {
-            return R"({"ok":false,"error":"REFUSED: internal records are not writable through store.put"})";
+        if (!allowed_user_store_kind(kind)) {
+            return R"({"ok":false,"error":"REFUSED: store.put only accepts allow-listed user.* kinds"})";
         }
         std::uint64_t seq = 0;
         const auto st = store_->transact([&](store::Transaction& tx) {
@@ -3305,10 +3327,13 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     }
 
     if (op == "store.get") {
-        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
+        if (!owner_store_caller) {
+            return R"({"ok":false,"error":"REFUSED: store.get requires the configured owner principal"})";
+        }
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
         const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
-        if (protected_store_kind(kind)) {
-            return R"({"ok":false,"error":"REFUSED: internal records are not readable through store.get"})";
+        if (!allowed_user_store_kind(kind)) {
+            return R"({"ok":false,"error":"REFUSED: store.get only accepts allow-listed user.* kinds"})";
         }
         store::Record rec;
         if (!store_->get_into(kind, key, rec)) {
