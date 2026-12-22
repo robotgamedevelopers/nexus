@@ -147,6 +147,8 @@ void test_sync_facts_live(const char* repo_root) {
                 "    return sync_facts(\"session_name\")\n"
                 "def statuses():\n"
                 "    return sync_facts(\"session_status\")\n"
+                "def credits():\n"
+                "    return [str(r[\"facts\"][\"out\"]) + \"/\" + str(r[\"facts\"][\"reset_at\"]) + \"/\" + r[\"facts\"][\"account\"] for r in sync_facts(\"session_credits\")]\n"
                 "def infos():\n"
                 "    return [r[\"facts\"][\"ai\"] + \"/\" + r[\"facts\"][\"model\"] for r in sync_facts(\"session_info\")]\n",
                 2);
@@ -210,6 +212,12 @@ void test_sync_facts_live(const char* repo_root) {
     put(server.store(), sync::kKindSessionInfo, alpha, sync::encode_session_info_record(info));
     require(desktop.pump_until([&] { return has(call(desktop, "infos"), "alpha/model-a"); }),
             "the script reads the session's AI and model");
+
+    // 9. Whether the AI is out of credits, when they come back and on which account.
+    put(server.store(), sync::kKindSessionCredits, alpha,
+        sync::encode_session_credits_record({alpha, true, 1800000000u, "main"}));
+    require(desktop.pump_until([&] { return has(call(desktop, "credits"), "True/1800000000/main"); }),
+            "the script reads the credits facts");
 }
 
 }  // namespace
@@ -218,7 +226,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_sync_facts_live(argv[1]);
-        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 8/8 phases passed\n";
+        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 9/9 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
