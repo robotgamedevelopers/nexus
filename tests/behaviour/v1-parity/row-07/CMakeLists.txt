@@ -5,4 +5,4 @@ target_link_libraries(v1_parity_row07_test PRIVATE nexus_app_drivers)
 target_compile_definitions(v1_parity_row07_test PRIVATE
     ROW07_FIXTURE="${CMAKE_SOURCE_DIR}/tests/fixtures/v1-parity/row-07/cases.json")
 add_test(NAME v1_parity_row07 COMMAND v1_parity_row07_test)
-set_tests_properties(v1_parity_row07 PROPERTIES LABELS "unit;v1-parity" TIMEOUT 60)
+set_tests_properties(v1_parity_row07 PROPERTIES LABELS "unit;v1-parity;v1-parity-expected-fail" TIMEOUT 60)

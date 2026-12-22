@@ -1559,14 +1559,6 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = "SEC REFUSED: unknown nexus_secrets action '" + query.action + "'";
             return dec;
         }
-    } else if (query.tool == "nexus_session_open") {
-        dec.capability = "session.open";
-        if (query.caller.is_child) {
-            dec.allowed = false;
-            dec.reason = "SEC REFUSED: child subagents cannot open secondary top-level sessions";
-            return dec;
-        }
-        dec.allowed = true;
     } else if (query.tool == "nexus_ssh") {
         dec.capability = "ssh." + query.action;
         std::string why;

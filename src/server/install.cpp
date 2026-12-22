@@ -22,6 +22,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#if defined(__linux__)
+#include <sys/wait.h>
+#endif
 #include <climits>
 #include <cstdlib>
 #include <thread>
@@ -954,7 +957,18 @@ public:
 #else
         std::string state;
         pid_t ppid = 0;
-        return statOf(pid, &state, &ppid) ? ppid : 0;
+        if (statOf(pid, &state, &ppid)) return ppid;
+#if defined(__linux__)
+        // ProtectProc=invisible can hide even our own non-dumpable server.
+        // The kernel can still confirm an exact live child. Never reap it
+        // here: its supervisor owns the exit status.
+        siginfo_t info{};
+        if (pid > 0 && ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+            info.si_pid == 0) {
+            return ::getpid();
+        }
+#endif
+        return 0;
 #endif
     }
 

@@ -22,6 +22,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include "../common/work_dir.h"
 #include <fstream>
 #include <functional>
 #include <map>
@@ -64,7 +65,7 @@ struct Actual {
 class World {
 public:
     explicit World(const std::string& tag) {
-        dir_ = std::filesystem::temp_directory_path() / ("nexus_v1_parity_restart_" + tag);
+        dir_ = nexus::v1_parity::v1_parity_work_dir("restart-" + tag);
         std::error_code ec;
         std::filesystem::remove_all(dir_, ec);
         std::filesystem::create_directories(dir_, ec);
@@ -478,6 +479,7 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_RESTART_FIXTURE;
     std::ifstream in(path);
@@ -526,5 +528,6 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("v1_parity_restart: %d passed, %d failed, %d listed (fixture only)\n", passed, failed, listed);
+    parity_line("v1_parity_restart", passed, failed);
     return failed == 0 && passed > 0 ? 0 : 1;
 }

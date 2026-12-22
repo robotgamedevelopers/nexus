@@ -60,8 +60,30 @@ else()
 endif()
 set(FLEET_FFI_LIB "${CMAKE_CURRENT_BINARY_DIR}/${FLEET_FFI_NAME}")
 
+if(NEXUS_GAME_FLEET_OFFLINE)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/cargo_offline_check.cmake")
+    if(DEFINED FLEET_RUSTC AND NOT "${FLEET_RUSTC}" STREQUAL "")
+        nexus_cargo_require_offline_cache(
+            CARGO "${CARGO_BIN}"
+            RUSTC "${FLEET_RUSTC}"
+            MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/harness/Cargo.toml"
+            LABEL "nexus_game_fleet"
+            ENV ${fleet_cargo_env})
+    else()
+        nexus_cargo_require_offline_cache(
+            CARGO "${CARGO_BIN}"
+            MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/harness/Cargo.toml"
+            LABEL "nexus_game_fleet"
+            ENV ${fleet_cargo_env})
+    endif()
+endif()
+
 add_custom_command(
+    # cargo's own artifacts are outputs too: its target directory can go without this build directory (as in
+    # app/starlark/CMakeLists.txt), and a missing artifact reruns cargo.
     OUTPUT "${FLEET_BIN}" "${FLEET_FFI_LIB}"
+        "${fleet_cargo_target}/release/nexus-game-fleet${CMAKE_EXECUTABLE_SUFFIX}"
+        "${fleet_cargo_target}/release/${FLEET_FFI_NAME}"
     COMMAND "${CMAKE_COMMAND}" -E env ${fleet_cargo_env} "CARGO_TARGET_DIR=${fleet_cargo_target}"
             "${CARGO_BIN}" ${fleet_cargo_args}
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -98,7 +120,11 @@ endif()
 
 enable_testing()
 add_test(NAME game_fleet_star_tests COMMAND $<TARGET_FILE:nexus_game_fleet> test "${CMAKE_CURRENT_SOURCE_DIR}")
+# The reload budget (the slowest of 10 load + self-test runs under 100 ms) is a wall-clock measurement, not a per-commit
+# gate: label nightly, so per-commit CI (-LE '^nightly$') leaves it to the nightly's v2-nightly-tier.
+# game_fleet_star_tests above loads and self-tests the same scripts on every pull request.
 add_test(NAME game_fleet_reload_bench COMMAND $<TARGET_FILE:nexus_game_fleet> bench "${CMAKE_CURRENT_SOURCE_DIR}")
+set_tests_properties(game_fleet_reload_bench PROPERTIES RUN_SERIAL TRUE LABELS "perf;nightly")
 
 add_executable(nexus_fleet_torture_fuzz tests/fleet_torture_fuzz.cpp)
 target_include_directories(nexus_fleet_torture_fuzz PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

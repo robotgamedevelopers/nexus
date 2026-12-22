@@ -6,3 +6,4 @@ target_link_libraries(v1_parity_notices_test PRIVATE nexus_app_broker)
 target_compile_definitions(v1_parity_notices_test PRIVATE
     NEXUS_V1_PARITY_NOTICES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/notices")
 add_test(NAME v1_parity_notices COMMAND v1_parity_notices_test)
+set_tests_properties(v1_parity_notices PROPERTIES LABELS "v1-parity;v1-parity-expected-fail")

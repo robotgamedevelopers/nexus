@@ -70,8 +70,8 @@ def seconds(value, default, lowest=1):
 
 def deadline(value):
     """A deadline a clock can hold (s): `value`, or FOREVER when it is longer (asyncio and subprocess turn it into a
-    float, which a huge whole number would overflow)."""
-    return min(value, FOREVER)
+    float, which a huge whole number would overflow). None is no deadline (a call with no default, nexus_ssh login)."""
+    return None if value is None else min(value, FOREVER)
 
 
 def wait(key, arguments):

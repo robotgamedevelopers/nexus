@@ -40,3 +40,11 @@ The texts are what the AI sees through MCP. Where v1's Claude driver answers bef
 - The note nexus sends an author when its recipient is removed (`notes.cpp:330`, `dropWakeGone`): AI removal is roster.
 - The store's version 1/2 format and restart recovery (`notes.cpp:66-71`): storage, not the MCP surface.
 - `who`'s "waiting until" for a note to yourself (`notes.cpp:385`, waitingUntil): presence, its own card.
+
+## Which v1 this file is
+
+The header stays `v1_commit` `01058c7a` (1.0.73). The pending-limit refusal is v1.0.80's:
+`src/sync/notes.cpp` and `notes.h` did not change between those two. `src/sync/hub.cpp` changed
+by 123 lines, so the other answers are unconfirmed for v1.0.80 until this suite has a generator.
+That confirmation is row 0.10's. `overrides.json` accepts the 51st pending message (row 3.9)
+and names that one step's expect; it does not copy the rest of the scenario.

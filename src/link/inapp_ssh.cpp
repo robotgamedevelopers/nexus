@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -22,11 +23,41 @@
 #include <openssl/core_names.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/params.h>
 #include <openssl/pem.h>
 
 namespace nexus::link {
 
+// libssh2_session_init's allocator is malloc, and ssh2_userauth_publickey frees this buffer with it.
+// *abstract is the PqDeviceKey* stored in the void* passed to libssh2_userauth_publickey as void**.
+extern "C" {
+static int pqSignCallback(LIBSSH2_SESSION*, unsigned char** sig, size_t* sigLen, const unsigned char* data,
+                          size_t dataLen, void** abstract) {
+    if (sig == nullptr || sigLen == nullptr || abstract == nullptr || *abstract == nullptr) return -1;
+    unsigned char* mem = nullptr;
+    std::size_t n = 0;
+    std::string why;
+    if (!pqSignAlloc(*static_cast<const PqDeviceKey*>(*abstract), data, dataLen, &mem, &n, &why)) return -1;
+    *sig = mem;
+    *sigLen = n;
+    return 0;
+}
+}
+
+
 namespace {
+
+constexpr std::size_t kMlDsaPublicBytes = 1312;
+constexpr std::size_t kMlDsaSignatureBytes = 2420;
+constexpr std::size_t kEd25519PublicBytes = 32;
+constexpr std::size_t kEd25519SignatureBytes = 64;
+constexpr std::size_t kPqSignatureBytes = kMlDsaSignatureBytes + kEd25519SignatureBytes;
+constexpr std::size_t kPqBlobBytes = 4 + 19 + 4 + kMlDsaPublicBytes + kEd25519PublicBytes;
+constexpr char kPqMethod[] = "ssh-mldsa44-ed25519";
+static_assert(kPqBlobBytes == 1371);
+static_assert(kPqSignatureBytes == 2484);
+static_assert(sizeof kPqMethod - 1 == 19);
+
 
 const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -240,13 +271,23 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
         return failed(255, "no user in `" + call.host + "`: the server is named `user@host` in the client config "
             "(server user@host), since this device has no ssh config to take the user from", "Enter the server as user@host.");
     DeviceKey key;
+    PqDeviceKey pq;
     std::string why;
-    if (!deviceKey(o.dir, o.comment, o.keyStore.get(), &key, &why))
+    const std::string* publicLine = nullptr;
+    if (o.postQuantum) {
+        if (!pqDeviceKey(o.dir, o.comment, &pq, &why))
+            return failed(255, why, "Could not prepare this device's key.");
+        publicLine = &pq.publicLine;
+    } else if (!deviceKey(o.dir, o.comment, o.keyStore.get(), &key, &why)) {
         return failed(255, why, "Could not prepare this device's key.");
+    } else {
+        publicLine = &key.publicLine;
+    }
     if (!o.publicCopy.empty()) {
         std::string held;
-        if (!readFile(o.publicCopy, &held) || held != key.publicLine + "\n")
-            if (!writeFile(o.publicCopy, key.publicLine + "\n", 0644, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
+        if (!readFile(o.publicCopy, &held) || held != *publicLine + "\n")
+            if (!writeFile(o.publicCopy, *publicLine + "\n", 0644, &why))
+                std::fprintf(stderr, "nexus: %s\n", why.c_str());
     }
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
@@ -302,12 +343,25 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
         }
     }
 
-    if (libssh2_userauth_publickey_frommemory(session, call.user.c_str(), call.user.size(), key.publicLine.c_str(),
-            key.publicLine.size(), key.privatePem.c_str(), key.privatePem.size(), nullptr) != 0)
+    auto refuse = [&] {
         return finish(failed(255, "ssh to " + where + ": the server did not take this device's key (" +
             sshError(session) + "). Add this line to " + call.user + "'s ~/.ssh/authorized_keys on " + call.host +
-            " (it is also in this app's Documents, nexus-ssh-key.pub): " + key.publicLine,
+            " (it is also in this app's Documents, nexus-ssh-key.pub): " + *publicLine,
             "The server refused this device's key."));
+    };
+    if (o.postQuantum) {
+        if (pq.publicBlob.size() != kPqBlobBytes)
+            return finish(failed(255, "ssh to " + where + ": the device's post-quantum key has no public blob"));
+        // The void** libssh2 hands the callback is this slot, so *abstract is the key.
+        void* slot = &pq;
+        if (libssh2_userauth_publickey(session, call.user.c_str(), pq.publicBlob.data(), pq.publicBlob.size(),
+                pqSignCallback, &slot) != 0)
+            return refuse();
+    } else if (libssh2_userauth_publickey_frommemory(session, call.user.c_str(), call.user.size(),
+                   key.publicLine.c_str(), key.publicLine.size(), key.privatePem.c_str(), key.privatePem.size(),
+                   nullptr) != 0) {
+        return refuse();
+    }
 
     channel = libssh2_channel_open_session(session);
     if (channel == nullptr)
@@ -361,6 +415,109 @@ CommandResult runOver(const InAppSshOptions& o, const SshCall& call, int timeout
         result.code = libssh2_channel_get_exit_status(channel);
     }
     return finish(result);
+}
+
+struct OwnedKey {
+    EVP_PKEY* p = nullptr;
+    ~OwnedKey() { EVP_PKEY_free(p); }
+    OwnedKey() = default;
+    OwnedKey(const OwnedKey&) = delete;
+    OwnedKey& operator=(const OwnedKey&) = delete;
+};
+
+bool readPrivate(const std::string& pem, OwnedKey* out) {
+    if (pem.empty() || pem.size() > 1024 * 1024) return false;
+    BIO* in = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
+    out->p = in != nullptr ? PEM_read_bio_PrivateKey(in, nullptr, noPassphrase, nullptr) : nullptr;
+    BIO_free(in);
+    return out->p != nullptr;
+}
+
+bool writePem(EVP_PKEY* key, std::string* pem) {
+    BIO* out = BIO_new(BIO_s_mem());
+    char* data = nullptr;
+    const bool ok = key != nullptr && out != nullptr &&
+        PEM_write_bio_PrivateKey(out, key, nullptr, nullptr, 0, nullptr, nullptr) == 1;
+    const long size = ok ? BIO_get_mem_data(out, &data) : 0;
+    if (ok && size > 0) pem->assign(data, std::size_t(size));
+    BIO_free(out);
+    return ok && size > 0;
+}
+
+bool rawPublic(EVP_PKEY* key, std::size_t expect, std::vector<std::uint8_t>* out) {
+    std::size_t len = 0;
+    if (key == nullptr || EVP_PKEY_get_raw_public_key(key, nullptr, &len) != 1 || len != expect) return false;
+    out->assign(len, 0);
+    return EVP_PKEY_get_raw_public_key(key, out->data(), &len) == 1 && len == expect;
+}
+
+// OpenSSL copies the octets into the signing context before this returns.
+bool setContext(EVP_PKEY_CTX* pctx, const std::uint8_t* context, std::size_t contextLen) {
+    std::vector<unsigned char> bytes(contextLen == 0 ? 1 : contextLen);
+    if (context != nullptr && contextLen > 0) std::memcpy(bytes.data(), context, contextLen);
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, bytes.data(), contextLen),
+        OSSL_PARAM_construct_end(),
+    };
+    return pctx != nullptr && EVP_PKEY_CTX_set_params(pctx, params) == 1;
+}
+
+bool digestSign(EVP_PKEY* key, const std::uint8_t* data, std::size_t len, bool context,
+                std::vector<std::uint8_t>* out) {
+    if (data == nullptr && len != 0) return false;
+    EVP_MD_CTX* md = EVP_MD_CTX_new();
+    EVP_PKEY_CTX* pctx = nullptr;
+    const unsigned char dummy = 0;
+    const unsigned char* bytes = data != nullptr ? data : &dummy;
+    const bool ready = md != nullptr &&
+        EVP_DigestSignInit_ex(md, &pctx, nullptr, nullptr, nullptr, key, nullptr) == 1 &&
+        (!context || setContext(pctx, nullptr, 0));
+    std::size_t sigLen = 0;
+    const bool sized = ready && EVP_DigestSign(md, nullptr, &sigLen, bytes, len) == 1 && sigLen > 0;
+    if (sized) out->assign(sigLen, 0);
+    std::size_t wrote = sigLen;
+    const bool ok = sized && EVP_DigestSign(md, out->data(), &wrote, bytes, len) == 1;
+    EVP_MD_CTX_free(md);
+    if (!ok) return false;
+    out->resize(wrote);
+    return true;
+}
+
+bool digestVerify(EVP_PKEY* key, const std::uint8_t* data, std::size_t len, const std::uint8_t* sig, std::size_t sigLen,
+                  const std::uint8_t* context, std::size_t contextLen, bool withContext) {
+    if (data == nullptr && len != 0) return false;
+    EVP_MD_CTX* md = EVP_MD_CTX_new();
+    EVP_PKEY_CTX* pctx = nullptr;
+    const unsigned char dummy = 0;
+    const unsigned char* bytes = data != nullptr ? data : &dummy;
+    const bool ready = md != nullptr &&
+        EVP_DigestVerifyInit_ex(md, &pctx, nullptr, nullptr, nullptr, key, nullptr) == 1 &&
+        (!withContext || setContext(pctx, context, contextLen));
+    const bool ok = ready && sig != nullptr && EVP_DigestVerify(md, sig, sigLen, bytes, len) == 1;
+    EVP_MD_CTX_free(md);
+    return ok;
+}
+
+bool loadPq(const PqDeviceKey& key, OwnedKey* mldsa, OwnedKey* ed) {
+    return readPrivate(key.mldsaPem, mldsa) && readPrivate(key.ed25519Pem, ed) &&
+        EVP_PKEY_is_a(mldsa->p, "ML-DSA-44") == 1 && EVP_PKEY_is_a(ed->p, "ED25519") == 1;
+}
+
+bool signRaw(const PqDeviceKey& key, const std::uint8_t* data, std::size_t len, std::vector<std::uint8_t>* out,
+             std::string* why) {
+    OwnedKey mldsa, ed;
+    std::vector<std::uint8_t> mlSig, edSig;
+    const bool ok = loadPq(key, &mldsa, &ed) && digestSign(mldsa.p, data, len, true, &mlSig) &&
+        mlSig.size() == kMlDsaSignatureBytes && digestSign(ed.p, data, len, false, &edSig) &&
+        edSig.size() == kEd25519SignatureBytes;
+    if (!ok) {
+        if (why != nullptr) *why = "signing with the device's post-quantum ssh key failed: " + opensslError();
+        return false;
+    }
+    out->clear();
+    out->insert(out->end(), mlSig.begin(), mlSig.end());
+    out->insert(out->end(), edSig.begin(), edSig.end());
+    return out->size() == kPqSignatureBytes;
 }
 
 } // namespace
@@ -458,6 +615,119 @@ HostKeyCheck checkHostKey(const std::string& text, const std::string& host, cons
 
 std::string knownHostLine(const std::string& host, const std::string& type, const std::string& base64Key) {
     return host + " " + type + " " + base64Key;
+}
+
+std::vector<std::uint8_t> mldsaEd25519PublicBlob(const std::uint8_t* mldsa, std::size_t mldsaLen,
+                                                 const std::uint8_t* ed25519, std::size_t ed25519Len) {
+    if (mldsa == nullptr || ed25519 == nullptr || mldsaLen != kMlDsaPublicBytes || ed25519Len != kEd25519PublicBytes)
+        return {};
+    std::vector<std::uint8_t> combined;
+    combined.reserve(kMlDsaPublicBytes + kEd25519PublicBytes);
+    combined.insert(combined.end(), mldsa, mldsa + mldsaLen);
+    combined.insert(combined.end(), ed25519, ed25519 + ed25519Len);
+    std::vector<std::uint8_t> blob;
+    blob.reserve(kPqBlobBytes);
+    putString(blob, std::string(kPqMethod));
+    putString(blob, combined.data(), combined.size());
+    return blob;
+}
+
+std::string mldsaEd25519PublicLine(const std::vector<std::uint8_t>& blob, const std::string& comment) {
+    if (blob.size() != kPqBlobBytes || blob[0] != 0 || blob[1] != 0 || blob[2] != 0 || blob[3] != 19) return {};
+    if (std::string(reinterpret_cast<const char*>(blob.data() + 4), 19) != kPqMethod) return {};
+    std::string line = std::string(kPqMethod) + " " + base64(blob.data(), blob.size());
+    if (!comment.empty()) line += " " + comment;
+    return line;
+}
+
+bool pqDeviceKey(const std::string& dir, const std::string& comment, PqDeviceKey* out, std::string* why) {
+    std::lock_guard<std::mutex> lock(fileLock());
+    const std::string mldsaPath = dir + "/" + kPqMldsaFile;
+    const std::string edPath = dir + "/" + kPqEd25519File;
+    const std::string pubPath = dir + "/" + kPqPublicFile;
+    std::string mldsaPem;
+    std::string edPem;
+    const bool haveMl = readFile(mldsaPath, &mldsaPem);
+    const bool haveEd = readFile(edPath, &edPem);
+    if (haveMl != haveEd) {
+        *why = "the device's post-quantum ssh key is incomplete (" + dir + ")";
+        return false;
+    }
+    if (!haveMl) {
+        EVP_PKEY* ml = EVP_PKEY_Q_keygen(nullptr, nullptr, "ML-DSA-44");
+        EVP_PKEY* ed = EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519");
+        const bool made = writePem(ml, &mldsaPem) && writePem(ed, &edPem);
+        EVP_PKEY_free(ml);
+        EVP_PKEY_free(ed);
+        if (!made) {
+            *why = "making the device's post-quantum ssh key failed: " + opensslError();
+            return false;
+        }
+        if (!writeFile(mldsaPath, mldsaPem, 0600, why) || !writeFile(edPath, edPem, 0600, why)) return false;
+    }
+    PqDeviceKey key;
+    key.mldsaPem = std::move(mldsaPem);
+    key.ed25519Pem = std::move(edPem);
+    OwnedKey ml;
+    OwnedKey ed;
+    std::vector<std::uint8_t> mlPub;
+    std::vector<std::uint8_t> edPub;
+    if (!loadPq(key, &ml, &ed) || !rawPublic(ml.p, kMlDsaPublicBytes, &mlPub) ||
+        !rawPublic(ed.p, kEd25519PublicBytes, &edPub)) {
+        *why = "the device's post-quantum ssh key does not read as ML-DSA-44 and Ed25519 (" + dir + "): " +
+            opensslError();
+        return false;
+    }
+    key.publicBlob = mldsaEd25519PublicBlob(mlPub.data(), mlPub.size(), edPub.data(), edPub.size());
+    key.publicLine = mldsaEd25519PublicLine(key.publicBlob, comment);
+    if (key.publicBlob.size() != kPqBlobBytes || key.publicLine.empty()) {
+        *why = "the device's post-quantum ssh key does not read as ML-DSA-44 and Ed25519 (" + dir + ")";
+        return false;
+    }
+    std::string held;
+    if (!readFile(pubPath, &held) || held != key.publicLine + "\n")
+        if (std::string copy; !writeFile(pubPath, key.publicLine + "\n", 0644, &copy))
+            std::fprintf(stderr, "nexus: %s\n", copy.c_str());
+    *out = std::move(key);
+    return true;
+}
+
+std::vector<std::uint8_t> pqSign(const PqDeviceKey& key, const std::uint8_t* data, std::size_t len, std::string* why) {
+    std::vector<std::uint8_t> out;
+    if (!signRaw(key, data, len, &out, why)) return {};
+    return out;
+}
+
+bool pqSignAlloc(const PqDeviceKey& key, const std::uint8_t* data, std::size_t len, unsigned char** out,
+                 std::size_t* outLen, std::string* why) {
+    if (out == nullptr || outLen == nullptr) return false;
+    std::vector<std::uint8_t> raw;
+    if (!signRaw(key, data, len, &raw, why) || raw.size() != kPqSignatureBytes) return false;
+    void* mem = std::malloc(raw.size());
+    if (mem == nullptr) {
+        if (why != nullptr) *why = "signing with the device's post-quantum ssh key failed: out of memory";
+        return false;
+    }
+    std::memcpy(mem, raw.data(), raw.size());
+    *out = static_cast<unsigned char*>(mem);
+    *outLen = raw.size();
+    return true;
+}
+
+bool pqSignatureVerifies(const PqDeviceKey& key, const std::uint8_t* data, std::size_t dataLen, const std::uint8_t* sig,
+                         std::size_t sigLen, const std::uint8_t* context, std::size_t contextLen) {
+    if (sig == nullptr || sigLen != kPqSignatureBytes) return false;
+    OwnedKey mldsa;
+    OwnedKey ed;
+    std::vector<std::uint8_t> mlPub;
+    std::vector<std::uint8_t> edPub;
+    if (!loadPq(key, &mldsa, &ed) || !rawPublic(mldsa.p, kMlDsaPublicBytes, &mlPub) ||
+        !rawPublic(ed.p, kEd25519PublicBytes, &edPub))
+        return false;
+    // The published blob has to be these public keys. A signature for a different key must not pass.
+    if (mldsaEd25519PublicBlob(mlPub.data(), mlPub.size(), edPub.data(), edPub.size()) != key.publicBlob) return false;
+    return digestVerify(mldsa.p, data, dataLen, sig, kMlDsaSignatureBytes, context, contextLen, true) &&
+        digestVerify(ed.p, data, dataLen, sig + kMlDsaSignatureBytes, kEd25519SignatureBytes, nullptr, 0, false);
 }
 
 bool deviceKey(const std::string& dir, const std::string& comment, DeviceKey* out, std::string* why) {

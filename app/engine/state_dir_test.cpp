@@ -7,6 +7,7 @@
 // the second. It also checks that a server start with no state dir at all is refused, not given a throwaway store.
 
 #include "core/interface/interface.h"
+#include "core/crypto/pq_sign.h"
 #include "core/platform/platform.h"
 
 #include <cstdio>
@@ -59,6 +60,10 @@ std::string read_all(cp::Handle& h) {
 std::string place_app(const std::string& home, const std::string& root) {
     cp::Handle out_r, out_w;
     SD_CHECK(cp::local_pair(out_r, out_w).ok());
+    std::string tk_line;
+    SD_CHECK(nexus::core::crypto::format_trusted_key_from_seeds(kSignSeeds, tk_line).ok());
+    SD_CHECK(cp::durable_make_directory(root).ok());
+    SD_CHECK(cp::durable_replace(root + "/trusted_keys", tk_line.data(), tk_line.size()).ok());
     cp::SpawnOptions sp;
     sp.argv = {NEXUS_SD_CORE_BIN, "place-app", "--root", root, "--app", NEXUS_SD_APP_LIB, "--sign-seeds", kSignSeeds,
                "--activate"};
@@ -146,11 +151,11 @@ void two_starts_share_one_store(const std::string& base) {
     const std::string id = place_app(home, root);
 
     const std::string put = start_once(home, root, id,
-        "{\"op\":\"store.put\",\"kind\":\"state-dir-test\",\"key\":\"k\",\"value\":\"written-by-start-1\"}");
+        "{\"op\":\"store.put\",\"kind\":\"user.state-dir-test\",\"key\":\"k\",\"value\":\"written-by-start-1\"}");
     std::printf("start 1 put: %s\n", put.c_str());
     SD_CHECK(put.find("\"ok\":true") != std::string::npos);
 
-    const std::string get = start_once(home, root, id, "{\"op\":\"store.get\",\"kind\":\"state-dir-test\",\"key\":\"k\"}");
+    const std::string get = start_once(home, root, id, "{\"op\":\"store.get\",\"kind\":\"user.state-dir-test\",\"key\":\"k\"}");
     std::printf("start 2 get: %s\n", get.c_str());
     SD_CHECK(get.find("\"found\":true") != std::string::npos);
     SD_CHECK(get.find("written-by-start-1") != std::string::npos);
@@ -167,7 +172,7 @@ void override_beats_app_root(const std::string& base) {
     write_pat_roster(over);
     const std::string id = place_app(home, root);
     const std::string put = start_once(home, root, id,
-        "{\"op\":\"store.put\",\"kind\":\"state-dir-test\",\"key\":\"k\",\"value\":\"v\"}",
+        "{\"op\":\"store.put\",\"kind\":\"user.state-dir-test\",\"key\":\"k\",\"value\":\"v\"}",
         "NEXUS_ENGINE_STATE_DIR=" + over);
     SD_CHECK(put.find("\"ok\":true") != std::string::npos);
     SD_CHECK(fs::is_directory(over + "/store"));

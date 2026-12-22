@@ -52,6 +52,15 @@ target_include_directories(nexus_app_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(nexus_app_runtime PUBLIC nexus_core_interface nexus_core_platform ${CMAKE_DL_LIBS})
 target_compile_options(nexus_app_runtime PRIVATE ${app_warnings})
 
+add_library(nexus_app_async_jobs STATIC
+    engine/async_jobs.h
+    engine/async_jobs.cpp)
+target_include_directories(nexus_app_async_jobs PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+target_link_libraries(nexus_app_async_jobs PUBLIC nexus_core_platform)
+target_compile_options(nexus_app_async_jobs PRIVATE ${app_warnings})
+
 add_library(nexus_app_broker STATIC
     broker/json.h
     broker/json.cpp
@@ -109,13 +118,25 @@ set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${C
 
 include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
+app_check_link_libraries(nexus_app_async_jobs)
 app_check_link_libraries(nexus_app_broker)
 app_check_link_libraries(nexus_application)
 app_check_link_libraries(nexus_app_host)
 app_check_link_libraries(nexus_broker_host)
 app_add_inputs_check(${CMAKE_CURRENT_SOURCE_DIR} nexus_application nexus_app_host nexus_broker_host)
 
-if(NEXUS_UNIFIED_ENGINE)
+if(NOT NEXUS_UNIFIED_ENGINE)
+    if(NOT TARGET nexus_app_vault)
+        set(NEXUS_VAULT_TESTS OFF CACHE BOOL "" FORCE)
+        set(NEXUS_VAULT_MODELS OFF CACHE BOOL "" FORCE)
+        add_subdirectory(vault app_vault_standalone EXCLUDE_FROM_ALL)
+    endif()
+    if(NOT TARGET nexus_app_wall)
+        set(NEXUS_WALL_TESTS OFF CACHE BOOL "" FORCE)
+        set(NEXUS_WALL_MODELS OFF CACHE BOOL "" FORCE)
+        add_subdirectory(wall app_wall_standalone EXCLUDE_FROM_ALL)
+    endif()
+else()
     if(APPLE)
         enable_language(OBJCXX)
         include(${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/macos_signing.cmake)
@@ -124,6 +145,25 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(store)
     add_subdirectory(vault)
     add_subdirectory(wall)
+endif()
+
+add_library(nexus_app_walled_runner STATIC
+    engine/walled_runner.h
+    engine/walled_runner.cpp)
+target_include_directories(nexus_app_walled_runner PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../core
+    ${CMAKE_CURRENT_SOURCE_DIR}/vault/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/wall)
+target_link_libraries(nexus_app_walled_runner PUBLIC
+    nexus_app_async_jobs
+    nexus_app_vault
+    nexus_app_wall
+    nexus_core_platform)
+target_compile_options(nexus_app_walled_runner PRIVATE ${app_warnings})
+app_check_link_libraries(nexus_app_walled_runner)
+
+if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(users)
     add_subdirectory(jobs)
     add_subdirectory(edges)
@@ -152,11 +192,17 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/session_facts.h
+        engine/session_facts.cpp
         engine/ui_layer_store.h
+        engine/window_facts.h
+        engine/window_record_kinds.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/bus_set_aside_notice.h
+        engine/bus_set_aside_notice.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -174,6 +220,8 @@ if(NEXUS_UNIFIED_ENGINE)
         ${CMAKE_CURRENT_SOURCE_DIR}/ui_kit
         ${CMAKE_CURRENT_SOURCE_DIR}/migration)
     target_link_libraries(nexus_app_engine PUBLIC
+        nexus_app_async_jobs
+        nexus_app_walled_runner
         nexus_app_bridge
         nexus_app_runtime
         nexus_app_broker
@@ -191,6 +239,7 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_app_starlark
         nexus_ui_kit
         nexus_app_migration
+        nexus_app_importer
         nexus_core_held
         nexus_core_link
         nexus_core_window
@@ -204,6 +253,9 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_platform
         ${CMAKE_DL_LIBS})
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
+    if(NEXUS_APP_TESTS)
+        target_compile_definitions(nexus_app_engine PUBLIC NEXUS_APP_ENGINE_TESTS=1)
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(nexus_app_engine PRIVATE
             NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
@@ -309,7 +361,7 @@ if(NEXUS_UNIFIED_ENGINE)
         # which a native Windows build has (and app/ is built only on macOS and Linux today).
         if(NOT WIN32)
             add_executable(engine_state_dir_test engine/state_dir_test.cpp)
-            target_link_libraries(engine_state_dir_test PRIVATE nexus_app_runtime)
+            target_link_libraries(engine_state_dir_test PRIVATE nexus_app_runtime nexus_core_crypto)
             target_compile_options(engine_state_dir_test PRIVATE ${app_warnings})
             target_compile_definitions(engine_state_dir_test PRIVATE
                 NEXUS_SD_CORE_BIN="$<TARGET_FILE:nexus_core>"
@@ -344,6 +396,31 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_corrupt_session_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_corrupt_session_test COMMAND app_engine_corrupt_session_test)
         set_tests_properties(app_engine_corrupt_session_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_window_lock_default_test engine/engine_window_lock_default_test.cpp)
+        target_link_libraries(app_engine_window_lock_default_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_window_lock_default_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_window_lock_default_test COMMAND app_engine_window_lock_default_test)
+        set_tests_properties(app_engine_window_lock_default_test PROPERTIES LABELS unit TIMEOUT 30)
+        add_executable(app_engine_server_guid_test engine/engine_server_guid_test.cpp)
+        target_link_libraries(app_engine_server_guid_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_server_guid_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_server_guid_test COMMAND app_engine_server_guid_test)
+        set_tests_properties(app_engine_server_guid_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        # Row 5.1: the engine opens a finished import and refuses one cut off part way.
+        add_executable(app_engine_import_gate_test engine/engine_import_gate_test.cpp)
+        target_link_libraries(app_engine_import_gate_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_import_gate_test PRIVATE ${app_warnings})
+        set(import_gate_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_gate_test")
+        file(MAKE_DIRECTORY "${import_gate_dir}")
+        add_test(NAME app_engine_import_gate_test COMMAND app_engine_import_gate_test
+                 WORKING_DIRECTORY "${import_gate_dir}")
+        set_tests_properties(app_engine_import_gate_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        # Row 5.1: `nexus-engine import` end to end: a made-up v1 directory, a run, a refused second run.
+        add_test(NAME nexus_engine_import_cli
+                 COMMAND ${CMAKE_COMMAND} "-DENGINE=$<TARGET_FILE:nexus-engine>"
+                         "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/nexus_engine_import_cli"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/engine/engine_import_cli_test.cmake")
+        set_tests_properties(nexus_engine_import_cli PROPERTIES LABELS "functional" TIMEOUT 60)
         add_executable(app_engine_surface_test engine/engine_surface_test.cpp)
         target_link_libraries(app_engine_surface_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_surface_test PRIVATE ${app_warnings})
@@ -400,7 +477,8 @@ if(NEXUS_UNIFIED_ENGINE)
                 cursor_meter bus_peer_notice secret_redaction
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
-                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter
+                child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts
+                session_name
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
@@ -438,6 +516,39 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade waits only for work, then stops every idle driver, which starts
+        # again on its next prompt, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
+        # directory under one working directory. rig proves the harness. Every case fails on a sanitizer report.
+        add_executable(app_engine_upgrade_keeps_test tests/engine_upgrade_keeps_test.cpp)
+        target_link_libraries(app_engine_upgrade_keeps_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_upgrade_keeps_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
+        foreach(upgrade_case IN ITEMS rig idle open-turn endless queued-mail background)
+            add_test(NAME app_engine_upgrade_keeps_${upgrade_case}
+                     COMMAND app_engine_upgrade_keeps_test "${CMAKE_CURRENT_SOURCE_DIR}/.." ${upgrade_case}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_upgrade_keeps_test)
+            set_tests_properties(app_engine_upgrade_keeps_${upgrade_case} PROPERTIES LABELS unit TIMEOUT 60
+                                 FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+        endforeach()
+        unset(upgrade_case)
+        # Expected to fail until row 3.10's product change. Each case passes only by printing its own line at its single
+        # expected point (engine_upgrade_keeps_test.cpp, expect_v1); any other failure prints no such line.
+        # idle: save_handover refuses while any driver process exists ("live driver still owned by server"), so a
+        # drain with only an idle driver never hands over.
+        set_tests_properties(app_engine_upgrade_keeps_idle PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps idle: EXPECTED-FAIL row 3\\.10")
+        # open-turn: after the turn's end both drivers are idle, and the drain still refuses because they exist.
+        set_tests_properties(app_engine_upgrade_keeps_open-turn PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps open-turn: EXPECTED-FAIL row 3\\.10")
+        # endless: the engine keeps no drain deadline, so it never withdraws a drain or says nothing was cut.
+        set_tests_properties(app_engine_upgrade_keeps_endless PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps endless: EXPECTED-FAIL row 3\\.10")
+        # queued-mail: at the quiet point after the queued turn and the mail turn, the idle drivers still refuse it.
+        set_tests_properties(app_engine_upgrade_keeps_queued-mail PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps queued-mail: EXPECTED-FAIL row 3\\.10")
+        # background: once the background agent ends, the idle driver still refuses the drain.
+        set_tests_properties(app_engine_upgrade_keeps_background PROPERTIES
+                             PASS_REGULAR_EXPRESSION "upgrade-keeps background: EXPECTED-FAIL row 3\\.10")
         if(UNIX)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_executable(app_engine_desktop_dual_provider_test tests/engine_desktop_dual_provider_test.cpp)
@@ -477,6 +588,28 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_host_grant_test)
         set_tests_properties(app_engine_host_grant_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_script_caller_test tests/engine_script_caller_test.cpp)
+        target_link_libraries(app_engine_script_caller_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_script_caller_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_script_caller_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_script_caller_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_script_caller_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
+        add_test(NAME app_engine_script_caller_test COMMAND app_engine_script_caller_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_script_caller_test)
+        set_tests_properties(app_engine_script_caller_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_caps_honest_test tests/engine_caps_honest_test.cpp)
+        target_link_libraries(app_engine_caps_honest_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_caps_honest_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_caps_honest_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
+        add_test(NAME app_engine_caps_honest_test COMMAND app_engine_caps_honest_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_caps_honest_test)
+        set_tests_properties(app_engine_caps_honest_test PROPERTIES LABELS unit TIMEOUT 60)
+
         add_executable(app_engine_grant_walk tests/engine_grant_walk.cpp)
         target_link_libraries(app_engine_grant_walk PRIVATE nexus_app_engine)
         target_include_directories(app_engine_grant_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -487,14 +620,110 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
-        option(NEXUS_ENGINE_MODELS "Run EngineGrant TLC model, reversed witnesses, and trace walk" OFF)
+        add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
+        target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
+        target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_async_jobs_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        add_executable(app_walled_runner_walk tests/walled_runner_walk.cpp)
+        target_link_libraries(app_walled_runner_walk PRIVATE nexus_app_walled_runner)
+        target_include_directories(app_walled_runner_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_walled_runner_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_walled_runner_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
+        add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
+        target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_async_jobs_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_async_jobs_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_async_jobs_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_async_jobs_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_test)
+        add_test(NAME app_engine_async_jobs_test COMMAND app_engine_async_jobs_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_test)
+        set_tests_properties(app_engine_async_jobs_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_async_jobs_functional_test tests/engine_async_jobs_functional_test.cpp)
+        target_link_libraries(app_engine_async_jobs_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_async_jobs_functional_test PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_async_jobs_functional_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_async_jobs_functional_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_async_jobs_functional_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_functional_test)
+        add_test(NAME app_engine_async_jobs_functional_test COMMAND app_engine_async_jobs_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_async_jobs_functional_test)
+        set_tests_properties(app_engine_async_jobs_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        add_executable(app_engine_walled_runner_functional_test tests/engine_walled_runner_functional_test.cpp)
+        target_link_libraries(app_engine_walled_runner_functional_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_walled_runner_functional_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_walled_runner_functional_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_walled_runner_functional_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_walled_runner_functional_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
+        add_test(NAME app_engine_walled_runner_functional_test COMMAND app_engine_walled_runner_functional_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
+        set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+        # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
+        add_test(NAME app_engine_no_loop_spawn_or_sleep
+            COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/no_loop_spawn_or_sleep_check.cmake)
+        set_tests_properties(app_engine_no_loop_spawn_or_sleep PROPERTIES LABELS unit TIMEOUT 30)
+
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/no_loop_spawn_bad_fixture.cpp
+             "int bad_loop_call(int pid) { int st = 0; return ::waitpid(pid, &st, 0); }
+")
+        add_test(NAME app_engine_no_loop_spawn_or_sleep_detects
+            COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -DEXTRA_SCAN_FILE=${CMAKE_CURRENT_BINARY_DIR}/no_loop_spawn_bad_fixture.cpp
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/no_loop_spawn_or_sleep_check.cmake)
+        set_tests_properties(app_engine_no_loop_spawn_or_sleep_detects PROPERTIES LABELS unit TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:FOUND")
+
+        add_test(NAME app_engine_no_loop_spawn_or_sleep_exceeds
+            COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -DEXTRA_ALLOW_FILE=app/engine/async_jobs.cpp=4
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/no_loop_spawn_or_sleep_check.cmake)
+        set_tests_properties(app_engine_no_loop_spawn_or_sleep_exceeds PROPERTIES LABELS unit TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:FOUND")
+
+        add_test(NAME app_engine_no_loop_spawn_or_sleep_stale
+            COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -DEXTRA_ALLOW_FILE=app/broker/json.cpp=1
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/no_loop_spawn_or_sleep_check.cmake)
+        set_tests_properties(app_engine_no_loop_spawn_or_sleep_stale PROPERTIES LABELS unit TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:STALE")
+
+        option(NEXUS_ENGINE_MODELS "Run EngineGrant and EngineAsyncJobs TLC models, witnesses, and trace walks" OFF)
         if(NEXUS_ENGINE_MODELS)
             if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
                 message(FATAL_ERROR "NEXUS_ENGINE_MODELS is ON but TLA2TOOLS_JAR is not set")
             endif()
             set(engine_tlc_script "${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/tlc.cmake")
             function(engine_tlc name module cfg expect)
-                cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS" "" ${ARGN})
+                cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
                 set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
                          -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/engine/models
                          -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
@@ -507,6 +736,9 @@ if(NEXUS_UNIFIED_ENGINE)
                 if(T_WALK)
                     list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
                 endif()
+                if(T_FAULTY)
+                    list(APPEND defs -DFAULTY=${T_FAULTY})
+                endif()
                 add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${engine_tlc_script})
                 set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
             endfunction()
@@ -514,8 +746,42 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant EngineGrant EngineGrant.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_spoof EngineGrant witnesses/WEngineGrantSpoof.cfg invariant PROPERTY NoSpoof NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_selfgrant EngineGrant witnesses/WEngineGrantSelfGrant.cfg invariant PROPERTY NoSelfGrant NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_store_denylist EngineGrant witnesses/WEngineGrantStoreDenyList.cfg invariant PROPERTY StoreAllowListOnly NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_store_nonowner EngineGrant witnesses/WEngineGrantStoreNonOwner.cfg invariant PROPERTY StoreAllowListOnly NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
-                       WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 30)
+                       WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 24)
+
+            engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg
+                       invariant PROPERTY AtMostOneReplyPerRequest NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_group_alive EngineAsyncJobs witnesses/WEngineAsyncGroupLeftAlive.cfg
+                       invariant PROPERTY NoGroupAliveWhenTerminal NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_reused_conn EngineAsyncJobs witnesses/WEngineAsyncReusedConnId.cfg
+                       invariant PROPERTY NoReplyToWrongGeneration NODEADLOCK)
+            engine_tlc(app_engine_tlc_async_trace EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg pass
+                       WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48)
+            engine_tlc(app_engine_tlc_async_trace_bad EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY double-reply)
+            engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
+                       deadlock
+                       WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+
+            engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
+                       invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_stream WalledRunner witnesses/WWalledRunnerRetiredStreamLeak.cfg
+                       invariant PROPERTY NoStreamAfterRetire NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_window WalledRunner witnesses/WWalledRunnerSpawnWindowLeak.cfg
+                       invariant PROPERTY NoCompletionWithLiveGroup NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_trace WalledRunnerTrace WalledRunnerTrace.cfg pass
+                       WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32)
+            engine_tlc(app_engine_tlc_walled_runner_trace_bad WalledRunnerTrace WalledRunnerTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY double-reply)
+            engine_tlc(app_engine_tlc_walled_runner_trace_deadlock WalledRunnerTrace WalledRunnerTrace.cfg
+                       deadlock
+                       WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY disabled-step)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)
@@ -531,6 +797,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_bus_per_record_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_include_directories(app_engine_bus_per_record_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
         target_compile_options(app_engine_bus_per_record_test PRIVATE ${app_warnings})
         if(MSVC)

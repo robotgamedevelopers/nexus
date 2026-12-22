@@ -14,24 +14,24 @@ EXTENDS Integers, Sequences, TLC, NotesTraceData
 
 CONSTANTS AIs, Wakes, Bug
 
-VARIABLES up, turn, to, pending, file, receipts, cancelled, fired, mid, taken, checked, wins, l
+VARIABLES up, turn, to, pending, file, receipts, cancelled, fired, mid, taken, checked, wins, refusedIdle, l
 
 S == INSTANCE Notes
 
-specVars == <<up, turn, to, pending, file, receipts, cancelled, fired, mid, taken, checked, wins>>
-traceVars == <<up, turn, to, pending, file, receipts, cancelled, fired, mid, taken, checked, wins, l>>
+specVars == <<up, turn, to, pending, file, receipts, cancelled, fired, mid, taken, checked, wins, refusedIdle>>
+traceVars == <<up, turn, to, pending, file, receipts, cancelled, fired, mid, taken, checked, wins, refusedIdle, l>>
 
 Is(k) ==
     LET r == Trace[k] IN
     /\ up = r.up /\ turn = r.turn /\ to = r.to /\ pending = r.pending /\ file = r.file /\ receipts = r.receipts
     /\ cancelled = r.cancelled /\ fired = r.fired /\ mid = r.mid /\ taken = r.taken /\ checked = r.checked
-    /\ wins = r.wins
+    /\ wins = r.wins /\ refusedIdle = FALSE   \* the server refuses no board call for an idle session
 
 Becomes(k) ==
     LET r == Trace[k] IN
     /\ up' = r.up /\ turn' = r.turn /\ to' = r.to /\ pending' = r.pending /\ file' = r.file /\ receipts' = r.receipts
     /\ cancelled' = r.cancelled /\ fired' = r.fired /\ mid' = r.mid /\ taken' = r.taken /\ checked' = r.checked
-    /\ wins' = r.wins
+    /\ wins' = r.wins /\ refusedIdle' = FALSE
 
 TraceMatches == Is(l)
 
@@ -53,5 +53,6 @@ FiresOnce == S!FiresOnce
 NoMidTurn == S!NoMidTurn
 Survives == S!Survives
 OneTaker == S!OneTaker
+IdleAsksAnswered == S!IdleAsksAnswered
 
 =============================================================================

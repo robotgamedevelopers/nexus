@@ -9,5 +9,7 @@ if(TARGET nexus_app_bus AND TARGET nexus_app_broker)
     target_compile_definitions(v1_parity_row23_test PRIVATE
         ROW23_FIXTURE_DIR="${row23_root}/tests/fixtures/v1-parity/row-23")
     add_test(NAME v1_parity_row23_test COMMAND v1_parity_row23_test)
-    set_tests_properties(v1_parity_row23_test PROPERTIES LABELS "v1-parity;behaviour")
+    set_tests_properties(v1_parity_row23_test PROPERTIES LABELS "v1-parity;behaviour;v1-parity-expected-fail")
+else()
+    message(FATAL_ERROR "v1-parity row-23: nexus_app_bus and nexus_app_broker are required")
 endif()

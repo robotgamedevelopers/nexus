@@ -273,6 +273,7 @@ void run(const Case& c) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : ROW14_FIXTURE;
     bool ok = false;
@@ -282,6 +283,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     int driven = 0;
+    int case_pass = 0;
     for (const auto& c : cases) {
         if (c.get("driven") != "yes") {
             std::printf("SKIP %s (recorded, not driven: v2 home is not the drivers layer)\n", c.get("case").c_str());
@@ -291,8 +293,10 @@ int main(int argc, char** argv) {
         const int before = g_failed;
         std::printf("CASE %s\n", c.get("case").c_str());
         run(c);
+        if (g_failed == before) ++case_pass;
         std::printf("%s %s\n", g_failed == before ? "PASS" : "FAIL", c.get("case").c_str());
     }
     std::printf("row-14: %d driven cases, %d failed checks\n", driven, g_failed);
+    parity_line("v1_parity_row14", case_pass, driven - case_pass);
     return g_failed == 0 ? 0 : 1;
 }

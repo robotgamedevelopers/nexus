@@ -224,6 +224,7 @@ void check_case(const JsonValue& c) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #if defined(NEXUS_V1_PARITY_FIXTURE)
     std::string path = NEXUS_V1_PARITY_FIXTURE;
@@ -251,5 +252,6 @@ int main(int argc, char** argv) {
     }
     std::printf("v1 parity session-name: %d of %d checks failed; %d of %zu cases failed\n", failures, checks,
                 cases_failed, cases.size());
+    parity_line("v1_parity_session_name", checks - failures, failures);
     return failures == 0 ? 0 : 1;
 }

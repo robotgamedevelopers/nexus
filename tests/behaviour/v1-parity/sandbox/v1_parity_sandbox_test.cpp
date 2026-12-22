@@ -211,6 +211,7 @@ void run_case(const JsonValue& defaults, const JsonValue& c, const fs::path& scr
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_SANDBOX_CASES;
     std::ifstream in(path, std::ios::binary);
@@ -238,8 +239,10 @@ int main(int argc, char** argv) {
     fs::remove_all(scratch, ec);
     if (cases == 0 || g_checks == 0) {
         std::fprintf(stderr, "v1_parity_sandbox_test: no case ran\n");
+        parity_line("v1_parity_sandbox_test", 0, 1);
         return 1;
     }
     std::printf("v1_parity_sandbox_test: %d cases, %d checks, %d failed\n", cases, g_checks, g_failed);
+    parity_line("v1_parity_sandbox_test", g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

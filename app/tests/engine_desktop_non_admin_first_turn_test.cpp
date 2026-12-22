@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -272,6 +273,19 @@ void test_non_admin_first_turn_and_refusals(const char* repo_root) {
         const auto& launch = host.spawned_specs().front();
         require(!launch.argv.empty() && launch.argv.front() != binary,
                 "non-admin seat launch must be wrapped by the platform wall");
+        // Row 1.13: the wall's own program is first (Seatbelt on macOS, nexus-wall-exec on Linux), and Claude's
+        // permission bypass is there with it, both flags together: prompts are off only inside the wall.
+        const std::string& wall_program = launch.argv.front();
+        const bool wall_first =
+            wall_program == "/usr/bin/sandbox-exec" ||
+            (wall_program.size() >= 15 && wall_program.compare(wall_program.size() - 15, 15, "nexus-wall-exec") == 0);
+        if (!wall_first) std::fprintf(stderr, "launch argv[0]: %s\n", wall_program.c_str());
+        require(wall_first, "non-admin seat launch must start with the wall's program (sandbox-exec or nexus-wall-exec)");
+        const auto has_arg = [&](const char* a) {
+            return std::find(launch.argv.begin(), launch.argv.end(), std::string(a)) != launch.argv.end();
+        };
+        require(has_arg("--permission-mode=bypassPermissions") && has_arg("--allow-dangerously-skip-permissions"),
+                "the walled Claude launch carries the permission bypass, both flags together");
 
         const auto* stream = nexus::app::test::wait_for_stream(desktop, alpha_id);
         require(stream && nexus::app::test::is_visible_stream_prefix(stream->streaming_text(), kPrefix),

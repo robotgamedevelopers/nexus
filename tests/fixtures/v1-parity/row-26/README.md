@@ -1,8 +1,8 @@
 # v1 parity fixture, PORTS row 26: a cut turn's message, returned or given again
 
 Row 26 of PORTS.md (v1.0.22, PR #1012, "nothing lost"): what nexus does with the messages from other AIs that were
-written into a turn a restart of nexus cut. The behaviour is taken from v1 as it stands at main `01058c7a` (v1.0.73),
-read with `git show 01058c7a:<path>`. All names are invented (ada sends, bo receives, cy is a bystander).
+written into a turn a restart of nexus cut. The behaviour is v1's at release v1.0.80 (`6f6b54693`), the same as at main
+`01058c7a` (v1.0.73), where it was read with `git show 01058c7a:<path>` and the lines are cited. All names are invented (ada sends, bo receives, cy is a bystander).
 
 ## What the row says against what v1 does
 
@@ -14,7 +14,7 @@ conversation. The sender learns of a return two ways, neither needing a session:
 and one friend-note line at its next turn. This fixture follows v1 as shipped, not the row's older wording (case R03
 checks that no notice is written).
 
-## Sources (main 01058c7a)
+## Sources (main 01058c7a, the same at v1.0.80)
 
 - `src/server/drivers.cpp` 1118-1141: at a restart, a turn left open has its bus messages either given again
   (`replayPrompt`, `putBack`) or, when the recipient AI is no longer in ais.json, returned (`returnCutMail`).

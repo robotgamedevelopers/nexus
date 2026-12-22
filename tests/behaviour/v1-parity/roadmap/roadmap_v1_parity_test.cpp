@@ -234,6 +234,7 @@ std::map<std::string, std::string> snapshot(const fs::path& root) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     std::fprintf(stderr, "roadmap_v1_parity_test: POSIX only\n");
@@ -427,6 +428,7 @@ int main(int argc, char** argv) {
         for (const auto& n : g_failed) std::fprintf(stderr, " %s", n.c_str());
         std::fprintf(stderr, "\n");
     }
+    parity_line("roadmap_v1_parity_test", g_pass, g_fail);
     return (g_fail || g_pass == 0) ? 1 : 0;
 #endif
 }

@@ -56,6 +56,7 @@ public:
     bool inOpen = true;
     bool stalled = false;
     std::size_t taken = 0;  // bytes of input the driver read
+    std::string in;         // what the driver read
     std::string out;
 
     pid_t spawn(const std::vector<std::string>& argv, int* in, int* outFd, std::string* why) override {
@@ -68,7 +69,7 @@ public:
         return 100;
     }
 
-    ssize_t write(int fd, const char*, std::size_t size, int* err) override {
+    ssize_t write(int fd, const char* data, std::size_t size, int* err) override {
         if (fd != 10 || !alive || !inOpen) {
             *err = EPIPE;
             return -1;
@@ -78,6 +79,7 @@ public:
             return -1;
         }
         taken += size;
+        in.append(data, size);
         *err = 0;
         return static_cast<ssize_t>(size);
     }
@@ -363,6 +365,77 @@ void aNexusToolCallFromTheOpenTurnBringsTheCreditsBack() {
     CHECK(w.hub->creditChecks().known("one").verdict != sync::CreditVerdict::Out);
 }
 
+// A bus query (nexus_bus_status) is taken from the live session as a bus-send is (Supervisor::takesBusSend): the open
+// turn, or the last one once it is done and the driver idle, so a background child of an AI whose turn has ended still
+// reads and takes the board (rough edge re-3a0bfffc: every such call came back "Bus status unavailable."). Never from a
+// turn the server never sent. Plant: the old check (Working and the open turn) and the query after the done is refused.
+void aBusQueryAfterTheTurnEndedIsAnswered() {
+    store::MemFs fs;
+    FakeHost host;
+    std::string why;
+    DurableStore store;
+    CHECK(store.open(fs, "/store", &why));
+    Drivers::Options o;
+    o.table = "/drivers";
+    o.home = "/home";
+    o.timing = Timing{kFar, kFar, kFar, kFar};
+    o.clock = [] { return kNow; };
+    o.machine = "box";
+    o.host = &host;
+    o.readTable = [](std::string* text, std::string*) {
+        *text = "driver claude /fake/driver\nai ada claude /work\n";
+        return true;
+    };
+    o.quiet = true;
+    Drivers drivers(store, std::move(o));
+    sync::Hub hub(store, sync::Limits{}, &drivers);
+    drivers.attach(hub);
+    accounts::Registry reg;
+    reg.ais.push_back(accounts::AI{"ada", {}, std::string()});
+    hub.useAccounts(reg, nullptr);
+    hub.adoptDefaults();
+    CHECK(drivers.start(kNow));
+    bool changed = false;
+    sync::Action ensure;
+    ensure.num = 1;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "ada";
+    CHECK(hub.apply(ensure, &why, "window"));
+    CHECK(drivers.serve(kNow, &changed));
+    const std::vector<sync::SessionId> ids = store.ids();
+    CHECK(ids.size() == 1);
+    if (ids.empty()) return;
+    sync::Action send;
+    send.num = 2;
+    send.kind = sync::ActionKind::Send;
+    send.session = ids[0];
+    send.text = "start a background agent";
+    CHECK(hub.apply(send, &why, "window"));
+    CHECK(drivers.serve(kNow, &changed));
+    host.out += driver::encode(driver::Hello{1, "claude", {"limit", "native-bus"}}).line;
+    host.out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
+    CHECK(drivers.serve(kNow, &changed));
+    const std::uint64_t turn = drivers.supervisor(ids[0])->state().openTurn;
+    CHECK(turn != 0);
+    host.out += driver::encode(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt}).line;
+    CHECK(drivers.serve(kNow, &changed));
+    CHECK(drivers.supervisor(ids[0])->state().openTurn == 0);
+    const auto answer = [&](std::uint64_t t, char nonce) {
+        host.in.clear();
+        host.out += driver::encode(driver::BusQuery{t, std::string(32, nonce), "board"}).line;
+        CHECK(drivers.serve(kNow, &changed));
+        return host.in;
+    };
+    const std::string unavailable = "Bus status unavailable.";
+    // The turn is done: the child's query, naming it, is answered.
+    const std::string idle = answer(turn, 'a');
+    CHECK(idle.find(std::string(32, 'a')) != std::string::npos);
+    CHECK(idle.find(unavailable) == std::string::npos);
+    // A turn never sent is refused.
+    const std::string other = answer(turn + 7, 'b');
+    CHECK(other.find(unavailable) != std::string::npos);
+}
+
 // The credits book (Drivers::accountCreditsAvailable): an account's credits back is written to the book, and a write
 // that fails is said once on stderr, as keepBook says its own; a failure is never silent. The book is read at the
 // start, then its file is made a directory, so the rename over it fails. Plant: drop the else branch that says it, and
@@ -436,12 +509,13 @@ int main() {
     aDriversNameIsTheSessions();
     aNexusToolCallFromTheOpenTurnBringsTheCreditsBack();
     aCreditsBookThatCannotBeWrittenIsSaid();
+    aBusQueryAfterTheTurnEndedIsAnswered();
     if (failures != 0) {
         std::fprintf(stderr, "drivers_input_test: %d check(s) failed\n", failures);
         return 1;
     }
     std::printf("drivers_input_test: a driver that stops reading its input is taken as broken past the bound; a "
                 "driver's name line is the session's harness name; a nexus tool call from the open turn brings the "
-                "credits back; a credits book that cannot be written is said\n");
+                "credits back; a credits book that cannot be written is said; a bus query after the turn ended is answered\n");
     return 0;
 }

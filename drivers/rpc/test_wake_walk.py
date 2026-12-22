@@ -25,18 +25,18 @@ class WakeWalk(unittest.TestCase):
             second, _ = self.walk(folder, "b.tla")
             self.assertEqual(first, second)
             self.assertTrue(first.startswith("-" * 26 + " MODULE RpcWakeTraceData "))
-            for step in ("spawn", "finish", "turn-end", "wake", "dread", "sread", "stop"):
+            for step in ("spawn", "finish", "turn-end", "turn-refused", "recover", "wake", "dread", "sread", "stop"):
                 self.assertGreater(summary["steps"].get(step, 0), 0, (step, summary))
 
     def test_a_fault_changes_the_trace(self):
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
             good, _ = self.walk(folder, "a.tla")
-            for fault in ("running-only", "reap"):
+            for fault in ("running-only", "reap", "refusal-reaps", "recover-ends"):
                 bad, _ = self.walk(folder, f"{fault}.tla", f"--faulty-{fault}")
                 self.assertNotEqual(good, bad, fault)
-            # Seed 3 takes a wake with friend notes ready while the driver holds results (seed 1 does not).
-            good, _ = self.walk(folder, "good-3.tla", seed=3)
-            bad, _ = self.walk(folder, "repeat-notes-3.tla", "--faulty-repeat-notes", seed=3)
+            # Seed 5 takes a wake with friend notes ready while the driver holds results (seed 1 does not).
+            good, _ = self.walk(folder, "good-5.tla", seed=5)
+            bad, _ = self.walk(folder, "repeat-notes-5.tla", "--faulty-repeat-notes", seed=5)
             self.assertNotEqual(good, bad, "repeat-notes")
 
 

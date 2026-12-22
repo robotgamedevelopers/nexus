@@ -136,6 +136,10 @@ func execRunner(ctx context.Context, path, dir string, args, env []string, out i
 // play, up, commit-guard or any arguments beyond the read-only shapes (readOnlyFleet).
 const fleetCapability = "fleet.run"
 
+// An AI other than the admin needs as well, to hand a play secrets, the grant nexus_secrets exec takes (tools/secrets
+// mcp.go execGrant), since the play is then a command run with them: secrets.exec, or secrets.exec-name.NAME for each
+// name it hands (capabilities.SecretsRefusal).
+
 // fleetAllowed decides a nexus_fleet call from what the driver (never the AI) put in the helper's context:
 //
 //	[--admin] [<server's fleet-config directory> <the AI's name>]
@@ -157,6 +161,12 @@ func fleetAllowed(cmd command, context []string) error {
 		return nil
 	}
 	if len(context) == 2 && capabilities.Granted(filepath.Dir(context[0]), context[1], fleetCapability) {
+		// A play handed secrets runs a command with them, as nexus_secrets exec does: that grant too.
+		if len(cmd.Secrets) > 0 {
+			if err := capabilities.SecretsRefusal(filepath.Dir(context[0]), context[1], cmd.Secrets); err != nil {
+				return errors.New("secrets: a play handed secrets " + err.Error())
+			}
+		}
 		return nil
 	}
 	grants, principal := "<server-dir>", ""
@@ -246,13 +256,23 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 	if tool == "sandbox" {
 		cmdEnv = sandboxEnv(cmdEnv)
 	}
-	if tool == "fleet" && readsRecord(cmd) {
-		if server, ai, ok := fleetServer(context); ok {
+	if tool == "fleet" {
+		server, ai, bound := fleetServer(context)
+		wrapped := false
+		if readsRecord(cmd) && bound {
 			// The record is the fleet's registry: reached as nexus_registry reaches it (tools/capabilities Registry),
 			// its password from the server login's store by the packaged nova-secrets exec, never from the AI.
-			if path, cmd.Args, cmdEnv, err = withRegistry(server, ai, self, path, cmd.Args, cmdEnv); err != nil {
+			if path, cmd.Args, cmdEnv, err = withRegistry(server, ai, self, path, cmd.Args, cmdEnv, cmd.Secrets); err != nil {
 				return refuse(err)
 			}
+			wrapped = true
+		} else if len(cmd.Secrets) > 0 {
+			if path, cmd.Args, err = withSecrets(self, cmd.Secrets, nil, path, cmd.Args); err != nil {
+				return refuse(err)
+			}
+			wrapped = true
+		}
+		if wrapped {
 			filter := &startedFilter{to: out}
 			defer filter.flush()
 			out = filter
@@ -266,6 +286,9 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == maskRunVerb {
+		os.Exit(maskRun(context.Background(), os.Args[2:], os.Environ(), execRunner, os.Stdout))
+	}
 	if len(os.Args) < 3 || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "usage: nexus-nova mcp-call <fleet|sandbox|go-cache-clean> [<nexus-sandbox> [<work dir>]] < arguments.json")
 		os.Exit(2)

@@ -9,7 +9,8 @@ PRs: #934 (fb90eb22c), #940 (0f847afae), #941 (5ff8dba62), #942 (2802a4564), #94
 #996 (21ec30c59), #1003 (0aa694345), #1011 (ab2dee622), #1021 (f87a9817d), #1022 (6d328c62a), #1024 (dfa0099e8),
 #1027 (064f3f006), #1029 (97abf7659), #1047 (49f66cf74), #1049 (476f736f4).
 
-Every expected value is v1's behaviour as main `01058c7a` (v1.0.73) has it, read with `git show 01058c7a:<path>`;
+Every expected value is v1's behaviour as release v1.0.80 (`6f6b54693`) has it, the same as main `01058c7a`
+(v1.0.73), read with `git show 01058c7a:<path>`;
 each case carries a `cite` with the file and lines. All names, ids and texts are invented examples.
 
 One later v1 change is in: Command-W on an AI's last live session clears it (what `/clear` does) and asks
@@ -21,7 +22,7 @@ Each file names its `drive`: the v2 Starlark module and function the test calls 
 must hold everything `expect` says (a subset match: keys the case does not name are free; arrays match in length and
 order). To port the row, make each drive answer. If v2 puts a function elsewhere, change `drive`, never `expect`.
 
-| File | Cases | Drive | What it pins (main 01058c7a) |
+| File | Cases | Drive | What it pins (main 01058c7a, the same at v1.0.80) |
 |---|---|---|---|
 | `keys.json` | 7 | `scripts/views/workspace.star` `dispatch_key` | Command-N makes, never on repeat; Command-Up/Down on AI tabs only; Command-W archives on an AI tab (`policy/rules/client/window.star:848-859, 1265-1271`) |
 | `tab_title.json` | 2 | `scripts/views/workspace.star` `format_tab_title` | the tab is the AI's name alone (#985) |

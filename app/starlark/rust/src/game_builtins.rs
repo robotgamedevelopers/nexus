@@ -131,6 +131,7 @@ pub struct DryRunGameState {
     pub now_ms: u64,
     pub jobs_now_ms: i64,
     pub fault_mode: String,
+    pub caller: String,
     pub rev: u64,
     #[allocative(skip)]
     pub fleet_records: BTreeMap<String, BTreeMap<String, JsonValue>>,
@@ -157,6 +158,7 @@ impl Default for DryRunGameState {
             now_ms: 1_796_000_000_000,
             jobs_now_ms: 0,
             fault_mode: String::new(),
+            caller: String::new(),
             rev: 0,
             fleet_records: BTreeMap::new(),
             fleet_history: Vec::new(),
@@ -317,6 +319,20 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
     }
 
+    // The facts the window's sync holds for one record kind (app/sync/sync_facts.h): a list of
+    // {"key", "version", "facts"}, the facts a dict of the record's fields. With `key`, only that record
+    // (an empty list when the window holds none). Outside a window (tests): an empty list.
+    fn sync_facts<'v>(
+        kind: &str,
+        #[starlark(default = "")] key: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
+        let v = try_live_or_local(eval, "sync_facts", json!({"kind": kind, "key": key}), |_st| {
+            Ok(JsonValue::Array(Vec::new()))
+        })?;
+        json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
+    }
+
     fn host_store_commit<'v>(
         ops: Value<'v>,
         actor: &str,
@@ -331,9 +347,6 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
             json!({"ops": ops_json, "actor": actor, "reason": reason, "dry_run": dry_run}),
             |st| {
                 let list = ops_json.as_array().ok_or_else(|| anyhow::anyhow!("ops must be a list"))?;
-                if dry_run {
-                    return Ok(json!({"ok": true, "dry_run": true, "rev": st.rev, "planned": list.len()}));
-                }
                 let mut staged = Vec::with_capacity(list.len());
                 for op_val in list {
                     let obj = op_val.as_object().ok_or_else(|| anyhow::anyhow!("op must be a dict"))?;
@@ -345,6 +358,10 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
                     anyhow::ensure!(!name.is_empty() && !name.contains('\0'), "invalid name");
                     let after = obj.get("after").cloned().unwrap_or(JsonValue::Null);
                     staged.push((op.to_owned(), kind.to_owned(), name.to_owned(), after));
+                }
+                // A dry run is checked as the commit is, then writes nothing.
+                if dry_run {
+                    return Ok(json!({"ok": true, "dry_run": true, "rev": st.rev, "planned": list.len()}));
                 }
                 for (op, kind, name, after) in staged {
                     let before = st.fleet_records.get(&kind).and_then(|m| m.get(&name)).cloned().unwrap_or(JsonValue::Null);
@@ -425,9 +442,35 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         Ok(NoneType)
     }
 
+    fn host_caller_set<'v>(actor: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<NoneType> {
+        let _ = try_live_or_local(eval, "host_caller_set", json!({"actor": actor}), |st| {
+            st.caller = actor.to_owned();
+            Ok(JsonValue::Null)
+        })?;
+        Ok(NoneType)
+    }
+
+    fn host_caller<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        let v = try_live_or_local(eval, "host_caller", json!({}), |st| {
+            Ok(JsonValue::String(st.caller.clone()))
+        })?;
+        match v {
+            JsonValue::String(s) => Ok(s),
+            JsonValue::Null => Ok(String::new()),
+            other => Err(starlark::Error::new_other(anyhow::anyhow!(
+                "host_caller: expected string, got {}",
+                other
+            ))),
+        }
+    }
+
     fn host_has_grant<'v>(actor: &str, grant: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let v = try_live_or_local(eval, "host_has_grant", json!({"actor": actor, "grant": grant}), |st| {
-            Ok(json!(st.grants.get(actor).is_some_and(|g| g.contains("admin") || g.contains(grant))))
+            if !st.caller.is_empty() && !actor.is_empty() && actor != st.caller {
+                return Ok(json!(false));
+            }
+            let who = if !st.caller.is_empty() { st.caller.as_str() } else { actor };
+            Ok(json!(st.grants.get(who).is_some_and(|g| g.contains("admin") || g.contains(grant))))
         })?;
         Ok(v.as_bool().unwrap_or(false))
     }
@@ -767,19 +810,43 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
     }
 
     fn jobs_reserve_claim<'v>(seat: &str, card_id: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
-        let _ = try_live_or_local(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}), |st| {
+        let v = try_live_or_local(eval, "jobs_reserve_claim", json!({"seat": seat, "card_id": card_id}), |st| {
+            if st.caller.is_empty() || seat.is_empty() {
+                anyhow::bail!("REFUSED: jobs_reserve_claim requires an authenticated transport caller and seat");
+            }
+            if seat != st.caller {
+                let can_coord = st
+                    .grants
+                    .get(&st.caller)
+                    .is_some_and(|g| g.contains("admin") || g.contains("sprint.coordinate"));
+                if !can_coord {
+                    anyhow::bail!("REFUSED: jobs_reserve_claim seat mismatch");
+                }
+            }
             st.reserves.insert(seat.to_owned(), card_id.to_owned());
             Ok(json!(true))
         })?;
-        Ok(true)
+        Ok(v.as_bool().unwrap_or(false))
     }
 
     fn jobs_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
-        let _ = try_live_or_local(eval, "jobs_reserve_release", json!({"seat": seat}), |st| {
+        let v = try_live_or_local(eval, "jobs_reserve_release", json!({"seat": seat}), |st| {
+            if st.caller.is_empty() || seat.is_empty() {
+                anyhow::bail!("REFUSED: jobs_reserve_release requires an authenticated transport caller and seat");
+            }
+            if seat != st.caller {
+                let can_coord = st
+                    .grants
+                    .get(&st.caller)
+                    .is_some_and(|g| g.contains("admin") || g.contains("sprint.coordinate"));
+                if !can_coord {
+                    anyhow::bail!("REFUSED: jobs_reserve_release seat mismatch");
+                }
+            }
             st.reserves.remove(seat);
             Ok(json!(true))
         })?;
-        Ok(true)
+        Ok(v.as_bool().unwrap_or(false))
     }
 
     fn jobs_active_reserves<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
@@ -808,11 +875,12 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
 
     fn bus_send<'v>(to_seat: &str, kind: &str, body: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<bool> {
         let bj = starlark_to_plain_json(body, 0).map_err(starlark::Error::new_other)?;
-        let _ = try_live_or_local(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}), |st| {
+        // What the host said, never a fixed true: a host that answers false did not send it.
+        let v = try_live_or_local(eval, "bus_send", json!({"to_seat": to_seat, "kind": kind, "body": bj}), |st| {
             st.messages.push(json!({"to": to_seat, "kind": kind, "body": bj}));
             Ok(json!(true))
         })?;
-        Ok(true)
+        Ok(v.as_bool().unwrap_or(false))
     }
 
     fn bus_messages<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {

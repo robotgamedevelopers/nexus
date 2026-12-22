@@ -46,16 +46,23 @@ class AntigravitySettingsRules(unittest.TestCase):
         return calls
 
     def test_nexus_tools_are_asked_of_nexus_never_denied(self):
-        """Each recorded nexus tool call, and the renamed second server agy lists (nexus_project_<hash>), reaches
-        nexus's own answer: no deny rule covers it, an ask rule does, and nexus allows its own server only."""
+        """Each recorded nexus tool call, and the renamed second server agy lists (nexus_project_<hash>, the same
+        server: nexus#2116), reaches nexus's own answer: no deny rule covers it, an ask rule does, and nexus allows its
+        own server under either name, and no other server."""
         from nexus_rpc import project_tools
         calls = self.served_calls()
         self.assertTrue(calls)
         for server, tool, params in calls:
-            renamed = json.loads(json.dumps(params))
-            for where in (renamed["toolCall"]["args"], renamed["toolCall"]["rawInput"]):
-                where["ServerName"] = "nexus_project_49fd85b9"
-            for asked, answer in ((params, "allow"), (renamed, "deny")):
+            asks = [(params, "allow")]
+            for other, answer in (("nexus_project_49fd85b9", "allow"), ("nexus_project_af5dc2d1", "allow"),
+                                  ("nexus_project_49FD85B9", "deny"), ("nexus_project_49fd85b", "deny"),
+                                  ("nexus_project_49fd85b9_x", "deny"), ("nexus_project_", "deny"),
+                                  ("other_49fd85b9", "deny"), ("nexus_projectx", "deny")):
+                renamed = json.loads(json.dumps(params))
+                for where in (renamed["toolCall"]["args"], renamed["toolCall"]["rawInput"]):
+                    where["ServerName"] = other
+                asks.append((renamed, answer))
+            for asked, answer in asks:
                 target = f"{asked['toolCall']['args']['ServerName']}/{tool}"
                 with self.subTest(target=target):
                     self.assertFalse([r for r in self.rules.get("deny", []) if rule_matches(r, "mcp", target)])

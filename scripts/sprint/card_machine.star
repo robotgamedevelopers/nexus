@@ -62,13 +62,35 @@ def stream_failed_count(stream_name):
             n += 1
     return n
 
+def _bound_caller(given = ""):
+    tc = host_caller()
+    if not tc or not tc.strip():
+        return {"ok": False, "err": _fail("refused", "missing authenticated transport caller")}
+    if given != "" and given != tc:
+        return {"ok": False, "err": _fail("refused", "caller '" + str(given) + "' does not match transport caller '" + tc + "'")}
+    return {"ok": True, "caller": tc}
+
+def _require_coord_grant(actor):
+    if not host_has_grant(actor, "sprint.coordinate"):
+        return _fail("forbidden", actor + " lacks capability 'sprint.coordinate'")
+    return {"ok": True}
+
 def _require_coordinator(actor):
+    gchk = _require_coord_grant(actor)
+    if not gchk["ok"]:
+        return gchk
     row = store_get(KEY_ROW + actor)
     if not row["exists"] or row["value"]["role"] != "coordinator" or row["value"]["session"] == "":
         return _fail("not_coordinator", actor + " is not an active coordinator")
     return {"ok": True, "version": row["version"], "row": dict(row["value"])}
 
 def set_identity(name, email, reason = "set sprint identity"):
+    bc = _bound_caller()
+    if not bc["ok"]:
+        return bc["err"]
+    gchk = _require_coord_grant(bc["caller"])
+    if not gchk["ok"]:
+        return gchk
     if not reason.strip():
         return _fail("missing_reason", "--reason is required")
     chk = validate_commit_identity(name, email)
@@ -81,6 +103,12 @@ def set_identity(name, email, reason = "set sprint identity"):
     return _tx_cas(_build)
 
 def add_stream(stream_name, repo, base = "main", base_sha = "", mode = "auto", forge = "github", land = "main", gates = []):
+    bc = _bound_caller()
+    if not bc["ok"]:
+        return bc["err"]
+    gchk = _require_coord_grant(bc["caller"])
+    if not gchk["ok"]:
+        return gchk
     if not validate_slug(stream_name):
         return _fail("bad_stream", "invalid stream name: " + str(stream_name))
     if not repo.strip():
@@ -107,6 +135,12 @@ def add_stream(stream_name, repo, base = "main", base_sha = "", mode = "auto", f
     return _tx_cas(_build)
 
 def add_card(stream_name, card_id, paths, done_when, needs = [], tier = "pro", priority = 50, kind = "producer", reviews_required = 1):
+    bc = _bound_caller()
+    if not bc["ok"]:
+        return bc["err"]
+    gchk = _require_coord_grant(bc["caller"])
+    if not gchk["ok"]:
+        return gchk
     if not validate_slug(card_id):
         return _fail("bad_card_id", "invalid card id")
     if kind not in ["producer", "sentinel"]:
@@ -176,11 +210,30 @@ def add_card(stream_name, card_id, paths, done_when, needs = [], tier = "pro", p
         return {"ok": True, "expected": {KEY_CARD + card_id: 0}, "writes": {KEY_CARD + card_id: card}, "result": card}
     return _tx_cas(_build)
 
-def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], held = None, take_over = False):
+def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], take_over = False):
+    # held is server-owned: hook never takes held from the request; an existing row keeps its hold.
+    bc = _bound_caller(seat)
+    if not bc["ok"]:
+        return bc["err"]
+    seat = bc["caller"]
     if not validate_slug(seat):
         return _fail("bad_seat", "invalid seat name")
     if role not in ["worker", "reader", "coordinator"]:
         return _fail("bad_role", "role must be worker|reader|coordinator")
+    if type(kind) != "string" or kind not in ["ai", "human", "bench"]:
+        return _fail("bad_kind", "kind must be ai|human|bench")
+    is_coord = host_has_grant(seat, "sprint.coordinate")
+    if kind != "ai" and not is_coord:
+        return _fail("refused", "non-ai seat kind requires sprint.coordinate")
+    if type(tiers) != "list" or len(tiers) == 0:
+        return _fail("bad_tiers", "tiers must be a non-empty list of tier names")
+    for t in tiers:
+        if not validate_slug(t):
+            return _fail("bad_tiers", "invalid tier name")
+    if role == "coordinator":
+        gchk = _require_coord_grant(seat)
+        if not gchk["ok"]:
+            return gchk
     live_sess = session_id if session_id else bus_who(seat)
     if not live_sess:
         return _fail("not_on_bus", "not on the bus: start bus hook for " + seat + " first")
@@ -194,12 +247,19 @@ def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], held = 
         writes = {}
         if rec["exists"]:
             row = dict(rec["value"])
+            if not is_coord:
+                if kind != row.get("kind", "ai"):
+                    return _fail("refused", "changing seat kind requires sprint.coordinate")
+                if list(tiers) != list(row.get("tiers", ["pro"])):
+                    return _fail("refused", "changing seat tiers requires sprint.coordinate")
             expected[KEY_ROW + seat] = rec["version"]
             if row["role"] != "none" and row["role"] != role and row["session"] != "":
                 return _fail("role_conflict", "already hooked as " + row["role"] + "; unhook first")
             if row["role"] == role and row["session"] == live_sess:
                 return _fail("already_hooked", seat + " is already hooked in role " + role + " on current session")
         else:
+            if not is_coord and list(tiers) != ["pro"]:
+                return _fail("refused", "custom seat tiers require sprint.coordinate")
             row = new_row(seat, role, kind, tiers, live_sess, False)
             expected[KEY_ROW + seat] = 0
 
@@ -222,15 +282,17 @@ def hook_seat(seat, role, session_id = "", kind = "ai", tiers = ["pro"], held = 
         row["tiers"] = list(tiers)
         row["session"] = live_sess
         row["online"] = True
-        if held != None:
-            row["held"] = bool(held)
-        elif role == "coordinator" and not rec["exists"]:
+        if role == "coordinator" and not rec["exists"]:
             row["held"] = DEFAULT_POLICY["coordinator_default_held"]
         writes[KEY_ROW + seat] = row
         return {"ok": True, "expected": expected, "writes": writes, "result": row}
     return _tx_cas(_build)
 
 def rehook_seat(seat, new_session_id, now_ms = 0):
+    bc = _bound_caller(seat)
+    if not bc["ok"]:
+        return bc["err"]
+    seat = bc["caller"]
     if not new_session_id:
         return _fail("missing_session", "new_session_id required")
     def _build():
@@ -281,6 +343,10 @@ def _return_hand_into(row, expected, writes):
     return returned_ids
 
 def unhook_seat(actor, target_seat = ""):
+    bc = _bound_caller(actor)
+    if not bc["ok"]:
+        return bc["err"]
+    actor = bc["caller"]
     target = target_seat if target_seat else actor
     def _build():
         if target != actor:
@@ -300,6 +366,10 @@ def unhook_seat(actor, target_seat = ""):
     return _tx_cas(_build)
 
 def hold_target(actor, kind, target_id, reason):
+    bc = _bound_caller(actor)
+    if not bc["ok"]:
+        return bc["err"]
+    actor = bc["caller"]
     if not reason.strip():
         return _fail("missing_reason", "--reason is required")
     def _build():
@@ -358,6 +428,10 @@ def hold_target(actor, kind, target_id, reason):
     return _tx_cas(_build)
 
 def unhold_target(actor, kind, target_id, reason):
+    bc = _bound_caller(actor)
+    if not bc["ok"]:
+        return bc["err"]
+    actor = bc["caller"]
     if not reason.strip():
         return _fail("missing_reason", "--reason is required")
     def _build():
@@ -400,6 +474,12 @@ def unhold_target(actor, kind, target_id, reason):
     return _tx_cas(_build)
 
 def deal_card(card_id, seat_name, consumer_kind, now_ms, lease_ms = 600000):
+    bc = _bound_caller()
+    if not bc["ok"]:
+        return bc["err"]
+    gchk = _require_coord_grant(bc["caller"])
+    if not gchk["ok"]:
+        return gchk
     if consumer_kind not in ["work", "read"]:
         return _fail("bad_kind", "consumer_kind must be work|read")
     def _build():
@@ -424,7 +504,7 @@ def deal_card(card_id, seat_name, consumer_kind, now_ms, lease_ms = 600000):
             return _fail("wrong_role", "seat " + seat_name + " must have worker role for work cards")
         if consumer_kind == "read" and row["role"] not in ["worker", "reader"]:
             return _fail("wrong_role", "seat " + seat_name + " cannot review")
-        if row["session"] == "" and row.get("kind", "ai") == "ai":
+        if row["session"] == "":
             return _fail("not_hooked", "seat " + seat_name + " has no active bus session")
         live_sess = bus_who(seat_name)
         if live_sess != "" and row["session"] != live_sess:
@@ -475,6 +555,10 @@ def deal_card(card_id, seat_name, consumer_kind, now_ms, lease_ms = 600000):
     return _tx_cas(_build)
 
 def take_consumer(consumer_id, gen, seat_name, now_ms):
+    bc = _bound_caller(seat_name)
+    if not bc["ok"]:
+        return bc["err"]
+    seat_name = bc["caller"]
     def _build():
         r_rec = store_get(KEY_ROW + seat_name)
         if not r_rec["exists"] or r_rec["value"]["role"] == "none" or r_rec["value"]["session"] == "":
@@ -499,6 +583,10 @@ def take_consumer(consumer_id, gen, seat_name, now_ms):
     return _tx_cas(_build)
 
 def finish_work(consumer_id, gen, seat_name, head_sha = "", report_text = "", usage = "", cost_usd = 0.0, failed = False, reason = "", now_ms = 0):
+    bc = _bound_caller(seat_name)
+    if not bc["ok"]:
+        return bc["err"]
+    seat_name = bc["caller"]
     def _build():
         c_rec = store_get(KEY_CONSUMER + consumer_id)
         if not c_rec["exists"]:
@@ -611,6 +699,10 @@ def finish_work(consumer_id, gen, seat_name, head_sha = "", report_text = "", us
     return _tx_cas(_build)
 
 def submit_read(consumer_id, gen, seat_name, answer, finding = "", usage = "", cost_usd = 0.0, now_ms = 0):
+    bc = _bound_caller(seat_name)
+    if not bc["ok"]:
+        return bc["err"]
+    seat_name = bc["caller"]
     if answer not in ["yes", "fix"]:
         return _fail("bad_answer", "read answer must be yes|fix")
     if answer == "fix" and not finding.strip():
@@ -671,6 +763,12 @@ def submit_read(consumer_id, gen, seat_name, answer, finding = "", usage = "", c
     return _tx_cas(_build)
 
 def judge_gates(card_id, now_ms = 0):
+    bc = _bound_caller()
+    if not bc["ok"]:
+        return bc["err"]
+    gchk = _require_coord_grant(bc["caller"])
+    if not gchk["ok"]:
+        return gchk
     c_rec = store_get(KEY_CARD + card_id)
     if not c_rec["exists"]:
         return _fail("unknown_card", "unknown card " + card_id)
@@ -726,6 +824,13 @@ def judge_gates(card_id, now_ms = 0):
     return _tx_cas(_build)
 
 def land_card(card_id, actor = "", is_manual = False, expected_head_sha = "", reason = "", now_ms = 0):
+    bc = _bound_caller(actor)
+    if not bc["ok"]:
+        return bc["err"]
+    actor = bc["caller"]
+    gchk = _require_coord_grant(actor)
+    if not gchk["ok"]:
+        return gchk
     if is_manual:
         if not reason.strip():
             return _fail("missing_reason", "manual land requires --reason")
@@ -839,6 +944,10 @@ def land_card(card_id, actor = "", is_manual = False, expected_head_sha = "", re
     return _tx_cas(_build)
 
 def release_consumer(actor, consumer_id, gen, reason, expected_head_sha = ""):
+    bc = _bound_caller(actor)
+    if not bc["ok"]:
+        return bc["err"]
+    actor = bc["caller"]
     if not reason.strip():
         return _fail("missing_reason", "--reason is required")
     def _build():
@@ -851,8 +960,7 @@ def release_consumer(actor, consumer_id, gen, reason, expected_head_sha = ""):
         if cons["state"] not in ["dealt", "taken"]:
             return _fail("consumer_closed", "consumer already " + cons["state"])
         if cons["seat"] != actor:
-            chk = _require_coordinator(actor)
-            if not chk["ok"]:
+            if not host_has_grant(actor, "sprint.coordinate"):
                 return _fail("not_coordinator", "releasing another seat's card requires coordinator")
         p_rec = store_get(KEY_CARD + cons["card_id"])
         r_rec = store_get(KEY_ROW + cons["seat"])
@@ -874,6 +982,10 @@ def release_consumer(actor, consumer_id, gen, reason, expected_head_sha = ""):
     return _tx_cas(_build)
 
 def replace_card(actor, old_id, new_id, reason, waived = [], relinked = {}):
+    bc = _bound_caller(actor)
+    if not bc["ok"]:
+        return bc["err"]
+    actor = bc["caller"]
     if not reason.strip():
         return _fail("missing_reason", "--reason is required")
     def _build():
@@ -946,6 +1058,10 @@ def replace_card(actor, old_id, new_id, reason, waived = [], relinked = {}):
     return _tx_cas(_build)
 
 def judge_decision(actor, judge_id, choice, reason):
+    bc = _bound_caller(actor)
+    if not bc["ok"]:
+        return bc["err"]
+    actor = bc["caller"]
     if not reason.strip():
         return _fail("missing_reason", "--reason is required")
     def _build():
@@ -970,6 +1086,10 @@ def judge_decision(actor, judge_id, choice, reason):
     return _tx_cas(_build)
 
 def retry_judgement(actor, judge_id, reason = "retry"):
+    bc = _bound_caller(actor)
+    if not bc["ok"]:
+        return bc["err"]
+    actor = bc["caller"]
     def _build():
         chk = _require_coordinator(actor)
         if not chk["ok"]:
@@ -989,16 +1109,21 @@ def retry_judgement(actor, judge_id, reason = "retry"):
 
 def _setup_basic_sprint():
     store_reset()
+    host_grants_set("emma", ["admin"])
     base_sha = "1111111111111111111111111111111111111111"
     edges_setup_stream("s1", base_sha)
     bus_set_session("emma", "sess-coord-1")
     bus_set_session("w1", "sess-w1-1")
     bus_set_session("w2", "sess-w2-1")
+    host_caller_set("emma")
     assert_true(hook_seat("emma", "coordinator")["ok"], "coord hook")
     assert_true(store_get(KEY_ROW + "emma")["value"]["held"], "coordinator held by default")
     assert_true(set_identity("Emma Antigravity", "emma@example.com", "init")["ok"], "identity set")
+    host_caller_set("w1")
     assert_true(hook_seat("w1", "worker")["ok"], "w1 hook")
+    host_caller_set("w2")
     assert_true(hook_seat("w2", "worker")["ok"], "w2 hook")
+    host_caller_set("emma")
     assert_true(add_stream("s1", "mas-bandwidth/nexus")["ok"], "stream s1 added")
     return base_sha
 
@@ -1017,6 +1142,9 @@ def test_card_machine_lifecycle_and_deps():
     # Take idempotent & finish checks SHA / branch / authors / PATHS:
     cid = d1["value"]["id"]
     gen = d1["value"]["gen"]
+    host_caller_set("w2")
+    assert_true(not take_consumer(cid, gen, "w1", 118)["ok"], "w2 cannot impersonate w1 on take")
+    host_caller_set("w1")
     assert_true(take_consumer(cid, gen, "w1", 120)["ok"], "take c1")
     assert_true(take_consumer(cid, gen, "w1", 125)["ok"], "repeat take idempotent")
 
@@ -1032,10 +1160,13 @@ def test_card_machine_lifecycle_and_deps():
     assert_eq(store_get(KEY_CARD + "c1")["value"]["state"], "reading", "c1 enters reading")
 
     # Self-review refused; peer review w2 accepted; gates run; land promotes c2!
+    host_caller_set("emma")
     assert_true(not deal_card("c1", "w1", "read", 150)["ok"], "author w1 cannot review own attempt")
     dr = deal_card("c1", "w2", "read", 160)
     assert_true(dr["ok"], "peer w2 dealt read")
+    host_caller_set("w2")
     assert_true(submit_read(dr["value"]["id"], dr["value"]["gen"], "w2", "yes")["ok"], "read yes accepted")
+    host_caller_set("emma")
     assert_true(judge_gates("c1", 170)["ok"], "gates green at Head")
     assert_eq(store_get(KEY_CARD + "c1")["value"]["state"], "ready_to_land", "ready_to_land reached")
     lres = land_card("c1", "", False, head_sha, "", 180)
@@ -1060,6 +1191,7 @@ def test_card_machine_cas_retry_hold_replace_and_rehook():
     # Hold coordinator vs unhooked seat: rehook preserves held=True for coordinator, refuses unhooked.
     assert_true(rehook_seat("emma", "sess-coord-2", 50)["ok"], "rehook coord succeeds")
     assert_true(store_get(KEY_ROW + "emma")["value"]["held"], "coord stays held after rehook")
+    host_caller_set("w2")
     assert_true(unhook_seat("w2")["ok"], "w2 unhook")
     assert_eq(rehook_seat("w2", "sess-w2-2", 60)["code"], "rehook_unhooked", "unhooked seat not stolen by rehook")
 
@@ -1072,7 +1204,9 @@ def test_card_machine_post_done_land_rate_and_refuted():
     gen = d["value"]["gen"]
     base = store_get(KEY_CARD + "c1")["value"]["base_sha"]
     edges_setup_head("s1", "sprint/s1/c1", base, "aaaa111111111111111111111111111111111111", ["scripts/sprint/a.star"], "Emma Antigravity", "emma@example.com", {"ok": True})
+    host_caller_set("w1")
     assert_true(finish_work(cid, gen, "w1", "aaaa111111111111111111111111111111111111", "Verdict: LAND\nHead: aaaa111111111111111111111111111111111111")["ok"], "finish c1")
+    host_caller_set("emma")
     assert_true(judge_gates("c1", 20)["ok"], "gate c1")
     assert_true(land_card("c1", "", False, "", "", 30)["ok"], "land c1")
     assert_eq(stream_active_count("s1"), 0, "stream active == 0")

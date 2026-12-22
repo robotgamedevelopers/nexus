@@ -1,3 +1,4 @@
+#include "../common/parity_line.h"
 // v1 parity, nexus_source: drives v2's MCP surface (app/broker McpServer, JSON-RPC tools/list and tools/call) with
 // v1's behaviour as data and compares every answer word for word.
 //
@@ -311,6 +312,7 @@ std::string bounded_call(McpServer& srv, const CallerContext& who, const std::st
         std::cout << "\nsummary: " << g_passed << " passed, " << g_failed + 1 << " failed (one timed out, limit "
                   << limit_ms << " ms); stopped there\n";
         std::cout.flush();
+        parity_line("v1_parity_source_test", g_passed, g_failed + 1);
         std::_Exit(1);
     }
     elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -484,5 +486,6 @@ int main(int argc, char** argv) {
     for (const JsonValue& c : cases_doc.find("cases")->array_val) run_case(repo, corpus, tool, read_case(c, default_binding, false), id++);
 
     std::cout << "\nsummary: " << g_passed << " passed, " << g_failed << " failed, of " << g_passed + g_failed << "\n";
+    parity_line("v1_parity_source_test", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

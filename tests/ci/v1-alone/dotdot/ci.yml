@@ -1,0 +1,13 @@
+# Planted for .github/v1-alone.sh --selftest: a path that climbs out: refused.
+name: ci
+
+on:
+  pull_request:
+    paths-ignore:
+      - app/../src/**
+
+jobs:
+  one:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: "true"

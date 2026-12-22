@@ -179,6 +179,7 @@ void walks(const std::string& dir) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #ifdef NEXUS_ROW45_FIXTURE_DIR
     std::string dir = NEXUS_ROW45_FIXTURE_DIR;
@@ -194,5 +195,6 @@ int main(int argc, char** argv) {
     walks(dir);
     for (const auto& f : g_failures) std::fprintf(stderr, "MISMATCH %s\n", f.c_str());
     std::printf("v1 parity row 45: %d checks, %zu mismatched\n", g_cases, g_failures.size());
+    parity_line("v1_parity_row45", static_cast<long long>(g_cases) - static_cast<long long>(g_failures.size()), static_cast<long long>(g_failures.size()));
     return g_failures.empty() ? 0 : 1;
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes cases.json: v1's board behaviour (nexus main 01058c7a5) as data, for the v2 parity test.
+"""Writes cases.json: v1's board behaviour (release v1.0.80, 6f6b54693) as data, for the v2 parity test.
 
 Every expected text here is transcribed from v1's source, not from a running server; README.md cites the line each
 string comes from. Run `python3 -I gen_cases.py > cases.json` from this directory; the output is committed, and this
@@ -381,7 +381,7 @@ scenarios.append({"name": "argument-refusals", "cite": [ARGS], "steps": [
 ]})
 
 doc = {
-    "source": "nexus main 01058c7a5 (release 1.0.73)",
+    "source": "release v1.0.80 (6f6b54693); lines cited at nexus main 01058c7a5 (release 1.0.73)",
     "ais": ["ada", "bo", "cy", "dee"],
     "placeholders": {"{T}": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
                      "id": "^nb-[0-9a-f]{16}-[1-9][0-9]*$"},

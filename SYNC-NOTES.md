@@ -1,4 +1,23 @@
-# Sync of main (v1.0.73) into v2
+# Syncs of main into v2
+
+## v1.0.80, 2026-12-22
+
+[PR #2158](https://github.com/robotgamedevelopers/nexus/pull/2158) merged at `0596a7694`.
+It brought in 62 first-parent changes since v1.0.73, through tag `v1.0.80` (`6f6b54693`).
+To check tag ancestry, run `git merge-base --is-ancestor v1.0.80 0596a7694`.
+
+The legacy build keeps `NEXUS_V1_LEGACY=ON` and v2's Prax adapters. The window port
+can now use the press-only tab switching in `src/view.cpp` and the matching
+[UI configuration](docs/ui-configuration.md). By default, holding Left or Right
+on a focused tab moves just one tab.
+The driver notes retain v2's quota and delivery details alongside v1's live session
+and stalled-turn rules.
+
+The merge left `app/`, `core/`, `scripts/`, the rendered roadmap and the recorded
+parity data unchanged. The [v1 change inventory](docs/design/audit-2026-12-22/15-v1-delta-since-1.0.73.md)
+also lists four later merges outside this release.
+
+## Sync of main (v1.0.73) into v2
 
 Card F0.2 of the v2 flip. This is one merge of `main` at `01058c7a` (release 1.0.73, the v1 freeze point) into `v2` at `ab213fd2`, on branch `rowan/v2-sync-main-1073`. The split was `bb73e4f9` (12-04): main has 907 commits since then, and v2 has 423.
 

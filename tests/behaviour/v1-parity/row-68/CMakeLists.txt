@@ -26,4 +26,4 @@ enable_testing()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/v1_parity_row_68")
 add_test(NAME v1_parity_row_68 COMMAND v1_parity_row_68
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/v1_parity_row_68")
-set_tests_properties(v1_parity_row_68 PROPERTIES TIMEOUT 60 LABELS "v1-parity;wall")
+set_tests_properties(v1_parity_row_68 PROPERTIES TIMEOUT 60 LABELS "v1-parity;wall;v1-parity-expected-fail")

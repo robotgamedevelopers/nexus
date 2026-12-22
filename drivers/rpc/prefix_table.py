@@ -14,13 +14,24 @@ import json
 import sys
 from pathlib import Path
 
-from nexus_rpc import ai_dirs, driver, muse_account, project_tools
+from nexus_rpc import ai_dirs, driver, grok_account, muse_account, project_tools
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "policy"))
 import nova_steer  # noqa: E402  (the launcher's own module: the table every AI is given)
 
 HARNESSES = ("codex", "grok", "antigravity", "muse")
+# The accounts' model catalogs as they were read on 2026-12-18 (catalogs/accounts/<account>/<harness>.json), for the
+# child types the startup context names (worker_types): Grok's one model and its efforts, and Muse's six models.
+GROK_CATALOG = {"order": ["grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"],
+                "models": {"grok-4.7": ["xhigh", "high", "medium", "low"], "grok-4.7-build-fast": [], "grok-4.6": [],
+                           "grok-4.5": []}}
+_MUSE_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"]
+MUSE_CATALOG = {"order": ["muse-wonder-1.0", "muse-wonder-full-1.0", "muse-ember-1.1", "muse-ember-1.0", "muse-spark-1.3",
+                          "muse-spark-1.2"],
+                "models": {"muse-wonder-1.0": _MUSE_EFFORTS, "muse-wonder-full-1.0": _MUSE_EFFORTS,
+                           "muse-ember-1.1": _MUSE_EFFORTS, "muse-ember-1.0": _MUSE_EFFORTS,
+                           "muse-spark-1.3": _MUSE_EFFORTS, "muse-spark-1.2": _MUSE_EFFORTS[:-1]}}
 _ON = "/x"
 
 
@@ -53,12 +64,15 @@ def startup_parts(harness):
         "driver: AI setup guide": (root / "ai-setup.txt").read_text(encoding="utf-8").strip(),
         "driver: file access rule": (root / "file-access-rule.txt").read_text(encoding="utf-8").strip(),
     }
+    if harness == "codex":
+        parts["driver: codex children"] = driver.codex_child_line()
     if harness != "codex":
         parts["driver: project and where it works"] = (driver.project_line("/work/ai") + ai_dirs.place_text("/work/ai", "/h/room"))
     if harness == "muse":
-        parts["driver: muse shell and sub-agents"] = driver.MUSE_SHELL_LINE + muse_account.subagent_instructions()
+        parts["driver: muse shell and sub-agents"] = (driver.MUSE_SHELL_LINE
+                                                       + muse_account.subagent_instructions(MUSE_CATALOG))
     if harness == "grok":
-        parts["driver: grok tools and sub-agents"] = driver.GROK_TOOLS_LINE
+        parts["driver: grok tools and sub-agents"] = driver.GROK_TOOLS_LINE + grok_account.child_line(GROK_CATALOG)
     if harness == "antigravity":
         parts["driver: antigravity sub-agents"] = driver.ANTIGRAVITY_WORKER_LINE
     return parts

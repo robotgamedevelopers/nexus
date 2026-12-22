@@ -1,5 +1,7 @@
 """Game Layer S6: Fleet Orchestration (retiring Go nova-fleet wrapper)."""
 
+__exports__ = ("api_read_verb", "api_apply", "api_status", "api_cancel", "api_teardown")
+
 load("records.star", "api_list", "api_show", "api_write", "err", "ok_res")
 load("inventory.star", "query_inventory", "targets")
 load("rented.star", "report_rented")
@@ -50,17 +52,30 @@ def api_read_verb(verb, args = None):
     return err("unknown_verb", "unknown fleet read verb '" + verb + "'", "use one of " + ",".join(READ_VERBS))
 
 def _require_play_auth(actor, profile):
-    fault = host_fault_mode()
-    if fault == "nonadminplay":
-        return ok_res()
     if host_has_grant(actor, "fleet.run"):
         return ok_res()
     if host_has_grant(actor, "fleet." + profile + "." + profile):
         return ok_res()
     return err("forbidden", actor + " lacks capability 'fleet.run'", "grant fleet.run or admin")
 
+def _resolve_orch_caller(req):
+    if type(req) != "dict":
+        return {"ok": False, "err": err("bad_request", "request must be dict", "pass dict")}
+    tc = host_caller()
+    if not tc or not tc.strip():
+        return {"ok": False, "err": err("forbidden", "missing authenticated transport caller", "call over authenticated RPC")}
+    given = req.get("actor", "")
+    if type(given) != "string":
+        return {"ok": False, "err": err("bad_request", "actor must be string", "omit actor or match transport caller")}
+    if given != "" and given != tc:
+        return {"ok": False, "err": err("forbidden", "payload actor '" + given + "' does not match transport caller '" + tc + "'", "omit actor or match transport caller")}
+    return {"ok": True, "actor": tc}
+
 def api_apply(req):
-    actor = req.get("actor", "")
+    rc = _resolve_orch_caller(req)
+    if not rc["ok"]:
+        return rc["err"]
+    actor = rc["actor"]
     profile = req.get("profile", "")
     run_id = req.get("run_id", "")
     dry_run = bool(req.get("dry_run", False))
@@ -112,7 +127,10 @@ def api_status(run_id):
     return ok_res({"run": r})
 
 def api_cancel(req):
-    actor = req.get("actor", "")
+    rc = _resolve_orch_caller(req)
+    if not rc["ok"]:
+        return rc["err"]
+    actor = rc["actor"]
     run_id = req.get("run_id", "")
     auth = _require_play_auth(actor, "cancel")
     if not auth["ok"]:
@@ -126,6 +144,13 @@ def api_cancel(req):
     return ok_res({"run": upd})
 
 def api_finish(req):
+    # Recording a play's end is as guarded as cancelling it: the caller is the transport's, with the play grant.
+    rc = _resolve_orch_caller(req)
+    if not rc["ok"]:
+        return rc["err"]
+    auth = _require_play_auth(rc["actor"], "finish")
+    if not auth["ok"]:
+        return auth
     run_id = req.get("run_id", "")
     code = int(req.get("exit_code", 0))
     state = "finished" if code == 0 else "failed"
@@ -133,7 +158,10 @@ def api_finish(req):
     return ok_res({"run": upd})
 
 def api_teardown(req):
-    actor = req.get("actor", "")
+    rc = _resolve_orch_caller(req)
+    if not rc["ok"]:
+        return rc["err"]
+    actor = rc["actor"]
     name = req.get("name", "")
     reason = req.get("reason", "teardown rented machine")
     dry_run = bool(req.get("dry_run", False))
@@ -172,14 +200,19 @@ def test_orchestrator():
 
     # Read verbs open to every AI
     _assert(api_read_verb("plays")["ok"] and "up" in api_read_verb("plays")["plays"], "plays list readable")
+    host_caller_set("admin")
     _assert(api_write({"actor": "admin", "kind": "machine", "op": "add", "name": "b1", "reason": "seed", "fields": {"user": "glenn", "address": "10.0.0.1"}})["ok"], "seed b1")
 
     tgt = api_read_verb("targets")["targets"]
-    # Non-admin refused on apply & cancel
+    # Non-admin refused on apply & cancel (including spoofed actor="admin")
+    host_caller_set("worker")
     no_auth = api_apply({"actor": "worker", "profile": "up", "run_id": "run-1", "approved_targets": tgt})
     _assert(not no_auth["ok"] and no_auth["code"] == "forbidden", "worker apply refused")
+    spoof_apply = api_apply({"actor": "admin", "profile": "up", "run_id": "run-1", "approved_targets": tgt})
+    _assert(not spoof_apply["ok"] and spoof_apply["code"] == "forbidden", "worker spoofing admin refused")
 
     # Dry run validates without starting run
+    host_caller_set("admin")
     dry = api_apply({"actor": "admin", "profile": "up", "run_id": "run-dry", "approved_targets": tgt, "dry_run": True})
     _assert(dry["ok"] and dry["dry_run"] and not api_status("run-dry")["ok"], "dry_run leaves no run state")
 
@@ -199,6 +232,22 @@ def test_orchestrator():
     r1_dup = api_apply({"actor": "admin", "profile": "up", "run_id": "run-1", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
     _assert(r1_dup["ok"] and r1_dup["reused"], "duplicate runId safely returns existing run")
     _assert(api_cancel({"actor": "admin", "run_id": "run-1"})["run"]["state"] == "cancelled", "cancel marks cancelled")
+
+    # Finishing a run is refused without the play grant, and to a payload actor that is not the caller
+    r2 = api_apply({"actor": "admin", "profile": "up", "run_id": "run-2", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
+    _assert(r2["ok"] and r2["run"]["state"] == "active", "second run starts")
+    host_caller_set("worker")
+    worker_finish = api_finish({"actor": "worker", "run_id": "run-2", "exit_code": 0})
+    _assert(not worker_finish["ok"] and worker_finish["code"] == "forbidden", "worker finish refused")
+    spoof_finish = api_finish({"actor": "admin", "run_id": "run-2", "exit_code": 0})
+    _assert(not spoof_finish["ok"] and spoof_finish["code"] == "forbidden", "worker spoofing admin finish refused")
+    _assert(api_status("run-2")["run"]["state"] == "active", "refused finish leaves the run active")
+    host_caller_set("")
+    no_caller = api_finish({"run_id": "run-2", "exit_code": 0})
+    _assert(not no_caller["ok"] and no_caller["code"] == "forbidden", "finish without a transport caller refused")
+    host_caller_set("admin")
+    done = api_finish({"actor": "admin", "run_id": "run-2", "exit_code": 0})
+    _assert(done["ok"] and done["run"]["state"] == "finished", "admin finish marks finished")
 
     # Rented teardown workflow clears handles and removes record cleanly
     _assert(api_write({"actor": "admin", "kind": "rented", "op": "add", "name": "box-tmp", "reason": "rent",

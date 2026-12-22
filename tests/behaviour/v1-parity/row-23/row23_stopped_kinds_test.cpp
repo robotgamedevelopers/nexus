@@ -257,11 +257,13 @@ void test_notify() {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main() {
     test_kinds();
     test_changes();
     test_observe();
     test_notify();
     std::printf("row 23: %d of %d cases failed\n", g_failed, g_cases);
+    parity_line("v1_parity_row23_test", g_cases - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

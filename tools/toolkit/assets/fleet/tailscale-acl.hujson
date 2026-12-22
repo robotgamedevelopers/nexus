@@ -12,6 +12,21 @@
 	//   tag:git-robot, tag:git-mas  which git host (per-org caches and forges)
 	//   tag:monitor  the monitoring host: Prometheus, Loki, the sprint dashboard
 	//   tag:inky     a runner that serves inky to the sprint workers
+	//   tag:ci-runner  a robothub CI runner (spot-ci-*, amd-1/2/3), beside its tag:runner: the only writers of the
+	//                  shared ccache (2026-12-19). Never on a bench or sprint worker: those run code other AIs wrote,
+	//                  and a cache writer can poison objects that CI links in. Set by the minted key or the API only.
+	//   tag:web-publish  the web host: its deploy fetch from git-mas (sovereign web/deploy.yml: one read-only key,
+	//                    sovereign alone, by git-gate). Its publish sshd (:2201) was retired 2026-12-17.
+	//   tag:cofounders   a host the cofounders' group reaches whole (hetzner1, hetzner2; git-robot by tag:git-robot)
+	//   tag:uptime   the uptime monitor: Gatus and ntfy; reaches only what it checks
+	//   tag:virtualgo  the Virtual Go game backend (virtualgo), which serves virtualgo.net itself; no grant names it as a
+	//                  destination (web's forwarder to its :40201 listener was retired 2026-12-17)
+	// People are named once, in groups; no rule names a person.
+	"groups": {
+		// Patrick, Glenn's cofounder at Robot Game Developers (Glenn, 2026-12-14): git-robot, hetzner1 and hetzner2, nothing else.
+		// The invite went to patrick@robotgamedevelopers.ai; he signed in with Google as this login.
+		"group:cofounders": ["pdoane2@gmail.com"],
+	},
 	"tagOwners": {
 		"tag:nova":      ["autogroup:admin"],
 		"tag:runner":    ["autogroup:admin"],
@@ -23,6 +38,11 @@
 		"tag:git-mas":   ["autogroup:admin"],
 		"tag:monitor":   ["autogroup:admin"],
 		"tag:inky":      ["autogroup:admin"],
+		"tag:web-publish": ["autogroup:admin"],
+		"tag:cofounders": ["autogroup:admin"],
+		"tag:uptime":    ["autogroup:admin"],
+		"tag:virtualgo": ["autogroup:admin"],
+		"tag:ci-runner": ["autogroup:admin"],
 	},
 
 	"grants": [
@@ -38,6 +58,11 @@
 		{"src": ["tag:runner", "tag:robot"], "dst": ["tag:control"], "ip": ["tcp:6379", "tcp:5432"]},
 		// Bench logins and the per-org git caches: git-gate over sshd; Forgejo HTTPS (and Forgejo runners). Both git hosts.
 		{"src": ["tag:runner"], "dst": ["tag:git"], "ip": ["tcp:22", "tcp:443"]},
+		// The shared ccache store on git-robot (nginx WebDAV, tailnet addresses only; 2026-12-19 shared-ccache): CI runners'
+		// compiler cache. Robot host only: the store holds objects of robotgamedevelopers' private repos. CI runners only
+		// (tag:ci-runner): benches and sprint workers (tag:runner alone) never reach it, so they can neither read the
+		// objects nor poison them. nginx also lets only tag:ci-runner addresses PUT/DELETE (ccache-writers on git-robot).
+		{"src": ["tag:ci-runner"], "dst": ["tag:git-robot"], "ip": ["tcp:8099"]},
 		// Robot-only workers: the robot git host only, never the other (caches are per-org).
 		{"src": ["tag:robot"], "dst": ["tag:git-robot"], "ip": ["tcp:22", "tcp:443"]},
 		// Sprint workers call the inky servers: the owner's laptop :8096, an inky runner :8097.
@@ -48,6 +73,27 @@
 		{"src": ["tag:monitor"], "dst": ["tag:runner"], "ip": ["tcp:9100"]},
 		// Hosts push logs to Loki on the monitoring host.
 		{"src": ["tag:runner"], "dst": ["tag:monitor"], "ip": ["tcp:3100"]},
+		// The web host fetches sovereign from git-mas for deploys by an AI (sovereign web/deploy.yml; Glenn, 2026-12-14:
+		// "enable Stella to also deploy websites"): git-gate over sshd, its one key read-only on sovereign alone.
+		{"src": ["tag:web-publish"], "dst": ["tag:git-mas"], "ip": ["tcp:22"]},
+		// virtualgo fetches sovereign from git-mas for Stella's guarded site deploys (sovereign virtualgo/deploy-site.yml,
+		// the gate restored after the 2026-12-17 reinstall; its one key read-only on sovereign alone, from= its tailnet address).
+		{"src": ["tag:virtualgo"], "dst": ["tag:git-mas"], "ip": ["tcp:22"]},
+		// The cofounders' devices reach git-robot, hetzner1 and hetzner2 on every port, and nothing else; nothing reaches theirs.
+		{"src": ["group:cofounders"], "dst": ["tag:git-robot", "tag:cofounders"], "ip": ["*"]},
+		// The uptime monitor's checks, and nothing else: git-gate's ssh banner and Forgejo's web on the git hosts;
+		{"src": ["tag:uptime"], "dst": ["tag:git"], "ip": ["tcp:22", "tcp:443"]},
+		// the dashboards on the monitoring host (fleet, help, roadmap, sprint);
+		{"src": ["tag:uptime"], "dst": ["tag:monitor"], "ip": ["tcp:443"]},
+		// the managed hosts' webmail listener (:80) and web origin (:443, its certificate);
+		{"src": ["tag:uptime"], "dst": ["tag:infra"], "ip": ["tcp:80", "tcp:443"]},
+		// a TCP connect to the bus (redis) and the store (postgres) on the control node;
+		{"src": ["tag:uptime"], "dst": ["tag:control"], "ip": ["tcp:6379", "tcp:5432"]},
+		// and ICMP echo to every host it watches.
+		{"src": ["tag:uptime"], "dst": ["tag:control", "tag:runner", "tag:git", "tag:infra"], "ip": ["icmp:*"]},
+		// Each Linux machine's hourly security check pushes its result to Gatus on the uptime monitor (nova-fleet
+		// security-check, a token per machine): the status page's port, and no other port on it.
+		{"src": ["tag:runner", "tag:git", "tag:infra"], "dst": ["tag:uptime"], "ip": ["tcp:8080"]},
 	],
 
 	// Tailscale SSH is off on every node (sshd is used); these rules only matter if it is turned back on.
@@ -60,22 +106,53 @@
 	// No nodeAttrs: Funnel is granted to no one.
 	// Checked on every save: a policy that lets a runner move sideways is refused.
 	"tests": [
+		// virtualgo reaches git-mas's git-gate only (2026-12-17, the deploy gate's fetch).
+		{
+			"src": "tag:virtualgo",
+			"accept": ["tag:git-mas:22"],
+			"deny": ["tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:runner:22"],
+		},
+		{
+			"src": "pdoane2@gmail.com",
+			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:git-robot:2222", "tag:cofounders:22", "tag:cofounders:443", "tag:cofounders:40000"],
+			"deny": [
+				"tag:control:22", "tag:control:443", "tag:control:5432", "tag:control:6379",
+				"tag:git-mas:22", "tag:git-mas:443", "tag:git-mas:2222",
+				"tag:infra:22", "tag:infra:25", "tag:infra:443", "tag:infra:993",
+				"tag:web-publish:2201", "tag:nova:22", "tag:nova:8096", "tag:inky:8097", "tag:runner:22",
+				"glenn@mas-bandwidth.com:22",
+			],
+		},
+		{
+			"src": "tag:ci-runner",
+			"accept": ["tag:git-robot:8099"],
+			"deny": ["tag:git-mas:8099", "tag:control:22"],
+		},
 		{
 			"src": "tag:runner",
-			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100"],
+			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100", "tag:uptime:8080"],
 			"deny": [
+				"tag:git-robot:8099",
 				"tag:control:22", "tag:control:8080", "tag:control:9100", "tag:control:5000", "tag:control:7000",
-				"tag:runner:22", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
+				"tag:runner:22", "tag:runner:2022", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
 				"tag:monitor:22", "tag:monitor:3000", "tag:monitor:9090", "tag:inky:22",
 				"tag:nova:22",
 				"tag:git:2222", "tag:git:3000", "tag:git:3443",
 				"tag:infra:22", "tag:infra:25", "tag:infra:80", "tag:infra:443", "tag:infra:465", "tag:infra:587", "tag:infra:993",
+				"tag:web-publish:22", "tag:web-publish:80", "tag:web-publish:443", "tag:web-publish:2201",
+				"tag:virtualgo:22", "tag:virtualgo:40200", "tag:virtualgo:40201", "tag:uptime:22", "tag:uptime:443",
+				"tag:git-mas:8099",
 			],
 		},
 		{
 			"src": "tag:robot",
 			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:control:6379"],
 			"deny": ["tag:git-mas:22", "tag:git-mas:443", "tag:git-mas:2222", "tag:control:22", "tag:runner:22"],
+		},
+		{
+			"src": "tag:web-publish",
+			"accept": ["tag:git-mas:22"],
+			"deny": ["tag:virtualgo:22", "tag:virtualgo:40201", "tag:virtualgo:40200", "tag:virtualgo:40100", "tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:git",
@@ -87,7 +164,12 @@
 		},
 		{
 			"src": "tag:control",
-			"accept": ["tag:runner:22", "tag:git:22", "tag:infra:22", "tag:nova:22"],
+			"accept": ["tag:runner:22", "tag:runner:2022", "tag:git:22", "tag:infra:22", "tag:nova:22"],
+		},
+		{
+			"src": "tag:uptime",
+			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432"],
+			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "tag:virtualgo:40201"],
 		},
 		{
 			"src": "tag:monitor",

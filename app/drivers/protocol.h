@@ -22,6 +22,14 @@ inline constexpr std::string_view kFeatureCheck = "check";
 inline constexpr std::string_view kReadyKind = "ready";
 
 inline constexpr std::size_t kMaxLineBytes = 1u << 20;
+// The longest line read from a vendor CLI's stdout (the process readers, posix and win32): a tool result or a
+// notification carrying a whole turn's items can be many megabytes. v1 read the same, RPC_LINE_LIMIT
+// (drivers/rpc/nexus_rpc/driver.py:109, the StreamReader limit at :1835). A line that passes it is reported the
+// moment it does (LineReader::take_oversized) and is never held whole; as in v1 (driver.py:383-384) it ends the open
+// turn and stops the driver (DriverSessionManager::handle_oversized_lines).
+inline constexpr std::size_t kMaxVendorLineBytes = 64u << 20;
+// How many of an over-limit line's first bytes are kept for its log line.
+inline constexpr std::size_t kOversizedHeadBytes = 64;
 // Outbound prompt-line cap (driver stdin): allows multi-MB pasted images in base64 while staying bounded.
 inline constexpr std::size_t kMaxWriteLineBytes = 16u << 20;
 inline constexpr std::uint64_t kMaxInteger = (std::uint64_t{1} << 53) - 1;
@@ -246,85 +254,141 @@ std::string encode_driver_message(const DriverMessage& msg);
 Status decode_server_message(std::string_view line, ServerMessage& out);
 Status decode_driver_message(std::string_view line, DriverMessage& out);
 
-// Zero-alloc steady-state bounded JSON-RPC/NDJSON stream line scanner (`kMaxLineBytes`).
+// A line that passed a LineReader's limit: how many of its bytes had been read when it passed (its whole length, a
+// carriage return before the newline counted, when its newline came in the same read) and its first
+// kOversizedHeadBytes bytes, raw. It is recorded the moment the limit is passed, newline or not.
+struct OversizedLine {
+    std::size_t bytes = 0;
+    std::string head;
+};
+
+// Zero-alloc steady-state bounded JSON-RPC/NDJSON stream line scanner.
 // Complete lines inside a single read chunk yield zero-copy string_view slices without touching `buf_`;
 // split lines reuse `buf_`'s warm pre-reserved storage cleanly with zero heap allocations in steady state.
+// Memory: nothing near the limit is allocated up front; `buf_` grows only as a split line does, never past the
+// limit, and is given back after a line larger than kKeepBytes. A line that passes the limit is recorded at that
+// moment (take_oversized), whether or not its newline has come; the reader gives back what it held of it and drops
+// the rest of it up to its newline unread, then goes on with the next line. What a recorded line means is the
+// caller's to decide (the driver manager ends the open turn); scan itself fails only when on_line does.
 class LineReader {
 public:
+    static constexpr std::size_t kInitialBytes = 16384u;
+    static constexpr std::size_t kKeepBytes = 256u * 1024u;
+    // At most this many over-limit lines are kept for take_oversized between takes; dropped_oversized_lines counts all.
+    static constexpr std::size_t kMaxOversizedRecords = 64;
+
     explicit LineReader(std::size_t max_line_bytes = kMaxLineBytes) : max_line_bytes_(max_line_bytes) {
         if (max_line_bytes_ > 0) {
-            buf_.reserve(max_line_bytes_ < 16384u ? max_line_bytes_ : 16384u);
+            buf_.reserve(max_line_bytes_ < kInitialBytes ? max_line_bytes_ : kInitialBytes);
         }
     }
 
     template <typename Callback>
     Status scan(std::string_view chunk, Callback&& on_line) {
         std::size_t pos = 0;
-        bool saw_oversized = false;
         while (pos < chunk.size()) {
             const std::size_t nl = chunk.find('\n', pos);
             if (discarding_oversized_) {
+                // The rest of a line already recorded: dropped unread up to its newline.
                 if (nl == std::string_view::npos) break;
                 discarding_oversized_ = false;
                 pos = nl + 1;
                 continue;
             }
             if (nl == std::string_view::npos) {
-                const std::size_t rem = chunk.size() - pos;
-                if (buf_.size() + rem > max_line_bytes_) {
-                    buf_.clear();
+                const std::string_view rest = chunk.substr(pos);
+                if (buf_.size() + rest.size() > max_line_bytes_) {
+                    // Past the limit with no newline yet: recorded now, the buffer given back, the rest dropped.
+                    note_oversized(buf_.size() + rest.size(), head_of(rest));
                     discarding_oversized_ = true;
-                    ++dropped_oversized_lines_;
-                    saw_oversized = true;
+                    release_buffer();
                     break;
                 }
-                buf_.append(chunk.data() + pos, rem);
+                append_bounded(rest);
                 break;
             }
-            const std::size_t seg = nl - pos;
+            const std::string_view seg = chunk.substr(pos, nl - pos);
+            if (buf_.size() + seg.size() > max_line_bytes_) {
+                note_oversized(buf_.size() + seg.size(), head_of(seg));
+                release_buffer();
+                pos = nl + 1;
+                continue;
+            }
             if (buf_.empty()) {
-                if (seg > max_line_bytes_) {
-                    ++dropped_oversized_lines_;
-                    saw_oversized = true;
-                    pos = nl + 1;
-                    continue;
-                }
-                std::string_view line(chunk.data() + pos, seg);
+                std::string_view line = seg;
                 if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
                 Status cb = on_line(line);
                 if (!cb.is_ok()) return cb;
             } else {
-                if (buf_.size() + seg > max_line_bytes_) {
-                    buf_.clear();
-                    ++dropped_oversized_lines_;
-                    saw_oversized = true;
-                    pos = nl + 1;
-                    continue;
-                }
-                buf_.append(chunk.data() + pos, seg);
+                append_bounded(seg);
                 if (!buf_.empty() && buf_.back() == '\r') buf_.pop_back();
                 Status cb = on_line(std::string_view(buf_));
-                buf_.clear();
+                release_buffer();
                 if (!cb.is_ok()) return cb;
             }
             pos = nl + 1;
         }
-        return saw_oversized ? Status::refused("driver protocol line exceeds maximum length") : Status::ok();
+        return Status::ok();
     }
 
     Status feed(std::string_view chunk, std::vector<std::string>& lines_out);
     void clear() {
-        buf_.clear();
+        release_buffer();
         discarding_oversized_ = false;
     }
+    std::size_t max_line_bytes() const { return max_line_bytes_; }
     std::size_t buffered_bytes() const { return buf_.size(); }
+    std::size_t buffer_capacity() const { return buf_.capacity(); }
+    bool discarding() const { return discarding_oversized_; }
     std::size_t dropped_oversized_lines() const { return dropped_oversized_lines_; }
+    // Moves the over-limit lines recorded since the last take into out (appended), oldest first.
+    void take_oversized(std::vector<OversizedLine>& out) {
+        for (auto& rec : oversized_) out.push_back(std::move(rec));
+        oversized_.clear();
+    }
 
 private:
+    // The line's first bytes: what buf_ holds of it, then the rest from the chunk.
+    std::string head_of(std::string_view rest) const {
+        std::string head = buf_.substr(0, kOversizedHeadBytes);
+        if (head.size() < kOversizedHeadBytes) head.append(rest.substr(0, kOversizedHeadBytes - head.size()));
+        return head;
+    }
+    void note_oversized(std::size_t bytes, std::string head) {
+        ++dropped_oversized_lines_;
+        if (oversized_.size() < kMaxOversizedRecords) oversized_.push_back(OversizedLine{bytes, std::move(head)});
+    }
+    // Grows buf_ geometrically but never past the limit. append's own growth, and libstdc++'s reserve on a string
+    // that already holds data, may each double the old capacity (a 40 MiB buffer to 80), so the bigger buffer is
+    // reserved fresh, which allocates what is asked, and the held bytes copied in.
+    void append_bounded(std::string_view piece) {
+        const std::size_t need = buf_.size() + piece.size();
+        if (need > buf_.capacity()) {
+            std::size_t want = buf_.capacity() * 2;
+            if (want < need) want = need;
+            if (want > max_line_bytes_) want = max_line_bytes_;
+            std::string grown;
+            grown.reserve(want);
+            grown.assign(buf_);
+            buf_.swap(grown);
+        }
+        buf_.append(piece.data(), piece.size());
+    }
+    // Empties buf_, and gives a large one back so an idle driver does not keep a long line's buffer.
+    void release_buffer() {
+        buf_.clear();
+        if (buf_.capacity() > kKeepBytes) {
+            std::string fresh;
+            fresh.reserve(max_line_bytes_ < kInitialBytes ? max_line_bytes_ : kInitialBytes);
+            buf_.swap(fresh);
+        }
+    }
+
     std::size_t max_line_bytes_;
     std::string buf_;
     bool discarding_oversized_ = false;
     std::size_t dropped_oversized_lines_ = 0;
+    std::vector<OversizedLine> oversized_;
 };
 
 std::string sanitize_child_label(std::string_view raw);

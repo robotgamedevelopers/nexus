@@ -578,14 +578,58 @@ void run_production_core_executable_boot() {
     CHECK_OK(platform::Process::spawn(sp, proc));
     life_child.reset();
 
-    // Wait up to 5s for `core run` to boot all 9 layers and write `cores/<id>/good`, then close lifeline for clean exit.
+    // Wait for `core run` to boot all 9 layers and write `cores/<id>/good`, or to end, then close the lifeline for a
+    // clean exit. Before the mark, `core run` execs a freshly placed binary, makes the root's survival storage (two
+    // 3 MiB record slots and a 64 MiB ballast, each written and F_FULLFSYNCed: record.cpp init_survival_storage),
+    // opens its control channel, and then runs its loop for DaemonOptions::mark_after_ms (1 s) before it marks. The
+    // wait is bounded by the launcher's own deadline for the same mark (boot::LaunchOptions::deadline_ms, 60 s): the
+    // core promises nothing sooner. The old 5 s bound failed on macOS CI under parallel disk-heavy tests, with the
+    // daemon healthy and late (once with its control socket not yet made at 5 s).
+    const std::string good_path = root + "/cores/" + placed_id + "/good";
+    const auto spawned = std::chrono::steady_clock::now();
+    const auto deadline = spawned + std::chrono::milliseconds(boot::LaunchOptions{}.deadline_ms);
     std::string good_text;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (platform::read_file(root + "/cores/" + placed_id + "/good", 32, good_text).ok()) break;
+    platform::Status good_read;
+    bool core_ended = false;
+    platform::ExitStatus ended_status{};
+    for (;;) {
+        good_read = platform::read_file(good_path, 32, good_text);
+        if (good_read.ok()) break;
+        if (!proc.poll(core_ended, ended_status).ok() || core_ended) break;
+        if (std::chrono::steady_clock::now() >= deadline) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    CHECK(good_text == "good\n");
+    const long long waited_ms = static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - spawned).count());
+    {
+        // On failure: what was read, how long it waited, and how far the daemon got (its control socket is made
+        // after the survival storage and before the loop that marks).
+#if defined(_WIN32)
+        const std::string control = "n/a (a named pipe)";
+#else
+        std::error_code ec;
+        const std::string control = std::filesystem::exists(supervisor::control_endpoint(root), ec) ? "present" : "absent";
+#endif
+        std::uint64_t ballast = 0;
+        const bool has_ballast = platform::file_size(root + "/ballast", ballast).ok();
+        std::string got = good_read.ok() ? std::string("read \"") : "no mark (" + good_read.what + ")";
+        if (good_read.ok()) {
+            for (char c : good_text) got += (c == '\n') ? std::string("\\n") : std::string(1, c);
+            got += "\"";
+        }
+        check::report(good_text == "good\n", "good_text == \"good\\n\"", __FILE__, __LINE__,
+                      got + " after " + std::to_string(waited_ms) + " ms; core run " +
+                          (core_ended ? "had ended (" + std::string(ended_status.signaled ? "signal " : "exit code ") +
+                                            std::to_string(ended_status.code) + ")"
+                                      : "still running") +
+                          "; control socket " + control + "; ballast " +
+                          (has_ballast ? std::to_string(ballast) + " bytes" : "absent"));
+    }
+    if (good_text == "good\n") std::printf("core run marked its build good %lld ms after it was spawned\n", waited_ms);
+    if (core_ended) {
+        (void)platform::remove_tree(root);
+        return;
+    }
     std::string ctrl_reply;
     CHECK_OK(supervisor::control_request(root, "status", ctrl_reply));
     CHECK(ctrl_reply.rfind("ok phase=", 0) == 0);

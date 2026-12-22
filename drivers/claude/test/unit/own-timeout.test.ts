@@ -33,6 +33,10 @@ void test('no lever has a ceiling; each has a default and a margin, and the driv
     assert.equal(helperWait('nexus_secrets', 'exec', {timeoutSeconds: kYear}), kYear + servedLever('nexus_secrets').margin);
     assert.equal(helperWait('nexus_secrets', 'names', {}), servedTimeout('nexus_secrets', 'names'));
     assert.equal(brokerTimeoutMs('nexus_ssh', {action: 'run', timeoutSeconds: kYear}), (kYear + servedLever('nexus_ssh').margin + 60) * 1000);
+    // A login has no default deadline: it runs until the gate answers, or for the AI's own timeoutSeconds.
+    assert.equal(brokerTimeoutMs('nexus_ssh', {action: 'login', host: 'web', login: 'web-deploy', command: 'sites'}), Number.POSITIVE_INFINITY);
+    assert.equal(brokerTimeoutMs('nexus_ssh', {action: 'login', timeoutSeconds: kYear}), (kYear + servedLever('nexus_ssh').margin + 60) * 1000);
+    assert.notEqual(brokerTimeoutMs('nexus_ssh', {action: 'run'}), Number.POSITIVE_INFINITY);
 });
 
 void test('any whole number of seconds from 1 up is taken; anything else is refused in words', () => {
@@ -86,6 +90,12 @@ void test('a timer of any length is set again past what one JavaScript timer hol
     cancel();
     fire();
     assert.equal(fired, 1, 'a cancelled timer never fires');
+    // Infinity (a login with no timeoutSeconds) is set again for ever and never fires.
+    armed.length = 0;
+    later(() => { fired += 1; }, Number.POSITIVE_INFINITY, set);
+    for (let i = 0; i < 3; i++) fire();
+    assert.deepEqual(armed, [kTimerMaxMs, kTimerMaxMs, kTimerMaxMs, kTimerMaxMs]);
+    assert.equal(fired, 1, 'an endless timer never fires');
 });
 
 void test('a helper call that runs out says it timed out, with its limit, never that it failed', async () => {

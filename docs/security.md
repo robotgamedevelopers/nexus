@@ -89,6 +89,21 @@ the driver decides each connection's repository against the list before any ssh,
 never reaches another owner, a look-alike or another case), and a list that does not read refuses the whole of
 `git_hosts`; nothing falls back to a broader route (`models/GitRoutes.tla`, bound by its trace walk).
 
+A deploy login is the one other place `nexus_ssh` reaches: `action login` sends one command line to a forced-command
+account (a gate on the far side runs only its own verbs, as `web-deploy` and `vg-deploy` do), on the AI's own key
+(`docs/policy.md`, "Deploy logins"). That an AI gets no shell there rests on that forced command, on the far side: the list
+must name only logins whose every key line forces a gate. The list is the person's, under `ssh_logins` in the server profile's
+`config.json`, and names AIs, never keys: the launcher gives a driver only the routes of the AI the server started it
+for, each with that AI's key path derived from its name (`~/.ssh/nexus-git-mas/<ai>` under the server login's home),
+and the driver derives it again and refuses a route that differs. ssh runs with no configuration file
+(`-F /dev/null`), that key alone, no agent, proxy, shared connection, forwarding or sent environment, the host's key
+pinned by name; the key must be there (ssh would otherwise try the person's default keys). The line is plain words,
+none a short option or an absolute path, with no newline, control character, quote or shell syntax, and is sent as written: no job script.
+Its standard input, when the AI names a file (512 MiB at most), is what the descriptor that was checked held, piped,
+never the path opened again, and
+every broker call's own folder is under the server login's `~/.nexus/server/broker-tmp`, never where the AI writes, so
+nothing scp sends can be swapped for a link. root, nova and the server's own login are never a deploy login.
+
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`
@@ -113,3 +128,23 @@ The guard refuses a commit after it is made; an AI's own identity keeps one from
 at all. The launcher gives every AI's driver the AI's own `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, which beat the login's
 `~/.gitconfig`, and refuses an AI's start when that address is a `person` line of the guard's rules, another AI's, or
 malformed (`docs/accounts.md`, "An AI's git identity").
+
+### No keychain for an AI's git
+
+No git an AI runs asks a credential helper the person's config names, or prompts. On a Mac the person's global config
+names `credential.helper=osxkeychain`, so a push or private fetch an AI's git made over https put a keychain dialog on
+the person's screen (2026-12-17: three to five in ten minutes, from a push and a `git submodule update`); rules in
+briefs did not stop it. Every AI's environment, of every harness, walled or admin, carries an empty `credential.helper`
+as a `GIT_CONFIG_COUNT` pair after the git settings already there (never in place of them), which resets the list of
+helpers every config file built (system, global, local, the URL-specific ones too), and `GIT_TERMINAL_PROMPT=0`,
+`GIT_ASKPASS=/usr/bin/false` and `SSH_ASKPASS=/usr/bin/false`. git that needs a credential then fails at once, with
+"terminal prompts disabled"; an anonymous clone works, and ssh remotes are unaffected. A pair from the environment is
+read before any `-c`, so a deliberate `git -c credential.helper=...` (nova-secrets exec's clone recipe) still works.
+
+The launcher adds it to every driver's environment (`nexus_policy no_keychain`: ai-driver, primary-driver, driver), and
+each driver adds it again to what it builds, once however many layers apply it: the Claude driver to Claude's
+environment (`env.ts` `noKeychainGitEnv`, in `main.ts` for walled and admin alike), the RPC driver to each harness's
+process (`account_runtime.process_env`), the project shell (`project_tools.guarded`, and the admin's shell) and Codex's
+shell, whose policy names every pair again since it drops `GIT_CONFIG_KEY_n` (`git_grant.no_keychain_env`). Every
+harness is a row of `tests/driver/no_keychain_cases.json`, which the launcher's, the RPC driver's and the Claude
+driver's tests answer; `tests/driver/no_keychain_check.py`, run by hand, proves it on a real git against local servers.

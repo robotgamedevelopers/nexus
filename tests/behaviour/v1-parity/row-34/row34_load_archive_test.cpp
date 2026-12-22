@@ -358,6 +358,7 @@ bool readFile(const std::string& path, std::string& out) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     std::string root = NEXUS_ROW34_REPO_ROOT;
     for (int i = 1; i + 1 < argc; ++i)
@@ -392,5 +393,6 @@ int main(int argc, char** argv) {
     loads(member(cases, "load_session"));
 
     std::printf("row 34: %d passed, %d failed, %d missing in v2\n", g_pass, g_fail, g_missing);
+    parity_line("v1_parity_row34_load_archive", g_pass, g_fail);
     return g_fail == 0 && g_missing == 0 ? 0 : 1;
 }

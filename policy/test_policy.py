@@ -251,6 +251,95 @@ class PersonalPolicy(unittest.TestCase):
                 got = json.loads(run.stdout.splitlines()[-1])
                 self.assertEqual(json.loads(got) if got else got, expected)
 
+    def test_deploy_logins_reach_only_their_own_ais_walled_driver(self):
+        # ssh_logins (docs/policy.md "Deploy logins"): the launcher gives --ssh-login, tagged with the AI the server
+        # named, with its own key, for the logins that list it only; the admin, unwalled, gets none; and the drivers
+        # file can never give one.
+        root = self.profile.parent
+        checkout = root / "home"
+        checkout.mkdir()
+        (checkout / "standing.md").write_text("standing")
+        for step in (["init"], ["add", "standing.md"],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "home"]):
+            subprocess.run(["git", "-C", str(checkout), *step], check=True, capture_output=True)
+        registry = root / "registry"
+        fields = {"name": "review", "harness": "codex", "enabled": True,
+                  "startup": {"home": str(checkout), "prefix": "open the home", "files": ["standing.md"]}}
+
+        def publish():
+            fixture = {"result": {"status": "ok"}, "items": [{"kind": "friend", "fields": fields}]}
+            registry.write_text("#!" + sys.executable + "\nprint(" + repr(json.dumps(fixture)) + ")\n")
+            registry.chmod(0o700)
+        (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
+        capture = root / "driver.py"
+        capture.write_text("import json,sys,os\nargs=sys.argv[1:]\n"
+                           "print(json.dumps([args,os.fdopen(int(args[-1])).read()]))\n")
+        web = "web.tailbd3740.ts.net"
+        profile_config = json.loads((self.profile / "config.json").read_text())
+        (self.profile / "config.json").write_text(json.dumps({**profile_config, "ssh_logins": {
+            "web": {"host": web, "host_key": web, "user": "web-deploy", "port": 22, "enabled": True,
+                    "ais": ["review"]}}}))
+
+        def launch(harness, *more):
+            fields["harness"] = harness
+            publish()
+            run = subprocess.run([*self.command, "ai-driver", str(self.profile), "review", harness, sys.executable,
+                                  str(capture), "--cwd", str(root), *more], capture_output=True, text=True)
+            return run
+
+        import nexus_policy
+        home = nexus_policy.server_home()
+        route = {"ai": "review", "host": web, "host_key": web, "key": os.path.join(home, ".ssh", "nexus-git-mas", "review"),
+                 "known_hosts": os.path.join(home, ".ssh", "known_hosts"), "name": "web", "port": 22,
+                 "user": "web-deploy"}
+        for harness in ("codex", "grok", "muse", "antigravity", "claude"):
+            with self.subTest(harness=harness):
+                run = launch(harness)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                flags = json.loads(run.stdout)[0]
+                given = [json.loads(flags[i + 1]) for i, flag in enumerate(flags) if flag == "--ssh-login"]
+                self.assertEqual(given, [route])
+                self.assertNotIn("nexus-git-mas/other", " ".join(flags))
+        # The admin has no wall and takes no route.
+        run = launch("claude", "--no-sandbox")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("--ssh-login", json.loads(run.stdout)[0])
+        # A --ssh-login on the drivers file's line is refused: only the launcher gives one.
+        # A --ssh-login on the drivers file's line is refused in every spelling argparse would take: only the launcher
+        # gives one.
+        planted = json.dumps({**route, "ai": "other"})
+        for spelled in (["--ssh-login", planted], ["--ssh-login=" + planted], ["--ssh-log", planted],
+                        ["--ssh-l=" + planted]):
+            with self.subTest(spelled=spelled[0][:12]):
+                run = launch("codex", *spelled)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn("--ssh-login is the launcher's own", run.stdout)
+                # The driver never ran: what came out is the launcher's stand-in hello and its error.
+                self.assertEqual([json.loads(line)["kind"] for line in run.stdout.splitlines()], ["hello", "error"])
+
+    def test_no_driver_command_takes_an_ssh_login_in_any_spelling(self):
+        # The launcher alone gives --ssh-login, to an ai-driver: on any driver command's own line (driver, ai-driver,
+        # primary-driver) it is refused before anything runs, in every spelling the rpc driver's parser would take.
+        capture = self.profile.parent / "never.py"
+        capture.write_text("import sys\nprint('the driver ran')\n")
+        commands = {
+            "primary-driver": [*self.command, "primary-driver", "codex", sys.executable, str(capture)],
+            "driver": [*self.command, "driver", str(self.profile), "review", sys.executable, str(capture)],
+            "ai-driver": [*self.command, "ai-driver", str(self.profile), "review", "codex", sys.executable,
+                          str(capture)],
+        }
+        route = '{"ai":"review"}'
+        for name, command in commands.items():
+            for spelled in (["--ssh-login", route], ["--ssh-login=" + route], ["--ssh-l", route], ["--ssh=" + route]):
+                with self.subTest(command=name, spelled=spelled[0][:12]):
+                    run = subprocess.run([*command, "--cwd", str(self.profile.parent), *spelled],
+                                         capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                    self.assertNotIn("the driver ran", run.stdout)
+                    self.assertIn("--ssh-login is the launcher's own", run.stdout)
+                    self.assertEqual([json.loads(line)["kind"] for line in run.stdout.splitlines()],
+                                     ["hello", "error"])
+
     def test_every_ai_driver_gets_the_push_guard(self):
         # The launcher gives every AI's driver the push guard installed at ~/.nexus/server/push-guard, whatever its
         # harness, after the git settings its environment already carries (as with-push-guard did for Claude alone).
@@ -265,6 +354,8 @@ class PersonalPolicy(unittest.TestCase):
         capture = root / "driver.py"
         capture.write_text("import json,os\nprint(json.dumps({k: v for k, v in os.environ.items() "
                            "if k.startswith('GIT_CONFIG')}))\n")
+        # Every driver also gets no credential helper (no_keychain), after the inherited settings, before the guard.
+        no_keychain = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": ""}
         (self.profile / "identities.json").write_text(json.dumps({"nova_config": [str(registry)]}))
         home = root / "login"
         installed = root / "installed-guard"
@@ -291,7 +382,7 @@ class PersonalPolicy(unittest.TestCase):
             with self.subTest(harness=harness, guard="absent"):
                 run = launch(harness)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), inherited)
+                self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {**inherited, **no_keychain})
                 # The server says it once at its start (pushGuardNotice); the launcher runs per AI start and is silent.
                 self.assertNotIn("push guard", run.stderr)
         (home / ".nexus/server").mkdir(parents=True, exist_ok=True)
@@ -301,8 +392,8 @@ class PersonalPolicy(unittest.TestCase):
                 run = launch(harness)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertEqual(json.loads(run.stdout.splitlines()[-1]), {
-                    **inherited, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "core.hooksPath",
-                    "GIT_CONFIG_VALUE_1": str((installed / "git-hooks").resolve())})
+                    **inherited, **no_keychain, "GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_2": "core.hooksPath",
+                    "GIT_CONFIG_VALUE_2": str((installed / "git-hooks").resolve())})
                 self.assertNotIn("push guard", run.stderr)
         with self.subTest("a count that is not a number"):
             from nexus_policy import push_guard
@@ -329,9 +420,13 @@ class PersonalPolicy(unittest.TestCase):
                 got_env = json.loads(run.stdout.splitlines()[-1])
                 self.assertNotIn("SSH_AUTH_SOCK", got_env)
                 self.assertNotIn("SSH_AGENT_PID", got_env)
-                self.assertEqual(got_env["GIT_CONFIG_COUNT"], "2")
-                self.assertEqual(got_env["GIT_CONFIG_KEY_1"], "core.hooksPath")
-                self.assertEqual(got_env["GIT_CONFIG_VALUE_1"], str((installed / "git-hooks").resolve()))
+                self.assertEqual(got_env["GIT_CONFIG_COUNT"], "3")
+                self.assertEqual((got_env["GIT_CONFIG_KEY_1"], got_env["GIT_CONFIG_VALUE_1"]), ("credential.helper", ""))
+                self.assertEqual(got_env["GIT_CONFIG_KEY_2"], "core.hooksPath")
+                self.assertEqual(got_env["GIT_CONFIG_VALUE_2"], str((installed / "git-hooks").resolve()))
+                for name, value in (("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", "/usr/bin/false"),
+                                    ("SSH_ASKPASS", "/usr/bin/false")):
+                    self.assertEqual(got_env[name], value)
 
     def test_ai_identity_reaches_the_selected_driver(self):
         root = self.profile.parent
@@ -1032,6 +1127,106 @@ class GitHosts(unittest.TestCase):
                     "o%2fr", "o/a/b", "o/r ", "-o/r", "o/\u0131", "", None, 7, ["o/r"], "o/" + "r" * 600):
             self.assertFalse(self.policy.is_git_repo_pattern(bad), bad)
 
+
+class SshLogins(unittest.TestCase):
+    """The launcher's reading of the deploy logins (nexus_policy ssh_logins, ssh_login_flags; docs/policy.md "Deploy
+    logins"): each AI gets only the logins that list it, tagged with its name, its key and known_hosts derived from its
+    name and the server login's home alone. Pure: no files, no processes."""
+
+    WEB = "web.tailbd3740.ts.net"
+    VG = "virtualgo.tailbd3740.ts.net"
+    HOME = "/srv/home"
+
+    def setUp(self):
+        import nexus_policy
+        self.policy = nexus_policy
+        self.config = {"ssh_logins": {
+            "web": {"host": self.WEB, "host_key": self.WEB, "user": "web-deploy", "port": 22, "enabled": True,
+                    "ais": ["stella", "emma"]},
+            "virtualgo": {"host": self.VG, "host_key": self.VG, "user": "vg-deploy", "port": 22, "enabled": False,
+                          "ais": ["stella"]}}}
+
+    def flags(self, config, ai, login="person"):
+        values, said = self.policy.ssh_login_flags(config, ai, login, self.HOME)
+        return [json.loads(v) for v in values], said
+
+    def test_each_ai_gets_its_own_key_and_only_enabled_logins(self):
+        routes, said = self.flags(self.config, "stella")
+        self.assertEqual(said, [])
+        self.assertEqual(routes, [{"ai": "stella", "host": self.WEB, "host_key": self.WEB,
+                                   "key": "/srv/home/.ssh/nexus-git-mas/stella",
+                                   "known_hosts": "/srv/home/.ssh/known_hosts", "name": "web", "port": 22,
+                                   "user": "web-deploy"}])
+        # Emma gets hers, never Stella's key; an AI the list does not name gets none.
+        routes, _ = self.flags(self.config, "emma")
+        self.assertEqual([(r["ai"], r["key"]) for r in routes], [("emma", "/srv/home/.ssh/nexus-git-mas/emma")])
+        self.assertEqual(self.flags(self.config, "aurora"), ([], []))
+        # A disabled entry gives no one a route; enabling it gives Stella both, in the order of the names.
+        self.config["ssh_logins"]["virtualgo"]["enabled"] = True
+        routes, _ = self.flags(self.config, "stella")
+        self.assertEqual([(r["name"], r["user"]) for r in routes], [("virtualgo", "vg-deploy"), ("web", "web-deploy")])
+        del self.config["ssh_logins"]["virtualgo"]["enabled"]
+        self.assertEqual(len(self.flags(self.config, "stella")[0]), 1, "enabled is off unless the list says true")
+        self.assertEqual(self.flags({}, "stella"), ([], []))
+        values, _ = self.policy.ssh_login_flags(self.config, "stella", "person", self.HOME)
+        self.assertEqual(values, [json.dumps(json.loads(values[0]), sort_keys=True, separators=(",", ":"))])
+        # The key is never configuration's: a key, alias or known_hosts field is unknown.
+        for field in ("key", "aliases", "known_hosts", "identity_file"):
+            listed = {"web": {**self.config["ssh_logins"]["web"], field: "x"}}
+            self.assertIsNone(self.policy.ssh_logins({"ssh_logins": listed}, "person")[0], field)
+
+    def test_a_list_that_does_not_read_gives_no_one_any_login(self):
+        def entry(**change):
+            base = dict(self.config["ssh_logins"]["web"])
+            base.update(change)
+            return {k: v for k, v in base.items() if v is not None}
+        bad = {
+            "root": ({"web": entry(user="root")}, "never a deploy login"),
+            "nova": ({"web": entry(user="nova")}, "never a deploy login"),
+            "the server's login": ({"web": entry(user="person")}, "never a deploy login"),
+            "a user that is no login": ({"web": entry(user="Web Deploy")}, ".user must be"),
+            "an unknown field": ({"web": entry(command="sh")}, "unknown field 'command'"),
+            "a host that is no name": ({"web": entry(host="-oProxyCommand=x")}, ".host must be"),
+            "no host key name": ({"web": entry(host_key=None)}, ".host_key must be"),
+            "a port out of range": ({"web": entry(port=0)}, ".port must be"),
+            "a port as text": ({"web": entry(port="22")}, ".port must be"),
+            "enabled as text": ({"web": entry(enabled="yes")}, ".enabled must be"),
+            "ais not a list": ({"web": entry(ais={"stella": "x"})}, ".ais must be"),
+            "an AI twice": ({"web": entry(ais=["stella", "stella"])}, ".ais must be"),
+            "an AI that is a path": ({"web": entry(ais=["../rowan"])}, ".ais must be"),
+            "an AI with ..": ({"web": entry(ais=["a..b"])}, ".ais must be"),
+            "a name that is no name": ({"Web": entry()}, "is not a name"),
+            "a list that is no object": (["web"], "must be an object"),
+        }
+        for what, (listed, why) in bad.items():
+            with self.subTest(what):
+                logins, refusal = self.policy.ssh_logins({"ssh_logins": listed}, "person")
+                self.assertIsNone(logins)
+                self.assertIn(why, refusal)
+                for ai in ("stella", "emma"):
+                    routes, said = self.flags({"ssh_logins": listed}, ai)
+                    self.assertEqual(routes, [])
+                    self.assertEqual(said, [f"no deploy login for {ai}: {refusal}"])
+                    self.assertIn("config.json: ssh_logins", said[0])
+
+    def test_the_server_login_and_home_are_read_from_the_process(self):
+        import pwd
+        entry = pwd.getpwuid(os.getuid())
+        self.assertEqual(self.policy.server_login(), entry.pw_name)
+        self.assertEqual(self.policy.server_home(), os.path.realpath(entry.pw_dir))
+        logins, why = self.policy.ssh_logins({"ssh_logins": {"web": {
+            **self.config["ssh_logins"]["web"], "user": self.policy.server_login()}}}, self.policy.server_login())
+        self.assertIsNone(logins)
+        self.assertIn("never a deploy login", why)
+
+    def test_the_drivers_file_names_no_ssh_login_in_any_spelling(self):
+        names = self.policy.names_ssh_login
+        for arguments in (["--ssh-login", "{}"], ["--ssh-login={}"], ["--ssh-log", "{}"], ["--ssh-l={}"], ["--ssh"],
+                          ["--cwd", "/w", "--ss={}"], ["--s", "x"]):
+            self.assertTrue(names(arguments), arguments)
+        for arguments in (["--cwd", "/w", "--model", "m"], ["--setting-sources", "user"], ["--", "x"], ["-s"],
+                          ["--sshlogin"], ["--ssh-logins"]):
+            self.assertFalse(names(arguments), arguments)
 
 
 if __name__ == "__main__":

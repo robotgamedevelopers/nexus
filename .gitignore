@@ -5,6 +5,7 @@ __pycache__/
 tools/secrets/secrets
 tools/cairn/cairn
 tools/config/config
+tools/nightly/nightly
 tools/nova/nova
 tools/reserve/reserve
 tools/roadmap/roadmap

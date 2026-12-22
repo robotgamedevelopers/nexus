@@ -12,6 +12,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -20,6 +23,7 @@
 #if defined(_WIN32)
 #include <process.h>
 #else
+#include <pwd.h>
 #include <unistd.h>
 #endif
 
@@ -236,7 +240,7 @@ void test_corrupt_seat_marks_unusable_without_bricking_open() {
     CHECK(!eng.is_seat_unusable("rowan"));
     const std::string bad_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"key\":\"x\"}");
     CHECK(bad_rep.find("unusable") != std::string::npos);
-    const std::string ok_rep = eng.handle_rpc("rowan", "{\"op\":\"store.get\",\"key\":\"x\"}");
+    const std::string ok_rep = eng.handle_rpc("rowan", "{\"op\":\"bus.status\"}");
     CHECK(ok_rep.find("\"ok\":true") != std::string::npos);
 
     // Direct VaultStore calls on unusable seat must be refused directly by VaultStore.
@@ -374,19 +378,28 @@ void test_rpc_and_mcp_exit_redaction() {
         CHECK(pre.accept_secret("emma", "QUOTE_SLASH_TOKEN", to_secret(quote_slash_secret), emma_id).ok());
     }
 
+    fs::create_directories(base / "nexus-config", ec);
+    {
+        std::ofstream acc(base / "nexus-config/accounts.json", std::ios::binary | std::ios::trunc);
+        acc << R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers","accounts":[{"name":"glenn-work","provider":"claude","billing":"subscription"}]})";
+        std::ofstream ais(base / "nexus-config/ais.json", std::ios::binary | std::ios::trunc);
+        ais << R"({"version":2,"ais":[{"name":"emma","accounts":["glenn-work"],"admin":true}]})";
+    }
+
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
+    cfg.starlark_rpc_exports_extra.emplace_back("echo_mod", "echo");
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
 
-    // 1. Direct handle_rpc (store.put -> store.get) returning registered secret + structural JWT & PEM.
+    // 1. Direct handle_rpc (store.put -> store.get) as owner on allow-listed user.kv returning registered secret + structural JWT & PEM.
     const std::string put_req =
-        "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"leak\",\"value\":\"tok=" + rpc_secret +
+        "{\"op\":\"store.put\",\"kind\":\"user.kv\",\"key\":\"leak\",\"value\":\"tok=" + rpc_secret +
         " Authorization: Bearer " + fake_jwt + " " + fake_pem + "\"}";
-    const std::string put_rep = eng.handle_rpc("emma", put_req);
+    const std::string put_rep = eng.handle_rpc("glenn", put_req);
     CHECK(put_rep.find("\"ok\":true") != std::string::npos);
 
-    const std::string get_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"kind\":\"kv\",\"key\":\"leak\"}");
+    const std::string get_rep = eng.handle_rpc("glenn", "{\"op\":\"store.get\",\"kind\":\"user.kv\",\"key\":\"leak\"}");
     CHECK(get_rep.find("\"found\":true") != std::string::npos);
     CHECK(get_rep.find(rpc_secret) == std::string::npos);
     CHECK(get_rep.find("fakesig_rpc_99887766") == std::string::npos);
@@ -394,9 +407,9 @@ void test_rpc_and_mcp_exit_redaction() {
 
     // 1b. Secret containing quotes and backslashes must be scrubbed BEFORE json_escape!
     const std::string put_qs_req =
-        "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"qs\",\"value\":\"val=mk_quote\\\"slash\\\\secret_887766 end\"}";
-    CHECK(eng.handle_rpc("emma", put_qs_req).find("\"ok\":true") != std::string::npos);
-    const std::string get_qs_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"kind\":\"kv\",\"key\":\"qs\"}");
+        "{\"op\":\"store.put\",\"kind\":\"user.kv\",\"key\":\"qs\",\"value\":\"val=mk_quote\\\"slash\\\\secret_887766 end\"}";
+    CHECK(eng.handle_rpc("glenn", put_qs_req).find("\"ok\":true") != std::string::npos);
+    const std::string get_qs_rep = eng.handle_rpc("glenn", "{\"op\":\"store.get\",\"kind\":\"user.kv\",\"key\":\"qs\"}");
     CHECK(get_qs_rep.find("\"found\":true") != std::string::npos);
     CHECK(get_qs_rep.find("mk_quote") == std::string::npos);
     CHECK(get_qs_rep.find("secret_887766") == std::string::npos);
@@ -696,6 +709,178 @@ void test_driver_turn_stream_redaction() {
 }
 
 
+// Row 1.14, the engine's half. A Claude driver's environment takes PATH, USER, LOGNAME, SHELL and TERM from the
+// engine's own, by name, and nothing else; a Codex driver takes none of them, only v1's fixed PATH. The engine's
+// environment here (EngineConfig::driver_env_override) also holds a planted token, an API key, an ssh agent and a
+// setting of the engine's own; none reaches either child. The names each child gets are pinned, so a new one cannot
+// slip in unnoticed. The walled reach the engine hands the driver manager is the platform wall's system roots.
+std::set<std::string> env_names(const std::map<std::string, std::string>& env) {
+    std::set<std::string> names;
+    for (const auto& kv : env) names.insert(kv.first);
+    return names;
+}
+
+void test_driver_env_allow_list_from_engine() {
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_driver_env");
+    const fs::path base = tmp_guard.path;
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    const std::string acct = (base / "acct").string();
+    fs::create_directories(acct, ec);
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+    }
+    const std::string planted = "ghp_plantedEngineToken0123456789abcdef";
+    const std::map<std::string, std::string> engine_env = {
+        {"PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+        {"USER", "person"},
+        {"LOGNAME", "person"},
+        {"SHELL", "/bin/zsh"},
+        {"TERM", "xterm-256color"},
+        {"GH_TOKEN", planted},
+        {"ANTHROPIC_API_KEY", "sk-ant-api03-planted-engine-key"},
+        {"SSH_AUTH_SOCK", "/private/tmp/planted-agent.sock"},
+        {"NEXUS_ENGINE_STATE_DIR", "/planted/engine/state"},
+        {"HOME", "/Users/person"},
+    };
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;
+    cfg.driver_process_host_override = &mock_host;
+    cfg.driver_env_override = &engine_env;
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    namespace drv = nexus::app::drivers;
+#if defined(__APPLE__)
+    CHECK(eng.drivers().walled_system_reach() == nexus::app::wall::darwin_system_roots());
+#elif defined(__linux__)
+    CHECK(eng.drivers().walled_system_reach() == nexus::app::wall::linux_system_roots());
+#endif
+    const std::set<std::string> common = {
+        "BROWSER", "GOCACHE", "HOME", "LANG", "PATH", "PYTHONPYCACHEPREFIX", "TMPDIR", "TMPPREFIX",
+        "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "npm_config_cache",
+        // Row 1.20: git's and ssh's no-prompt names, every vendor harness.
+        "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "SSH_ASKPASS",
+    };
+    auto start = [&](const char* id, drv::Harness h) -> const std::map<std::string, std::string>* {
+        drv::SessionConfig scfg;
+        scfg.session_id = id;
+        scfg.ai_name = "emma";
+        scfg.harness = h;
+        scfg.binary = std::string("/opt/vendor/bin/") + id;
+        scfg.account_home = acct + "/" + id;
+        fs::create_directories(scfg.account_home, ec);
+        CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
+        const std::size_t before = mock_host.spawned_specs().size();
+        CHECK(eng.drivers().start_driver(id).is_ok());
+        CHECK(mock_host.spawned_specs().size() == before + 1);
+        if (mock_host.spawned_specs().size() != before + 1) return nullptr;
+        const auto& env = mock_host.spawned_specs().back().env;
+        for (const auto& [k, v] : env) {
+            CHECK(v.find("planted") == std::string::npos);
+            CHECK(v.find(planted) == std::string::npos);
+        }
+        return &env;
+    };
+    if (const auto* env = start("claude", drv::Harness::Claude)) {
+        std::set<std::string> expected = common;
+        expected.insert({"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CONFIG_DIR", "LOGNAME", "SHELL", "TERM", "USER"});
+        CHECK(env_names(*env) == expected);
+        CHECK(env->count("PATH") == 1 && env->at("PATH") == "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+        CHECK(env->count("USER") == 1 && env->at("USER") == "person");
+        CHECK(env->count("LOGNAME") == 1 && env->at("LOGNAME") == "person");
+        CHECK(env->count("SHELL") == 1 && env->at("SHELL") == "/bin/zsh");
+        CHECK(env->count("TERM") == 1 && env->at("TERM") == "xterm-256color");
+    }
+    if (const auto* env = start("codex", drv::Harness::Codex)) {
+        std::set<std::string> expected = common;
+        expected.insert("CODEX_HOME");
+        CHECK(env_names(*env) == expected);
+#if !defined(_WIN32)
+        CHECK(env->count("PATH") == 1 && env->at("PATH") == "/bin:/usr/bin");
+#endif
+    }
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
+#if !defined(_WIN32)
+// Row 1.14 with no override: the engine reads its own process environment by name. A token planted in the process
+// environment does not reach a Claude child; PATH is the process's own; and with USER and LOGNAME unset, both are the
+// effective user's name from the password database (the getenv and getpwuid branch of the engine).
+void test_driver_env_from_real_process_env() {
+    const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_driver_env_real");
+    const fs::path base = tmp_guard.path;
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+    }
+    auto saved = [](const char* name) -> std::optional<std::string> {
+        const char* v = std::getenv(name);
+        return v == nullptr ? std::nullopt : std::optional<std::string>(v);
+    };
+    const std::optional<std::string> old_user = saved("USER");
+    const std::optional<std::string> old_logname = saved("LOGNAME");
+    const std::optional<std::string> old_gh = saved("GH_TOKEN");
+    const std::string planted = "ghp_plantedProcessToken0123456789abcdef";
+    CHECK(::setenv("GH_TOKEN", planted.c_str(), 1) == 0);
+    CHECK(::unsetenv("USER") == 0);
+    CHECK(::unsetenv("LOGNAME") == 0);
+    const passwd* pw = ::getpwuid(::geteuid());
+    const std::string pw_name = (pw != nullptr && pw->pw_name != nullptr) ? pw->pw_name : "";
+    const std::optional<std::string> path = saved("PATH");
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;
+    cfg.driver_process_host_override = &mock_host;
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        namespace drv = nexus::app::drivers;
+        drv::SessionConfig scfg;
+        scfg.session_id = "claude-real";
+        scfg.ai_name = "emma";
+        scfg.harness = drv::Harness::Claude;
+        scfg.binary = "/opt/vendor/bin/claude";
+        scfg.account_home = (base / "acct").string();
+        fs::create_directories(scfg.account_home, ec);
+        CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
+        const std::size_t before = mock_host.spawned_specs().size();
+        CHECK(eng.drivers().start_driver("claude-real").is_ok());
+        CHECK(mock_host.spawned_specs().size() == before + 1);
+        if (mock_host.spawned_specs().size() == before + 1) {
+            const auto& env = mock_host.spawned_specs().back().env;
+            CHECK(env.count("GH_TOKEN") == 0);
+            for (const auto& [k, v] : env) CHECK(v.find(planted) == std::string::npos);
+            if (path.has_value() && !path->empty()) CHECK(env.count("PATH") == 1 && env.at("PATH") == *path);
+            CHECK(!pw_name.empty());
+            CHECK(env.count("USER") == 1 && env.at("USER") == pw_name);
+            CHECK(env.count("LOGNAME") == 1 && env.at("LOGNAME") == pw_name);
+        }
+        eng.close();
+    }
+    auto restore = [](const char* name, const std::optional<std::string>& v) {
+        if (v.has_value()) (void)::setenv(name, v->c_str(), 1);
+        else (void)::unsetenv(name);
+    };
+    restore("USER", old_user);
+    restore("LOGNAME", old_logname);
+    restore("GH_TOKEN", old_gh);
+    fs::remove_all(base, ec);
+}
+#endif
+
 void test_driver_prompts_metadata_notices_and_cut_seal() {
     const ScopedUniqueTempDir tmp_guard("nexus_engine_redaction_test_1266_all");
     const fs::path base = tmp_guard.path;
@@ -847,12 +1032,23 @@ void test_audit_starlark_and_forge_redaction() {
     }
     CHECK(found_job_audit);
 
-    // (b) Starlark CapabilityHost audit + trace_emit
+    // (b) Starlark CapabilityHost audit + trace_emit. The engine has no trace of its own, so trace_emit
+    // is refused there by name until a sink takes the records; with one, what reaches it is scrubbed.
     std::string cap_out;
     const std::string trace_args =
         "{\"action\":\"ev_" + reg_secret + "\",\"fields\":{\"msg\":\"tok=" + reg_secret +
         " Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0." + fake_jwt_sig + "\"}}";
+    CHECK(!eng.starlark_caps().dispatch("trace_emit", trace_args, cap_out));
+    CHECK(cap_out == "host capability 'trace_emit' is not wired in this host");
+    CHECK(eng.starlark_caps().trace_records().empty());
+    std::string sunk;
+    eng.starlark_caps().set_trace_sink(
+        [&sunk](const nexus::starlark::TraceRecord& rec) { sunk += rec.to_ndjson(); });
     CHECK(eng.starlark_caps().dispatch("trace_emit", trace_args, cap_out));
+    CHECK(sunk.find("\"action\":") != std::string::npos);
+    CHECK(sunk.find(reg_secret) == std::string::npos);
+    CHECK(sunk.find(fake_jwt_sig) == std::string::npos);
+    eng.starlark_caps().set_trace_sink(nullptr);
     const std::string ndjson = eng.starlark_caps().trace_ndjson();
     CHECK(ndjson.find(reg_secret) == std::string::npos);
     CHECK(ndjson.find(fake_jwt_sig) == std::string::npos);
@@ -947,6 +1143,10 @@ int main() {
     test_rpc_and_mcp_exit_redaction();
     test_bus_engine_exit_redaction();
     test_driver_turn_stream_redaction();
+    test_driver_env_allow_list_from_engine();
+#if !defined(_WIN32)
+    test_driver_env_from_real_process_env();
+#endif
     test_driver_prompts_metadata_notices_and_cut_seal();
     // Parity check: vault::Redactor, edges::Redactor, and drivers' structural fallback must agree on borderline ghp_!
     {

@@ -14,8 +14,20 @@ import prefix_table
 # (t-v1-mail-min), and ~176 tokens for nexus_discord (t-v1-discord-min); measured 7934 (codex) / 8146 (others) + ~3%.
 # Budgets include the secret-setting guidance and exclude the retired session-opening tool.
 # Grok tools rose 244 tokens on 2026-12-14 for nexus_child_batch (roadmap t-fn-grok-child-batches; Grok only).
-BUDGET = {"codex": {"startup": 565, "tools": 8250}, "grok": {"startup": 820, "tools": 8715},
-          "antigravity": {"startup": 740, "tools": 8470}, "muse": {"startup": 925, "tools": 8470}}
+# Tools rose ~59 tokens on 2026-12-15 for nexus_ssh action login (a deploy login routed for the AI, docs/policy.md
+# "Deploy logins"), its words trimmed first: measured 8297 (codex), 8766 (grok), 8509 (antigravity, muse).
+# Tools rose ~34 tokens on 2026-12-18 for nexus_bus_status restart and its stalled state and notify kind (rough edge
+# re-f0f12c10: an admin AI restarting a wedged AI), the start sentence merged with it to share words: measured 8331
+# (codex), 8800 (grok), 8543 (antigravity, muse).
+# Startup rose on 2026-12-18 for the child-choice line (the owner: children on any of the AI's models, at any effort,
+# medium by default; nexus_rpc/child-choice.txt, worker_types) and how each harness does it: codex 60 (spawn_agent),
+# grok 80 (its worker types by effort), muse 107 (its types by model and effort, the 2026-12-18 catalog of six
+# models); measured 608 (codex), 882 (grok), 1029 (muse). Grok's tools rose 11 for nexus_child_batch's effort (8811).
+# Tools rose 33 tokens on 2026-12-19 for nexus_fleet's secrets (rough edge re-eaa90967: a play that needs a secret,
+# such as security-check's push key, could not be run inside nexus), its words cut to one short line: measured 8364
+# (codex), 8844 (grok), 8576 (antigravity, muse).
+BUDGET = {"codex": {"startup": 630, "tools": 8380}, "grok": {"startup": 910, "tools": 8860},
+          "antigravity": {"startup": 740, "tools": 8590}, "muse": {"startup": 1060, "tools": 8590}}
 
 
 class Prefix(unittest.TestCase):

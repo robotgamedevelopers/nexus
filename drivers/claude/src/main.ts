@@ -27,7 +27,7 @@ import type { Account } from './account.js';
 import { modelAfterStart, sdkModel, startModel, withSdkModels } from './catalog.js';
 import { catalogAccount, readAccountCatalog, refreshGeneration, sessionModel } from './discovery.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
-import { brokerTmps, cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
+import { brokerTmps, cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, noKeychainGitEnv, scrub, withoutCredentials } from './env.js';
 import { kDefaultMaxSubagents, withSubagentLimit } from './subagents.js';
 import { checkProjectSettings } from './project-settings.js';
 import { runProcess } from './run.js';
@@ -137,6 +137,9 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         childEnv['GIT_CONFIG_KEY_' + String(i)] = 'url.git@' + routes.githubAlias + ':' + routes.repository + '.git.insteadOf';
         childEnv['GIT_CONFIG_VALUE_' + String(i)] = 'git@github.com:' + routes.repository + '.git';
     }
+    // Every AI's git, walled or not, asks no credential helper (the person's keychain) and prompts for nothing
+    // (env.ts noKeychainGitEnv).
+    childEnv = noKeychainGitEnv(childEnv);
     // Git outside the sandbox and in it takes no command from a repository's own files (wall.ts kGitHardening).
     if (wall) childEnv = hardenedGitEnv(childEnv);
     // A walled AI's temporary files and caches go to its own temporary directory, which the wall writes: no tool

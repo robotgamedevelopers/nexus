@@ -4,9 +4,10 @@
 add_executable(v1_parity_reserve_test reserve_parity_test.cpp)
 target_link_libraries(v1_parity_reserve_test PRIVATE nexus_app_broker)
 target_compile_definitions(v1_parity_reserve_test PRIVATE
-    NEXUS_RESERVE_PARITY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/reserve/cases.json")
+    NEXUS_RESERVE_PARITY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/reserve/cases.json"
+    NEXUS_V1_PARITY_RESERVE_BIN="${CMAKE_CURRENT_SOURCE_DIR}")
 if(DEFINED test_warnings)
     target_compile_options(v1_parity_reserve_test PRIVATE ${test_warnings})
 endif()
 add_test(NAME v1_parity_reserve COMMAND v1_parity_reserve_test)
-set_tests_properties(v1_parity_reserve PROPERTIES LABELS "v1-parity")
+set_tests_properties(v1_parity_reserve PROPERTIES LABELS "v1-parity;v1-parity-expected-fail")

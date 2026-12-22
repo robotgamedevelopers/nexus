@@ -54,6 +54,7 @@ std::string missing_inputs(const Case& c) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_ROW06_FIXTURE;
     std::ifstream in(path, std::ios::binary);
@@ -150,5 +151,6 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("row-06: %d passed, %d failed of %d\n", passed, failed, passed + failed);
+    parity_line("v1_parity_row06", passed, failed);
     return failed == 0 ? 0 : 1;
 }

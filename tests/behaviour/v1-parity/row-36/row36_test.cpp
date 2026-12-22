@@ -354,6 +354,7 @@ void settingCases() {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main() {
     pasteCases();
     headingCases();
@@ -362,5 +363,6 @@ int main() {
     idleNudgeCases();
     settingCases();
     std::printf("row 36: %d passed, %d failed, %d missing, %d skipped\n", passed, failed, missing, skipped);
+    parity_line("v1_parity_row_36", passed, failed);
     return failed || missing ? 1 : 0;
 }

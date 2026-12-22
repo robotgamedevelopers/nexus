@@ -542,6 +542,23 @@ fn register_builtins(globals: &mut GlobalsBuilder) {
         invoke_cap(eval, "bus_messages", json!({}))
     }
 
+    fn host_caller<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        invoke_cap(eval, "host_caller", json!({}))
+    }
+
+    fn host_caller_set<'v>(actor: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        invoke_cap(eval, "host_caller_set", json!({"actor": actor}))
+    }
+
+    fn host_grants_set<'v>(actor: &str, grants: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let gj = to_json(grants).map_err(starlark::Error::new_other)?;
+        invoke_cap(eval, "host_grants_set", json!({"actor": actor, "grants": gj}))
+    }
+
+    fn host_has_grant<'v>(actor: &str, grant: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        invoke_cap(eval, "host_has_grant", json!({"actor": actor, "grant": grant}))
+    }
+
     fn trace_emit<'v>(rec: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         let rj = to_json(rec).map_err(starlark::Error::new_other)?;
         invoke_cap(eval, "trace_emit", json!({"rec": rj}))

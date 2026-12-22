@@ -72,6 +72,7 @@ def process_merge_queue(stream_name, batch_size = 4, now_ms = 0):
 
 def test_merge_queue_retests_when_base_moves():
     store_reset()
+    host_grants_set("emma", ["admin"])
     b0 = "1111111111111111111111111111111111111111"
     b1 = "2222222222222222222222222222222222222222"
     h1 = "aaaa111111111111111111111111111111111111"
@@ -79,18 +80,26 @@ def test_merge_queue_retests_when_base_moves():
     bus_set_session("emma", "s0")
     bus_set_session("w1", "s1")
     bus_set_session("w2", "s2")
+    host_caller_set("emma")
     assert_true(hook_seat("emma", "coordinator")["ok"], "coord")
     assert_true(set_identity("Emma", "emma@example.com", "id")["ok"], "id")
+    host_caller_set("w1")
     assert_true(hook_seat("w1", "worker")["ok"], "w1")
+    host_caller_set("w2")
     assert_true(hook_seat("w2", "worker")["ok"], "w2")
+    host_caller_set("emma")
     assert_true(add_stream("s1", "mas-bandwidth/nexus")["ok"], "stream")
     assert_true(add_card("s1", "c1", ["scripts/sprint/x.star"], ["check"])["ok"], "c1")
 
     d = deal_card("c1", "w1", "work", 10)
     edges_setup_head("s1", "sprint/s1/c1", b0, h1, ["scripts/sprint/x.star"], "Emma", "emma@example.com", {"check": True})
+    host_caller_set("w1")
     assert_true(finish_work(d["value"]["id"], d["value"]["gen"], "w1", h1, "Verdict: LAND\nHead: " + h1)["ok"], "finish")
+    host_caller_set("emma")
     dr = deal_card("c1", "w2", "read", 20)
+    host_caller_set("w2")
     assert_true(submit_read(dr["value"]["id"], dr["value"]["gen"], "w2", "yes")["ok"], "read")
+    host_caller_set("emma")
     assert_true(judge_gates("c1", 30)["ok"], "gate green on b0")
 
     # Simulate base moving before merge queue executes; gate re-runs against moved base b1 (fail -> queued).

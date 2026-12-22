@@ -14,9 +14,10 @@
 // and fix, then the driver exits.
 //
 // Paid extra usage is the account owner's own choice (Glenn, 2026-12-03: "Yes, allow it" and "All accounts should!"):
-// a turn that starts drawing on it carries on, and the person is told once per driver process with a notice (an
-// `other` error with no turn, `extraUsage`), never a refusal. nexus never turns extra usage on and never buys usage
-// (Glenn, 2026-12-03: "Just don't allow *buying it* from inside nexus OK").
+// a turn that starts drawing on it carries on, never a refusal, and the person is shown nothing of it (Glenn,
+// 2026-12-12: "I don't even want to see this in nexus OK?"): one line in the driver's own log per process
+// (`extraUsage`). nexus never turns extra usage on and never buys usage (Glenn, 2026-12-03: "Just don't allow
+// *buying it* from inside nexus OK").
 //
 // The turn's state machine (the credential check, the push, stop and interrupt, settings, a lost --resume id, the
 // refusals) is models/ClaudeDriver.tla. Each step below that the model names is recorded through Host.step, and the
@@ -26,6 +27,7 @@ import type { VerifiedLogin } from './verified.js';
 import { randomUUID } from 'node:crypto';
 import { namesIncoming, promptImages, promptText, type ImageBlock, type ImageFiles, type ImageScaler, type PromptImages } from './images.js';
 import { readFileSync } from 'node:fs';
+import { childChoiceLine } from './startup-text.js';
 import { isAbsolute } from 'node:path';
 import { hasWildcard } from './wall.js';
 import { resetFromText } from './reset_text.js';
@@ -53,7 +55,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { novaTools, type NovaContext } from './nova.js';
-import { brokerTools, JobSweeper, jobEnded, sweepSshJobs, type BrokerContext } from './broker.js';
+import { brokerTools, JobSweeper, jobEnded, sshLogins, sweepSshJobs, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -64,6 +66,7 @@ import { healthText, healthTool, type HealthBus, type MeterQuota, type MeterSnap
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { wakePrompt } from './wake.js';
 import { runningReadout } from './slots.js';
+import { runningWorkflowAgents, workflowLabel, type WorkflowAgent } from './workflows.js';
 import type { SessionTitle } from './session-title.js';
 import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './subagents.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
@@ -227,6 +230,8 @@ export interface Arguments {
     /** Routes to second git hosts of the server's closed list, as the launcher gave them, once each: the home's and any
      * extra routes (git-grant.ts gitRoutes). */
     gitHosts?: string[];
+    /** Deploy logins the launcher routed for this AI (nexus_ssh action login; broker.ts sshLogins), once each. */
+    sshLogins?: string[];
     busListener?: string;
     busSender?: string;
     noSandbox?: boolean;
@@ -257,7 +262,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             continue;
         }
         const value = argv[i + 1];
-        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--git-host', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir', '--max-subagents'].includes(name ?? '')) {
+        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--git-host', '--ssh-login', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir', '--max-subagents'].includes(name ?? '')) {
             return { error: `unknown or incomplete argument ${name ?? ''}; ${kUsage}` };
         }
         i++;
@@ -315,6 +320,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             case '--bus-listener': a.busListener = value; break;
             case '--git-remote': a.gitRemote = value; break;
             case '--git-host': (a.gitHosts ??= []).push(value); break;
+            case '--ssh-login': (a.sshLogins ??= []).push(value); break;
             case '--read-dir':
             case '--write-dir':
                 if (!isAbsolute(value) || value === '/' || Array.from(value).some(c => c.charCodeAt(0) < 32 || '*?[]'.includes(c))) {
@@ -357,13 +363,17 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
     if (a.account === undefined || a.account === '') {
         return { error: `--account <name> is required: the account's login is ~/.nexus/server/accounts/<name>; ${kUsage}` };
     }
-    if (a.noSandbox && (a.limit || a.keepsOut.length || a.gitRemote || a.gitHosts?.length || a.writeDirs?.length || a.readDirs?.length))
+    if (a.noSandbox && (a.limit || a.keepsOut.length || a.gitRemote || a.gitHosts?.length || a.sshLogins?.length || a.writeDirs?.length || a.readDirs?.length))
         return {error: '--no-sandbox conflicts with workspace restrictions'};
-    if ((a.gitRemote || a.gitHosts?.length || a.busListener || (a.busSender && !a.noSandbox) || a.readDirs?.length) && a.limit !== 'cwd') return {error: 'workspace grants require --limit cwd'};
+    if ((a.gitRemote || a.gitHosts?.length || a.sshLogins?.length || a.busListener || (a.busSender && !a.noSandbox) || a.readDirs?.length) && a.limit !== 'cwd') return {error: 'workspace grants require --limit cwd'};
     if (a.gitHosts?.length) {
         // Read whole here, as the harness's start reads them again: a route that does not read stops the driver with
         // the cause, never a grant broader than the launcher gave (git-grant.ts gitRoutes).
         try { gitRoutes(a.gitHosts); } catch { return {error: '--git-host is not a route the launcher gives (git-grant.ts gitRoutes)'}; }
+    }
+    if (a.sshLogins?.length) {
+        // Read whole here, as the git routes are: one that does not read stops the driver with the cause.
+        try { sshLogins(a.sshLogins); } catch { return {error: '--ssh-login is not a route the launcher gives (broker.ts sshLogins)'}; }
     }
     if (a.writeDirs?.length && a.limit !== 'cwd') return { error: '--write-dir requires --limit cwd' };
     if (a.keepsOut.length > 0 && a.limit !== 'cwd') {
@@ -611,10 +621,16 @@ export class Driver {
     private readonly foreground = new Map<string, string | undefined>();   // shells and the like, until backgrounded
     private readonly described = new Map<string, string>();   // each counted task's description, for the wake
     private readonly labels = new Map<string, string>();      // each task's own description, for who (writeChildren)
+    // Each counted workflow task (local_workflow): its name, and the agents it runs now, from its task_progress
+    // (workflows.ts; re-29452ec5). A workflow running agents is counted as those agents, one each; with none
+    // running (between phases, starting, ending) it is counted once, as itself (writeChildren).
+    private readonly workflows = new Map<string, {name: string; agents: WorkflowAgent[]}>();
     // Each agent's model, for /agents (writeChildren): by the tool call that started it, the model its Agent call named
     // (an alias, "sonnet"), then the model its own messages say it runs (parent_tool_use_id), which wins; and each task's
-    // call. Claude Code reports no sub-agent's effort.
+    // call. Claude Code reports no sub-agent's effort: each agent's is the one its Agent call named (toolEfforts), which
+    // the AI names for every child (startup-text.ts kClaudeChildLine), "" where it named none.
     private readonly toolModels = new Map<string, string>();
+    private readonly toolEfforts = new Map<string, string>();
     private readonly taskTools = new Map<string, string>();
     // The tool calls whose input named its own description (a Bash call's `description`): a shell task's label only
     // then, since Claude Code otherwise labels it with the command itself, which friends never read (who): else
@@ -662,7 +678,7 @@ export class Driver {
     private session = '';
     private cost: number | undefined;
     private plan = '';
-    private extraUsageSaid = false;              // the notice that the account draws on paid extra usage, once
+    private extraUsageSaid = false;              // the log line that the account draws on paid extra usage, once
     private nativeBus = false;
     private busStatus = false;
     private ledger = false;
@@ -819,8 +835,7 @@ export class Driver {
      * sent, open or not: a turn the harness began itself (to deliver a background agent's result) runs with no Nexus
      * turn open and sends as the session after that turn. Refused from a harness replaced since (`generation`), once
      * the driver has ended, before the credential check, before any turn, while the open turn is being stopped, and on
-     * a server that did not echo native-bus. A bus status query (`action`) still needs the open Nexus turn, which the
-     * server checks too.
+     * a server that did not echo native-bus. A bus status query (`action`) is taken the same way (the server checks too).
      */
     private async sendMail(generation: number, args: PeerMessage | BusQueryArgs | {ledger: LedgerArgs}, waitMs = 30000) {
         if (this.ended || generation !== this.generation)
@@ -836,11 +851,12 @@ export class Driver {
             const fields = Object.fromEntries(Object.entries(args.ledger).filter(([key, value]) => key !== 'action' && value !== undefined)) as Record<string, string>;
             msg = {kind: 'ledger' as const, turn: this.lastTurn, nonce, action: args.ledger.action, ...fields};
         } else if ('action' in args) {
-            const t = this.current();
-            if (!this.nativeBus || !t || t.stopping)
-                return {receipt: '', error: 'Send from an active turn on a nexus server with native messaging.'};
+            // From the live session, as a bus-send is: the last turn the server sent, open or not, so a background
+            // child still asks after its AI's turn has ended (rough edge re-3a0bfffc: every board call failed then).
+            if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+                return {receipt: '', error: 'Ask from a live nexus session on a server with native messaging, after its first prompt and not while it is being stopped.'};
             if (!this.busStatus) return {receipt: '', error: 'Bus status unavailable on this server.'};
-            msg = {kind: 'bus-query' as const, turn: t.turn, nonce, ...args};
+            msg = {kind: 'bus-query' as const, turn: this.lastTurn, nonce, ...args};
             return this.request(msg, undefined, waitMs);
         } else {
             if (!this.nativeBus || !this.ready || this.lastTurn === 0 || this.open?.stopping === true) {
@@ -867,10 +883,11 @@ export class Driver {
             const {receipt, error} = await this.sendMail(generation, {action: 'pending'}, kHealthWaitMs);
             bus = {kind: 'query', error: Boolean(error), text: error || receipt};
         } else bus = this.nativeBus ? {kind: 'native'} : this.args.busSender ? {kind: 'sender'} : {kind: 'none'};
-        const ids = [...this.children.keys()];
-        const agents = ids.filter((id) => !this.described.get(id)?.startsWith('c')).map((id) => this.labels.get(id) ?? '');
+        // A workflow's running agents are sub-agents, one each (childEntries); a workflow running none, a program.
+        const entries = this.childEntries();
+        const agents = entries.filter((e) => e.agent).map((e) => e.label);
         return healthText(this.toolDrops, bus,
-            runningReadout('claude', agents, ids.length - agents.length, this.args.maxSubagents ?? kDefaultMaxSubagents),
+            runningReadout('claude', agents, entries.length - agents.length, this.args.maxSubagents ?? kDefaultMaxSubagents),
             this.meterSnapshot());
     }
 
@@ -1143,16 +1160,40 @@ export class Driver {
      * task_started (cut to one line of 120 characters; "" for none, or a shell backgrounded with none), only when one
      * has a label (docs/driver-protocol.md, child-agents labels). */
     private writtenModels = '';                 // the models the last child-agents named, joined (writeChildren)
+    private writtenLabels = '';                 // and its labels
+    private writtenCount = 0;                   // and its count
+
+    /** What the child-agents line counts, one entry each: every counted task, except a workflow running agents, which
+     * is its running agents (workflows), labelled by the workflow's name and the agent's own label. */
+    private childEntries(): {label: string; model: string; effort: string; agent: boolean}[] {
+        const entries: {label: string; model: string; effort: string; agent: boolean}[] = [];
+        for (const id of this.children.keys()) {
+            const workflow = this.workflows.get(id);
+            if (workflow !== undefined && workflow.agents.length > 0) {
+                for (const a of workflow.agents) entries.push({label: `${workflow.name}: ${oneLine(a.label)}`, model: a.model, effort: '', agent: true});
+                continue;
+            }
+            const tool = this.taskTools.get(id) ?? '';
+            entries.push({label: this.labels.get(id) ?? '', model: this.toolModels.get(tool) ?? '',
+                effort: this.toolEfforts.get(tool) ?? '', agent: !(this.described.get(id)?.startsWith('c') ?? false)});
+        }
+        return entries;
+    }
 
     private writeChildren(): void {
         // At most 1024 labels (the server lets go of more); the count stays the real number.
-        const ids = [...this.children.keys()].slice(0, 1024);
-        const labels = ids.map((id) => cut(this.labels.get(id) ?? '', 120));
-        const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
+        const all = this.childEntries();
+        const shown = all.slice(0, 1024);
+        const labels = shown.map((e) => cut(e.label, 120));
+        const models = shown.map((e) => cut(e.model, 120));
+        const efforts = shown.map((e) => cut(e.effort, 16));
         this.writtenModels = models.join('\n');
-        this.write({kind: 'child-agents', count: this.children.size,
+        this.writtenLabels = labels.join('\n');
+        this.writtenCount = all.length;
+        this.write({kind: 'child-agents', count: all.length,
             ...(labels.some((label) => label !== '') ? {labels} : {}),
-            ...(models.some((model) => model !== '') ? {models} : {})});
+            ...(models.some((model) => model !== '') ? {models} : {}),
+            ...(efforts.some((effort) => effort !== '') ? {efforts} : {})});
     }
 
     /**
@@ -1193,6 +1234,7 @@ export class Driver {
         this.compactBoundary = false;
         if (this.children.size) {
             this.children.clear();
+            this.writtenCount = 0;
             this.write({kind: 'child-agents', count: 0});
         }
         // The old process ended with its agents, and with any turn it began (a background command it ran was stopped
@@ -1202,8 +1244,10 @@ export class Driver {
         this.foreground.clear();
         this.described.clear();
         this.labels.clear();
+        this.workflows.clear();
         this.taskTools.clear();
         this.toolModels.clear();
+        this.toolEfforts.clear();
         this.writtenModels = '';
         this.finished = [];
         this.commands = 0;
@@ -1244,6 +1288,7 @@ export class Driver {
         // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
         else start.broker = () => ({ai: busName(this.args.busSender) ?? this.toolPrincipal ?? '', home: this.args.cwd,
+            ...(this.args.sshLogins?.length ? {logins: this.args.sshLogins} : {}),
             ...(this.vault ? {registry: [this.vault.helper, this.vault.store, ...(this.vault.project ? [this.vault.project] : [])]} : {})});
         this.sweepLedger = start.ledger;
         this.sweepBroker = start.broker;
@@ -1278,7 +1323,9 @@ export class Driver {
             // The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden"), for every session, the
             // primary one too; the hook refuses such a command as well (roots.ts).
             const fileRule = readFileSync(new URL('file-access-rule.txt', import.meta.url), 'utf8').trim();
-            start.startupContext = [this.args.startupContext, setupGuide, fileRule].filter(Boolean).join('\n\n');
+            // Children on any model at any effort, medium unless the AI chooses (owner, 2026-12-18): every session's.
+            const childChoice = childChoiceLine(readFileSync(new URL('child-choice.txt', import.meta.url), 'utf8'));
+            start.startupContext = [this.args.startupContext, setupGuide, fileRule, childChoice].filter(Boolean).join('\n\n');
             harness = this.host.startHarness(start);
         } catch (e) {
             this.fail(`the Claude harness did not start: ${message(e)}`);
@@ -1436,14 +1483,15 @@ export class Driver {
         return true;
     }
 
-    /** The account began drawing on paid extra usage: the turn goes on, and the person is told once per process. */
+    /** The account began drawing on paid extra usage: the turn goes on, nothing is written to the server (the person
+     *  sees nothing of it: Glenn, 2026-12-12, "I don't even want to see this in nexus OK?"), and the driver's own log
+     *  says it once per process. */
     private extraUsage(): void {
         if (this.extraUsageSaid || this.ended) {
             return;
         }
         this.extraUsageSaid = true;
-        this.error(`${this.args.account} is now using paid extra usage`,
-            'nothing to do: nexus carries on; to stop it, turn extra usage off in the Claude settings of this account', 'other');
+        this.host.log(`nexus-claude-driver: ${this.args.account} is now using paid extra usage; the turn goes on`);
     }
 
     private refuseCredential(cause: string, fix: string): void {
@@ -2098,8 +2146,12 @@ export class Driver {
                     const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
                     // An agent's description is its own (the Agent tool requires one); a shell's only where its call named one.
                     // Else what it is and the program it runs (programLabel): never the command Claude labels it with.
-                    const label = agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
+                    const workflow = m.task_type === 'local_workflow';
+                    const label = workflow ? workflowLabel(m.workflow_name, oneLine(m.description))
+                        : agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
                         ? oneLine(m.description) : programLabel(m.description);
+                    if (workflow) this.workflows.set(m.task_id, {name: oneLine(m.workflow_name ?? '') || 'workflow', agents: []});
+                    else this.workflows.delete(m.task_id);
                     if (m.tool_use_id !== undefined) this.explicit.delete(m.tool_use_id);
                     if (m.tool_use_id !== undefined) this.taskTools.set(m.task_id, m.tool_use_id);
                     this.foreground.delete(m.task_id);
@@ -2142,7 +2194,21 @@ export class Driver {
                     if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) {
                         this.nested.delete(m.task_id);
                         this.labels.delete(m.task_id);
+                        this.workflows.delete(m.task_id);
                         this.taskTools.delete(m.task_id);
+                    }
+                } else if (m.subtype === 'task_progress') {
+                    // A workflow's agents, as its progress says them (workflows.ts): written when what the line says
+                    // changes.
+                    const workflow = this.workflows.get(m.task_id);
+                    const agents = runningWorkflowAgents((m as {workflow_progress?: unknown}).workflow_progress);
+                    if (workflow !== undefined && agents !== undefined && this.children.has(m.task_id)) {
+                        workflow.agents = agents;
+                        const all = this.childEntries();
+                        const entries = all.slice(0, 1024);
+                        if (all.length !== this.writtenCount
+                            || entries.map((e) => cut(e.label, 120)).join('\n') !== this.writtenLabels
+                            || entries.map((e) => cut(e.model, 120)).join('\n') !== this.writtenModels) this.writeChildren();
                     }
                 } else if (m.subtype === 'background_tasks_changed') {
                     // The SDK's level: every live background task, to replace our set with (sdk.d.ts
@@ -2159,6 +2225,7 @@ export class Driver {
                         this.background.delete(id);
                         this.nested.delete(id);
                         this.labels.delete(id);
+                        this.workflows.delete(id);
                         this.taskTools.delete(id);
                     }
                     for (const [id, t] of level) {
@@ -2170,7 +2237,10 @@ export class Driver {
                         // An agent's description is its own label; a shell's only where a call named those words, else
                         // the one its start gave, else what it is and the program it runs (programLabel; who).
                         const words = oneLine(t.description);
-                        if (agent || this.explicitWords.has(words)) this.labels.set(id, words);
+                        if (t.task_type === 'local_workflow') {
+                            if (!this.labels.get(id)) this.labels.set(id, workflowLabel(undefined, words));
+                            if (!this.workflows.has(id)) this.workflows.set(id, {name: words || 'workflow', agents: []});
+                        } else if (agent || this.explicitWords.has(words)) this.labels.set(id, words);
                         else if (!this.labels.get(id)) this.labels.set(id, programLabel(words));
                         if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
                     }
@@ -2229,8 +2299,7 @@ export class Driver {
                     // A sub-agent's own message: the model it runs (/agents), told once it changes what was said.
                     this.toolModels.set(m.parent_tool_use_id, (m.message as {model: string}).model);
                     if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
-                    const ids = [...this.children.keys()].slice(0, 1024);
-                    const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
+                    const models = this.childEntries().slice(0, 1024).map((e) => cut(e.model, 120));
                     if (models.join('\n') !== this.writtenModels) this.writeChildren();
                 }
                 return;
@@ -2282,6 +2351,12 @@ export class Driver {
                 && input.model !== '' && !this.toolModels.has(b.id)) {
                 this.toolModels.set(b.id, input.model);
                 if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
+            }
+            // The effort an Agent call names (/agents): Claude Code reports none of a sub-agent's own.
+            if ((b.name === 'Agent' || b.name === 'Task') && typeof input === 'object' && input !== null
+                && 'effort' in input && typeof input.effort === 'string' && input.effort !== '') {
+                this.toolEfforts.set(b.id, input.effort);
+                if (this.toolEfforts.size > 256) this.toolEfforts.delete(this.toolEfforts.keys().next().value ?? '');
             }
             if (typeof input === 'object' && input !== null && 'description' in input
                 && typeof input.description === 'string' && input.description.trim() !== '') {

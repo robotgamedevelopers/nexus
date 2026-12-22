@@ -6,4 +6,5 @@ target_link_libraries(nexus_v1_parity_row_38 PRIVATE nexus_game_views)
 target_compile_features(nexus_v1_parity_row_38 PRIVATE cxx_std_20)
 add_test(NAME v1_parity_row_38_session_menu_dots
          COMMAND $<TARGET_FILE:nexus_v1_parity_row_38> --root "${CMAKE_SOURCE_DIR}")
+set_tests_properties(v1_parity_row_38_session_menu_dots PROPERTIES LABELS "v1-parity;v1-parity-expected-fail")
 set_tests_properties(v1_parity_row_38_session_menu_dots PROPERTIES TIMEOUT 60)

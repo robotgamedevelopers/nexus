@@ -315,15 +315,36 @@ tlc_test(tlc_grok_child_batch_witness_no_sweep WGrokBatchNoSweep witnesses/WGrok
          PROPERTY NoOrphanChild)
 tlc_test(tlc_grok_child_batch_witness_cleared_reason WGrokBatchClearedReason witnesses/WGrokBatchClearedReason.cfg
          invariant PROPERTY ReasonIsCause)
+# The runner before 2026-12-17, which finished a task whatever ended its child's turn: a turn Grok cancelled over one
+# refused call was "finished" with only the child's opening plan (finish-any-stop).
+tlc_test(tlc_grok_child_batch_witness_finish_any_stop WGrokBatchFinishAnyStop witnesses/WGrokBatchFinishAnyStop.cfg
+         invariant PROPERTY FinishedOnlyOnEndTurn)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_grok_child_batch_trace_seed_${seed} GrokChildBatchTrace GrokChildBatchTrace.cfg pass PYWALK
              PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault no-persist silent-refuse clear-reason no-sweep malformed cancel-unstarted)
+foreach(fault no-persist silent-refuse clear-reason no-sweep malformed cancel-unstarted finish-any-stop)
     tlc_test(tlc_grok_child_batch_trace_faulty_${fault}_rejected GrokChildBatchTrace GrokChildBatchTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT grok_batch_walk.py DATA GrokChildBatchTraceData SEED 1 STEPS 600
              FAULTY ${fault})
 endforeach()
+# The same batch on the REAL grok binary (drivers/rpc/grok_real_acceptance.py), labels functional and grok_real: the
+# real rpc driver and its parent Grok submit 8 project_shell tasks and every one must finish with its file written, and
+# workers whose served tools omit project_shell must each be refused with "nexus refused", never finished (Johnny,
+# 2026-12-17: two days of workers that did nothing while every fixture test passed; PR #2084). Real model calls on a
+# copy of a signed-in Grok account's login, so never in CI (where no test may skip, .github/ctest.sh): only in a build
+# configured with -DNEXUS_GROK_REAL=ON, on a machine with a grok binary and a signed-in account (exit 77, skipped,
+# without them). About a minute on the Studio.
+option(NEXUS_GROK_REAL "Register grok_real_acceptance: Grok child workers on the real grok binary (real model calls)"
+       OFF)
+if(NEXUS_GROK_REAL AND NOT WIN32)
+    find_program(NEXUS_PYTHON3 python3 REQUIRED)
+    add_test(NAME driver_functional_grok_real_child_batch
+        COMMAND "${NEXUS_PYTHON3}" "${PROJECT_SOURCE_DIR}/drivers/rpc/grok_real_acceptance.py"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/drivers/rpc")
+    set_tests_properties(driver_functional_grok_real_child_batch PROPERTIES LABELS "functional;grok_real"
+        TIMEOUT 2100 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+endif()
 # A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
 # only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
 # "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two
@@ -432,18 +453,20 @@ endforeach()
 # nexus_ssh's jobs (models/SshJob.tla, broker_tools JOB_SCRIPT, job_command, job_reply): a run is a job on the machine
 # that outlives its call, whose exit code comes home on the run or a later wait (Johnny, 2026-12-01: "Comfort is
 # trusting the next minute. I do not, when the minute is a build."). The spec per commit; a reversed witness for the
-# code before it, whose call was the command (attached), and for a cleaner that removes an exit no call brought home;
+# code before it, whose call was the command (attached), for a cleaner that removes an exit no call brought home, and
+# for an out file with no cap (uncapped, re-23a887a4: a job reading its own output filled vision's disk);
 # and the binding, the walk (drivers/rpc/ssh_job_walk.py) running the real script under /bin/sh, each fault shown
 # rejected. Named tlc_ssh_job_ (not tlc_rpc_): the walk's calls given up take real time, so it is a shard of its own
 # (.github/model-shards.txt ssh-job). drivers/rpc/test_git_grant.py SshJobs holds the driver's side to the same.
 tlc_test(tlc_ssh_job_spec SshJob SshJob.cfg pass)
 tlc_test(tlc_ssh_job_witness_attached WSshJobAttached WSshJobAttached.cfg invariant PROPERTY EndsOnlyByItself)
 tlc_test(tlc_ssh_job_witness_prune_exited WSshJobPruneExited WSshJobPruneExited.cfg invariant PROPERTY ExitNeverLost)
+tlc_test(tlc_ssh_job_witness_uncapped WSshJobUncapped WSshJobUncapped.cfg invariant PROPERTY OutBounded)
 foreach(seed 1 2 3)
     tlc_test(tlc_ssh_job_trace_seed_${seed} SshJobTrace SshJobTrace.cfg pass PYWALK
              PYSCRIPT ssh_job_walk.py DATA SshJobTraceData SEED ${seed} STEPS 150)
 endforeach()
-foreach(fault attached prune-exited)
+foreach(fault attached prune-exited uncapped)
     tlc_test(tlc_ssh_job_trace_faulty_${fault}_rejected SshJobTrace SshJobTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT ssh_job_walk.py DATA SshJobTraceData SEED 1 STEPS 150
              FAULTY ${fault})
@@ -476,12 +499,15 @@ tlc_test(tlc_rpc_spawn_slots_trace_faulty_kept_rejected SpawnSlotsTrace SpawnSlo
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped
 # the result of an agent that ended inside the turn (runningonly), a server that opens a turn for every wake
 # (intoturn), one that skips them (nevertaken), the driver before the busy line, which showed a kept host grey
-# (grey), and the server whose wake's turn with friend notes named the wake's results again (repeated); and the
-# binding, the driver's own walk (drivers/rpc/wake_walk.py) over Codex's app server, with each fault shown rejected.
+# (grey), the server whose wake's turn with friend notes named the wake's results again (repeated), the driver that
+# reaped its host at a turn the harness refused alone (refusalreaps) and the server whose recovery of that turn ended
+# the driver keeping the host (recoverends), both before 2026-12-18; and the binding, the driver's own walk
+# (drivers/rpc/wake_walk.py) over Codex's app server, with each fault shown rejected.
 tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass NIGHTLY)
 tlc_test(tlc_rpc_wake_wide RpcWake RpcWakeWide.cfg pass WORKERS 4 NIGHTLY)
 foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKept IntoTurn:invariant:OneTurn
-                NeverTaken:liveness: Grey:invariant:GreyMeansStopped)
+                NeverTaken:liveness: Grey:invariant:GreyMeansStopped RefusalReaps:invariant:ResultsKept
+                RecoverEnds:invariant:ResultsKept)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
@@ -497,13 +523,13 @@ tlc_test(tlc_rpc_wake_witness_repeated WWakeRepeated WWakeRepeated.cfg invariant
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_wake_trace_seed_${seed} RpcWakeTrace RpcWakeTrace.cfg pass PYWALK SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault running-only reap no-busy)
+foreach(fault running-only reap no-busy refusal-reaps recover-ends)
     tlc_test(tlc_rpc_wake_trace_faulty_${fault}_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
              PYWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
-# Seed 3: seed 1 takes no wake with friend notes ready while the driver holds results.
+# Seed 5: seed 1 takes no wake with friend notes ready while the driver holds results.
 tlc_test(tlc_rpc_wake_trace_faulty_repeat-notes_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
-         PYWALK SEED 3 STEPS 600 FAULTY repeat-notes NIGHTLY)
+         PYWALK SEED 5 STEPS 600 FAULTY repeat-notes NIGHTLY)
 # nexus_ask_secret for every rpc harness (models/RpcAskSecret.tla, drivers/rpc/nexus_rpc/secret_tool.py Asker): one
 # ask open, only in an open turn and only once the server said "secrets", numbers minted once, an answer resolving
 # only its own ask, the open ask dropped at a turn's end. The spec per commit and a reversed witness each: a driver
@@ -518,13 +544,14 @@ foreach(witness NoFeature:AskOnlyWithFeature AnyAnswer:AnswerOwnAsk KeptAtEnd:Op
     tlc_test(tlc_rpc_ask_secret_witness_${lower} WAsk${fault} WAsk${fault}.cfg invariant PROPERTY ${property})
 endforeach()
 # The background work the Claude driver reports (models/ClaudeChildAgents.tla: Driver.children, busy): the spec per
-# commit and a wider instance nightly, a reversed witness each for a driver that counts every task, one that ends a
-# run on any run's notification, one that keeps its tasks across a new harness, the driver before busy (grey while a
-# background shell runs or Claude has a result queued), one that counts shells but never says busy and one that ends
-# without stopping its background commands; and the
+# commit and a wider instance nightly, a workflow's agents per commit (75,874 states, 5 s), a reversed witness each
+# for a driver that counts every task, one that ends a run on any run's notification, one that keeps its tasks across a new harness, the driver before busy (grey while a
+# background shell runs or Claude has a result queued), one that counts shells but never says busy, one that ends
+# without stopping its background commands and one that counts a workflow once whatever agents it runs; and the
 # binding, the driver's own walk (test/agents-walk.ts), with each fault shown rejected.
 tlc_test(tlc_claude_child_agents ClaudeChildAgents ClaudeChildAgents.cfg pass NIGHTLY)
 tlc_test(tlc_claude_child_agents_wide ClaudeChildAgents ClaudeChildAgentsWide.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_claude_child_agents_workflow ClaudeChildAgents ClaudeChildAgentsWorkflow.cfg pass)
 tlc_test(tlc_claude_child_agents_witness_all_tasks WClaudeAllTasks WClaudeAllTasks.cfg invariant PROPERTY DriverExact)
 tlc_test(tlc_claude_child_agents_witness_any_run WClaudeAnyRun WClaudeAnyRun.cfg invariant PROPERTY DriverExact)
 tlc_test(tlc_claude_child_agents_witness_no_clear WClaudeNoClear WClaudeNoClear.cfg invariant PROPERTY DriverExact)
@@ -532,6 +559,8 @@ tlc_test(tlc_claude_child_agents_witness_grey_main WClaudeGreyMain WClaudeGreyMa
 tlc_test(tlc_claude_child_agents_witness_no_busy WClaudeNoBusy WClaudeNoBusy.cfg invariant PROPERTY GreyMeansStopped)
 tlc_test(tlc_claude_child_agents_witness_keep_commands WClaudeKeepCommands WClaudeKeepCommands.cfg invariant
          PROPERTY EndStopsCommands)
+tlc_test(tlc_claude_child_agents_witness_flat_workflow WClaudeFlatWorkflow WClaudeFlatWorkflow.cfg invariant
+         PROPERTY ShownExact)
 foreach(seed 1 2 3)
     tlc_test(tlc_claude_child_agents_trace_seed_${seed} ClaudeChildAgentsTrace ClaudeChildAgentsTrace.cfg pass
              AGENTSWALK SEED ${seed} STEPS 600)

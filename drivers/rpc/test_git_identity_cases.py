@@ -12,7 +12,7 @@ from unittest import mock
 import test_driver
 from nexus_rpc.account_runtime import process_env
 from nexus_rpc.codex_account import chat_command
-from nexus_rpc.git_grant import GIT_IDENTITY_VARIABLES, git_identity_env
+from nexus_rpc.git_grant import GIT_IDENTITY_VARIABLES, git_identity_env, no_keychain_env
 from nexus_rpc.project_tools import guarded, shell_command
 
 CORPUS = json.loads((Path(__file__).resolve().parents[2] / "tests" / "driver" / "git_identity_cases.json").read_text())
@@ -87,9 +87,11 @@ class GitIdentityCases(unittest.TestCase):
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_CONFIG", "GIT_AUTHOR", "GIT_COMMITTER"))}
         with mock.patch.dict(os.environ, clean, clear=True):
             command = chat_command("/codex", Path("/h"), "/w", admin=True)
-        self.assertFalse(any(c.startswith("shell_environment_policy") for c in command))
+        # No identity: only what every AI's git gets, no credential helper and no prompt (git_grant.no_keychain_env).
+        setting = next(c for c in command if c.startswith("shell_environment_policy"))
+        self.assertNotIn("GIT_AUTHOR", setting)
         setup = {"path": "/usr/bin", "reads": [], "env": {}}
-        self.assertEqual(guarded(setup, {}), setup)
+        self.assertEqual(guarded(setup, {}), {**setup, "env": no_keychain_env({})})
         self.assertEqual(git_identity_env({**IDENTITY, "GIT_COMMITTER_EMAIL": ""}), {})
         self.assertEqual(git_identity_env({k: v for k, v in IDENTITY.items() if k != "GIT_AUTHOR_NAME"}), {})
 

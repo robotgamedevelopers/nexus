@@ -89,6 +89,13 @@ int main() {
     CHECK(refused("{\"child_stall_ms\": 86400001}", "child_stall_ms"));
     ServerLimits stall;
     CHECK(parseServerLimits("{\"child_stall_ms\": 120000}", stall, why) && stall.childStallMs == 120000);
+    // A turn shown stalled (server/turn_stall.h): 20 minutes and 2 messages shipped; at least a minute and one message.
+    CHECK(shipped.turnStallMs == 20 * 60'000 && shipped.turnStallMessages == 2);
+    CHECK(refused("{\"turn_stall_ms\": 59999}", "turn_stall_ms"));
+    CHECK(refused("{\"turn_stall_messages\": 0}", "turn_stall_messages"));
+    CHECK(refused("{\"turn_stall_messages\": 1001}", "turn_stall_messages"));
+    CHECK(parseServerLimits("{\"turn_stall_ms\": 300000, \"turn_stall_messages\": 1}", stall, why) &&
+          stall.turnStallMs == 300000 && stall.turnStallMessages == 1);
 
     // A change through the policy, read again on an injected clock: the old values until the clock reaches the next read.
     std::string policyText = "{}";

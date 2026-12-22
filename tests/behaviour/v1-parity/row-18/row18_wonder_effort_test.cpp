@@ -160,6 +160,7 @@ void check_instructions(const fs::path& dir) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <fixture-dir>\n", argv[0]);
@@ -175,5 +176,6 @@ int main(int argc, char** argv) {
     check_room(dir);
     check_instructions(dir);
     std::printf("%d passed, %d failed\n", g_passed, g_failed);
+    parity_line("v1_parity_row18", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

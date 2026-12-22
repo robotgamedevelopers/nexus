@@ -28,8 +28,8 @@ struct Shortcut {
     WindowCommand command;
     int argument;
     std::string type{};
-    // Whether a held key's repeats run it again (the window answer's repeating_keys: by default the tab-switching
-    // chords). Otherwise it runs once for each press, and its repeats run nothing.
+    // Whether a held key's repeats run it again (the window answer's repeating_keys: by default none, tab switching
+    // included). Otherwise it runs once for each press, and its repeats run nothing.
     bool repeats = false;
     // Whether it still runs while the session menu is open, closing the menu (the window answer's session_menu_passes:
     // by default new_session, archive_session, help and select_tab). Otherwise the open menu takes its key and does

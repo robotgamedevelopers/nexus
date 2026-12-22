@@ -56,8 +56,8 @@ class OneDefinition(unittest.TestCase):
         claude = "\n".join(path.read_text(encoding="utf-8") for path in sorted(CLAUDE.glob("*.ts")))
         for key in TOOLS:
             self.assertIn(json.dumps(served.tool(key), sort_keys=True), listed, key)
-        for key in set(TOOLS) - {"project_shell", "nexus_health", "nexus_child_batch"}:
-            # project_shell, nexus_health, and nexus_child_batch are rpc-harness tools; Claude has its own tools.
+        for key in set(TOOLS) - {"project_shell", "nexus_health", "nexus_child_batch", "nexus_board"}:
+            # The excluded names are rpc-harness tools; Claude has its own tools.
             self.assertRegex(claude, r"""served\(\s*(?:["']""" + re.escape(key) + r"""["']|kSecretToolName)""", key)
 
     def test_no_driver_hard_codes_a_tool_timeout(self):

@@ -11,7 +11,7 @@ namespace {
 
 constexpr const char* kNames[] = {"working", "turn-ended", "session-broke", "off-duty", "stopped", "credits",
                                   "credits-low", "online", "account", "model", "goal", "compaction", "ai-added",
-                                  "ai-removed", "restart", "delivery", "wake-from-others", "blocked"};
+                                  "ai-removed", "restart", "delivery", "wake-from-others", "blocked", "stalled"};
 static_assert(std::size(kNames) == static_cast<std::size_t>(NoteKind::Count));
 
 const FriendStatus* named(const std::vector<FriendStatus>& all, const std::string& name) {
@@ -20,7 +20,7 @@ const FriendStatus* named(const std::vector<FriendStatus>& all, const std::strin
     return nullptr;
 }
 
-bool running(const FriendStatus& f) { return f.state == "working"; }
+bool running(const FriendStatus& f) { return friendWorking(f); }
 
 // A time as the notes say it, in UTC: "2026-12-05T13:05:12Z".
 std::string utc(std::uint64_t unixMs) { return busSentLine(unixMs).substr(6); }
@@ -96,12 +96,28 @@ std::string outagesLine(const std::vector<FriendEvent>& events, const std::strin
     return line + ".";
 }
 
+// A held line as it is given: a count of children said when it came is said as `who` reads it now (the same friends()
+// reading, FriendNotes::last_), with the count it said and when, when the two differ; never a frozen count given as
+// the present one.
+std::string liveLine(const FriendEvent& e, const FriendStatus* current) {
+    if (!e.children || !current || current->children.size() == *e.children) return flipLine(e);
+    const std::string said = "; " + childrenCountText(*e.children);
+    const auto at = e.line.find(said);
+    if (at == std::string::npos) return flipLine(e);
+    std::string line = e.line;
+    line.replace(at, said.size(), "; " + childrenCountText(current->children.size()) + " now (" +
+                 childrenCountText(*e.children) + " at " + utc(e.at) + ")");
+    return line;
+}
+
 bool heldReady(const FriendNotes::Held& held, std::uint64_t now) {
     return std::any_of(held.events.begin(), held.events.end(), [](const FriendEvent& e) { return e.immediate; }) ||
            now >= held.first + kCoalesceMs;
 }
 
 } // namespace
+
+bool friendWorking(const FriendStatus& f) { return f.state == "working" || f.state == "stalled"; }
 
 std::string displayAiName(std::string_view name) {
     std::string out(name);
@@ -206,11 +222,13 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
         if (!friendDownOrSignedOut(*was) && friendDownOrSignedOut(now)) {
             say(NoteKind::SessionBroke, a, friendUnavailableLine(now));
             out.back().immediate = true;
+            out.back().children = now.children.size();
             out.back().cause = now.offline.empty() ? now.state == "down" ? "driver down" : "signed out" : now.offline;
         }
         if (!was->offDuty && now.offDuty) {
             say(NoteKind::OffDuty, a, friendUnavailableLine(now));
             out.back().immediate = true;
+            out.back().children = now.children.size();
             out.back().cause = "off duty";
         }
         const auto low = std::pair{a, now.account};
@@ -218,6 +236,7 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             if (!zeroTold_.contains(low)) {
                 say(NoteKind::Credits, a, friendUnavailableLine(now));
                 out.back().immediate = true;
+                out.back().children = now.children.size();
             }
             if (now.leastLeft && *now.leastLeft == 0) zeroSaid_.insert(low);
         }
@@ -229,6 +248,7 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
                 displayAiName(a) + " has 0% of its credits left" + (now.account.empty() ? "" : " on " + now.account) +
                     "; " + childrenCountText(now.children.size()) + ".");
             out.back().immediate = true;
+            out.back().children = now.children.size();
         } else if (!now.outOfCredits && ((now.leastLeft && *now.leastLeft > 0) || was->outOfCredits)) {
             zeroSaid_.erase(low);
             zeroTold_.erase(low);
@@ -261,6 +281,7 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::Blocked, a,
                 displayAiName(a) + " is waiting on a prompt; " + childrenCountText(now.children.size()) + ".");
             out.back().immediate = true;
+            out.back().children = now.children.size();
         }
         if (was->blocked && !now.blocked && now.state != "configured") {
             say(NoteKind::Blocked, a, displayAiName(a) + " is past its prompt.");
@@ -272,6 +293,30 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::Compaction, a, a + "'s context was compacted or cleared: it may have lost what it knew.");
         if (now.restartsToday > was->restartsToday)
             say(NoteKind::Restart, a, a + "'s driver was restarted to recover it: its background work may be gone.");
+        // A stalled turn (Hub::setStalled; rough edge re-f0f12c10), to each admin AI alone, at once, and waking it:
+        // the admin is the one that can restart it (nexus_bus_status restart).
+        const bool stalledNow = now.state == "stalled", stalledWas = was->state == "stalled";
+        if (stalledNow != stalledWas)
+            for (const auto& admin : after) {
+                if (admin.name == a ||
+                        std::find(admin.seat.begin(), admin.seat.end(), "admin") == admin.seat.end())
+                    continue;
+                say(NoteKind::Stalled, a, stalledNow && now.stalledHeld
+                    ? displayAiName(a) + " is stalled: its harness has taken in none of the " +
+                          std::to_string(now.unconsumed) + " message(s) written into its running turn since " +
+                          (now.stalledSinceMs ? utc(*now.stalledSinceMs) : std::string("it opened")) + ", though it "
+                          "still works, so it has not read them and they wait for a next turn. "
+                          "nexus_bus_status restart with name " + a + " restarts it as the person's stop does."
+                    : stalledNow
+                    ? displayAiName(a) + " is stalled: its turn has shown no output since " +
+                          (now.stalledSinceMs ? utc(*now.stalledSinceMs) : std::string("it opened")) + ", and " +
+                          std::to_string(now.unconsumed) + " message(s) delivered into it since wait unanswered. "
+                          "nexus_bus_status restart with name " + a + " restarts it as the person's stop does."
+                    : displayAiName(a) + " is no longer stalled (" + (now.state == "working" ? "its turn answers again"
+                                                                     : "now " + now.state) + ").");
+                out.back().only = admin.name;
+                out.back().immediate = true;
+            }
     }
     for (const auto& was : before)
         if (!named(after, was.name)) say(NoteKind::AiRemoved, was.name, was.name + " was removed from this nexus.");
@@ -366,7 +411,7 @@ std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::u
                     continue;
                 }
             }
-            note += "\n- " + flipLine(e);
+            note += "\n- " + liveLine(e, named(last_, e.about));
         }
         notes.push_back(std::move(note));
     }
@@ -400,6 +445,12 @@ std::vector<std::string> FriendNotes::toWake(const std::function<bool(const std:
     std::vector<std::string> out;
     for (const auto& [to, events] : joined_)
         if (!events.empty() && !working(to)) out.push_back(to);
+    // A friend stalled: told to an admin AI that can restart it, which is woken for it as for a new AI.
+    for (const auto& [to, held] : held_)
+        if (std::any_of(held.events.begin(), held.events.end(), [](const FriendEvent& e) {
+                return e.kind == NoteKind::Stalled;
+            }) && !working(to) && std::find(out.begin(), out.end(), to) == out.end())
+            out.push_back(to);
     return out;
 }
 

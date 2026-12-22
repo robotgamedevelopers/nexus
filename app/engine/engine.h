@@ -11,6 +11,8 @@
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
+#include "app/engine/async_jobs.h"
+#include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
@@ -50,6 +52,21 @@ namespace nexus::app::store { class Reader; }
 
 namespace nexus::app::engine {
 
+// The server GUID every install shipped with before per-install server ids existed (row 3.2).
+// EngineConfig keeps it as its default value for source compatibility, but the engine treats it
+// as "no id configured": a first start mints a fresh random id and persists it, later starts
+// read the stored id back, and a state store already holding this value is refused at open.
+inline constexpr std::string_view kBuiltinDefaultServerGuid = "0193a2b4-7c8d-7000-8000-000000000001";
+
+struct AsyncMcpToolPlan {
+    std::uint64_t timeout_ms = 0;
+    std::function<broker::BrokerInfraResult(const std::atomic<bool>& cancel_requested)> work;
+    AsyncJobSpec::CancelFn on_cancel;
+    std::function<void(std::uint64_t job_id)> on_submitted;
+};
+using AsyncMcpToolPlanner = std::function<std::optional<AsyncMcpToolPlan>(
+    const broker::CallerContext& caller, const std::string& tool_name, const broker::JsonValue& arguments)>;
+
 struct EngineConfig {
     std::string state_dir;
     std::string repo_root;
@@ -59,7 +76,9 @@ struct EngineConfig {
     [[nodiscard]] const std::string& game_root() const noexcept {
         return game_dir.empty() ? repo_root : game_dir;
     }
-    std::string server_guid = "0193a2b4-7c8d-7000-8000-000000000001";
+    // Explicit server id for a fresh store. The built-in default (kBuiltinDefaultServerGuid)
+    // means "no id configured": the engine mints a random one at first start instead.
+    std::string server_guid = std::string(kBuiltinDefaultServerGuid);
     std::string build_tag = "v2.0.0";
     // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
@@ -71,9 +90,11 @@ struct EngineConfig {
     drivers::ProcessHost* driver_process_host_override = nullptr;
     // Optional ProcessRunner override for deterministic broker unit tests; nullptr installs broker::HostProcessRunner.
     broker::ProcessRunner* broker_process_runner_override = nullptr;
+    // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
+    // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
+    const std::map<std::string, std::string>* driver_env_override = nullptr;
     // Optional CapabilityChecker for JobManager (jobs.unwalled / jobs.network); nullptr denies privileged jobs.
     jobs::CapabilityChecker* jobs_caps = nullptr;
-    std::string fault_mode;
     jobs::CapabilityChecker* bridge_caps = nullptr;
     jobs::WallEnforcer* jobs_wall = nullptr;
     std::int64_t bridge_deadline_ms = 5000;
@@ -103,6 +124,19 @@ struct EngineConfig {
     // The local L6 host enables roster-backed prompt routing for its paired window.
     bool local_roster_window = false;
     std::string roster_selection_path;
+#if defined(NEXUS_APP_ENGINE_TESTS)
+    // Starlark functions callable over RPC besides the engine's own exported list, as (module, fn) pairs:
+    // compiled only into test builds (NEXUS_APP_TESTS=ON); non-test builds have no extra-export surface.
+    // test_*, _private and walk_* names are never callable even in test builds.
+    std::vector<std::pair<std::string, std::string>> starlark_rpc_exports_extra;
+    // Of those extra exports, the ones treated as sprint verbs for test fixtures exercising sprint_store_cas_tx.
+    std::vector<std::pair<std::string, std::string>> starlark_sprint_verbs_extra;
+#endif
+    // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
+    bool async_jobs_manual_executor = false;
+    AsyncMcpToolPlanner async_mcp_planner;
+    std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
+    const SeatWallBuilder* seat_wall_builder_override = nullptr;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -175,6 +209,10 @@ public:
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] const EngineConfig& config() const noexcept { return cfg_; }
+    // The effective server id of this open engine: the stored id read back, the explicit
+    // EngineConfig id a fresh store was seeded with, or the random id minted at first start.
+    // Empty before open().
+    [[nodiscard]] const std::string& server_guid() const noexcept { return server_guid_; }
     [[nodiscard]] const wall::WallPlan& active_wall_plan() const noexcept { return wall_plan_; }
     [[nodiscard]] std::size_t loaded_starlark_modules() const;
     [[nodiscard]] std::size_t passed_starlark_tests() const;
@@ -204,6 +242,11 @@ public:
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
+    // Row 3.5: tells the person, once, of bus records a commit moved into bus.quarantine (AppBus NoticeAside):
+    // one notice in each admin AI session's transcript, words from scripts/views/bus_notices.star. Runs at open
+    // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
+    // restarts. Returns the sessions told.
+    std::size_t announce_bus_set_aside();
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
@@ -221,6 +264,42 @@ public:
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
     // structured Engine/Starlark commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
+    [[nodiscard]] std::string handle_rpc_async(const std::string& caller_ai, std::string_view request_json,
+                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+
+    using AsyncMcpToolPlan = engine::AsyncMcpToolPlan;
+    using AsyncMcpToolPlanner = engine::AsyncMcpToolPlanner;
+    void set_async_mcp_tool_planner(AsyncMcpToolPlanner planner);
+
+    struct ChildBatchHooks {
+        std::function<bool(const broker::CallerContext&)> visible;
+        std::function<std::optional<broker::BrokerInfraResult>(const broker::CallerContext&, const broker::JsonValue&)> tool;
+        std::function<bool(const broker::CallerContext&, const broker::JsonValue&, std::uint64_t, AsyncJobSpec::CancelFn&)> wait;
+    };
+    void set_child_batch_hooks(ChildBatchHooks hooks);
+    bool complete_child_batch_wait(std::uint64_t job_id, const broker::BrokerInfraResult& result);
+    [[nodiscard]] std::size_t pending_batch_wait_count() const;
+
+    [[nodiscard]] std::shared_ptr<AsyncJobCoordinator> shared_async_jobs() const;
+    AsyncJobCoordinator& async_jobs() noexcept { return *async_jobs_; }
+    const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
+    WalledProcessRunner* walled_runner() noexcept { return walled_runner_.get(); }
+    const WalledProcessRunner* walled_runner() const noexcept { return walled_runner_.get(); }
+    AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
+    AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
+    bool bind_async_connection_session(AsyncConnectionTag conn,
+                                       std::string ai_name,
+                                       std::string session_id);
+    void on_async_connection_closed(std::uint64_t connection_id);
+    void stop_ai_async_jobs(std::string_view ai_name);
+    void resume_ai_async_jobs(std::string_view ai_name);
+    std::size_t check_async_deadlines();
+    std::size_t drain_async_completions();
+    void wait_for_async_wakeup(int timeout_ms);
+    [[nodiscard]] std::size_t running_async_job_count() const;
+    [[nodiscard]] bool has_active_async_work() const;
+    [[nodiscard]] bool has_pending_async_completions() const;
+    [[nodiscard]] std::string async_drain_refusal() const;
 
     // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
     // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
@@ -240,12 +319,20 @@ public:
 
     // Credential issued for one seat at driver spawn. Presenting it authenticates that
     // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
+    [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
+
     [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
     [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
+    [[nodiscard]] std::string handle_driver_rpc_async(std::string_view credential, std::string_view request_json,
+                                                      AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    // The drain core asks for (swap row 3.10): the one entry the L6 drain handler ("nexus.runtime.drain") and the tests
+    // call. Async jobs in flight refuse it first (async_drain_refusal), then save_handover decides. A refusal is
+    // Code::busy and the build serves on; an answer is the handover payload.
+    [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
@@ -266,6 +353,7 @@ private:
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,
+        const starlark::CapabilityHost::CallContext& call_ctx,
         std::string& out_json,
         bool& handled);
 
@@ -274,7 +362,9 @@ private:
 
     EngineConfig cfg_;
     bool open_ = false;
-    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json);
+    std::string server_guid_;
+    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
+                                               AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -319,6 +409,7 @@ private:
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
+    bool set_aside_words_missing_ = false;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
@@ -334,6 +425,22 @@ private:
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
     std::unique_ptr<broker::ProcessRunner> broker_process_runner_;
     std::unique_ptr<broker::McpServer> broker_;
+    mutable std::mutex async_jobs_ptr_mu_;
+    std::shared_ptr<AsyncJobCoordinator> async_jobs_;
+    std::unique_ptr<WalledProcessRunner> walled_runner_;
+    AsyncConnectionTag default_async_conn_;
+    AsyncConnectionTag active_async_conn_;
+    AsyncMcpToolPlanner async_mcp_planner_;
+    ChildBatchHooks child_batch_hooks_;
+    mutable std::mutex pending_batch_mu_;
+    std::map<std::uint64_t, std::shared_ptr<broker::BrokerInfraResult>> pending_batch_results_;
+    struct BoundConnectionSession {
+        std::uint64_t generation = 0;
+        std::string ai_name;
+        std::string session_id;
+    };
+    mutable std::mutex async_conn_sessions_mu_;
+    std::map<std::uint64_t, BoundConnectionSession> async_conn_sessions_;
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
@@ -346,7 +453,10 @@ private:
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
-    std::string rpc_caller_;
+    [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
+    [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
+                                              const std::string& fn, std::string& args_json,
+                                              bool& out_is_extra, std::string& why) const;
 };
 
 class ComposerCheckpoint;
@@ -365,6 +475,10 @@ public:
                                              bool await_handover = false);
     [[nodiscard]] std::string starlark_last_error() const;
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
+    // Calls a function of the window's game (its loaded Starlark, with the window's capabilities). It does not
+    // reload the game first: reload_starlark_if_changed does that.
+    [[nodiscard]] starlark::CallResult call_view(const std::string& module, const std::string& fn,
+                                                 const std::string& args_json = "[]") const;
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
@@ -394,6 +508,11 @@ public:
 
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
+
+    // Test hook: checkpoint the composers and wait for the checkpoint thread's write. The window sends a command
+    // only once its checkpoint holds it (tick_window_sync, allow_checkpointed_commands), so a test that submits
+    // and then pumps a fixed number of rounds waits on this instead of on how fast those rounds run.
+    [[nodiscard]] core::platform::Status flush_composer_checkpoint_for_test() { return flush_composer_checkpoint(); }
 
 private:
     void checkpoint_roster_selection();

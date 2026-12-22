@@ -9,12 +9,16 @@
 // tool's listing, each call's text and isError, and the two files a change writes in the client home
 // ($HOME/.nexus/client/ui-layer.json and ui-layer-history.jsonl). v2 stores those same texts in the layer records.
 // app_ui_tool_test separately checks intentional v2 differences. See README.md beside this test.
+// Deliberate v2 differences are overrides.json beside the fixture, read by
+// tests/behaviour/v1-parity/common/overrides.h. v1_parity_ui applies each patch and prints the reason.
+// cases.json stays the generator's record.
 //
 // Placeholders in the fixture: {AI} is the caller the server binds (never an argument), {HOST} this machine's
 // gethostname(2), {DIR} the store location, {TIME} any UTC time YYYY-MM-DDTHH:MM:SSZ.
 //
 // No network, no clock read by the test, no secrets: synthetic names only (the AI "quill", the person "sam").
 #include "app/broker/json.h"
+#include "tests/behaviour/v1-parity/common/overrides.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/ui_tool.h"
 #include "starlark.h"
@@ -145,6 +149,7 @@ std::string shorten(const std::string& s) {
     return s.size() <= 600 ? s : s.substr(0, 600) + "... (" + std::to_string(s.size()) + " bytes)";
 }
 
+
 struct Run {
     McpServer& server;
     CallerContext caller;
@@ -272,6 +277,7 @@ struct Run {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string fixture = argc > 1 ? argv[1] : NEXUS_V1_PARITY_UI_FIXTURE;
     bool exists = false;
@@ -281,6 +287,32 @@ int main(int argc, char** argv) {
     if (!exists || !parse_json(text, cases, why, false, 16u * 1024u * 1024u) || !cases.is_object()) {
         std::fprintf(stderr, "cannot read the fixture %s: %s\n", fixture.c_str(), exists ? why.c_str() : "no such file");
         return 2;
+    }
+
+    JsonValue bag = JsonValue::make_array();
+    JsonValue* tools = cases.mutable_find("tools_list");
+    JsonValue* steps = cases.mutable_find("steps");
+    const bool had_tools = tools != nullptr && tools->is_object();
+    if (had_tools) bag.array_val.push_back(std::move(*tools));
+    if (steps != nullptr && steps->is_array()) {
+        for (JsonValue& step : steps->array_val) bag.array_val.push_back(std::move(step));
+        steps->array_val.clear();
+    }
+    std::string ov_err;
+    int named = 0;
+    const fs::path overrides_path = fs::path(fixture).parent_path() / "overrides.json";
+    if (!nexus::v1_parity::apply_case_overrides(bag, overrides_path, "v1_parity_ui", ov_err, named)) {
+        std::fprintf(stderr, "%s\n", ov_err.c_str());
+        return 2;
+    }
+    std::size_t at = 0;
+    if (had_tools) {
+        *tools = std::move(bag.array_val[at]);
+        ++at;
+    }
+    if (steps != nullptr) {
+        steps->array_val.clear();
+        for (; at < bag.array_val.size(); ++at) steps->array_val.push_back(std::move(bag.array_val[at]));
     }
 
 #if !defined(_WIN32)
@@ -357,6 +389,7 @@ int main(int argc, char** argv) {
     run.step(locked_undo);
 
     const int total = run.pass + run.fail;
-    std::printf("v1 parity nexus_ui: %d of %d v1 cases pass\n", run.pass, total);
+    std::printf("v1_parity_ui: %d cases, %d named differences, %d failed\n", total, named, run.fail);
+    parity_line("v1_parity_ui", run.pass, run.fail);
     return run.fail == 0 && total > 0 ? 0 : 1;
 }

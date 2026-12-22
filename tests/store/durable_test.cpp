@@ -1539,6 +1539,29 @@ void test_friend_notes() {
             CHECK(credsNow.size() == 1 &&
                   credsNow[0].find("Emma offline for credits; zero children running") != std::string::npos);
             immediate.given("stella", t);
+            // The count a held line says is the one `who` reads when the note is given, never one frozen when it came
+            // (2026-12-19: "Emma offline for credits; 48 children running" given after her children had ended, while
+            // `who emma` said 0): the count it came with is said beside it, with when.
+            {
+                FriendNotes frozen;
+                auto kid = ai("emma", "working"), rest = ai("stella", "idle");
+                std::uint64_t u = 7'000'000;
+                kid.children.assign(48, "worker");
+                frozen.observe(u, {kid, rest}, {}, {});
+                kid.outOfCredits = true;
+                frozen.observe(u += 1000, {kid, rest}, {}, {});
+                const auto atOut = frozen.ready("stella", u);
+                CHECK(atOut.size() == 1 &&
+                      atOut[0].find("Emma offline for credits; 48 children running, on") != std::string::npos);
+                kid.children.clear();   // its driver ends, and its children with it, before the note is given
+                kid.state = "idle";
+                frozen.observe(u += 4 * 60'000, {kid, rest}, {}, {});
+                const auto given = frozen.ready("stella", u);
+                CHECK(given.size() == 1 &&
+                      given[0].find("Emma offline for credits; zero children running now (48 children running at "
+                                    "1970-01-01T01:56:41Z), on a@example.com") != std::string::npos);
+                CHECK(given[0].find("; 48 children running,") == std::string::npos);
+            }
             // Recover and check 0% credits and blocked prompts also push at 0 ms coalesce.
             emma.outOfCredits = false;
             emma.resetAt = 0;
@@ -1710,7 +1733,7 @@ void test_friend_notes_hub() {
         CHECK(has(hub.busStatus(bo, "notify off human"),
                   "No kind named \"human\". The kinds: working, turn-ended, session-broke, off-duty, stopped, credits, "
                   "credits-low, online, account, model, goal, compaction, ai-added, ai-removed, restart, delivery, "
-                  "wake-from-others, blocked."));
+                  "wake-from-others, blocked, stalled."));
     }
     {
         server::DurableStore ds;
@@ -1992,6 +2015,12 @@ void test_native_bus_held() {
         driver.credits = true;
         CHECK(!hub.deliverHeld() && driver.given.empty());
         CHECK(has(hub.busDelivery(1, first), "out of credits until its reset time"));
+        // Command-W must work at the credit limit with two messages waiting. Reloading keeps both.
+        CHECK(hub.apply(create(1, "bo", bo), &why, "controls"));
+        CHECK(hub.apply(act(2, ActionKind::Close, bo, "archive"), &why, "controls"));
+        CHECK(!hub.state().find(bo) && !hub.deliverHeld());
+        CHECK(hub.apply(act(3, ActionKind::Load, bo), &why, "controls"));
+        CHECK(!hub.deliverHeld() && driver.given.empty());
         driver.credits = false;
         clock += 1000;
         // It can take them now: both go, oldest first, each once.
@@ -2000,6 +2029,16 @@ void test_native_bus_held() {
               has(driver.given[1], "(id " + second + ")"));
         CHECK(!hub.deliverHeld() && driver.given.size() == 2);
         CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn.");
+        // Given for the next turn while bo's running turn holds what its harness has not taken in (rough edge
+        // re-ad3be78a: Emma's turn held 64, so the rest waited for a turn her sub-agents kept from ending): said so.
+        hub.setHeldOf([](SessionId) {
+            return std::vector<std::pair<std::string, std::optional<std::uint64_t>>>{
+                {"Nexus message from cy (id nx-9-" + std::string(32, 'e') + ")\nolder", 49 * 60'000ull}};
+        });
+        CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn. "
+              "bo's running turn holds 1 message(s) its harness has not taken in (the oldest held for 49 min), so this "
+              "one waits for that turn to end, however long its work runs.");
+        hub.setHeldOf({});
         clock += 1000;
         hub.busWakeFailed(bo, {driver.given[0]});
         CHECK(hub.busDelivery(1, first) == "QUEUED at 2025-12-01T12:03:09Z: given to bo's driver, for its next turn. "
@@ -2009,6 +2048,28 @@ void test_native_bus_held() {
         CHECK(hub.busWritten(bo, {first, second}));
         CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
         CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        // Written into bo's running turn, but its driver still holds it, the harness not having taken it in (rough
+        // edge re-ad3be78a: Emma's harness took in nothing after 20:44:00Z while 64 receipts said DELIVERED): WRITTEN,
+        // not read yet. The one it did take in stays DELIVERED; once the harness takes the first in, so is it.
+        const std::string firstText = driver.given[0];
+        std::uint64_t heldFor = 25 * 60'000ull;
+        hub.setHeldOf([&](SessionId id) {
+            std::vector<std::pair<std::string, std::optional<std::uint64_t>>> out;
+            if (id == bo && heldFor != 0) {
+                out.emplace_back(firstText, heldFor);
+                out.emplace_back("Nexus message from cy (id nx-9-" + std::string(32, 'e') + ")\nlater", std::nullopt);
+            }
+            return out;
+        });
+        CHECK(hub.busDelivery(1, first) == "WRITTEN at 2025-12-01T12:03:11Z into bo's running turn, but bo's harness "
+              "has not taken it in (held by its driver for 25 min, 2 message(s) so held), so bo has not read it. It "
+              "goes in when the harness takes input again, or first in bo's next turn. There is no need to send it "
+              "again.");
+        CHECK(hub.busStatus(1, "delivery " + first) == hub.busDelivery(1, first));
+        CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        heldFor = 0;
+        CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
+        hub.setHeldOf({});
         // The sender asks by the status query; an id it did not send is answered so, in words.
         CHECK(hub.busStatus(1, "delivery " + second) == hub.busDelivery(1, second));
         CHECK(hub.busStatus(1, "delivery nx-1-" + std::string(32, 'f')) ==
@@ -2753,7 +2814,7 @@ Action closeOf(std::uint64_t num, SessionId id) {
 // Closing a session (models/SessionLife.tla): it leaves the state and frees its place under the limit; the store keeps
 // it and its transcript, across a restart and a compaction, with nothing of the server's own written into it (the close
 // is told in the server log: AGENTS.md "The server writes nothing of its own into a conversation"); its id is never minted
-// again; it takes no action after; and a session the AI works in, or with prompts waiting, is not closed.
+// again; it takes no action after, even with prompts waiting when it closed.
 void test_close() {
     store::MemFs fs;
     store::StoreOptions options;
@@ -2773,12 +2834,10 @@ void test_close() {
         CHECK(!hub.apply(create(3, "bo", 0), &why, "w"));
         CHECK(why.find("its limit") != std::string::npos && ds.size() == 2);
         CHECK(hub.apply(act(4, ActionKind::Send, 1, "hello"), &why, "w"));
-        // A queued prompt waits in session 2: it is not closed, and says why in its transcript.
-        CHECK(hub.apply(act(5, ActionKind::Queue, 2, "later"), &why, "w"));
-        CHECK(!hub.apply(closeOf(6, 2), &why, "w"));
-        CHECK(why.find("was not closed") != std::string::npos);
-        CHECK(ds.size() == 2 && !ds.closed(2) && hub.state().find(2) != nullptr);
-        // Session 1 is idle: it closes, leaves the state, and its place is free.
+        // Both queued work and an open turn yield to close.
+        CHECK(hub.apply(act(5, ActionKind::Queue, 1, "later"), &why, "w"));
+        CHECK(hub.setActivity(1, Activity::Working));
+        CHECK(hub.apply(act(6, ActionKind::Queue, 1, "more"), &why, "w"));
         CHECK(hub.apply(closeOf(7, 1), &why, "w"));
         CHECK(ds.size() == 1 && ds.closed(1) && ds.find(1) == nullptr);
         CHECK((logged == std::vector<std::string>{
@@ -3061,8 +3120,7 @@ void test_close_batch() {
 }
 
 // Several sessions of one AI (AGENTS.md "Sessions"): messages go to the AI's first session, and the second is told so;
-// a wake an AI sets for itself comes back to the session it was set in while that is open; a session holding messages
-// is not closed (they would have nowhere to go), and is once they went.
+// a wake an AI sets for itself comes back to the session it was set in while that is open; a final close moves held messages to the next inbox.
 void test_several_sessions() {
     class Driver final : public Responder {
     public:
@@ -3104,24 +3162,25 @@ void test_several_sessions() {
     CHECK(hub.wakeSession("bo", 0) == 2);
     CHECK(hub.wakeSession("bo", 1) == 2);
     CHECK(hub.wakeSession("bo", 99) == 2);
-    // A message held for bo's first session (bo off duty) keeps it from being closed; bo's second closes.
+    // Held mail survives an archive and reload, then follows a final close to the remaining inbox.
     Hub::LedgerAsk off;
     off.action = "duty";
     off.state = "off";
     CHECK(!hub.ledgerAsk(2, off, why).empty() && why.empty());
     const auto held = hub.sendBus(1, std::string(32, 'a'), "bo", "Review", "Please review.", {}, why);
     CHECK(!held.empty() && why.empty() && driver.given.empty());
-    CHECK(!hub.apply(closeOf(4, 2), &why, "w") && has(why, "held for it"));
-    CHECK(hub.state().find(2) != nullptr);
-    CHECK(hub.apply(closeOf(5, 3), &why, "w") && hub.state().find(3) == nullptr);
-    // Back on duty, the message goes to session 2, and then it closes.
+    CHECK(hub.apply(act(4, ActionKind::Close, 2, "archive"), &why, "w"));
+    CHECK(!hub.state().find(2) && !hub.deliverHeld());
+    CHECK(hub.apply(act(5, ActionKind::Load, 2), &why, "w"));
+    CHECK(hub.apply(closeOf(6, 2), &why, "w") && !hub.state().find(2));
     Hub::LedgerAsk on;
     on.action = "duty";
     on.state = "on";
-    CHECK(!hub.ledgerAsk(2, on, why).empty());
+    CHECK(!hub.ledgerAsk(3, on, why).empty());
     CHECK(hub.deliverHeld());
-    CHECK(driver.given.size() == 1 && driver.given[0].first == 2 && has(driver.given[0].second, "Please review."));
-    CHECK(hub.apply(closeOf(6, 2), &why, "w"));
+    CHECK(driver.given.size() == 1 && driver.given[0].first == 3 && has(driver.given[0].second, "Please review."));
+    CHECK(!hub.deliverHeld());
+    CHECK(hub.apply(closeOf(7, 3), &why, "w"));
     // A closed session is no wake's target.
     CHECK(hub.wakeSession("bo", 3) == 0);
 }

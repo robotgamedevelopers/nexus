@@ -64,54 +64,6 @@ bool valid_secret_name(std::string_view s) {
     return s.find("..") == std::string_view::npos && s.rfind("NEXUS_BROKER_", 0) != 0;
 }
 
-bool decode_next_utf8(std::string_view s, std::size_t& i, std::uint32_t& out_cp) {
-    const unsigned char b = static_cast<unsigned char>(s[i]);
-    const std::size_t len = (b < 0x80u) ? 1 : ((b & 0xE0u) == 0xC0u) ? 2 : ((b & 0xF0u) == 0xE0u) ? 3 : ((b & 0xF8u) == 0xF0u) ? 4 : 0;
-    if (len == 0 || i + len > s.size()) return false;
-    std::uint32_t cp = (len == 1) ? b : (b & (0x7Fu >> len));
-    for (std::size_t j = 1; j < len; ++j) {
-        const unsigned char c = static_cast<unsigned char>(s[i + j]);
-        if ((c & 0xC0u) != 0x80u) return false;
-        cp = (cp << 6) | (c & 0x3Fu);
-    }
-    if ((len == 2 && cp < 0x80u) || (len == 3 && cp < 0x800u) || (len == 4 && cp < 0x10000u) ||
-        (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu) return false;
-    i += len;
-    out_cp = cp;
-    return true;
-}
-
-bool is_bidi_or_ctrl(std::uint32_t cp) {
-    return cp < 0x20u || cp == 0x7Fu || (cp >= 0x80u && cp <= 0x9Fu) || cp == 0x061Cu ||
-           (cp >= 0x200Bu && cp <= 0x200Fu) || (cp >= 0x202Au && cp <= 0x202Eu) ||
-           (cp >= 0x2066u && cp <= 0x2069u) || cp == 0xFEFFu;
-}
-
-bool valid_session_name(std::string_view name, std::string& why) {
-    if (name.empty() || name.size() > 64) { why = "refused: session name must be 1..64 bytes"; return false; }
-    if (name.front() == ' ' || name.back() == ' ') { why = "refused: session name cannot have leading or trailing space"; return false; }
-    for (std::size_t i = 0; i < name.size();) {
-        std::uint32_t cp = 0;
-        if (!decode_next_utf8(name, i, cp)) { why = "refused: session name must be valid UTF-8"; return false; }
-        if (is_bidi_or_ctrl(cp)) { why = "refused: session name cannot contain control or BiDi characters"; return false; }
-        if (cp >= 'A' && cp <= 'Z') { why = "refused: session name must be lowercase"; return false; }
-    }
-    return true;
-}
-
-bool valid_session_brief(std::string_view brief, std::string& why) {
-    if (brief.empty() || brief.size() > 256u * 1024u) { why = "refused: brief must be non-empty and <= 256 KiB"; return false; }
-    bool has_non_ws = false;
-    for (std::size_t i = 0; i < brief.size();) {
-        std::uint32_t cp = 0;
-        if (!decode_next_utf8(brief, i, cp)) { why = "refused: brief must be valid UTF-8"; return false; }
-        if (cp == 0u) { why = "refused: brief cannot contain NUL bytes"; return false; }
-        if (cp > ' ') has_non_ws = true;
-    }
-    if (!has_non_ws) { why = "refused: brief must not be whitespace-only"; return false; }
-    return true;
-}
-
 bool valid_ssh_name(std::string_view s) {
     if (s.empty() || s.size() > 128 || !std::isalnum(static_cast<unsigned char>(s.front()))) return false;
     for (const unsigned char c : s) if (!std::isalnum(c) && c != '.' && c != '_' && c != '-') return false;
@@ -1125,44 +1077,52 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
                              dec.capability, target, action, dec.domain, {}};
 }
 
-BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonValue& args,
-                                      const PolicyEvaluator& policy, SessionManagerHost* session_host) {
-    static const std::set<std::string_view> allowed = {"name", "brief"};
-    static const std::set<std::string_view> spoof = {
-        "ai", "account", "owner", "session_id", "is_admin", "admin", "is_child", "focus_steal", "auto_close_on_turn_end",
-    };
-    std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("open", "", "session.open", caller.access_domain(), {}, why);
-    std::string name, brief;
-    if (!args.get_string("name", name) || !valid_session_name(name, why)) {
-        return make_refusal("open", name, "session.open", caller.access_domain(), {}, why.empty() ? "refused: name string is required" : why);
-    }
-    if (!args.get_string("brief", brief) || !valid_session_brief(brief, why)) {
-        return make_refusal("open", name, "session.open", caller.access_domain(), {}, why.empty() ? "refused: brief string is required" : why);
-    }
-    PolicyQuery pq{caller, "nexus_session_open", "open", name, true, args};
-    const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) return make_refusal("open", name, dec.capability, dec.domain, dec.key_names, dec.reason);
-    if (session_host == nullptr) return make_refusal("open", name, dec.capability, dec.domain, {}, "refused: session manager host unavailable");
-
-    SessionOpenRequest req;
-    req.ai = caller.ai_name;
-    req.account = caller.bound_account();
-    req.parent_session_id = caller.session_id;
-    req.name = name;
-    req.brief = brief;
-    req.focus_steal = false;
-    req.auto_close_on_turn_end = false;
-    const SessionOpenResult res = session_host->open_secondary_session(req);
-    if (!res.ok) {
-        return BrokerInfraResult{false, res.refused, "refused: " + (res.error.empty() ? "session open failed" : res.error),
-                                 dec.capability, name, "open", dec.domain, {}};
-    }
-    return make_ok("open", res.session_id, dec.capability, dec.domain, {},
-                   "Opened secondary session '" + name + "' (" + res.session_id + ") for " + caller.ai_name);
-}
-
 namespace {
+
+// origin/main tools/config/call.go answers an inventory of a catalog with no machine before it
+// builds rows. No state.json is that empty store. A store this broker will not read is left to the helper.
+bool local_catalog_has_no_machines(const std::string& server_dir) {
+#if defined(_WIN32)
+    (void)server_dir;
+    return false;
+#else
+    // Same checks as tool_grants_allow. A symlink, the wrong owner, a loose mode or another link is not an
+    // empty catalog. Only a missing state.json (ENOENT) is the empty store. Any other error fails closed.
+    const std::string path = server_dir + "/fleet-config/state.json";
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0077) != 0 || st.st_uid != ::geteuid() ||
+        st.st_nlink != 1 || st.st_size < 0 ||
+        static_cast<unsigned long long>(st.st_size) > 1024ull * 1024ull) {
+        ::close(fd);
+        return false;
+    }
+    std::string raw(static_cast<std::size_t>(st.st_size), '\0');
+    std::size_t got = 0;
+    while (got < raw.size()) {
+        const ssize_t n = ::read(fd, raw.data() + got, raw.size() - got);
+        if (n < 0) {
+            ::close(fd);
+            return false;
+        }
+        if (n == 0) break;
+        got += static_cast<std::size_t>(n);
+    }
+    ::close(fd);
+    if (got != raw.size()) return false;
+    JsonValue doc;
+    std::string why;
+    if (!parse_json(raw, doc, why) || !doc.is_object()) return false;
+    const JsonValue* rows = doc.find("Rows");
+    if (rows == nullptr || rows->is_null()) return true;
+    if (!rows->is_object()) return false;
+    const JsonValue* machines = rows->find("machine");
+    if (machines == nullptr || machines->is_null()) return true;
+    if (!machines->is_object()) return false;
+    return machines->object_val.empty();
+#endif
+}
 
 BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonValue& args,
                                       const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
@@ -1179,8 +1139,18 @@ BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonVal
     const std::string why = validate_config_request(args, action, grant);
     if (!why.empty()) return refuse(why);
     const bool writes = !grant.empty();
+    const bool server_ok = !dir.server_dir.empty() && dir.server_dir.front() == '/' && !has_ctrl_or_nul(dir.server_dir);
+    // origin/main tools/config/call.go decides a missing config.* grant before it opens the store, and an
+    // inventory of a catalog with no machine before it builds rows. Those answers do not need the helper binary.
+    // A missing binary must not hide them, and must not send the call on to the fleet registry.
+    if (writes && server_ok && !tool_grants_allow(dir.server_dir + "/tool-grants", caller.ai_name, grant)) {
+        return refuse(capability_refusal(dir.server_dir + "/tool-grants", caller.ai_name, grant));
+    }
     if (dir.config_sidecar.empty()) {
-        // A missing local catalog must never redirect a structured write to the fleet registry.
+        if (!writes && action == "inventory" && server_ok && local_catalog_has_no_machines(dir.server_dir)) {
+            return refuse("nexus's own records hold no machines, so nexus_config has no inventory to give; the fleet's inventory is the registry's: nexus_registry [\"inventory\"] (a summary), [\"inventory\", \"--host\", <name>] or [\"inventory\", \"--list\"]");
+        }
+        // A missing local catalog must never redirect a structured call to the fleet registry.
         return refuse("nexus_config: local config helper is not configured");
     }
     if (dir.server_dir.empty() || dir.server_dir.front() != '/' || has_ctrl_or_nul(dir.server_dir) ||
@@ -1188,7 +1158,7 @@ BrokerInfraResult handle_local_config(const CallerContext& caller, const JsonVal
         return refuse("nexus_config: missing server binding");
     }
     if (writes && !tool_grants_allow(dir.server_dir + "/tool-grants", caller.ai_name, grant)) {
-        return refuse(capability_refusal({}, caller.ai_name, grant));
+        return refuse(capability_refusal(dir.server_dir + "/tool-grants", caller.ai_name, grant));
     }
     const PolicyQuery query{caller, tool, action, helper, writes, args};
     const PolicyDecision dec = policy.evaluate(query);
@@ -1221,7 +1191,7 @@ BrokerInfraResult handle_nova_config(const CallerContext& caller, std::string_vi
     const GrantCheck granted = [&](const std::string& ai, const std::string& cap) {
         return tool_grants_allow(grants_path, ai, cap);
     };
-    const NovaConfigPlan plan = plan_registry_call(caller, args, granted, {}, inherited_env);
+    const NovaConfigPlan plan = plan_registry_call(caller, args, granted, grants_path, inherited_env);
     const std::string bin_name = "nova-config";
     if (!plan.ok) {
         return make_refusal(plan.action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},

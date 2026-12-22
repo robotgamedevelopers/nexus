@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,7 @@ int main(int argc, char** argv) {
         if (!reset_fault && args.faulty == "deliverwhileoff") eng->set_fault_for_test(BusFault::DeliverWhileOff);
         if (!reset_fault && args.faulty == "stackscheduled") eng->set_fault_for_test(BusFault::StackScheduled);
         if (!reset_fault && args.faulty == "migratedrop") eng->set_fault_for_test(BusFault::MigrateDrop);
+        if (!reset_fault && args.faulty == "skipnotice") eng->set_fault_for_test(BusFault::SkipAsideNotice);
         return eng;
     };
 
@@ -105,6 +107,15 @@ int main(int argc, char** argv) {
     std::vector<std::string> note_names = {"n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"};
     std::map<std::string, std::string> real_note_id;
 
+    // Set aside (AppBus SetAside, NoticeAside, Revive): the message whose record is set aside now, its own bytes
+    // (what a build that can read it restores), and the ids whose move the engine's notice step was told of.
+    std::string aside_id;
+    std::string aside_bytes;
+    int aside_index = 0;
+    int asides_done = 0;
+    int revives_done = 0;
+    std::set<std::string> told_ids;
+
     std::vector<std::string> records;
     auto snapshot_rec = [&](std::string op, bool obs, int sess = 0, std::vector<int> msgs = {},
                             std::string ai = "a", std::string duty_val = "on",
@@ -118,8 +129,18 @@ int main(int argc, char** argv) {
             for (const auto& m : st.messages) {
                 if (m.id == mid) return stage_str(m.stage);
             }
+            for (const auto& q : st.quarantined) {
+                if (q.kind == "msg" && q.key == mid) return "set_aside";
+            }
             return "lost";
         };
+        // Set-aside messages are still sent messages (AppBus msgCount counts them), kept under bus.quarantine.
+        std::size_t aside = 0, told = 0;
+        for (const auto& q : st.quarantined) {
+            if (q.kind != "msg") continue;
+            ++aside;
+            if (told_ids.count(q.key) != 0) ++told;
+        }
         const Duty da = st.presences.count("a") ? st.presences.at("a").duty : Duty::On;
         const Duty db = st.presences.count("b") ? st.presences.at("b").duty : Duty::On;
         std::size_t sa = 0, sb = 0;
@@ -140,25 +161,59 @@ int main(int argc, char** argv) {
             }
         }
         const std::string rep_stage = msgs.empty() ? "unused" : find_msg_stage(msgs.front());
-        char buf[768];
+        char buf[2048];
         std::snprintf(buf, sizeof(buf),
                       "[op |-> \"%s\", observed |-> %s, sess |-> %d, msgs |-> %s, ai |-> \"%s\", "
                       "duty |-> \"%s\", key |-> \"%s\", note |-> \"%s\", "
                       "msg_count |-> %zu, msg_stage |-> \"%s\", duty_a |-> \"%s\", duty_b |-> \"%s\", "
                       "turn_1 |-> %s, turn_2 |-> %s, sched_a |-> %zu, sched_b |-> %zu, takers |-> %zu, "
-                      "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s, legacy_blob |-> %s]",
+                      "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s, legacy_blob |-> %s, aside |-> %zu, told |-> %zu]",
                       op.c_str(), walk::boolean(obs).c_str(), sess, set_literal(msgs).c_str(), ai.c_str(),
                       duty_val.c_str(), key_val.c_str(), note_val.c_str(),
-                      st.messages.size(), rep_stage.c_str(),
+                      st.messages.size() + aside, rep_stage.c_str(),
                       duty_str(da), duty_str(db),
                       walk::boolean(turn_open[1]).c_str(), walk::boolean(turn_open[2]).c_str(),
                       sa, sb, takers, tab, walk::boolean(arch3).c_str(), walk::boolean(arch4).c_str(),
-                      walk::boolean(store.has_legacy_blob()).c_str());
+                      walk::boolean(store.has_legacy_blob()).c_str(), aside, told);
         records.emplace_back(buf);
     };
 
+    // A dispatch that answers ok and takes nothing is right for one reason only: the session still holds a batch
+    // taken and not yet confirmed, and the engine keeps the next batch behind it (dispatch_session: "Keep each
+    // session's next batch behind its unconfirmed batch"; bus_test's "FIFO newer batch waits behind pending
+    // delivery"). The engine then asks the sink nothing, so there is no dispatch, delivery or wake failure to
+    // record. Any other dispatch that takes nothing, or takes another number of messages than the walk is about to
+    // name (a hold, a skipped timer, a dispatch that has stopped taking), ends the walk here, by name: Matches
+    // reads only the stages of the messages a record names, so a walk that silently recorded no dispatch would
+    // still pass. `before` is the snapshot the step chose its messages from.
+    enum class Took { Batch, NothingBehindUnconfirmed, Wrong };
+    auto dispatch_took = [&](const BusState& before, std::uint64_t sid, const DispatchReport& dr,
+                             std::size_t named) -> Took {
+        if (dr.attempted_messages == named) return Took::Batch;
+        std::size_t queued = 0, failed = 0, pending = 0, held = 0;
+        for (const auto& m : before.messages) {
+            if (m.to_session != sid) continue;
+            if (m.stage == MessageStage::Queued) ++queued;
+            if (m.stage == MessageStage::WakeFailed) ++failed;
+            if (m.stage == MessageStage::TakenPending) ++pending;
+            if (m.stage == MessageStage::Held) ++held;
+        }
+        if (dr.attempted_messages == 0 && dr.status.ok && pending > 0) return Took::NothingBehindUnconfirmed;
+        const std::string owner = (sid == s1) ? "a" : "b";
+        const Duty d = before.presences.count(owner) ? before.presences.at(owner).duty : Duty::On;
+        std::fprintf(stderr,
+                     "app_bus_walk: seed %u: dispatch of session %llu took %zu of the %zu messages the walk named "
+                     "(status %s %s), and no unconfirmed batch explains it: the session held %zu queued, %zu "
+                     "wake_failed, %zu pending, %zu held; duty %s, turn %s\n",
+                     static_cast<unsigned>(args.seed), static_cast<unsigned long long>(sid), dr.attempted_messages,
+                     named, dr.status.ok ? "ok" : "refused", dr.status.code.c_str(), queued, failed, pending, held,
+                     duty_str(d), turn_open[sid] ? "open" : "closed");
+        return Took::Wrong;
+    };
+
     snapshot_rec("init", true);
-    bool fault_fired = false;
+    bool fault_fired = false;   // silentlylost: its failed start was made, so the step is not tried again
+    bool fault_reached = false; // any faulty walk: the fault it is named for happened
 
     for (int step = 0; step < args.steps; ++step) {
         clock.advance(1000);
@@ -167,6 +222,10 @@ int main(int argc, char** argv) {
         if (store.has_legacy_blob() && !msg_ids.empty() && step >= 2) {
             store.set_legacy_mode(false);
             if (!engine->migrate_legacy().ok) return 1;
+            // migratedrop's fault is the migration itself, dropping a message: reached when one is gone after it.
+            if (args.faulty == "migratedrop" && engine->snapshot().messages.size() < st.messages.size()) {
+                fault_reached = true;
+            }
             snapshot_rec("migrate_legacy", true);
             continue;
         }
@@ -184,12 +243,18 @@ int main(int argc, char** argv) {
                     sink.mode = WalkWakeSink::Mode::FailStart;
                     const DispatchReport dr = engine->dispatch_session(2);
                     if (!dr.status.ok && dr.status.code != "wake_failed") return 1;
-                    turn_open[2] = true;
-                    engine->on_driver_state(2, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
-                    snapshot_rec("dispatch", false, 2, q2, "b", "on", "k1", "none", "pending");
-                    snapshot_rec("wake_fail", true, 2, q2);
-                    fault_fired = true;
-                    continue;
+                    const Took took = dispatch_took(st, 2, dr, q2.size());
+                    if (took == Took::Wrong) return 1;
+                    if (took == Took::Batch) {
+                        turn_open[2] = true;
+                        engine->on_driver_state(2, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+                        snapshot_rec("dispatch", false, 2, q2, "b", "on", "k1", "none", "pending");
+                        snapshot_rec("wake_fail", true, 2, q2);
+                        fault_fired = true;
+                        fault_reached = true;
+                        continue;
+                    }
+                    // Behind an unconfirmed batch: no failed start happened, so the fault waits for a later step.
                 }
             }
         }
@@ -200,6 +265,84 @@ int main(int argc, char** argv) {
             const std::uint64_t tab = step == args.steps / 2 ? t4 : t3;
             if (!engine->archive_session(tab).ok) return 1;
             snapshot_rec("close_tab", true, 0, {}, "a", "on", "k1", "none", {}, static_cast<int>(tab));
+            continue;
+        }
+
+        // Set aside, off the random stream as the closes are: at steps/8 and 5*steps/8 (or the first step after
+        // with a message to pick, once the store is per record) one message's record is rewritten as a newer
+        // build's (its bytes with the header's version raised), settle_set_aside makes the commit that moves it
+        // into bus.quarantine, and the engine's notice step takes the move (announce_bus_set_aside). At
+        // 3*steps/8 and 7*steps/8 a build that can read it puts its own bytes back as the quarantine copy and
+        // settle_set_aside revives it, in the stage its record holds. Held and pending messages are not picked:
+        // their stage moves on by other paths (a release, a confirmed turn) the model does not take for one set aside.
+        if (aside_id.empty() && asides_done < 2 && !store.has_legacy_blob() &&
+            step >= (asides_done == 0 ? args.steps / 8 : (5 * args.steps) / 8)) {
+            const BusMessage* pick = nullptr;
+            for (const MessageStage want : {MessageStage::Queued, MessageStage::WakeFailed, MessageStage::Unknown,
+                                            MessageStage::Delivered}) {
+                for (const auto& m : st.messages) {
+                    if (m.stage == want) {
+                        pick = &m;
+                        break;
+                    }
+                }
+                if (pick != nullptr) break;
+            }
+            if (pick != nullptr) {
+                KeyedSnapshot snap;
+                if (!store.load_keyed(snap).ok) return 1;
+                const auto it = snap.messages.find(pick->id);
+                if (it == snap.messages.end() || it->second.rfind("NXBUS\t2\n", 0) != 0) return 1;
+                aside_bytes = it->second;
+                std::string newer = aside_bytes;
+                newer.replace(6, 1, "3");
+                KeyedDelta plant;
+                plant.meta_bytes = snap.meta_bytes;
+                plant.msg_puts[pick->id] = newer;
+                if (!store.commit_keyed(snap.meta_version, plant).ok) return 1;
+                aside_id = pick->id;
+                aside_index = static_cast<int>(pick->seq);
+                if (!engine->settle_set_aside().ok) return 1;
+                snapshot_rec("set_aside", true, 0, {aside_index});
+                // The second time, the server restarts between the move and the notice (AppBus Crash keeps the
+                // owed notice: it is in the store, bus.aside_owed), as op 9 restarts, when nothing is pending.
+                if (asides_done == 1) {
+                    const BusState now = engine->snapshot();
+                    if (std::none_of(now.messages.begin(), now.messages.end(), [](const BusMessage& m) {
+                            return m.stage == MessageStage::TakenPending;
+                        })) {
+                        engine = make_engine(false);
+                        turn_open[1] = false;
+                        turn_open[2] = false;
+                        if (!engine->simulate_restart_recovery().ok) return 1;
+                        snapshot_rec("crash", true);
+                    }
+                }
+                // The engine's notice step: what is owed is told, then marked told.
+                const std::vector<SetAsideMove> owed = engine->owed_set_aside_notices();
+                for (const auto& mv : owed) {
+                    if (mv.kind == "msg") told_ids.insert(mv.key);
+                }
+                if (!engine->told_set_aside(owed).ok) return 1;
+                // skipnotice's fault is a move no one is told of.
+                if (args.faulty == "skipnotice" && owed.empty()) fault_reached = true;
+                snapshot_rec("notice_aside", true);
+                ++asides_done;
+                continue;
+            }
+        }
+        if (!aside_id.empty() && step >= (revives_done == 0 ? (3 * args.steps) / 8 : (7 * args.steps) / 8)) {
+            KeyedSnapshot snap;
+            if (!store.load_keyed(snap).ok || snap.quarantine.count("msg/" + aside_id) == 0) return 1;
+            KeyedDelta readable;
+            readable.meta_bytes = snap.meta_bytes;
+            readable.quarantine_puts["msg/" + aside_id] = aside_bytes;
+            if (!store.commit_keyed(snap.meta_version, readable).ok) return 1;
+            if (!engine->settle_set_aside().ok) return 1;
+            told_ids.erase(aside_id);
+            snapshot_rec("revive", true, 0, {aside_index});
+            aside_id.clear();
+            ++revives_done;
             continue;
         }
 
@@ -237,18 +380,25 @@ int main(int argc, char** argv) {
                                                  : WalkWakeSink::Mode::DispatchedPending;
                     const DispatchReport dr = engine->dispatch_session(sid);
                     if (!dr.status.ok && (sink.mode != WalkWakeSink::Mode::FailStart || dr.status.code != "wake_failed")) return 1;
-                    turn_open[sid] = true;
-                    engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
-                    if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
-                        snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
-                    } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
-                        snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
-                        snapshot_rec("deliver", true, static_cast<int>(sid), eligible);
-                    } else {
-                        snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
-                        snapshot_rec("wake_fail", true, static_cast<int>(sid), eligible);
+                    const Took took = dispatch_took(st, sid, dr, eligible.size());
+                    if (took == Took::Wrong) return 1;
+                    // Behind an unconfirmed batch there is nothing to record, and the step is a filler.
+                    if (took == Took::Batch) {
+                        turn_open[sid] = true;
+                        engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+                        if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
+                            snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
+                        } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
+                            snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
+                            snapshot_rec("deliver", true, static_cast<int>(sid), eligible);
+                        } else {
+                            snapshot_rec("dispatch", false, static_cast<int>(sid), eligible, owner_ai, "on", "k1", "none", "pending");
+                            snapshot_rec("wake_fail", true, static_cast<int>(sid), eligible);
+                            // Under silentlylost every failed start loses its batch, this one too.
+                            if (args.faulty == "silentlylost") fault_reached = true;
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
         } else if (op == 2) {
@@ -326,6 +476,14 @@ int main(int argc, char** argv) {
             sreq.every = "10m";
             sreq.key = "k1";
             if (engine->schedule(sreq).status.ok) {
+                // stackscheduled's fault is a second timer under one key: reached when the AI holds two.
+                if (args.faulty == "stackscheduled") {
+                    std::size_t stacked = 0;
+                    for (const auto& w : engine->snapshot().wakes) {
+                        if (w.author_ai == ai && w.key == "k1") ++stacked;
+                    }
+                    if (stacked > 1) fault_reached = true;
+                }
                 snapshot_rec("schedule", true, 0, {}, ai, "on", "k1");
                 continue;
             }
@@ -399,5 +557,19 @@ int main(int argc, char** argv) {
         }
     }
 
+    // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace. The walk
+    // never dispatches to an AI off duty, or available with its turn open, so --faulty-deliverwhileoff and
+    // --faulty-midturnavailable (no check runs them) always end here.
+    // A walk that never set a record aside and revived it has not bound those steps to the model.
+    if (args.faulty.empty() && (asides_done == 0 || revives_done == 0)) {
+        std::fprintf(stderr, "app_bus_walk: seed %u: %d set-asides and %d revivals in %zu records; each needs one\n",
+                     static_cast<unsigned>(args.seed), asides_done, revives_done, records.size());
+        return 1;
+    }
+    if (!args.faulty.empty() && !fault_reached) {
+        std::fprintf(stderr, "app_bus_walk: --faulty-%s: the fault was never reached in %zu records\n",
+                     args.faulty.c_str(), records.size());
+        return 1;
+    }
     return walk::write(args.out, "AppBusTraceData", records, "") ? 0 : 1;
 }

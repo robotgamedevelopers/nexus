@@ -79,7 +79,7 @@ EndBody(i) == /\ turn' = turn \ {i}
 End(i) == i \in open /\ EndBody(i)
 
 \* A close (Hub::apply, ActionKind::Close) of an open session: it leaves the open sessions for the closed, and its
-\* place is free. The person's /close is refused while a turn is open; an archive (Command-W) is not, and keeps the
+\* place is free. Both /close and archive (Command-W) work during a turn. The store keeps the
 \* driver's state as it is.
 LeaveBody(i, a) == /\ open' = open \ {i} /\ closed' = closed \cup {i}
                    /\ archived' = IF a THEN archived \cup {i} ELSE archived
@@ -87,7 +87,7 @@ LeaveBody(i, a) == /\ open' = open \ {i} /\ closed' = closed \cup {i}
                    /\ back' = back \ {i} /\ toldBack' = toldBack \ {i}
                    /\ UNCHANGED <<next, turn, told, issued>> /\ UNCHANGED Durable
 Leave(i, a) == LeaveBody(i, a) /\ UNCHANGED Clean
-CloseOk(i) == i \in open /\ i \notin turn
+CloseOk(i) == i \in open
 Close(i) == CloseOk(i) /\ Leave(i, FALSE)
 Archive(i) == i \in open /\ Leave(i, TRUE)
 

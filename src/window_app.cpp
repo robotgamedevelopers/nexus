@@ -1340,8 +1340,8 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
         }
         keys.push_back(binding);
     }
-    // repeating_keys: the chords whose bindings a held key's repeats run again (policy/rules/client/window.star: the
-    // tab-switching chords). Absent, every binding runs once per press. A chord bound to nothing in this state is fine.
+    // repeating_keys: the chords whose bindings a held key's repeats run again (policy/rules/client/window.star: none
+    // by default). Absent or empty, every binding runs once per press. A chord bound to nothing in this state is fine.
     if (const auto repeating = prJsonMember(d, 0, {"repeating_keys", 14}); repeating != kPrJsonMissing) {
         if (prJsonKind(d, repeating) != PrJsonKind_Array || prJsonCount(d, repeating) > 128) {
             why = "repeating_keys must be a list of at most 128 key chords";

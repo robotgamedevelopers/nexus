@@ -24,6 +24,8 @@ var darwinRoots = []string{
 	"/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java",
 	"/Library/Preferences/com.apple.dt.Xcode.plist", // xcrun reads the Xcode licence agreement here
 	"/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev",
+	// xcrun metal: the Metal Toolchain is a cryptex cryptexd mounts here (com.apple.MobileAsset.MetalToolchain-*)
+	"/private/var/run/com.apple.security.cryptexd/mnt",
 }
 
 // metalGrants is --gpu: the Metal IOKit clients and XPC services by name, never a

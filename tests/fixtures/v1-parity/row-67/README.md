@@ -13,7 +13,7 @@ The behaviour is a build input, not an MCP verb, so the fixture is the set of Pr
   describe the macOS fix, lines 136-138 the Java side giving the hardware keyboard.
 - `required-commits.tsv`: the four commits, full SHA, the v1 PR that pinned them, and their subjects (from the fork).
 
-## Sources (main 01058c7a)
+## Sources (main 01058c7a; release v1.0.80, `6f6b54693`, pins the same Prax at the same lines)
 
 - PR #844, commit 7c2ed42f2 ("android: the soft keyboard comes up, a hardware keyboard is the input, ..."): moved the
   pin fd5c91c6 -> c99549fe, bringing 84f3f94d, bcbb0269 (merged into nexus-android as 0b7660f7) and c99549fe.
@@ -25,3 +25,6 @@ The behaviour is a build input, not an MCP verb, so the fixture is the set of Pr
 
 `cmake/prax.cmake` line 66: `nexus_prax_url_main` = da2c9c6d9657f318bb518b155cf22482a90382c7.
 `git merge-base --is-ancestor <commit> da2c9c6d` exits 1 for all four: the row is open.
+## This CI job
+
+`v1_parity_row67` is labelled `v1-parity-not-run`. The pin check reads a local Prax clone and does not fetch. This job has no Prax clone, so the check is a CMake error and can never pass here. The label is not a silent skip: the gate and the inverse both leave it out.

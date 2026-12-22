@@ -126,6 +126,7 @@ void status_and_landed(const std::string& dir) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ROW12_FIXTURE_DIR;
     grok_mcp_output(dir);
@@ -133,5 +134,6 @@ int main(int argc, char** argv) {
     tools_line(dir);
     status_and_landed(dir);
     std::printf("row 12: %d passed, %d failed\n", g_pass, g_fail);
+    parity_line("v1_parity_row12", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

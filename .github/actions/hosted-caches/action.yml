@@ -193,7 +193,9 @@ runs:
         fi
         caches="$HOME/nexus-ci"
         mkdir -p "$caches/ccache" "$caches/lto" "$caches/prax-downloads" "$caches/cargo-target"
-        if [ "$RUNNER_OS" = macOS ]; then cores=$(sysctl -n hw.ncpu); else cores=$(nproc); fi
+        # nexus's share (.github/job-cores.sh nexus): a GitHub-hosted runner sets no NEXUS_JOB_CORES, so every core.
+        cores=$(sh .github/job-cores.sh nexus)
+        tests=$(sh .github/job-cores.sh nexus-tests)
         {
           echo "NEXUS_CACHES=$caches"
           echo "PR_DOWNLOAD_DIR=$caches/prax-downloads"
@@ -204,6 +206,6 @@ runs:
           echo "NEXUS_CARGO_TARGET_DIR=$caches/cargo-target"
           echo "JOBS=$cores"
           echo "CARGO_BUILD_JOBS=$cores"
-          echo "TEST_JOBS=$cores"
+          echo "TEST_JOBS=$tests"
         } >> "$GITHUB_ENV"
         echo "$(hostname -s): $cores cores; restored: ${MATCHED:-nothing}"

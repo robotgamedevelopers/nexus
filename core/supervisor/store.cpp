@@ -385,16 +385,26 @@ Status place_impl(const std::string& root, RecordStore& store, PackageVerifier& 
     }
     if (!(s = gc_apps_dir_all(root, retained, out_id)).ok()) return s;
     const std::string dir = apps_root + "/" + out_id;
-    if (FileRecordStore(root).is_placed(out_id)) return Status{};
+    const std::string manifest = "NXAPP1\nhash " + out_id + "\nschema " + std::to_string(pkg.schema.major) + " " + std::to_string(pkg.schema.minor) + " " +
+                                 std::to_string(pkg.schema.min_minor) + "\nstate_epoch " + std::to_string(pkg.min_readable_state_epoch) + " " +
+                                 std::to_string(pkg.current_state_epoch) + "\nsignature " + (pkg.signature.empty() ? std::string("-") : pkg.signature) + "\n";
+    const std::string manifest_path = dir + (single_lib ? "/manifest.bin" : "/manifest");
+    if (FileRecordStore fs_existing(root); fs_existing.is_placed(out_id)) {
+        std::string existing_manifest;
+        if (read_file(manifest_path, 65536, existing_manifest).ok() &&
+            existing_manifest == manifest &&
+            fs_existing.verify_placed_package(out_id, verifier).ok()) {
+            return Status{};
+        }
+        if (!(s = durable_replace(manifest_path, manifest.data(), manifest.size())).ok()) return s;
+        return fs_existing.verify_placed_package(out_id, verifier);
+    }
     if (!(s = durable_make_directory(dir)).ok()) return s;
     if (single_lib) {
         if (!(s = durable_replace(dir + "/" + application_library_name(), pkg.server_bytes.data(), pkg.server_bytes.size(), true)).ok()) return s;
     } else if (!(s = durable_replace(dir + "/server", pkg.server_bytes.data(), pkg.server_bytes.size(), true)).ok() ||
                !(s = durable_replace(dir + "/window", pkg.window_bytes.data(), pkg.window_bytes.size(), true)).ok()) return s;
-    std::string manifest = "NXAPP1\nhash " + out_id + "\nschema " + std::to_string(pkg.schema.major) + " " + std::to_string(pkg.schema.minor) + " " +
-                           std::to_string(pkg.schema.min_minor) + "\nstate_epoch " + std::to_string(pkg.min_readable_state_epoch) + " " +
-                           std::to_string(pkg.current_state_epoch) + "\nsignature " + (pkg.signature.empty() ? std::string("-") : pkg.signature) + "\n";
-    if (!(s = durable_replace(dir + (single_lib ? "/manifest.bin" : "/manifest"), manifest.data(), manifest.size())).ok()) return s;
+    if (!(s = durable_replace(manifest_path, manifest.data(), manifest.size())).ok()) return s;
     const std::string marker = out_id + "\n";
     return durable_replace(dir + "/placed", marker.data(), marker.size());
 }

@@ -107,8 +107,35 @@ def write_project_agents(config, mcp=None, *, instructions=None, project=None):
         with _directory(config.parent, (config.name, "agents", name)) as fd:
             _write_config(fd, "agent.md", text)
     if mcp is not None:
-        with _directory(config.parent, (config.name,)) as fd:
-            _write_config(fd, "mcp_config.json", mcp)
+        write_project_mcp(config, mcp)
+
+
+# The room's MCP configuration (.agents/mcp_config.json) is its nexus-worker sub-agents' one source of the served
+# tools: they get none of the session's own (agy 1.6.1, fixtures/antigravity-1.6.1-mcp-server-names.json). The main
+# agent gets them from its session/new or session/load (backends.acp). agy renames that session's server
+# nexus_project_<8 hex> when the room's configuration already names a server nexus_project as the session opens
+# (Emma, 2026-12-19: nexus_project_af5dc2d1, whose calls nexus refused; nexus#2118). Written once the session is open,
+# the configuration renames nothing: the AI and its sub-agents each list nexus_project once, on a new session and a
+# resumed one. So the room's is removed before the session opens and written after (backends.acp).
+MCP_CONFIG = "mcp_config.json"
+
+
+def write_project_mcp(config, mcp):
+    """Writes the room's MCP configuration `mcp` (JSON text) into its .agents directory `config`, replaced whole."""
+    with _directory(config.parent, (config.name,)) as fd:
+        _write_config(fd, MCP_CONFIG, mcp)
+
+
+def remove_project_mcp(config):
+    """Removes the room's MCP configuration, if any, from its .agents directory `config` (a kept room has the last
+    host's), so that a session opening there finds none."""
+    if not config.is_dir():
+        return
+    with _directory(config.parent, (config.name,), create=False) as fd:
+        try:
+            os.unlink(MCP_CONFIG, dir_fd=fd)
+        except FileNotFoundError:
+            pass
 
 
 # This private CLI settings file also guards file access if a saved session used another agent.

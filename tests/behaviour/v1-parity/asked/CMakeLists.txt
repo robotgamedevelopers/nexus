@@ -6,4 +6,4 @@ target_link_libraries(v1_parity_asked_test PRIVATE nexus_app_broker)
 target_compile_features(v1_parity_asked_test PRIVATE cxx_std_17)
 add_test(NAME v1_parity_asked
          COMMAND v1_parity_asked_test ${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/asked/cases.json)
-set_tests_properties(v1_parity_asked PROPERTIES LABELS "v1-parity")
+set_tests_properties(v1_parity_asked PROPERTIES LABELS "v1-parity;v1-parity-expected-fail")

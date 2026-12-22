@@ -192,17 +192,19 @@ PraxBoard::~PraxBoard() {
     prDrawListRelease(out_.recorded);
 }
 
-void PraxBoard::post(Message message) {
+std::uint64_t PraxBoard::post(Message message) {
     message.time = windowTime_;
+    std::uint64_t step;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         inbox_.push_back(std::move(message));
-        ++posted_;
+        step = ++posted_;
         if (waiting_ != nullptr) {
             prDomAgentWake(waiting_);
         }
     }
     wake_.notify_one();
+    return step;
 }
 
 void PraxBoard::frame(double seconds, const PrAppDisplay& display) {
@@ -247,7 +249,7 @@ void PraxBoard::offer(const std::string& url, const std::string& id, const Dashb
         return;
     }
     // The page's thread owns its address now: another dashboard's is a navigation there, in order with the rest.
-    post(Message{Message::Kind::Run, {}, {}, [this, url, look](PrHtmlPage*) {
+    const std::uint64_t step = post(Message{Message::Kind::Run, {}, {}, [this, url, look](PrHtmlPage*) {
         requestedLook_ = look;
         pageUrl_ = url;
         home_.clear();
@@ -256,6 +258,8 @@ void PraxBoard::offer(const std::string& url, const std::string& id, const Dashb
             navigate();
         }
     }});
+    std::lock_guard<std::mutex> lock(mutex_);
+    navigatedStep_ = std::max(navigatedStep_, step);
 }
 
 void PraxBoard::openLink(const std::string& url) {
@@ -438,7 +442,9 @@ void PraxBoard::home() {
 }
 
 void PraxBoard::reload() {
-    post(Message{Message::Kind::Reload, {}, {}, {}});
+    const std::uint64_t step = post(Message{Message::Kind::Reload, {}, {}, {}});
+    std::lock_guard<std::mutex> lock(mutex_);
+    navigatedStep_ = std::max(navigatedStep_, step);
 }
 
 bool PraxBoard::event(const PrAppEvent& e) {
@@ -490,7 +496,10 @@ bool PraxBoard::readyToReveal(std::uint64_t step) {
 
 bool PraxBoard::settled() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return out_.settled;
+    // Until the step that takes up the last navigation has published, out_ says how the page before it stood: a step
+    // already running when the navigation came (the page's own timer, say) publishes the old page as settled, and the
+    // page's thread may answer the new page's request before it publishes at all.
+    return out_.settled && done_ >= navigatedStep_;
 }
 
 PrColor PraxBoard::canvas() {

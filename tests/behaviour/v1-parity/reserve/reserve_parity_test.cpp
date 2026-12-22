@@ -194,6 +194,7 @@ bool match(const std::string& want, const std::string& got, const Fixture& f, co
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_RESERVE_PARITY_FIXTURE;
     Fixture f;
@@ -238,6 +239,7 @@ int main(int argc, char** argv) {
         config.directory.owner = kOwner;
         config.directory.ai_work_root_base = work.string();
         config.directory.enable_host_nova_bridge = true;
+        config.directory.nova_bin_dir = NEXUS_V1_PARITY_RESERVE_BIN;
         config.process_runner = &runner;
         config.clock_ms = [&now] { return static_cast<std::uint64_t>(now) * 1000u; };
         config.enforce_peer_uid = false;
@@ -329,5 +331,6 @@ int main(int argc, char** argv) {
     }
     fs::remove_all(base, ec);
     std::printf("reserve v1-parity: %d passed, %d failed, of %d steps\n", passed, failed, passed + failed);
+    parity_line("v1_parity_reserve", passed, failed);
     return failed == 0 ? 0 : 1;
 }

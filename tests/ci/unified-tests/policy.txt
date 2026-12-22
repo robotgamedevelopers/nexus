@@ -1,0 +1,3 @@
+# The planted list and floor for the self-test (the real ones: .github/unified-tests.txt).
+floor 3
+nightly v2_full_stack_e2e_test

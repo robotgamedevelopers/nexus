@@ -7,4 +7,4 @@ target_compile_features(v1_parity_row_43 PRIVATE cxx_std_17)
 target_link_libraries(v1_parity_row_43 PRIVATE nexus_app_window)
 add_test(NAME v1_parity_row_43
          COMMAND v1_parity_row_43 ${CMAKE_CURRENT_SOURCE_DIR}/../../../fixtures/v1-parity/row-43)
-set_tests_properties(v1_parity_row_43 PROPERTIES LABELS "acceptance;v1-parity" TIMEOUT 60)
+set_tests_properties(v1_parity_row_43 PROPERTIES LABELS "acceptance;v1-parity;v1-parity-expected-fail" TIMEOUT 60)

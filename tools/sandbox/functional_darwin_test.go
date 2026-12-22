@@ -116,3 +116,22 @@ func TestFunctionalWalksStopAtTheAllowList(t *testing.T) {
 			"macOS's privacy check was asked: %s", line)
 	}
 }
+
+// TestFunctionalMetalToolchainCryptexReads: xcrun metal runs the Metal Toolchain, a cryptex cryptexd mounts under
+// /private/var/run/com.apple.security.cryptexd/mnt (re-c5b0af52: Prax's shader step failed walled). Inside the wall the
+// toolchain's own metal runs; the rest of /private/var/run stays unlisted. Skipped where no toolchain is mounted.
+func TestFunctionalMetalToolchainCryptexReads(t *testing.T) {
+	t.Parallel()
+	const mnt = "/private/var/run/com.apple.security.cryptexd/mnt"
+	found, _ := filepath.Glob(mnt + "/com.apple.MobileAsset.MetalToolchain-*/Metal.xctoolchain/usr/bin/metal")
+	if len(found) == 0 {
+		t.Skip("no Metal Toolchain cryptex mounted on this machine")
+	}
+	job, _ := scratch(t)
+	code, out, errText := sandbox(t, job, "--write", job, "--", found[0], "--version")
+	require.Equal(t, 0, code, out+errText)
+	assert.Contains(t, out+errText, "Apple metal", "the toolchain's metal ran walled")
+	code, _, errText = sandbox(t, job, "--write", job, "--", "/bin/ls", "/private/var/run")
+	assert.NotEqual(t, 0, code, "/private/var/run itself is not listed")
+	assert.Contains(t, errText, "Operation not permitted")
+}

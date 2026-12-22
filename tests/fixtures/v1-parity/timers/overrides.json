@@ -1,0 +1,18 @@
+{
+ "about": "v2 has no 50-pending cap. The fixture records v1.0.80 refusing the 51st.",
+ "overrides": [
+  {
+   "case": "pending-limit",
+   "reason": "no 50-pending cap, row 3.9",
+   "answers": [
+    {
+     "index": 3,
+     "expect": {
+      "isError": false,
+      "text": "Scheduled {w51} for 2026-12-03T19:00:00Z, to yourself. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id {w51} takes it back."
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -1,8 +1,11 @@
 # v1 parity fixture: `nexus_child_batch` for Grok
 
-v1's behaviour, as data, for the Grok child-batch tool as fixed in main 1.0.72/1.0.73 (main `01058c7a5`): #2044
-(the dispatcher), #2046 (served without a ceiling), #2051 (a child worker's `session/new` is the parent's, with the
-McpServer `name` and `env`), #2054 (batches survive a driver restart and end with their real cause).
+v1's behaviour, as data. The header names `ce84b33be` (v1.0.80) because that is the re-record, not the commit of every case. Each case carries its own `commit`:
+
+- `ce84b33be` (v1.0.80): the `tool` object (description and the `effort` field) and four steps of `invalid-and-malformed-calls` (the 257-task submit, and the status, results, and cancel that follow it: 16 working, then cancel stops those 16 and marks all 257 cancelled). The constants block dropped `MAX_BATCH_TASKS` in that same re-record.
+- `01058c7a5` (v1.0.73): every other step and the three `session_new` cases. That capture is where those cases were generated: #2044 (the dispatcher), #2046 (served without a ceiling), #2051 (a child worker's `session/new` is the parent's, with the McpServer `name` and `env`), #2054 (batches survive a driver restart and end with their real cause).
+
+`overrides.json` keeps one kept difference: v2 does not advertise `maxItems`, and a queue must submit. The `effort` field is not overridden. v2 has not added the field v1.0.80 put on each task, and that gap is why the suite is marked.
 
 - `cases.json`: the fixture. Every output in it (each `text`, `isError`, `params`, `reason`, `sweptOldWorkers`) was
   answered by v1's own code, not written by hand.

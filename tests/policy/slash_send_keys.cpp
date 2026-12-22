@@ -188,7 +188,7 @@ int main() {
             runs("/logout", Delivery::SignOut);
         }
         MessagePlan p;
-        CHECK(plan(host, key, "/clear", signedOut, p) && p.delivery == Delivery::ClearLocal);
+        CHECK(plan(host, key, "/clear", signedOut, p) && p.delivery == Delivery::Send);
     }
     // A "/" line that is no command is a prompt, and keeps the LOCKED table (AGENTS.md "Prompts and sending"): Enter
     // queues it, Command-Enter with a held bubble is the full send, Command-Shift-Enter while working the force full send.

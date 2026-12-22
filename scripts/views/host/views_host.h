@@ -69,6 +69,8 @@ private:
     int64_t now_ms_ = 0;
     std::map<std::string, std::string> reserves_;
     std::map<std::string, std::string> sessions_;
+    std::string caller_ = "emma";
+    std::map<std::string, std::set<std::string>> grants_{{"emma", {"admin"}}};
     std::vector<detail::JsonValue> messages_;
     std::vector<detail::JsonValue> traces_;
 };

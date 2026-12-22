@@ -10,7 +10,8 @@
 #                        at checkout, so a changed source is always newer than the objects built before it.
 #   ccache               the machine's nexus-ci cache (the one fleet-build uses), through CMAKE_<LANG>_COMPILER_LAUNCHER,
 #                        so a runner whose directory is new compiles little
-#   JOBS, TEST_JOBS      every core of the machine for the build, and one test per core
+#   JOBS, TEST_JOBS      nexus's share of the machine (.github/job-cores.sh nexus and nexus-tests: NEXUS_JOB_CORES from
+#                        the runner's environment, capped at the core count; unset, every core)
 #
 # Usage, in a bash step (two lines, so that a failure here fails the step: eval of a failed $(...) would not):
 #   v2env=$(bash .github/v2-build-env.sh NAME)
@@ -28,11 +29,12 @@ if [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ]; then
 fi
 if [ "$(uname -s)" = Darwin ]; then
   caches="$HOME/Library/Caches/nexus-ci"
-  cores=$(sysctl -n hw.ncpu)
 else
   caches="$HOME/.cache/nexus-ci"
-  cores=$(nproc)
 fi
+here=$(dirname "$0")
+cores=$(sh "$here/job-cores.sh" nexus)
+tests=$(sh "$here/job-cores.sh" nexus-tests)
 missing=()
 for tool in cmake ccache; do command -v "$tool" >/dev/null 2>&1 || missing+=("$tool"); done
 if [ ${#missing[@]} -gt 0 ]; then
@@ -48,6 +50,8 @@ if [ -f "$build/.nexus-ci-runner" ] && [ "$(cat "$build/.nexus-ci-runner")" != "
   exit 1
 fi
 echo "$RUNNER_NAME" > "$build/.nexus-ci-runner"
+# One build directory per job name, kept: the other names' directories unused for NEXUS_BUILD_KEEP_DAYS (2) go.
+bash "$here/build-prune.sh" "$RUNNER_WORKSPACE/v2-build" "$name"
 # A cache configured from another checkout path is not this one's: start that directory again.
 if [ -f "$build/CMakeCache.txt" ]; then
   home=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$build/CMakeCache.txt")
@@ -83,10 +87,10 @@ vars=(
   "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
   "CMAKE_OBJCXX_COMPILER_LAUNCHER=ccache"
   "JOBS=$cores"
-  "TEST_JOBS=$cores"
+  "TEST_JOBS=$tests"
 )
 for v in "${vars[@]}"; do
   printf 'export %q\n' "$v"
   if [ -n "${GITHUB_ENV:-}" ]; then echo "$v" >> "$GITHUB_ENV"; fi
 done
-echo "v2-build-env.sh: $(hostname -s) ($RUNNER_NAME), $cores cores; build directory $build ($(du -sh "$build" | cut -f1))" >&2
+echo "v2-build-env.sh: $(hostname -s) ($RUNNER_NAME), $cores compile jobs, $tests test jobs; build directory $build ($(du -sh "$build" | cut -f1))" >&2

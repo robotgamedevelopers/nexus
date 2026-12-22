@@ -72,11 +72,12 @@ int main() {
         return 2;
     }
 
-    // Overflow the 4096-entry CapabilityHost audit ring with 5000 dispatches.
+    // Overflow the 4096-entry CapabilityHost audit ring with 5000 dispatches of a capability the engine
+    // answers itself (the plain store_get is refused here: the engine does not back it).
     std::string out;
     for (int i = 0; i < 5000; ++i) {
-        if (!eng.starlark_caps().dispatch("store_get", "{\"key\":\"k\"}", out)) {
-            std::fprintf(stderr, "store_get dispatch failed at %d: %s\n", i, out.c_str());
+        if (!eng.starlark_caps().dispatch("host_clock_now", "{}", out)) {
+            std::fprintf(stderr, "host_clock_now dispatch failed at %d: %s\n", i, out.c_str());
             return 3;
         }
     }
@@ -112,8 +113,8 @@ int main() {
 
     const auto failed = eng.open(true);
     if (failed.ok() || eng.is_open() ||
-        failed.what.find("A9 BusEngine::simulate_restart_recovery failed") == std::string::npos) {
-        std::fprintf(stderr, "expected restart recovery failure from a closed engine, got: %s\n",
+        failed.what.find("present but unreadable") == std::string::npos) {
+        std::fprintf(stderr, "expected unreadable bus store refusal from a closed engine, got: %s\n",
                      failed.what.c_str());
         return 7;
     }

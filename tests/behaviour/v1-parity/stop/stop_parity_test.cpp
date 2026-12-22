@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include "../common/work_dir.h"
 #include <fstream>
 #include <map>
 #include <memory>
@@ -235,7 +236,7 @@ struct Rig {
     std::map<std::string, std::uint64_t> last_turn;     // AI -> the last turn seen open
     std::map<std::string, std::string> cwd_of;          // AI -> the cwd its driver was launched in
 
-    explicit Rig(const char* name) : dir(fs::temp_directory_path() / name) {
+    explicit Rig(const char* name) : dir(nexus::v1_parity::v1_parity_work_dir(name)) {
         std::error_code ec;
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
@@ -552,6 +553,7 @@ void given_then_stopped() {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main() {
     if (!load("cases.tsv", g_cases, true) || !load("behaviour.tsv", g_behaviour, false)) {
         std::fprintf(stderr, "FAIL cannot read the fixture in %s\n", NEXUS_V1_PARITY_STOP_FIXTURE_DIR);
@@ -570,5 +572,6 @@ int main() {
         }
     std::printf("v1_parity_stop_test: %d checks, %d failed; %zu fixture rows not driven (see README.md)\n", g_checks,
                 g_failed, not_driven);
+    parity_line("v1_parity_stop_test", g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

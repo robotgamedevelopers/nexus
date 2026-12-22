@@ -91,6 +91,7 @@ std::vector<std::string> global_names(const std::string& text) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #ifdef NEXUS_ROW69_FIXTURE_DIR
     fs::path fixture = NEXUS_ROW69_FIXTURE_DIR;
@@ -184,5 +185,6 @@ int main(int argc, char** argv) {
 
     fs::remove_all(base);
     std::printf("row69_darwin_profile_test: %d checks, %d failed\n", g_checks, g_failed);
+    parity_line("v1_parity_row_69", g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

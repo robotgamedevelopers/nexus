@@ -252,6 +252,7 @@ void serverCases(const std::vector<JsonValue>& scenarios) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : NEXUS_V1_PARITY_ROUGH_EDGE_DIR;
     std::vector<std::string> lines;
@@ -280,5 +281,6 @@ int main(int argc, char** argv) {
     driverCases(dir, mineNone);
     serverCases(scenarios);
     std::fprintf(stderr, "rough_edge_parity_test: %d passed, %d failed, %d scenarios not driven\n", passed, failed, undriven);
+    parity_line("v1_parity_rough_edge_test", passed, failed);
     return failed == 0 && undriven == 0 && passed > 0 ? 0 : 1;
 }

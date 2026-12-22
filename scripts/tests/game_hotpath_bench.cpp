@@ -166,7 +166,7 @@ int main() {
         bridge,
         "tools/mcp_contracts.star",
         "validate_mcp_tool_call",
-        "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"account\":\"glenn\",\"session_id\":\"sess-1\"},\"nexus_session_open\",{\"name\":\"carbon-worker\",\"brief\":\"Run torture suite\"}]",
+        "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"account\":\"glenn\",\"session_id\":\"sess-1\"},\"nexus_own\",{\"action\":\"list\"}]",
         "\"ok\":true",
         kIters);
 

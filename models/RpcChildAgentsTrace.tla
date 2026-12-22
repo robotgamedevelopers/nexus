@@ -58,7 +58,7 @@ Step(r) ==
       [] r.op = "complete"      -> M!ParentDone
       [] r.op = "read"          -> M!ReadWith(TRUE, TRUE, FALSE)
       [] r.op = "end"           -> M!ReadWith(TRUE, TRUE, r.keep)
-      [] r.op = "fail"          -> M!FailWith(TRUE)
+      [] r.op = "fail"          -> IF r.keep THEN M!Refuse ELSE M!FailWith(TRUE)
       [] r.op = "release"       -> M!Release
       [] r.op = "serve"         -> M!Serve
       [] r.op = "crash"         -> M!Crash

@@ -395,8 +395,12 @@ class Walk:
                 if not self.failing:
                     # Only the walk fails a turn (its fail, close and stop): any other failure is the walk's own.
                     self.broken.append(f"child_agents_walk.py: the turn ended {fields['outcome']} unasked")
-                self.reaped()
-                self.record("fail")
+                # A turn the harness refused alone (Codex's failed turn: Failure.turn_only) keeps the host, with its
+                # agents, as a good end does (RpcChildAgents.tla Refuse); any other failure reaps it.
+                keep = self.turn.host is not None
+                if not keep:
+                    self.reaped()
+                self.record("fail", keep=keep)
 
     async def settle(self):
         """Runs the loop until the driver and the harness are quiet: nothing ready for 64 rounds."""
@@ -475,12 +479,12 @@ class Walk:
             real_reaped(turn)
 
         def tracked(real):
-            def update(tracker, method, params):
+            def update(tracker, method, params, **kwargs):
                 tag = params.get("_walk")
                 if walk.faulty == "blind" and tag == "start":
                     n = len(tracker.running)    # read, and passed by
                 else:
-                    n = real(tracker, method, params)
+                    n = real(tracker, method, params, **kwargs)
                 if tag in ("start", "end", "step"):
                     walk.reading = True
                 return n

@@ -17,6 +17,7 @@ import {
     Driver, type HarnessStart, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
 } from '../../src/driver.js';
 import type { DriverMessage } from '../../src/protocol.js';
+import { childChoiceLine } from '../../src/startup-text.js';
 import {
     assistant,
     blockStop,
@@ -109,26 +110,32 @@ void test('each child agent carries its task\'s own description, for nexus_bus_s
 });
 
 void test('each agent carries the model it runs, for /agents: its Agent call\'s, then its own messages\'', async () => {
-    // The Agent call names a model (an alias): the child-agents line at its start says it; the agent's own first message
-    // (parent_tool_use_id) names the model it runs, which replaces it, once; a shell and an agent with neither say "".
-    // Claude Code reports no sub-agent's effort.
+    // The Agent call names a model (an alias) and an effort: the child-agents line at its start says them; the agent's
+    // own first message (parent_tool_use_id) names the model it runs, which replaces it, once; a shell and an agent
+    // with neither say "". Claude Code reports no sub-agent's effort: it is the one the Agent call named.
     const { host } = await started();
     const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
-    host.harness.emit(toolUse(S, 'm1', 'Agent', { description: 'probe', prompt: 'x', model: 'sonnet' }),
+    host.harness.emit(toolUse(S, 'm1', 'Agent', { description: 'probe', prompt: 'x', model: 'sonnet', effort: 'medium' }),
         { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a1', tool_use_id: 'tool-m1', description: 'probe' } as const);
     await settle();
     assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
-        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['sonnet']}]);
+        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['sonnet'], efforts: ['medium']}]);
     const own = { type: 'assistant', parent_tool_use_id: 'tool-m1', session_id: S, uuid: '00000000-0000-0000-0000-000000000001',
         message: { id: 'sub1', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] } } as unknown as SDKMessage;
     host.harness.emit(own, own);
     await settle();
     assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
-        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['claude-sonnet-5-5']}]);
+        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['claude-sonnet-5-5'], efforts: ['medium']}]);
     host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a2', description: 'plain' } as const);
     await settle();
     assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
-        [{kind: 'child-agents', count: 2, labels: ['probe', 'plain'], models: ['claude-sonnet-5-5', '']}]);
+        [{kind: 'child-agents', count: 2, labels: ['probe', 'plain'], models: ['claude-sonnet-5-5', ''], efforts: ['medium', '']}]);
+    // An effort named by a call that is no Agent call is no child's.
+    const other = await started();
+    other.host.harness.emit(toolUse(S, 'm2', 'Bash', { command: 'true', effort: 'high' }),
+        { ...base, subtype: 'task_started', task_type: 'local_bash', task_id: 'b1', tool_use_id: 'tool-m2', description: 'sh' } as const);
+    await settle();
+    assert.ok(other.host.take().filter((m) => m.kind === 'child-agents').every((m) => !('efforts' in m)));
 });
 
 void test('a shell is labelled only by a description its call named, and at most 1024 labels go', async () => {
@@ -156,6 +163,46 @@ void test('a shell is labelled only by a description its call named, and at most
     const last = many.take().filter((m) => m.kind === 'child-agents').at(-1);
     assert.equal(last?.kind === 'child-agents' ? last.count : -1, 1050);
     assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 1024);
+});
+
+void test('a workflow counts as the agents it runs, each by its label and model, and as one with none running', async () => {
+    // re-29452ec5: Claude Code registers a workflow as one task (local_workflow) and its agents as none; each workflow
+    // showed as one background program, its agents uncounted. Its task_progress carries the whole progress list
+    // (workflow_progress, Claude Code 2.1.322): an agent in state "progress", or "start" and not still queued, runs.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    const lines = (): unknown[] => host.take().filter((m) => m.kind === 'child-agents');
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_workflow', task_id: 'w1', tool_use_id: 'tool-w1',
+        workflow_name: 'refs', description: 'cd /x && write the references' } as const);
+    await settle();
+    assert.deepEqual(lines(), [{kind: 'child-agents', count: 1, labels: ['workflow: refs']}]);
+    const progress = (list: unknown[]): SDKMessage => ({ ...base, subtype: 'task_progress', task_id: 'w1', tool_use_id: 'tool-w1',
+        description: 'Reference: one', usage: {total_tokens: 1, tool_uses: 1, duration_ms: 1}, workflow_progress: list }) as unknown as SDKMessage;
+    const agent = (index: number, state: string, more: object = {}): object =>
+        ({type: 'workflow_agent', index, label: `card ${String(index)}`, phaseIndex: 1, model: 'claude-opus-5-5', state, ...more});
+    host.harness.emit(progress([{type: 'workflow_phase', index: 1, title: 'Reference'},
+        agent(1, 'progress'), agent(2, 'start', {startedAt: 2}), agent(3, 'start', {queuedAt: 1}), agent(4, 'done')]));
+    await settle();
+    assert.deepEqual(lines(), [{kind: 'child-agents', count: 2, labels: ['refs: card 1', 'refs: card 2'],
+        models: ['claude-opus-5-5', 'claude-opus-5-5']}]);
+    // The same list again says nothing new; a progress with no list leaves what was read.
+    host.harness.emit(progress([agent(1, 'progress'), agent(2, 'progress')]));
+    host.harness.emit({ ...base, subtype: 'task_progress', task_id: 'w1', description: 'x', usage: {total_tokens: 1, tool_uses: 1, duration_ms: 1} } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(lines(), []);
+    // Beside an agent of the main thread's; then every workflow agent done: the workflow counts once, as itself.
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a1', description: 'probe' } as const);
+    await settle();
+    assert.deepEqual(lines(), [{kind: 'child-agents', count: 3, labels: ['refs: card 1', 'refs: card 2', 'probe'],
+        models: ['claude-opus-5-5', 'claude-opus-5-5', '']}]);
+    host.harness.emit(progress([agent(1, 'done'), agent(2, 'error')]));
+    await settle();
+    assert.deepEqual(lines(), [{kind: 'child-agents', count: 2, labels: ['workflow: refs', 'probe']}]);
+    // Its end ends it, agents and all.
+    host.harness.emit(progress([agent(1, 'progress')]));
+    host.harness.emit({ ...base, subtype: 'task_notification', task_id: 'w1', status: 'completed', output_file: '', summary: 'done' } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(lines().at(-1), {kind: 'child-agents', count: 1, labels: ['probe']});
 });
 
 void test('with more than 64 agents, a sub-agent\'s model that changes no agent\'s line writes no child-agents line', async () => {
@@ -511,7 +558,8 @@ void test('an init that names an API key ends the turn and the driver', async ()
     assert.ok(host.harness.calls.includes('close'));
 });
 
-void test('paid extra usage (overage) is the account owner\'s choice: the turn goes on, with one notice', async () => {
+void test('paid extra usage (overage) is the account owner\'s choice: the turn goes on, and nothing is shown', async () => {
+    // Glenn, 2026-12-12: "I don't even want to see this in nexus OK?": no line to the server, only the driver's log.
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'hi' }));
     await settle();
@@ -521,19 +569,18 @@ void test('paid extra usage (overage) is the account owner\'s choice: the turn g
     host.harness.emit(rateLimit(S, { isUsingOverage: true }), ...streamedText(S, 'm1', ['still here']), result(S));
     await settle();
     const out = host.take();
-    const errors = out.filter((m) => m.kind === 'error');
-    assert.equal(errors.length, 1);
-    assert.deepEqual(errors[0], { kind: 'error', cause: 'main is now using paid extra usage',
-        fix: 'nothing to do: nexus carries on; to stop it, turn extra usage off in the Claude settings of this account',
-        code: 'other' });
+    assert.equal(out.filter((m) => m.kind === 'error').length, 0);
+    assert.ok(!out.some((m) => JSON.stringify(m).includes('extra usage')));
     assert.ok(out.some((m) => m.kind === 'text' && m.delta === 'still here'));
     const last = out[out.length - 1];
     assert.ok(last?.kind === 'done' && last.turn === 1 && last.outcome === 'ok');
     assert.equal(host.exitCode, undefined);
     assert.ok(!host.harness.calls.includes('close'));
+    assert.deepEqual(host.logs.filter((l) => l.includes('extra usage')),
+        ['nexus-claude-driver: main is now using paid extra usage; the turn goes on']);
 });
 
-void test('paid extra usage is said once per driver process, not per message or per turn', async () => {
+void test('paid extra usage is logged once per driver process and never written, on every message and turn', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'a' }));
     await settle();
@@ -545,9 +592,10 @@ void test('paid extra usage is said once per driver process, not per message or 
     host.harness.emit(rateLimit(S, { isUsingOverage: true }), result(S));
     await settle();
     const out = host.take();
-    assert.equal(out.filter((m) => m.kind === 'error').length, 1);
+    assert.equal(out.filter((m) => m.kind === 'error').length, 0);
     assert.deepEqual(out.flatMap((m) => m.kind === 'done' ? [[m.turn, m.outcome]] : []), [[1, 'ok'], [2, 'ok']]);
     assert.equal(host.exitCode, undefined);
+    assert.equal(host.logs.filter((l) => l.includes('extra usage')).length, 1);
 });
 
 void test('--resume resumes that session and reports it', async () => {
@@ -579,9 +627,11 @@ void test('fresh and resumed harnesses receive their standing instructions and o
     }
 });
 
-void test('fresh and resumed primary sessions use only the initial session context and the file-access rule', async () => {
+void test('fresh and resumed primary sessions use only the initial session context, the file-access rule and the child-choice line', async () => {
     // The file-access rule (owner, 2026-11-30: "find / is explicitly forbidden") is every session's, the primary too.
     const rule = readFileSync(new URL('../../../../rpc/nexus_rpc/file-access-rule.txt', import.meta.url), 'utf8').trim();
+    // And the child-choice line (owner, 2026-12-18: children on any model, any effort, medium by default).
+    const choice = readFileSync(new URL('../../../../rpc/nexus_rpc/child-choice.txt', import.meta.url), 'utf8');
     for (const resume of [undefined, 'existing']) {
         const args = parseArguments(['--account', 'main', '--cwd', '/work', '--primary-context-fd', '3']);
         assert.ok(!('error' in args));
@@ -591,7 +641,7 @@ void test('fresh and resumed primary sessions use only the initial session conte
         const driver = new Driver(host, { ...args, startupContext: context, ...(resume ? { resume } : {}) });
         driver.start();
         await settle();
-        assert.equal(host.harness.start.startupContext, `${context}\n\n${rule}`);
+        assert.equal(host.harness.start.startupContext, `${context}\n\n${rule}\n\n${childChoiceLine(choice)}`);
     }
 });
 
@@ -1583,6 +1633,29 @@ void test('nexus_bus_send from a turn the harness began itself, with no nexus tu
     assert.equal((await later).error, 'refused');
 });
 
+// Rough edge re-3a0bfffc: a background child of an AI whose turn has ended called nexus_bus_status board, and every
+// call failed "Send from an active turn". A bus query goes as a bus-send does: from the last turn the server sent, open
+// or not; never before the first. Plant: the old open-turn check, and the query after the done is refused.
+void test('nexus_bus_status from a background child after the turn has ended asks as the last turn', async () => {
+    const {host, driver} = await started();
+    driver.feed(line({kind: 'server', features: ['native-bus', 'bus-status']}));
+    const query = host.harness.start.queryBus;
+    assert.ok(query);
+    assert.ok((await query({action: 'board'})).error !== '', 'no query before the first prompt');
+    driver.feed(line({kind: 'send', turn: 1, prompt: 'start a background agent'}));
+    await settle();
+    host.harness.emit(result(S));
+    await settle();
+    assert.ok(host.take().some(m => m.kind === 'done' && m.turn === 1));
+    const asked = query({action: 'board take', id: 'nb-7'});
+    const sent = host.take().find(m => m.kind === 'bus-query');
+    assert.ok(sent?.kind === 'bus-query');
+    assert.deepEqual(sent, {kind: 'bus-query', turn: 1, nonce: sent.nonce, action: 'board take', id: 'nb-7'});
+    driver.feed(line({kind: 'bus-result', nonce: sent.nonce, receipt: 'Took nb-7 off the board.', error: ''}));
+    const answer = await asked;
+    assert.deepEqual([answer.receipt, answer.error], ['Took nb-7 off the board.', '']);
+});
+
 void test('nexus_bus_send with every goes to a server that repeats timed messages, and only to one (docs/notes.md, "Timers")', async () => {
     const timer = {...kPeer, to: 'ada', at: '2026-12-05T08:00Z', every: '1d', key: 'standup'};
     // A server that does not name repeat-wakes would hold every's first time as one wake and drop the repeat: refused
@@ -2062,6 +2135,23 @@ void test('nexus_bus_status start takes the name of the AI to start again (rough
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
     assert.equal(asked.length, 1);
     assert.ok(status.description.includes('Action start'));
+});
+
+void test('nexus_bus_status restart takes the name of the AI to restart (rough edge re-f0f12c10)', async () => {
+    const asked: string[] = [];
+    const status = nativeBusStatus(q => {
+        asked.push(q.action);
+        return Promise.resolve({receipt: 'ok', error: ''});
+    });
+    const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
+    assert.ok(!(await status.handler({...none, action: 'restart', name: 'aurora'}, {})).isError);
+    assert.deepEqual(asked, ['restart aurora']);
+    for (const bad of [{...none, action: 'restart'}, {...none, action: 'restart', name: 'a b'},
+        {...none, action: 'restart', name: 'aurora', text: 'x'}, {...none, action: 'restart', id: 'nx-3-' + 'a'.repeat(32)}] as const)
+        assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
+    assert.equal(asked.length, 1);
+    assert.ok(status.description.includes('restart, with name, restarts a stalled or wedged AI'));
+    assert.ok(status.description.includes('stalled'));
 });
 
 void test('nexus_bus_status notify shows the kinds friends push, and turns them on or off', async () => {

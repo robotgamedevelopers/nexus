@@ -76,7 +76,9 @@
     "tool_head_bytes": 8192,
     "tool_spill_file_bytes": 67108864,
     "tool_spill_keep": 32,
-    "child_stall_ms": 900000
+    "child_stall_ms": 900000,
+    "turn_stall_ms": 1200000,
+    "turn_stall_messages": 2
   },
   "harness_updates": {"every_seconds": 86400, "pins": {}},
   "merge": {
@@ -103,8 +105,7 @@
     "effort_unavailable": "{AI}'s {harness} doesn't offer that effort level, so it keeps the one it had. /effort lists the choices.",
     "setting_refused": "{harness} didn't recognise that setting, so {AI} keeps the one it had.",
     "image_not_seen": "{AI} couldn't see a pasted image as a picture and got its file path instead. Details says why.",
-    "toolbox_failed": "{AI}'s tools are unavailable. {cause}",
-    "extra_usage": "{AI}'s {harness} account is now using paid extra usage. {AI} carries on."
+    "toolbox_failed": "{AI}'s tools are unavailable. {cause}"
   },
   "centered_account_menu": true,
   "hold_on_enter": true,

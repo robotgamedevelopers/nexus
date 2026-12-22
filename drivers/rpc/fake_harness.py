@@ -512,9 +512,23 @@ for line in sys.stdin:
             fault = json.loads(scenario.read_text())
             for notification in fault.get("events", []):
                 event(notification["method"], **notification["params"])
+            # Approval requests the harness makes in the prompt, as Grok asks before a tool call: each answer the
+            # driver gives is kept for the test.
+            for n, ask in enumerate(fault.get("permissions", []), 1):
+                write_out({"jsonrpc": "2.0", "id": f"perm-{n}", "method": "session/request_permission", "params": ask})
+                answer = json.loads(sys.stdin.readline())
+                with open(home / "permission-answers.jsonl", "a") as f:
+                    f.write(json.dumps(answer) + "\n")
+            for notification in fault.get("after_permission", []):
+                event(notification["method"], **notification["params"])
+            # The harness dies in the prompt, with no result.
+            if "exit" in fault:
+                os._exit(fault["exit"])
             # No response: the harness holds the prompt open, as agy may after its agent executor error.
             if "response" in fault:
                 print(json.dumps({"id": msg["id"], **fault["response"]}), flush=True)
+                for notification in fault.get("after_response", []):
+                    event(notification["method"], **notification["params"])
             continue
         if prompt == "hold-tool":
             # A tool command started in a process group of its own, as Codex starts a shell command.

@@ -519,6 +519,8 @@ tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WS
 # job whose wrapper died before it wrote an exit code read as running.
 tlc_test(tlc_stop_grey_witness_no_sweep WStopGreyNoSweep witnesses/WStopGreyNoSweep.cfg liveness)
 tlc_test(tlc_stop_grey_witness_killed_running WStopGreyKilledRunning witnesses/WStopGreyKilledRunning.cfg liveness)
+# ...and with a job its machine has no record of held and asked again for ever (Stella's 18 jobs, 2026-12-18).
+tlc_test(tlc_stop_grey_witness_unknown_held WStopGreyUnknownHeld witnesses/WStopGreyUnknownHeld.cfg liveness)
 # The blank slate (Glenn, 2026-12-09: /stop all and every session tab closed): one server action that ends every turn,
 # drops the queue, the person's given-back words, the self-wakes and the declarations, and stops the sub-agents
 # (BlankSlateEmpty), rejected when it keeps any one of them. Every stop of the person's is the blank slate (Glenn,

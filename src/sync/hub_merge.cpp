@@ -551,10 +551,7 @@ void Hub::mergeStop(const std::string& ai, MergeState& m, SessionId id, bool alw
     logQuiet(id, ai, "merge: its work stopped, for the merge into session " + std::to_string(m.made));
 }
 
-// Archive source `id`, its work stopped first (mergeStop, after its held messages moved, so no restart comes between
-// the stop and the archive); the archive then ends its driver, and with it every program it started, as any archive
-// does. File jobs (nexus's own, not the driver's) run to their end, as with a single /close.
-bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why) {
+bool Hub::moveHeld(SessionId id, SessionId to, std::string* why) {
     // Messages held for it move to the new session, where they go once it can take them (after its opening): first
     // the copy there (its entry and its held receipt, one step), then the mark that it moved, so a crash between leaves
     // it held in both places at most, and the move done again finds the copy made.
@@ -568,9 +565,9 @@ bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::
         for (const auto& [index, prompt] : s->busPrompts)
             if (prompt == h.prompt && index < s->transcript.size()) display = s->transcript[index]->text;
         std::string failed;
-        if (!store_.applied(heldKey(m.made, h.id)) &&
-                !storeCommit(m.made, {SessionChange{std::make_shared<const SessionEntry>(
-                    SessionEntry{EntryKind::Bus, display, true}), h.prompt}}, heldKey(m.made, h.id), 1, &failed)) {
+        if (!store_.applied(heldKey(to, h.id)) &&
+                !storeCommit(to, {SessionChange{std::make_shared<const SessionEntry>(
+                    SessionEntry{EntryKind::Bus, display, true}), h.prompt}}, heldKey(to, h.id), 1, &failed)) {
             if (why) *why = "a message held for it could not move to the new session: " + failed;
             return false;
         }
@@ -584,9 +581,17 @@ bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::
             return false;
         }
         std::erase_if(held_, [&](const HeldMail& x) { return x.session == id && x.id == h.id; });
-        held_.push_back(HeldMail{m.made, h.id, h.prompt});
-        refresh(m.made);
+        held_.push_back(HeldMail{to, h.id, h.prompt});
+        refresh(to);
     }
+    return true;
+}
+
+// Archive source `id`, its work stopped first (mergeStop, after its held messages moved, so no restart comes between
+// the stop and the archive); the archive then ends its driver, and with it every program it started, as any archive
+// does. File jobs (nexus's own, not the driver's) run to their end, as with a single /close.
+bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why) {
+    if (!moveHeld(id, m.made, why)) return false;
     mergeStop(ai, m, id, true);
     // Which sessions the merge archived is kept once the archive is committed (mergeNoteClosed): one found open again
     // after a restart was loaded back.
@@ -1109,14 +1114,6 @@ void Hub::resumeMerges() {
         state.cleared = cleared;
         merges_.emplace(parsed->ai, std::move(state));
     }
-}
-
-bool Hub::mergeKeeps(SessionId id) const {
-    for (const auto& [ai, m] : merges_)
-        if (m.made == id) return true;
-    for (const auto& [key, n] : store_.appliedFrom("nexus:merge-pending:"))
-        if (n == 1 && key.ends_with(":" + std::to_string(id))) return true;
-    return false;
 }
 
 void Hub::mergeOpenWaiting(SessionId made) {

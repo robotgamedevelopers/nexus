@@ -9,9 +9,9 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { brokerSpecs, brokerTools, callBroker, collectChunks, kBrokerPython, kResultLimit, type BrokerContext, type BrokerRun } from '../../src/broker.js';
+import { brokerSpecs, brokerTools, callBroker, collectChunks, kBrokerPython, kResultLimit, sshLogins, type BrokerContext, type BrokerRun } from '../../src/broker.js';
 import type { LedgerArgs, LedgerAsk } from '../../src/bus-sender.js';
-import { secretMcpServer } from '../../src/driver.js';
+import { parseArguments, secretMcpServer } from '../../src/driver.js';
 import { brokerTmps, claudeTmpOf } from '../../src/env.js';
 import { line, settle, started } from './host.js';
 
@@ -218,4 +218,42 @@ void test('unfinished nexus_ssh jobs are declared on the ledger and released whe
     assert.ok(brokenSsh);
     const ok = await brokenSsh.handler({action: 'run', host: 'b1', command: 'true'}, {});
     assert.equal(ok.isError, false);
+});
+
+const kWeb = 'web.tailbd3740.ts.net';
+const kLogin = {ai: 'stella', host: kWeb, host_key: kWeb, key: '/home/person/.ssh/nexus-git-mas/stella',
+    known_hosts: '/home/person/.ssh/known_hosts', name: 'web', port: 22, user: 'web-deploy'};
+
+void test('--ssh-login is a workspace grant from the launcher, read whole, and rides the broker binding to mcp-call', async () => {
+    // nexus_ssh action login (broker_tools.py login_route): the launcher's routes, given once each, with the wall only.
+    const base = ['--account', 'a', '--cwd', '/w'];
+    const walledArgs = parseArguments([...base, '--limit', 'cwd', '--ssh-login', JSON.stringify(kLogin)]);
+    assert.ok(!('error' in walledArgs));
+    assert.deepEqual(walledArgs.sshLogins, [JSON.stringify(kLogin)]);
+    assert.ok('error' in parseArguments([...base, '--ssh-login', JSON.stringify(kLogin)]), 'never without the wall');
+    assert.ok('error' in parseArguments([...base, '--no-sandbox', '--ssh-login', JSON.stringify(kLogin)]), 'never for the admin');
+    for (const bad of ['{', '[]', JSON.stringify({...kLogin, key: '/home/person/.ssh/nexus-git-mas/emma'}),
+        JSON.stringify({...kLogin, key: '.ssh/nexus-git-mas/stella'}), JSON.stringify({...kLogin, key: '/home/person/../x/stella'}),
+        JSON.stringify({...kLogin, known_hosts: '/home/person/.ssh/kh\n'}), JSON.stringify({...kLogin, alias: 'web-deploy-stella'}), JSON.stringify({...kLogin, port: '22'}),
+        JSON.stringify({...kLogin, command: 'sh'}), JSON.stringify({...kLogin, host: '-oProxyCommand=x'}),
+        JSON.stringify({...kLogin, host: 'a..b'}), JSON.stringify({...kLogin, user: 'Web Deploy'})]) {
+        assert.ok('error' in parseArguments([...base, '--limit', 'cwd', '--ssh-login', bad]), bad);
+        assert.throws(() => sshLogins([bad]), bad);
+    }
+    assert.deepEqual(sshLogins([JSON.stringify(kLogin)]), [kLogin]);
+
+    // The binding carries them as given; broker_tools keeps the ones that name the calling AI.
+    const {host} = await walled({busSender: 'stella@studio', limit: 'cwd', sshLogins: [JSON.stringify(kLogin)]}, {toolPrincipal: 'stella'});
+    const context = host.harness.start.broker?.();
+    assert.deepEqual(context, {ai: 'stella', home: '/work', logins: [JSON.stringify(kLogin)]});
+    const bodies: unknown[] = [];
+    await callBroker(context, 'nexus_ssh', {action: 'login', host: 'web', login: 'web-deploy', command: 'sites'}, body => {
+        bodies.push(JSON.parse(body));
+        return Promise.resolve({code: 0, stdout: JSON.stringify({content: [{type: 'text', text: 'Exit 0\nok'}], isError: false}), stderr: ''});
+    });
+    assert.deepEqual(bodies, [{name: 'nexus_ssh', arguments: {action: 'login', host: 'web', login: 'web-deploy', command: 'sites'},
+        ai: 'stella', home: '/work', registry: null, logins: [JSON.stringify(kLogin)]}]);
+    // No routes: the body is what it was.
+    const plain = await walled({busSender: 'stella@studio'}, {toolPrincipal: 'stella'});
+    assert.deepEqual(plain.host.harness.start.broker?.(), {ai: 'stella', home: '/work'});
 });

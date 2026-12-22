@@ -3,8 +3,9 @@
 (* nexus scripting layers S2 (policy) and S4 (small tools):                     *)
 (* Models child-wall subset invariant, owner-scoped _MAS key rule,         *)
 (* marker-only roadmap prose preservation, quiet peer turns (peer-talk),   *)
-(* immutable cairn entry append, R241 masked secrets.set, and R242         *)
-(* non-focus-stealing secondary session_open.                              *)
+(* immutable cairn entry append, and R241 masked secrets.set. The runner   *)
+(* op "session_open" refuses unknown tool nexus_session_open. SessionOpen  *)
+(* keeps focus in Mode=game; "stealfocus" is the reversed witness.         *)
 (***************************************************************************)
 EXTENDS Naturals
 

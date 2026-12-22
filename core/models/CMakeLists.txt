@@ -46,6 +46,20 @@ endforeach()
 core_tlc(core_tlc_lock_trace_faulty CoreLockTrace CoreLockTrace.cfg invariant PROPERTY Matches
          WALK core_lock_walk DATA CoreLockTraceData SEED 1 STEPS 400 FAULTY noflock)
 
+# The Windows handle handoff (CoreHandoff.tla, layer 1: platform/handoff.h, win32.cpp send_handle and recv_handle).
+core_tlc(core_tlc_handoff CoreHandoff CoreHandoff.cfg pass NODEADLOCK)
+core_tlc(core_tlc_handoff_closesource CoreHandoff witnesses/WHandoffCloseSource.cfg invariant PROPERTY OwnerCloses NODEADLOCK)
+core_tlc(core_tlc_handoff_nononce CoreHandoff witnesses/WHandoffNoNonce.cfg invariant PROPERTY NoStaleAck NODEADLOCK)
+core_tlc(core_tlc_handoff_noclaim CoreHandoff witnesses/WHandoffNoClaim.cfg invariant PROPERTY TakesItsOwn NODEADLOCK)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_handoff_trace_${seed} CoreHandoffTrace CoreHandoffTrace.cfg pass
+             WALK core_handoff_walk DATA CoreHandoffTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_handoff_trace_closesource CoreHandoffTrace CoreHandoffTrace.cfg invariant PROPERTY Matches
+         WALK core_handoff_walk DATA CoreHandoffTraceData SEED 1 STEPS 300 FAULTY closesource)
+core_tlc(core_tlc_handoff_trace_nononce CoreHandoffTrace CoreHandoffTrace.cfg deadlock
+         WALK core_handoff_walk DATA CoreHandoffTraceData SEED 1 STEPS 300 FAULTY nononce)
+
 # The durable replace (CoreDurable.tla).
 core_tlc(core_tlc_durable CoreDurable CoreDurable.cfg pass NODEADLOCK)
 core_tlc(core_tlc_durable_nosync CoreDurable witnesses/WDurableNosync.cfg invariant PROPERTY WholeOnDisk NODEADLOCK)
@@ -205,6 +219,8 @@ core_tlc(core_tlc_supervisor_noplacesync CoreSupervisor witnesses/WSupervisorNop
 core_tlc(core_tlc_supervisor_killnoreap CoreSupervisor witnesses/WSupervisorKillnoreap.cfg invariant PROPERTY ShunnedNotAlive)
 core_tlc(core_tlc_supervisor_skipring CoreSupervisor witnesses/WSupervisorSkipring.cfg invariant PROPERTY RingStepBackBeforeRescue)
 core_tlc(core_tlc_supervisor_nosigverify CoreSupervisor witnesses/WSupervisorNosigverify.cfg invariant PROPERTY PlacedAlwaysSigned)
+core_tlc(core_tlc_supervisor_keyreplace CoreSupervisor CoreSupervisorKeyReplace.cfg pass)
+core_tlc(core_tlc_supervisor_noreplacesign CoreSupervisor witnesses/WSupervisorNoreplacesign.cfg invariant PROPERTY RePlaceUpdatesSignature)
 core_tlc(core_tlc_supervisor_enospcfail CoreSupervisor witnesses/WSupervisorEnospcfail.cfg invariant PROPERTY EmergencyRollbackSucceeds)
 core_tlc(core_tlc_supervisor_clobberunreadable CoreSupervisor witnesses/WSupervisorClobberUnreadable.cfg invariant PROPERTY NoClobberUnreadable)
 core_tlc(core_tlc_supervisor_deadwarmrollback CoreSupervisor witnesses/WSupervisorDeadWarmRollback.cfg invariant PROPERTY ActiveLgAlive)
@@ -249,6 +265,19 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
 endforeach()
 core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10 FAULTY blankswap)
+
+# The window host's one scratch buffer (WindowScratch.tla, layer 8: window/shared_scratch.h, used by linux.cpp).
+core_tlc(core_tlc_window_scratch WindowScratch WindowScratch.cfg pass)
+core_tlc(core_tlc_window_scratch_racy WindowScratch witnesses/WScratchRacy.cfg invariant PROPERTY Exclusive)
+core_tlc(core_tlc_window_scratch_perslot WindowScratch witnesses/WScratchPerSlot.cfg invariant PROPERTY Bounded)
+if(TARGET core_window_scratch_walk)  # Linux only (core/tests/CMakeLists.txt)
+    foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+        core_tlc(core_tlc_window_scratch_trace_${seed} WindowScratchTrace WindowScratchTrace.cfg pass
+                 WALK core_window_scratch_walk DATA WindowScratchTraceData SEED ${seed} STEPS 300)
+    endforeach()
+    core_tlc(core_tlc_window_scratch_trace_faulty WindowScratchTrace WindowScratchTrace.cfg invariant PROPERTY Matches
+             WALK core_window_scratch_walk DATA WindowScratchTraceData SEED 1 STEPS 300 FAULTY nocas)
+endif()
 
 # Rescue view (RescueView.tla, layer 9).
 core_tlc(core_tlc_rescue RescueView RescueView.cfg pass)

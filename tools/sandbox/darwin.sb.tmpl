@@ -68,7 +68,8 @@
 ;; profile.go the same list (profile_test.go holds the two together).
 @@SYSTEMROOTS@@
 (allow file-read-metadata (literal "/System") (literal "/System/Volumes") (literal "/System/Volumes/Preboot")
-  (literal "/Library") (literal "/opt") (literal "/private") (literal "/private/var") (literal "/private/var/db"))
+  (literal "/Library") (literal "/opt") (literal "/private") (literal "/private/var") (literal "/private/var/db")
+  (literal "/private/var/run") (literal "/private/var/run/com.apple.security.cryptexd"))
 @@OPTROOTS@@
 
 @@ANCESTORS@@

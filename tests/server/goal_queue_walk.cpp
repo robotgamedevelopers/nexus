@@ -6,6 +6,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "driver/protocol.h"
@@ -35,7 +36,7 @@ std::string seq(const std::vector<std::string>& xs) {
     return out.str() + ">>";
 }
 
-std::string item(const std::string& bytes, bool marked) {
+std::string item(std::string_view bytes, bool marked) {
     unsigned parts = 1;
     const bool interrupt = bytes == kInterruptedPrompt;
     if (!interrupt) {
@@ -124,8 +125,21 @@ private:
             if (line.ends_with('\n')) line.remove_suffix(1);
             const auto decoded = decodeServerMessage(line);
             if (!decoded.message) fail(decoded.error);
-            if (const auto* send = std::get_if<Send>(&*decoded.message))
-                wire_.push_back("[kind |-> \"send\",item |-> " + item(send->prompt, send->goalCommand) + "]");
+            if (const auto* send = std::get_if<Send>(&*decoded.message)) {
+                // A cold restart of this walk interrupts a live driver. writeNext adds its
+                // notice to Send only. Project it out after checking the entire block against
+                // the recorded turn, leaving the actual payload and goal bit for GoalQueue.
+                std::string_view body = send->prompt;
+                const auto& state = s_->state();
+                if (state.endedWorkTurn != 0 && state.endedWorkTurn == send->turn) {
+                    const auto notice = Supervisor::endedWorkBlock(
+                        state.endedWork, state.endedWorkId, state.endedWorkRepeat);
+                    if (send->goalCommand || notice.empty() || !body.starts_with(notice))
+                        fail("ended-work notice mismatch on turn " + std::to_string(send->turn));
+                    body.remove_prefix(notice.size());
+                }
+                wire_.push_back("[kind |-> \"send\",item |-> " + item(body, send->goalCommand) + "]");
+            }
             if (const auto* steer = std::get_if<Steer>(&*decoded.message))
                 wire_.push_back("[kind |-> \"steer\",item |-> " + item(steer->text, steer->goalCommand) + "]");
         }
@@ -170,6 +184,8 @@ private:
         s_.emplace(config(), session->driver, now_, &boot, session->queue);
         observe(boot);
         observe(s_->message(hello(), ++now_));
+        if (!session->driver.driverLive || !s_->state().openTurn || s_->state().endedWorkTurn != s_->state().openTurn)
+            fail("restart did not attach the ended-work notice to the resumed turn");
     }
 
     void finish(unsigned mask) {

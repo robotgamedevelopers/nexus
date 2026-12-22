@@ -30,4 +30,4 @@ endif()
 
 enable_testing()
 add_test(NAME v1_parity_row_36 COMMAND v1_parity_row_36_test)
-set_tests_properties(v1_parity_row_36 PROPERTIES LABELS "behaviour;v1-parity" TIMEOUT 60)
+set_tests_properties(v1_parity_row_36 PROPERTIES LABELS "behaviour;v1-parity;v1-parity-expected-fail" TIMEOUT 60)

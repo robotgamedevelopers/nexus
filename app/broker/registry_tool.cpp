@@ -180,6 +180,32 @@ struct InventoryDoc {
     std::map<std::string, JsonValue> hostvars;
 };
 
+// encoding/json SyntaxError when the text does not start a value. origin/main parseInventory passes
+// json.Unmarshal error through; garbage is invalid character 'g' looking for beginning of value.
+// Only that first byte is imitated. A later syntax error stays "invalid JSON".
+std::string go_json_value_error(std::string_view text) {
+    if (text.empty()) return "unexpected end of JSON input";
+    const unsigned char c = static_cast<unsigned char>(text.front());
+    const bool value_start = c == '{' || c == '[' || c == '"' || c == '-' || (c >= '0' && c <= '9') || c == 't' ||
+                             c == 'f' || c == 'n';
+    if (!value_start) {
+        std::string quoted;
+        if (c == '\'') quoted = "'\\''";
+        else if (c == '"') quoted = "'\"'";
+        else if (c < 0x20u || c >= 0x7fu) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "'\\x%02x'", c);
+            quoted = buf;
+        } else {
+            quoted.push_back('\'');
+            quoted.push_back(static_cast<char>(c));
+            quoted.push_back('\'');
+        }
+        return "invalid character " + quoted + " looking for beginning of value";
+    }
+    return "invalid JSON";
+}
+
 bool parse_inventory(const std::string& full, InventoryDoc& d, std::string& why) {
     auto bad = [&](const std::string& w) {
         why = "nexus_registry: nova-config's inventory is not the JSON nexus expects (" + w +
@@ -191,7 +217,7 @@ bool parse_inventory(const std::string& full, InventoryDoc& d, std::string& why)
     std::string_view t(full);
     while (!t.empty() && (t.front() == ' ' || t.front() == '\n' || t.front() == '\t' || t.front() == '\r')) t.remove_prefix(1);
     while (!t.empty() && (t.back() == ' ' || t.back() == '\n' || t.back() == '\t' || t.back() == '\r')) t.remove_suffix(1);
-    if (!parse_json(t, raw, perr, false, 64u * 1024u * 1024u)) return bad("invalid JSON");
+    if (!parse_json(t, raw, perr, false, 64u * 1024u * 1024u)) return bad(go_json_value_error(t));
     if (!raw.is_object()) return bad("not an object");
     for (const auto& kv : raw.object_val) {
         if (kv.first == "_meta") {
@@ -440,8 +466,12 @@ std::string validate_config_request(const JsonValue& args, std::string& action, 
         (wait && (!wait->is_int() || wait->int_val < 0 || wait->int_val > 8 || (!watch && wait->int_val != 0)))) {
         return "invalid watch cursor";
     }
-    // The local helper has no fleet session binding in this broker.
-    if (args.find("runId")) return "runId only applies to fleet jobs";
+    // Fleet apply, status, cancel and commit-guard are not ported. Say so, instead of listing them as actions
+    // this handler accepts. runId exists only for those jobs.
+    if (args.find("runId") || requested == "fleet apply" || requested == "fleet status" ||
+        requested == "fleet cancel" || requested == "fleet commit-guard") {
+        return "nexus_config: fleet jobs are not ported yet";
+    }
     static const std::string invalid =
         "invalid config arguments: action is <kind> list|show|add|set|remove (kind machine, service, "
         "friend, harness, model, provider or rented; name the row in name, a write's fields in fields), history (kind and "
@@ -506,13 +536,14 @@ std::string registry_permit(const std::vector<std::string>& args, bool admin, co
                             const GrantCheck& granted, const std::string& grants_path, std::string* grant_out) {
     if (grant_out) grant_out->clear();
     if (args.size() >= 2 && args[0] == "friend" && args[1] == "watch") return kWatchStreams;
-    // Set by nexus for every AI, the admin too: the actor a write is recorded under is the caller, never a word of it.
-    for (const std::string& a : args) {
-        if (nova_config_server_flag(a)) return "nova-config: --pg, --actor and --output are set by nexus, never by an AI";
-    }
     std::string grant, why;
     const bool known = registry_grant(args, grant, why);
     if (grant_out) *grant_out = grant;
+    // v1 lets the admin pass --pg, --actor and --output. v2 does not: a prompt-injected admin could write
+    // registry history under the person's name, or send the Postgres password to a host it names.
+    for (const std::string& a : args) {
+        if (nova_config_server_flag(a)) return "nova-config: --pg, --actor and --output are set by nexus, never by an AI";
+    }
     if (admin) return {};
     if (!known) return why;
     if (!grant.empty() && (!granted || !granted(ai, grant))) {

@@ -855,13 +855,13 @@ class Broker(unittest.TestCase):
         self.assertEqual((Path(argv[-2]).name, Path(argv[-2]).read_text()), ("out.txt", "x"))
         self.assertTrue(Path(argv[-2]).is_relative_to(cwd))
         (root / "link").symlink_to("/etc/hosts")
+        # A link is never followed, even to a file in the home (open_in_places: O_NOFOLLOW at every part).
         (root / "inside").symlink_to(root / "out.txt")
-        argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "h", "path": "inside", "remote": "/tmp"}, root, cwd)
-        self.assertEqual(Path(argv[-2]).read_text(), "x")
         for bad in ({"action": "run", "host": "-oProxyCommand=sh", "command": "x"},
                     {"action": "copy_to", "host": "h", "path": "../escape", "remote": "/tmp"},
                     {"action": "copy_to", "host": "h", "path": "/etc/hosts", "remote": "/tmp"},
                     {"action": "copy_to", "host": "h", "path": "link", "remote": "/tmp"},
+                    {"action": "copy_to", "host": "h", "path": "inside", "remote": "/tmp"},
                     {"action": "copy_from", "host": "h", "path": ".git/hooks/pre-commit", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": ".GIT/hooks/pre-commit", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": ".mcp.json", "remote": "/x"},
@@ -1202,7 +1202,7 @@ class SshCopyPlaces(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError) as caught:
                 fleet_ssh_argv({"action": "copy_to", "host": "h", "path": path, "remote": "/r/x"},
                                self.home, self.cwd, tmp=(self.tmp,))
-            self.assertIn("must be in your work directory", str(caught.exception))
+            self.assertIn("is not a file you can send: name a file in your work directory", str(caught.exception))
 
     def test_the_remote_folder_a_copy_to_makes(self):
         for remote, folder in (("/srv/a/b/f.txt", "/srv/a/b"), ("~/drop/f.txt", "drop"), ("drop/f", "drop"),

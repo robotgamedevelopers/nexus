@@ -53,6 +53,39 @@ export function harnessEnv(scrubbed: Readonly<Record<string, string>>, account: 
 }
 
 /**
+ * No credential helper and no prompt for an AI's git, whatever the person's config names (docs/security.md, "No keychain
+ * for an AI's git"): the person's global config on a Mac names credential.helper=osxkeychain, and an AI's git asking it
+ * for a credential put a keychain dialog on his screen (Glenn, 2026-12-17). An empty credential.helper resets every
+ * helper the config files named; the GIT_CONFIG_COUNT pairs are read after them all and before any `-c`. The same as
+ * the launcher's nexus_policy no_keychain and the rpc driver's git_grant.no_keychain_env.
+ */
+export const kNoCredentialHelper = ['credential.helper', ''] as const;
+export const kNoPromptEnv: Readonly<Record<string, string>> = {
+    GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', SSH_ASKPASS: '/usr/bin/false',
+};
+
+/**
+ * `env` with kNoPromptEnv and the empty credential.helper after the git settings it already gives (GIT_CONFIG_COUNT
+ * and its pairs, never clobbered); no pair added when the last credential.helper among them is already the empty one
+ * (the launcher's), so it is added once however many layers apply it.
+ */
+export function noKeychainGitEnv(env: Readonly<Record<string, string>>): Record<string, string> {
+    const count = env['GIT_CONFIG_COUNT'] ?? '0';
+    if (!/^[0-9]{1,4}$/.test(count)) throw new Error('Invalid Git config count');
+    const first = Number(count);
+    const out: Record<string, string> = { ...env, ...kNoPromptEnv };
+    let last: string | undefined;
+    for (let n = 0; n < first; n++) {
+        if (env[`GIT_CONFIG_KEY_${String(n)}`] === kNoCredentialHelper[0]) last = env[`GIT_CONFIG_VALUE_${String(n)}`];
+    }
+    if (last === kNoCredentialHelper[1]) return out;
+    out[`GIT_CONFIG_KEY_${String(first)}`] = kNoCredentialHelper[0];
+    out[`GIT_CONFIG_VALUE_${String(first)}`] = kNoCredentialHelper[1];
+    out['GIT_CONFIG_COUNT'] = String(first + 1);
+    return out;
+}
+
+/**
  * Whether `name` looks like a credential of the person's or the machine's: a token, secret, password, passphrase, API
  * or access key, private key or credential of any service (GH_TOKEN, AWS_SECRET_ACCESS_KEY, HCLOUD_TOKEN and the
  * like), or the ssh agent's socket. nexus-server's environment reaches every driver; a walled AI's commands get none

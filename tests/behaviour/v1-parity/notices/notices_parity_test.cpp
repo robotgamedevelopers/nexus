@@ -248,6 +248,7 @@ void run_replayed(const std::string& dir, const std::string& file) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #if defined(NEXUS_V1_PARITY_NOTICES_DIR)
     std::string dir = NEXUS_V1_PARITY_NOTICES_DIR;
@@ -263,5 +264,6 @@ int main(int argc, char** argv) {
     run_replayed(dir, "notes");
     run_replayed(dir, "prompt");
     std::printf("notices v1 parity: %d passed, %d failed\n", passed, failed);
+    parity_line("v1_parity_notices", passed, failed);
     return failed == 0 ? 0 : 1;
 }

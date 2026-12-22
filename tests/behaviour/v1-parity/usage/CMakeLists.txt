@@ -1,7 +1,6 @@
 # v1 parity, /usage: the acceptance test for tests/fixtures/v1-parity/usage/cases.json against v2's session commands.
 if(NOT TARGET nexus_app_drivers)
-    message(STATUS "v1_parity_usage: nexus_app_drivers is not built here; test not registered")
-    return()
+    message(FATAL_ERROR "v1-parity usage: nexus_app_drivers is required")
 endif()
 
 set(v1_parity_usage_root ${CMAKE_CURRENT_SOURCE_DIR}/../../../..)

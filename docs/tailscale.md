@@ -140,7 +140,7 @@ outside its workspace: `NEXUS_GO_MODCACHE` (modules and the toolchain), `NEXUS_G
 on Windows, `NEXUS_TAILSCALE_DOWNLOADS` (llvm-mingw) or `NEXUS_LLVM_MINGW` (an unpacked one). Each defaults to a
 directory under the build tree.
 
-The [shim workflow](../.github/workflows/tailscale.yml) runs `tailscale-macos` (arm64) and `tailscale-linux` (including the licence check) for pull requests and pushes to main. The nightly adds an x86_64 macOS slice under Rosetta. The Windows job runs on manual dispatch under the [parked-platform policy](ci-tiers.md#parked-platforms-windows-ios-and-watch).
+The [shim workflow](../.github/workflows/tailscale.yml) runs `tailscale-macos` (arm64) and `tailscale-linux` (including the licence check) for pushes to main and for the pull requests that start `ci.yml`, which calls it: a pull request that changes only v2's own trees (`app/`, `core/`, `scripts/`, `tests/behaviour/`, `tests/fixtures/v1-parity/`) starts neither and has neither commit status, and none is owed ([CI tiers](ci-tiers.md#a-pull-request-that-changes-only-v2s-trees)). The nightly adds an x86_64 macOS slice under Rosetta. The Windows job runs on manual dispatch under the [parked-platform policy](ci-tiers.md#parked-platforms-windows-ios-and-watch).
 
 Each configures `src/tailscale` on its own, builds both variants of the shim and the test program, vets the code and runs `ctest -L tailscale`. On a pull request these jobs test the head commit.
 
@@ -148,7 +148,8 @@ Each configures `src/tailscale` on its own, builds both variants of the shim and
 `tailscale-windows` on the exact commit built: a pull request's head, or the pushed commit. Only a job that built and
 tested that commit on that OS sets it, to success or failure (a cancelled or timed-out job sets failure). **A lander
 waits for `tailscale-macos` and `tailscale-linux` to be success on the head it lands**; a missing or pending one is not a pass, whatever
-the jobs show.
+the jobs show. The one exception is a pull request that changes only v2's own trees: `ci.yml` does not start on it,
+so neither status exists and neither is owed.
 
 The Go toolchain, the modules, Go's build cache and llvm-mingw live in a directory keyed by the pins
 (`src/tailscale/pins.cmake`, `go.mod`, `go.sum`), so only a pin change is cold; each is checked against its pin when used.

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes the v1-parity fixture for nexus_health and nexus_version (card v2w-fix-health) from v1's own code.
 
-v1 is main at 01058c7a. Its words for nexus_health are defined once, in tests/driver/health_cases.json and
+v1 is release v1.0.80 (6f6b54693); the line numbers cited are main 01058c7a's (v1.0.73), where this was first
+written, and the cited code is the same at v1.0.80. Its words for nexus_health are defined once, in tests/driver/health_cases.json and
 tests/driver/slots_cases.json, and said by two drivers that the v1 suite holds word for word equal (the rpc driver's
 nexus_rpc/health.py + spawn_slots.py, and the Claude driver's src/health.ts + src/slots.ts). This generator imports the
 rpc driver's modules as main has them, answers every case with them, and refuses to write if any answer disagrees with
@@ -13,7 +14,7 @@ Nothing here is secret or live: every name, id and number is invented.
 
     mkdir -p /tmp/v1-main && for f in drivers/rpc/nexus_rpc/health.py drivers/rpc/nexus_rpc/spawn_slots.py \
         drivers/rpc/nexus_rpc/tools.json tests/driver/health_cases.json tests/driver/slots_cases.json; do
-        git show 01058c7a:$f > /tmp/v1-main/$(basename $f); done
+        git show v1.0.80:$f > /tmp/v1-main/$(basename $f); done
     python3 -I tests/fixtures/v1-parity/health/gen_v1_health_fixture.py /tmp/v1-main tests/fixtures/v1-parity/health
 """
 
@@ -22,7 +23,8 @@ import json
 import os
 import sys
 
-MAIN = "01058c7a"
+MAIN = "01058c7a"  # where the cited line numbers are (v1.0.73)
+RELEASE = "release v1.0.80, 6f6b54693"  # the v1 every answer is from
 
 
 def load(src, name):
@@ -296,12 +298,12 @@ def main():
          "source": f"{MAIN}:drivers/claude/test/unit/house.test.ts 186; drivers/rpc/test_house_tool.py 143"},
     ]
     files = {
-        "health_cases.json": {"about": "nexus_health's answer in v1 (main " + MAIN + "): inputs -> exact text. "
+        "health_cases.json": {"about": "nexus_health's answer in v1 (" + RELEASE + "): inputs -> exact text. "
                               "Written by gen_v1_health_fixture.py from main's own driver code; see README.md.",
                               "cases": health_cases(health, slots, src)},
-        "version_cases.json": {"about": "nexus_version's answer in v1 (main " + MAIN + "): what the server knows -> "
+        "version_cases.json": {"about": "nexus_version's answer in v1 (" + RELEASE + "): what the server knows -> "
                                "exact text. See README.md.", "cases": version_cases()},
-        "tools_cases.json": {"about": "How v1 lists and refuses the two tools (main " + MAIN + "): tools/list entries "
+        "tools_cases.json": {"about": "How v1 lists and refuses the two tools (" + RELEASE + "): tools/list entries "
                              "and argument handling. See README.md.", "listed": listed, "calls": calls},
     }
     for fname, doc in files.items():

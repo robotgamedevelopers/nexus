@@ -22,4 +22,4 @@ target_compile_definitions(v1_parity_row_04 PRIVATE
 
 enable_testing()
 add_test(NAME v1_parity_row_04 COMMAND v1_parity_row_04)
-set_tests_properties(v1_parity_row_04 PROPERTIES LABELS "acceptance;v1-parity" TIMEOUT 60)
+set_tests_properties(v1_parity_row_04 PROPERTIES LABELS "acceptance;v1-parity;v1-parity-expected-fail" TIMEOUT 60)

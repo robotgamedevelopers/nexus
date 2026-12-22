@@ -100,6 +100,16 @@ def masked(text, rules):
     return text
 
 
+def parity_line(suite, passed, failed):
+    line = "PARITY %s passed=%d failed=%d" % (suite, passed, failed)
+    print(line)
+    import os
+    d = os.environ.get("NEXUS_PARITY_DIR")
+    if d:
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, suite), "w", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--broker", default=os.environ.get("NEXUS_BROKER_HOST", ""))
@@ -157,6 +167,7 @@ def main():
     for f in failed:
         print("FAIL " + f)
     print(f"nexus_cairn v1 parity: {passed} passed, {len(failed)} failed, {undriven} not driven")
+    parity_line("v1_parity_cairn", passed, len(failed))
     if failed or (a.require_own and undriven):
         return 1
     return 0

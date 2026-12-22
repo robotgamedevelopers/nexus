@@ -97,8 +97,35 @@ target_link_libraries(app_broker_walk PRIVATE nexus_app_broker)
 target_include_directories(app_broker_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_broker_walk PRIVATE ${test_warnings})
 
+add_executable(app_async_jobs_unit_test async_jobs_unit_test.cpp)
+target_compile_definitions(app_async_jobs_unit_test PRIVATE ${test_definitions})
+target_link_libraries(app_async_jobs_unit_test PRIVATE nexus_app_async_jobs)
+target_include_directories(app_async_jobs_unit_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_async_jobs_unit_test PRIVATE ${test_warnings})
+add_test(NAME app_async_jobs_unit_test COMMAND app_async_jobs_unit_test)
+set_tests_properties(app_async_jobs_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+
+add_executable(app_async_jobs_functional_test async_jobs_functional_test.cpp)
+target_compile_definitions(app_async_jobs_functional_test PRIVATE ${test_definitions})
+target_link_libraries(app_async_jobs_functional_test PRIVATE nexus_app_async_jobs)
+target_include_directories(app_async_jobs_functional_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_async_jobs_functional_test PRIVATE ${test_warnings})
+add_test(NAME app_async_jobs_functional_test COMMAND app_async_jobs_functional_test)
+set_tests_properties(app_async_jobs_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+
+add_executable(app_walled_runner_unit_test walled_runner_unit_test.cpp)
+target_compile_definitions(app_walled_runner_unit_test PRIVATE ${test_definitions})
+target_link_libraries(app_walled_runner_unit_test PRIVATE nexus_app_walled_runner)
+target_include_directories(app_walled_runner_unit_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_walled_runner_unit_test PRIVATE ${test_warnings})
+add_test(NAME app_walled_runner_unit_test COMMAND app_walled_runner_unit_test)
+set_tests_properties(app_walled_runner_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_custom_target(app_test_suite
-    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test app_runtime_walk app_broker_walk
+    DEPENDS app_runtime_test app_broker_test app_ui_tool_test app_registry_tool_test
+            app_async_jobs_unit_test app_async_jobs_functional_test
+            app_walled_runner_unit_test
+            app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
 if(TARGET nexus_app_drivers_base)
@@ -193,7 +220,8 @@ app_check_test(app_nodiscard_planted "nodiscard"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target app_nodiscard_planted_obj ${app_planted_config_arg})
 app_check_test(app_switch_enum_planted "${app_expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target app_switch_enum_planted_obj ${app_planted_config_arg})
-set_tests_properties(app_nodiscard_planted app_switch_enum_planted PROPERTIES RESOURCE_LOCK app_planted_build)
+# One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
+set_tests_properties(app_nodiscard_planted app_switch_enum_planted PROPERTIES RESOURCE_LOCK nexus_build_dir)
 
 if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
    EXISTS "${PROJECT_SOURCE_DIR}/vault/CMakeLists.txt" AND

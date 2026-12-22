@@ -243,12 +243,22 @@
     # exactly these keys, so a second run changes nothing; under --check a directory not made yet cannot take the
     # file, and the task above already says it would be made
     - name: "the authorized keys of {{ join_login }}: the first login's (or the control node's file nova_join_authorized_keys names), and the control node's key"
-      ansible.posix.authorized_key:
-        user: "{{ join_login }}"
-        path: "{{ join_user.home | default('/home/' ~ join_login) }}/.ssh/authorized_keys"
-        key: "{{ (lookup('ansible.builtin.file', nova_join_authorized_keys) if nova_join_authorized_keys is defined else (join_first_keys.content | b64decode)) ~ '\n' ~ hostvars['localhost']['nova_control_key'] }}"
-        exclusive: true
-        manage_dir: false
+      # exactly these lines (home-file.sh keys exact, written as the login; ssh-mldsa44-ed25519 too, which
+      # ansible.posix.authorized_key 2.2.2 refuses)
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/roles/authorized-keys/files/home-file.sh keys exact {{ join_login | quote }}
+          {{ (join_user.home | default('/home/' ~ join_login) ~ '/.ssh/authorized_keys') | quote }}
+          {{ 'check' if ansible_check_mode else 'write' }}
+          {{ join_keys_text | b64encode | quote }}
+        executable: /bin/sh
+      vars:
+        # double-quoted, so the \n between them is a newline (in the folded cmd above it would stay a backslash and an n)
+        join_keys_text: "{{ (lookup('ansible.builtin.file', nova_join_authorized_keys) if nova_join_authorized_keys is defined else (join_first_keys.content | b64decode)) ~ '\n' ~ hostvars['localhost']['nova_control_key'] }}"
+      check_mode: false
+      register: join_keys_written
+      changed_when: join_keys_written.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+      failed_when: join_keys_written.rc != 0 or join_keys_written.stdout is not search('^HOME-FILE ', multiline=true)
       when: not (ansible_check_mode and join_ssh_dir is changed)
 
     - name: "linger for {{ join_login }} (its user units run with no session open)"

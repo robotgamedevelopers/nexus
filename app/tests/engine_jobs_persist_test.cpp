@@ -21,8 +21,19 @@ namespace engine = nexus::app::engine;
 namespace jobs = nexus::app::jobs;
 namespace platform = nexus::core::platform;
 
+// The longest the test waits for a child to say it started, or for a killed one to end. A bound, never a pause: each
+// wait returns the moment the child's end of the connection speaks or closes.
+constexpr int kChildBoundMs = 10000;
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--child-sleep") == 0) {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        return 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--child-ready-sleep") == 0) {
+        // Says "ready" from its own code, so its parent knows it is past execve, then sleeps as --child-sleep does.
+        std::fputs("ready\n", stdout);
+        std::fflush(stdout);
         std::this_thread::sleep_for(std::chrono::seconds(10));
         return 0;
     }
@@ -144,6 +155,7 @@ int main(int argc, char** argv) {
     std::uint64_t alpha_job_id = 0;
     std::uint64_t unrelated_job_id = 0;
     platform::Process orphan_proc;
+    platform::Handle orphan_out;  // the test's end of the orphan's standard output (POSIX)
     std::int64_t orphan_pid = 0;
     platform::Process unrelated_proc;
     std::int64_t unrelated_pid = 0;
@@ -158,10 +170,31 @@ int main(int argc, char** argv) {
 
         // Spawn a real live child outside held_mgr_ with NEXUS_CORE_HELD=<token> (simulating hard crash!).
         platform::SpawnOptions sp;
-        sp.argv = {self, "--child-sleep"};
         sp.inherit_environment = false;
         sp.environment = {"NEXUS_CORE_HELD=tok-orphan"};
+#if defined(_WIN32)
+        sp.argv = {self, "--child-sleep"};
         CHECK(platform::Process::spawn(sp, orphan_proc).ok());
+#else
+        // The orphan says "ready" before boot 2 opens. Process::spawn returns when execve closes its report
+        // descriptor, which on Linux is before the new image's environment block exists: until then
+        // /proc/<pid>/environ reads as zero bytes, restart recovery cannot verify the token and (rightly) leaves the
+        // process alive, and this test would fail on a child that was merely still starting.
+        sp.argv = {self, "--child-ready-sleep"};
+        platform::Handle orphan_child_end;
+        CHECK(platform::local_pair(orphan_out, orphan_child_end).ok());
+        sp.handles.push_back({1, orphan_child_end.get()});
+        CHECK(platform::Process::spawn(sp, orphan_proc).ok());
+        orphan_child_end.reset();  // the orphan's copy is the only one: when it ends, orphan_out reads end of file
+        std::string ready_line;
+        char rc = 0;
+        std::size_t rgot = 0;
+        while (ready_line.size() < 16 && platform::read_some_timeout(orphan_out, &rc, 1, kChildBoundMs, rgot).ok() &&
+               rgot == 1 && rc != '\n') {
+            ready_line += rc;
+        }
+        CHECK(ready_line == "ready");
+#endif
         orphan_pid = orphan_proc.pid();
         CHECK(orphan_pid > 1);
 
@@ -278,10 +311,31 @@ int main(int argc, char** argv) {
         CHECK(got_orphan.state == jobs::JobState::lost);
         // terminate_orphan_job() kills and reaps the verified orphan inside eng2.open(); verify it is dead.
         platform::ExitStatus orphan_ex{};
-        const auto wait_st = orphan_proc.wait(orphan_ex);
+#if defined(_WIN32)
+        const auto wait_st = orphan_proc.wait(orphan_ex);  // bounded: the child ends by itself after 10 s
         CHECK(!wait_st.ok() || orphan_ex.signaled);
-#if !defined(_WIN32)
-        CHECK(::kill(static_cast<pid_t>(orphan_pid), 0) != 0 && errno == ESRCH);
+#else
+        // Bounded: end of file on the orphan's standard output (its death closes it), then a poll for the exit,
+        // bounded in iterations. One still alive is killed with its group and is a failed check, never a long wait.
+        bool orphan_ended = false, reaped_by_recovery = false;
+        char ec = 0;
+        std::size_t egot = 0;
+        if (platform::read_some_timeout(orphan_out, &ec, 1, kChildBoundMs, egot).ok() && egot == 0) {
+            for (int i = 0; i < 1000000 && !orphan_ended && !reaped_by_recovery; ++i) {
+                if (!orphan_proc.poll(orphan_ended, orphan_ex).ok()) reaped_by_recovery = true;
+                else if (!orphan_ended) std::this_thread::yield();
+            }
+        }
+        const bool orphan_gone = orphan_ended || reaped_by_recovery;
+        if (!orphan_gone) {
+            (void)orphan_proc.kill_group();
+            platform::ExitStatus ignored{};
+            (void)orphan_proc.wait(ignored);  // bounded: its group was just killed
+        }
+        check::report(orphan_gone, "restart recovery terminated the verified orphan", __FILE__, __LINE__,
+                      "the orphan was still alive after eng2.open(); the test killed it");
+        CHECK(!orphan_gone || reaped_by_recovery || orphan_ex.signaled);
+        CHECK(!orphan_gone || (::kill(static_cast<pid_t>(orphan_pid), 0) != 0 && errno == ESRCH));
 #endif
         // Unrelated process with mismatched start time / no token MUST SURVIVE eng2.open() untouched!
         jobs::JobRecord got_unrelated;

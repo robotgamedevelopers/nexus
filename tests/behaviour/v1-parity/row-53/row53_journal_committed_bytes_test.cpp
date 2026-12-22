@@ -311,6 +311,7 @@ std::vector<std::string> run(const Case& c) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-53/cases.tsv>\n", argv[0]);
@@ -335,5 +336,6 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("%d of %zu cases match v1\n", static_cast<int>(cases.size()) - failed, cases.size());
+    parity_line("v1_parity_row_53", static_cast<long long>(cases.size()) - failed, failed);
     return failed == 0 ? 0 : 1;
 }

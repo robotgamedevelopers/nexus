@@ -64,6 +64,7 @@ std::string show(const std::optional<std::uint64_t>& v) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : V1_PARITY_ROW11_FIXTURE_DIR;
     std::ifstream in(dir + "/cases.json", std::ios::binary);
@@ -131,5 +132,6 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("row-11: %d passed, %d failed\n", passed, failed);
+    parity_line("v1_parity_row11", passed, failed);
     return failed == 0 ? 0 : 1;
 }

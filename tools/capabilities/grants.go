@@ -17,27 +17,34 @@ var grantIdentifier = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
 // The server chooses the principal. Read the operator's ACL at mutation time so
 // revocation also applies to drivers already connected.
 func Granted(dir, principal, capability string) bool {
+	return grantsOf(dir, principal)[capability]
+}
+
+// grantsOf is every capability tool-grants in dir gives principal, read once. A file that is missing, not a regular
+// file of this login's that only it can read, larger than 64 KiB, or holding any line that is not "<principal>
+// <capability>" grants nothing: nil.
+func grantsOf(dir, principal string) map[string]bool {
 	if !grantIdentifier.MatchString(principal) {
-		return false
+		return nil
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "tool-grants"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false
+		return nil
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return false
+		return nil
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
-		return false
+		return nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 65537))
 	if err != nil || len(raw) > 65536 {
-		return false
+		return nil
 	}
-	allow := false
+	held := map[string]bool{}
 	for _, line := range bytes.Split(raw, []byte("\n")) {
 		row := strings.TrimSpace(string(line))
 		if row == "" || strings.HasPrefix(row, "#") {
@@ -45,13 +52,54 @@ func Granted(dir, principal, capability string) bool {
 		}
 		fields := strings.Fields(row)
 		if len(fields) != 2 || !grantIdentifier.MatchString(fields[0]) || !grantIdentifier.MatchString(fields[1]) {
-			return false
+			return nil
 		}
-		if fields[0] == principal && fields[1] == capability {
-			allow = true
+		if fields[0] == principal {
+			held[fields[1]] = true
 		}
 	}
-	return allow
+	return held
+}
+
+// SecretsExec is the grant that hands an AI other than the admin any secret by name, for a command of its own choosing
+// (nexus_secrets exec with only and command, and nexus_fleet's secrets): "stella secrets.exec".
+//
+// SecretsExecName and a secret's name is the same grant for that one name only: "stella
+// secrets.exec-name.AWS_ACCESS_KEY_ID". It cannot be read as a named job's grant (secrets.exec.<job>), which always
+// has "secrets.exec." before the job, nor as any other secrets.<action> grant.
+const (
+	SecretsExec     = "secrets.exec"
+	SecretsExecName = "secrets.exec-name."
+)
+
+// secretNameOnly is a secret's name as nova-secrets takes it: letters, digits and _, not first a digit.
+var secretNameOnly = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// SecretsRefusal is nil when principal may run a command handed every one of names: it holds SecretsExec, or a
+// SecretsExecName line for each name. Otherwise it is the refusal, decided from tool-grants alone, never from a store
+// (an AI learns nothing of what a store holds): SecretsExec's when the AI holds no name of its own or asks a name that
+// cannot be one, else that of the first name asked outside its lines.
+func SecretsRefusal(dir, principal string, names []string) error {
+	held := grantsOf(dir, principal)
+	if held[SecretsExec] {
+		return nil
+	}
+	scoped := false
+	for capability := range held {
+		scoped = scoped || strings.HasPrefix(capability, SecretsExecName)
+	}
+	if !scoped {
+		return Refusal(dir, principal, SecretsExec)
+	}
+	for _, name := range names {
+		if !secretNameOnly.MatchString(name) || !grantIdentifier.MatchString(SecretsExecName+name) {
+			return Refusal(dir, principal, SecretsExec)
+		}
+		if !held[SecretsExecName+name] {
+			return Refusal(dir, principal, SecretsExecName+name)
+		}
+	}
+	return nil
 }
 
 // ReadOwned reads a file the server keeps for a helper (its services, its registry settings, a config store's state):

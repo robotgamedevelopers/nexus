@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"nexus.local/capabilities"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,6 +20,9 @@ type execServer struct {
 	root string
 	h    *harness
 	runs []ran
+	// vaults are the fake vaults, by "<ai>/<account>"; asked records each vault read as "<root> <ai>/<account> NAMES".
+	vaults map[string]map[string]string
+	asked  []string
 }
 
 func newExecServer(t *testing.T) *execServer {
@@ -45,7 +50,20 @@ func (s *execServer) call(t *testing.T, ai, account string, request map[string]a
 	raw, err := json.Marshal(request)
 	require.NoError(t, err)
 	var out bytes.Buffer
-	machine := func() (storeExecHost, error) { return execHost(s.h, "token=sk-sealed-two\n", 0, &s.runs), nil }
+	machine := func() (storeExecHost, error) {
+		host := execHost(s.h, "token=sk-sealed-two\n", 0, &s.runs)
+		host.vault = func(root, ai, account string, names []string) (map[string]string, error) {
+			s.asked = append(s.asked, root+" "+ai+"/"+account+" "+strings.Join(names, ","))
+			got := map[string]string{}
+			for _, n := range names {
+				if v, ok := s.vaults[ai+"/"+account][n]; ok {
+					got[n] = v
+				}
+			}
+			return got, nil
+		}
+		return host, nil
+	}
 	err = mcpVaultOn(machine, []string{filepath.Join(s.root, "vault", ai, account), t.TempDir()}, bytes.NewReader(raw), &out)
 	return out.String(), err
 }
@@ -139,4 +157,70 @@ func TestTheOtherVaultActionsAreUnchangedByTheExecGate(t *testing.T) {
 	require.Error(t, err, "a named job still needs its own grant, admin or not")
 	assert.Contains(t, err.Error(), `requires the secrets.exec.deploy capability, which rowan does not hold`)
 	assert.Contains(t, err.Error(), `"rowan secrets.exec.deploy"`)
+}
+
+// A grant for some names only (secrets.exec-name.NAME, one line each) runs exec with exactly those names; a name outside
+// them is refused before anything is decrypted, read or run, alike for a name the store holds and one it does not. The
+// admin is unscoped, and a named job's grant is neither a name's nor scoped by one.
+func TestExecScopedToNamesRunsOnlyThoseNames(t *testing.T) {
+	t.Parallel()
+	s := newExecServer(t)
+	s.vaults = map[string]map[string]string{"stella/work": {"VAULT_KEY": "v-sealed-four"}}
+	s.grants(t, "stella secrets.exec-name.API_KEY\nstella secrets.exec-name.VAULT_KEY\nstella secrets.exec.deploy\n"+
+		"rowan secrets.exec-name.NONE_OF_THESE\n")
+	exec := func(ai string, only ...string) (string, error) {
+		return s.call(t, ai, "work", map[string]any{"action": "exec", "only": only, "command": []string{"deploy"}})
+	}
+
+	// Allowed: each granted name, alone and together (one from the store, one from the AI's own vault).
+	text, err := exec("stella", "API_KEY")
+	require.NoError(t, err)
+	assert.NotContains(t, text, "sk-sealed-two")
+	text, err = exec("stella", "API_KEY", "VAULT_KEY")
+	require.NoError(t, err)
+	assert.NotContains(t, text, "sk-sealed-two")
+	require.Len(t, s.runs, 2)
+	assert.Equal(t, "v-sealed-four", envMap(s.runs[1].env)["VAULT_KEY"])
+
+	// Refused: an extra name, and a mix with one name outside; nothing runs and no vault is read.
+	runs, asked := len(s.runs), len(s.asked)
+	refusal := func(name string) string {
+		return capabilities.Refusal(s.root, "stella", capabilities.SecretsExecName+name).Error()
+	}
+	for _, only := range [][]string{{"OTHER"}, {"API_KEY", "OTHER", "VAULT_KEY"}, {"OTHER", "API_KEY"}} {
+		_, err := exec("stella", only...)
+		require.Error(t, err, "%v", only)
+		assert.Equal(t, refusal("OTHER"), err.Error(), "%v: the line names the one name outside, and who grants it", only)
+		assert.Contains(t, err.Error(), `"stella secrets.exec-name.OTHER"`)
+	}
+	// A name the store holds and one it holds nowhere read alike: the refusal comes from tool-grants alone.
+	s.grants(t, "stella secrets.exec-name.VAULT_KEY\n")
+	_, inStore := exec("stella", "API_KEY")
+	_, nowhere := exec("stella", "NO_SUCH_NAME")
+	require.Error(t, inStore)
+	require.Error(t, nowhere)
+	assert.Equal(t, refusal("API_KEY"), inStore.Error())
+	assert.Equal(t, refusal("NO_SUCH_NAME"), nowhere.Error())
+	assert.Len(t, s.runs, runs, "a refused name never runs a command")
+	assert.Len(t, s.asked, asked, "a refused name never reads a vault")
+
+	// The admin is not scoped by name lines of its own: any name, as before.
+	_, err = exec("rowan", "API_KEY")
+	require.NoError(t, err)
+	assert.Len(t, s.runs, runs+1)
+
+	// A named job's grant: no name's grant, and its own still decides the job (here the job's file is missing, so the
+	// job fails past the grant; without the grant it is refused naming the job).
+	s.grants(t, "stella secrets.exec.API_KEY\nstella secrets.exec.deploy\n")
+	_, err = exec("stella", "API_KEY")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"stella secrets.exec"`, "a job named like a secret grants no free-form exec")
+	_, err = s.call(t, "stella", "work", map[string]any{"action": "exec", "name": "deploy"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "requires the", "the job's own grant still passes it")
+	s.grants(t, "stella secrets.exec-name.API_KEY\n")
+	_, err = s.call(t, "stella", "work", map[string]any{"action": "exec", "name": "deploy"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires the secrets.exec.deploy capability", "a name line grants no job")
+	assert.Len(t, s.runs, runs+1)
 }

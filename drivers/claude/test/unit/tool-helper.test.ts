@@ -27,7 +27,7 @@ void test('a command run through a helper gets its own wait, from tools.json, an
     assert.equal(helperWait('nexus_sprint', 'stream add'), 615);
     assert.equal(helperWait('nexus_cairn', 'exec'), 15);
     assert.match(kVaultDescription, /replaced by its name/u);
-    assert.match(kVaultDescription, /secrets\.exec capability: the admin AI has it/u);
+    assert.match(kVaultDescription, /secrets\.exec capability \(the admin AI has it\), or secrets\.exec-name\.<NAME> for each name in only/u);
 });
 
 void test('the registry tool says it is nova-config and records writes under the AI', () => {

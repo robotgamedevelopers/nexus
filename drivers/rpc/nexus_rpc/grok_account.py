@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import re
 import secrets
 import stat
 import subprocess
@@ -12,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .account_runtime import DIRECTORY, linux_wall, process_env, wall_command, walled
+from .worker_types import DEFAULT_EFFORT, child_choice, effort_types, model_efforts
 
 
 LINUX = sys.platform.startswith("linux")
@@ -82,9 +84,43 @@ _SERVED_AGENT = (_AGENT.replace("mcpInheritance: none", "mcpInheritance:\n  name
 # web, images), so the driver allows a spawn only of this one (project_tools.permission): the served tools and
 # nothing else, as its parent has, and no spawn tool of its own (Grok's depth limit is 1 on this route anyway).
 WORKER = "nexus-worker"
-_WORKER_AGENT = (_SERVED_AGENT.replace("name: nexus-conversation", "name: " + WORKER)
-                 .replace("description: nexus text conversation",
-                          "description: A sub-agent with the same nexus tools as you, for work you hand it"))
+
+
+def _worker_agent(name=WORKER, effort=DEFAULT_EFFORT):
+    """The worker type `name`, which runs at `effort`: Grok 1.0.88's AgentDefinition takes `effort` ("Reasoning-effort
+    override"; a sub-agent's is applied, or ignored with "subagent reasoning_effort: parse failed, ignoring override")."""
+    return (_SERVED_AGENT.replace("name: nexus-conversation", "name: " + name)
+            .replace("description: nexus text conversation",
+                     f"description: A sub-agent with the same nexus tools as you, at {effort} effort, for work you hand"
+                     f" it\neffort: {effort}"))
+
+
+_WORKER_AGENT = _worker_agent()
+
+# The worker types by effort (the owner, 2026-12-18: children at any effort, medium by default; Grok has one model,
+# Grok 4.7, which xAI only versions): nexus-worker at medium, and nexus-worker-<effort> for each effort the account's
+# catalog offers its model (worker_types.effort_types). Every one has the same tools as nexus-worker.
+_WORKER_TYPE = re.compile(re.escape(WORKER) + r"(?:-([a-z]{1,16}))?\Z")
+
+
+def worker_effort(type_name):
+    """The effort a worker type runs at (nexus-worker: medium; nexus-worker-<effort>: that one), or None for any other
+    type: the only types the driver lets a spawn start (project_tools.permission), and the effort /agents shows."""
+    match = _WORKER_TYPE.fullmatch(type_name) if isinstance(type_name, str) else None
+    return None if match is None else match.group(1) or DEFAULT_EFFORT
+
+
+def worker_efforts(catalog):
+    """{worker type: effort} for the account's `catalog` (catalog.model_catalog), or None with no catalog."""
+    return None if catalog is None else effort_types(model_efforts(catalog), WORKER)
+
+
+def child_line(catalog=None):
+    """What a Grok AI is told of its children's effort (child-choice.txt, and the worker types it has)."""
+    levels = [e for e in model_efforts(catalog) if e != DEFAULT_EFFORT] if catalog else []
+    named = f" ({', '.join(levels)})" if levels else ""
+    return (f"\n{child_choice()} nexus-worker runs at medium, nexus-worker-<effort>{named} at that effort;"
+            " a nexus_child_batch task takes an effort.")
 
 # Grok's sub-agent tool (the model sees task as spawn_subagent, get_task_output as get_command_or_subagent_output,
 # wait_tasks as wait_commands_or_subagents, kill_task as kill_command_or_subagent). Grok refuses a profile with task
@@ -96,7 +132,9 @@ _BUS_AGENT = _SERVED_AGENT.replace(
     "    - id: GrokBuild:wait_tasks\n    - id: GrokBuild:kill_task\n", 1)
 
 
-def _prepare(home: Path, *, bus=False):
+def _prepare(home: Path, *, bus=False, workers=None):
+    """The account's room and agent profiles. `workers`: {worker type: effort} (worker_efforts) to write, those no
+    longer offered removed; None keeps the typed workers already written (a login, a batch worker's start)."""
     fd = os.open(home, DIRECTORY)
     try:
         for name in (".grok", ".grok/tmp", ".grok/agents", "room"):
@@ -111,6 +149,17 @@ def _prepare(home: Path, *, bus=False):
         agents = os.open(".grok/agents", DIRECTORY, dir_fd=fd)
         try:
             _write(agents, WORKER + ".md", _WORKER_AGENT)
+            if workers is not None:
+                for name, effort in workers.items():
+                    if name != WORKER and worker_effort(name) == effort:
+                        _write(agents, name + ".md", _worker_agent(name, effort))
+                for entry in os.listdir(agents):
+                    name = entry[:-3] if entry.endswith(".md") else ""
+                    if name.startswith(WORKER + "-") and worker_effort(name) and name not in workers:
+                        try:
+                            os.unlink(entry, dir_fd=agents)
+                        except FileNotFoundError:
+                            pass
         finally:
             os.close(agents)
     finally:
@@ -138,7 +187,7 @@ def project_profile(profile):
             '(allow network-outbound (literal (param "SOCKET")))\n')
 
 
-def _command(binary, home, project_socket=None, dial_fd=None, *, worker=False):
+def _command(binary, home, project_socket=None, dial_fd=None, *, worker=False, workers=None):
     sandbox = Path("/usr/bin/sandbox-exec")
     wall = linux_wall() if LINUX else None
     if LINUX and wall is None:
@@ -147,7 +196,7 @@ def _command(binary, home, project_socket=None, dial_fd=None, *, worker=False):
         raise ValueError("Isolated Grok accounts require the macOS sandbox, or nexus-sandbox on Linux.")
     if wall is not None and project_socket and dial_fd is None:
         raise ValueError("Grok's project tools on Linux need the driver's dial descriptor.")
-    _prepare(home, bus=bool(project_socket))
+    _prepare(home, bus=bool(project_socket), workers=workers)
     home = home.resolve(strict=True)
     executable = Path(binary).resolve(strict=True)
     if wall is not None:
@@ -238,8 +287,9 @@ def grant_stamp(home: Path) -> str | None:
         raise
 
 
-def chat_command(binary, home: Path, cwd: str, *, project_socket=None, dial_fd=None) -> list[str]:
-    cmd = _command(binary, home, project_socket, dial_fd)
+def chat_command(binary, home: Path, cwd: str, *, project_socket=None, dial_fd=None, worker_models=None) -> list[str]:
+    """`worker_models`: the account's model catalog, for its worker types by effort (worker_efforts); None keeps them."""
+    cmd = _command(binary, home, project_socket, dial_fd, workers=worker_efforts(worker_models))
     # Grok can fall back to its built-in coding tools on unrecognized profile
     # fields. Permit releases whose native model-facing schema has been checked. On Linux the probe has no dial
     # descriptor (it is passed to the harness's own start only), so it runs in the wall without one.

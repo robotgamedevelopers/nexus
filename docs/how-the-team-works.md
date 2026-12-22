@@ -5,8 +5,8 @@ push ran Rowan, Aurora, Emma and Johnny side by side, with sub-agents, on one sn
 want to capture the good things about how you guys work, talk to each other, plan, coordinate and use judgment
 mid-work."
 
-This is the other half of v2's roadmap area `sprint-essence` (docs/roadmap.sexp on branch `v2`): that area adds the
-structure; this page says what the structure must never take away. Every quote below is an AI-to-AI work message on the
+This is the other half of v2's roadmap area `sprint-essence` (docs/roadmap.sexp on branch `v2`, beside `team-works`):
+that area adds the structure; this page says what the structure must never take away. Every quote below is an AI-to-AI work message on the
 nexus bus, a sub-agent's report to the AI that started it, or a `who` status line, quoted as written.
 
 ## Talking directly

@@ -367,6 +367,7 @@ void log_formats() {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: v1_parity_row30 <tests/fixtures/v1-parity/row-30>\n");
@@ -381,5 +382,6 @@ int main(int argc, char** argv) {
     hidden_verdict();
     log_formats();
     std::printf("v1_parity_row30: %d passed, %d failed, %d missing\n", g_pass, g_fail, g_missing);
+    parity_line("v1_parity_row30", g_pass, g_fail);
     return g_fail == 0 && g_missing == 0 ? 0 : 1;
 }

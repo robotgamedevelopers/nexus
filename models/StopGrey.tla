@@ -59,6 +59,10 @@
 (*   "killedRunning"    a job whose wrapper died with no exit read as     *)
 (*                      running for ever (Johnny's own-30, own-13):       *)
 (*                      FinishedReleased                                  *)
+(*   "unknownHeld"      a job its machine has no record of held, and      *)
+(*                      asked again every sweep, for ever (Stella's 18    *)
+(*                      jobs on intel and vision, 2026-12-18: run as one  *)
+(*                      login, asked as another): FinishedReleased        *)
 (*                                                                         *)
 (* The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the       *)
 (* proposal; his words: "I want to get it back to a blank slate when I go  *)
@@ -99,8 +103,10 @@
 (* ends the blank slate as the person's does. `pending` is a ghost: the   *)
 (* messages sent and not yet given.                                        *)
 (*                                                                         *)
-(* Each declaration is of a job (job): running, exited, or killed (its    *)
-(* wrapper died before it wrote an exit code). The driver's sweep         *)
+(* Each declaration is of a job (job): running, exited, killed (its      *)
+(* wrapper died before it wrote an exit code), or unknown (its machine    *)
+(* has no record of it: collected over a day ago, or the AI now reaches   *)
+(* the machine as another login than the one it ran as). The sweep        *)
 (* (broker_tools.sweep_ssh_jobs, broker.ts sweepSshJobs) releases one whose *)
 (* job has ended, at each turn's start and end and every 10 minutes while *)
 (* any is held: weakly fair here. One declaration a session, for size.    *)
@@ -160,7 +166,8 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS S, Fault, MaxMail, HarnessTimers
 
-ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "blankKeepsQueue",
+ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "unknownHeld",
+                  "blankKeepsQueue",
                   "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "blankKeepsSteer", "plainStopKeepsQueue", "blankKeepsHarnessTimer",
                   "blankLosesMail", "selfWakeFires", "peerOpens", "declHoldsBlue", "outShowsWorking",
                   "peerGivenBackOpens", "whoIdle"} /\
@@ -186,7 +193,7 @@ Steered == Cardinality({s \in S: steered[s]})
 TypeOK ==
     /\ turn \in [S -> {"none", "open", "stopping"}]
     /\ agents \in [S -> BOOLEAN] /\ wake \in [S -> BOOLEAN]
-    /\ cur \in [S -> BOOLEAN] /\ old \in [S -> BOOLEAN] /\ job \in [S -> {"running", "exited", "killed"}]
+    /\ cur \in [S -> BOOLEAN] /\ old \in [S -> BOOLEAN] /\ job \in [S -> {"running", "exited", "killed", "unknown"}]
     /\ stopped \in [S -> BOOLEAN] /\ stopAllAsked \in BOOLEAN
     /\ queue \in [S -> BOOLEAN] /\ blank \in BOOLEAN
     /\ mail \in [S -> 0..MaxMail] /\ pending \in 0..MaxMail
@@ -258,15 +265,17 @@ Declare(s) ==
     /\ job' = [job EXCEPT ![s] = "running"]
     /\ UNCHANGED <<turn, agents, wake, old, stopped, stopAllAsked, queue, blank>>
 
-\* The declared job ends on its machine: by itself (exited), or its wrapper killed before it wrote an exit code.
+\* The declared job ends on its machine: by itself (exited), or its wrapper killed before it wrote an exit code; or
+\* the machine, as the AI reaches it now, has no record of it (unknown), whatever it was.
 JobEnds(s) ==
-    /\ (cur[s] \/ old[s]) /\ job[s] = "running"
-    /\ job' \in [S -> {"running", "exited", "killed"}] /\ job'[s] \in {"exited", "killed"}
+    /\ (cur[s] \/ old[s]) /\ job[s] # "unknown"
+    /\ job' \in [S -> {"running", "exited", "killed", "unknown"}]
+    /\ job'[s] \in IF job[s] = "running" THEN {"exited", "killed", "unknown"} ELSE {"unknown"}
     /\ \A t \in S \ {s}: job'[t] = job[t]
     /\ UNCHANGED <<turn, agents, wake, cur, old, stopped, stopAllAsked, queue, blank>>
 
 \* What a wait of no seconds reads as ended (JOB_SCRIPT, job_reply): exited, and a wrapper gone with no exit.
-Ended(j) == j = "exited" \/ (j = "killed" /\ Fault # "killedRunning")
+Ended(j) == j = "exited" \/ (j = "killed" /\ Fault # "killedRunning") \/ (j = "unknown" /\ Fault # "unknownHeld")
 
 \* The driver's sweep: a declaration whose job has ended is released, whichever conversation it was made in.
 Sweep(s) ==
@@ -593,6 +602,7 @@ KeptOnLedger ==
     [][\A s \in S: ~((\E t \in S: Release(t) \/ Sweep(t) \/ Stop(t)) \/ CloseEvery)
                     => ((cur[s] \/ old[s]) => (cur'[s] \/ old'[s]))]_vars
 
-\* A declaration whose job has ended (exited, or its wrapper killed) is released, the AI's wait or not.
+\* A declaration whose job has ended (exited, or its wrapper killed), or that its machine has no record of, is released,
+\* the AI's wait or not.
 FinishedReleased == \A s \in S: ((cur[s] \/ old[s]) /\ job[s] # "running") ~> ~(cur[s] \/ old[s])
 =============================================================================

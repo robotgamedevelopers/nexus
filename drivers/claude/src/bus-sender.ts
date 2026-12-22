@@ -63,8 +63,10 @@ function statusLine(a: StatusArgs): {line: string; problem: string} {
     if ((action === 'delivery') !== (id !== undefined) || (id !== undefined && !nativeId.test(id)))
         return refuse('Give an id with the delivery action, and only with it.');
     if (action === 'start' && name === undefined) return refuse('Give the start action the name of the AI to start.');
-    if (name !== undefined && ((action !== 'who' && action !== 'start') || !whoName.test(name)))
-        return refuse('Give a name with the who or start action, and only with it.');
+    if (action === 'restart' && name === undefined)
+        return refuse('Give the restart action the name of the AI to restart.');
+    if (name !== undefined && ((action !== 'who' && action !== 'start' && action !== 'restart') || !whoName.test(name)))
+        return refuse('Give a name with the who, start or restart action, and only with it.');
     return {problem: '', line: id !== undefined ? `delivery ${id}` : name !== undefined ? `${action} ${name}`
         // Both in one call (rough edge 14): the server takes `status <taking> text <words>`.
         : text !== undefined ? `status ${taking !== undefined ? `${taking} ` : ''}text ${text}`

@@ -37,7 +37,7 @@ No row is spec only: every behaviour is either in v2 code or has a task.
 | 7 | v1.0.37, #1114, `df2dd1a6` | Antigravity nudge during a turn preempts quickly, clearing queued work | UI 5.8, R250 | Covered: `app/drivers/sessions.cpp`, `app/drivers/adapters.cpp` (preempt); behaviourally pinned by `test_person_steer_preempts_antigravity_mcp_without_cancel` in `app/drivers/tests/drivers_test.cpp` |
 | 8 | v1.0.37, #1114, `df2dd1a6` | Secrets dialog: centred mask, paste then Enter, no confirmation, focus back to prompt | UI 7.7, 7.8, R240 | Covered: `app/window/secret_dialog.{h,cpp}` |
 | 9 | v1.0.37, #1114, `df2dd1a6` | `nexus_secrets set` opens the masked dialog in the calling AI's tab | UI 7.7, 10.10, R241 | Covered: `app/window/secret_dialog.h`, `app/window/window_shell.h` |
-| 10 | v1.0.37, #1114, `df2dd1a6` | `nexus_session_open` (superseded by row 53) | UI R242, superseded by R267 | Roadmap `t-v2-retire-session-open` (v2 still serves it) |
+| 10 | v1.0.37, #1114, `df2dd1a6` | `nexus_session_open` (superseded by row 53) | UI R242, superseded by R267 | Roadmap `t-v2-retire-session-open` (the broker answers the name as an unknown tool) |
 | 11 | v1.0.37, #1114, `df2dd1a6` | Slash-command notices render below text already shown | UI 4.3.1, 10.15, R243 | Covered: `app/drivers/sessions.h` (`seal_growing_text`) |
 | 12 | v1.0.37, #1114, `df2dd1a6` | Antigravity `/usage`: Cloud Code / G1 quota and live `SessionMeter` | UI 2.9, 4.5.2, R244 | Covered: `app/drivers/meter.{h,cpp}` |
 | 13 | v1.0.37, #1114, `df2dd1a6` | Knight rider bar capped, grey `+N` overflow pill (width superseded by row 16) | UI 6, R245 | Covered: `app/sync/session_cursor.h`, `app/window/transcript.h` |

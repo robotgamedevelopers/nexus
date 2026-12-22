@@ -249,6 +249,7 @@ std::string run_case(const std::vector<Step>& steps) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const fs::path dir = argc > 1 ? fs::path(argv[1]) : fs::path("tests/fixtures/v1-parity/row-43");
     std::vector<fs::path> cases;
@@ -267,5 +268,6 @@ int main(int argc, char** argv) {
         failed += !why.empty();
     }
     std::printf("row 43: %zu cases, %d failed\n", cases.size(), failed);
+    parity_line("v1_parity_row_43", static_cast<long long>(cases.size()) - failed, failed);
     return failed ? 1 : 0;
 }

@@ -47,8 +47,8 @@ std::vector<std::string_view> driverMessageIds();
 // normally logged with its cause, and a broken session shows its state cursor red.
 //   Shown   - an answer to the person's request, or a toolbox failure that prevents the AI starting
 //             (t-fn-toolbox-loud). The latter stays a failed turn as well as a notice.
-//   Quiet   - the server stopping, or a session that starts afresh with a summary: logged, shown nowhere, and the session is not broken (it is idle again when the
-//             server is back).
+//   Quiet   - the server stopping, a session that starts afresh with a summary, or an account drawing on paid extra
+//             usage: logged, shown nowhere, and the session is not broken (it is idle again when the server is back).
 //   Broken  - everything else (sign-in needed, a limit, a harness that failed or will not start, a crash, a turn that
 //             ended in an error): logged, and the session's state cursor is red until it works again.
 enum class MessageShown { Shown, Quiet, Broken };

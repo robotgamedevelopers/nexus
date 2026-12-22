@@ -261,6 +261,7 @@ void run_contract_case(const std::vector<Step>& steps) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : NEXUS_V1_PARITY_BUS_LEASE_DIR;
     std::vector<Step> steps;
@@ -278,5 +279,6 @@ int main(int argc, char** argv) {
         else run_contract_case(c);
     }
     std::printf("bus_lease_parity_test: %zu cases, %d steps, %d failed\n", cases.size(), g_steps, g_failed);
+    parity_line("v1parity_bus_lease_test", g_steps - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

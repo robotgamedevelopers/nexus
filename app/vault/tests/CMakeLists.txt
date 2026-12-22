@@ -88,4 +88,5 @@ vault_check_test(vault_nodiscard_planted "nodiscard"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target vault_nodiscard_planted_obj ${vault_planted_config_arg})
 vault_check_test(vault_switch_enum_planted "${vault_expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target vault_switch_enum_planted_obj ${vault_planted_config_arg})
-set_tests_properties(vault_nodiscard_planted vault_switch_enum_planted PROPERTIES RESOURCE_LOCK vault_planted_build)
+# One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
+set_tests_properties(vault_nodiscard_planted vault_switch_enum_planted PROPERTIES RESOURCE_LOCK nexus_build_dir)

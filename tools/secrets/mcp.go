@@ -26,7 +26,7 @@ type vaultRequest struct {
 	Seat      string
 	PublicKey string
 	Names     []string
-	// exec: nova-secrets exec of the server login's store (store_exec.go)
+	// exec: nova-secrets exec of the server login's store, then this AI's own vault (store_exec.go)
 	Only           []string
 	Command        []string
 	Cwd            string
@@ -108,8 +108,9 @@ func runJob(t tool, root, ai, account, name string) error {
 }
 
 // execGrant is the capability that runs a command of the AI's own choosing with secrets (exec with only and command).
-// The admin AI holds it with no grant (adminAI); any other AI only by a line in tool-grants, as "stella secrets.exec".
-const execGrant = "secrets.exec"
+// The admin AI holds it with no grant (adminAI); any other AI only by a line in tool-grants, as "stella secrets.exec",
+// or for some names only, a line for each (capabilities.SecretsExecName): "stella secrets.exec-name.AWS_ACCESS_KEY_ID".
+const execGrant = capabilities.SecretsExec
 
 // adminAI is ais.json's admin as the server decides it (accounts::adminFor): "admin": true, not limited, on an account
 // accounts.json holds that is not API-billed. It reads the files of the server's nexus-config/ under root, owned by
@@ -166,7 +167,7 @@ func emptyNames(ai, account string) string {
 	return fmt.Sprintf("None. The vault this session reads, AI %s on account %s (vault/%s/%s in the server directory), "+
 		"holds no secret. The owner stores one with /secrets set NAME in this AI's tab on this account; a vault is the AI's "+
 		"on one account, so a value stored for this AI on another account is in that account's vault. nexus_secrets exec "+
-		"reads the server login's own store, not this vault.", ai, account, ai, account)
+		"reads the server login's own store, then this vault for a name the store lacks.", ai, account, ai, account)
 }
 
 func mcpVault(args []string, in io.Reader, out io.Writer) error {
@@ -240,10 +241,13 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		return err
 	case "exec":
 		if len(q.Command) > 0 || len(q.Only) > 0 {
-			// Checked before anything else, so an AI without it learns nothing about the store, not even a name.
+			// Checked before anything else, so an AI without it learns nothing about the store, not even a name: the
+			// whole grant, or one for each name only names (capabilities.SecretsRefusal, from tool-grants alone).
 			admin := adminAI(root, ai, account)
-			if !admin && !capabilities.Granted(root, ai, execGrant) {
-				return capabilities.Refusal(root, ai, execGrant)
+			if !admin {
+				if err := capabilities.SecretsRefusal(root, ai, q.Only); err != nil {
+					return err
+				}
 			}
 			host, err := machine()
 			if err != nil {
@@ -251,7 +255,10 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 			}
 			// Every AI but the admin, whose driver runs unwalled by design, runs the command inside the wall
 			// (exec_wall.go): a grant hands it secrets, never the server login's files.
-			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, seconds, !admin, root}, project)
+			// A name the store lacks comes from this AI's own vault on this account: the slot the server bound this
+			// session to (args[0]), never another AI's or account's.
+			vault := func(names []string) (map[string]string, error) { return host.vault(root, ai, account, names) }
+			text, status := storeExec(host, storeExecRequest{q.Only, q.Command, q.Cwd, seconds, !admin, root, vault}, project)
 			if status != 0 {
 				return errors.New(strings.TrimRight(text, "\n"))
 			}

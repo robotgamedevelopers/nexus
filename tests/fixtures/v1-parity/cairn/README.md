@@ -1,7 +1,10 @@
 # v1 parity fixture: nexus_cairn
 
-v1's answers to `nexus_cairn` calls, taken from main `01058c7a5` (release 1.0.73), for the v2 port to match.
+v1's answers to `nexus_cairn` calls, taken from release v1.0.80 (`6f6b54693`), for the v2 port to match.
 The data is synthetic: invented note IDs and text, no real AI, session or store.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 | File | What it is |
 |---|---|
@@ -23,7 +26,9 @@ In v1, `nexus_cairn` is a thin driver shim (`drivers/claude/src/cairn.ts`, `driv
 - **The call logic.** `tools/cairn/call.go:136-347` (`handleNoteIn`) handles append, receipt, index, search, open and import. `tools/cairn/inspect.go:37-126` handles stats, check, verify, document-search, self-talk and version.
 - **Path redaction.** Inspection output replaces the corpus path with `<corpus>` (`inspect.go:121`).
 
-`gen_expected.py` drives the helper exactly as above. The goldens in `expected.json` are what v1's helper printed. Nothing in them was written by hand. In those goldens:
+`gen_expected.py` drives the helper exactly as above. The goldens in `expected.json` are what v1's helper printed. They
+were printed again by v1.0.80's helper on 2026-12-22 (hulk); only the label, the `build=` timings and the
+`stamp=` time (both masked by `normalise`) changed. Nothing in them was written by hand. In those goldens:
 
 - The import answer contains a store path, written as `<store>` or `<previous>`.
 - The temporary directory is written as `<tmp>`.

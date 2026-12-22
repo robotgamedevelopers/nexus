@@ -240,6 +240,7 @@ void run_whole_stack_3tier_e2e(
     write_pat_roster(base_dir + "/engine-state");
     // api_write names the transport owner. The grant is that principal, not a payload seat.
     seed_engine_grant(base_dir + "/engine-state", "pat", "registry.machine.add");
+    seed_engine_grant(base_dir + "/engine-state", "pat", "sprint.coordinate");
     SpawnedEnginePeer eng1 = spawn_supervised_engine(
         engine_exe, app_module_path, base_dir + "/engine-state", repo_root, false, {}, true);
 
@@ -267,7 +268,7 @@ void run_whole_stack_3tier_e2e(
         eng1, 2,
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{"
         "\"name\":\"nexus_game_call\",\"arguments\":{"
-        "\"module\":\"scripts/policy/ssh_github.star\",\"fn\":\"classify_domain\","
+        "\"module\":\"scripts/policy/credentials.star\",\"fn\":\"classify_domain\","
         "\"args\":[\"github.com/robotgamedevelopers/nexus\"]}}}");
     E2E_CHECK(s2_pol.find("\"result\"") != std::string::npos);
 
@@ -291,26 +292,32 @@ void run_whole_stack_3tier_e2e(
         "\"actor\":\"pat\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"macos\",\"arch\":\"arm64\",\"cores\":18,\"roles\":[\"bench\"]}}]}");
     E2E_CHECK(s5_fleet_2.find("\"ok\":true") != std::string::npos);
 
-    E2E_CHECK(l6_rpc(
+    const auto sprint_rpc_ok = [](const std::string& resp) {
+        return resp.find("\"ok\":true") != std::string::npos &&
+               resp.find("\"ok\":false") == std::string::npos;
+    };
+    const std::string s7_ident = l6_rpc(
         eng1, 6,
-        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
-        "\"fn\":\"set_identity\",\"args\":[\"Emma Antigravity\",\"emma@mas-bandwidth.com\"]}")
-                  .find("\"ok\":true") != std::string::npos);
-    E2E_CHECK(l6_rpc(
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"identity\",{\"name\":\"Emma Antigravity\",\"email\":\"emma@mas-bandwidth.com\",\"reason\":\"cutover\"}]}");
+    E2E_CHECK(sprint_rpc_ok(s7_ident));
+    const std::string s7_hook = l6_rpc(
         eng1, 7,
-        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
-        "\"fn\":\"hook_seat\",\"args\":[\"emma\",\"worker\",\"live-emma\"]}")
-                  .find("\"ok\":true") != std::string::npos);
-    E2E_CHECK(l6_rpc(
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"hook\",{\"role\":\"worker\",\"session\":\"live-pat\"}]}");
+    E2E_CHECK(sprint_rpc_ok(s7_hook));
+    const std::string s7_stream = l6_rpc(
         eng1, 8,
-        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
-        "\"fn\":\"add_stream\",\"args\":[\"v2-unified\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}")
-                  .find("\"ok\":true") != std::string::npos);
-    E2E_CHECK(l6_rpc(
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"stream add\",{\"stream\":\"v2-unified\",\"repo\":\"robotgamedevelopers/nexus\",\"base\":\"v2\","
+        "\"base_sha\":\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"}]}");
+    E2E_CHECK(sprint_rpc_ok(s7_stream));
+    const std::string s7_add = l6_rpc(
         eng1, 9,
-        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/card_machine.star\","
-        "\"fn\":\"add_card\",\"args\":[\"v2-unified\",\"card-31-layers\",[\"app/\",\"core/\",\"scripts/\"],[\"ctest --output-on-failure\"]]}")
-                  .find("\"ok\":true") != std::string::npos);
+        "{\"op\":\"starlark.call\",\"module\":\"scripts/sprint/mcp_verbs.star\",\"fn\":\"dispatch\","
+        "\"args\":[\"add\",{\"stream\":\"v2-unified\",\"card\":\"card-31-layers\",\"paths\":[\"app/\",\"core/\",\"scripts/\"],"
+        "\"done_when\":[\"ctest --output-on-failure\"]}]}");
+    E2E_CHECK(sprint_rpc_ok(s7_add));
 
     const std::string s8_tick = l6_rpc(
         eng1, 10,
@@ -319,7 +326,7 @@ void run_whole_stack_3tier_e2e(
 
     E2E_CHECK(l6_rpc(
         eng1, 11,
-        "{\"op\":\"store.put\",\"kind\":\"cutover\",\"key\":\"milestone\",\"value\":\"macos-client-linux-server-v2\"}")
+        "{\"op\":\"store.put\",\"kind\":\"user.cutover\",\"key\":\"milestone\",\"value\":\"macos-client-linux-server-v2\"}")
                   .find("\"ok\":true") != std::string::npos);
     const std::string bus_rcpt = l6_rpc(
         eng1, 12,
@@ -468,7 +475,7 @@ void run_whole_stack_3tier_e2e(
         engine_exe, app_module_path, base_dir + "/engine-state", repo_root, true, {}, true);
 
     const std::string after_store = l6_rpc(
-        eng2, 20, "{\"op\":\"store.get\",\"kind\":\"cutover\",\"key\":\"milestone\"}");
+        eng2, 20, "{\"op\":\"store.get\",\"kind\":\"user.cutover\",\"key\":\"milestone\"}");
     E2E_CHECK(after_store.find("\"found\":true") != std::string::npos);
     E2E_CHECK(after_store.find("macos-client-linux-server-v2") != std::string::npos);
 
@@ -523,6 +530,7 @@ void run_whole_stack_3tier_e2e(
     write_pat_roster(ssp_state);
     // The SSP server transport is the human owner. The client payload actor is that owner.
     seed_engine_grant(ssp_state, "pat", "registry.machine.add");
+    seed_engine_grant(ssp_state, "pat", "sprint.coordinate");
     const std::string ready_file = base_dir + "/ssp.ready";
     cp::Process ssp_srv;
     {
@@ -579,6 +587,10 @@ void run_whole_stack_3tier_e2e(
     // -------------------------------------------------------------------------
     const std::string nova_bin = base_dir + "/nova-bin";
     fs::create_directories(nova_bin);
+    fs::permissions(nova_bin,
+                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec |
+                        fs::perms::group_read | fs::perms::group_exec |
+                        fs::perms::others_read | fs::perms::others_exec);
     for (const char* tool : {"nova-sprint", "nova-cairn"}) {
         const std::string script_path = nova_bin + "/" + tool;
         {
@@ -593,6 +605,23 @@ void run_whole_stack_3tier_e2e(
                 fs::perms::others_read | fs::perms::others_exec);
     }
     {
+        auto call_e2e_bridge_async = [](ae::UnifiedServerEngine& eng,
+                                        ae::AsyncConnectionTag conn,
+                                        const std::string& caller,
+                                        std::string_view req_json) -> std::string {
+            std::optional<std::string> got;
+            const std::string imm = eng.handle_rpc_async(
+                caller, req_json, conn, [&](std::string r) { got = std::move(r); });
+            if (!imm.empty()) return imm;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!got.has_value() && std::chrono::steady_clock::now() < deadline) {
+                eng.wait_for_async_wakeup(10);
+                (void)eng.check_async_deadlines();
+                (void)eng.drain_async_completions();
+            }
+            return got.value_or(std::string{});
+        };
+
         write_pat_roster(base_dir + "/bridge-state");
         ae::EngineConfig bridge_cfg;
         bridge_cfg.state_dir = base_dir + "/bridge-state";
@@ -601,8 +630,9 @@ void run_whole_stack_3tier_e2e(
         bridge_cfg.nova_bin_dir = nova_bin;
         ae::UnifiedServerEngine bridge_eng(bridge_cfg);
         E2E_CHECK(bridge_eng.open(false).ok());
-        const std::string unset = bridge_eng.handle_rpc(
-            "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
+        const auto bconn1 = bridge_eng.open_async_connection(1);
+        const std::string unset = call_e2e_bridge_async(
+            bridge_eng, bconn1, "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
         E2E_CHECK(unset.find(R"("ok":false)") != std::string::npos);
         E2E_CHECK(unset.find("capability") != std::string::npos);
         bridge_eng.close();
@@ -611,20 +641,26 @@ void run_whole_stack_3tier_e2e(
         bridge_cfg.bridge_caps = &caps;
         ae::UnifiedServerEngine granted_eng(bridge_cfg);
         E2E_CHECK(granted_eng.open(false).ok());
+        const auto bconn2 = granted_eng.open_async_connection(2);
 
-        const std::string sprint_out = granted_eng.handle_rpc(
+        const std::string sync_refused = granted_eng.handle_rpc(
             "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
+        E2E_CHECK(sync_refused.find(R"("ok":false)") != std::string::npos);
+        E2E_CHECK(sync_refused.find("requires async transport") != std::string::npos);
+
+        const std::string sprint_out = call_e2e_bridge_async(
+            granted_eng, bconn2, "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
         E2E_CHECK(sprint_out.find(R"("ok":true)") != std::string::npos);
         E2E_CHECK(sprint_out.find("nova-sprint") != std::string::npos);
         E2E_CHECK(sprint_out.find("status") != std::string::npos);
 
-        const std::string cairn_out = granted_eng.handle_rpc(
-            "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":["index"]})");
+        const std::string cairn_out = call_e2e_bridge_async(
+            granted_eng, bconn2, "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":["index"]})");
         E2E_CHECK(cairn_out.find(R"("ok":true)") != std::string::npos);
         E2E_CHECK(cairn_out.find("nova-cairn") != std::string::npos);
 
-        const std::string denied_out = granted_eng.handle_rpc(
-            "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"sh","args":["-c","id"]})");
+        const std::string denied_out = call_e2e_bridge_async(
+            granted_eng, bconn2, "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"sh","args":["-c","id"]})");
         E2E_CHECK(denied_out.find(R"("ok":false)") != std::string::npos);
         granted_eng.close();
     }

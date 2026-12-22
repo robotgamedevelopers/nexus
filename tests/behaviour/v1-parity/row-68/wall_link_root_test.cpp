@@ -131,6 +131,7 @@ HostCapabilities host_for_planning() {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string fixture = argc > 1 ? argv[1] : ROW68_FIXTURE_DIR;
     const auto layout = read_tsv(fixture + "/layout.tsv");
@@ -271,5 +272,6 @@ int main(int argc, char** argv) {
     fs::remove_all(made, ec);
     std::printf("row-68: %d cases, %d differ from v1 (%d of the fixture's own, %d of the floor's)\n", ran, failed,
                 explicit_failed, floor_failed);
+    parity_line("v1_parity_row_68", ran - failed, failed);
     return failed == 0 ? 0 : 1;
 }

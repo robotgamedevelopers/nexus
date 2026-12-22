@@ -206,6 +206,9 @@ void CapabilityHost::reset_all() {
     now_ms_ = 0;
     reserves_.clear();
     sessions_.clear();
+    caller_ = "emma";
+    grants_.clear();
+    grants_["emma"].insert("admin");
     messages_.clear();
     traces_.clear();
 }
@@ -258,9 +261,50 @@ bool CapabilityHost::dispatch(
         now_ms_ = 0;
         reserves_.clear();
         sessions_.clear();
+        caller_ = "emma";
+        grants_.clear();
+        grants_["emma"].insert("admin");
         messages_.clear();
         traces_.clear();
         out = "true";
+        return true;
+    }
+
+    if (capability == "host_caller") {
+        out = detail::json_dump(detail::JsonValue(caller_));
+        return true;
+    }
+
+    if (capability == "host_caller_set") {
+        caller_ = get_str(obj, "actor");
+        out = "null";
+        return true;
+    }
+
+    if (capability == "host_grants_set") {
+        const std::string actor = get_str(obj, "actor");
+        std::set<std::string> set;
+        if (const auto* gv = find_field(obj, "grants"); gv && gv->as_array()) {
+            for (const auto& item : *gv->as_array()) {
+                if (item.as_string()) set.insert(*item.as_string());
+            }
+        }
+        grants_[actor] = std::move(set);
+        out = "null";
+        return true;
+    }
+
+    if (capability == "host_has_grant") {
+        const std::string actor = get_str(obj, "actor");
+        const std::string grant = get_str(obj, "grant");
+        if (!caller_.empty() && !actor.empty() && actor != caller_) {
+            out = "false";
+            return true;
+        }
+        const std::string& who = !caller_.empty() ? caller_ : actor;
+        const auto it = grants_.find(who);
+        const bool ok = it != grants_.end() && (it->second.count("admin") > 0 || it->second.count(grant) > 0);
+        out = ok ? "true" : "false";
         return true;
     }
 

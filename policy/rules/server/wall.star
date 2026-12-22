@@ -38,6 +38,8 @@ SYSTEM_READS = [
     "/private/var/select",
     "/private/var/db/timezone",
     "/dev",
+    # xcrun metal: the Metal Toolchain is a cryptex cryptexd mounts here (com.apple.MobileAsset.MetalToolchain-*)
+    "/private/var/run/com.apple.security.cryptexd/mnt",
 ]
 
 def _expand(path, home):

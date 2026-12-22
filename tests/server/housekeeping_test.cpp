@@ -184,6 +184,12 @@ void never() {
     marked.keepMark = true;
     fs.add(kRoot + "/ada/z/build", marked);
     fs.add(kRoot + "/ada/kept/build", build(kRoot + "/ada/kept"));
+    // A build tree with the keep mark somewhere below its top (build/sub/.nexus-keep), and one with a keep pin inside.
+    Facts deep = build(kRoot + "/ada/w");
+    deep.keepInside = true;
+    fs.add(kRoot + "/ada/w/build", deep);
+    s.keep.push_back(kRoot + "/bob/v/build/important");
+    fs.add(kRoot + "/bob/v/build", build(kRoot + "/bob/v"));
     // Outside every managed root, and the server's own directory (never a root, whatever the settings say).
     fs.add("/Users/u/Documents/build", build("/Users/u/Documents"));
     fs.add(kHome + "/.nexus/server/store", build("/elsewhere"));
@@ -193,7 +199,7 @@ void never() {
     s = floored(s);
     const auto lines = runAll(fs, s);
     for (const std::string p : {"/ada/src", "/ada/memory", "/ada/cairns", "/ada/dirty", "/ada/unpushed", "/ada/x/build",
-             "/ada/y/build", "/ada/insource", "/ada/z/build", "/ada/kept/build"}) {
+             "/ada/y/build", "/ada/insource", "/ada/z/build", "/ada/kept/build", "/ada/w/build", "/bob/v/build"}) {
         check(fs.has(kRoot + p), "survives", p);
         check(outcomeOf(lines, kRoot + p) != "removed", "is not said removed", p);
     }
@@ -418,11 +424,21 @@ void posix() {
     fs::create_directories(base / "root/ada/busy/build");
     fs::create_directories(base / "root/ada/kept/build");
     fs::create_directories(base / "root/ada/ro/build/mod/pkg");
+    // A keep mark deep inside a build tree, and a keep pin deep inside another: neither tree is a whole candidate
+    // any more (docs/housekeeping.md, "What a person marks"), found by the #1836 review on v2, 2026-12-12.
+    fs::create_directories(base / "root/ada/k/build/sub/deeper");
+    fs::create_directories(base / "root/bob/p/build/important");
+    // A link inside a build tree to a marked directory outside it is not followed: it neither keeps the tree nor is
+    // its target touched.
+    fs::create_directories(base / "outside/marked");
+    fs::create_directories(base / "root/ada/l/build");
+    // A directory in a build tree that cannot be read: a mark in it could not be seen, so the tree is kept.
+    fs::create_directories(base / "root/ada/u/build/locked");
     auto write = [](const fs::path& p, const std::string& text) { std::ofstream(p) << text; };
     const std::string root = (base / "root").string();
-    for (const char* proj : {"proj", "busy", "kept", "ro"}) {
-        const fs::path b = base / "root/ada" / proj / "build";
-        write(b / "CMakeCache.txt", "# cache\nCMAKE_HOME_DIRECTORY:INTERNAL=" + (base / "root/ada" / proj).string() +
+    for (const char* proj : {"ada/proj", "ada/busy", "ada/kept", "ada/ro", "ada/k", "bob/p", "ada/l", "ada/u"}) {
+        const fs::path b = base / "root" / proj / "build";
+        write(b / "CMakeCache.txt", "# cache\nCMAKE_HOME_DIRECTORY:INTERNAL=" + (base / "root" / proj).string() +
             "\n");
         write(b / "big.o", std::string(8192, 'x'));
     }
@@ -430,6 +446,12 @@ void posix() {
     write(base / "root/ada/proj/src/main.cpp", "int main() {}\n");
     write(base / "root/ada/kept/build" / std::string(kKeepMark), "");
     write(base / "root/ada/ro/build/mod/pkg/f.go", "package pkg\n");
+    write(base / "root/ada/k/build/sub/deeper/a.o", "x");
+    write(base / "root/ada/k/build/sub" / std::string(kKeepMark), "");
+    write(base / "root/bob/p/build/important/result.txt", "keep me");
+    write(base / "outside/marked" / std::string(kKeepMark), "");
+    write(base / "outside/marked/precious.txt", "keep me");
+    fs::create_directory_symlink(base / "outside/marked", base / "root/ada/l/build/link");
     // Every file dated a week before kNow.
     for (const auto& e : fs::recursive_directory_iterator(base)) {
         const timespec times[2] = {{kNow - 7 * kDay, 0}, {kNow - 7 * kDay, 0}};
@@ -438,6 +460,7 @@ void posix() {
     // A read-only tree, as Go's module cache leaves one.
     ::chmod((base / "root/ada/ro/build/mod/pkg").c_str(), 0555);
     ::chmod((base / "root/ada/ro/build/mod").c_str(), 0555);
+    ::chmod((base / "root/ada/u/build/locked").c_str(), 0);
     // This process holds a file open in one build tree: it is in use.
     const int held = ::open((base / "root/ada/busy/build/big.o").c_str(), O_RDONLY);
     check(held >= 0, "the test holds a file open");
@@ -445,6 +468,7 @@ void posix() {
     Settings s;
     s.home = "/nonexistent-home";
     s.roots = {root};
+    s.keep = {root + "/bob/p/build/important"};
     const auto real = makePosixFs({}, {root});
     Run run(*real, s, kNow, false, "test");
     while (run.step()) {}
@@ -454,6 +478,18 @@ void posix() {
     check(fs::exists(base / "root/ada/busy/build/big.o"), "a build tree with a file open in it stays");
     check(fs::exists(base / "root/ada/kept/build"), "a build tree holding the keep mark stays");
     check(!fs::exists(base / "root/ada/ro/build"), "a read-only tree is erased too");
+    check(fs::exists(base / "root/ada/k/build/sub" / std::string(kKeepMark)), "a keep mark deep in a build tree stays");
+    check(fs::exists(base / "root/ada/k/build/sub/deeper/a.o"), "and what is below it");
+    check(fs::exists(base / "root/ada/k/build/CMakeCache.txt"), "and the build tree holding it");
+    const Line* k = lineOf(run.lines(), root + "/ada/k/build");
+    check(!k || k->outcome == Outcome::Kept, "the tree holding a deep keep mark is not removed");
+    check(fs::exists(base / "root/bob/p/build/important/result.txt"), "a keep pin deep in a build tree stays");
+    check(fs::exists(base / "root/bob/p/build/CMakeCache.txt"), "and the build tree holding it");
+    check(!fs::exists(base / "root/ada/l/build"), "a link to a marked directory outside does not keep a tree");
+    check(fs::exists(base / "outside/marked/precious.txt"), "and the link's target is untouched");
+    check(::geteuid() == 0 || fs::exists(base / "root/ada/u/build/CMakeCache.txt"),
+        "a build tree with a part it cannot read stays");
+    ::chmod((base / "root/ada/u/build/locked").c_str(), 0755);
 
     // SEC-06: symlinks at the target or along intermediate workspace components are never traversed, chmod'd, or erased.
     const fs::path victim = base / "victim";

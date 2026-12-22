@@ -4166,7 +4166,7 @@ void stop_never_filtered_by_the_window() {
 
 // A close on the server (sync/hub.h, models/SessionLife.tla) over the MemoryStore: the session leaves the state, its
 // place under the limit is free, the store keeps it, nothing reaches it again, and its responder is told once. A
-// session with prompts waiting, or the AI busy in it, is not closed, with a notice that says why.
+// session can close even while busy.
 void hub_close_frees_the_place() {
     class Closing : public RecordingResponder {
     public:
@@ -4181,12 +4181,8 @@ void hub_close_frees_the_place() {
     withSessions(hub, {"ada", "bo"});
     std::string why;
     CHECK(!hub.apply(ensure(0, "cy"), &why) && why.find("its limit") != std::string::npos);
-    // ada busy: not closed, told in its transcript.
+    // A busy session closes on the first request.
     CHECK(hub.setActivity(1, Activity::Busy));
-    CHECK(!hub.apply(act(ActionKind::Close, 1, ""), &why) && why.find("was not closed") != std::string::npos);
-    CHECK(store.size() == 2 && hub.state().find(1) != nullptr && r.closedIds.empty());
-    CHECK(hub.state().find(1)->entries.back()->text.find("was not closed") != std::string::npos);
-    CHECK(hub.setActivity(1, Activity::Idle));
     // A close carrying text, and the primary conversation's, are refused and counted.
     CHECK(!hub.apply(act(ActionKind::Close, 1, "why"), &why) && why == "a close carries no text");
     CHECK(hub.apply(act(ActionKind::Close, 1, ""), &why));
@@ -4204,7 +4200,7 @@ void hub_close_frees_the_place() {
     CHECK(!store.commit(3, {closeChange(), SessionChange{entry(EntryKind::Notice, "x"), {}}}, {}, 0, &why));
     CHECK(store.size() == 2 && !store.closed(3));
     // An archive (Command-W, confirmed) closes bo while bo works, its queue kept in the store; its driver is ended
-    // (Responder::closed), and with it the turn. Plant: drop `!archive &&` from Hub::closeSession; it is refused.
+    // (Responder::closed), and with it the turn.
     CHECK(hub.setActivity(2, Activity::Busy));
     CHECK(hub.apply(act(ActionKind::Queue, 2, "later"), &why));
     CHECK(hub.apply(act(ActionKind::Close, 2, std::string(kArchiveClose)), &why));

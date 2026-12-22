@@ -42,7 +42,6 @@ struct BrokerConfig {
     ProcessRunner* process_runner = nullptr;
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
-    SessionManagerHost* session_host = nullptr;
     // Timed messages (nexus_bus_send at/in/every/key; nexus_bus_status scheduled/cancel), answered by the server's
     // bus. Null: those tools are not advertised, and a timed call is refused in words.
     TimerPort* timer_port = nullptr;
@@ -62,6 +61,10 @@ struct BrokerConfig {
     using BatchAnswer = std::function<void(const BrokerInfraResult&)>;
     // True accepts a wait. Answer once on the broker's owner thread before destroying the broker.
     std::function<bool(const CallerContext&, const JsonValue&, BatchAnswer)> child_batch_wait;
+    using AsyncToolAnswer = std::function<void(const BrokerInfraResult&)>;
+    // Optional off-loop tool dispatcher. Returns true when accepted for deferred completion on the broker's owner
+    // thread before destroying the broker; returns false for synchronous tools.
+    std::function<bool(const CallerContext&, const std::string&, const JsonValue&, AsyncToolAnswer)> async_tool_call;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
     std::string broker_hmac_key;

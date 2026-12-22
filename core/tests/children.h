@@ -14,6 +14,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+
+#include "platform/handoff.h"
+#include "platform/internal.h"
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -62,6 +65,14 @@ inline int run(int argc, char** argv) {
         return std::atoi(arg.c_str());
     }
     if (mode == "sleep") sleep_forever();
+    if (mode == "ready-sleep") {
+        // Says "ready" on its standard output from its own code, then never ends. A parent that has read the line knows
+        // the child is past execve: Process::spawn returns when execve closes the report descriptor, which on Linux is
+        // before the new image's argument and environment block is set up, so until then /proc/<pid>/environ reads as
+        // zero bytes.
+        say("ready");
+        sleep_forever();
+    }
     if (mode == "leave") {
         // Leaves the group it was spawned to lead for its parent's (as a job-control shell moves a process), then
         // never ends. (setsid is refused to a group leader.) Windows: a job cannot be left (core's job gives no
@@ -136,6 +147,69 @@ inline int run(int argc, char** argv) {
         if (!write_all(received, "hello", 5).ok()) return 9;
         return 0;
     }
+#if defined(_WIN32)
+    if (mode == "forge-handle") {
+        // core.md H13 cross-process test: send a forged frame naming an unstaged open handle `c` (with a nonce no
+        // handoff has), wait for the parent's go-byte after recv_handle refuses, then prove `c` is still open.
+        Handle connection, c, d;
+        if (!connect_local(arg, connection).ok()) return 7;
+        if (!local_pair(c, d).ok()) return 8;
+        handoff::Frame frame;
+        frame.handle = static_cast<std::uint64_t>(static_cast<std::uintptr_t>(c.get()));
+        if (!random_bytes(frame.nonce.data(), frame.nonce.size()).ok()) return 13;
+        unsigned char forged[handoff::frame_bytes];
+        handoff::encode(frame, forged);
+        if (!write_all(connection, forged, sizeof forged).ok()) return 9;
+        char go = 0;
+        std::size_t got = 0;
+        if (!read_some(connection, &go, 1, got).ok() || got != 1 || go != 'G') return 10;
+        if (!write_all(c, "ok", 2).ok()) return 11;
+        char buf[2] = {};
+        if (!read_some(d, buf, sizeof buf, got).ok() || got != 2 || buf[0] != 'o' || buf[1] != 'k') return 12;
+        return 0;
+    }
+    if (mode == "relay-handle") {
+        // Stages one end of a pair for the parent with send_handle, then writes back each frame the parent sends it
+        // (so the parent's recv_handle reads, from this process, frames the parent chose: tampered, true, replayed)
+        // until a frame starting 'Q'; then reads what the parent wrote into the handle it took. Every wait bounded.
+        Handle connection, c, d;
+        if (!connect_local(arg, connection).ok()) return 7;
+        if (!local_pair(c, d).ok()) return 8;
+        if (!send_handle(connection, c.get()).ok()) return 9;
+        for (;;) {
+            unsigned char frame[handoff::frame_bytes];
+            for (std::size_t have = 0, got = 0; have < sizeof frame; have += got) {
+                if (!read_some_timeout(connection, frame + have, sizeof frame - have, 10000, got).ok() || got == 0) return 10;
+            }
+            if (frame[0] == 'Q') break;
+            if (!write_all(connection, frame, sizeof frame).ok()) return 11;
+        }
+        char buf[2] = {};
+        std::size_t got = 0;
+        if (!read_some_timeout(d, buf, sizeof buf, 10000, got).ok() || got != 2 || buf[0] != 'o' || buf[1] != 'k') return 12;
+        return 0;
+    }
+    if (mode == "expire-handle") {
+        // Stages one end of a pair for the parent with a 50 ms deadline, waits (at most 10 s) until this process has
+        // withdrawn and closed it, says "expired", then waits for the parent's go-byte and proves its own end still
+        // works: the withdrawal closed only its own staged duplicate.
+        internal::set_staged_deadline_for_test(50);
+        Handle connection, c, d;
+        if (!connect_local(arg, connection).ok()) return 7;
+        if (!local_pair(c, d).ok()) return 8;
+        if (!send_handle(connection, c.get()).ok()) return 9;
+        for (int i = 0; i < 10000 && internal::staged_count_for_test() != 0; ++i) Sleep(1);
+        if (internal::staged_count_for_test() != 0) return 10;
+        say("expired");
+        char go = 0;
+        std::size_t got = 0;
+        if (!read_some_timeout(connection, &go, 1, 10000, got).ok() || got != 1 || go != 'G') return 11;
+        if (!write_all(c, "ok", 2).ok()) return 12;
+        char buf[2] = {};
+        if (!read_some_timeout(d, buf, sizeof buf, 10000, got).ok() || got != 2 || buf[0] != 'o' || buf[1] != 'k') return 13;
+        return 0;
+    }
+#endif
     std::fprintf(stderr, "no child mode %s\n", mode.c_str());
     return 100;
 }

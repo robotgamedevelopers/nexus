@@ -16,12 +16,61 @@ import re
 FORBIDDEN_ROOTS = ("/", "/Users", "/Volumes", "/Library", "/System", "/home", "/private", "/private/var")
 FIRMLINK = "/System/Volumes/Data"
 SEARCH_TOOLS = {"grep", "egrep", "fgrep", "rg", "ag"}
+AWK_TOOLS = {"awk", "gawk", "mawk", "nawk"}
+SED_TOOLS = {"sed", "gsed"}
 RULE = ("nexus forbids any command that acts on the root directory, the home directory, /Users, /Volumes, /Library, "
         "/System or a directory above your own (find, ls, du, stat, cd, globs such as /*, and mdfind anywhere): such a "
         "walk reaches private folders and puts up macOS privacy prompts. Locate a program with `command -v <name>` or a "
         "known path, and search only inside your own directory or /tmp.")
 _PATHLIKE = re.compile(r"^(/|~|\.|\$HOME|\$\{HOME\})")
 _HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+
+
+SED_LONG = {"--expression": "-e", "--file": "-f"}
+AWK_LONG = {"--file": "-f", "--exec": "-f", "--source": "-e", "--field-separator": "-F", "--assign": "-v"}
+
+
+def without_scripts(name, args):
+    """A script tool's words less its program text, which is no path (awk's /[0-9]+/ read as a glob on /,
+    re-91323d0f): the first operand unless an option gives the program (-f or -E names a file, -e is the text), each
+    -e's value, awk's -F and -v values, and BSD sed's empty -i suffix; the long forms (--expression=, --file=,
+    --source= ...) the same as the short. A program file stays a path. Any other command's words as they are. The
+    same as roots.ts withoutScripts and roots.go withoutScripts."""
+    awk, sed = name in AWK_TOOLS, name in SED_TOOLS
+    if not awk and not sed:
+        return args
+    out, program, options, i = [], True, True, 0
+    while i < len(args):
+        w = args[i]
+        i += 1
+        if options and w == "--":
+            options = False
+            continue
+        if options and len(w) > 1 and w.startswith("-"):
+            flag, attached = w[:2], len(w) > 2
+            if w.startswith("--"):
+                long, eq, _ = w.partition("=")
+                flag, attached = (SED_LONG if sed else AWK_LONG).get(long, w), bool(eq)
+            is_file = flag == "-f" or (awk and flag == "-E")
+            is_text = flag == "-e" or (awk and flag in ("-F", "-v"))
+            if is_file or flag == "-e":
+                program = False
+            if is_text:
+                if not attached:
+                    i += 1
+                continue
+            out.append(w)
+            if is_file and not attached and i < len(args):
+                out.append(args[i])
+                i += 1
+            if sed and w == "-i" and i < len(args) and args[i] == "":
+                i += 1
+            continue
+        if program:
+            program = False
+            continue
+        out.append(w)
+    return out
 
 
 def simple_commands(line):
@@ -146,7 +195,7 @@ def refusal(line, cwd, ai_dir, home, realpath=_real):
                 return refuse(f"{' '.join(words)} goes to {at}")
             here = at
             continue
-        args = words[1:]
+        args = without_scripts(name, words[1:])
         if name in SEARCH_TOOLS and "-e" not in args:
             first = next((k for k, w in enumerate(args) if not w.startswith("-")), None)
             if first is not None:

@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 
+from nexus_rpc.git_grant import NO_PROMPT_ENV
 from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, developer_bin, github_route, guarded, login_path, permission,
                                      room_setup, shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
@@ -272,8 +273,10 @@ class RoomEnvironment(unittest.TestCase):
         launcher = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
                     "GIT_CONFIG_VALUE_0": "/guard/git-hooks"}
         setup = guarded(setup, launcher)
-        self.assertEqual(setup["env"], {**grant, "GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_2": "core.hooksPath",
-                                        "GIT_CONFIG_VALUE_2": "/guard/git-hooks"})
+        # Then the empty credential helper and the no-prompt variables (git_grant.no_keychain_env).
+        self.assertEqual(setup["env"], {**grant, "GIT_CONFIG_COUNT": "4", "GIT_CONFIG_KEY_2": "core.hooksPath",
+                                        "GIT_CONFIG_VALUE_2": "/guard/git-hooks", "GIT_CONFIG_KEY_3": "credential.helper",
+                                        "GIT_CONFIG_VALUE_3": "", **NO_PROMPT_ENV})
         self.assertEqual(setup["reads"], [Path("/sdk"), Path("/guard")])
         argv, env = shell_command("/wall", "/root", "/scratch", "git push", setup)
         self.assertIn("--read", argv)
@@ -281,9 +284,11 @@ class RoomEnvironment(unittest.TestCase):
         for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"):
             self.assertEqual(argv[argv.index(name) - 1], "--env")
         self.assertEqual(env["GIT_CONFIG_VALUE_2"], "/guard/git-hooks")
-        # No guard given: the setup is as it was.
+        # No guard given: the setup is as it was, but for the empty credential helper every AI's git gets.
         bare = {"path": "/usr/bin", "reads": [], "env": dict(grant)}
-        self.assertEqual(guarded(bare, {}), bare)
+        self.assertEqual(guarded(bare, {}), {**bare, "env": {**grant, "GIT_CONFIG_COUNT": "3",
+                                                            "GIT_CONFIG_KEY_2": "credential.helper",
+                                                            "GIT_CONFIG_VALUE_2": "", **NO_PROMPT_ENV}})
 
     def test_admin_shell_runs_with_no_wall_in_the_login_home(self):
         # ais.json's admin (--no-sandbox): the command runs as itself, with the login's HOME, never the wall.

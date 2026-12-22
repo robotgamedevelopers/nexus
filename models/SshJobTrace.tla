@@ -16,13 +16,16 @@
 (* - a call given up: the walk kills a waiting call's process group;       *)
 (* - a day passing: the walk sets the job's files a day and more back.     *)
 (* The job's state (job, code) is read off its directory, and what the AI  *)
-(* is told (told, toldCode) off job_reply's answers.                       *)
+(* is told (told, toldCode, toldCapped) off job_reply's answers; each    *)
+(* out file's size and cap mark (out, capped) off its files; a write is a  *)
+(* byte the command prints when the walk asks, a drain the capper's end    *)
+(* read off the processes (piped is the walk's truth).                     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, SshJobTraceData
 
-VARIABLES job, code, endedBy, aged, told, toldCode, reported, steps, i
+VARIABLES job, code, endedBy, aged, told, toldCode, reported, out, capped, piped, toldCapped, steps, i
 
-M == INSTANCE SshJob WITH Jobs <- TraceJobs, Codes <- TraceCodes, MaxSteps <- TraceMaxSteps
+M == INSTANCE SshJob WITH Jobs <- TraceJobs, Codes <- TraceCodes, MaxSteps <- TraceMaxSteps, Cap <- TraceCap
 
 ASSUME Len(Trace) >= 1
 
@@ -32,15 +35,18 @@ Step(r) ==
       [] r.op = "wait"   -> M!Wait(r.j)
       [] r.op = "giveup" -> M!GiveUp(r.j)
       [] r.op = "age"    -> M!Age(r.j)
+      [] r.op = "write"  -> M!Write(r.j)
+      [] r.op = "drain"  -> M!Drain(r.j)
       [] OTHER           -> FALSE
 
 \* The code's state after record i - 1 (none before the first).
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ job = r.job /\ code = r.code /\ endedBy = r.endedBy /\ aged = r.aged /\ told = r.told
-             /\ toldCode = r.toldCode /\ reported = r.reported /\ steps = r.steps
+             /\ toldCode = r.toldCode /\ reported = r.reported /\ out = r.out /\ capped = r.capped
+             /\ piped = r.piped /\ toldCapped = r.toldCapped /\ steps = r.steps
 
-traceVars == <<job, code, endedBy, aged, told, toldCode, reported, steps, i>>
+traceVars == <<job, code, endedBy, aged, told, toldCode, reported, out, capped, piped, toldCapped, steps, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -58,4 +64,6 @@ EndsOnlyByItself == M!EndsOnlyByItself
 ExitTruthful == M!ExitTruthful
 RunningTruthful == M!RunningTruthful
 ExitNeverLost == M!ExitNeverLost
+OutBounded == M!OutBounded
+CappedTruthful == M!CappedTruthful
 =============================================================================

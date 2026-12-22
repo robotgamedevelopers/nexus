@@ -151,3 +151,25 @@ The driver is `nexus server mock-driver` and the sign-in `nexus server mock-sign
 drivers file's `driver mock`, `primary-driver mock` and `signin mock` lines name them. A Mock account's sign-in
 leaves only a receipt, `~/.nexus/server/harness/mock/<account>/.nexus-enrolled`. Its page is on the server's
 loopback, so as for Codex, Grok and Muse the window that signs in runs on the server's machine.
+
+### Nightly first run
+
+The nightly job `mock-first-run` uses a new home for each run on macOS and Linux. Its
+`setup_functional mock_shots` mode uses the same setup and loopback client as
+`setup_functional_mock_unattended`. The service manager and package installs are simulated.
+It verifies the primary Mock reply, adds Ada, and checks Ada’s unattended sign-in and reply.
+Both AIs use the synthetic Mock provider. No desktop or browser opens.
+
+The job saves two states from the primary conversation before adding Ada and renders them
+offscreen with the built window. The artifact contains `first.png` before the prompt and
+`reply.png` after the reply. The check rejects missing PNG signatures and identical images.
+It does not check individual pixels or exercise a desktop login. Windows is parked pending
+a native renderer handoff from the WSL2 setup run.
+
+With a link-enabled window build, run the same check from the repository root. The output
+directory must be new.
+
+```sh
+cmake --build build --target setup_functional
+bash .github/mock-first-run.sh build mock-shots
+```

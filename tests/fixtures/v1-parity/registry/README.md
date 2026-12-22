@@ -1,17 +1,27 @@
 # v1 parity fixture: registry (nexus_registry, nexus_config)
 
-v1's behaviour (main `01058c7a`, release 1.0.73) for the two registry tools, as data: inputs and the exact answer an AI
+v1's behaviour (release v1.0.80, `6f6b54693`) for the two registry tools, as data: inputs and the exact answer an AI
 gets back. The behaviour test that drives v2 with it is `tests/behaviour/v1-parity/registry/`.
 
 | File | What |
 | --- | --- |
 | `cases.json` | 79 cases (65 nexus_registry, 14 nexus_config) and the v1 `tools/list` entries of both tools |
+| `overrides.json` | deliberate v2 differences: one JSON merge patch per case, applied by the shared loader |
 | `nova-config` | the stub nova-config every case runs against: POSIX sh builtins, synthetic records, no store, no network |
-| `gen_cases.py` | writes both files above (`python3 -I gen_cases.py <main's drivers/rpc/nexus_rpc/tools.json>`) |
+| `gen_cases.py` | writes both files above (`python3 -I gen_cases.py <v1.0.80's drivers/rpc/nexus_rpc/tools.json>`) |
 | `v1-verify/` | Go tests that run every case through v1's own code, to prove the fixture is v1's |
 
 All data is invented: AIs `quill` (the admin) and `wren` (any other AI), hosts `alder`, `birch`, `cedar`, `p01`..`p42`,
 addresses in 10.0.0.0/8, and a made-up registry password `pg-synthetic-7f3a`.
+
+## overrides.json
+
+`cases.json` stays the generator's record. A deliberate v2 difference goes in `overrides.json` beside it, read by
+`tests/behaviour/v1-parity/common/overrides.h`. A missing file means no overrides. The file is
+`{"about": "<one line>", "overrides": [{"case": "<the case name>", "reason": "<one sentence>", "patch": { ... }}]}`.
+`patch` is a JSON merge patch on that case. The test prints `v1_parity_registry: named difference: <case>: <reason>`
+for each one, and ends `v1_parity_registry: N cases, D named differences, F failed`. An entry that names no case, has
+an empty reason, or leaves the case unchanged fails the test with exit 2.
 
 ## A case
 
@@ -49,7 +59,7 @@ nexus_registry: `drivers/claude/src/registry.ts` -> `nexus-secrets mcp-call` -> 
   runs (registry.go:77-95), granted write or not.
 - **friend watch**: refused for every AI, the admin too, with the calls that answer at once (registry.go:162-183).
 - **The admin runs any args as given**, even `--pg` (registry.go:166-168, registry_permit_test.go:105-115). Faithful
-  to v1 here; a port that tightens it must change that case and say why.
+  to v1 in cases.json. v2 refuses those flags for the admin too, and overrides.json records that difference.
 - **inventory** is shaped from one `inventory --list` (registry_inventory.go): bare = a summary (groups sorted, at
   most 40 hosts a line, then ` ... +N more`); `--group`/`--hosts` = nova-config's JSON shape, Go `MarshalIndent`
   (two spaces, keys sorted) + newline; unknown group or host, or an answer that is not JSON, is an error naming the
@@ -67,9 +77,10 @@ empty-store inventory answer (`noInventory`).
 ## Proof the fixture is v1's
 
 `v1-verify/` runs every case through v1's own code: `registry_v1_parity_test.go` (copy into `tools/secrets` at
-`01058c7a`) calls `mcpVaultOn` as the driver does, with the stub really run by v1's `/bin/sh` password script;
+`01058c7a`; again at v1.0.80, see below) calls `mcpVaultOn` as the driver does, with the stub really run by v1's `/bin/sh` password script;
 `config_v1_parity_test.go` (copy into `tools/config`) calls `call`. With `NEXUS_PARITY_FIXTURE=<this directory>`:
-2026-12-15 on amd-2, go 1.26.8: 65/65 and 14/14 passed.
+2026-12-15 on amd-2, go 1.26.8: 65/65 and 14/14 passed. Again at v1.0.80 (`6f6b54693`), 2026-12-22 on hulk, go 1.26.12:
+both tests pass over the regenerated `cases.json`.
 
 ## Seams the v2 test needs
 

@@ -1,0 +1,243 @@
+// Nexus v2 Engine Async Job Coordinator ("The engine can answer later").
+// Owns off-loop execution, heap-owned completion queueing, cross-platform loop wakeup
+// over Core Layer 1 local_pair, strict (AI, session, connection_id, generation) job
+// ownership, at-most-once deferred reply delivery, and named drain refusals.
+#pragma once
+
+#include "core/platform/platform.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace nexus::app::engine {
+
+// Running off-loop jobs are bounded only as children are (1024); no lower arbitrary cap.
+inline constexpr std::size_t kMaxRunningAsyncJobs = 1024;
+
+struct AsyncConnectionTag {
+    std::uint64_t connection_id = 0;
+    std::uint64_t generation = 0;
+
+    bool operator==(const AsyncConnectionTag& o) const noexcept {
+        return connection_id == o.connection_id && generation == o.generation;
+    }
+    bool operator!=(const AsyncConnectionTag& o) const noexcept { return !(*this == o); }
+};
+
+enum class AsyncJobState : std::uint8_t {
+    running = 0,
+    finished = 1,
+    failed = 2,
+    timed_out = 3,
+    cancelled = 4,
+    conn_closed = 5,
+    ai_stopped = 6,
+    engine_closed = 7,
+};
+
+const char* async_job_state_name(AsyncJobState state) noexcept;
+
+struct AsyncJobSnapshot {
+    std::uint64_t job_id = 0;
+    std::string ai_name;
+    std::string session_id;
+    AsyncConnectionTag conn;
+    std::string tool_name;
+    std::uint64_t started_at_ms = 0;
+    std::uint64_t deadline_ms = 0;
+    AsyncJobState state = AsyncJobState::running;
+    bool group_alive = false;
+    bool worker_active = false;
+    std::uint32_t replies_delivered = 0;
+};
+
+struct AsyncJobSpec {
+    std::string ai_name;
+    std::string session_id = "0";
+    AsyncConnectionTag conn;
+    std::string tool_name;
+    std::uint64_t started_at_ms = 0;
+    // 0 means unbounded until explicit completion, cancellation, connection close, AI stop, or shutdown.
+    std::uint64_t deadline_ms = 0;
+
+    // Off-loop work callback (heap-owned; never capture stack locals by reference).
+    // Empty for pure event-driven waits completed via AsyncJobCoordinator::complete(job_id, payload).
+    using WorkFn = std::function<std::string(const std::atomic<bool>& cancel_requested)>;
+    WorkFn work;
+
+    // Invoked synchronously on cancel, timeout, worker exception, connection close, AI stop, or engine shutdown
+    // while the job's external resource / process group is still alive (PR A2 hooks Process::kill_group here).
+    using CancelFn = std::function<void()>;
+    CancelFn on_cancel;
+
+    // Invoked at most once, strictly on the engine loop thread inside drain_completions(),
+    // and only if `conn` (both connection_id and generation) is still open at delivery time.
+    using ReplyFn = std::function<void(std::string)>;
+    ReplyFn on_reply;
+
+    // Optional formatted reply factories when terminated while connection remains open (invoked outside mu_).
+    std::function<std::string()> make_timeout_reply;
+    std::function<std::string()> make_cancel_reply;
+    std::function<std::string()> make_stop_reply;
+    std::function<std::string(const std::string& error)> make_error_reply;
+};
+
+class AsyncJobCoordinator {
+public:
+    explicit AsyncJobCoordinator(bool manual_executor = false);
+    ~AsyncJobCoordinator();
+
+    AsyncJobCoordinator(const AsyncJobCoordinator&) = delete;
+    AsyncJobCoordinator& operator=(const AsyncJobCoordinator&) = delete;
+
+    // Initializes cross-platform loop wakeup handles via core::platform::local_pair.
+    [[nodiscard]] core::platform::Status open_wakeup();
+
+    // Registers or rotates `connection_id` to a fresh monotonic generation, cancelling any prior jobs on it.
+    AsyncConnectionTag open_connection(std::uint64_t connection_id);
+    // Returns the active generation for `connection_id`, opening one if none is currently active.
+    AsyncConnectionTag ensure_connection(std::uint64_t connection_id);
+    [[nodiscard]] bool is_connection_active(AsyncConnectionTag conn) const;
+    [[nodiscard]] std::uint64_t active_generation(std::uint64_t connection_id) const;
+
+    // Closes `connection_id`: immediately cancels/kills all running jobs on it and drops pending replies.
+    void on_connection_closed(std::uint64_t connection_id);
+
+    // "Stopped is stopped": cancels/kills all running jobs of `ai_name` and blocks new submissions until resumed.
+    void on_ai_stopped(std::string_view ai_name);
+    void on_ai_resumed(std::string_view ai_name);
+    [[nodiscard]] bool is_ai_stopped(std::string_view ai_name) const;
+
+    // Submits a new async job. Fails immediately (affecting only this submission) if `conn` is closed/stale,
+    // `ai_name` is stopped, running jobs >= max_running_jobs_ (1024), or worker thread creation fails.
+    [[nodiscard]] core::platform::Status submit(AsyncJobSpec spec, std::uint64_t* out_job_id = nullptr);
+
+    // Completes a running job with `reply_payload` (thread-safe; returns false if already terminal).
+    bool complete(std::uint64_t job_id, std::string reply_payload);
+
+    // Cancels a single running job, invoking `on_cancel` and queueing `make_cancel_reply` if connection is open.
+    bool cancel_job(std::uint64_t job_id);
+
+    // Retires a running job silently without invoking `on_cancel` or queueing any completion reply
+    // (used when post-submit setup rejects synchronously and the caller sends its own refusal reply).
+    bool abort_without_reply(std::uint64_t job_id);
+
+    // Checks `deadline_ms` against `now_ms`, cancelling expired jobs and queueing timeout replies.
+    std::size_t check_deadlines(std::uint64_t now_ms);
+
+    // Drains non-blocking wakeup bytes and delivers all pending completions on the caller (engine loop) thread.
+    std::size_t drain_completions();
+
+    // Waits up to `timeout_ms` on the local_pair wakeup handle (loop thread only).
+    void wait_for_wakeup(int timeout_ms);
+
+    // Deterministic manual executor hooks for unit tests and trace walks (zero real threads or sleeps).
+    bool run_next_manual_work();
+    bool finish_manual_worker(std::uint64_t job_id);
+
+    [[nodiscard]] std::size_t running_job_count() const;
+    [[nodiscard]] std::size_t active_worker_count() const;
+    [[nodiscard]] bool has_active_work() const;
+    [[nodiscard]] bool has_pending_completions() const;
+    [[nodiscard]] std::size_t pending_completion_count() const;
+    [[nodiscard]] std::size_t tracked_job_count_for_test() const;
+
+    // Non-empty iff any job is running, any worker is still unwinding, or completions await flush.
+    [[nodiscard]] std::string format_drain_refusal(std::uint64_t now_ms) const;
+
+    [[nodiscard]] std::vector<AsyncJobSnapshot> snapshot_jobs() const;
+    [[nodiscard]] std::optional<AsyncJobSnapshot> snapshot_job(std::uint64_t job_id) const;
+
+    void set_max_running_jobs_for_test(std::size_t cap);
+    void set_thread_spawn_fault_for_test(bool fail);
+
+    // Cancels all running jobs, drops undelivered completions, joins all worker threads, and closes wakeup handles.
+    void shutdown();
+
+private:
+    struct JobRecord {
+        std::uint64_t job_id = 0;
+        std::string ai_key;
+        std::string ai_name;
+        std::string session_id;
+        AsyncConnectionTag conn;
+        std::string tool_name;
+        std::uint64_t started_at_ms = 0;
+        std::uint64_t deadline_ms = 0;
+        AsyncJobState state = AsyncJobState::running;
+        std::atomic<bool> cancel_requested{false};
+        bool group_alive = true;
+        bool worker_active = false;
+        bool reply_claimed = false;
+        std::uint32_t replies_delivered = 0;
+        AsyncJobSpec::CancelFn on_cancel;
+        AsyncJobSpec::ReplyFn on_reply;
+        std::function<std::string()> make_timeout_reply;
+        std::function<std::string()> make_cancel_reply;
+        std::function<std::string()> make_stop_reply;
+        std::function<std::string(const std::string&)> make_error_reply;
+    };
+
+    struct WorkItem {
+        std::shared_ptr<JobRecord> rec;
+        AsyncJobSpec::WorkFn work;
+    };
+
+    struct PendingCompletion {
+        std::shared_ptr<JobRecord> rec;
+        std::string payload;
+    };
+
+    static std::string canonical_ai(std::string_view ai_name);
+    [[nodiscard]] bool is_connection_active_locked(AsyncConnectionTag conn) const;
+    [[nodiscard]] std::size_t running_count_locked() const;
+    void prune_retired_jobs_locked();
+    [[nodiscard]] core::platform::Status ensure_worker_capacity_locked();
+    void fail_worker(std::uint64_t job_id, const std::string& err_msg);
+    void clear_worker_active(const std::shared_ptr<JobRecord>& rec);
+    void execute_work_item(WorkItem& item);
+    void worker_loop();
+    void signal_wakeup();
+    void drain_wake_pipe_nonblocking();
+
+    const bool manual_executor_ = false;
+
+    mutable std::mutex mu_;
+    std::condition_variable worker_cv_;
+    bool shutting_down_ = false;
+    std::size_t max_running_jobs_ = kMaxRunningAsyncJobs;
+    bool force_thread_spawn_fault_ = false;
+    std::size_t idle_workers_ = 0;
+
+    std::uint64_t next_generation_ = 0;
+    std::map<std::uint64_t, std::uint64_t> active_connections_;
+    std::set<std::string> stopped_ais_;
+
+    std::uint64_t next_job_id_ = 0;
+    std::map<std::uint64_t, std::shared_ptr<JobRecord>> jobs_;
+    std::deque<std::uint64_t> retired_order_;
+    std::deque<WorkItem> work_queue_;
+    std::deque<PendingCompletion> completions_;
+    std::vector<std::thread> workers_;
+
+    std::mutex wake_read_mu_;
+    std::mutex wake_write_mu_;
+    core::platform::Handle wake_read_;
+    core::platform::Handle wake_write_;
+    std::atomic<bool> wake_armed_{false};
+};
+
+}  // namespace nexus::app::engine

@@ -9,6 +9,7 @@
 #include "process.h"
 #include "protocol.h"
 #include "status.h"
+#include "stderr_tail.h"
 #include "wall_spec.h"
 
 #include <cstdint>
@@ -68,6 +69,7 @@ struct SessionSnapshot {
     bool driver_alive = false;
     bool durable_live = false; // A2 persisted EndedWork mark
     bool driver_down = false;
+    std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
@@ -149,6 +151,10 @@ public:
     // finish, take the resolved cuts as offsets into that call's output.
     virtual bool mark_cut() = 0;
     virtual std::vector<std::size_t> take_cuts() = 0;
+    // Whether the stream is inside something it has not finished deciding on: input still buffered, or a private key
+    // block (or a secret token) whose rest it swallows as it comes, buffer empty or not. Text fed now would be read as
+    // part of it; a fresh redactor would read it as plain text (row 2.12: a handover waits while this is true).
+    virtual bool holds_input() const = 0;
 };
 
 using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
@@ -168,6 +174,10 @@ public:
     // and the most polls it may take (a bound that holds even if a caller's clock stands still).
     static inline constexpr std::uint64_t kEofReapGraceMs = 250;
     static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
+    // How long a handover waits for a driver's stderr redactor to stop holding input (a key block, a certificate-style
+    // block that holds all after it) before it stops that driver instead, as a restart stops one: v1's stop time
+    // (src/server/supervisor.h Timing::stop, restart.cpp kRestartStopDeadlineMs). Never handed over mid-block.
+    static inline constexpr std::uint64_t kStderrHoldHandoverMs = 10'000;
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
@@ -183,6 +193,22 @@ public:
     using AdminAuthority = std::function<bool(const std::string& ai_name)>;
     void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
     bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
+
+    // Row 1.14: where a Claude driver's PATH, USER, LOGNAME, SHELL and TERM come from (driver_base_env, wall_spec.h),
+    // and the directories every walled driver's wall reads (the platform's system roots) that a walled PATH or SHELL
+    // may name; a session's own project_dir and read_dirs are added to those at each start. The engine sets both at
+    // open; with no lookup set a Claude driver gets only the PATH fallback. The lookup is asked only for the names of
+    // kDriverEngineEnvNames, at each start, on the caller's thread: it must not block.
+    void set_engine_env(EngineEnvLookup lookup, std::vector<std::string> walled_system_reach) {
+        engine_env_ = std::move(lookup);
+        walled_system_reach_ = std::move(walled_system_reach);
+    }
+    const std::vector<std::string>& walled_system_reach() const { return walled_system_reach_; }
+
+    // Where the manager's operational log lines go, one line each without its newline. With none set they go to
+    // stderr. A test sets one to read them.
+    using DriverLog = std::function<void(std::string_view line)>;
+    void set_driver_log(DriverLog fn) { driver_log_ = std::move(fn); }
 
     ~DriverSessionManager();
     // Release owned processes while the redactor and host are still valid.
@@ -205,6 +231,7 @@ public:
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
     std::int64_t driver_pid(const std::string& session_id) const;
+    std::set<std::string> seats_with_live_processes() const;
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
@@ -344,6 +371,9 @@ private:
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
         std::uint32_t closing_polls = 0;
+        // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
+        // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
+        bool stopped_for_oversized_line = false;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
         // The restart's stop is out and the stopped turn has not ended yet (restart.cpp restart_step); since is the
@@ -351,6 +381,13 @@ private:
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
+        // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
+        // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
+        std::unique_ptr<StderrTail> stderr_tail;
+        // Since when (the polls' now_ms) its redactor has held input without a break, and the last poll's now_ms:
+        // a handover waits for the hold to end, at most kStderrHoldHandoverMs (detach_session_for_handover).
+        std::optional<std::uint64_t> stderr_holding_since_ms;
+        std::uint64_t stderr_seen_ms = 0;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -382,6 +419,25 @@ private:
     void sync_steer_tracking(Runtime& rt);
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
+    void log_line(std::string_view line) const;
+    // Row 1.15, as v1 (drivers/rpc/nexus_rpc/driver.py:383-384): a stdout line that passed the reader's limit is
+    // logged (the harness, the bytes read of it, its first bytes). If `turn_at_read`, the turn open when that read
+    // began, is still the open turn and the driver is not already stopping or restarting, it ends that turn with
+    // v1's sentence (code harness) and stops the driver: terminate(true), stopped_for_oversized_line set so no later
+    // line of it is applied, and the exit path in poll_session reaps it and closes the turn as for any driver that
+    // dies mid-turn (AppDrivers.tla CrashOrCutDriver). Otherwise (no turn then, or that turn already ended by a line
+    // of the same read, or the driver already stopping) it is only logged: a turn opened since never pays for it.
+    Status handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
+                                  const std::vector<proto::OversizedLine>& over, std::uint64_t turn_at_read,
+                                  std::uint64_t now_ms);
+    // Row 2.12 (stderr_tail.cpp): the stderr lines the driver's handle read since the last call, each redacted by the
+    // session's stream redactor before it is logged and kept in rt.stderr_tail; one past kMaxStderrLineBytes is
+    // logged by its length only. With `finish`, the driver is gone: the redactor gives up what it still holds.
+    void drain_stderr(Runtime& rt, const std::string& session_id, bool finish = false);
+    // `; its stderr ends "<what v1 quotes>"` for a driver's exit cause, or empty when it wrote nothing.
+    static std::string stderr_ends(const Runtime& rt);
+    // After drain_stderr in a poll: starts, keeps or ends the stderr hold's clock.
+    static void note_stderr_hold(Runtime& rt, std::uint64_t now_ms);
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
@@ -411,7 +467,10 @@ private:
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
+    EngineEnvLookup engine_env_;
+    std::vector<std::string> walled_system_reach_;
     TurnRedactorFactory redactor_factory_;
+    DriverLog driver_log_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;
 };

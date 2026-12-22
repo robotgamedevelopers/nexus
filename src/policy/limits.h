@@ -66,6 +66,11 @@ struct ServerLimits {
     // child-agents count (its pip) and named stalled in nexus_health, never ended (drivers/rpc/nexus_rpc/backends.py
     // AntigravityAgents, models/RpcChildAgents.tla Stall). Each driver reads it from NEXUS_CHILD_STALL_MS.
     std::uint64_t childStallMs = 900000;
+    // A turn shown stalled (server/turn_stall.h; rough edge re-f0f12c10): open this long with no output of any kind
+    // from its driver, while at least turnStallMessages messages delivered into it since wait unanswered. `who` shows
+    // it stalled and the admin AI is told (friend-status kind "stalled"); nothing is ended for it.
+    std::uint64_t turnStallMs = 1200000;
+    std::uint64_t turnStallMessages = 2;
 
     bool operator==(const ServerLimits&) const = default;
 };

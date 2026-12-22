@@ -10,6 +10,7 @@
 //        setup_functional macwindow <program> <dir>
 //        setup_functional mock <program> <dir>
 //        setup_functional mock_unattended <program> <dir>
+//        setup_functional mock_shots <program> <fresh output directory>
 
 #include "socket_temp.h"
 
@@ -730,7 +731,7 @@ void prompt(mock::Client& c, const std::string& ai, const std::string& text) {
     c.session->add(send);
 }
 
-int mockRun(const std::string& program, const std::string& root, bool browse) {
+int mockRun(const std::string& program, const std::string& root, bool browse, const std::string& shots = {}) {
     const auto began = std::chrono::steady_clock::now();
     // Each phase's time on standard output, so a slow run says where its time went (CI shows a failing test's output).
     const auto mark = [&](const char* phase) {
@@ -788,7 +789,14 @@ int mockRun(const std::string& program, const std::string& root, bool browse) {
     // reply streams for about 3 s (mockScript: a word every 20 ms), so the second AI is added, signed in and prompted
     // while it streams, and the two replies are waited for together (until 2026-12-04 one after the other: 6 s).
     CHECK(!needsSignIn(c, primary, "mock"));
+    // Capture the real link's states, without sign-in offers. Only the screenshot job waits for the first
+    // reply here so no second AI can appear during a new user's first turn. Ordinary tests still overlap turns.
+    if (!shots.empty()) write(shots + "/first.state", sync::stateFile(c.session->state()));
     prompt(c, primary, "hello mock");
+    if (!shots.empty()) {
+        CHECK(c.until([&] { return replied(c, primary, "**Mock** (Mock) heard: hello mock\n\n"); }, 30, &why));
+        write(shots + "/reply.state", sync::stateFile(c.session->state()));
+    }
 
     // A second Mock account and a second Mock AI on it: its own sign-in, its own session, its own reply.
     const auto act = [&](sync::ActionKind kind, const std::string& ai, const std::string& text, const std::string& account) {
@@ -840,15 +848,21 @@ int docs(const std::string& program, const std::string& page, const std::string&
     fs::create_directories(root + "/home");
     ::setenv("HOME", (root + "/home").c_str(), 1);
     static const std::set<std::string> known = {
-        "xcode-select", "xcrun", "xcodebuild", "brew", "/bin/bash", "curl", "git", "cd", "cmake", "export", "sudo",
-        "mkdir", "source"};
+        "xcode-select", "xcrun", "xcodebuild", "brew", "/bin/bash", "curl", "git", "cd", "cmake", "ctest",
+        "./build/core/nexus-core", "export", "sudo", "mkdir", "source"};
     std::istringstream in(read(page));
     bool inBlock = false, fenced = false;
     int nexusLines = 0, lines = 0;
-    for (std::string line; std::getline(in, line);) {
-        const auto indent = line.find_first_not_of(' ');
-        const std::string bare = indent == std::string::npos ? std::string() : line.substr(indent);
+    std::string pending;
+    for (std::string raw_line; std::getline(in, raw_line);) {
+        if (!raw_line.empty() && raw_line.back() == '\r') raw_line.pop_back();
+        const auto indent = raw_line.find_first_not_of(' ');
+        const std::string bare = indent == std::string::npos ? std::string() : raw_line.substr(indent);
         if (bare.rfind("```", 0) == 0) {
+            if (!pending.empty())
+                std::fprintf(stderr, "docs/setup.md: dangling continuation line `%s`\n", pending.c_str());
+            CHECK(pending.empty());
+            pending.clear();
             if (!inBlock) {
                 inBlock = true;
                 fenced = bare == "```sh" || bare == "```bash";
@@ -858,10 +872,26 @@ int docs(const std::string& program, const std::string& page, const std::string&
             continue;
         }
         if (!fenced) continue;
-        const auto start = line.find_first_not_of(' ');
-        if (start == std::string::npos || line[start] == '#') continue;
+        if (indent == std::string::npos) {
+            if (!pending.empty())
+                std::fprintf(stderr, "docs/setup.md: blank line after continuation line `%s`\n", pending.c_str());
+            CHECK(pending.empty());
+            pending.clear();
+            continue;
+        }
+        if (pending.empty() && bare[0] == '#') continue;
+        const bool continued = !bare.empty() && bare.back() == '\\';
+        std::string trimmed = continued ? bare.substr(0, bare.size() - 1) : bare;
+        while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
+        if (continued) {
+            pending += trimmed;
+            pending.push_back(' ');
+            continue;
+        }
+        const std::string line = pending + trimmed;
+        pending.clear();
         ++lines;
-        std::istringstream words(line.substr(start));
+        std::istringstream words(line);
         std::vector<std::string> w;
         for (std::string word; words >> word;) {
             if (word == "#") break;
@@ -1254,9 +1284,10 @@ int main(int argc, char** argv) {
     if (which == "wsl" && argc == 4) return wslRun(argv[2], pattern);
     if (which == "macwindow" && argc == 4) return macWindow(argv[2], pattern);
     if (which == "mock" && argc == 4) return mockRun(argv[2], pattern, true);
+    if (which == "mock_shots" && argc == 4) return mockRun(argv[2], pattern, false, argv[3]);
     if (which == "mock_unattended" && argc == 4) return mockRun(argv[2], pattern, false);
     std::fprintf(stderr, "usage: setup_functional first <program> <dir> | window <program> <dir> | wsl <program> <dir> | mock <program> <dir> | "
-                         "mock_unattended <program> <dir> | "
+                         "mock_unattended <program> <dir> | mock_shots <program> <fresh output directory> | "
                          "macwindow <program> <dir> | docs <program> <setup.md> <dir>\n");
     return 2;
 }

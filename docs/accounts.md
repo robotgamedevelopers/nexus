@@ -655,6 +655,25 @@ how many children run now. A change after `nexus-server config reload` takes eff
 starts: a driver already running keeps the value it started with. The cases, the same for every harness, are
 `tests/driver/subagent_limit_cases.json`.
 
+### A child's model and effort
+
+Every AI may start each child agent on any of its harness's models, at any effort it chooses, medium by default (owner,
+2026-12-18). Every AI is told so in its startup context (`drivers/rpc/nexus_rpc/child-choice.txt`, the same words for
+every harness, and a line on how its harness does it); each harness gets the default its own way:
+
+| Harness | How the AI chooses | The default, medium |
+|---|---|---|
+| Claude | the Agent tool's `model` and `effort` | the startup line asks for effort medium unless the AI chooses another: Claude Code 2.1.352 has no setting for a sub-agent's default effort, and its Agent tool sets one only when instructions ask |
+| Codex | `spawn_agent`'s `model` and `reasoning_effort` | `-c agents.default_subagent_reasoning_effort="medium"` (Codex 0.167.2 and 0.177.1) |
+| Grok | `subagent_type` `nexus-worker-<effort>`, for each effort the account's catalog offers its one model (Grok 4.7), and a `nexus_child_batch` task's `effort` | `nexus-worker`'s definition says `effort: medium` |
+| Muse | an agent type per model and effort the account's catalog offers: `<model>` and `<model>-<effort>`, the model's dots as hyphens (`muse-ember-1-1-high`) | `<model>` runs at medium; `general-purpose`, `spark` and `wonder` stay at medium too |
+| Antigravity | only agy's tiers: `invoke_subagent`'s `Model` `inherit` (its own model), `flash_lite`, `flash` or `pro`, which Google resolves (on 2026-12-18, `pro` ran `gemini-helium` at xhigh and `flash` `gemini-4-hydrogen` at high). agy 1.6.0 takes no model id there, and a definition whose `model` names one is dropped from its sub-agent list, so no type per model can be written | agy's own: the tier's effort, or the AI's own with `inherit` |
+
+The generated types are written from the account's cached catalog (`catalogs/accounts/<account>/<harness>.json`) at
+each host's start, and those of a model or effort no longer offered are removed; with no catalog read yet, those
+already written are kept. `/agents` shows each child's model and effort where the harness reports it or the type names
+it.
+
 ## Where an AI's memory lives
 
 An AI's memory belongs to the AI: one directory, read at every start, the same whatever account the AI is signed in
@@ -782,7 +801,11 @@ Why the harness itself does not start in the work directory:
 
 - **Antigravity** finds its agent definitions (`nexus-project`, the `nexus-worker` sub-agent type) and its MCP
   configuration in its workspace's `.agents`; started in the work directory it would need them written into the AI's
-  checkout, and would take any `.agents` the checkout holds.
+  checkout, and would take any `.agents` the checkout holds. The AI's own session is given the served tools in
+  `session/new` or `session/load`; its `nexus-worker` sub-agents get them only from the room's
+  `.agents/mcp_config.json`. The driver writes that file just after the session opens, never before: there as it
+  opens, Antigravity renames the session's server `nexus_project_<hash>` and the AI lists the tools twice
+  (agy 1.6.1, `drivers/rpc/fixtures/antigravity-1.6.1-mcp-server-names.json`).
 - **Muse** trusts its workspace (`--trust-workspace`, without which it withholds the served tools), so its workspace
   must hold nothing but the driver's: the AI's checkout would bring its own skills and rules.
 - **Grok** reads nothing of its workspace (no local tools, `agentsMd: false`), so the work directory would change
@@ -1220,7 +1243,11 @@ message id followed by where the message is: `QUEUED since <sent time>: nexus ho
 given to <ai>'s driver, for its next turn.` The sender asks again later with `nexus_bus_status` action `delivery`
 and the id: the answer is `QUEUED` (held, or given to the driver), `DELIVERED <time>: <ai> was given it in a turn.`,
 or the queued line with `WAKE FAILED <time>` when the recipient's driver could not be started for it (nexus starts it
-again for what waits). Each state is kept in the store; the times are kept in memory, so a time from before the
+again for what waits). A message written into the recipient's running turn is `DELIVERED` only once its harness has
+taken it in: while the recipient's driver still holds it (the harness takes no input), the answer is `WRITTEN <time>
+into <ai>'s running turn, but <ai>'s harness has not taken it in (held by its driver for N min, M message(s) so held),
+so <ai> has not read it.`; and a message given for the next turn while the running turn holds such messages says how
+many and how long the oldest has been held, and that it waits for that turn to end (rough edge re-ad3be78a). Each state is kept in the store; the times are kept in memory, so a time from before the
 server last started reads `at a time not known (before the server last started)`. Only the AI that sent a message
 can ask after it (`models/BusMail.tla`).
 

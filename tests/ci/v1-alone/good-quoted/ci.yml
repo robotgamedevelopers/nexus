@@ -1,0 +1,19 @@
+# Planted: quoted items, and another key of pull_request before the list.
+name: ci
+
+on:
+  pull_request:
+    branches: [v2]
+    paths-ignore:
+      - "app/**"
+      - 'core/**'
+  push:
+    branches: [main]
+    paths-ignore:
+      - docs/**
+
+jobs:
+  one:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: "true"

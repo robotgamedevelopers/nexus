@@ -18,11 +18,11 @@ import tempfile
 
 from . import broker_tools, bsky_tool, bus_tool, secret_tool, config_tool, house_tool, mail_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
-from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
+from .account_runtime import cache_env, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
 from .antigravity_account import write_project_agents
-from .git_grant import SOCKET_ROOT, git_identity_env, push_guard, with_push_guard
-from .grok_account import WORKER as GROK_WORKER
+from .git_grant import SOCKET_ROOT, git_identity_env, no_keychain_env, push_guard, with_push_guard
+from .grok_account import worker_effort as grok_worker_effort
 
 COMMAND = "project_shell"
 TOOL = served.tool(COMMAND)
@@ -32,6 +32,17 @@ INTERRUPTED_TEXT = broker_tools.INTERRUPTED_TEXT
 SHELL_SECONDS = served.lever(COMMAND)[0]
 
 
+# Antigravity is given nexus_project twice, the same command on the same socket: in session/new's mcpServers (the
+# parent's only source at its first request: with mcpServers [] the parent had no MCP tools there, Emma 2026-12-20,
+# nexus#2116) and in the room's .agents/mcp_config.json (its sub-agents' only source). agy renames the session's
+# server nexus_project_<hash> (8 hex digits: _49fd85b9, _af5dc2d1) when the room's configuration is there as the
+# session opens, so backends.acp writes it only after (antigravity_account.write_project_mcp). The alias is still
+# answered as nexus's own server, for a conversation whose AI saw it before: refused, agy cancelled the AI's parallel
+# calls with it (Emma, 2026-12-19). No other server can carry the name: nexus writes both lists, and the account's own
+# configuration is isolated (antigravity_account).
+SERVER_ALIAS = re.compile(r"nexus_project(?:_[0-9a-f]{8})?")
+
+
 def permission(params, session, tools):
     call = params.get("toolCall", {})
     args = call.get("args", {})
@@ -39,21 +50,32 @@ def permission(params, session, tools):
     # ACP uses a dispatcher for a fresh session and can name the tool directly on resume.
     registered = name in {f"mcp_nexus_project_{tool}" for tool in tools}
     if name == "call_mcp_tool":
-        registered = (args.get("ServerName") == "nexus_project" and args.get("ToolName") in tools
+        server = args.get("ServerName")
+        registered = (isinstance(server, str) and SERVER_ALIAS.fullmatch(server) is not None
+                      and args.get("ToolName") in tools
                       and call.get("rawInput") == args)
     # Grok reaches MCP tools only through its use_tool meta-tool, and names the catalog key server__tool.
     raw = call.get("rawInput")
     meta = call.get("_meta")
     if name is None and isinstance(raw, dict) and raw.get("variant") == "UseTool" and isinstance(meta, dict):
+        tool_name = raw.get("tool_name")
+        # A served tool's bare name (use_tool "project_shell", without the nexus_project__ prefix) is let through:
+        # Grok has no tool of that name and fails the call itself ("'project_shell' is not a valid MCP tool name"),
+        # a result the model reads and goes on from. Refused here instead, Grok cancels the whole turn: on 2026-12-17
+        # 64 of Johnny's 182 child workers were cancelled so (probe: allowed, the call fails and the turn ends
+        # end_turn). Any other bare name stays refused: use_tool also reaches Grok's own tools by name (open_page,
+        # 2026-12-05), and so does another server's tool.
+        bare = isinstance(tool_name, str) and tool_name in tools
         registered = (isinstance(meta.get("x.ai/tool"), dict) and meta["x.ai/tool"].get("name") == "use_tool"
-                      and raw.get("tool_name") in {f"nexus_project__{tool}" for tool in tools})
+                      and bool(tools) and (tool_name in {f"nexus_project__{tool}" for tool in tools} or bare))
     # Grok asks before its task tool starts a sub-agent, on the parent's session; the sub-agent's own calls come on
     # the parent's session too (the child named in _meta x.ai/requestingSessionId), so they pass the check below.
-    # Only the worker type has the parent's tools and no others (grok_account.WORKER); Grok's general-purpose type,
-    # the one an omitted subagent_type starts, has every built-in tool, so it is refused.
+    # Only the worker types have the parent's tools and no others (grok_account.WORKER, and nexus-worker-<effort>: the
+    # same tools at another effort, grok_account.worker_effort); Grok's general-purpose type, the one an omitted
+    # subagent_type starts, has every built-in tool, so it is refused.
     if (name is None and tools and isinstance(raw, dict) and raw.get("variant") == "Task" and isinstance(meta, dict)
             and isinstance(meta.get("x.ai/tool"), dict) and meta["x.ai/tool"].get("name") == "task"):
-        registered = raw.get("subagent_type") == GROK_WORKER
+        registered = grok_worker_effort(raw.get("subagent_type")) is not None
     allowed = bool(session and params.get("sessionId") == session and registered)
     # Anything else is rejected, and only that call: "cancelled" cancels the prompt, and Grok then ends the whole
     # turn ("The ACP harness ended the turn before completion") over one call to a tool it was not served.
@@ -107,7 +129,8 @@ SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # /Applications whole.
 _SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/System/Library", "/System/Cryptexes",
                            "/System/Volumes/Preboot/Cryptexes", "/System/iOSSupport", "/System/DriverKit",
-                           "/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java")))
+                           "/Library/Developer", "/Library/Frameworks", "/Library/Apple", "/Library/Java",
+                           "/private/var/run/com.apple.security.cryptexd/mnt")))
 # An install prefix the wall reads while refusing its parent's own metadata: a tool that resolves its links (Go
 # finding its GOROOT from /opt/homebrew/bin/go) then fails, so a PATH folder in one also gets the parent read.
 _PREFIX_PARENTS = {"darwin": (Path("/opt"),)}.get(sys.platform, ())
@@ -344,15 +367,18 @@ def extra_dirs(dirs, keep_out=(), account=None):
 def guarded(setup, environ=os.environ):
     """The shell's setup with the push guard the launcher gave this driver (nexus_policy push_guard): its hooks as the
     git's core.hooksPath, after the GitHub grant's settings, and its directory (the hooks and what they run) read in
-    the wall (docs/security.md, "The push guard"); and with the AI's own git identity the launcher gave it."""
+    the wall (docs/security.md, "The push guard"); with the AI's own git identity the launcher gave it; and with no
+    credential helper and no prompt (docs/security.md, "No keychain for an AI's git")."""
     # And the AI's own git identity (git_grant.git_identity_env), which the wall's shell would otherwise not have.
     setup = {**setup, "env": {**setup["env"], **git_identity_env(environ)}}
     hooks = push_guard(environ)
-    if not hooks:
-        return setup
-    root = Path(hooks).parent
-    return {**setup, "env": with_push_guard(setup["env"], hooks),
-            "reads": [*setup["reads"], *([] if root in setup["reads"] else [root])]}
+    if hooks:
+        root = Path(hooks).parent
+        setup = {**setup, "env": with_push_guard(setup["env"], hooks),
+                 "reads": [*setup["reads"], *([] if root in setup["reads"] else [root])]}
+    # Always: no keychain dialog and no prompt from the shell's git (git_grant.no_keychain_env), after every setting
+    # above.
+    return {**setup, "env": no_keychain_env(setup["env"])}
 
 
 def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_reserve_dir, write_dirs=(),
@@ -530,7 +556,8 @@ def shell_command(wall, root, scratch, command, setup=None, platform=sys.platfor
     setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
     if wall is None:
         # ais.json's admin (--no-sandbox): no wall, the login's own HOME and environment.
-        env = {**os.environ, "PATH": setup["path"], "TMPDIR": str(scratch), "TMPPREFIX": str(scratch) + "/zsh"}
+        # With no keychain dialog and no prompt from its git (git_grant.no_keychain_env), as every AI's.
+        env = no_keychain_env({**os.environ, "PATH": setup["path"], "TMPDIR": str(scratch), "TMPPREFIX": str(scratch) + "/zsh"})
         return ["/bin/sh", "-c", command], env
     # TMPDIR, zsh's TMPPREFIX (a here-document, /tmp/zsh unless set) and the tools' caches (python3's bytecode, Go's,
     # npm's, XDG_CACHE_HOME): the scratch directory, which the wall writes (account_runtime.cache_env).
@@ -784,6 +811,8 @@ HEALTH = "nexus_health"
 HEALTH_TOOL = served.tool(HEALTH)
 CHILD_BATCH = "nexus_child_batch"
 CHILD_BATCH_TOOL = served.tool(CHILD_BATCH)
+BOARD_HELP = "nexus_board"
+BOARD_HELP_TOOL = served.tool(BOARD_HELP)
 
 
 def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
@@ -817,6 +846,8 @@ def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, r
         tools += nova_tool.listed(sandbox)
     if query_bus:
         tools.append(bus_tool.STATUS_TOOL)
+        if child_batch:
+            tools.append(BOARD_HELP_TOOL)
     if ledger:
         tools += [bus_tool.OWN_TOOL, bus_tool.DUTY_TOOL]
     if native_send:
@@ -1100,13 +1131,12 @@ def room_named_or_removed(room, created):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None, child_batch=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), child_batch=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
     (WallBanner). `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes
-    (with_memory). `mcp`: the command the harness starts to reach these tools, when it is not `nc -U` on the socket
-    (account_runtime.mcp_spec: nexus-sandbox dial in a Linux wall)."""
+    (with_memory)."""
     # A call the harness cancels ends as a preempted one does (Cancellable, answer_each).
     preempt = Cancellable(preempt)
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
@@ -1214,6 +1244,12 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await child_batch(params.get("arguments"))
                 elif method == "tools/call" and ledger and params.get("name") in (bus_tool.OWN, bus_tool.DUTY):
                     result = await ledger(params["name"], params.get("arguments"))
+                elif method == "tools/call" and child_batch and query_bus and params.get("name") == BOARD_HELP:
+                    # Grok cancels running children on a refused call. This common spelling
+                    # only explains the real tool. Never forward arguments or run a board action.
+                    result = {"isError": True, "content": [{"type": "text", "text": (
+                        "No board action ran. Use nexus_project__nexus_bus_status with action "
+                        "board, board all, board post, board read, board save or board take.")}]}
                 elif method == "tools/call" and query_bus and params.get("name") == bus_tool.STATUS:
                     result = await query_bus(params.get("arguments"))
                 elif method == "tools/call" and native_send and params.get("name") == bus_tool.TOOL:
@@ -1272,9 +1308,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
 
         server = await asyncio.start_unix_server(serve, str(socket), limit=2**20)
         async with server:
-            spec = mcp or mcp_spec(socket)
-            write_project_agents(room / ".agents", json.dumps({"mcpServers": {"nexus_project": spec}}),
-                                 instructions=instructions, project=str(root) if root else None)
+            # The agents only: the room's MCP configuration is written once Antigravity's session is open
+            # (backends.acp, antigravity_account.write_project_mcp).
+            write_project_agents(room / ".agents", instructions=instructions, project=str(root) if root else None)
             try:
                 yield room, socket
             finally:

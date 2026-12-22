@@ -192,6 +192,7 @@ bool check_recipient(engine::UnifiedServerEngine& eng, const JsonValue& spec, co
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <cases.json>\n", argv[0]);
@@ -308,5 +309,6 @@ int main(int argc, char** argv) {
     eng.close();
     fs::remove_all(base, ec);
     std::printf("tab-address v1 parity: %d passed, %d failed, %d setup problems\n", passed, failed, setup_fails);
+    parity_line("v1_parity_tab_address_test", passed, failed);
     return failed == 0 && setup_fails == 0 ? 0 : 1;
 }

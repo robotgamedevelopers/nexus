@@ -12,7 +12,7 @@ import zipfile
 # The nova-tools commit whose plays nexus packages: drivers/fleet here and tools/toolkit/assets/fleet, which
 # tools/fleet/check_pin.py holds to it (CI). Follow nova-tools main: a pin that lags it ships plays that would undo
 # the fleet (2026-12-04: the runner sandbox, gone from every runner unit on a run of the 11-27 pin).
-REV = "082ba5ca77892e7298dd001b6a1ca1bb1fccbfa5"
+REV = "5514f44bdb343c10e137bd2be530ccaef4a909dc"
 COLLECTIONS_SHA = "a9d06a68d73a06eb4651ac7ea0c3b0ad18ddffbdb4feb745855dea70e8891e75"
 PREFIX = "cmd/nova-fleet/"
 # Digests come from the release profile for the build platform. Check versions

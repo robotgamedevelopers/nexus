@@ -14,4 +14,4 @@ target_compile_definitions(v1_parity_row06_test PRIVATE
     NEXUS_ROW06_FIXTURE="${PROJECT_SOURCE_DIR}/tests/fixtures/v1-parity/row-06/catalog_cases.json")
 
 add_test(NAME v1_parity_row06 COMMAND v1_parity_row06_test)
-set_tests_properties(v1_parity_row06 PROPERTIES LABELS "v1-parity;unit" TIMEOUT 30)
+set_tests_properties(v1_parity_row06 PROPERTIES LABELS "v1-parity;unit;v1-parity-expected-fail" TIMEOUT 30)

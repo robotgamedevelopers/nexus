@@ -101,6 +101,7 @@ bool same(const Live& a, const Live& b) { return a.generation == b.generation &&
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : NEXUS_V1_PARITY_ROW32_ROOT;
     const fs::path dir = argc > 2 ? fs::path(argv[2]) : fs::path(NEXUS_V1_PARITY_ROW32_DIR);
@@ -238,5 +239,6 @@ int main(int argc, char** argv) {
         if (!row.empty()) std::printf("NOTE row-32 %s: v1 surface not in v2 yet (not driven)\n", row[0].c_str());
 
     std::printf("row-32 views: %d cases, %d failed\n", g_cases, g_failed);
+    parity_line("v1parity_row32_views_test", g_cases - g_failed, g_failed);
     return g_failed == 0 && g_cases > 0 ? 0 : 1;
 }

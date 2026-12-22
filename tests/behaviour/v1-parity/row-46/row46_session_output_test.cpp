@@ -261,6 +261,7 @@ struct Runner {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
 #ifdef NEXUS_ROW46_FIXTURE
     std::string path = NEXUS_ROW46_FIXTURE;
@@ -298,5 +299,6 @@ int main(int argc, char** argv) {
     for (const auto& f : r.failures)
         std::printf("  %s:%d  %s  -> %s\n", f.kase.c_str(), f.line, f.step.c_str(), f.why.c_str());
     std::printf("row-46: %zu of %zu cases pass\n", r.cases.size() - r.failed_cases.size(), r.cases.size());
+    parity_line("v1parity_row46", static_cast<long long>(r.cases.size() - r.failed_cases.size()), static_cast<long long>(r.failed_cases.size()));
     return r.failed_cases.empty() ? 0 : 1;
 }

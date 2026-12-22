@@ -2,8 +2,9 @@
 (***************************************************************************)
 (* Trace validation: TLC checks that one run of the real McpServer,        *)
 (* DefaultPolicyEvaluator, PQ-SSH/PQ-TLS, SecretRedactor, R241 Vault Set,  *)
-(* R242 Secondary Session Open, Floored GitHub Writes, and MemoryAuditSink *)
-(* (broker_walk.cpp) satisfies AppBroker.tla.                              *)
+(* a retired nexus_session_open (unknown tool, audited, focus kept),       *)
+(* Floored GitHub Writes, and MemoryAuditSink (broker_walk.cpp) satisfies  *)
+(* AppBroker.tla.                                                          *)
 (***************************************************************************)
 EXTENDS AppBroker, AppBrokerTraceData, TLC
 

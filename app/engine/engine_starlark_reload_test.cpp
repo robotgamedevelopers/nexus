@@ -64,6 +64,7 @@ int main() {
     cfg.repo_root = (tmp / "other_repo").string();
     if (cfg.game_root() != game_root.string()) return 20;
     cfg.server_guid = "00000000-0000-4000-8000-00000000003c";
+    cfg.starlark_rpc_exports_extra.emplace_back("scripts/tools/ping.star", "ping");
 
     nexus::app::engine::UnifiedServerEngine srv(cfg);
     if (const auto st = srv.open(false); !st.ok()) {

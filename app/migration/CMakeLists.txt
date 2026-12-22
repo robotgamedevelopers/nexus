@@ -19,7 +19,7 @@ option(APP_MIGRATION_TESTS "Build and register app/migration unit, functional, a
 option(APP_MIGRATION_MODELS "Register app/migration TLA+ model, witness, and trace checks" OFF)
 option(APP_MIGRATION_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
 # The live v1 -> v2 cutover stays refused until review findings C1-C5 and H1-H3 are fixed and a build is configured
-# to run it: off, execute_cutover and recover_interrupted refuse before any side effect (handover.cpp).
+# to run it. By default, cutover, recovery and manual rollback refuse before any side effect (handover.cpp).
 option(NEXUS_ENABLE_CUTOVER "Build a live v1 -> v2 cutover that runs (off: it refuses before touching anything)" OFF)
 option(APP_MIGRATION_FUZZ "Build app/migration LibFuzzer target under fuzz/" OFF)
 option(SANITIZED "Allow sanitizer runtime libraries in build_unit_app_migration_inputs" OFF)
@@ -64,12 +64,26 @@ if(NOT TARGET nexus_app_bus)
     add_subdirectory(../bus bus_build EXCLUDE_FROM_ALL)
 endif()
 
-add_library(nexus_app_migration STATIC
+# v1's formats, read only: the JSON and the v1 file readers. The importer and the retired cutover both build on it.
+add_library(nexus_app_migration_v1 STATIC
     v1_types.h
     v1_json.h
     v1_json.cpp
     v1_parsers.h
     v1_parsers.cpp
+)
+target_include_directories(nexus_app_migration_v1 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
+target_include_directories(nexus_app_migration_v1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(nexus_app_migration_v1 PUBLIC
+    nexus_core_crypto
+    nexus_core_platform
+    nexus_app_store
+    nexus_app_vault
+)
+target_compile_options(nexus_app_migration_v1 PRIVATE ${app_migration_warnings})
+
+add_library(nexus_app_migration STATIC
     handover.h
     handover.cpp
 )
@@ -77,6 +91,7 @@ target_include_directories(nexus_app_migration PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 # app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
 target_include_directories(nexus_app_migration PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_migration PUBLIC
+    nexus_app_migration_v1
     nexus_core_supervisor
     nexus_core_crypto
     nexus_core_platform
@@ -88,13 +103,16 @@ target_compile_options(nexus_app_migration PRIVATE ${app_migration_warnings})
 if(NEXUS_ENABLE_CUTOVER)
     target_compile_definitions(nexus_app_migration PRIVATE NEXUS_ENABLE_CUTOVER=1)
 endif()
+# The shipped library: handover.cpp refuses to compile if it is ever given the test fault seam beside this.
+target_compile_definitions(nexus_app_migration PRIVATE NEXUS_MIGRATION_SHIPPED=1)
 
 # The same sources with the cutover built in, for the tests that rehearse it, whatever the option says.
-add_library(nexus_app_migration_cutover_on STATIC EXCLUDE_FROM_ALL v1_json.cpp v1_parsers.cpp handover.cpp)
+add_library(nexus_app_migration_cutover_on STATIC EXCLUDE_FROM_ALL handover.cpp)
 target_include_directories(nexus_app_migration_cutover_on PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
 target_include_directories(nexus_app_migration_cutover_on PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_migration_cutover_on PUBLIC
+    nexus_app_migration_v1
     nexus_core_supervisor
     nexus_core_crypto
     nexus_core_platform
@@ -104,10 +122,43 @@ target_link_libraries(nexus_app_migration_cutover_on PUBLIC
 )
 target_compile_options(nexus_app_migration_cutover_on PRIVATE ${app_migration_warnings})
 target_compile_definitions(nexus_app_migration_cutover_on PRIVATE NEXUS_ENABLE_CUTOVER=1)
+# The test fault seam (handover_test_seam.h: crash points, trace bugs, v1 unbootable, the dry-run controller, the
+# boot-target skip) is compiled into this test library only. PUBLIC: every test that links it sees the same
+# HandoverOptions.
+target_compile_definitions(nexus_app_migration_cutover_on PUBLIC NEXUS_MIGRATION_TEST_SEAM=1)
+
+# The build check (roadmap row 5.5): no library that ships may carry the test fault seam.
+foreach(shipped nexus_app_migration)
+    foreach(prop COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS)
+        get_target_property(defs ${shipped} ${prop})
+        if(defs AND defs MATCHES "NEXUS_MIGRATION_TEST_SEAM")
+            message(FATAL_ERROR "${shipped} is configured with the test fault seam (${prop}: ${defs}); it ships")
+        endif()
+    endforeach()
+endforeach()
+
+# The side-by-side importer (row 5.1): v1's readers and the store's file system boundary, and nothing that runs a
+# program or names a service: it does not link the cutover (handover.cpp) and cannot reach a launch unit.
+add_library(nexus_app_importer STATIC
+    importer.h
+    importer.cpp
+    importer_kinds.cpp
+    importer_roster.cpp
+)
+target_include_directories(nexus_app_importer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nexus_app_importer PUBLIC
+    nexus_app_migration_v1
+    nexus_app_store
+    nexus_core_crypto
+    nexus_core_platform
+)
+target_compile_options(nexus_app_importer PRIVATE ${app_migration_warnings})
 
 include(cmake/app_migration_inputs.cmake)
+app_migration_check_link_libraries(nexus_app_migration_v1)
 app_migration_check_link_libraries(nexus_app_migration)
 app_migration_check_link_libraries(nexus_app_migration_cutover_on)
+app_migration_check_link_libraries(nexus_app_importer)
 
 add_executable(app_migration_probe tests/probe.cpp)
 target_link_libraries(app_migration_probe PRIVATE nexus_app_migration)

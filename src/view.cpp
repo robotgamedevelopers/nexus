@@ -2246,13 +2246,26 @@ struct Builder {
         // A click on a tab, or Left or Right on a focused one, selects in the kit: made through the model's select_tab.
         // Right on the last tab selects kNoTab, which selects nothing: the next round puts the selection back.
         const uint64_t now = prKitTabsSelected(tabs);
+        if (now != selected && now != kNoTab && prUiKeyRepeated(ui)) {
+            // The kit steps on a held arrow's every repeat (kit_choice.cpp prKitTabStrip: prUiKeyPressed, repeats and
+            // all); here a tab changes on the press only, as every binding does (Glenn, 2026-12-17: "please change
+            // left/right and cmd-left/right on tabs so they are one press per change"). The repeat is undone: the
+            // selection and the focus go back to the tab that had them, so the next press steps from there.
+            if (selected != kNoTab) {
+                prKitTabsSelect(tabs, selected);
+                const std::size_t back = first + prKitTabsIndex(tabs, selected);
+                if (back < view.tabNodes.size() && view.tabNodes[back] != kPrLayoutNodeNone)
+                    prUiSetFocus(ui, view.tabNodes[back]);
+            }
+            return;
+        }
         if (now != selected && now != kNoTab) {
             select(first + prKitTabsIndex(tabs, now));
             return;
         }
         // Left on the focused tab first in its strip, or Right on the last, where the kit stops: the key steps as its
         // Command chord does, the window's select_tab binding on that arrow (window.star tab_navigation, round the
-        // row's ends with tab_navigation_wrap), across strips, with that binding's cue and repeat (Glenn, 2026-12-09:
+        // row's ends with tab_navigation_wrap), across strips, with that binding's cue, on the press only (Glenn, 2026-12-09:
         // "can you please make it so that the tab menu left/right wraps around selection", "in all cases").
         const std::size_t active = model.active();
         if (active < first || active >= end || active >= view.tabNodes.size() ||
@@ -6410,7 +6423,7 @@ struct Builder {
             return;
         }
         if (plan.delivery == policy::Delivery::CloseSession) {
-            // The server decides whether the session closes (it refuses one the AI works in, and says why).
+            // The server ends any running turn when it closes the session.
             if (model.tab(active).kind == TabKind::AI && view.closeSession) {
                 model.set_draft(active, {});
                 view.closeSession();
@@ -7721,8 +7734,8 @@ struct Builder {
             if (view.secrets && view.secrets->showing()) continue;
             // Captured on every event of the key, its repeats too, so that a held chord reaches nothing under it; run
             // on its press only (uiKey above): a held Command-H toggled hide mode at the key's repeat rate, a flicker
-            // (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and not hide"). The policy's
-            // repeating_keys (the tab-switching chords: "for tab switching, it's OK to let them race") run at each repeat.
+            // (Glenn, 2026-12-04: "holding cmd-H toggles rapidly between hide and not hide"), and the tab keys (2026-12-17:
+            // "one press per change"). Only chords a fork lists in repeating_keys (none by default) run at each repeat.
             const bool captured = prUiKeyCaptured(ui, keys, binding.key, binding.modifiers) &&
                 (binding.repeats || !prUiKeyRepeated(ui));
             const bool handed = std::find(forwarded.begin(), forwarded.end(),

@@ -3,6 +3,8 @@
 #include "json.h"
 #include "status.h"
 
+#include <array>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -71,6 +73,67 @@ std::map<std::string, std::string> scrub_api_key_vars(const std::map<std::string
                                                         std::vector<std::string>* removed = nullptr);
 std::map<std::string, std::string> strip_credential_vars(const std::map<std::string, std::string>& env,
                                                          std::vector<std::string>* removed = nullptr);
+// Row 1.14: the base of a driver's environment (HarnessLaunchOptions::base_env), as v1 gave each harness its own.
+//
+// Claude (and Mock, the test harness): five names read from the engine's environment one at a time, by name, and no
+// other: never a copy of the engine's environment with names taken out, since it may hold tokens and settings no AI
+// should see. v1's Claude CLI got these from nexus-server's own environment (drivers/claude/src/main.ts:194,
+// harnessEnv over the driver's process.env, which src/server/drivers.cpp:225-231 spawnDriver fills from the
+// server's), together with everything else there; v2 narrows that to the five on purpose.
+//
+// Codex, Grok, Antigravity and Muse: v1's rpc driver gives these a fixed PATH and none of the five
+// (drivers/rpc/nexus_rpc/account_runtime.py:196-200, process_env), and so does v2; the engine is not asked.
+//
+// build_process_env then adds what every driver gets whatever the engine has (HOME, TMPDIR, LANG and the rest).
+inline constexpr std::array<std::string_view, 5> kDriverEngineEnvNames = {"PATH", "USER", "LOGNAME", "SHELL", "TERM"};
+// v1's rpc PATH is "<nova stand-ins>:/bin:/usr/bin" (account_runtime.py:200, os.defpath); v2 has no stand-ins yet.
+// When it does, they go first on this PATH.
+inline constexpr std::string_view kRpcHarnessPath = "/bin:/usr/bin";
+// A Claude driver's PATH when the engine has none, or a walled seat can reach none of its entries: v1's server's own
+// fallback (src/server/server.cpp:1325-1330).
+inline constexpr std::string_view kDriverFallbackPath = "/usr/bin:/bin";
+
+// The engine's environment, read one name at a time: the value, or nullopt when the name is not set. Never asked for
+// a name outside kDriverEngineEnvNames.
+using EngineEnvLookup = std::function<std::optional<std::string>(std::string_view name)>;
+
+// The base environment of a driver of `harness`:
+//   Codex, Grok, Antigravity, Muse: PATH=kRpcHarnessPath and nothing else (on Windows, nothing).
+//   Claude and Mock:
+//     PATH     the admin seat (unwalled) gets the engine's as it is. A walled seat gets only the entries it can reach:
+//              absolute, with no "." or ".." part, and inside one of `walled_reach` (the directories its wall reads);
+//              none left, or no PATH at all, gives kDriverFallbackPath.
+//     USER, LOGNAME  the engine's, each when it is a plain name (no '/', '=', ':', space or control byte, at most
+//              256 bytes); otherwise left out.
+//     SHELL    the engine's, when it is an absolute path (for a walled seat, one inside `walled_reach`); otherwise
+//              left out, as v1 passed none when the server had none.
+//     TERM     the engine's, when it is a plain terminal name (letters, digits, '.', '_', '+', '-', at most 64);
+//              otherwise left out (under launchd v1's Claude saw none).
+// A value with a control byte in it is never given. With no `engine_env`, a Claude driver gets only the PATH fallback.
+// On Windows, where no driver runs walled (the wall is macOS's and Linux's), PATH is split on ';' and has no fallback.
+std::map<std::string, std::string> driver_base_env(Harness harness, const EngineEnvLookup& engine_env, bool admin,
+                                                   const std::vector<std::string>& walled_reach);
+
+// Row 1.20: what v1 gives every harness's git and ssh so that they never prompt and never reach the person's
+// credentials: v1's rpc drivers (drivers/rpc/nexus_rpc/account_runtime.py:224, git_grant.py:420-442 no_keychain_env) and
+// its Claude driver (drivers/claude/src/env.ts:62-86 noKeychainGitEnv) give the same names and values.
+//   GIT_TERMINAL_PROMPT=0            git never asks on a terminal for a user name or password
+//   GIT_ASKPASS=/usr/bin/false       git's askpass helper always fails, so git asks no program either
+//   SSH_ASKPASS=/usr/bin/false       ssh's askpass helper always fails, so ssh asks for no passphrase
+//   GIT_CONFIG_KEY_<n>=credential.helper, GIT_CONFIG_VALUE_<n>= (empty), GIT_CONFIG_COUNT=<n+1>
+//                                    an empty credential.helper read after every config file: no credential helper
+//                                    the person's config names (osxkeychain) is asked, so no keychain is reached
+// Added after the git settings `env` already carries (GIT_CONFIG_COUNT and its pairs), once: no pair when the last
+// credential.helper there is already the empty one. A GIT_CONFIG_COUNT that is not 1 to 4 digits, with the pairs it
+// claims, is dropped first (v1 refused it; nothing in v2's base env carries one).
+void add_no_keychain_git_env(std::map<std::string, std::string>& env);
+
+// Row 1.20: GROK_MAX_MCP_OUTPUT_BYTES, Grok's inline limit for one MCP tool result, which it otherwise cuts at
+// 20,000 bytes and spills where the AI cannot read it. v1 gives twice the server's tool answer limit, room for JSON's
+// escapes (drivers/rpc/nexus_rpc/account_runtime.py:189-191, :220), whose default is 64 KiB (result_cap.py:25-28);
+// v2 has no configurable answer limit yet, so the default's.
+inline constexpr std::uint64_t kGrokMcpOutputBytes = 2u * 64u * 1024u;
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin = false,
@@ -79,7 +142,8 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
 // Validates AI memory dir (matches memory.py / memory.ts): rejects /, home/ancestors, ~/.ssh,
 // ~/.nexus/* except ~/.nexus/server/ais/<AI>/memory, and overlaps with keep_out.
 Status validate_memory_dir(std::string_view memory_dir, std::string_view server_home,
-                           const std::vector<std::string>& keep_out);
+                           const std::vector<std::string>& keep_out,
+                           std::string_view core_root = {});
 
 // Writes Antigravity room configuration to real filesystem via atomic O_NOFOLLOW/renameat or Posix dir creation:
 // - <home>/.gemini/antigravity-cli/settings.json (`"useG1Credits": true` + permission denies)
@@ -104,6 +168,34 @@ bool grok_version_audited(std::string_view version_output);
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents = kDefaultMaxSubagents);
+
+// Row 1.13: what Claude's command line adds so it runs as v1's Agent SDK query() did (drivers/claude/src/main.ts:184-215),
+// each the argument the SDK 0.3.322 itself passes for that option (its sdk.mjs ProcessTransport.initialize):
+//   --include-partial-messages      includePartialMessages: true, so replies stream as stream_event deltas
+//   --setting-sources=              settingSources: [] (v1's default): no settings file, so no hooks and no apiKeyHelper
+//   --permission-prompts=none       a call that would still ask is denied at once, never left waiting for an answer
+//                                   on stdin that v2 does not give yet (v1 allowed it through canUseTool; row 2.4)
+// and the permission mode, which is never left out (left out, the CLI picks permissions.defaultMode, else 'auto',
+// where a model classifier approves calls with no person: the SDK's sdk.d.ts:2064-2075):
+//   ClaudePermissionGuard::none       --permission-mode=dontAsk: never prompt, and deny any call not pre-approved
+//                                     (sdk.d.ts:2074 and :2597; the CLI's --help lists dontAsk among the modes)
+//   admin_seat or engine_wall         --permission-mode=bypassPermissions, --allow-dangerously-skip-permissions:
+//                                     file edits and shell commands run with no prompt, the wall being the guard
+//
+// Prompts are off only because the wall is there: the admin seat runs unwalled by the owner's design, and any other
+// seat starts only inside the engine's wall (start_driver refuses a seat with no wrapper, and refuses a Claude start
+// the wrapper returned without wrapping). The wall's own correctness is other rows' work: 2.1 and #1898 (what the
+// wall grants: the shared tmp directory, /proc, and the findings of 2026-12-22), 2.2 (the AI's own account home),
+// 2.17 (core's root); and the engine's validate_policy_paths (app/engine/wall_enforcer.cpp) enforces a per-seat
+// allow-list under state_dir (refusing vault, store, audit, link, bus, nexus-config, tmp.stale, and other seats'
+// directories; allowing only the seat's own work/tmp/ais/memory, read-only mcp/<seat>, and driver accounts/<account>).
+enum class ClaudePermissionGuard { none, admin_seat, engine_wall };
+std::vector<std::string> claude_turn_flags(ClaudePermissionGuard guard);
+
+// Whether `wrapped` is `bare` put inside a wall: a different program first, and bare's arguments after argv[0] as its
+// tail (both of the engine's wall forms, sandbox-exec ... -- <command> <args> and nexus-wall-exec --plan-fd N --
+// <command> <args>, end with them; the command itself may be spelled as the wall resolved it).
+bool wraps_command(const std::vector<std::string>& bare, const std::vector<std::string>& wrapped);
 
 // v1.0.41: Checks isolated Antigravity config/settings for useAiCredits / useG1Credits (default true).
 bool antigravity_use_g1_credits_enabled(std::string_view account_home);
@@ -133,6 +225,10 @@ struct HarnessLaunchOptions {
     bool include_project_tools = true;
     unsigned max_subagents = kDefaultMaxSubagents;
     std::optional<int> claude_token_fd;
+    // Set by start_driver when the engine's wall wrapper wraps this driver after the spec is built (a non-admin seat:
+    // with no wrapper it is refused before this, and a wrapper that fails stops the start). With wall.admin, the only
+    // condition under which Claude gets its permission bypass (claude_turn_flags).
+    bool walled_by_engine = false;
     WallOptions wall;
     std::map<std::string, std::string> base_env;
 };

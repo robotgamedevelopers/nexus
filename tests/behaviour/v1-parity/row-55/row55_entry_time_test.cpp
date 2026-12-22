@@ -331,6 +331,7 @@ bool v2_record_from_before_time_still_loads(const std::string& dir) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <fixture-dir>\n", argv[0]);
@@ -343,5 +344,6 @@ int main(int argc, char** argv) {
     run("v2_store_two_entries_stamped_increasing [needs port]", v2_store_two_entries_stamped_increasing, dir);
     run("v2_record_from_before_time_still_loads", v2_record_from_before_time_still_loads, dir);
     std::fprintf(stderr, "row 55: %d passed, %d failed\n", g_passed, g_failed);
+    parity_line("v1_parity_row55", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

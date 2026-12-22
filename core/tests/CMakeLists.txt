@@ -26,6 +26,7 @@ endfunction()
 
 core_test(core_durable_test durable_test.cpp unit)
 core_test(core_lock_test lock_test.cpp unit)
+core_test(core_handoff_test handoff_test.cpp unit)
 core_test(core_crypto_test crypto_test.cpp unit)
 core_test(core_process_test process_test.cpp functional)
 core_test(core_local_test local_test.cpp functional)
@@ -38,9 +39,19 @@ core_test(core_link_test link_test.cpp functional nexus_core_link)
 core_test(core_link_epoch_test link_epoch_test.cpp unit nexus_core_link)
 core_test(core_held_test held_test.cpp functional nexus_core_held)
 core_test(core_supervisor_test supervisor_test.cpp unit nexus_core_supervisor)
+core_test(core_trust_root_test trust_root_test.cpp unit nexus_core_supervisor)
 core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional nexus_core_supervisor)
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 core_test(core_window_test window_test.cpp functional nexus_core_window)
+target_link_libraries(core_window_test PRIVATE Threads::Threads)
+# The window host's one scratch buffer (window/shared_scratch.h): its holder rule, bound, and a two-thread race that
+# must see both orders; and core's peak memory with every external-surface slot in use. Linux only: its one user is
+# window/linux.cpp, so elsewhere these would test code no build ships (and lengthen the 2-minute Windows legs).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    core_test(core_window_scratch_test window_scratch_test.cpp unit nexus_core_window)
+    target_link_libraries(core_window_scratch_test PRIVATE Threads::Threads)
+    core_test(core_window_scratch_peak window_scratch_peak.cpp functional nexus_core_window)
+endif()
 core_test(core_win32_text_input_test win32_text_input_test.cpp unit nexus_core_window)
 core_test(core_overlay_hotkey_test overlay_hotkey_test.cpp unit nexus_core_window)
 if(APPLE AND NOT IOS)
@@ -53,6 +64,27 @@ if(APPLE AND NOT IOS)
 endif()
 core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
 core_test(core_daemon_test daemon_test.cpp unit nexus_core_daemon)
+# Swap row 3.10 (t-sp-upgrade-keeps): a queued swap is given up, not asked again for ever, when the server withdraws
+# its drain or has refused it past v1.0.80's handover wait. Two cases of one program, chosen by its argument.
+add_executable(core_daemon_drain_test daemon_drain_test.cpp)
+target_compile_definitions(core_daemon_drain_test PRIVATE ${test_definitions})
+target_link_libraries(core_daemon_drain_test PRIVATE nexus_core_boot nexus_core_record nexus_core_link
+                      nexus_core_supervisor nexus_core_daemon)
+target_include_directories(core_daemon_drain_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_daemon_drain_test PRIVATE ${core_warnings})
+foreach(drain_case IN ITEMS withdrawn refused-wait)
+    set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_drain_${drain_case})
+    file(MAKE_DIRECTORY ${dir})
+    add_test(NAME core_daemon_drain_${drain_case} COMMAND core_daemon_drain_test ${drain_case} WORKING_DIRECTORY ${dir})
+    # Expected to fail until row 3.10's product change: the daemon asks a busy server again every second without end
+    # (supervisor/daemon.cpp take_queued_swap), so the queued swap is never given up. The case passes only by printing
+    # its own line at its single expected point; any other failure prints no such line.
+    set_tests_properties(core_daemon_drain_${drain_case} PROPERTIES LABELS unit TIMEOUT 60
+                         PASS_REGULAR_EXPRESSION "core-daemon-drain ${drain_case}: EXPECTED-FAIL row 3\\.10"
+                         FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
+endforeach()
+unset(drain_case)
+unset(dir)
 core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
 set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
 core_test(core_chaos_process_test chaos_process_test.cpp functional)
@@ -80,7 +112,9 @@ target_compile_options(core_all_layers_integration_test PRIVATE ${core_warnings}
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
 add_test(NAME core_all_layers_integration_test COMMAND core_all_layers_integration_test
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
-set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 60)
+# TIMEOUT: over the 60 s the test gives `core run` to mark its build good (boot::LaunchOptions::deadline_ms), so a
+# late mark fails at its own check, with what it saw, before ctest stops the test.
+set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 120)
 
 # The real daemon, `core run`, as the launcher starts it (core/supervisor/daemon.h), with the stub application, a
 # broken one, and a hung one (the stub built to stop answering once ready; for these tests only).
@@ -218,13 +252,21 @@ target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/f
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk handoff_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
     target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
+# The shared scratch's walk (WindowScratchTrace.tla), Linux only like the scratch's user, window/linux.cpp.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(core_window_scratch_walk window_scratch_walk.cpp)
+    target_compile_definitions(core_window_scratch_walk PRIVATE ${test_definitions})
+    target_link_libraries(core_window_scratch_walk PRIVATE nexus_core_window)
+    target_include_directories(core_window_scratch_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_window_scratch_walk PRIVATE ${core_warnings})
+endif()
 # The link walks again on link code with one fault planted (session.cpp), each its own copy of the link library
 # (nexus_core_link is untouched); the trace check named must go red on it (core/models/CMakeLists.txt):
 #   core_link_walk_mut_replay         NEXUS_CORE_FAULT_ACCEPT_REPLAY  core_tlc_connection_trace_mut_replay
@@ -353,7 +395,10 @@ core_check_test(core_rescue_nodiscard_planted "nodiscard"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_nodiscard_planted_obj ${planted_config_arg})
 core_check_test(core_rescue_switch_enum_planted "${expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_switch_enum_planted_obj ${planted_config_arg})
-set_tests_properties(core_nodiscard_planted core_switch_enum_planted core_rescue_nodiscard_planted core_rescue_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)
+# Every test that builds a target inside CMAKE_BINARY_DIR holds the one lock nexus_build_dir, in every area. In the
+# unified build the areas share one build directory, and two builds at once in one directory fail ("ninja: error:
+# opening deps log: No such file or directory"). A lock named for each area let two areas' tests run together.
+set_tests_properties(core_nodiscard_planted core_switch_enum_planted core_rescue_nodiscard_planted core_rescue_switch_enum_planted PROPERTIES RESOURCE_LOCK nexus_build_dir)
 
 # The nightly has no time limit: with NEXUS_TLC_UNCAPPED no test here has a ctest TIMEOUT (0 is none).
 if(NEXUS_TLC_UNCAPPED)

@@ -7,7 +7,8 @@ the window's validator refusing a bad value; locked rules readable and never set
 
 ## Files
 
-- `cases.json`: the fixture. `tools_list` (1 case) and `steps` (58 cases, run in order on one client home), 59 in all.
+- `cases.json`: the fixture. `tools_list` (1 case) and `steps` (58 cases, run in order on one client home), 59 in all. It stays what `gen_fixture.py` writes from main. A v2 difference does not go in this file.
+- `overrides.json`: the six deliberate v2 differences (T01, C03, C13, C20, C21, D02). v1_parity_ui applies each patch from the shared loader (`tests/behaviour/v1-parity/common/overrides.h`) and prints `v1_parity_ui: named difference: <case>: <reason>`. The file is `about` plus `overrides` of `case`, `reason`, and a JSON merge patch. A missing file would mean no overrides.
 - `gen_fixture.py`: writes `cases.json` (`gen_fixture.py <nexus checkout> 01058c7a > cases.json`). It is a
   line-for-line model of v1's code path, listed below; it reads `policy/rules/config.json` (the shipped config `show`
   reads) and `drivers/rpc/nexus_rpc/tools.json` (the tool's listing) from the main commit.
@@ -67,3 +68,6 @@ object keys sorted, compact; `ui-layer.json` pretty with two spaces and a final 
   the server with no window (`ui_call.cpp:49-53`): they depend on the session and the program, not on the call.
 - That a change is live at the window's next frame (`tests/window/ui_layer_test.cpp:74-113`): a window test, not the
   MCP surface.
+## This CI job
+
+`v1_parity_ui` is labelled `v1-parity-not-run`. The binary stays out of `v1_parity_tests` because a cold release build of `nexus_app_starlark` does not finish inside the job's 2 minutes (`tests/behaviour/v1-parity/CMakeLists.txt`). It runs in a job that does not build starlark inside those 2 minutes, or in this job once that build is kept warm. Before the binary was left out it ran, 54 of 60. The label is not a silent skip: the gate and the inverse both leave it out, and a configure-time skip anywhere else is a configure error.

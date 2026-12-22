@@ -162,6 +162,7 @@ void runCase(const std::string& dir, const std::string& name) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-24>\n", argv[0]);
@@ -185,5 +186,6 @@ int main(int argc, char** argv) {
         std::printf("%s %s\n", g_failed == before ? "PASS" : "FAIL", name.c_str());
     }
     std::printf("v1_parity_row_24: %d checks, %d failed, %zu cases\n", g_checks, g_failed, cases.size());
+    parity_line("v1_parity_row_24", g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

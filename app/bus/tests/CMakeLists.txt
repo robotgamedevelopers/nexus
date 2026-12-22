@@ -4,6 +4,13 @@ target_compile_options(app_bus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_test COMMAND app_bus_test)
 set_tests_properties(app_bus_test PROPERTIES LABELS unit)
 
+# Swap row 3.1: an idle bus writes nothing (store writes counted across 1,000 idle ticks, time an argument).
+add_executable(app_bus_idle_writes_test idle_writes_test.cpp)
+target_link_libraries(app_bus_idle_writes_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_idle_writes_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_idle_writes_test COMMAND app_bus_idle_writes_test)
+set_tests_properties(app_bus_idle_writes_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_bus_walk bus_walk.cpp walk.h)
 target_link_libraries(app_bus_walk PRIVATE nexus_app_bus)
 target_compile_options(app_bus_walk PRIVATE ${app_bus_warnings})
@@ -46,8 +53,9 @@ string(REPLACE ";" "|" bus_nd_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};
 string(REPLACE ";" "|" bus_sw_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_bus_switch_enum_planted_obj;${bus_planted_config_arg}")
 add_test(NAME app_bus_nodiscard_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${bus_nd_cmd}" "-DEXPECT=nodiscard" -P ${bus_expect_script})
 add_test(NAME app_bus_switch_enum_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${bus_sw_cmd}" "-DEXPECT=${bus_expect_switch_msg}" -P ${bus_expect_script})
+# One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
 set_tests_properties(app_bus_nodiscard_planted app_bus_switch_enum_planted
-    PROPERTIES LABELS check RESOURCE_LOCK app_bus_planted_build)
+    PROPERTIES LABELS check RESOURCE_LOCK nexus_build_dir)
 
 # Timed messages ported from v1 (docs/notes.md, Wakes and Timers): wakes and timers as turns of a mock driver.
 add_executable(app_bus_timers_test timers_test.cpp)
@@ -65,4 +73,20 @@ target_link_libraries(app_bus_repeat_wakes_walk PRIVATE nexus_app_bus)
 target_compile_options(app_bus_repeat_wakes_walk PRIVATE ${app_bus_warnings})
 if(MSVC)
     target_compile_definitions(app_bus_repeat_wakes_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# The bridge to the outside message bus (bridge.h, models/BusBridge.tla): its unit tests, and the walk that binds it
+# to its model (models/CMakeLists.txt).
+add_executable(app_bus_bridge_test bridge_test.cpp)
+target_link_libraries(app_bus_bridge_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_bridge_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_bridge_test COMMAND app_bus_bridge_test)
+set_tests_properties(app_bus_bridge_test PROPERTIES LABELS unit TIMEOUT 30)
+
+add_executable(app_bus_bridge_walk bridge_walk.cpp walk.h)
+target_link_libraries(app_bus_bridge_walk PRIVATE nexus_app_bus)
+target_compile_options(app_bus_bridge_walk PRIVATE ${app_bus_warnings})
+if(MSVC)
+    target_compile_definitions(app_bus_bridge_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(app_bus_bridge_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()

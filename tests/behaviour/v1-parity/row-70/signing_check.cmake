@@ -1,3 +1,12 @@
+
+function(row70_parity passed failed)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "PARITY v1_parity_row70_signing passed=${passed} failed=${failed}")
+    if(DEFINED ENV{NEXUS_PARITY_DIR})
+        file(WRITE "$ENV{NEXUS_PARITY_DIR}/v1_parity_row70_signing" "PARITY v1_parity_row70_signing passed=${passed} failed=${failed}
+")
+    endif()
+endfunction()
+
 # v1 parity, PORTS row 70 (v1.0.72, #1778): team builds sign the hot-reloaded module and the programs that load it
 # with the hardened runtime and library validation (--options runtime,library), never with entitlements; local and
 # ad hoc builds do not; team builds refuse a module with eager initializer sections, others warn.
@@ -173,10 +182,14 @@ foreach(line IN LISTS lines)
         math(EXPR failed "${failed} + 1")
     endif()
 endforeach()
+math(EXPR row70_passed "${count} - ${failed}")
 if(NOT count EQUAL 3)
+    row70_parity(0 1)
     message(FATAL_ERROR "row70:FAIL signing.tsv: expected 3 builds, read ${count}")
 endif()
 if(failed)
+    row70_parity("${row70_passed}" "${failed}")
     message(FATAL_ERROR "row70: ${failed} of ${count} build kinds differ from v1")
 endif()
 message(STATUS "row70:PASS signing for team, local and ad hoc builds matches v1")
+row70_parity("${row70_passed}" "${failed}")

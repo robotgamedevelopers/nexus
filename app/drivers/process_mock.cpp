@@ -1,4 +1,5 @@
 #include "process.h"
+#include "stderr_tail.h"
 
 #include <algorithm>
 #include <deque>
@@ -7,8 +8,8 @@ namespace nexus::app::drivers {
 
 class MockProcessHost::MockHandle : public ProcessHandle {
 public:
-    MockHandle(MockProcessHost& host, std::int64_t pid, MockReplyFn on_write)
-        : host_(host), pid_(pid), on_write_(std::move(on_write)) {}
+    MockHandle(MockProcessHost& host, std::int64_t pid, MockReplyFn on_write, std::size_t line_limit)
+        : host_(host), pid_(pid), on_write_(std::move(on_write)), reader_(line_limit), err_reader_(kMaxStderrLineBytes) {}
 
     ~MockHandle() override {
         auto& h = host_.handles_;
@@ -71,6 +72,31 @@ public:
     }
 
     void enqueue(std::string line) { pending_lines_.push_back(std::move(line)); }
+    void enqueue_bytes(std::string_view bytes) {
+        (void)reader_.scan(bytes, [&](std::string_view line) {
+            pending_lines_.emplace_back(line);
+            return Status::ok();
+        });
+    }
+    void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { reader_.take_oversized(out); }
+    void enqueue_stderr_bytes(std::string_view bytes) {
+        (void)err_reader_.scan(bytes, [&](std::string_view line) {
+            err_lines_.emplace_back(line);
+            return Status::ok();
+        });
+    }
+    void finish_stderr() override {
+        if (err_closed_) return;
+        // stderr's end: a last line with no newline is cut off by the newline the end stands for.
+        err_closed_ = true;
+        enqueue_stderr_bytes("\n");
+    }
+    void take_stderr_lines(std::vector<std::string>& lines_out, std::vector<proto::OversizedLine>& over_out) override {
+        for (auto& l : err_lines_) lines_out.push_back(std::move(l));
+        err_lines_.clear();
+        err_reader_.take_oversized(over_out);
+    }
+    std::size_t stdout_line_limit() const override { return reader_.max_line_bytes(); }
     void close_stdout() { stdout_closed_ = true; }
     void exit_with(int code) {
         if (!exited_) {
@@ -89,13 +115,18 @@ private:
     bool exited_ = false;
     std::optional<int> exit_status_;
     std::optional<int> exit_signal_;
+    proto::LineReader reader_;
+    proto::LineReader err_reader_;
+    std::vector<std::string> err_lines_;
+    bool err_closed_ = false;
 };
 
 Status MockProcessHost::spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                               std::unique_ptr<ProcessHandle>& out) {
     (void)preserve_fds;
     spawned_.push_back(spec);
-    auto h = std::make_unique<MockHandle>(*this, static_cast<std::int64_t>(1000 + spawned_.size()), on_write_);
+    auto h = std::make_unique<MockHandle>(*this, static_cast<std::int64_t>(1000 + spawned_.size()), on_write_,
+                                          line_limit_);
     handles_.push_back(h.get());
     out = std::move(h);
     return Status::ok();
@@ -103,7 +134,7 @@ Status MockProcessHost::spawn(const HarnessLaunchSpec& spec, const std::vector<i
 
 Status MockProcessHost::adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) {
     if (state.pid <= 0) return Status::refused("invalid mock pid");
-    auto h = std::make_unique<MockHandle>(*this, state.pid, on_write_);
+    auto h = std::make_unique<MockHandle>(*this, state.pid, on_write_, line_limit_);
     handles_.push_back(h.get());
     out = std::move(h);
     return Status::ok();
@@ -115,6 +146,14 @@ void MockProcessHost::inject_crash_all(int sig) {
 
 void MockProcessHost::enqueue_stdout_all(std::string_view line) {
     for (auto* h : handles_) h->enqueue(std::string(line));
+}
+
+void MockProcessHost::enqueue_stdout_bytes_all(std::string_view bytes) {
+    for (auto* h : handles_) h->enqueue_bytes(bytes);
+}
+
+void MockProcessHost::enqueue_stderr_bytes_all(std::string_view bytes) {
+    for (auto* h : handles_) h->enqueue_stderr_bytes(bytes);
 }
 
 void MockProcessHost::close_stdout_all() {

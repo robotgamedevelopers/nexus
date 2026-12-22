@@ -4,7 +4,7 @@ Start from the shared `v2` branch in a standalone development session. The Decem
 
 ## First live conversation
 
-Use a Mac with Xcode, CMake, Ninja, Cargo and the provider CLIs. From the repository root, build and run the focused offline checks in a fresh build directory.
+Use a Mac with Xcode, CMake, Ninja, Cargo, rustc and cached locked Rust dependencies, plus the provider CLIs. If `cargo metadata --locked --offline --filter-platform <triple> --manifest-path app/starlark/rust/Cargo.toml` cannot see the locked crates for the target being built, fetch that target once with `cargo fetch --locked --target <triple> --manifest-path app/starlark/rust/Cargo.toml`, then configure again. The same check covers the other v2 cargo crates. From the repository root, build and run the focused offline checks in a fresh build directory.
 
 ```sh
 cmake -S . -B build-v2 -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -27,7 +27,7 @@ With permission to use the accounts, send a short prompt to each AI. Switch tabs
 
 Start with the first failure on that path. Check real provider sign-in failures against the sign-in hold and verify that usage reaches the window. Review [the parity audit](v2-v1-parity.md) and [port inventory](../PORTS.md) against the current code before acting on historical gaps. Use the [v1 coverage ledger](v2-v1-coverage.md) for changes after 1.0.73 and the latest broker comparisons. Keep migration and cutover separate from the desktop trial.
 
-On the December 21 integration branch, repeat stop and restart with two named tabs. Confirm that a stopped turn cannot rearm a timer, the next person prompt precedes held mail, and the other tab keeps its context. Check the [remaining v1 differences](v2-v1-coverage.md#december-21-integrated-build) before trusting the offline results for daily use.
+On the December 21 integration branch, repeat stop and restart with two named tabs. Confirm that a stopped turn cannot rearm a timer, the next person prompt precedes held mail, and the other tab keeps its context. Check the [remaining v1 differences](v2-v1-coverage.md#the-v1-parity-suites-today) before trusting the offline results for daily use.
 
 ## Integration notes for December 15
 

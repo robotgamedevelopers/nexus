@@ -536,13 +536,18 @@ private:
         return take("timeout", "", 0, "", sup_->tick(now_));
     }
 
-    // The recovery owed, at its time: its prompt, when it writes one, is the model's RecoverOf(rcs).
+    // The recovery owed, at its time: its prompt, when it writes one, is the model's RecoverOf(rcs). It waits (the idle
+    // driver is ended to recover, or none runs), or, to a driver that keeps its harness's host (agents or busy), it is
+    // written at once, opening the next turn (Supervisor.tla KeepsWork).
     bool recover() {
         now_ = std::max(now_, *sup_->recoveryDue());
         const std::size_t before = resumesWaiting(sup_->state());
+        const std::uint64_t openBefore = sup_->state().openTurn;
         Output out = sup_->tick(now_);
         ++recovered_;
-        if (resumesWaiting(sup_->state()) > before) {
+        const bool written = sup_->state().openTurn != openBefore && sup_->state().openTurn != 0 &&
+            isServerPrompt(sup_->openPrompt());
+        if (resumesWaiting(sup_->state()) > before || written) {
             resumeId = -static_cast<long long>(kMaxRestarts + kMaxSwitches + recovered_);
             ++told_;
         }

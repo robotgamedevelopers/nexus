@@ -1,0 +1,25 @@
+# Planted for .github/v1-alone.sh --selftest: a list as ci.yml writes it, with a comment and a blank line inside.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # Why these are ignored is said in the real workflow.
+    paths-ignore:
+      - app/**
+      - core/**   # v2's kernel
+
+      - scripts/**
+      - tests/behaviour/**
+      - tests/fixtures/v1-parity/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  one:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: "true"

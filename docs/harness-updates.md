@@ -47,6 +47,15 @@ requires a manual install.
   docs/secrets.md, "Renewing a Claude login"), so a Claude version whose login nexus could not renew is sent back. Claude
   Code 2.1.339 (2026-12-07) was kept before this: the check passed, every renewal was refused, and the AI stopped once
   its token ended.
+- **Not yet: a functional gate for Grok.** The no-provider check proves a new Grok starts; it does not prove its child
+  workers work. `drivers/rpc/grok_real_acceptance.py` does, on the real binary with real model calls (8 workers through
+  the real driver must write their files and finish; 8 whose served tools omit project_shell must be refused, never
+  finished; Johnny, 2026-12-17, PR #2084). It takes the binary to judge (`--binary`) and exits 0, 1, or 77 (could not
+  run). The place for it is `harness::update` (src/server/harness_update.cpp), after the second canary passes and
+  before `Result::End::Kept`: a `Ports::accept(harness, program)` the server sets for grok alone, whose failure goes
+  back as a lost AI does. It is not wired in yet: that step needs its action in models/HarnessUpdate.tla and its
+  walk (tests/server/harness_update_walk.cpp), the script shipped with the server's drivers, and a rule for 77. Until
+  then, run it by hand after a Grok update (`ctest -L grok_real` in a build configured with `-DNEXUS_GROK_REAL=ON`).
 - **A ceiling.** Nothing newer than a version a driver declares it works with is installed (none is declared today).
 - **A stop in the middle.** The server keeps its book (`harness-updates` in its directory). Read back in the middle of an
   update (a stop, a crash), the next safe moment sends the harness back to the version before: the version tried was

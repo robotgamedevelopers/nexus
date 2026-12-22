@@ -73,9 +73,6 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
                                  VaultPromptHost* vault_prompt = nullptr, VaultSecretStore* vault_store = nullptr,
                                  SecretRedactor* redactor = nullptr);
 
-BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonValue& args,
-                                      const PolicyEvaluator& policy, SessionManagerHost* session_host);
-
 // Day-1 Cutover Host Bridge (`HostNovaBridge`): maps nexus_sprint, nexus_bus_*, nexus_cairn, nexus_config,
 // nexus_registry, nexus_fleet, nexus_reserve, nexus_sandbox, nexus_roadmap, nexus_go_cache_clean, and nexus_tools
 // to host nova-* binaries with server-pinned `--as <caller.ai_name>`.

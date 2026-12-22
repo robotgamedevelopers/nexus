@@ -75,7 +75,7 @@ inline std::optional<std::string> note(const std::string& c, const std::string& 
 #endif
 
 namespace {
-int failures = 0, cases = 0;
+int failures = 0, cases = 0, passes = 0;
 
 std::vector<std::vector<std::string>> rows(const std::string& path) {
     std::ifstream in(path);
@@ -93,7 +93,7 @@ std::vector<std::vector<std::string>> rows(const std::string& path) {
 }
 
 void expect(const std::string& what, const std::string& got, const std::string& want) {
-    if (got == want) return;
+    if (got == want) { ++passes; return; }
     ++failures;
     std::fprintf(stderr, "FAIL %s\n  want: %s\n  got:  %s\n", what.c_str(), want.c_str(), got.c_str());
 }
@@ -103,6 +103,7 @@ const char* env(const std::string& v) { return v == "<unset>" ? nullptr : v == "
 std::string text(const std::string& v) { return v == "<empty>" ? "" : v; }
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 2) { std::fprintf(stderr, "usage: %s <tests/fixtures/v1-parity/row-65>\n", argv[0]); return 2; }
     const std::string dir = argv[1];
@@ -134,5 +135,10 @@ int main(int argc, char** argv) {
     }
     std::printf("row-65: %d cases (%d step lines)%s, %d failed\n", cases, notes,
                 notes ? "" : " [steps.tsv not checked in the v1 build]", failures);
+#ifdef NEXUS_ROW65_V1
+    parity_line("v1_parity_row65_v1", passes, failures);
+#else
+    parity_line("v1_parity_row65_v2", passes, failures);
+#endif
     return failures == 0 ? 0 : 1;
 }

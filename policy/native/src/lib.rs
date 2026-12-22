@@ -283,8 +283,8 @@ fn compile(
 // policy watcher) counted chunks earlier heaps left, and the heap limit (bounded) read them as this policy's memory.
 // The shipped client rules counted from 130 KiB to 523 KiB, by what had run on the thread before, the server's from
 // 96 KiB to 585 KiB, and once past the 2 MiB limit on a macOS runner (travel_keys_unit, 2026-12-04: "Heap memory limit
-// of 2097152 bytes exceeded"). On a thread of its own a compile counts its own chunks alone: the same every time (203
-// KiB, 133 KiB). The stack is the main thread's 8 MiB, which compiles ran on before.
+// of 2097152 bytes exceeded"). A fresh thread isolates the bundle from earlier compiles. Its modules still share a
+// chunk cache, so the shipped load order matters. The stack is the main thread's 8 MiB.
 fn compile_alone(side: &str, bundle: &Bundle, counted: &mut usize) -> Result<FrozenModule> {
     thread::scope(|scope| {
         thread::Builder::new()
@@ -986,6 +986,41 @@ pub unsafe extern "C" fn nexus_star_free_v1(p: *mut c_char) {
 mod tests {
     use super::*;
 
+    // Starlark reuses chunks between modules compiled on the same thread. Even when each
+    // compile starts on a fresh thread, moving a load can exhaust the shipped heap margin.
+    // Review the order alongside the measured bytes below (docs/policy.md).
+    #[test]
+    fn shipped_policy_load_order() {
+        let mut sources = defaults("server").unwrap().sources;
+        sources.extend(defaults("client").unwrap().sources);
+        // These modules ship independently. Their positions are fixed whenever present.
+        let commands = sources.contains_key("commands.star");
+        let failures = sources.contains_key("server/failures.star");
+        for (name, text) in sources {
+            let expected = match name.as_str() {
+                "server.star" => {
+                    let mut loads = vec!["server/conversation.star", "server/wall.star", "server/fleet.star"];
+                    if failures {
+                        loads.push("server/failures.star");
+                    }
+                    loads.extend(["server/github.star", "server/credentials.star", "server/housekeeping.star"]);
+                    loads
+                }
+                "server/conversation.star" if commands => vec!["server/sessions.star", "commands.star"],
+                "server/conversation.star" => vec!["server/sessions.star"],
+                "server/github.star" => vec!["server/git_hosts.star"],
+                "server/credentials.star" => vec!["server/git_hosts.star", "server/credentials_services.star"],
+                "client.star" => vec!["client/window.star"],
+                "client/window.star" if commands => vec!["commands.star", "client/accounts.star"],
+                "client/window.star" => vec!["client/accounts.star"],
+                _ => vec![],
+            };
+            let ast = AstModule::parse(&name, text, &Dialect::Standard).unwrap();
+            let actual: Vec<_> = ast.loads().into_iter().map(|load| load.module_id).collect();
+            assert_eq!(actual, expected, "{name}: recheck the heap margin before changing the load order");
+        }
+    }
+
     #[test]
     fn dashboard_names_are_unique_before_map_conversion() {
         let config = r#"{"dashboards":{"Build":{},"Build":{"style":"p{}"}}}"#;
@@ -1004,6 +1039,7 @@ mod tests {
             // The process's first compile makes Starlark's own statics, whose leftovers it counts: not this test's.
             Program::new(defaults(side).unwrap(), side).unwrap();
             let first = Program::new(defaults(side).unwrap(), side).unwrap().counted;
+            eprintln!("{side} policy compile peak: {first} bytes");
             assert!(first > 0 && first < 512 * 1024, "{side} rules: a compile counted {first} bytes, near the 2 MiB limit");
             let mut kept = Vec::new();
             for round in 0..20 {

@@ -99,10 +99,15 @@ def run_walk(seed, steps, faulty = ""):
     bus_set_session("coord", "sess1")
     bus_set_session("w1", "sess1")
     bus_set_session("w2", "sess1")
-    hook_seat("coord", "coordinator", "sess1", "ai", ["pro"], True)
+    host_grants_set("coord", ["admin"])
+    host_caller_set("coord")
+    hook_seat("coord", "coordinator", "sess1", "ai", ["pro"])
     set_identity("Emma Antigravity", "emma@example.com", "walk")
+    host_caller_set("w1")
     hook_seat("w1", "worker", "sess1")
+    host_caller_set("w2")
     hook_seat("w2", "worker", "sess1")
+    host_caller_set("coord")
     add_stream("s1", "mas-bandwidth/nexus", "main", b0)
     add_card("s1", "c1", ["scripts/sprint/a.star"], ["ok"])
     add_card("s1", "c2", ["scripts/sprint/b.star"], ["ok"])
@@ -123,6 +128,7 @@ def run_walk(seed, steps, faulty = ""):
         rng = (rng * 1103515245 + 12345) % 2147483647
         pick = (rng // 65536) % 10
 
+        host_caller_set("coord")
         if faulty == "dealtoheld" and not faulted and emitted >= steps - 2:
             # Force coord held, then emit illegal deal_work to coord!
             if not store_get(KEY_ROW + "coord")["value"]["held"]:
@@ -146,6 +152,7 @@ def run_walk(seed, steps, faulty = ""):
                 stale.append(s_name)
         if stale and (pick == 1 or (rng % 2 == 0)):
             ts = stale[rng % len(stale)]
+            host_caller_set(ts)
             if rehook_seat(ts, "sess" + str(bus_gen), emitted)["ok"]:
                 _snap("rehook", bus_gen, {"seat": ts})
                 emitted += 1
@@ -165,6 +172,7 @@ def run_walk(seed, steps, faulty = ""):
             r = store_get(KEY_ROW + target_s)["value"]
             target_sess = "sess" + str(bus_gen)
             if r["session"] != target_sess:
+                host_caller_set(target_s)
                 res = rehook_seat(target_s, target_sess, emitted)
                 if res["ok"]:
                     _snap("rehook", bus_gen, {"seat": target_s})
@@ -200,6 +208,7 @@ def run_walk(seed, steps, faulty = ""):
         elif st == "working":
             cons = _find_open_consumer(card_id, "work")
             if cons != None:
+                host_caller_set(cons["seat"])
                 if cons["state"] == "dealt":
                     take_consumer(cons["id"], cons["gen"], cons["seat"], emitted * 100 + 1)
                 head_counter += 1
@@ -213,6 +222,7 @@ def run_walk(seed, steps, faulty = ""):
                     n = n // 16
                 head_sha = "cafe000000000000000000000000000000" + suf
                 edges_setup_head("s1", c["branch"], c["base_sha"], head_sha, c["paths"], "Emma Antigravity", "emma@example.com", {"ok": True})
+                host_caller_set(cons["seat"])
                 fw = finish_work(cons["id"], cons["gen"], cons["seat"], head_sha, "Verdict: LAND\nHead: " + head_sha)
                 if fw["ok"]:
                     _snap("finish_work", bus_gen, {"card": card_id, "seat": cons["seat"], "touched": ["in_scope"]})
@@ -230,6 +240,7 @@ def run_walk(seed, steps, faulty = ""):
                     continue
             else:
                 yes = ((rng // 13) % 4) != 0
+                host_caller_set(cons["seat"])
                 sr = submit_read(cons["id"], cons["gen"], cons["seat"], "yes" if yes else "fix", "" if yes else "a.star:1: tighten check")
                 if sr["ok"]:
                     _snap("submit_read", bus_gen, {"card": card_id, "seat": cons["seat"], "yes": yes})
