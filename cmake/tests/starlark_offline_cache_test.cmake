@@ -112,7 +112,7 @@ execute_process(
             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
             -DNEXUS_STARLARK_TESTS=OFF
             -DNEXUS_CARGO_VENDOR=ON
-            -DNEXUS_CARGO_VENDOR_ARCHIVE=${pointer_file}
+            -DNEXUS_CARGO_VENDOR_ARCHIVE_PATH=${pointer_file}
     RESULT_VARIABLE pointer_rc
     OUTPUT_VARIABLE pointer_out
     ERROR_VARIABLE pointer_err)

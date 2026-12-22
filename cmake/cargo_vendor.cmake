@@ -528,8 +528,14 @@ function(nexus_cargo_vendor_setup)
         return()
     endif()
     option(NEXUS_CARGO_VENDOR "Build the Rust crates from vendor/crates/crates.tar when it is checked out" ON)
-    set(NEXUS_CARGO_VENDOR_ARCHIVE "${NEXUS_CARGO_VENDOR_REPO_ROOT}/${NEXUS_CARGO_VENDOR_ARCHIVE_REL}"
-        CACHE FILEPATH "The vendored crates archive (Git LFS)")
+    # The repository's archive, always; a test names another with -DNEXUS_CARGO_VENDOR_ARCHIVE_PATH. Never a cached
+    # default: a build directory configured before the archive's name changed kept the old name, and configure then
+    # found no archive.
+    if(DEFINED NEXUS_CARGO_VENDOR_ARCHIVE_PATH AND NOT NEXUS_CARGO_VENDOR_ARCHIVE_PATH STREQUAL "")
+        set(NEXUS_CARGO_VENDOR_ARCHIVE "${NEXUS_CARGO_VENDOR_ARCHIVE_PATH}")
+    else()
+        set(NEXUS_CARGO_VENDOR_ARCHIVE "${NEXUS_CARGO_VENDOR_REPO_ROOT}/${NEXUS_CARGO_VENDOR_ARCHIVE_REL}")
+    endif()
     set(root "${NEXUS_CARGO_VENDOR_REPO_ROOT}")
     set(manifest "${root}/${NEXUS_CARGO_VENDOR_REL}/MANIFEST.tsv")
     set(locks)
