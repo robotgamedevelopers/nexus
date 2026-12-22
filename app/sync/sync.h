@@ -39,6 +39,11 @@ inline constexpr std::uint16_t kWireMajor = 2;
 inline constexpr std::uint16_t kWireMinor = 0;
 inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads windows of wire 1 and up
 inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
+// Server-handover layout mark, written as SyncVersion::min_reader_major only while a lazy
+// snapshot cursor is saved. An older server refuses that blob in compatible() (VersionMismatch)
+// instead of reading a tail it does not know and failing "corrupt server handover". Not a
+// wire-major bump: frames and windows stay on kWireMajor.
+inline constexpr std::uint16_t kServerHandoverCursorReader = 3;
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
 
@@ -219,11 +224,16 @@ struct ServerOptions {
     std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
     // channels together. It reads no hello or resync request while sync.state frames wait or a
-    // snapshot is still being admitted, so a slow window holds at most one snapshot (plus acks
-    // and blob chunks). A snapshot larger than this is not dropped: the rest waits and is
-    // admitted as the outbox drains. Any other frame that would pass this cap drops the link
-    // (ChannelTransport::drop_link): the window is not reading. 0 = no cap.
+    // snapshot cursor is open, so a slow window holds at most one snapshot (plus acks and blob
+    // chunks). Snapshot frames are made from a key cursor as the outbox drains, and only up to
+    // this cap minus a reserve of a few chunks, so an ack, a blob chunk, or a SyncError still
+    // fits. A snapshot larger than the cap is streamed, not dropped. Any other frame that would
+    // pass the cap drops the link (ChannelTransport::drop_link). 0 = no cap.
     std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
+    // How many tick() calls may pass with a snapshot open or bytes still held and not one byte
+    // accepted by the transport, before the link is dropped. There is no injected clock; the
+    // bound is this many ticks. The drop reason names the stall. 0 disables the bound.
+    std::uint32_t snapshot_stall_ticks = 32;
     SyncObserver* observer = nullptr;
     // If supplied, only these Store kinds are visible to the window. Sync internals
     // stay private regardless of this filter.
@@ -311,14 +321,28 @@ private:
     Status handle_hello(store::ByteSpan body);
     Status replay_parked_unlocked(ClientSession& client);
     Status send_frame_unlocked(const std::string& ch, store::Bytes frame);
-    // pause_if_full: a frame that would pass max_outbox_bytes is left unsent and Busy is
-    // returned, instead of dropping the link. The caller keeps the frame.
+    // pause_if_full: a snapshot frame. Admitted only up to max_outbox_bytes minus a reserve
+    // of a few chunks. Past that it is left unsent and Busy is returned, instead of dropping
+    // the link. The caller keeps the frame. A non-snapshot frame still drops the link past the cap.
     Status send_frame_ref_unlocked(const std::string& ch, store::Bytes& frame, bool pause_if_full);
     Status admit_snapshot_unlocked();
     void finish_snapshot_unlocked();
     void flush_outbox_unlocked();
     bool outbox_holds_unlocked(const std::string& ch) const;
     Status drop_link_unlocked(std::size_t would_hold);
+    Status drop_link_why_unlocked(const std::string& why);
+    std::size_t snapshot_reserve_unlocked() const;
+    std::size_t snapshot_admit_limit_unlocked() const;
+    void restart_snapshot_unlocked();
+    // Builds at most one snapshot frame into snap_stage_ from snapshot_. Restart means the
+    // pinned seq can no longer be read from history; the caller opens a fresh cursor.
+    struct SnapshotCursor;
+    enum class SnapBuild : std::uint8_t { Staged, Restart, Failed, Progress };
+    SnapBuild build_snap_stage_unlocked(Status& err);
+    enum class SnapPull : std::uint8_t { Got, End, Restart, Bad, Yield };
+    SnapPull pull_snap_unlocked(SnapshotCursor& c, store::Record& out, Status& err);
+    Status stage_snapshot_unlocked();
+    Status note_stall_unlocked();
     Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
@@ -369,12 +393,33 @@ private:
     std::map<std::string, std::deque<store::Bytes>> outbox_;
     std::uint64_t sends_deferred_ = 0;
     std::size_t outbox_bytes_ = 0;
-    // Snapshot frames not yet admitted. A snapshot past max_outbox_bytes is delivered from here
-    // across later ticks. snapshot_open_ while these frames are still owed to snapshot_client_.
-    std::deque<store::Bytes> snapshot_hold_;
-    std::string snapshot_client_;
-    std::uint64_t snapshot_seq_ = 0;
-    bool snapshot_open_ = false;
+    // Lazy snapshot. Frames are encoded as the outbox drains, from this cursor plus snap_seq.
+    // Nothing here retains the whole state: one staged frame, the key cursor, and erases since
+    // snap_seq. Values changed since snap_seq come from store history; if that history is gone,
+    // the cursor restarts at the new head.
+    struct SnapshotCursor {
+        bool open = false;
+        std::string client_id;
+        std::uint64_t snap_seq = 0;
+        enum class Phase : std::uint8_t { Begin = 0, Chunks = 1, End = 2 };
+        Phase phase = Phase::Begin;
+        bool before_first = true;
+        std::string kind;
+        std::string key;
+        std::uint32_t chunk_idx = 0;
+        std::uint32_t total_recs = 0;
+        std::uint64_t hist_from = 0;
+        std::set<std::pair<std::string, std::string>> pending_erases;
+    };
+    struct SnapStage {
+        store::Bytes frame;
+        SnapshotCursor after;
+        bool finishes = false;
+    };
+    SnapshotCursor snapshot_;
+    std::optional<SnapStage> snap_stage_;
+    std::uint32_t stall_ticks_ = 0;
+    bool snap_progress_ = false;
     std::uint64_t links_dropped_ = 0;
     std::uint64_t active_conn_id_ = 0;  // unset: inherit a live handover, otherwise default to 1
     std::uint64_t buffered_conn_id_ = 0;

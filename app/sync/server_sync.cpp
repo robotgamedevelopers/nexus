@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <limits>
 #include <optional>
 
 namespace nexus::app::sync {
@@ -66,6 +67,17 @@ std::optional<std::pair<std::string, std::uint64_t>> parse_dedup_store_key(const
     const auto [ptr, ec] = std::from_chars(begin, end, epoch);
     if (ec != std::errc{} || ptr != end) return std::nullopt;
     return std::make_pair(key.substr(0, hash), epoch);
+}
+
+
+// A handover that carries a lazy snapshot cursor sets min_reader_major to
+// kServerHandoverCursorReader. Older blobs stay on the caller's version and use compatible().
+bool server_handover_readable(const SyncVersion& local, const SyncVersion& blob) {
+    if (blob.min_reader_major > kServerHandoverCursorReader) return false;
+    if (blob.min_reader_major == kServerHandoverCursorReader) {
+        return blob.wire_major <= local.wire_major && blob.wire_major >= local.min_reader_major;
+    }
+    return SyncVersion::compatible(local, blob);
 }
 
 void write_schema(store::Writer& w, const store::SchemaVersion& sv) {
@@ -436,113 +448,276 @@ void ServerSync::emit_sync_error(Code code, const std::string& msg) {
     send_frame_unlocked(kChannelState, std::move(frame));
 }
 
+// Lazy snapshot: one staged frame and a key cursor. The whole state is never copied into
+// snapshot memory. Changed keys are read from store history at snap_seq; a trimmed history
+// restarts the cursor at the new head. Already-queued frames stay a prefix (a new Begin
+// resets the window).
 Status ServerSync::send_snapshot(ClientSession& client) {
+    if (snapshot_.open) return Status::ok();
     client.last_transcript.reset();
-    std::uint64_t snap_seq = 0;
-    std::map<std::string, store::SchemaVersion> snap_kinds;
-    std::vector<store::Record> records;
+    snapshot_ = {};
+    snapshot_.open = true;
+    snapshot_.client_id = client.client_id;
+    snapshot_.snap_seq = store_.seq();
+    snapshot_.phase = SnapshotCursor::Phase::Begin;
+    snapshot_.before_first = true;
+    snapshot_.hist_from = snapshot_.snap_seq;
+    snap_stage_.reset();
+    return admit_snapshot_unlocked();
+}
 
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        snap_seq = store_.seq();
-        std::set<std::string> kinds_to_scan;
-        {
-            std::lock_guard<std::mutex> kg(kinds_mu_);
-            kinds_to_scan = known_kinds_;
+std::size_t ServerSync::snapshot_reserve_unlocked() const {
+    const std::size_t chunk = opts_.max_chunk_bytes > 0 ? opts_.max_chunk_bytes : kDefaultChunkBytes;
+    std::size_t reserve = chunk * 4;
+    if (opts_.max_outbox_bytes == 0) return 0;
+    if (reserve >= opts_.max_outbox_bytes) {
+        reserve = std::max<std::size_t>(1, opts_.max_outbox_bytes / 4);
+    }
+    return reserve;
+}
+
+std::size_t ServerSync::snapshot_admit_limit_unlocked() const {
+    if (opts_.max_outbox_bytes == 0) return std::numeric_limits<std::size_t>::max();
+    return opts_.max_outbox_bytes - snapshot_reserve_unlocked();
+}
+
+void ServerSync::restart_snapshot_unlocked() {
+    const std::string client = snapshot_.client_id;
+    snapshot_ = {};
+    snapshot_.open = true;
+    snapshot_.client_id = client;
+    snapshot_.snap_seq = store_.seq();
+    snapshot_.phase = SnapshotCursor::Phase::Begin;
+    snapshot_.before_first = true;
+    snapshot_.hist_from = snapshot_.snap_seq;
+    snap_stage_.reset();
+}
+
+ServerSync::SnapPull ServerSync::pull_snap_unlocked(SnapshotCursor& c, store::Record& out, Status& err) {
+    auto cit = clients_.find(c.client_id);
+    if (cit == clients_.end()) {
+        err = Status::make(Code::Failed, "snapshot client missing");
+        return SnapPull::Bad;
+    }
+    ClientSession& client = cit->second;
+    auto after_cursor = [&](const std::string& kind, const std::string& key) {
+        if (c.before_first) return true;
+        if (kind != c.kind) return kind > c.kind;
+        return key > c.key;
+    };
+    auto ingest = [&]() -> SnapPull {
+        if (store_.history_floor_seq() > c.snap_seq) return SnapPull::Restart;
+        const std::uint64_t mark = store_.seq();
+        std::vector<store::WatchEvent> evs;
+        if (!store_.poll_watches(c.hist_from, evs).is_ok()) return SnapPull::Restart;
+        for (const auto& ev : evs) {
+            if (ev.op != store::HistoryOp::Erase) continue;
+            if (!visible_kind(ev.kind)) continue;
+            if (!opts_.text_session.empty() && ev.key != opts_.text_session) continue;
+            if (!after_cursor(ev.kind, ev.key)) continue;
+            c.pending_erases.emplace(ev.kind, ev.key);
         }
+        c.hist_from = evs.empty() ? std::max(c.hist_from, mark) : evs.back().tx_seq;
+        return SnapPull::Got;
+    };
+    auto emit = [&](store::Record rec) -> SnapPull {
+        if (rec.kind == kKindSessionTranscript &&
+            !project_transcript(client.view, rec.value, !opts_.text_session.empty())) {
+            err = Status::make(Code::Failed, "invalid stored transcript");
+            return SnapPull::Bad;
+        }
+        out = std::move(rec);
+        return SnapPull::Got;
+    };
+
+    constexpr int kBudget = 100000;
+    for (int steps = 0; steps < kBudget; ++steps) {
+        const SnapPull ing = ingest();
+        if (ing == SnapPull::Restart) return SnapPull::Restart;
+        if (ing == SnapPull::Bad) return SnapPull::Bad;
+
+        store::Record live;
+        const bool has_live = store_.next_record(c.kind, c.key, c.before_first, live);
+        auto eit = c.before_first ? c.pending_erases.begin() : c.pending_erases.upper_bound({c.kind, c.key});
+        bool has_erase = eit != c.pending_erases.end();
+        if (!has_live && !has_erase) {
+            const std::size_t nerase = c.pending_erases.size();
+            const std::uint64_t hist = c.hist_from;
+            const SnapPull again = ingest();
+            if (again == SnapPull::Restart) return SnapPull::Restart;
+            if (c.pending_erases.size() != nerase || c.hist_from != hist) continue;
+            return SnapPull::End;
+        }
+
+        bool use_erase = false;
+        if (has_erase && has_live) {
+            const bool same = eit->first == live.kind && eit->second == live.key;
+            const bool erase_less =
+                eit->first < live.kind || (eit->first == live.kind && eit->second < live.key);
+            if (same) {
+                c.pending_erases.erase(eit);
+                has_erase = false;
+            } else if (erase_less) {
+                use_erase = true;
+            }
+        } else if (has_erase) {
+            use_erase = true;
+        }
+
+        if (use_erase) {
+            const std::string kind = eit->first;
+            const std::string key = eit->second;
+            c.pending_erases.erase(eit);
+            c.before_first = false;
+            c.kind = kind;
+            c.key = key;
+            std::optional<store::Record> hist;
+            if (!store_.get_at(kind, key, c.snap_seq, hist).is_ok()) return SnapPull::Restart;
+            if (!hist) continue;
+            return emit(std::move(*hist));
+        }
+
+        c.before_first = false;
+        c.kind = live.kind;
+        c.key = live.key;
+        c.pending_erases.erase({live.kind, live.key});
+        if (!visible_kind(live.kind)) continue;
+        if (!opts_.text_session.empty() && live.key != opts_.text_session) continue;
+        if (live.version > c.snap_seq) {
+            std::optional<store::Record> hist;
+            if (!store_.get_at(live.kind, live.key, c.snap_seq, hist).is_ok()) return SnapPull::Restart;
+            if (!hist) continue;
+            return emit(std::move(*hist));
+        }
+        return emit(std::move(live));
+    }
+    return SnapPull::Yield;
+}
+
+ServerSync::SnapBuild ServerSync::build_snap_stage_unlocked(Status& err) {
+    err = Status::ok();
+    if (!snapshot_.open) {
+        err = Status::make(Code::Failed, "snapshot is not open");
+        return SnapBuild::Failed;
+    }
+    if (snapshot_.phase != SnapshotCursor::Phase::End &&
+        store_.history_floor_seq() > snapshot_.snap_seq) {
+        return SnapBuild::Restart;
+    }
+
+    auto stage_end = [&](std::uint32_t total) {
+        store::Writer we;
+        we.u64(snapshot_.snap_seq);
+        we.u32(total);
+        SnapStage st;
+        st.frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotEnd, we.out());
+        st.after = snapshot_;
+        st.after.phase = SnapshotCursor::Phase::End;
+        st.after.total_recs = total;
+        st.finishes = true;
+        snap_stage_ = std::move(st);
+    };
+
+    if (snapshot_.phase == SnapshotCursor::Phase::End) {
+        stage_end(snapshot_.total_recs);
+        return SnapBuild::Staged;
+    }
+
+    if (snapshot_.phase == SnapshotCursor::Phase::Begin) {
+        std::map<std::string, store::SchemaVersion> snap_kinds;
         for (const auto& [k, v] : store_.disk_kinds()) {
             if (!visible_kind(k)) continue;
-            kinds_to_scan.insert(k);
-            snap_kinds[k] = v;
+            snap_kinds.emplace(k, v);
         }
-        std::map<store::RecordKey, store::Record> assembled;
-        for (const auto& kind : kinds_to_scan) {
-            if (!visible_kind(kind)) continue;
-            for (auto& rec : store_.list(kind)) {
-                snap_kinds[rec.kind] = rec.schema;
-                assembled.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
-            }
-        }
-        std::vector<store::WatchEvent> tail;
-        if (!store_.poll_watches(snap_seq, tail).is_ok()) continue;
-        for (const auto& ev : tail) {
-            snap_seq = std::max(snap_seq, ev.tx_seq);
-            if (!visible_kind(ev.kind)) continue;
-            store::RecordKey rk{ev.kind, ev.key};
-            if (ev.op == store::HistoryOp::Put) {
-                snap_kinds[ev.kind] = ev.schema;
-                assembled[rk] = store::Record{ev.kind, ev.key, ev.version, ev.schema, ev.value};
-            } else {
-                assembled.erase(rk);
-            }
-        }
-        records.reserve(assembled.size());
-        for (auto& [rk, rec] : assembled) {
-            (void)rk;
-            if (!opts_.text_session.empty() && rec.key != opts_.text_session) continue;
-            if (rec.kind == kKindSessionTranscript && !project_transcript(client.view, rec.value, !opts_.text_session.empty()))
-                return Status::make(Code::Failed, "invalid stored transcript");
-            records.push_back(std::move(rec));
-        }
-        break;
-    }
-
-    std::size_t chunk_cap = opts_.max_chunk_bytes > 0 ? opts_.max_chunk_bytes : kDefaultChunkBytes;
-    std::vector<std::vector<store::Record>> chunks;
-    std::size_t cur_bytes = 0;
-    for (auto& rec : records) {
-        std::size_t approx = 32u + rec.kind.size() + rec.key.size() + rec.value.size();
-        if (chunks.empty() || (cur_bytes + approx > chunk_cap && !chunks.back().empty())) {
-            chunks.emplace_back();
-            cur_bytes = 0;
-        }
-        chunks.back().push_back(std::move(rec));
-        cur_bytes += approx;
-    }
-
-    std::deque<store::Bytes> frames;
-    {
         store::Writer wb;
-        wb.u64(snap_seq);
-        wb.u32(static_cast<std::uint32_t>(chunks.size()));
+        wb.u64(snapshot_.snap_seq);
+        wb.u32(wire::kStreamedSnapshotChunks);
         wb.u32(static_cast<std::uint32_t>(snap_kinds.size()));
         for (const auto& [k, sv] : snap_kinds) {
             wb.str(k);
             write_schema(wb, sv);
         }
-        frames.push_back(wire::encode_frame(opts_.version, wire::MsgType::SnapshotBegin, wb.out()));
+        SnapStage st;
+        st.frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotBegin, wb.out());
+        st.after = snapshot_;
+        st.after.phase = SnapshotCursor::Phase::Chunks;
+        st.finishes = false;
+        snap_stage_ = std::move(st);
+        return SnapBuild::Staged;
     }
 
-    std::uint32_t total_recs = 0;
-    for (std::uint32_t idx = 0; idx < chunks.size(); ++idx) {
-        store::Writer wc;
-        wc.u64(snap_seq);
-        wc.u32(idx);
-        wc.u32(static_cast<std::uint32_t>(chunks[idx].size()));
-        for (const auto& rec : chunks[idx]) {
-            ++total_recs;
-            wc.str(rec.kind);
-            wc.str(rec.key);
-            wc.u64(rec.version);
-            write_schema(wc, rec.schema);
-            wc.bytes(rec.value);
+    const std::size_t chunk_cap = opts_.max_chunk_bytes > 0 ? opts_.max_chunk_bytes : kDefaultChunkBytes;
+    SnapshotCursor work = snapshot_;
+    std::vector<store::Record> recs;
+    std::size_t cur = 0;
+    bool yielded = false;
+    constexpr int kPulls = 100000;
+    for (int pulls = 0; pulls < kPulls; ++pulls) {
+        SnapshotCursor tentative = work;
+        store::Record rec;
+        const SnapPull p = pull_snap_unlocked(tentative, rec, err);
+        if (p == SnapPull::Restart) return SnapBuild::Restart;
+        if (p == SnapPull::Bad) {
+            if (err.is_ok()) err = Status::make(Code::Failed, "snapshot scan failed");
+            return SnapBuild::Failed;
         }
-        frames.push_back(wire::encode_frame(opts_.version, wire::MsgType::SnapshotChunk, wc.out()));
+        if (p == SnapPull::End) break;
+        if (p == SnapPull::Yield) {
+            work = std::move(tentative);
+            yielded = true;
+            break;
+        }
+        const std::size_t approx = 32u + rec.kind.size() + rec.key.size() + rec.value.size();
+        if (!recs.empty() && cur + approx > chunk_cap) break;
+        work = tentative;
+        cur += approx;
+        ++work.total_recs;
+        recs.push_back(std::move(rec));
+        if (cur >= chunk_cap) break;
+    }
+    if (recs.empty()) {
+        if (yielded) {
+            snapshot_ = std::move(work);
+            return SnapBuild::Progress;
+        }
+        stage_end(work.total_recs);
+        return SnapBuild::Staged;
     }
 
-    {
-        store::Writer we;
-        we.u64(snap_seq);
-        we.u32(total_recs);
-        frames.push_back(wire::encode_frame(opts_.version, wire::MsgType::SnapshotEnd, we.out()));
+    store::Writer wc;
+    wc.u64(snapshot_.snap_seq);
+    wc.u32(snapshot_.chunk_idx);
+    wc.u32(static_cast<std::uint32_t>(recs.size()));
+    for (const auto& rec : recs) {
+        wc.str(rec.kind);
+        wc.str(rec.key);
+        wc.u64(rec.version);
+        write_schema(wc, rec.schema);
+        wc.bytes(rec.value);
     }
+    SnapStage st;
+    st.frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotChunk, wc.out());
+    st.after = std::move(work);
+    st.after.phase = SnapshotCursor::Phase::Chunks;
+    st.after.chunk_idx = snapshot_.chunk_idx + 1;
+    st.finishes = false;
+    snap_stage_ = std::move(st);
+    return SnapBuild::Staged;
+}
 
-    // Admit what fits in the outbox now. The rest waits in snapshot_hold_ and goes out as the
-    // window reads, so a snapshot past max_outbox_bytes is synced instead of dropped.
-    snapshot_hold_ = std::move(frames);
-    snapshot_client_ = client.client_id;
-    snapshot_seq_ = snap_seq;
-    snapshot_open_ = true;
-    return admit_snapshot_unlocked();
+Status ServerSync::stage_snapshot_unlocked() {
+    if (snap_stage_ || !snapshot_.open) return Status::ok();
+    int restarts = 0;
+    for (int spins = 0; spins < 8; ++spins) {
+        Status err = Status::ok();
+        const SnapBuild built = build_snap_stage_unlocked(err);
+        if (built == SnapBuild::Staged) return Status::ok();
+        if (built == SnapBuild::Progress) continue;
+        if (built == SnapBuild::Failed) return err;
+        if (++restarts >= 4) return Status::make(Code::Failed, "snapshot history unavailable");
+        restart_snapshot_unlocked();
+    }
+    return Status::ok();
 }
 
 Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_seq) {
@@ -730,21 +905,25 @@ Status ServerSync::replay_parked_unlocked(ClientSession& client) {
     return Status::ok();
 }
 
-// Every frame the server sends comes here. A frame the link refuses (its queue full: a slow
-// window, a large snapshot) is kept and sent on a later tick, in order: nothing newer on that
-// channel goes ahead of it. So no reply is ever lost to a full queue. A snapshot past
-// max_outbox_bytes is not dropped; its frames wait and are admitted as the outbox drains.
-// A frame that is not part of that snapshot still drops the link past the cap.
+// Every frame the server sends comes here. A frame the link refuses is kept and sent on a
+// later tick, in order. Snapshot frames are made one at a time and admitted only up to
+// max_outbox_bytes minus a reserve of a few chunks, so an ack, a blob chunk, or a SyncError
+// still fits; past that limit the frame waits (Busy) and the link stays up. A snapshot larger
+// than the cap is streamed. Any other frame that would pass the cap drops the link.
 Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame) {
     return send_frame_ref_unlocked(ch, frame, false);
 }
 
 Status ServerSync::send_frame_ref_unlocked(const std::string& ch, store::Bytes& frame, bool pause_if_full) {
     auto& q = outbox_[ch];
-    const bool fits = opts_.max_outbox_bytes == 0 || outbox_bytes_ + frame.size() <= opts_.max_outbox_bytes;
+    const bool unlimited = opts_.max_outbox_bytes == 0;
+    const std::size_t limit = pause_if_full ? snapshot_admit_limit_unlocked() : opts_.max_outbox_bytes;
+    const bool fits = unlimited || outbox_bytes_ + frame.size() <= limit;
     if (q.empty()) {
-        if (transport_.send(ch, frame.data(), frame.size()).is_ok()) return Status::ok();
-        // A paused frame is retried, so it is not counted as kept until it is queued.
+        if (transport_.send(ch, frame.data(), frame.size()).is_ok()) {
+            snap_progress_ = true;
+            return Status::ok();
+        }
         if (!pause_if_full || fits) ++sends_deferred_;
     }
     if (!fits) {
@@ -757,26 +936,33 @@ Status ServerSync::send_frame_ref_unlocked(const std::string& ch, store::Bytes& 
 }
 
 Status ServerSync::admit_snapshot_unlocked() {
-    while (!snapshot_hold_.empty()) {
-        Status s = send_frame_ref_unlocked(kChannelState, snapshot_hold_.front(), true);
+    constexpr int kFramesPerCall = 256;
+    for (int n = 0; n < kFramesPerCall && snapshot_.open; ++n) {
+        Status ss = stage_snapshot_unlocked();
+        if (!ss.is_ok()) return ss;
+        if (!snap_stage_) return Status::ok();
+        Status s = send_frame_ref_unlocked(kChannelState, snap_stage_->frame, true);
         if (s.code == Code::Busy) return Status::ok();
         if (!s.is_ok()) return s;
-        snapshot_hold_.pop_front();
+        const bool finishes = snap_stage_->finishes;
+        snapshot_ = std::move(snap_stage_->after);
+        snap_stage_.reset();
+        if (finishes) {
+            finish_snapshot_unlocked();
+            return Status::ok();
+        }
     }
-    if (snapshot_open_) finish_snapshot_unlocked();
     return Status::ok();
 }
 
 void ServerSync::finish_snapshot_unlocked() {
-    auto it = clients_.find(snapshot_client_);
+    auto it = clients_.find(snapshot_.client_id);
     if (it != clients_.end()) {
-        it->second.stream_seq = snapshot_seq_;
-        it->second.scanned_seq = snapshot_seq_;
+        it->second.stream_seq = snapshot_.snap_seq;
+        it->second.scanned_seq = snapshot_.snap_seq;
     }
-    snapshot_hold_.clear();
-    snapshot_client_.clear();
-    snapshot_seq_ = 0;
-    snapshot_open_ = false;
+    snapshot_ = {};
+    snap_stage_.reset();
     ++snapshots_sent_;
 }
 
@@ -784,6 +970,7 @@ void ServerSync::flush_outbox_unlocked() {
     for (auto& [ch, q] : outbox_) {
         while (!q.empty()) {
             if (!transport_.send(ch, q.front().data(), q.front().size()).is_ok()) break;
+            snap_progress_ = true;
             outbox_bytes_ -= std::min(outbox_bytes_, q.front().size());
             q.pop_front();
         }
@@ -799,19 +986,40 @@ Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
                   "sync outbox would hold %zu bytes, past max_outbox_bytes=%zu: the window is not reading; "
                   "dropping the link",
                   would_hold, opts_.max_outbox_bytes);
+    return drop_link_why_unlocked(why);
+}
+
+Status ServerSync::drop_link_why_unlocked(const std::string& why) {
     clear_link_buffers_unlocked();
-    // The connection is gone with the link: the next one may bind whichever client_id it carries.
     const std::uint64_t conn_id = current_link_unlocked();
     if (auto it = conn_to_client_.find(conn_id); it != conn_to_client_.end()) {
-        if (auto lit = live_client_to_conn_.find(it->second); lit != live_client_to_conn_.end() && lit->second == conn_id) {
+        if (auto lit = live_client_to_conn_.find(it->second);
+            lit != live_client_to_conn_.end() && lit->second == conn_id) {
             live_client_to_conn_.erase(lit);
         }
         conn_to_client_.erase(it);
     }
     ++links_dropped_;
-    std::fprintf(stderr, "nexus sync: %s\n", why);
+    std::fprintf(stderr, "nexus sync: %s\n", why.c_str());
     transport_.drop_link(why);
     return Status::make(Code::Closed, why);
+}
+
+// No injected clock. A snapshot still open, or bytes still held, with nothing accepted by the
+// transport for snapshot_stall_ticks tick() calls, drops the link. Queueing is not progress.
+Status ServerSync::note_stall_unlocked() {
+    const bool owed = snapshot_.open || outbox_bytes_ > 0;
+    if (!owed || snap_progress_) stall_ticks_ = 0;
+    else if (stall_ticks_ < 0xffffffffu) ++stall_ticks_;
+    snap_progress_ = false;
+    if (owed && opts_.snapshot_stall_ticks > 0 && stall_ticks_ >= opts_.snapshot_stall_ticks) {
+        char why[240];
+        std::snprintf(why, sizeof why,
+                      "sync stalled for %u ticks: the window is not reading; dropping the link",
+                      static_cast<unsigned>(stall_ticks_));
+        return drop_link_why_unlocked(why);
+    }
+    return Status::ok();
 }
 
 bool ServerSync::outbox_holds_unlocked(const std::string& ch) const {
@@ -1038,7 +1246,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
     // while sync.state frames wait or a snapshot is still being admitted, any hello or resync
     // request: each would queue another snapshot behind the one the window has not read.
     if (is_cmd && outbox_holds_unlocked(kChannelCmd)) return Status::ok();
-    if (ch == kChannelState && (snapshot_open_ || outbox_holds_unlocked(kChannelState))) return Status::ok();
+    if (ch == kChannelState && (snapshot_.open || outbox_holds_unlocked(kChannelState))) return Status::ok();
     if (is_cmd && stalled_cmd_.has_value()) {
         // sync.cmd stopped at a command its client could not hold; try it again (its hello may be in).
         store::Bytes body = std::move(*stalled_cmd_);
@@ -1067,7 +1275,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
 
     for (;;) {
         // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
-        if (ch == kChannelState && (snapshot_open_ || outbox_holds_unlocked(kChannelState))) break;
+        if (ch == kChannelState && (snapshot_.open || outbox_holds_unlocked(kChannelState))) break;
         wire::FrameHeader hdr;
         store::Bytes body;
         bool got_frame = false;
@@ -1128,10 +1336,10 @@ void ServerSync::clear_link_buffers_unlocked() {
     }
     stalled_cmd_.reset();
     buffered_conn_id_ = 0;
-    snapshot_hold_.clear();
-    snapshot_client_.clear();
-    snapshot_seq_ = 0;
-    snapshot_open_ = false;
+    snapshot_ = {};
+    snap_stage_.reset();
+    stall_ticks_ = 0;
+    snap_progress_ = false;
 }
 
 Status ServerSync::tick() {
@@ -1155,7 +1363,7 @@ Status ServerSync::tick() {
     if (!s.is_ok()) return s;
 
     // No new catch-up while a snapshot is still going out, or sync.state frames wait.
-    if (!snapshot_open_ && !outbox_holds_unlocked(kChannelState)) {
+    if (!snapshot_.open && !outbox_holds_unlocked(kChannelState)) {
         // A command can establish a session before its hello supplies a view.
         // Retained sessions for disconnected windows have no stream on this link.
         auto it = clients_.find(stream_client_);
@@ -1168,14 +1376,23 @@ Status ServerSync::tick() {
     s = admit_snapshot_unlocked();
     if (!s.is_ok()) return s;
     flush_outbox_unlocked();
-    return Status::ok();
+    return note_stall_unlocked();
 }
 
 Status ServerSync::save_handover(store::Bytes& out) const {
     std::lock_guard<std::mutex> g(mu_);
     store::Writer w;
     w.u32(wire::kHandoverMagic);
-    wire::write_version(w, opts_.version);
+    // Choice: while a lazy cursor is open, min_reader_major is kServerHandoverCursorReader
+    // (3), not a wire-major bump. An older server then refuses the blob in
+    // SyncVersion::compatible (VersionMismatch) instead of reading a tail it does not
+    // know and failing "corrupt server handover". A handover with no open cursor keeps
+    // opts_.version, so an older reader still accepts it. The tail is the cursor (tag 2),
+    // not encoded frames: the one staged frame lives only in memory and is rebuilt after
+    // restore. Tag 1 (a frame pile) is not this layout.
+    SyncVersion hv = opts_.version;
+    if (snapshot_.open) hv.min_reader_major = kServerHandoverCursorReader;
+    wire::write_version(w, hv);
     w.u32(static_cast<std::uint32_t>(clients_.size()));
     for (const auto& [id, cs] : clients_) {
         w.str(id);
@@ -1233,13 +1450,23 @@ Status ServerSync::save_handover(store::Bytes& out) const {
     w.u64(buffered_conn_id_);
     const auto bound = conn_to_client_.find(buffered_conn_id_);
     w.str(bound == conn_to_client_.end() ? std::string{} : bound->second);
-    // Only while a snapshot is still being admitted. Older handovers end here.
-    if (snapshot_open_ && !snapshot_hold_.empty()) {
-        w.u8(1);
-        w.str(snapshot_client_);
-        w.u64(snapshot_seq_);
-        w.u32(static_cast<std::uint32_t>(snapshot_hold_.size()));
-        for (const auto& f : snapshot_hold_) w.bytes(f);
+    // Cursor only. Older handovers end at the binding, which this reader still accepts.
+    if (snapshot_.open) {
+        w.u8(static_cast<std::uint8_t>(2));
+        w.str(snapshot_.client_id);
+        w.u64(snapshot_.snap_seq);
+        w.u8(static_cast<std::uint8_t>(snapshot_.phase));
+        w.u8(static_cast<std::uint8_t>(snapshot_.before_first ? 1 : 0));
+        w.str(snapshot_.kind);
+        w.str(snapshot_.key);
+        w.u32(snapshot_.chunk_idx);
+        w.u32(snapshot_.total_recs);
+        w.u64(snapshot_.hist_from);
+        w.u32(static_cast<std::uint32_t>(snapshot_.pending_erases.size()));
+        for (const auto& ek : snapshot_.pending_erases) {
+            w.str(ek.first);
+            w.str(ek.second);
+        }
     }
     w.u32(store::crc32c(w.out()));
     out = w.take();
@@ -1256,7 +1483,7 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     if (r.u32() != wire::kHandoverMagic) return Status::make(Code::Refused, "bad server handover magic");
     SyncVersion ver;
     if (!wire::read_version(r, ver)) return Status::make(Code::Failed, "bad server handover version");
-    if (!SyncVersion::compatible(opts_.version, ver)) {
+    if (!server_handover_readable(opts_.version, ver)) {
         observe(SyncStep::VersionRefused, store_.seq(), 0, 1);
         return Status::make(Code::VersionMismatch, version_refusal(opts_.version, ver, true));
     }
@@ -1355,20 +1582,31 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     std::uint64_t saved_link = 0;
     std::string bound;
     const bool has_link = r.ok() && !r.done();
-    bool restored_snap = false;
-    std::string restored_snap_client;
-    std::uint64_t restored_snap_seq = 0;
-    std::deque<store::Bytes> restored_hold;
+    SnapshotCursor restored_snap;
     if (has_link) {
         saved_link = r.u64();
         bound = r.str();
         if (r.ok() && !r.done()) {
-            if (r.u8() != 1) return Status::make(Code::Failed, "corrupt server handover");
-            restored_snap_client = r.str();
-            restored_snap_seq = r.u64();
-            const std::uint32_t n = r.u32();
-            for (std::uint32_t i = 0; i < n && r.ok(); ++i) restored_hold.push_back(r.bytes());
-            restored_snap = !restored_hold.empty();
+            if (r.u8() != 2) return Status::make(Code::Failed, "corrupt server handover");
+            restored_snap.open = true;
+            restored_snap.client_id = r.str();
+            restored_snap.snap_seq = r.u64();
+            const auto phase = r.u8();
+            if (phase > static_cast<std::uint8_t>(SnapshotCursor::Phase::End))
+                return Status::make(Code::Failed, "corrupt server handover");
+            restored_snap.phase = static_cast<SnapshotCursor::Phase>(phase);
+            restored_snap.before_first = r.u8() != 0;
+            restored_snap.kind = r.str();
+            restored_snap.key = r.str();
+            restored_snap.chunk_idx = r.u32();
+            restored_snap.total_recs = r.u32();
+            restored_snap.hist_from = r.u64();
+            const std::uint32_t ne = r.u32();
+            for (std::uint32_t i = 0; i < ne && r.ok(); ++i) {
+                std::string kind = r.str();
+                std::string key = r.str();
+                restored_snap.pending_erases.emplace(std::move(kind), std::move(key));
+            }
         }
     } else if (restored_clients.size() == 1) {
         // Older handovers had no binding. Only a single session is unambiguous.
@@ -1406,10 +1644,10 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     for (const auto& [ch, q] : outbox_) {
         for (const auto& f : q) outbox_bytes_ += f.size();
     }
-    snapshot_hold_ = std::move(restored_hold);
-    snapshot_client_ = std::move(restored_snap_client);
-    snapshot_seq_ = restored_snap_seq;
-    snapshot_open_ = restored_snap;
+    snapshot_ = std::move(restored_snap);
+    snap_stage_.reset();
+    stall_ticks_ = 0;
+    snap_progress_ = false;
     return Status::ok();
 }
 

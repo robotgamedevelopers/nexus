@@ -29,6 +29,10 @@ enum class MsgType : std::uint8_t {
     CommandWatermark = 13,
 };
 
+// SnapshotBegin's chunk count when the server streams from a cursor and does not know how many
+// chunks will follow. SnapshotEnd's record count is the completeness check.
+inline constexpr std::uint32_t kStreamedSnapshotChunks = 0xffffffffu;
+
 struct FrameHeader {
     SyncVersion version;
     MsgType type = MsgType::WindowHello;

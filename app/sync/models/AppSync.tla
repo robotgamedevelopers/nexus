@@ -26,8 +26,10 @@
    - (QueueFull) the link's queues toward the window filling up (a large snapshot, a slow reader):
      the server's sends then wait in its outbox and it reads no commands, and the window's tick
      must still read what the server sent while its own command send is refused. A snapshot whose
-     bytes pass the outbox cap is admitted across drains and applied once (snapWire); its size
-     is not a drop. The model counts that one snapshot, not the byte split.
+     bytes pass the outbox cap is admitted from a held cursor (snapOpen, pinned at snapSeq)
+     one unit at a time, leaving a reserve under the cap, and applied once (snapWire). The hold is
+     the pin, not a copy of every byte. A swap keeps it. A link that is never read is dropped.
+     Bug "early-stream" moves the window to the head while the hold is open.
    - Liveness under fairness (FairSpec): with finitely many link drops, every command the window
      sends is answered and both windows' replicas converge on the store
 
@@ -48,7 +50,7 @@ CONSTANTS
           \* | "versionmismatch" | "restart-adopts-claim" | "split-commit" | "accept-foreign-hello"
           \* | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
           \* | "drop-when-full" | "hello-seen-before-reply" | "tick-skips-read" | "gapped-dedup"
-          \* | "no-state-gate" | "unbounded-outbox"
+          \* | "no-state-gate" | "unbounded-outbox" | "early-stream" | "never-reads" | "stall-ignored"
     , OldWindow  \* TRUE: model the wire-1 window and dedup-only transactions
     , QueueFull  \* TRUE: model the queues toward the window filling up
 
@@ -58,7 +60,12 @@ VARIABLES
     winApplied, winReplica,
     deltaWire,       \* set of [prev: 0..MaxTx, seq: 1..MaxTx, k: Keys, v: 0..MaxTx]
     snapWire,        \* [present: BOOLEAN, seq: 0..MaxTx, state: [Keys -> 0..MaxTx]]
+    snapOpen,        \* a lazy snapshot cursor is open (the held snapshot)
+    snapSeq,         \* store seq the cursor is pinned to
+    snapLeft,        \* units still to admit before snapWire is published
+    snapPin,         \* store value at snapSeq; later commits do not move it
     badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted,
+    badEarlyStream,
     \* window command state
     winNextCmd, winPendingCmds,
     winNeedsHello,   \* a hello is due; nothing is sent on sync.cmd before it
@@ -82,11 +89,12 @@ VARIABLES
     oldWire,         \* set of [prev, seq, k, v] batches to it; k = NoKey is an empty batch
     \* the queues toward the window (QueueFull)
     outQ,            \* replies waiting in the server's outbox (the link refused them); 0 = none
-    fills
+    fills,
+    drops            \* 1 once a never-reading link has been dropped by the stall
 
 storeVars == <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, compacts>>
-streamVars == <<winApplied, winReplica, deltaWire, snapWire>>
-badVars == <<badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted>>
+streamVars == <<winApplied, winReplica, deltaWire, snapWire, snapOpen, snapSeq, snapLeft, snapPin>>
+badVars == <<badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, badEarlyStream>>
 winCmdVars == <<winNextCmd, winPendingCmds, winNeedsHello, winUnsent>>
 wireCmdVars == <<cmdWire, ackWire, helloWire>>
 srvCmdVars == <<srvKnown, srvLastCmd, srvMemFailed, srvHeld, cmdExecCount>>
@@ -94,7 +102,7 @@ durVars == <<srvDurableLastCmd, srvOutcome, srvDrained>>
 ctlVars == <<fails, restarts, takes, clientEpoch, swaps, handover, connClient>>
 cmdVars == <<winCmdVars, wireCmdVars, srvCmdVars, durVars>>
 oldVars == <<oldApplied, oldReplica, oldWire>>
-qVars == <<outQ, fills>>
+qVars == <<outQ, fills, drops>>
 
 \* Something waits in the server's outbox: what it sends next waits too, and it reads no commands.
 srvOutFull == outQ > 0
@@ -147,16 +155,20 @@ TypeOK ==
     /\ clientEpoch \in Epochs
     /\ connClient \in [{1, 2} -> {0, 1}]
     /\ oldApplied \in 0..MaxTx /\ oldApplied <= srvSeq
-    /\ outQ \in Nat /\ fills \in 0..1
+    /\ outQ \in Nat /\ fills \in 0..1 /\ drops \in 0..1
+    /\ snapOpen \in BOOLEAN /\ snapSeq \in 0..MaxTx /\ snapLeft \in 0..2
+    /\ snapPin \in [Keys -> 0..MaxTx]
     /\ ~badOutOfOrder /\ ~badStaleCompacted /\ ~badUncommitted /\ ~badHandoverLoss /\ ~badVersionAccepted
+    /\ ~badEarlyStream
 
 Init ==
     /\ srvSeq = 0 /\ srvFloor = 1 /\ srvStore = InitState /\ srvLog = <<>>
     /\ stagedPending = FALSE /\ compacts = 0
     /\ winApplied = 0 /\ winReplica = InitState
     /\ deltaWire = {} /\ snapWire = [present |-> FALSE, seq |-> 0, state |-> InitState]
+    /\ snapOpen = FALSE /\ snapSeq = 0 /\ snapLeft = 0 /\ snapPin = InitState
     /\ badOutOfOrder = FALSE /\ badStaleCompacted = FALSE /\ badUncommitted = FALSE
-    /\ badHandoverLoss = FALSE /\ badVersionAccepted = FALSE
+    /\ badHandoverLoss = FALSE /\ badVersionAccepted = FALSE /\ badEarlyStream = FALSE
     /\ winNextCmd = 0 /\ winPendingCmds = {} /\ winNeedsHello = TRUE /\ winUnsent = {}
     /\ cmdWire = {} /\ ackWire = {} /\ helloWire = -1
     /\ srvKnown = "none" /\ srvLastCmd = 0 /\ srvMemFailed = 0 /\ srvHeld = {}
@@ -168,7 +180,7 @@ Init ==
     /\ handover = [saved |-> FALSE, seq |-> 0, replica |-> InitState, pending |-> {}]
     /\ connClient = [cn \in {1, 2} |-> IF cn = 1 THEN 1 ELSE 0]
     /\ oldApplied = 0 /\ oldReplica = InitState /\ oldWire = {}
-    /\ outQ = 0 /\ fills = 0
+    /\ outQ = 0 /\ fills = 0 /\ drops = 0
 
 ----------------------------------------------------------------------------
 \* Store and stream
@@ -227,21 +239,24 @@ WindowApplyDelta ==
 
 ServerResumeCatchUp ==
     /\ winApplied < srvSeq
-    /\ IF winApplied + 1 >= srvFloor
-       THEN LET ns == NextVis(winApplied)  \* a wire-2 window is never sent a dedup-only transaction
-                ent == srvLog[ns]
-            IN /\ ns # 0
-               /\ deltaWire' = IF Cardinality(deltaWire) < 3
-                               THEN deltaWire \cup {[prev |-> winApplied, seq |-> ns, k |-> ent.k, v |-> ent.v]}
-                               ELSE deltaWire
-               /\ UNCHANGED <<snapWire, badStaleCompacted>>
-       ELSE IF Bug = "stalecompacted"
-            THEN /\ badStaleCompacted' = TRUE
-                 /\ UNCHANGED <<deltaWire, snapWire>>
-            ELSE /\ snapWire' = [present |-> TRUE, seq |-> srvSeq, state |-> srvStore]
-                 /\ UNCHANGED <<deltaWire, badStaleCompacted>>
+    /\ \/ /\ snapOpen /\ Bug # "no-state-gate"
+          /\ UNCHANGED <<deltaWire, snapWire, snapOpen, snapSeq, snapLeft, snapPin, badStaleCompacted>>
+       \/ /\ ~snapOpen
+          /\ IF winApplied + 1 >= srvFloor
+             THEN LET ns == NextVis(winApplied)  \* a wire-2 window is never sent a dedup-only transaction
+                      ent == srvLog[ns]
+                  IN /\ ns # 0
+                     /\ deltaWire' = IF Cardinality(deltaWire) < 3
+                                     THEN deltaWire \cup {[prev |-> winApplied, seq |-> ns, k |-> ent.k, v |-> ent.v]}
+                                     ELSE deltaWire
+                     /\ UNCHANGED <<snapWire, snapOpen, snapSeq, snapLeft, snapPin, badStaleCompacted>>
+             ELSE IF Bug = "stalecompacted"
+                  THEN /\ badStaleCompacted' = TRUE
+                       /\ UNCHANGED <<deltaWire, snapWire, snapOpen, snapSeq, snapLeft, snapPin>>
+                  ELSE /\ snapOpen' = TRUE /\ snapSeq' = srvSeq /\ snapLeft' = 1 /\ snapPin' = srvStore
+                       /\ UNCHANGED <<deltaWire, snapWire, badStaleCompacted>>
     /\ UNCHANGED <<storeVars, winApplied, winReplica, badOutOfOrder, badUncommitted, badHandoverLoss,
-                   badVersionAccepted, cmdVars, ctlVars>>
+                   badVersionAccepted, badEarlyStream, cmdVars, ctlVars>>
 
 WindowApplySnapshot ==
     /\ snapWire.present
@@ -250,7 +265,7 @@ WindowApplySnapshot ==
        THEN /\ winApplied' = snapWire.seq
             /\ winReplica' = snapWire.state
        ELSE UNCHANGED <<winApplied, winReplica>>
-    /\ UNCHANGED <<storeVars, deltaWire, badVars, cmdVars, ctlVars>>
+    /\ UNCHANGED <<storeVars, deltaWire, snapOpen, snapSeq, snapLeft, snapPin, badVars, cmdVars, ctlVars>>
 
 ----------------------------------------------------------------------------
 \* Commands
@@ -426,6 +441,7 @@ SessionTaken ==
     /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {}
     /\ IF MayErase(clientEpoch) THEN Erased(clientEpoch) ELSE UNCHANGED durVars
     /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
+    /\ snapOpen' = FALSE /\ snapLeft' = 0
     /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, storeVars, winApplied, winReplica,
                    badVars, fails, restarts, clientEpoch, swaps, handover, connClient>>
 
@@ -441,6 +457,7 @@ EvictRecord ==
 
 LinkDrop ==
     /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
+    /\ snapOpen' = FALSE /\ snapLeft' = 0
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
     /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
     /\ UNCHANGED <<winNextCmd, winPendingCmds, srvCmdVars, durVars, storeVars, winApplied, winReplica,
@@ -451,6 +468,7 @@ ServerRestart ==
     /\ restarts < 1
     /\ restarts' = restarts + 1
     /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
+    /\ snapOpen' = FALSE /\ snapLeft' = 0
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
     /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
     /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {}
@@ -548,7 +566,7 @@ CmdSendBlocked == cmdWire # {} /\ (srvOutFull \/ Stalled)
 
 FillOut ==
     /\ QueueFull /\ fills < 1 /\ ~srvOutFull
-    /\ outQ' = 1 /\ fills' = fills + 1
+    /\ outQ' = 1 /\ fills' = fills + 1 /\ UNCHANGED drops
     /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars, ctlVars, oldVars>>
 
 \* WindowSync::tick reads what the server sent. Bug "tick-skips-read" (the tick before): not while
@@ -556,14 +574,15 @@ FillOut ==
 WindowDrain ==
     /\ srvOutFull
     /\ Bug = "tick-skips-read" => ~CmdSendBlocked
-    /\ outQ' = outQ - 1
+    /\ Bug \notin {"never-reads", "stall-ignored"}
+    /\ outQ' = outQ - 1 /\ UNCHANGED drops
     /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars, ctlVars, oldVars, fills>>
 
 ----------------------------------------------------------------------------
 \* The actions with the new variables: a new link (drop, restart, take, window restart) starts
 \* with empty queues; the server reads no commands while its queues toward the window are full.
 Keep == UNCHANGED <<oldVars, qVars>>
-NewLink == outQ' = 0 /\ UNCHANGED <<oldVars, fills>>
+NewLink == outQ' = 0 /\ UNCHANGED <<oldVars, fills, drops>>
 SExec == ServerExecCmd /\ ~srvOutFull /\ Keep
 \* A peer on the link may ask again for a snapshot at any time (a resync request, or a hello that
 \* claims nothing new, which costs the server as much): a window after a refused reply, or a buggy
@@ -580,18 +599,50 @@ PeerHello ==
 \* anyway (the cap still bounds the outbox); "unbounded-outbox" has neither gate nor cap; and
 \* "hello-seen-before-reply", the code before the outbox, had no gate either.
 SHello ==
-    \/ outQ = 0 /\ ServerRecvHello /\ Keep
-    \/ /\ outQ > 0 /\ Bug \in {"no-state-gate", "unbounded-outbox", "hello-seen-before-reply"}
+    \/ outQ = 0 /\ ~snapOpen /\ ServerRecvHello /\ Keep
+    \/ /\ (outQ > 0 \/ snapOpen) /\ Bug \in {"no-state-gate", "unbounded-outbox", "hello-seen-before-reply"}
        /\ IF outQ + 1 > OutCap /\ Bug # "unbounded-outbox"
           THEN LinkDrop /\ NewLink
-          ELSE ServerRecvHello /\ outQ' = outQ + 1 /\ UNCHANGED <<oldVars, fills>>
+          ELSE ServerRecvHello /\ outQ' = outQ + 1 /\ UNCHANGED <<oldVars, fills, drops>>
 WFlush == WindowFlush /\ Keep
 WAck == WindowRecvAck /\ Keep
 WHello == WindowSendHello /\ Keep
 SCatch == ServerResumeCatchUp /\ Keep
 WDelta == WindowApplyDelta /\ Keep
 WSnap == WindowApplySnapshot /\ Keep
-Drop == LinkDrop /\ NewLink
+Drop == Bug \notin {"never-reads", "stall-ignored"} /\ LinkDrop /\ NewLink
+
+\* One admit step of the held cursor. The last unit publishes snapWire from the pin, not srvStore.
+\* QueueFull leaves one outbox slot free (the reserve). A swap does not clear snapOpen.
+AdmitSnap ==
+    /\ snapOpen
+    /\ \/ /\ snapLeft > 0
+          /\ (QueueFull => outQ + 1 < OutCap)
+          /\ snapLeft' = snapLeft - 1
+          /\ outQ' = IF QueueFull THEN outQ + 1 ELSE outQ
+          /\ UNCHANGED <<snapOpen, snapSeq, snapPin, snapWire, fills, drops>>
+       \/ /\ snapLeft = 0
+          /\ snapOpen' = FALSE
+          /\ snapWire' = [present |-> TRUE, seq |-> snapSeq, state |-> snapPin]
+          /\ UNCHANGED <<snapSeq, snapLeft, snapPin, outQ, fills, drops>>
+    /\ UNCHANGED <<storeVars, winApplied, winReplica, deltaWire, badVars, cmdVars, ctlVars, oldVars>>
+
+\* The stream position moves to the head while the hold is still open, so the pin is skipped.
+EarlyStream ==
+    /\ Bug = "early-stream" /\ snapOpen
+    /\ winApplied' = srvSeq /\ winReplica' = srvStore
+    /\ snapOpen' = FALSE /\ badEarlyStream' = TRUE
+    /\ UNCHANGED <<storeVars, deltaWire, snapWire, snapSeq, snapLeft, snapPin,
+                   badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted,
+                   cmdVars, ctlVars, oldVars, qVars>>
+
+\* No byte accepted while a snapshot is open or the outbox still holds frames: drop the link by name.
+StallDrop ==
+    /\ Bug # "stall-ignored" /\ drops < 1
+    /\ (outQ > 0 \/ snapOpen)
+    /\ LinkDrop
+    /\ outQ' = 0 /\ drops' = drops + 1 /\ UNCHANGED fills
+    /\ UNCHANGED <<oldVars>>
 
 Next ==
     \/ ((StageStoreTx \/ CommitStoreTx \/ WitnessUncommittedSync \/ CompactStore) /\ Keep)
@@ -604,6 +655,7 @@ Next ==
     \/ ((\E client_id \in {1}, conn \in {2} : ForeignHello(client_id, conn)) /\ Keep)
     \/ OldCatchUp \/ OldApplyDelta
     \/ FillOut \/ WindowDrain
+    \/ AdmitSnap \/ EarlyStream \/ StallDrop
 
 Spec == Init /\ [][Next]_vars
 
@@ -613,6 +665,7 @@ FairSpec ==
     /\ WF_vars(SExec) /\ WF_vars(SHello) /\ WF_vars(WHello) /\ WF_vars(WFlush) /\ WF_vars(WAck)
     /\ WF_vars(WindowDrain) /\ WF_vars(SCatch) /\ WF_vars(WDelta) /\ WF_vars(WSnap)
     /\ WF_vars(OldCatchUp) /\ WF_vars(OldApplyDelta)
+    /\ WF_vars(AdmitSnap) /\ WF_vars(StallDrop)
 
 OrderedSeq == ~badOutOfOrder
 NoStaleCompactedResume == ~badStaleCompacted
@@ -651,4 +704,7 @@ FinitelyManyDrops == <>[][~Drop]_vars
 CmdsAnswered == FinitelyManyDrops => \A c \in 1..MaxCmd : (c \in winPendingCmds) ~> (c \notin winPendingCmds)
 \* Both windows' replicas converge on the store.
 WindowsConverge == FinitelyManyDrops => (<>[](winReplica = srvStore) /\ (OldWindow => <>[](oldReplica = srvStore)))
+NoEarlyStream == ~badEarlyStream
+\* A window that never reads (WindowDrain disabled) is dropped. Not a state invariant of Bug = "none".
+NeverReaderDropped == <>[](outQ = 0 /\ ~snapOpen)
 =============================================================================

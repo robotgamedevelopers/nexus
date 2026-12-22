@@ -480,6 +480,15 @@ std::vector<Record> Store::list(const std::string& kind, const std::string& key_
     return out;
 }
 
+bool Store::next_record(std::string_view after_kind, std::string_view after_key, bool from_start,
+                           Record& out) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = from_start ? records_.begin() : records_.upper_bound(RecordKeyView{after_kind, after_key});
+    if (it == records_.end()) return false;
+    out = it->second;
+    return true;
+}
+
 std::vector<HistoryEntry> Store::history(const std::string& kind, const std::string& key,
                                          std::uint64_t after_tx_seq, std::size_t limit) const {
     std::lock_guard<std::mutex> g(mu_);

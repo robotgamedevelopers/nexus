@@ -140,6 +140,11 @@ public:
     bool try_get_bytes(std::string_view kind, std::string_view key, Bytes& out_value,
                        std::uint64_t* out_version = nullptr) const;
     std::vector<Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
+    // The next live record in (kind, key) order. from_start ignores the cursor and returns the
+    // first record. Otherwise the record strictly after (after_kind, after_key). One record, not
+    // the table.
+    bool next_record(std::string_view after_kind, std::string_view after_key, bool from_start,
+                     Record& out) const;
 
     Status expect_version(const std::string& kind, const std::string& key, std::uint64_t expected_version);
     Status put(const std::string& kind, const std::string& key, Bytes value, SchemaVersion schema = {});
