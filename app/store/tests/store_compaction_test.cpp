@@ -352,41 +352,42 @@ void test_close_with_a_compaction_out() {
     std::printf("  PASS test_close_with_a_compaction_out\n");
 }
 
+// A filesystem that fails the renames to one name, or the n-th directory sync from now.
+class FaultFs : public Fs {
+public:
+    explicit FaultFs(MemFs& inner) : inner_(inner) {}
+    std::string fail_rename_to;
+    int fail_syncdir_in = 0;  // fail the n-th directory sync from now (the sync itself is not done)
+    Status make_dir(const std::string& d) override { return inner_.make_dir(d); }
+    Status list(const std::string& d, std::vector<std::string>& n) override { return inner_.list(d, n); }
+    Status read_whole(const std::string& p, Bytes& o) override { return inner_.read_whole(p, o); }
+    Status write_new(const std::string& p, ByteSpan d) override { return inner_.write_new(p, d); }
+    Status rename(const std::string& f, const std::string& t) override {
+        if (!fail_rename_to.empty() && name_of(t) == fail_rename_to) return Status::failed("injected rename failure");
+        return inner_.rename(f, t);
+    }
+    Status remove(const std::string& p) override { return inner_.remove(p); }
+    Status sync_dir(const std::string& d) override {
+        if (fail_syncdir_in > 0 && --fail_syncdir_in == 0) return Status::failed("injected directory sync failure");
+        return inner_.sync_dir(d);
+    }
+    Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* sz) override {
+        return inner_.open_append(p, o, sz);
+    }
+    Status truncate_and_sync(const std::string& p, std::uint64_t b) override { return inner_.truncate_and_sync(p, b); }
+    Status lock(const std::string& d, LockMode m, std::unique_ptr<FileLock>& o) override { return inner_.lock(d, m, o); }
+    Status adopt_lock(const std::string& d, int fd, std::unique_ptr<FileLock>& o) override {
+        return inner_.adopt_lock(d, fd, o);
+    }
+
+private:
+    MemFs& inner_;
+};
+
 // A step that fails before anything durable changed leaves the store going on unchanged. A directory step that fails
 // after (the worker's snapshot sync, the floor's removal, the log's swap) is sticky, as in v1: the store refuses
 // writes until reopened, and reopens to every commit.
 void test_publish_failures() {
-    class FaultFs : public Fs {
-    public:
-        explicit FaultFs(MemFs& inner) : inner_(inner) {}
-        std::string fail_rename_to;
-        int fail_syncdir_in = 0;  // fail the n-th directory sync from now (the sync itself is not done)
-        Status make_dir(const std::string& d) override { return inner_.make_dir(d); }
-        Status list(const std::string& d, std::vector<std::string>& n) override { return inner_.list(d, n); }
-        Status read_whole(const std::string& p, Bytes& o) override { return inner_.read_whole(p, o); }
-        Status write_new(const std::string& p, ByteSpan d) override { return inner_.write_new(p, d); }
-        Status rename(const std::string& f, const std::string& t) override {
-            if (!fail_rename_to.empty() && name_of(t) == fail_rename_to) return Status::failed("injected rename failure");
-            return inner_.rename(f, t);
-        }
-        Status remove(const std::string& p) override { return inner_.remove(p); }
-        Status sync_dir(const std::string& d) override {
-            if (fail_syncdir_in > 0 && --fail_syncdir_in == 0) return Status::failed("injected directory sync failure");
-            return inner_.sync_dir(d);
-        }
-        Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* sz) override {
-            return inner_.open_append(p, o, sz);
-        }
-        Status truncate_and_sync(const std::string& p, std::uint64_t b) override { return inner_.truncate_and_sync(p, b); }
-        Status lock(const std::string& d, LockMode m, std::unique_ptr<FileLock>& o) override { return inner_.lock(d, m, o); }
-        Status adopt_lock(const std::string& d, int fd, std::unique_ptr<FileLock>& o) override {
-            return inner_.adopt_lock(d, fd, o);
-        }
-
-    private:
-        MemFs& inner_;
-    };
-
     // Not sticky: the worker's snapshot rename fails, so nothing durable changed.
     {
         MemFs mem;
@@ -481,7 +482,7 @@ void test_commit_hands_the_compaction_to_the_runner() {
     std::printf("  PASS test_commit_hands_the_compaction_to_the_runner\n");
 }
 
-// As v1.0.80 (src/store/store.cpp:866-881): after an automatic compaction that did not publish (its snapshot refused),
+// As v1.0.80 (src/store/store.cpp:866-881): after an automatic compaction that did not publish (its snapshot failed),
 // the next waits until the log has grown by another auto_compact_bytes; one that publishes clears the wait; one that
 // was stopped or abandoned does not move it. Both paths.
 void test_refused_compaction_backs_off() {
@@ -489,18 +490,19 @@ void test_refused_compaction_backs_off() {
     // In line (no runner).
     {
         MemFs mem;
+        FaultFs fs(mem);
         OpenOptions o = manual_opts();
         o.auto_compact_bytes = kAuto;
         std::unique_ptr<Store> s;
-        CHECK(Store::open(mem, "b", o, s).is_ok());
+        CHECK(Store::open(fs, "b", o, s).is_ok());
         CHECK(s->compaction_due_at() == kAuto);
-        s->set_max_payload_for_test(150);  // every batch fits; no snapshot does
+        fs.fail_rename_to = "snapshot";  // every snapshot fails before anything durable changed
         int i = 0;
         while (s->log_bytes() < kAuto) commit_step(*s, ++i);
         CHECK(!has_file(mem, "b", "snapshot") && !s->failed());
         const std::uint64_t due = s->compaction_due_at();
         CHECK(due == s->log_bytes() + kAuto);
-        s->set_max_payload_for_test(Journal::kMaxPayloadBytes);
+        fs.fail_rename_to.clear();
         for (;;) {
             commit_step(*s, ++i);
             if (has_file(mem, "b", "snapshot")) break;
@@ -512,24 +514,25 @@ void test_refused_compaction_backs_off() {
     // Off the owner's thread: the runner counts every attempt.
     {
         MemFs mem;
+        FaultFs fs(mem);
         OpenOptions o = manual_opts();
         o.auto_compact_bytes = kAuto;
         std::unique_ptr<Store> s;
-        CHECK(Store::open(mem, "b", o, s).is_ok());
+        CHECK(Store::open(fs, "b", o, s).is_ok());
         std::vector<std::shared_ptr<Compaction>> taken;
         s->set_compaction_runner([&](std::shared_ptr<Compaction> job) {
             taken.push_back(std::move(job));
             return true;
         });
-        s->set_max_payload_for_test(150);
+        fs.fail_rename_to = "snapshot";
         int i = 0;
         while (taken.empty()) commit_step(*s, ++i);
-        const Status refused = taken[0]->run();
-        CHECK(refused.code() == Status::Code::Refused && taken[0]->backs_off());
-        CHECK(s->finish_compaction(taken[0]).code() == Status::Code::Refused);
+        const Status failed = taken[0]->run();
+        CHECK(!failed.is_ok() && taken[0]->backs_off() && !taken[0]->sticky_failure());
+        CHECK(!s->finish_compaction(taken[0]).is_ok() && !s->failed());
         const std::uint64_t due = s->compaction_due_at();
         CHECK(due == s->log_bytes() + kAuto);
-        s->set_max_payload_for_test(Journal::kMaxPayloadBytes);
+        fs.fail_rename_to.clear();
         while (taken.size() == 1) {
             CHECK(s->log_bytes() < due);
             commit_step(*s, ++i);
@@ -554,6 +557,44 @@ void test_refused_compaction_backs_off() {
         CHECK(s->close().is_ok());
     }
     std::printf("  PASS test_refused_compaction_backs_off\n");
+}
+
+// A snapshot past SNA2's reach (the 2 GiB of audit 06 M9, here a test limit of 150 bytes) is built off the loop as
+// Store::compact builds it: streamed, as SNA3, never refused for its size. The next compaction reads that SNA3
+// snapshot as its base, and every open sees what the live store did.
+std::string snapshot_magic(Fs& fs, const std::string& dir) {
+    Bytes snap;
+    if (!fs.read_whole(dir + "/snapshot", snap).is_ok() || snap.size() < 4) return "";
+    return std::string(snap.begin(), snap.begin() + 4);
+}
+
+void test_wide_snapshot_off_the_loop() {
+    MemFs mem;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "w", manual_opts(), s).is_ok());
+    for (int i = 1; i <= 12; ++i) commit_step(*s, i);
+    s->set_max_payload_for_test(150);  // every batch fits; no snapshot fits SNA2
+
+    int i = 12;
+    for (int round = 0; round < 2; ++round) {
+        std::shared_ptr<Compaction> job;
+        CHECK(s->begin_compaction(job).is_ok());
+        const std::uint64_t at = job->seq();
+        commit_step(*s, ++i);  // during the build
+        CHECK(job->run().is_ok());
+        CHECK(job->snapshot_bytes() > 150);
+        commit_step(*s, ++i);
+        CHECK(s->finish_compaction(job).is_ok());
+        CHECK(snapshot_magic(mem, "w") == "SNA3" && snapshot_seq(mem, "w") == at);
+        CHECK(log_seqs(mem, "w") == (std::vector<std::uint64_t>{at + 1, at + 2}));
+        const std::string live = dump(*s);
+        reopen(mem, "w", s, manual_opts());
+        CHECK(dump(*s) == live);
+        s->set_max_payload_for_test(150);
+        commit_step(*s, ++i);
+    }
+    CHECK(s->close().is_ok());
+    std::printf("  PASS test_wide_snapshot_off_the_loop\n");
 }
 
 // ---- functional: a real worker thread over the real filesystem ----
@@ -627,6 +668,7 @@ int main(int argc, char** argv) {
         test_publish_failures();
         test_commit_hands_the_compaction_to_the_runner();
         test_refused_compaction_backs_off();
+        test_wide_snapshot_off_the_loop();
     }
     if (functional) {
         std::printf("Running app_store compaction functional tests:\n");

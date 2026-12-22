@@ -10,7 +10,9 @@
 //   run      (any thread) Reads the snapshot and the log's first B bytes, and replays them into a private Store
 //            object of its own exactly as open does, so it holds the state at S without reading the live store.
 //            Those bytes do not change while the mark stands: the log only grows, and only a compaction replaces it.
-//            It writes the snapshot to snapshot.tmp, renames it to snapshot and syncs the directory: the old log
+//            The base is checked and read as open checks and reads it, SNA2 or SNA3, a piece at a time.
+//            It writes the snapshot to snapshot.tmp a piece at a time as Store::compact does (SNA2, or SNA3 past
+//            SNA2's reach), renames it to snapshot and syncs the directory: the old log
 //            still holds every batch, so open recovers the same records with either snapshot. It then copies the
 //            log's bytes from B to its durable length D (synced, so unchanging) into log.new, synced.
 //   finish   (owner, under the store's lock) Appends the log's bytes from D to its durable length now (the commits
@@ -158,43 +160,32 @@ Status Compaction::build(const std::atomic<bool>* cancel) {
     if (!rb.is_ok()) return rb;
     if (stop_requested(cancel)) return stopped();
 
-    Bytes payload;
-    std::uint16_t min_reader = opts_.manifest.min_reader_major;
-    {
-        // The same steps Store::open takes over the same bytes: the private store holds the live state at seq_.
-        Store shadow(fs_, dir_, opts_, nullptr);
-        if (!base.snapshot_payload.empty()) {
-            Status ds = shadow.decode_snapshot(base.snapshot_payload);
-            if (!ds.is_ok()) return ds;
-            base.snapshot_payload = Bytes{};
-        }
-        shadow.seq_ = base.snapshot_seq;
-        for (auto& b : base.batches) {
-            if (stop_requested(cancel)) return stopped();
-            Status ab = shadow.apply_batch_bytes(b.seq, b.payload, nullptr);
-            if (!ab.is_ok()) return ab;
-            b.payload = Bytes{};
-        }
-        if (shadow.seq_ != seq_) {
-            return Status::failed("compaction of " + dir_ + ": replay ended at seq " + std::to_string(shadow.seq_) +
-                                  ", not the marked seq " + std::to_string(seq_));
-        }
+    // The same steps Store::open takes over the same bytes: the private store holds the live state at seq_. It is
+    // this worker's alone, so it is read without its lock.
+    Store shadow(fs_, dir_, opts_, nullptr);
+    Status ls = shadow.load_snapshot(base);
+    if (!ls.is_ok()) return ls;
+    shadow.seq_ = base.snapshot_seq;
+    for (auto& b : base.batches) {
         if (stop_requested(cancel)) return stopped();
-        payload = shadow.encode_snapshot();
-        for (const auto& [k, v] : shadow.disk_kinds_) {
-            (void)k;
-            min_reader = std::max(min_reader, v.min_reader_major);
-        }
+        Status ab = shadow.apply_batch_bytes(b.seq, b.payload, nullptr);
+        if (!ab.is_ok()) return ab;
+        b.payload = Bytes{};
     }
-    if (payload.size() > max_payload_) {
-        return Status::refused("snapshot payload (" + std::to_string(payload.size()) + " bytes) exceeds limit (" +
-                               std::to_string(max_payload_) + ")");
+    if (shadow.seq_ != seq_) {
+        return Status::failed("compaction of " + dir_ + ": replay ended at seq " + std::to_string(shadow.seq_) +
+                              ", not the marked seq " + std::to_string(seq_));
     }
     if (stop_requested(cancel)) return stopped();
-    Status wt = Journal::write_snapshot_tmp(fs_, dir_, seq_, min_reader, payload);
+    // Streamed as Store::compact writes it (two passes, never held whole), SNA2 or, past SNA2's reach, SNA3: no size
+    // is refused here, so the engine's path compacts a store past 2 GiB as the in-line one does.
+    const Store::SnapshotPlan plan = shadow.plan_snapshot(max_payload_);
+    if (stop_requested(cancel)) return stopped();
+    Status wt = Journal::write_snapshot_tmp(fs_, dir_, seq_, plan.min_reader, plan.payload_bytes, plan.payload_crc,
+                                            plan.wide,
+                                            shadow.snapshot_producer(plan.wide));
     if (!wt.is_ok()) return wt;
-    const std::size_t snapshot_size = payload.size();
-    payload = Bytes{};
+    const std::uint64_t snapshot_size = plan.payload_bytes;
     if (stop_requested(cancel)) return stopped();
 
     // The snapshot at seq_ becomes durable here: the old log still holds every batch, so open recovers the same

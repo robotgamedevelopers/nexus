@@ -153,7 +153,7 @@ public:
     bool abandoned() const;
     Status result() const;
     std::uint64_t snapshot_bytes() const;
-    // The build ended unpublished for a cause of its own (its snapshot refused, or an I/O failure), not because it
+    // The build ended unpublished for a cause of its own (a damaged base, or an I/O failure), not because it
     // was asked to stop: the store waits for the log to grow by auto_compact_bytes before it tries again.
     bool backs_off() const;
     // A directory sync failed after the snapshot was renamed: what is on disk is unknown, and the store fails (sticky).
@@ -317,8 +317,24 @@ private:
 
     Status apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
                              std::vector<WatchEvent>* out_events);
-    Status decode_snapshot(ByteSpan payload);
-    Bytes encode_snapshot() const;
+    // The snapshot payload, written to and read from a Writer/Reader or their streamed forms (snapshot_stream.h);
+    // `wide`: 64-bit counts (SNA3).
+    template <class R>
+    Status read_snapshot_payload(R& r, bool wide);
+    template <class W>
+    void write_snapshot_payload(W& w, bool wide) const;
+    // A recovered snapshot's payload into this store, a piece at a time (open, and a compaction's private copy).
+    Status load_snapshot(Journal::Recovery& rec);
+    // The snapshot of this store's state: its reader major, whether it needs SNA3's 64-bit counts (only when SNA2
+    // cannot hold it), its length and CRC (a first pass), and the producer that writes it (the second).
+    struct SnapshotPlan {
+        std::uint16_t min_reader = 0;
+        bool wide = false;
+        std::uint64_t payload_bytes = 0;
+        std::uint32_t payload_crc = 0;
+    };
+    SnapshotPlan plan_snapshot(std::uint64_t max_payload) const;
+    PieceProducer snapshot_producer(bool wide) const;
     void append_history_unlocked(HistoryEntry entry);
     void trim_history_unlocked();
     void dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,
