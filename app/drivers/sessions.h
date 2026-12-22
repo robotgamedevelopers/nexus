@@ -330,6 +330,15 @@ public:
     // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates).
     bool all_turns_quiet(Harness harness) const;
 
+    // Swap row 3.10 (app/drivers/upgrade_drain.cpp), as v1.0.80's drain (src/server/drain.h): what an upgrade waits
+    // for, and the quiet stop of a driver it need not wait for. upgrade_work names the work a session holds, or is
+    // empty: an open turn, a background agent, or a driver starting, ending or restarting (v1 Supervisor::holdsWork).
+    // stop_idle_for_upgrade stops a live driver whose session holds none as v1's endQuietly does: nothing goes in the
+    // transcript, no cut is owed, the session is not down, and no live mark is left for the next build to read as a
+    // crash; its next prompt starts it again on the same vendor session. A session that holds work is refused.
+    std::string upgrade_work(const std::string& session_id) const;
+    Status stop_idle_for_upgrade(const std::string& session_id);
+
     HarnessUpdaterEngine& updater() { return updater_; }
     const HarnessUpdaterEngine& updater() const { return updater_; }
 

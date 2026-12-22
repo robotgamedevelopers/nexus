@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "interface/interface.h"
 #include "record/record.h"
 
 namespace nexus::core::supervisor {
@@ -16,6 +17,11 @@ namespace {
 
 // A shell that ends is started again at most this often while rescue shows.
 constexpr std::int64_t kShellRestartMs = 1000;
+
+// Swap row 3.10: the longest a queued swap asks a server that refuses its drain as busy, as v1.0.80's handover waited
+// (src/server/handover.h:69, kDrainWaitMs = kDrainMs + 30 s). Past it, or at once when the server says its drain was
+// withdrawn (interface::kDrainWithdrawn), the swap is deferred: given up, nothing cut, the running build kept.
+constexpr std::int64_t kDrainWaitMs = 10 * 60 * 1000 + 30'000;
 
 // How long a control client has to send its request line, and the most clients answered in one frame.
 constexpr int kRequestMs = 200;
@@ -190,16 +196,26 @@ void Daemon::take_queued_swap(std::int64_t now) {
             s = supervisor_.swap(id);
             if (s.ok()) {
                 queued_swap_dispatched_ = true;
+                queue_refused_since_ms_ = -1;
                 return;
             }
         }
         note("queued swap", s);
-        if (s.code != platform::Code::invalid && s.code != platform::Code::not_found &&
-            s.code != platform::Code::exists && s.code != platform::Code::too_long &&
-            !supervisor_.is_shunned(id)) {
+        const bool withdrawn = s.code == platform::Code::busy && s.what.find(interface::kDrainWithdrawn) != std::string::npos;
+        if (s.code == platform::Code::busy && !withdrawn && queue_refused_since_ms_ < 0) queue_refused_since_ms_ = now;
+        const bool waited_out = s.code == platform::Code::busy && queue_refused_since_ms_ >= 0 &&
+                                now - queue_refused_since_ms_ >= kDrainWaitMs;
+        if (withdrawn || waited_out) {
+            note("queued swap deferred, nothing cut",
+                 {s.code, s.os_error, withdrawn ? s.what : "the server refused its drain for " +
+                                                               std::to_string(kDrainWaitMs / 1000) + " s: " + s.what});
+        } else if (s.code != platform::Code::invalid && s.code != platform::Code::not_found &&
+                   s.code != platform::Code::exists && s.code != platform::Code::too_long &&
+                   !supervisor_.is_shunned(id)) {
             queue_retry_ms_ = now + 1000;
             return;
         }
+        queue_refused_since_ms_ = -1;
         queued_swap_dispatched_ = true;
     }
     // Returning to idle after dispatch means the swap has finished. If the

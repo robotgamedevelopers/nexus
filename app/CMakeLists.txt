@@ -459,8 +459,7 @@ if(NEXUS_UNIFIED_ENGINE)
         unset(target)
         # Swap row 3.10 (t-sp-upgrade-keeps): an upgrade stops idle drivers, which start again on the next prompt, and
         # waits only for open turns, as v1.0.80's drain (src/server/drain.h). One test a case, each in its own state
-        # directory under one working directory. rig passes today and proves the harness. WILL_FAIL marks a case v2
-        # does not pass yet, with the reason; each mark goes when the row's product change lands.
+        # directory under one working directory. rig proves the harness: a drain with no driver ever started.
         add_executable(app_engine_upgrade_keeps_test tests/engine_upgrade_keeps_test.cpp)
         target_link_libraries(app_engine_upgrade_keeps_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_upgrade_keeps_test PRIVATE ${app_warnings})
@@ -472,20 +471,6 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(app_engine_upgrade_keeps_${upgrade_case} PROPERTIES LABELS unit TIMEOUT 60)
         endforeach()
         unset(upgrade_case)
-        # Expected to fail until row 3.10's product change: save_handover refuses while any driver process exists
-        # (app/engine/engine.cpp, "live driver still owned by server") and nothing stops an idle driver.
-        set_tests_properties(app_engine_upgrade_keeps_idle PROPERTIES WILL_FAIL TRUE)
-        # Expected to fail until row 3.10: the refusal does not name the open turn, and the idle AI beside it is not
-        # stopped.
-        set_tests_properties(app_engine_upgrade_keeps_open-turn PROPERTIES WILL_FAIL TRUE)
-        # Expected to fail until row 3.10: the engine keeps no drain deadline; it never withdraws a drain.
-        set_tests_properties(app_engine_upgrade_keeps_endless PROPERTIES WILL_FAIL TRUE)
-        # Expected to fail until row 3.10: idle drivers are not stopped, mail is not held while draining, and mail for
-        # an AI with no live driver is never delivered (EngineBusWakeSink answers FailedStart, "driver session offline").
-        set_tests_properties(app_engine_upgrade_keeps_queued-mail PROPERTIES WILL_FAIL TRUE)
-        # Expected to fail until row 3.10: the drain refuses while any driver exists, so it never hands over after the
-        # background agent ends.
-        set_tests_properties(app_engine_upgrade_keeps_background PROPERTIES WILL_FAIL TRUE)
         if(UNIX)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_executable(app_engine_desktop_dual_provider_test tests/engine_desktop_dual_provider_test.cpp)

@@ -26,6 +26,10 @@ enum class MessageKind : std::uint8_t {
     hello = 1, hello_reply, ready, heartbeat, handover, channel, process_request, process_notice, frame_tick, surface, input
 };
 enum class ChannelOp : std::uint8_t { open = 1, data, close };
+// A server's refusal of a drain (the close on "nexus.runtime.drain") whose reason begins with this says the drain was
+// withdrawn: work outlasted the drain's deadline, nothing was cut, and the build serves on (swap row 3.10, as v1.0.80
+// src/server/drain.h). A supervisor gives up the swap that asked rather than ask again.
+inline constexpr char kDrainWithdrawn[] = "drain withdrawn";
 enum class ProcessOp : std::uint8_t { spawn = 1, hold, lend, stop };
 enum class ProcessNoticeOp : std::uint8_t { spawned = 1, held, lent, stopped, exited, failed };
 enum class SurfaceKind : std::uint8_t { iosurface = 1, dma_buf, shm, dxgi };
