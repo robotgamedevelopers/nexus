@@ -226,8 +226,8 @@ int main(int argc, char** argv) {
         return false;
     };
 
-    // The body: until STEPS records, a drain is asked only while some session holds work, so it waits or is
-    // withdrawn and the walk goes on (an idle driver beside the work is stopped in each ask).
+    // The body: until STEPS records, a drain is asked (after the first third) only while some session holds work, so it
+    // waits or is withdrawn and the walk goes on (an idle driver beside the work is stopped in each ask).
     bool handed = false;
     for (std::uint64_t n = 0; n < steps * 8 && trace.size() < steps && !handed; ++n) {
         const std::uint32_t roll = next_rand() % 100;
@@ -251,11 +251,12 @@ int main(int argc, char** argv) {
             if (!mgr->poll_session(s, 0, now).is_ok()) return 1;
             record("agentend", s);
         } else if (roll < 75) {
-            if (clock >= kMaxTime) continue;
+            // The clock runs once the drain may be asked, so its deadline comes within the walk.
+            if (clock >= kMaxTime || trace.size() < steps / 3) continue;
             ++clock;
             record("tick", "");
         } else {
-            if (!any_work()) continue;
+            if (trace.size() < steps / 3 || !any_work()) continue;
             handed = ask(now);
         }
     }

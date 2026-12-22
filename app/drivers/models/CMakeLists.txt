@@ -98,8 +98,12 @@ foreach(seed 1 2 3 4 5)
     app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_${seed} AppUpgradeDrainTrace AppUpgradeDrainTrace.cfg pass
                     WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED ${seed} STEPS 60)
 endforeach()
-foreach(fault waitsonidle nodeadline stopsbusy marksdown)
+foreach(fault waitsonidle nodeadline marksdown)
     app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_${fault} AppUpgradeDrainTrace AppUpgradeDrainTrace.cfg
                     invariant PROPERTY TraceMatches NODEADLOCK
                     WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED 1 STEPS 60 FAULTY ${fault})
 endforeach()
+# A drain that stops working drivers hands over at its first ask, so its walk is short.
+app_drivers_tlc(app_drivers_tlc_upgrade_drain_trace_faulty_stopsbusy AppUpgradeDrainTrace AppUpgradeDrainTrace.cfg
+                invariant PROPERTY TraceMatches NODEADLOCK
+                WALK app_drivers_upgrade_drain_walk DATA AppUpgradeDrainTraceData SEED 1 STEPS 3 FAULTY stopsbusy)
