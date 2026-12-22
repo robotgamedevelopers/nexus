@@ -181,9 +181,10 @@ if(NEXUS_CUTOVER_TESTS)
         add_test(NAME cutover_${t} COMMAND nexus_cutover_e2e --test ${t})
         set_tests_properties(cutover_${t} PROPERTIES TIMEOUT 45)
     endforeach()
-    # T1 on every pull request: the wire, the blob and five live Starlark edits each seen within 5 s, with the round
-    # trip printed but not held to its 100 ms budget, which failed loaded pull-request runners for changes that never
-    # touched it. cutover_t1_rtt, labelled nightly, holds the budget: the nightly's v2-nightly-tier runs it.
+    # T1 on every pull request: the wire, the blob and five live Starlark edits, each seen in exactly one iteration of
+    # the client's loop (a count: a poll, sleep or wait added to the path takes more; a planted one must), with the
+    # round trip printed but not held to its 100 ms budget, which failed loaded pull-request runners for changes that
+    # never touched it. cutover_t1_rtt, labelled nightly, holds the budget: the nightly's v2-nightly-tier runs it.
     add_test(NAME cutover_t1 COMMAND nexus_cutover_e2e --test t1 --no-rtt-budget)
     set_tests_properties(cutover_t1 PROPERTIES TIMEOUT 45)
     add_test(NAME cutover_t1_rtt COMMAND nexus_cutover_e2e --test t1)

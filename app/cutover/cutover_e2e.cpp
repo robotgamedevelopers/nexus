@@ -837,19 +837,26 @@ T1Receipt run_t1_client_against_transport(
     //    costs more than the whole budget (137 ms, 136 ms and 341 ms on 2026-12-22, each with nothing wrong in the
     //    change under test). So the edit is made five times, each with a banner of its own, and the fastest must be
     //    inside the budget: a real regression slows every attempt, and a busy runner does not slow all five. Every
-    //    attempt must still be seen within 5 s, as the waits beside it. The last edit leaves the banner the rest of this test expects.
-    constexpr int kLiveEdits = 5;
-    double best_rtt_ms = 0.0;
-    std::string all_rtt_ms;
-    for (int edit = 0; edit < kLiveEdits; ++edit) {
-        const std::string banner = edit + 1 == kLiveEdits ? std::string("allow:ssh=v2-cutover-live")
-                                                          : "allow:ssh=v2-cutover-try" + std::to_string(edit);
+    //    attempt must still be seen within 5 s, as the waits beside it. The last edit leaves the banner the rest of
+    //    this test expects.
+    //
+    //    The count (--no-rtt-budget, the per-commit cutover_t1, where the peer is this process): each edit is seen in
+    //    exactly ONE iteration of the loop below (peer pump, transport pump, window tick). Measured so on idle and on
+    //    loaded runners alike (2026-12-22): the 3-5 ms an edit takes is the server's reload of its Starlark modules and
+    //    their self-tests, and the 107-162 ms seen on CI was CPU contention, not more iterations. A poll, a sleep, a
+    //    deferral or an extra round trip added to the path takes a second iteration (each iteration ends in a 250 us
+    //    sleep), which is what the clock was really guarding; the count catches it on any runner. Reversed first: one
+    //    planted edit whose first iteration skips the peer's pump (an added wait on the path) must take more than one.
+    const bool count_iterations = !g_hold_t1_rtt_budget;
+    auto live_edit = [&](const std::string& banner, bool plant_wait, int& iterations) -> double {
         const std::string next_policy = "def policy_banner():\n    return \"" + banner + "\"\n";
         const double t0 = steady_ms_precise();
         CUTOVER_CHECK(win.send_command("policy.reload", str_bytes(next_policy)).is_ok());
         bool edit_seen = false;
+        iterations = 0;
         while (steady_ms_precise() - t0 < 5000.0) {
-            pump_peer();
+            ++iterations;
+            if (!(plant_wait && iterations == 1)) pump_peer();
             (void)transport.pump();
             CUTOVER_CHECK(win.tick().is_ok());
             const auto pol = win.get("policy", "banner");
@@ -859,19 +866,44 @@ T1Receipt run_t1_client_against_transport(
             }
             std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
-        const double rtt_ms = steady_ms_precise() - t0;
-        CUTOVER_CHECK_MSG(edit_seen, "live Starlark edit " + std::to_string(edit) + " was not seen within 5000 ms");
+        CUTOVER_CHECK_MSG(edit_seen, "live Starlark edit '" + banner + "' was not seen within 5000 ms");
+        return steady_ms_precise() - t0;
+    };
+    if (count_iterations) {
+        int planted_iterations = 0;
+        (void)live_edit("allow:ssh=v2-cutover-planted-wait", true, planted_iterations);
+        std::printf("T1 planted wait: the edit took %d loop iterations (must be more than 1)\n", planted_iterations);
+        CUTOVER_CHECK_MSG(planted_iterations > 1,
+                          "a live edit with a planted wait on its path still took one loop iteration: the iteration "
+                          "count no longer sees an added wait, so it holds nothing");
+    }
+    constexpr int kLiveEdits = 5;
+    double best_rtt_ms = 0.0;
+    std::string all_rtt_ms;
+    std::string all_iterations;
+    for (int edit = 0; edit < kLiveEdits; ++edit) {
+        const std::string banner = edit + 1 == kLiveEdits ? std::string("allow:ssh=v2-cutover-live")
+                                                          : "allow:ssh=v2-cutover-try" + std::to_string(edit);
+        int iterations = 0;
+        const double rtt_ms = live_edit(banner, false, iterations);
         if (edit == 0 || rtt_ms < best_rtt_ms) best_rtt_ms = rtt_ms;
         all_rtt_ms += (edit == 0 ? "" : ", ") + std::to_string(rtt_ms);
+        all_iterations += (edit == 0 ? "" : ", ") + std::to_string(iterations);
+        if (count_iterations) {
+            CUTOVER_CHECK_MSG(iterations == 1, "live Starlark edit " + std::to_string(edit) + " took " +
+                                                   std::to_string(iterations) +
+                                                   " loop iterations, not one: something on the edit's path now "
+                                                   "polls, sleeps, defers or waits for another round trip");
+        }
     }
     const auto pol_final = win.get("policy", "banner");
     CUTOVER_CHECK(pol_final.has_value() &&
                   bytes_str(pol_final->value).find("allow:ssh=v2-cutover-live") != std::string::npos);
     receipt.starlark_rtt_ms = best_rtt_ms;
     if (!g_hold_t1_rtt_budget) {
-        std::printf("T1 live Starlark edit RTT (not held to the 100 ms budget here; cutover_t1_rtt holds it): best "
-                    "%.2f ms of %d (ms): %s\n",
-                    best_rtt_ms, kLiveEdits, all_rtt_ms.c_str());
+        std::printf("T1 live Starlark edit: loop iterations per edit %s (each must be 1); RTT not held to the 100 ms "
+                    "budget here (cutover_t1_rtt holds it): best %.2f ms of %d (ms): %s\n",
+                    all_iterations.c_str(), best_rtt_ms, kLiveEdits, all_rtt_ms.c_str());
     }
     CUTOVER_CHECK_MSG(!g_hold_t1_rtt_budget || receipt.starlark_rtt_ms < 100.0,
                       "Starlark live edit RTT exceeded 100ms in all " + std::to_string(kLiveEdits) +
