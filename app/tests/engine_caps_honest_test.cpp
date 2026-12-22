@@ -142,7 +142,7 @@ void check_bus_send(engine::UnifiedServerEngine& eng) {
 
 void check_reserve_claim(engine::UnifiedServerEngine& eng) {
     std::string out;
-    // One entry per seat however many claims: the ledger (32 entries per AI) never fills with stale claims.
+    // One entry per seat however many claims: the ledger never fills with stale claims.
     for (int i = 0; i < 40; ++i) {
         const std::string args = R"({"seat":"emma","card_id":"c)" + std::to_string(i) + R"("})";
         const bool ok = call(eng, "emma", false, "jobs_reserve_claim", args, out);
@@ -162,24 +162,23 @@ void check_reserve_claim(engine::UnifiedServerEngine& eng) {
     CHECK(out.find("\"emma\"") == std::string::npos);
 
     // A ledger that refuses the declaration is the claim's answer: no claim is recorded, and the AI's own
-    // declarations are never taken by a sprint release, even one worded exactly as a claim is.
+    // declarations are never taken by a sprint release, even one worded exactly as a claim is. The ledger refuses
+    // an entry whose words are over its 200 bytes; a card id that long makes one.
     nexus::app::jobs::OwnedEntry mine;
     CHECK_OK(eng.owned_ledger().declare("emma", "sprint card c-mine", "", "sprint release", mine));
     CHECK(mine.origin.empty());
-    for (int i = 1; i < 32; ++i) {
-        nexus::app::jobs::OwnedEntry e;
-        CHECK_OK(eng.owned_ledger().declare("emma", "build " + std::to_string(i), "", "kill it", e));
-    }
-    const bool claimed = call(eng, "emma", false, "jobs_reserve_claim", R"({"seat":"emma","card_id":"c-full"})", out);
-    if (claimed) std::fprintf(stderr, "claim reported with a full ledger: %s\n", out.c_str());
+    const std::string long_card(200, 'x');
+    const bool claimed = call(eng, "emma", false, "jobs_reserve_claim",
+                              R"({"seat":"emma","card_id":")" + long_card + R"("})", out);
+    if (claimed) std::fprintf(stderr, "claim reported when the ledger refused it: %s\n", out.c_str());
     CHECK(!claimed);
     CHECK(out.rfind("reservation claim failed: ", 0) == 0);
-    CHECK(out.find("maximum 32") != std::string::npos);
+    CHECK(out.find("invalid what") != std::string::npos);
     CHECK(call(eng, "emma", false, "jobs_active_reserves", "{}", out));
-    CHECK(out.find("c-full") == std::string::npos);
-    CHECK(eng.owned_ledger().list("emma").size() == 32u);
+    CHECK(out.find(long_card) == std::string::npos);
+    CHECK(eng.owned_ledger().list("emma").size() == 1u);
     CHECK(call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma"})", out));
-    CHECK(eng.owned_ledger().list("emma").size() == 32u);
+    CHECK(eng.owned_ledger().list("emma").size() == 1u);
     for (const auto& e : eng.owned_ledger().list("emma")) {
         if (e.id == mine.id) CHECK(e.what == "sprint card c-mine");
     }
@@ -332,27 +331,37 @@ void check_run_tick_goes_on_after_refusals(const std::string& dir, FixedClock& c
     CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
                           R"(["add",{"stream":"s1","card":"c2","paths":["docs/"],"done_when":["ctest"]}])")));
 
-    // emma's ledger is full, so her claim is refused; stella has left the bus while her sprint row is still
-    // online, so her DEAL is refused.
-    for (int i = 0; i < 32; ++i) {
-        nexus::app::jobs::OwnedEntry e;
-        CHECK_OK(eng.owned_ledger().declare("emma", "build " + std::to_string(i), "", "kill it", e));
-    }
+    // stella has left the bus while her sprint row is still online, so her DEAL is refused.
     CHECK(eng.bus().remove_ai("stella").ok);
 
+    // First tick: c1 goes to emma (least loaded, then by name) and is dealt; c2 goes to stella, whose DEAL the bus
+    // refuses. The tick finishes and names the refusal.
     const std::string tick = rpc_starlark(eng, "rowan", "scripts/sprint/run.star", "run_tick", "[1000]");
     if (tick.rfind("{\"ok\":true", 0) != 0) std::fprintf(stderr, "run_tick: %s\n", tick.c_str());
     CHECK(tick.rfind("{\"ok\":true", 0) == 0);
-    CHECK(tick.find("\"dealt_work\":[]") != std::string::npos);
-    CHECK(tick.find("\"step\":\"claim\"") != std::string::npos);
-    CHECK(tick.find("reservation claim failed: ") != std::string::npos);
     CHECK(tick.find("\"step\":\"deal\"") != std::string::npos);
     CHECK(tick.find("bus send refused: ") != std::string::npos);
-    CHECK(tick.find("\"seat\":\"emma\"") != std::string::npos);
     CHECK(tick.find("\"seat\":\"stella\"") != std::string::npos);
-    // Nothing reached the bus, and emma holds no claim.
-    CHECK(messages_with_subject(eng, "DEAL") == 0u);
-    CHECK(sprint_claims(eng, "emma") == 0u);
+    CHECK(messages_with_subject(eng, "DEAL") == 1u);
+    CHECK(sprint_claims(eng, "emma") == 1u);
+    CHECK(sprint_claims(eng, "stella") == 1u);
+
+    // Second tick, with a card for emma whose claim the host refuses (the reserve capability switched off in the
+    // host's policy): recorded as a claim refusal, nothing sent, and the tick still finishes.
+    CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
+                          R"(["add",{"stream":"s1","card":"c3","paths":["scripts/"],"done_when":["ctest"]}])")));
+    auto policy = eng.starlark_caps().policy();
+    policy.job_request = false;
+    eng.starlark_caps().set_policy(policy);
+    const std::string tick2 = rpc_starlark(eng, "rowan", "scripts/sprint/run.star", "run_tick", "[2000]");
+    policy.job_request = true;
+    eng.starlark_caps().set_policy(policy);
+    if (tick2.rfind("{\"ok\":true", 0) != 0) std::fprintf(stderr, "run_tick 2: %s\n", tick2.c_str());
+    CHECK(tick2.rfind("{\"ok\":true", 0) == 0);
+    CHECK(tick2.find("\"step\":\"claim\"") != std::string::npos);
+    CHECK(tick2.find("jobs_reserve_claim") != std::string::npos);
+    CHECK(tick2.find("\"dealt_work\":[]") != std::string::npos);
+    CHECK(messages_with_subject(eng, "DEAL") == 1u);
 }
 
 }  // namespace
