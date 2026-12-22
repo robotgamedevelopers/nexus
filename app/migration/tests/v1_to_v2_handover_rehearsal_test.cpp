@@ -46,6 +46,8 @@ using namespace nexus::app::migration;
 
 namespace {
 
+#if defined(NEXUS_MIGRATION_TEST_SEAM) && NEXUS_MIGRATION_TEST_SEAM
+// Used only by the functional rehearsal, which only the test-seam build carries.
 // t-sp-later-vault: the handover stages the vault with every seat key wrapped under the server's wrapping key, kept
 // in wrap_dir (never inside v2_root), and a vault opened without that key reads none of them.
 void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wrap_dir) {
@@ -69,6 +71,7 @@ void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wra
     nexus::app::vault::PqIdentity id;
     CHECK(!bare.load_local_identity("server", id).ok());
 }
+#endif  // NEXUS_MIGRATION_TEST_SEAM
 
 
 struct ScopedTempDir {
