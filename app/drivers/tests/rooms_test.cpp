@@ -126,8 +126,8 @@ work directory, whatever folder you start in: that folder is only the harness's 
 )";
 // json.dumps({"useG1Credits": True, "permissions": {"deny": [...], "ask": ["mcp(*)"]}}) + "\n"
 const std::string kV1AgySettings =
-    R"({"useG1Credits": true, "permissions": {"deny": ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", )"
-    R"("execute_url(*)"], "ask": ["mcp(*)"]}})"
+    R"j({"useG1Credits": true, "permissions": {"deny": ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", )j"
+    R"j("execute_url(*)"], "ask": ["mcp(*)"]}})j"
     "\n";
 
 std::string v1_project_lines(const std::string& project) {
