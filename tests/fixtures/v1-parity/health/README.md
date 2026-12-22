@@ -1,7 +1,8 @@
 # v1 parity fixture: nexus_health and nexus_version (card v2w-fix-health)
 
 v1's behaviour for the two status tools, as data: what the driver and server know -> the exact text the AI reads.
-v1 is main at `01058c7a`; every line number below is at that commit. All names, ids, versions and numbers are invented.
+v1 is release v1.0.80 (`6f6b54693`). Every line number below is at main `01058c7a` (v1.0.73), where the fixture was
+first written; the cited code gives the same answers at v1.0.80. All names, ids, versions and numbers are invented.
 
 The acceptance test that drives v2 with these files is `tests/behaviour/v1-parity/health/`.
 
@@ -71,7 +72,7 @@ surface before any tool (`app/broker/mcp_server.cpp` `has_caller_spoof_key`), wh
 ```sh
 mkdir -p /tmp/v1-main && for f in drivers/rpc/nexus_rpc/health.py drivers/rpc/nexus_rpc/spawn_slots.py \
     drivers/rpc/nexus_rpc/tools.json tests/driver/health_cases.json tests/driver/slots_cases.json; do
-    git show 01058c7a:$f > /tmp/v1-main/$(basename $f); done
+    git show v1.0.80:$f > /tmp/v1-main/$(basename $f); done
 python3 -I tests/fixtures/v1-parity/health/gen_v1_health_fixture.py /tmp/v1-main tests/fixtures/v1-parity/health
 ```
 
