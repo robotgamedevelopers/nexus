@@ -381,13 +381,12 @@ struct Walk {
             for (const auto& m : bs.messages) {
                 if (m.id != mail_ids[k]) continue;
                 tried = m.turn != 0;
-                switch (m.stage) {
-                case bus::MessageStage::Queued: stage = "queued"; break;
-                case bus::MessageStage::Held: stage = "held"; break;
-                case bus::MessageStage::WakeFailed: stage = "wake_failed"; break;
-                case bus::MessageStage::Delivered: stage = "delivered"; break;
-                default: stage = "stage-" + std::to_string(static_cast<int>(m.stage)); break;
-                }
+                // The model's four stages; any other (TakenPending, Unknown, Returned, ...) is written by its number.
+                if (m.stage == bus::MessageStage::Queued) stage = "queued";
+                else if (m.stage == bus::MessageStage::Held) stage = "held";
+                else if (m.stage == bus::MessageStage::WakeFailed) stage = "wake_failed";
+                else if (m.stage == bus::MessageStage::Delivered) stage = "delivered";
+                else stage = "stage-" + std::to_string(static_cast<int>(m.stage));
             }
             st.stage.push_back(stage);
             st.tried.push_back(tried);
