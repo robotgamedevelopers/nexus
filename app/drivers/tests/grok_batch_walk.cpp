@@ -19,7 +19,8 @@
 // restart keeps nothing); clear-reason (the driver before turn_end: a failed turn or an ended host told "conversation
 // cleared"); no-sweep (a restore leaves the old driver's children running); malformed (the child session/new the
 // harness refuses for its params, 2026-12-14); cancel-unstarted (a cancel's refill promotes a task but no child is
-// started for it).
+// started for it); finish-any-stop (the runner before 2026-12-17, v1 a82f511e5, which finished a task whose child's turn
+// Grok cancelled).
 
 #include "grok_batch.h"
 
@@ -64,6 +65,7 @@ std::string why_of(const BatchTask& t) {
     if (t.state != TaskState::Refused && t.state != TaskState::Cancelled) return "";
     const std::string& r = t.reason;
     if (r == "missing or empty prompt") return "invalid";
+    if (r.rfind("worker failed: " + std::string(kWorkerStopped) + ":", 0) == 0) return "stopped";
     if (r.rfind("worker failed:", 0) == 0) return r.find("Invalid params") != std::string::npos ? "params" : "failed";
     if (r.rfind("lost:", 0) == 0) return "lost";
     if (r.rfind("its Grok host ended:", 0) == 0 || r == kHostEnded) return "host";
@@ -199,7 +201,8 @@ private:
         }
         std::vector<Choice> c = {{"read", {""}, 0.6},      {"crash", {""}, 0.25},     {"submit", fresh, 3.0},
                                  {"bad", fresh, 0.3},      {"again", again, 0.3},     {"wait", running, 1.0},
-                                 {"finish", live_run, 3.0}, {"refuse", live_run, 0.7}, {"cancel", cancellable, 0.5}};
+                                 {"finish", live_run, 3.0}, {"refuse", live_run, 0.7}, {"stopped", live_run, 0.7},
+                                 {"cancel", cancellable, 0.5}};
         for (const char* e : {"stop", "driver", "error", "host", "cleared"}) c.push_back({"end", {e}, 0.12});
         std::vector<Choice> out;
         for (auto& x : c) {
@@ -285,6 +288,16 @@ private:
         } else if (op == "refuse") {
             host_->live.erase(a);
             runner_->worker_failed(a, faulty_ == "malformed" ? kParams : kFailed);
+        } else if (op == "stopped") {
+            // The child's turn ended "cancelled" (Grok cancels it over a refused call): GrokWorkerSession fails the
+            // task with stopped_reason. finish-any-stop: the runner before 2026-12-17, which took its text as the result.
+            host_->live.erase(a);
+            const std::string said = "First I'll read the sources for " + a + ".";
+            if (faulty_ == "finish-any-stop") {
+                runner_->worker_finished(a, said);
+            } else {
+                runner_->worker_failed(a, stopped_reason("cancelled", 0, {"nexus_project__project_shell"}, said));
+            }
         } else if (op == "cancel") {
             JsonValue::Object o;
             o["action"] = "cancel";
@@ -363,7 +376,7 @@ int main(int argc, char** argv) {
     const std::string out = argv[3];
     std::string faulty;
     static const std::set<std::string> kFaults = {"no-persist", "clear-reason", "no-sweep", "malformed",
-                                                  "cancel-unstarted"};
+                                                  "cancel-unstarted", "finish-any-stop"};
     for (int i = 4; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg.rfind("--faulty-", 0) == 0 && kFaults.count(arg.substr(9))) {

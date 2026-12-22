@@ -949,6 +949,80 @@ JsonValue grok_permission_outcome(const JsonValue& params, std::string_view sess
     return JsonValue(std::move(out));
 }
 
+std::optional<std::string> refused_tool(const JsonValue& params, const JsonValue& outcome) {
+    static const JsonValue kEmpty = JsonValue::object();
+    const auto chosen = outcome.get_str("optionId");
+    if (outcome.get_str("outcome") == std::optional<std::string>("selected") && chosen) {
+        if (const JsonValue* options = params.get("options"); options && options->is_array()) {
+            for (const JsonValue& o : *options->as_array()) {
+                if (o.get_str("optionId") == chosen) {
+                    if (o.get_str("kind") == std::optional<std::string>("allow_once")) return std::nullopt;
+                    break;
+                }
+            }
+        }
+    }
+    const JsonValue* call = params.get("toolCall");
+    if (!call || !call->is_object()) call = &kEmpty;
+    const JsonValue* raw = call->get("rawInput");
+    if (!raw || !raw->is_object()) raw = &kEmpty;
+    const JsonValue* meta = call->get("_meta");
+    const JsonValue* tool = (meta && meta->is_object()) ? meta->get("x.ai/tool") : nullptr;
+    if (!tool || !tool->is_object()) tool = &kEmpty;
+    std::string name;
+    for (const auto& candidate : {raw->get_str("tool_name"), call->get_str("name"), tool->get_str("name"),
+                                  call->get_str("title")}) {
+        if (candidate && !candidate->empty()) {
+            name = *candidate;
+            break;
+        }
+    }
+    if (name.empty()) name = "an unnamed tool";
+    // Runs of white space as one space, cut at 120 bytes on a character boundary.
+    std::string out;
+    bool space = false;
+    for (char c : name) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
+            if (!space) out += ' ';
+            space = true;
+        } else {
+            out += c;
+            space = false;
+        }
+    }
+    if (out.size() > 120) {
+        std::size_t cut = 120;
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) --cut;
+        out.resize(cut);
+    }
+    return out;
+}
+
+std::string stopped_reason(std::string_view stop, unsigned ran, const std::vector<std::string>& refused,
+                           std::string_view said) {
+    std::string out = std::string(kWorkerStopped) + ": " + (stop.empty() ? std::string("no stopReason")
+                                                                          : std::string(stop)) +
+                      " after " + std::to_string(ran) + " tool call(s) ran";
+    if (!refused.empty()) {
+        out += "; nexus refused ";
+        std::vector<std::string> seen;
+        for (const auto& r : refused) {
+            if (std::find(seen.begin(), seen.end(), r) != seen.end()) continue;
+            if (!seen.empty()) out += ", ";
+            out += r;
+            seen.push_back(r);
+        }
+    }
+    if (!said.empty()) {
+        // Its last 300 bytes, from a character boundary.
+        std::size_t from = said.size() > 300 ? said.size() - 300 : 0;
+        while (from < said.size() && (static_cast<unsigned char>(said[from]) & 0xC0) == 0x80) ++from;
+        out += "; its last words: ";
+        out += said.substr(from);
+    }
+    return out;
+}
+
 GrokWorkerSession::GrokWorkerSession(std::string room, std::optional<McpCommand> mcp,
                                      std::set<std::string> served_tools, std::string model, std::string prompt)
     : room_(std::move(room)), mcp_(std::move(mcp)), served_tools_(std::move(served_tools)),
@@ -1038,9 +1112,16 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
                 write_out.push_back(request("session/prompt", JsonValue(std::move(p))));
                 return none;
             }
-            case Phase::Prompt:
+            case Phase::Prompt: {
                 phase_ = Phase::Done;
+                // Only a turn Grok ended itself is the task's result: one it cancelled (over a refused call) is
+                // refused with what ended it, never "finished" with the worker's opening plan (v1 a82f511e5).
+                const auto stop = result->get_str("stopReason");
+                if (stop != std::optional<std::string>("end_turn")) {
+                    return {Event::Kind::Failed, stopped_reason(stop.value_or(""), ran_, refused_, strip(chunks_))};
+                }
                 return {Event::Kind::Finished, strip(chunks_)};
+            }
             case Phase::Done:
                 return none;
         }
@@ -1052,6 +1133,7 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
     if (method == std::optional<std::string>("session/request_permission") && id && !id->is_null()) {
         JsonValue::Object result;
         result["outcome"] = grok_permission_outcome(*params, sid_, served_tools_);
+        if (auto refused = refused_tool(*params, result["outcome"])) refused_.push_back(std::move(*refused));
         JsonValue::Object o;
         o["jsonrpc"] = "2.0";
         o["id"] = *id;
@@ -1073,6 +1155,9 @@ GrokWorkerSession::Event GrokWorkerSession::feed(std::string_view line, std::vec
             if (title.empty()) title = update->get_str("name").value_or("");
             if (title.empty()) title = "tool call";
             return {Event::Kind::Waiting, "running " + title};
+        } else if (kind == std::optional<std::string>("tool_call_update") &&
+                   update->get_str("status") == std::optional<std::string>("completed")) {
+            ++ran_;
         }
     }
     return none;

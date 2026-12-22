@@ -63,6 +63,10 @@ inline constexpr std::string_view kHostEnded = "the Grok host ended at the turn'
 inline constexpr std::string_view kConversationCleared = "conversation cleared";
 inline constexpr std::string_view kCancelledByParent = "cancelled by parent";
 inline constexpr std::string_view kWorkerExited = "grok worker exited before answering";
+// A worker's turn is its task's result only when Grok ended it itself (stopReason end_turn). Any other stop (Grok
+// cancels a worker's whole turn over one refused call) refuses the task with this and what ended it (v1 a82f511e5,
+// grok_batch.WORKER_STOPPED; models/GrokChildBatch.tla ChildEnd).
+inline constexpr std::string_view kWorkerStopped = "grok worker stopped";
 
 // The agent profile a worker runs with, under the account's home (v1 grok_account.WORKER).
 inline constexpr std::string_view kWorkerProfile = ".grok/agents/nexus-worker.md";
@@ -233,6 +237,15 @@ JsonValue acp_session_params(std::string_view cwd, const McpCommand* mcp);
 JsonValue grok_permission_outcome(const JsonValue& params, std::string_view session,
                                   const std::set<std::string>& served_tools);
 
+// The name of the call a permission outcome refused (use_tool's tool_name, else the tool's), nullopt if it was allowed
+// (v1 grok_batch.refused_tool).
+std::optional<std::string> refused_tool(const JsonValue& params, const JsonValue& outcome);
+
+// Why a worker whose turn Grok ended other than end_turn is refused: the stop ("" when Grok gave none), the tool calls
+// it ran, those nexus refused it, and its last words (v1 grok_batch.stopped_reason).
+std::string stopped_reason(std::string_view stop, unsigned ran, const std::vector<std::string>& refused,
+                           std::string_view said);
+
 class GrokWorkerSession {
 public:
     enum class Phase { Init, SessionNew, Model, Prompt, Done };
@@ -264,6 +277,8 @@ private:
     std::uint64_t awaiting_ = 0;
     Phase phase_ = Phase::Init;
     std::string chunks_;
+    unsigned ran_ = 0;                  // the tool calls the worker ran to completion
+    std::vector<std::string> refused_;  // the calls the permission check refused it, by name
 };
 
 // The worker's launch: the parent's Grok launch spec with its agent profile swapped for the worker's.

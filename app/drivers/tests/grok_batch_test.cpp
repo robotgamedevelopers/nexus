@@ -621,6 +621,138 @@ void test_permission_only_served_tools_on_own_session() {
     CHECK(grok_permission_outcome(task, "w-1", tools).get_str("optionId") == std::optional<std::string>("n"));
 }
 
+// v1 a82f511e5 (test_grok_worker_turn.py): a worker's turn is its task's result only when Grok ended it itself,
+// stopReason end_turn. On 2026-12-17 56 of 66 tasks were "finished" with only the worker's opening plan: each
+// worker's first call was refused and Grok cancelled its whole turn. A scripted worker, line by line.
+struct WorkerTurn {
+    GrokWorkerSession session{"/h/room", std::nullopt, {"project_shell"}, "", "do the work"};
+    std::vector<std::string> written;
+    GrokWorkerSession::Event last;
+    WorkerTurn() {
+        (void)session.begin();
+        feed(R"({"jsonrpc":"2.0","id":1,"result":{}})");
+        feed(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"child-1"}})");
+    }
+    void feed(const std::string& line) {
+        const auto ev = session.feed(line, written);
+        if (ev.kind != GrokWorkerSession::Event::Kind::None) last = ev;
+    }
+    void say(const std::string& text) {
+        feed(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"child-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":")" +
+             text + R"("}}}})");
+    }
+    void call(const std::string& id, const std::string& tool, const std::string& status = "completed") {
+        feed(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"child-1","update":{"sessionUpdate":"tool_call","toolCallId":")" +
+             id + R"(","_meta":{"x.ai/tool":{"name":")" + tool + R"("}}}}})");
+        feed(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"child-1","update":{"sessionUpdate":"tool_call_update","toolCallId":")" +
+             id + R"(","status":")" + status + R"("}}})");
+    }
+    void ask(const std::string& tool_name) {
+        feed(R"({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"child-1","options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject-once","kind":"reject_once"}],"toolCall":{"toolCallId":"p1","rawInput":{"variant":"UseTool","tool_name":")" +
+             tool_name + R"(","tool_input":{}},"_meta":{"x.ai/tool":{"name":"use_tool"}}}}})");
+    }
+    // The prompt's answer: id 3 (initialize 1, session/new 2, no model to set), with `stop` ("" for none).
+    GrokWorkerSession::Event end(const std::string& stop) {
+        const std::string result = stop.empty() ? "{}" : R"({"stopReason":")" + stop + R"("})";
+        feed(R"({"jsonrpc":"2.0","id":3,"result":)" + result + "}");
+        return last;
+    }
+};
+
+void test_worker_turn_is_a_result_only_on_end_turn() {
+    using Kind = GrokWorkerSession::Event::Kind;
+    {
+        WorkerTurn w;
+        w.say("Reading. ");
+        w.call("c1", "search_tool");
+        w.call("c2", "use_tool");
+        w.say("Done: wrote the shard.");
+        const auto ev = w.end("end_turn");
+        CHECK(ev.kind == Kind::Finished && ev.text == "Reading. Done: wrote the shard.");
+    }
+    {
+        // "Reply with exactly OK" needs no tool: end_turn with nothing run is a result.
+        WorkerTurn w;
+        w.say("OK");
+        const auto ev = w.end("end_turn");
+        CHECK(ev.kind == Kind::Finished && ev.text == "OK");
+    }
+    {
+        // 2026-12-17: the plan, search_tool, a use_tool call nexus refused, and Grok cancels the worker's turn.
+        WorkerTurn w;
+        w.say("First I need the project_shell tool schema.");
+        w.call("c1", "search_tool");
+        w.ask("tasks__list");
+        const auto ev = w.end("cancelled");
+        CHECK(ev.kind == Kind::Failed);
+        CHECK(ev.text.rfind("grok worker stopped: cancelled after 1 tool call(s) ran", 0) == 0);
+        CHECK(has(ev.text, "nexus refused tasks__list"));
+        CHECK(has(ev.text, "project_shell tool schema"));
+        bool rejected = false;
+        for (const auto& line : w.written) rejected = rejected || has(line, R"("optionId":"reject-once")");
+        CHECK(rejected);
+    }
+    for (const char* stop : {"max_turn_requests", "refusal", ""}) {
+        WorkerTurn w;
+        w.say("partial");
+        const auto ev = w.end(stop);
+        CHECK(ev.kind == Kind::Failed && has(ev.text, kWorkerStopped));
+        CHECK(has(ev.text, std::string(*stop ? stop : "no stopReason") + " after 0 tool call(s) ran"));
+    }
+    {
+        // A call that did not complete is not counted; an allowed call is not named as refused.
+        WorkerTurn w;
+        w.ask("nexus_project__project_shell");
+        w.call("c1", "use_tool", "failed");
+        const auto ev = w.end("cancelled");
+        CHECK(ev.kind == Kind::Failed && has(ev.text, "after 0 tool call(s) ran") && !has(ev.text, "nexus refused"));
+    }
+}
+
+void test_refused_tool_and_stopped_reason() {
+    auto ask = [](const std::string& tool) {
+        return parse(R"({"sessionId":"child-1","options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject-once","kind":"reject_once"}],"toolCall":{"rawInput":{"variant":"UseTool","tool_name":")" +
+                     tool + R"("},"_meta":{"x.ai/tool":{"name":"use_tool"}}}})");
+    };
+    const std::set<std::string> served = {"project_shell"};
+    const JsonValue foreign = ask("tasks__list");
+    CHECK(refused_tool(foreign, grok_permission_outcome(foreign, "child-1", served)) ==
+          std::optional<std::string>("tasks__list"));
+    const JsonValue unserved = ask("nexus_project__nexus_board");
+    CHECK(refused_tool(unserved, grok_permission_outcome(unserved, "child-1", served)) ==
+          std::optional<std::string>("nexus_project__nexus_board"));
+    const JsonValue ok = ask("nexus_project__project_shell");
+    CHECK(!refused_tool(ok, grok_permission_outcome(ok, "child-1", served)).has_value());
+    // A cancelled outcome (no option to choose) is a refusal; a call with no name is named so.
+    CHECK(refused_tool(parse(R"({"toolCall":{}})"), parse(R"({"outcome":"cancelled"})")) ==
+          std::optional<std::string>("an unnamed tool"));
+    CHECK(refused_tool(parse(R"({"toolCall":{"title":"a\t\tb"}})"), parse(R"({"outcome":"cancelled"})")) ==
+          std::optional<std::string>("a b"));
+    CHECK(refused_tool(parse(R"({"toolCall":{"name":")" + std::string(200, 'x') + R"("}})"),
+                       parse(R"({"outcome":"cancelled"})"))->size() == 120);
+
+    CHECK(stopped_reason("cancelled", 2, {"a", "b", "a"}, "") == "grok worker stopped: cancelled after 2 tool call(s) "
+                                                                 "ran; nexus refused a, b");
+    CHECK(stopped_reason("", 0, {}, "hi") == "grok worker stopped: no stopReason after 0 tool call(s) ran; its last "
+                                              "words: hi");
+    const std::string long_words = std::string(400, 'w') + "END";
+    const std::string why = stopped_reason("cancelled", 0, {}, long_words);
+    CHECK(has(why, "END") && why.size() == std::string("grok worker stopped: cancelled after 0 tool call(s) ran; its "
+                                                       "last words: ").size() + 300);
+}
+
+void test_runner_refuses_a_stopped_worker_with_its_reason() {
+    FakeHost host;
+    FakeClock c;
+    GrokBatchRunner runner(2, &host, c.fn());
+    (void)runner.handle_tool(parse(R"({"action":"submit","tasks":[{"id":"a","prompt":"x"}]})"));
+    runner.worker_failed("a", stopped_reason("cancelled", 0, {"nexus_project__project_shell"}, "First I'll read."));
+    const BatchTask* t = runner.state().task("a");
+    CHECK(t && t->state == TaskState::Refused);
+    CHECK(t && has(t->reason, "worker failed: grok worker stopped: cancelled"));
+    CHECK(t && has(t->reason, "nexus refused nexus_project__project_shell"));
+}
+
 } // namespace
 
 int main() {
@@ -649,6 +781,9 @@ int main() {
     test_worker_session_new_is_the_parents();
     test_malformed_session_new_is_refused_with_the_harness_cause();
     test_permission_only_served_tools_on_own_session();
+    test_worker_turn_is_a_result_only_on_end_turn();
+    test_refused_tool_and_stopped_reason();
+    test_runner_refuses_a_stopped_worker_with_its_reason();
     if (g_failed) {
         std::printf("FAILED %d of %d checks\n", g_failed, g_checks);
         return 1;

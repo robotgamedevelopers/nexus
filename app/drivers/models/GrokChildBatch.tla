@@ -30,7 +30,13 @@
 \* whose McpServer entry did not match the shape the harness takes (the parent's), so the harness refused every child:
 \* WorkersCanRun; WGrokBatchNoSweep, a restore that leaves the old driver's children running: NoOrphanChild;
 \* WGrokBatchClearedReason, the driver before turn_end, which told the children of a turn ended in an error
-\* "conversation cleared": ReasonIsCause.
+\* "conversation cleared": ReasonIsCause; WGrokBatchFinishAnyStop, the runner before 2026-12-17, which took a child's
+\* text as its result whatever ended its turn, so a turn Grok cancelled over one refused call was "finished" with only
+\* the child's opening plan in it: FinishedOnlyOnEndTurn.
+\*
+\* A child's turn ends (ChildEnd) with Grok's stopReason: end_turn, Grok ended it itself, is the task's result
+\* (Finish); any other (cancelled: Grok 1.0.88 cancels a child's whole turn over one call the driver refused it)
+\* refuses the task, its reason "stopped" (stopped_reason in app/drivers/grok_batch.h; v1 a82f511e5).
 \*
 \* #2048 itself (v1's runner kept on args.grok_batch copied over the Turn.grok_batch method, fixed by TURN_ARGS) is not
 \* modelled: it was Python attribute lookup, with no counterpart in the C++ port. Its consequence is: the driver
@@ -57,8 +63,11 @@ ActiveStates == {"working", "waiting"}
 Terminal == {"finished", "refused", "cancelled"}
 \* why and cause: "" for none; invalid (submit refused), failed or params (the harness refused the child), user (the
 \* AI's cancel), stop (/stop), driver (the driver stopping), error (the turn ended in an error), host (the host ended
-\* otherwise), cleared (the conversation changed), lost (a driver restart found it queued or running)
-Reasons == {"", "invalid", "failed", "params", "user", "stop", "driver", "error", "host", "cleared", "lost"}
+\* otherwise), cleared (the conversation changed), lost (a driver restart found it queued or running), stopped (its
+\* child's turn ended other than end_turn)
+Reasons == {"", "invalid", "failed", "params", "user", "stop", "driver", "error", "host", "cleared", "lost", "stopped"}
+\* How a child's turn ended (session/prompt's stopReason), "" before it ended
+Stops == {"", "end_turn", "cancelled"}
 
 VARIABLES
     up,         \* the driver process runs
@@ -76,10 +85,11 @@ VARIABLES
     read,       \* the states the AI last read (status, results, wait)
     readOf,     \* the tasks it had submitted when it read
     subs,       \* submits so far
-    restarts    \* crashes so far
+    restarts,   \* crashes so far
+    ended       \* how each task's child's last turn ended (history)
 
 vars == <<up, mem, why, cause, queue, stopped, seq, issued, reused, procs, disk, submitted, read, readOf, subs,
-          restarts>>
+          restarts, ended>>
 
 None == [t \in Tasks |-> "none"]
 NoWhy == [t \in Tasks |-> ""]
@@ -101,6 +111,7 @@ Init ==
     /\ disk = Empty
     /\ submitted = {} /\ read = None /\ readOf = {}
     /\ subs = 0 /\ restarts = 0
+    /\ ended = [t \in Tasks |-> ""]
 
 \* A change of the running driver: the new task states m (a refill follows, f), reasons w and causes c, the queue q
 \* and the latch st; the children that started now begin, the ended ones end; the ledger is written with it.
@@ -121,14 +132,14 @@ Submit(t) ==
     /\ up /\ t \notin submitted /\ Batch(FALSE)
     /\ Change([mem EXCEPT ![t] = "queued"], why, cause, Append(queue, t), FALSE, seq + 1)
     /\ submitted' = submitted \cup {t}
-    /\ UNCHANGED <<up, read, readOf, restarts>>
+    /\ UNCHANGED <<up, read, readOf, restarts, ended>>
 
 SubmitBad(t) ==
     /\ up /\ t \notin submitted /\ Batch(FALSE)
     /\ Change([mem EXCEPT ![t] = "refused"], [why EXCEPT ![t] = "invalid"], [cause EXCEPT ![t] = "invalid"],
               queue, FALSE, seq + 1)
     /\ submitted' = submitted \cup {t}
-    /\ UNCHANGED <<up, read, readOf, restarts>>
+    /\ UNCHANGED <<up, read, readOf, restarts, ended>>
 
 \* The id again: refused as a duplicate (an entry of its own, not modelled) while the runner holds it; one it no
 \* longer holds is accepted anew, and the id has been given twice.
@@ -137,22 +148,32 @@ SubmitAgain(t) ==
     /\ IF mem[t] # "none"
        THEN Change(mem, why, cause, queue, FALSE, seq + 1)
        ELSE Change([mem EXCEPT ![t] = "queued"], why, cause, Append(queue, t), FALSE, seq + 1)
-    /\ UNCHANGED <<up, submitted, read, readOf, restarts>>
+    /\ UNCHANGED <<up, submitted, read, readOf, restarts, ended>>
 
 Wait(t) ==
     /\ up /\ mem[t] \in ActiveStates
     /\ Change([mem EXCEPT ![t] = "waiting"], why, cause, queue, stopped, seq)
-    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts>>
+    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts, ended>>
 
 Run(t) ==
     /\ up /\ mem[t] = "waiting"
     /\ Change([mem EXCEPT ![t] = "working"], why, cause, queue, stopped, seq)
+    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts, ended>>
+
+\* A child's turn ends with Grok's stopReason `stop`. finishAny: the runner before 2026-12-17, which finished the task
+\* whatever the stop.
+ChildEndWith(t, stop, finishAny) ==
+    /\ up /\ t \in procs /\ mem[t] \in ActiveStates
+    /\ ended' = [ended EXCEPT ![t] = stop]
+    /\ IF stop = "end_turn" \/ finishAny
+       THEN Change([mem EXCEPT ![t] = "finished"], why, cause, queue, stopped, seq)
+       ELSE Change([mem EXCEPT ![t] = "refused"], [why EXCEPT ![t] = "stopped"], [cause EXCEPT ![t] = "stopped"],
+                   queue, stopped, seq)
     /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts>>
 
-Finish(t) ==
-    /\ up /\ t \in procs /\ mem[t] \in ActiveStates
-    /\ Change([mem EXCEPT ![t] = "finished"], why, cause, queue, stopped, seq)
-    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts>>
+ChildEnd(t, stop) == ChildEndWith(t, stop, FALSE)
+
+Finish(t) == ChildEnd(t, "end_turn")
 
 \* Why the harness may refuse a child: it failed; or its session/new, given `shape`, is not the shape it takes.
 RefuseWhy(shape) == {"failed"} \cup (IF shape = ParentShape THEN {} ELSE {"params"})
@@ -161,7 +182,7 @@ RefuseWith(t, shape) ==
     /\ up /\ t \in procs /\ mem[t] \in ActiveStates
     /\ \E r \in RefuseWhy(shape) :
          Change([mem EXCEPT ![t] = "refused"], [why EXCEPT ![t] = r], [cause EXCEPT ![t] = r], queue, stopped, seq)
-    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts>>
+    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts, ended>>
 
 \* Every live task, cancelled for `event`, the AI told `label`.
 Ended(m) == {t \in Tasks : m[t] \in Live}
@@ -175,14 +196,14 @@ Cancel(t) ==
     /\ up /\ mem[t] \in Live
     /\ Change([mem EXCEPT ![t] = "cancelled"], [why EXCEPT ![t] = "user"], [cause EXCEPT ![t] = "user"],
               SelectSeq(queue, LAMBDA x : x # t), stopped, seq)
-    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts>>
+    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts, ended>>
 
 \* The host ends (grok_batch.turn_end, host_end): stop latches refill off, clear does not. `label` is what the code
 \* tells the children of `event`.
 EndWith(event, label) ==
     /\ up
     /\ CancelAll(event, label, event \in {"stop", "driver"})
-    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts>>
+    /\ UNCHANGED <<up, seq, issued, reused, submitted, read, readOf, subs, restarts, ended>>
 
 End(event) == EndWith(event, event)
 
@@ -192,7 +213,7 @@ Crash ==
     /\ up' = FALSE /\ restarts' = restarts + 1
     /\ mem' = None /\ why' = NoWhy /\ cause' = NoWhy /\ queue' = <<>> /\ stopped' = FALSE /\ seq' = 0
     /\ procs' \in SUBSET procs
-    /\ UNCHANGED <<issued, reused, disk, submitted, read, readOf, subs>>
+    /\ UNCHANGED <<issued, reused, disk, submitted, read, readOf, subs, ended>>
 
 \* The next driver reads the ledger (persist: the runner keeps one) and ends what the old one left running (sweep).
 BootWith(persist, sweep) ==
@@ -205,27 +226,29 @@ BootWith(persist, sweep) ==
     /\ mem' = m /\ why' = w /\ cause' = c /\ queue' = <<>> /\ stopped' = d.stopped /\ seq' = d.seq
     /\ procs' = IF sweep THEN {} ELSE procs
     /\ disk' = IF persist THEN Snap(m, w, c, d.seq, d.stopped) ELSE disk
-    /\ UNCHANGED <<issued, reused, submitted, read, readOf, subs, restarts>>
+    /\ UNCHANGED <<issued, reused, submitted, read, readOf, subs, restarts, ended>>
 
 Read ==
     /\ up /\ read' = mem /\ readOf' = submitted
-    /\ UNCHANGED <<up, mem, why, cause, queue, stopped, seq, issued, reused, procs, disk, submitted, subs, restarts>>
+    /\ UNCHANGED <<up, mem, why, cause, queue, stopped, seq, issued, reused, procs, disk, submitted, subs, restarts, ended>>
 
 \* The code's actions but the ones a reversed witness changes: those are the parameters.
-NextWith(persist, sweep, shape, errorLabel) ==
-    \/ \E t \in Tasks : Submit(t) \/ SubmitBad(t) \/ SubmitAgain(t) \/ Wait(t) \/ Run(t) \/ Finish(t)
+NextWith(persist, sweep, shape, errorLabel, finishAny) ==
+    \/ \E t \in Tasks : Submit(t) \/ SubmitBad(t) \/ SubmitAgain(t) \/ Wait(t) \/ Run(t)
+                        \/ (\E stop \in Stops \ {""} : ChildEndWith(t, stop, finishAny))
                         \/ RefuseWith(t, shape) \/ Cancel(t)
     \/ End("stop") \/ End("driver") \/ End("host") \/ End("cleared") \/ EndWith("error", errorLabel)
     \/ Crash \/ BootWith(persist, sweep) \/ Read
 
-Next == NextWith(TRUE, TRUE, ChildShape, "error")
+Next == NextWith(TRUE, TRUE, ChildShape, "error", FALSE)
 
 Spec == Init /\ [][Next]_vars
 
 \* The reversed witnesses' specs.
-WipeSpec == Init /\ [][NextWith(FALSE, TRUE, ChildShape, "error")]_vars
-NoSweepSpec == Init /\ [][NextWith(TRUE, FALSE, ChildShape, "error")]_vars
-ClearedReasonSpec == Init /\ [][NextWith(TRUE, TRUE, ChildShape, "cleared")]_vars
+WipeSpec == Init /\ [][NextWith(FALSE, TRUE, ChildShape, "error", FALSE)]_vars
+NoSweepSpec == Init /\ [][NextWith(TRUE, FALSE, ChildShape, "error", FALSE)]_vars
+ClearedReasonSpec == Init /\ [][NextWith(TRUE, TRUE, ChildShape, "cleared", FALSE)]_vars
+FinishAnyStopSpec == Init /\ [][NextWith(TRUE, TRUE, ChildShape, "error", TRUE)]_vars
 \* MalformedSpec is Spec with ChildShape # ParentShape (its cfg).
 
 TypeOK ==
@@ -234,6 +257,7 @@ TypeOK ==
     /\ why \in [Tasks -> Reasons] /\ cause \in [Tasks -> Reasons]
     /\ queue \in Seq(Tasks) /\ procs \subseteq Tasks /\ submitted \subseteq Tasks /\ readOf \subseteq Tasks
     /\ seq \in Nat /\ issued \subseteq Nat
+    /\ ended \in [Tasks -> Stops]
 
 \* Every task the AI submitted is in the ledger it reads, in a state, across restarts: never absent.
 NoSilentLoss ==
@@ -264,4 +288,7 @@ NoOrphanChild == up => procs \subseteq Active(mem)
 
 \* A child the driver starts with the parent's session shape is never refused for its session params.
 WorkersCanRun == \A t \in Tasks : why[t] # "params"
+
+\* A task is finished only when its child's turn ended end_turn: never with a turn Grok cancelled.
+FinishedOnlyOnEndTurn == \A t \in Tasks : mem[t] = "finished" => ended[t] = "end_turn"
 =============================================================================

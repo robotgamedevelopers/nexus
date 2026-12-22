@@ -72,12 +72,13 @@ app_drivers_tlc(app_drivers_tlc_grok_batch_restart_wipes GrokChildBatch witnesse
 app_drivers_tlc(app_drivers_tlc_grok_batch_malformed_session GrokChildBatch witnesses/WGrokBatchMalformedSession.cfg invariant PROPERTY WorkersCanRun)
 app_drivers_tlc(app_drivers_tlc_grok_batch_no_sweep GrokChildBatch witnesses/WGrokBatchNoSweep.cfg invariant PROPERTY NoOrphanChild)
 app_drivers_tlc(app_drivers_tlc_grok_batch_cleared_reason GrokChildBatch witnesses/WGrokBatchClearedReason.cfg invariant PROPERTY ReasonIsCause)
+app_drivers_tlc(app_drivers_tlc_grok_batch_finish_any_stop GrokChildBatch witnesses/WGrokBatchFinishAnyStop.cfg invariant PROPERTY FinishedOnlyOnEndTurn)
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_grok_batch_trace_${seed} GrokChildBatchTrace GrokChildBatchTrace.cfg pass
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED ${seed} STEPS 300)
 endforeach()
 # Faulty C++ walks: the un-faulted model must reject each (TraceMatches, or a step the spec cannot take).
-foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
+foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted finish-any-stop)
     app_drivers_tlc(app_drivers_tlc_grok_batch_trace_faulty_${fault} GrokChildBatchTrace GrokChildBatchTrace.cfg
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})

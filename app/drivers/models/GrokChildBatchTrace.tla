@@ -26,7 +26,7 @@
 EXTENDS Naturals, Sequences, TLC, GrokChildBatchTraceData
 
 VARIABLES up, mem, why, cause, queue, stopped, seq, issued, reused, procs, disk, submitted, read, readOf, subs,
-          restarts, i
+          restarts, ended, i
 
 M == INSTANCE GrokChildBatch WITH Tasks <- TraceTasks, Cap <- TraceCap, MaxSubmits <- TraceMaxSubmits,
                                   MaxRestarts <- TraceMaxRestarts, ParentShape <- "full", ChildShape <- "full"
@@ -40,6 +40,7 @@ Step(r) ==
       [] r.op = "wait"    -> M!Wait(r.a)
       [] r.op = "finish"  -> M!Finish(r.a)
       [] r.op = "refuse"  -> M!RefuseWith(r.a, "full")
+      [] r.op = "stopped" -> M!ChildEnd(r.a, "cancelled")
       [] r.op = "cancel"  -> M!Cancel(r.a)
       [] r.op = "end"     -> M!End(r.a)
       [] r.op = "crash"   -> M!Crash /\ procs' = r.procs
@@ -54,7 +55,7 @@ TraceMatches ==
              /\ procs = r.procs /\ read = r.read
 
 traceVars == <<up, mem, why, cause, queue, stopped, seq, issued, reused, procs, disk, submitted, read, readOf, subs,
-               restarts, i>>
+               restarts, ended, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -77,4 +78,5 @@ StoppedNoRefill == M!StoppedNoRefill
 QueueIsQueued == M!QueueIsQueued
 NoOrphanChild == M!NoOrphanChild
 WorkersCanRun == M!WorkersCanRun
+FinishedOnlyOnEndTurn == M!FinishedOnlyOnEndTurn
 =============================================================================
