@@ -55,8 +55,8 @@ std::size_t g_alloc_calls = 0;
 // The most draw commands one frame of this tree may make, and the most arena bytes a frame may use: about one and a
 // half times what was measured on 2026-12-22 (printed by every run, both modes). Raise either only with the nightly's
 // app_window_bench_test still inside its 500 us budget at the new count.
-constexpr std::size_t kMaxCmdsPerFrame = 1;
-constexpr std::size_t kMaxArenaPeakBytes = 1;
+constexpr std::size_t kMaxCmdsPerFrame = 1400;        // measured 938
+constexpr std::size_t kMaxArenaPeakBytes = 655000;    // measured 436,656 B
 
 int main(int argc, char** argv) {
     using namespace nexus::app::window;
