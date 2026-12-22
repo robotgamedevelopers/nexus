@@ -8,9 +8,14 @@ leaves the check NOT VERIFIED: its title carries a marker, its warnings and summ
 run again, and it is never read as red and never as passed. The causes:
   passed                               finished on its own and green
   failed                               finished on its own and red: the only red; also a leg cancelled or timed out
-                                       after one of its steps had already finished red (failed (step "X"; then ...))
+                                       after one of its steps had already finished red (failed (step "X"; then ...)).
+                                       The fleet's job-completed hook ("Complete runner") is not such a step: it fails
+                                       a job the fleet's 2-minute rule stopped, so a cut job whose only red step is
+                                       "Complete runner" is timed out (or cancelled), never failed
   timed out (limit 2m)                 stopped at its timeout-minutes
-  did not run (no runner)              cancelled before any runner took it (a runner lost, or none free)
+  did not run (no runner)              cancelled before any runner took it (a runner lost, or none free); a PUSH_ONLY leg
+                                       on push says so with "or superseded by a newer push": its own concurrency group
+                                       cancels an older head's leg
   did not run (cancelled before start) a runner took it, but it was cancelled before its first step
   did not run (skipped)                skipped, never started
   cancelled (after 40s)                stopped short of its limit by something else (a newer push, a person)
@@ -21,6 +26,11 @@ The title marker, stable and machine-readable (a merge tool refuses a check whos
 A leg the workflow names in OPTIONAL does not decide the verdict, red or not verified: it is listed as optional with its
 result and named in a warning. To excuse a leg, name its needed job's id in OPTIONAL too: a needed job that did not
 pass is shown only by a required leg, never by an optional one.
+A leg the workflow names in PUSH_ONLY runs on push and on manual dispatch, never on a pull request (docs/ci-tiers.md).
+On a pull_request event, such a leg that was skipped (and its needed job, skipped) is listed as
+  not run on a pull request (runs on push to v2)
+and decides nothing; the verdict's line names every such leg in one clause. Only a skip is excused: a PUSH_ONLY leg that
+ran on a pull request is judged as any other leg, so its red is red. On push and dispatch PUSH_ONLY excuses nothing.
 
 Two jobs carry it, since a job's title is fixed before it runs: X-everywhere-legs runs this script and gives its
 state, marker, verdict and summary as outputs (and is red only when the verdict is red); X-everywhere, the check merge
@@ -33,6 +43,8 @@ Usage: everywhere.py NAME LIMIT [NOT_LEGS]
 Environment:
   NEEDS     ${{ toJSON(needs) }}: every needed job by id with its result; it decides alone when the API cannot be read
   OPTIONAL  comma-separated leg names (shell patterns, e.g. "app (windows-*)") or needed job ids; unset: none
+  PUSH_ONLY comma-separated leg names (shell patterns) and needed job ids of the legs that skip pull requests; unset: none
+  GITHUB_EVENT_NAME  the run's event (set by Actions): PUSH_ONLY acts only on pull_request
   GITHUB_TOKEN (actions: read), GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_API_URL: the run's jobs,
             for each leg's name and cause
   GITHUB_OUTPUT, GITHUB_STEP_SUMMARY: where the outputs and the per-leg table go
@@ -46,8 +58,12 @@ import sys
 import urllib.request
 from datetime import datetime
 
-# A row's kind: what it does to the verdict.
-PASSED, RED, UNVERIFIED = "passed", "red", "not verified"
+# A row's kind: what it does to the verdict. NOT_ON_PR: a PUSH_ONLY leg skipped on a pull request, as designed.
+PASSED, RED, UNVERIFIED, NOT_ON_PR = "passed", "red", "not verified", "not on a pull request"
+NOT_ON_PR_LABEL = "not run on a pull request (runs on push to v2)"
+# The step the fleet's job-completed hook shows as (tools/toolkit/assets/fleet/README.md, "CI rules"): it fails a job
+# its 2-minute watchdog stopped, after the job's own steps. Its red is the fleet's limit, never a verdict on the code.
+FLEET_HOOK_STEP = "Complete runner"
 # The marker's groups, in the order the marker names them.
 GROUPS = ("timed out", "did not run", "cancelled", "did not finish", "missing")
 MARKER_PREFIX = "not verified: "
@@ -73,9 +89,10 @@ def _seconds(start, end):
 
 def red_step(job):
     """The name of the first step that finished on its own and red, or None. A killed job's steps report success or
-    cancelled, never failure, so a failed step is a verdict the code earned before the cancel."""
+    cancelled, never failure, so a failed step is a verdict the code earned before the cancel. The fleet's
+    job-completed hook (FLEET_HOOK_STEP) is not the code's step: its red on a stopped job is the cut itself."""
     for step in job.get("steps") or []:
-        if step.get("conclusion") == "failure":
+        if step.get("conclusion") == "failure" and step.get("name") != FLEET_HOOK_STEP:
             return step.get("name") or f"step {step.get('number', '?')}"
     return None
 
@@ -138,7 +155,8 @@ class Verdict:
         self.own, self.limit, self.rows, self.notes = own, limit, rows, notes
         self.red = [r for r in rows if r["kind"] == RED and not r["optional"]]
         self.unverified = [r for r in rows if r["kind"] == UNVERIFIED and not r["optional"]]
-        self.excused = [r for r in rows if r["kind"] != PASSED and r["optional"]]
+        self.excused = [r for r in rows if r["kind"] not in (PASSED, NOT_ON_PR) and r["optional"]]
+        self.not_on_pr = [r for r in rows if r["kind"] == NOT_ON_PR]
 
     @property
     def state(self):
@@ -169,33 +187,68 @@ class Verdict:
             parts.append(f"{self.marker}, to be run again: " + ", ".join(f"{r['name']} ({r['label']})" for r in self.unverified))
         if self.excused:
             parts.append("optional, not passed: " + ", ".join(f"{r['name']} ({r['label']})" for r in self.excused))
+        if self.not_on_pr:
+            parts.append(self.not_on_pr_line)
         if not self.red and not self.unverified:
-            head = f"every leg passed ({n})" if not self.excused else f"every required leg passed ({n - len(self.excused)})"
+            ran = n - len(self.not_on_pr)
+            if self.excused:
+                head = f"every required leg passed ({ran - len(self.excused)})"
+            elif self.not_on_pr:
+                head = f"every leg that ran passed ({ran})"
+            else:
+                head = f"every leg passed ({n})"
             parts.insert(0, head)
         return f"{self.own}: " + "; ".join(parts)
+
+    @property
+    def not_on_pr_line(self):
+        """One plain clause: which legs this pull request did not run, and where they run."""
+        if not self.not_on_pr:
+            return ""
+        return ("not run on a pull request, by design (they run on push to v2 and on manual dispatch): "
+                + ", ".join(r["name"] for r in self.not_on_pr))
 
     def table(self):
         width = max([len("leg")] + [len(r["name"]) for r in self.rows])
         lines = [f"{'leg'.ljust(width)}  result", f"{'-' * width}  ------"]
         for r in self.rows:
-            lines.append(f"{r['name'].ljust(width)}  {r['label']}{' (optional)' if r['optional'] else ''}")
+            opt = " (optional)" if r["optional"] and r["kind"] != NOT_ON_PR else ""
+            lines.append(f"{r['name'].ljust(width)}  {r['label']}{opt}")
         return lines
 
     def markdown(self):
-        lines = [f"### {self.title}", "", "| leg | result | required |", "|---|---|---|"]
+        lines = [f"### {self.title}", ""]
+        if self.not_on_pr:
+            lines += [self.not_on_pr_line[0].upper() + self.not_on_pr_line[1:] + ".", ""]
+        lines += ["| leg | result | required |", "|---|---|---|"]
         for r in self.rows:
-            lines.append(f"| {r['name']} | {r['label']} | {'optional' if r['optional'] else 'required'} |")
+            need = "on push" if r["kind"] == NOT_ON_PR else ("optional" if r["optional"] else "required")
+            lines.append(f"| {r['name']} | {r['label']} | {need} |")
         return "\n".join(lines + ["", self.line, ""])
 
 
-def judge(own, limit, needs, legs, optional):
+def push_only(name, cls, patterns, event):
+    """A PUSH_ONLY leg's row: skipped on a pull request, it is NOT_ON_PR; cancelled before any runner on push, the
+    cause may be a newer push. Any other result is left as it is, so a red leg that ran is red."""
+    if not is_optional(name, patterns):
+        return cls
+    label = cls[0]
+    if event == "pull_request" and label == "did not run (skipped)":
+        return NOT_ON_PR_LABEL, NOT_ON_PR, None
+    if event == "push" and label == "did not run (no runner)":
+        return "did not run (no runner, or superseded by a newer push)", cls[1], cls[2]
+    return cls
+
+
+def judge(own, limit, needs, legs, optional, push_only_patterns=(), event=None):
     """The verdict, pure: needs {id: {"result": ...}}, legs the API's jobs (None when it could not be read), optional
-    patterns."""
+    patterns, PUSH_ONLY patterns and the run's event (GITHUB_EVENT_NAME)."""
     limit_s = limit_seconds(limit)
     notes, rows = [], []
+    push_only_patterns = list(push_only_patterns)
 
     def row(name, cls, opt):
-        label, kind, group = cls
+        label, kind, group = push_only(name, cls, push_only_patterns, event)
         rows.append({"name": name, "label": label, "kind": kind, "group": group, "optional": opt})
 
     if legs is not None and not legs and needs:
@@ -213,10 +266,11 @@ def judge(own, limit, needs, legs, optional):
         # red or not verified: a cancelled job whose step finished red is a red leg, and the marker must not name it
         # a second time as not verified. A required needed job is shown only by a required leg: an optional leg
         # decides nothing, so it never stands in for one.
+        # A PUSH_ONLY needed job skipped on a pull request is shown by its NOT_ON_PR leg.
         required_kinds = {r["kind"] for r in rows if not r["optional"]}
         all_kinds = {r["kind"] for r in rows}
         for nid, need in sorted(needs.items()):
-            cls = classify_need((need or {}).get("result"))
+            cls = push_only(nid, classify_need((need or {}).get("result")), push_only_patterns, event)
             opt = is_optional(nid, optional)
             kinds = all_kinds if opt else required_kinds
             if cls[1] == PASSED or cls[1] in kinds:
@@ -229,6 +283,9 @@ def judge(own, limit, needs, legs, optional):
     for p in optional:
         if not any(fnmatch.fnmatchcase(r["name"], p) for r in rows) and p not in needs:
             notes.append(f"OPTIONAL names {p!r}, which matches no leg of this run")
+    for p in push_only_patterns:
+        if not any(fnmatch.fnmatchcase(r["name"], p) for r in rows) and p not in needs:
+            notes.append(f"PUSH_ONLY names {p!r}, which matches no leg of this run")
     rows.sort(key=lambda r: r["name"])
     return Verdict(own, limit, rows, notes)
 
@@ -280,12 +337,14 @@ def main(argv):
         write_outputs({"state": "red", "marker": "", "verdict": line, "summary": f"### {own}\n\n{line}\n"})
         return 1
     optional = [p.strip() for p in os.environ.get("OPTIONAL", "").split(",") if p.strip()]
+    push_only_patterns = [p.strip() for p in os.environ.get("PUSH_ONLY", "").split(",") if p.strip()]
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
     try:
         legs = legs_from_api(own, not_legs)
     except Exception as e:  # the API gives names and causes; the needed jobs' results decide without it
         print(f"::warning title={own}::could not list this run's legs ({e}); judging by the needed jobs alone")
         legs = None
-    v = judge(own, limit, needs, legs, optional)
+    v = judge(own, limit, needs, legs, optional, push_only_patterns, event)
     for note in v.notes:
         print(f"::warning title={own}::{note}")
     print("\n".join(v.table()))
@@ -296,6 +355,8 @@ def main(argv):
               "(never read as red, never as passed)")
     for r in v.excused:
         print(f"::warning title={own}::{r['name']}: {r['label']} (optional, so it does not decide {own})")
+    if v.not_on_pr:
+        print(f"::notice title={own}::{v.not_on_pr_line}")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:

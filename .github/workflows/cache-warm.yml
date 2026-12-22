@@ -8,13 +8,14 @@
 # github-runners adds it, nova-tools #6546), so every runner's directory is warmed and no pull request pays a cold
 # build. Slots that named no runner were placed by GitHub, which promises nothing: idle runners took several slots each
 # and others none (amd-3-2 took four of six, run 46542756324), and on 2026-12-03 linux-window ran cold on vision-1 (2 min
-# 0 s) and on #816's runner (cut at 2 minutes). The list is the nexus-pr Linux runners of nova-config's machine records
-# (two each on amd-1 through amd-3, intel and hetzner-1 through hetzner-3). Vision's eight carry nexus-build (the
-# window's jobs, linux-window below) and no nexus-pr, so they take no linux or android job and are not warmed for one.
+# 0 s) and on #816's runner (cut at 2 minutes). The list is the nexus-pr Linux runners of nova-config's machine records:
+# two each on amd-1 through amd-3, intel and hetzner-1 through hetzner-3, and vision's eight (vision-1..8). Since
+# 2026-12-22 vision's eight carry nexus-pr beside nexus-build (the window's jobs, linux-window below), so they take every
+# Linux leg of a pull request (linux, android, core's and the app layers') and are warmed for each, like the others.
 # A runner added to or taken from nexus is added to or taken from this list in the same change, or its job queues with
 # no runner to take it. Each job checks that it ran on the runner it names. macOS is warmed the same way,
 # on each of the three mini-m5 runners by name. Windows (captain, 2) still takes slots by label. The Tailscale shim's
-# key directory is per machine (tailscale.yml, prime).
+# key directory is per machine (tailscale.yml, prime); its Linux slots are one per nexus-pr Linux runner (22).
 #
 # The build directories are main's own ($RUNNER_WORKSPACE/v1-build, .github/actions/fleet-build says why): the branch
 # v2 keeps fleet-build/ on the same runners, so a v2 job never leaves main's directory cold.
@@ -148,8 +149,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, intel-1, intel-2,
-                 hetzner-1-1, hetzner-1-2, hetzner-2-1, hetzner-2-2, hetzner-3-1, hetzner-3-2]
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, vision-1, vision-2, vision-3, vision-4, vision-5, vision-6, vision-7, vision-8,
+                 intel-1, intel-2, hetzner-1-1, hetzner-1-2, hetzner-2-1, hetzner-2-2, hetzner-3-1, hetzner-3-2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -371,4 +372,4 @@ jobs:
       tests: '^unit$'
       rosetta: false
       macos-slots: "[1, 2, 3]"
-      linux-slots: "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]"
+      linux-slots: "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]"
