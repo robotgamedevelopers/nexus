@@ -60,7 +60,7 @@ public:
         ++http_calls;
         HttpResponse r;
         r.tls = {next_pq ? "TLSv1.3" : "TLSv1.2", next_pq ? "X25519MLKEM768" : "X25519",
-                 next_pq ? "TLS_AES_256_GCM_SHA384" : "TLS_AES_128_GCM_SHA256", true};
+                 next_pq ? "TLS_AES_256_GCM_SHA384" : "TLS_AES_128_GCM_SHA256", true, ""};
         r.status_code = 200;
         if (req.url.find("createSession") != std::string::npos) {
             r.body = R"({"accessJwt":"jwt-secret-walk","refreshJwt":"ref-secret-walk","did":"did:plc:abc","handle":"emma.bsky.social"})";
