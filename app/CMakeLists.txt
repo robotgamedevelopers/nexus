@@ -160,6 +160,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/bus_wake_sink.h
+        engine/bus_wake_sink.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/session_facts.h
@@ -701,6 +703,16 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_board_mcp_test COMMAND app_engine_board_mcp_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_board_mcp_test)
         set_tests_properties(app_engine_board_mcp_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # Row 3.8 (BUS-1 restart half): a refused delivery finish, then a restart; the engine's sink answers the bus's
+        # probe from the driver's record, so a message is given exactly once. MemFs store, Mock driver host.
+        add_executable(app_engine_bus_deliver_restart_test tests/engine_bus_deliver_restart_test.cpp)
+        target_link_libraries(app_engine_bus_deliver_restart_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_bus_deliver_restart_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_deliver_restart_test)
+        add_test(NAME app_engine_bus_deliver_restart_test COMMAND app_engine_bus_deliver_restart_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_deliver_restart_test)
+        set_tests_properties(app_engine_bus_deliver_restart_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_copy_roots_test tests/engine_copy_roots_test.cpp)
         target_link_libraries(app_engine_copy_roots_test PRIVATE nexus_app_engine)

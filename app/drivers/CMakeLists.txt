@@ -60,6 +60,8 @@ add_library(nexus_app_drivers_base STATIC
     adapters.cpp
     credits.h
     credits.cpp
+    bus_given.h
+    bus_given.cpp
     harness_update.h
     harness_update.cpp
     claude_renewal.h

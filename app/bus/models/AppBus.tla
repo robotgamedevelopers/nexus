@@ -17,13 +17,17 @@
 (* not told Ok) stops the engine (fail stop, as v1): nothing happens until *)
 (* the restart (Crash). The sender is never told "refused" for a message   *)
 (* the store holds, so it does not send it again.                          *)
+(* Row 3.8 (BUS-1 restart half): the driver's record carries the bus       *)
+(* attempt it took, in the same store transaction as the turn (driverHas, *)
+(* durable). A restart loses a kept answer; the probe then answers from    *)
+(* that record (ReconcilePositive / ReconcileNegative), never by liveness. *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs, FinishFaults
 
 Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop",
-          "finishforget", "postbeforefiles", "uncertainasrefused"}
+          "finishforget", "postbeforefiles", "uncertainasrefused", "probebyliveness"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
@@ -59,17 +63,19 @@ VARIABLES
     unrecorded,             \* SUBSET 1..MaxMsgs: taken, answered by the driver, finish not committed
                             \* (BusEngine::unrecorded_finishes_, memory only)
     noteFiles,              \* [BoardNotes -> BOOLEAN]: the note's files are stored under its id
+    driverHas,              \* SUBSET 1..MaxMsgs: the driver's durable record holds m's current attempt
+                            \* (drivers::kBusGivenKind, written in the transaction of the record that holds it)
     sendLog,                \* ghost sequence of [told, slot] for each failed send: what its sender was told, and
                             \* the message slot it landed in (0: nothing landed)
     stopped                 \* BOOLEAN: the engine failed stop on a failed commit; only a restart (Crash) follows
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed, legacyBlob, lostOnMigrate, unrecorded, noteFiles, sendLog, stopped>>
+          archived, closed, legacyBlob, lostOnMigrate, unrecorded, noteFiles, driverHas, sendLog, stopped>>
 \* sendLog rides in both groups: only the failed sends, MigrateLegacy and Crash name it apart. stopped is Next's.
 tabVars == <<archived, closed, legacyBlob, lostOnMigrate, sendLog>>
 migVars == <<legacyBlob, lostOnMigrate, sendLog>>
-afterVars == <<unrecorded, noteFiles>>
+afterVars == <<unrecorded, noteFiles, driverHas>>
 
 TypeOK ==
     /\ duty \in [AIs -> Duties]
@@ -91,6 +97,7 @@ TypeOK ==
     /\ lostOnMigrate \in BOOLEAN
     /\ unrecorded \subseteq 1..MaxMsgs
     /\ noteFiles \in [BoardNotes -> BOOLEAN]
+    /\ driverHas \subseteq 1..MaxMsgs
     /\ \A i \in 1..Len(sendLog) : sendLog[i].told \in {"refused", "uncertain"} /\ sendLog[i].slot \in 0..MaxMsgs
     /\ stopped \in BOOLEAN
 
@@ -115,6 +122,7 @@ Init ==
     /\ lostOnMigrate = FALSE
     /\ unrecorded = {}
     /\ noteFiles = [n \in BoardNotes |-> FALSE]
+    /\ driverHas = {}
     /\ sendLog = <<>>
     /\ stopped = FALSE
 
@@ -193,8 +201,10 @@ DispatchSet(s, M) ==
           /\ turn' = [turn EXCEPT ![s] = TRUE]
           /\ midTurnDeliveredAvail' = (midTurnDeliveredAvail \/ isMidAvail)
           /\ deliveredWhileOff' = (deliveredWhileOff \/ isOff)
+    \* A new take is a new attempt: the driver's record names an earlier attempt, never this one.
+    /\ driverHas' = driverHas \ M
     /\ UNCHANGED tabVars
-    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<unrecorded, noteFiles>>
     /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers>>
 
@@ -202,17 +212,25 @@ DispatchSet(s, M) ==
 \* message is a give after an earlier one, and OneTurnPerMessage refuses it.
 Given(M) == [m \in 1..MaxMsgs |-> IF m \in M /\ msgTurns[m] < 2 THEN msgTurns[m] + 1 ELSE msgTurns[m]]
 
+\* The probe's two answers come from the driver's record, not from whether the driver lives (row 3.8, BUS-1
+\* restart half). Mode "finishforget" (the code before row 3.8) and "probebyliveness" (the kept answer, but the
+\* engine's probe of before: a driver that is down never had it) answer negative for a message the driver has.
+ProbeByLiveness == Mode \in {"finishforget", "probebyliveness"}
+
 \* The driver takes the turn and the finish commit records it (or confirm_vendor_turn does, for a turn dispatched
-\* pending confirmation).
+\* pending confirmation). A take is given once (dispatch_session's one sink_.deliver): its give writes the attempt
+\* into the driver's record in the transaction of the record that holds the prompt (driverHas).
 DeliverSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
     /\ M \cap unrecorded = {}
+    /\ M \cap driverHas = {}
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "delivered" ELSE msgState[m]]
     /\ msgTurns' = Given(M)
+    /\ driverHas' = driverHas \cup M
     /\ UNCHANGED tabVars
-    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<unrecorded, noteFiles>>
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -224,8 +242,10 @@ FinishFailsSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
     /\ M \cap unrecorded = {}
+    /\ M \cap driverHas = {}
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgTurns' = Given(M)
+    /\ driverHas' = driverHas \cup M
     /\ unrecorded' = IF Mode = "finishforget" THEN unrecorded ELSE unrecorded \cup M
     /\ UNCHANGED noteFiles
     /\ UNCHANGED tabVars
@@ -240,15 +260,17 @@ RecordFinishSet(M) ==
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "delivered" ELSE msgState[m]]
     /\ unrecorded' = unrecorded \ M
-    /\ UNCHANGED noteFiles
+    /\ UNCHANGED <<noteFiles, driverHas>>
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
+\* The driver could not start (FailedStart): it never took this attempt.
 WakeFailSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
     /\ M \cap unrecorded = {}
+    /\ M \cap driverHas = {}
     /\ \A m \in M : msgState[m] \in {"queued", "pending"}
     /\ LET nxt == IF Mode = "silentlylost" THEN "lost" ELSE "wake_failed"
        IN msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN nxt ELSE msgState[m]]
@@ -257,13 +279,29 @@ WakeFailSet(M) ==
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
-\* A probe never decides an attempt whose answer the bus keeps (reconcile_state_locked skips it).
+\* A probe never decides an attempt whose answer the bus keeps (reconcile_state_locked skips it). Negative: the
+\* driver's record does not hold this attempt (EngineBusWakeSink::probe_attempt, ConfirmedNotAccepted).
 ReconcileNegSet(M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
     /\ M \cap unrecorded = {}
+    /\ (ProbeByLiveness \/ M \cap driverHas = {})
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "queued" ELSE msgState[m]]
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+\* Positive: the driver's record holds this attempt (ConfirmedAccepted), so it is delivered and never given again.
+\* After a restart this is how a kept answer the restart lost is decided.
+ReconcilePosSet(M) ==
+    /\ M # {}
+    /\ M \subseteq driverHas
+    /\ M \cap unrecorded = {}
+    /\ ~ProbeByLiveness
+    /\ \A m \in M : msgState[m] = "pending"
+    /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "delivered" ELSE msgState[m]]
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
@@ -286,6 +324,7 @@ FinishFails(m) == FinishFailsSet({m})
 RecordFinish(m) == RecordFinishSet({m})
 WakeFail(m) == WakeFailSet({m})
 ReconcileNegative(m) == ReconcileNegSet({m})
+ReconcilePositive(m) == ReconcilePosSet({m})
 MarkUnknown(m) == MarkUnknownSet({m})
 
 SetDuty(a, d) ==
@@ -345,7 +384,7 @@ BoardPost(n) ==
     /\ boardOpen' = [boardOpen EXCEPT ![n] = TRUE]
     /\ boardChecked' = [boardChecked EXCEPT ![n] = {}]
     /\ noteFiles' = IF Mode = "postbeforefiles" THEN noteFiles ELSE [noteFiles EXCEPT ![n] = TRUE]
-    /\ UNCHANGED unrecorded
+    /\ UNCHANGED <<unrecorded, driverHas>>
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
                  boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
@@ -355,7 +394,7 @@ MoveFiles(n) ==
     /\ boardOpen[n]
     /\ ~noteFiles[n]
     /\ noteFiles' = [noteFiles EXCEPT ![n] = TRUE]
-    /\ UNCHANGED unrecorded
+    /\ UNCHANGED <<unrecorded, driverHas>>
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
@@ -384,21 +423,22 @@ BoardTake(a, n) ==
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
                  boardChecked, midTurnDeliveredAvail, deliveredWhileOff>>
 
-\* A restart loses the kept answers (memory); the bus walk restarts only with no taken batch. A restart with one kept
-\* is the restart half of audit 06 M1 (row 3.8 ENG-1), not closed: the engine's probe cannot answer for it.
+\* A restart loses the kept answers (memory, unrecorded); the driver's record (driverHas) is durable. Each message
+\* still taken is then decided by the probe from that record (row 3.8, BUS-1 restart half), so a crash with a kept
+\* answer is allowed: the fail stop after a sticky refused finish ends in one.
 Crash ==
     /\ crashes < MaxCrashes
-    /\ unrecorded = {}
     /\ crashes' = crashes + 1
     /\ turn' = [s \in Sessions |-> FALSE]
     /\ IF Mode = "silentlylost"
        THEN msgState' = [m \in 1..MaxMsgs |-> IF msgState[m] \in {"queued", "held"} THEN "lost" ELSE msgState[m]]
        ELSE msgState' = msgState
+    /\ unrecorded' = {}
     \* RefusedMeansAbsent is judged when the sender is told, which is before the restart; a refused send's slot is
     \* 0 for good, so forgetting the log here loses nothing and keeps the space after a restart one.
     /\ sendLog' = <<>>
     /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
-    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<noteFiles, driverHas>>
     /\ UNCHANGED <<duty, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -445,7 +485,7 @@ Stutter == UNCHANGED vars
 Live ==
     \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
-                              \/ FinishFails(m) \/ RecordFinish(m)
+                              \/ FinishFails(m) \/ RecordFinish(m) \/ ReconcilePositive(m)
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
     \/ \E a \in AIs, k \in Keys : Schedule(a, k) \/ CancelScheduled(a, k)
     \/ \E n \in BoardNotes : BoardPost(n) \/ MoveFiles(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)

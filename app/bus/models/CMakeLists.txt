@@ -47,6 +47,9 @@ app_bus_tlc(app_bus_tlc_finishforget AppBus witnesses/WAppBusFinishForget.cfg in
 app_bus_tlc(app_bus_tlc_postbeforefiles AppBus witnesses/WAppBusPostBeforeFiles.cfg invariant PROPERTY OpenNoteHasFiles)
 # Row 3.8 (BUS-9): a send whose commit is uncertain told refused, as before; the resend would duplicate it.
 app_bus_tlc(app_bus_tlc_uncertainasrefused AppBus witnesses/WAppBusUncertainAsRefused.cfg invariant PROPERTY RefusedMeansAbsent)
+# Row 3.8 (BUS-1 restart half): a restart with a kept answer, decided by the driver's liveness and not by its record
+# (EngineBusWakeSink::probe_attempt before), gives the message twice.
+app_bus_tlc(app_bus_tlc_probebyliveness AppBus witnesses/WAppBusProbeByLiveness.cfg invariant PROPERTY OneTurnPerMessage)
 
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_trace_${seed} AppBusTrace AppBusTrace.cfg pass
@@ -58,6 +61,8 @@ app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg inv
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
 app_bus_tlc(app_bus_tlc_trace_faulty_finishforget AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY finishforget)
+app_bus_tlc(app_bus_tlc_trace_faulty_probebyliveness AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY probebyliveness)
 
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)

@@ -15,6 +15,7 @@ Step(r) ==
       [] r.op = "record_finish" -> RecordFinishSet(r.msgs)
       [] r.op = "wake_fail"     -> WakeFailSet(r.msgs)
       [] r.op = "reconcile_neg" -> ReconcileNegSet(r.msgs)
+      [] r.op = "reconcile_pos" -> ReconcilePosSet(r.msgs)
       [] r.op = "mark_unknown"  -> MarkUnknownSet(r.msgs)
       [] r.op = "set_duty"      -> SetDuty(r.ai, r.duty)
       [] r.op = "human_prompt"  -> HumanPrompt(r.sess)

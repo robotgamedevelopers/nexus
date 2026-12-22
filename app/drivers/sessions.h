@@ -2,6 +2,7 @@
 
 #include "../store/store.h"
 #include "adapters.h"
+#include "bus_given.h"
 #include "credits.h"
 #include "harness_update.h"
 #include "memory_loader.h"
@@ -264,6 +265,14 @@ public:
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
                            std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0);
 
+    // Row 3.8 (BUS-1 restart half): submit_prompt and a peer's steer_open_turn for a prompt the bus hands over. The
+    // session record that first holds the prompt (the turn it opens, the steer it sends, the queue it joins) is
+    // stored in one transaction with the bus attempt (bus_given.h); bus_attempt_given reads it back by bus session.
+    Status submit_bus_prompt(const std::string& session_id, std::string prompt, const BusGive& give,
+                             std::uint64_t* turn_out = nullptr, bool is_peer = true);
+    Status steer_bus_turn(const std::string& session_id, std::string text, const BusGive& give);
+    std::uint64_t bus_attempt_given(std::uint64_t bus_session) const;
+
     // A person's /stop also discards the session's waiting work.
     Status stop_and_clear_queue(const std::string& session_id);
     Status clear_session_context(const std::string& session_id);
@@ -395,6 +404,10 @@ private:
 
     Status persist_session(const SessionSnapshot& snap);
     Status persist_record(const std::string& session_id, Bytes record);
+    // The record, with the bus's evidence in the same transaction while a submit_bus_prompt or steer_bus_turn for this
+    // session has not yet stored it (bus_give_); then the evidence is spent.
+    Status persist_given(const std::string& session_id, Bytes record);
+    Status persist_session_given(const SessionSnapshot& snap);
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
                               std::uint64_t now_ms = 0);
     void configure_adapter_context(Runtime& rt);
@@ -464,6 +477,8 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
+    std::optional<BusGive> bus_give_;  // set only inside submit_bus_prompt / steer_bus_turn
+    std::string bus_give_session_;
     bool closed_ = false;
     WallWrapper wall_wrapper_;
     AdminAuthority admin_authority_;
