@@ -799,14 +799,11 @@ if(NEXUS_UNIFIED_ENGINE)
                 set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
             endfunction()
             # An odd seed gives the AI with two tabs the Codex harness, an even one the AI with one tab; seeds 2, 3,
-            # 6 and 7 give the other AI Claude, the rest Mock. The engine's store syncs every write to disk, so a step
-            # of the walk costs what the disk's syncs cost: 100 steps a seed fit the 2-minute cap of a pull request's
-            # check on a loaded bench; the nightly, uncapped, walks 300.
+            # 6 and 7 give the other AI Claude, the rest Mock. 300 steps a seed: the walk keeps the engine's state in
+            # the temporary directory (a tmpfs on CI), so a check takes seconds (6-12 s at 100 steps with 4 at once
+            # on hulk, 12-22 s at 300 steps).
             foreach(seed 1 2 3 4 5 6 7 8)
-                restart_trace_tlc(app_engine_tlc_restart_trace_${seed} pass ${seed} 100)
-                if(NEXUS_TLC_UNCAPPED)
-                    restart_trace_tlc(app_engine_tlc_restart_trace_long_${seed} pass ${seed} 300)
-                endif()
+                restart_trace_tlc(app_engine_tlc_restart_trace_${seed} pass ${seed} 300)
             endforeach()
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_earlymail invariant 2 100 earlymail)
             restart_trace_tlc(app_engine_tlc_restart_trace_faulty_deadready invariant 2 100 deadready)
