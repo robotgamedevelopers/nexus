@@ -268,6 +268,43 @@ void test_unreadable_record_survives() {
     (void)id;
 }
 
+// A set-aside record (#2193) that a later load revives, already finished between closed sessions, is pruned with
+// its quarantine copy: the copy kept, every load would revive it and the prune take it again.
+void test_revived_finished_record_goes_with_its_copy() {
+    DeleteLog store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    Sink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    const Home h = make_home(bus);
+    const std::string id = send(bus, h.a1, "b");
+    check(bus.dispatch_all() == 1, "revived: taken");
+    check(bus.confirm_vendor_turn(h.b1, sink.taken.front().expected_attempt, "vt").ok, "revived: delivered");
+    check(bus.archive_session(h.b1).ok && bus.archive_session(h.a1).ok, "revived: both ends closed");
+    // Set it aside by hand, as an earlier build that could not read it would have.
+    KeyedSnapshot snap;
+    check(store.inner.load_keyed(snap).ok && snap.messages.count(id) == 1, "revived: the record is stored");
+    KeyedDelta aside;
+    aside.meta_bytes = snap.meta_bytes;
+    aside.msg_dels.push_back(id);
+    aside.quarantine_puts["msg/" + id] = snap.messages.at(id);
+    aside.aside_owed_puts["msg/" + id] = "newer";
+    check(store.inner.commit_keyed(snap.meta_version, aside).ok, "revived: moved into bus.quarantine");
+
+    (void)bus.tick();
+    KeyedSnapshot after;
+    check(store.inner.load_keyed(after).ok, "revived: snapshot after the tick");
+    check(after.messages.count(id) == 0, "revived: the revived, finished record is pruned");
+    check(after.quarantine.count("msg/" + id) == 0, "revived: and its quarantine copy goes with it");
+    check(after.aside_owed.count("msg/" + id) == 0, "revived: and no notice is owed for it");
+    store.msg_dels.clear();
+    (void)bus.tick();
+    KeyedSnapshot again;
+    check(store.inner.load_keyed(again).ok && again.messages.count(id) == 0 && again.quarantine.empty(),
+          "revived: the next tick revives nothing");
+    check(store.msg_dels.empty(), "revived: and prunes nothing again");
+}
+
 } // namespace
 
 int main() {
@@ -276,6 +313,7 @@ int main() {
     test_taken_mail_of_closed_session_stays();
     test_fired_marks();
     test_unreadable_record_survives();
+    test_revived_finished_record_goes_with_its_copy();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

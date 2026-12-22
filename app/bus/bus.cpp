@@ -430,15 +430,12 @@ KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after,
             if (still_aside.count(kv.first)) continue;
             const auto slash = kv.first.find('/');
             if (slash == std::string::npos) continue;
-            const std::string kind = kv.first.substr(0, slash), key = kv.first.substr(slash + 1);
-            const bool live = kind == "msg"    ? seen_msgs.count(key) != 0
-                              : kind == "wake" ? seen_wakes.count(key) != 0
-                                               : seen_board.count(key) != 0;
-            if (live) {
-                d.quarantine_dels.push_back(kv.first);
-                // Revived before the person was told: nothing is aside to tell of (AppBus Revive).
-                if (before.aside_owed.count(kv.first)) d.aside_owed_dels.push_back(kv.first);
-            }
+            // Not aside any more: this load revived it. Whether it is live again or this very operation then took
+            // it (the prune forgets a revived record that was already finished, prune.h), its copy goes: kept, the
+            // next load would revive it again, and the prune take it again, on every load.
+            d.quarantine_dels.push_back(kv.first);
+            // Revived before the person was told: nothing is aside to tell of (AppBus Revive).
+            if (before.aside_owed.count(kv.first)) d.aside_owed_dels.push_back(kv.first);
         }
     }
     return d;
