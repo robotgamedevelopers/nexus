@@ -357,7 +357,10 @@ core_check_test(core_rescue_nodiscard_planted "nodiscard"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_nodiscard_planted_obj ${planted_config_arg})
 core_check_test(core_rescue_switch_enum_planted "${expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_switch_enum_planted_obj ${planted_config_arg})
-set_tests_properties(core_nodiscard_planted core_switch_enum_planted core_rescue_nodiscard_planted core_rescue_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)
+# Every test that builds a target inside CMAKE_BINARY_DIR holds the one lock nexus_build_dir, in every area. In the
+# unified build the areas share one build directory, and two builds at once in one directory fail ("ninja: error:
+# opening deps log: No such file or directory"). A lock named for each area let two areas' tests run together.
+set_tests_properties(core_nodiscard_planted core_switch_enum_planted core_rescue_nodiscard_planted core_rescue_switch_enum_planted PROPERTIES RESOURCE_LOCK nexus_build_dir)
 
 # The nightly has no time limit: with NEXUS_TLC_UNCAPPED no test here has a ctest TIMEOUT (0 is none).
 if(NEXUS_TLC_UNCAPPED)
