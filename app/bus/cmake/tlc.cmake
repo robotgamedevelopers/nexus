@@ -52,7 +52,8 @@ set(workers 2)
 if(NOT "$ENV{NEXUS_TLC_CORES}" STREQUAL "")
     set(workers "$ENV{NEXUS_TLC_CORES}")
 endif()
-set(args -XX:+UseParallelGC -Djava.io.tmpdir=${WORK} -cp "${jar}" tlc2.TLC -workers ${workers} -cleanup
+# A deep stack: AppRestart's Settle recurses once per engine tick, up to 64 (AppRestart.tla SettleN).
+set(args -XX:+UseParallelGC -Xss64m -Djava.io.tmpdir=${WORK} -cp "${jar}" tlc2.TLC -workers ${workers} -cleanup
     -metadir "${WORK}/states" -config "${cfg_name}")
 if(NODEADLOCK)
     list(APPEND args -deadlock)

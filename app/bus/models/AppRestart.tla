@@ -154,8 +154,7 @@ Zero == [a1 |-> 0, a2 |-> 0, b1 |-> 0]
 NoOut == [spawned |-> Zero, gave |-> Zero, again |-> Zero, pre |-> 0, took |-> FALSE, wrote |-> FALSE,
           answer |-> "none"]
 
-RECURSIVE UnionQ(_)
-UnionQ(q) == IF q = <<>> THEN {} ELSE Head(q) \cup UnionQ(Tail(q))
+UnionQ(q) == UNION {q[i] : i \in DOMAIN q}
 PeersOf(q) == SelectSeq(q, LAMBDA e : e # {})
 PersonsIn(q) == Len(SelectSeq(q, LAMBDA e : e = {}))
 \* Every message of other AIs for the tab still held, waiting or queued.
@@ -460,14 +459,15 @@ RestartRule(C, t) ==
 DoRestart(C, t) == IF Is("NoSeenGate") THEN RestartV2(C, t) ELSE RestartRule(C, t)
 
 \* Another AI's message for the tab (bus.cpp send): held if its AI is stopped or awaits the person, or behind an
-\* older held one; else waiting. The send dispatches the tab at once (auto_dispatch), then the ticks follow.
+\* older held one; else waiting. The send dispatches the tab at once (auto_dispatch), and the rpc then pumps one
+\* tick of the engine (engine.cpp handle_rpc bus.send, pump_sync); then the ticks follow.
 DoMail(C, t) ==
     LET a == AiOf[t]
         i == NewId(C.s[t])
         C1 == IF C.busStop[a] \/ C.busAwait[a] \/ C.s[t].bh # {}
                 THEN [C EXCEPT !.s[t].bh = @ \cup {i}]
                 ELSE [C EXCEPT !.s[t].bq = @ \cup {i}]
-    IN BusDispatch(C1, t)
+    IN Round(BusDispatch(C1, t))
 
 -----------------------------------------------------------------------------
 (* The outside world: the driver, and time.                                   *)
