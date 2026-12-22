@@ -65,9 +65,6 @@ const std::map<std::string, std::string> kExpectedFail = {
     {"stopped-wake-opens-nothing",
      "the proto::Wake handler opens a turn with no stop check (sessions.cpp:2381-2387; open_turn_internal checks "
      "none either; audit 02-drivers F-M2)"},
-    {"throttled-wake-kept-then-sent",
-     "a wake held behind a stated wait sits in the queue and nothing sends it when the wait ends: the engine checks "
-     "credits only when out() (app/engine/engine.cpp:3109) and the queue drains only on a driver event"},
     {"throttled-person-turn-takes-wake",
      "the person's prompt is queued behind the held wake (sessions.cpp:1629-1643) and the drain stops at the wake "
      "while the wait holds (sessions.cpp:1513-1517)"},
