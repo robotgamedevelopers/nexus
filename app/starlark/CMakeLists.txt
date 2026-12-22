@@ -114,8 +114,13 @@ if(NEXUS_STARLARK_CARGO_OFFLINE)
         ERROR_STRIP_TRAILING_WHITESPACE)
     if(NOT a13_offline_meta_rc EQUAL 0)
         message(FATAL_ERROR
-            "nexus_app_starlark: the locked crates are not in this cargo cache, so the default offline build cannot see them (cargo metadata --locked --offline failed: ${a13_offline_meta_err}). "
-            "Fetch them once, then configure again: cargo fetch --locked --manifest-path app/starlark/rust/Cargo.toml")
+            "nexus_app_starlark: the locked crates are not in this cargo cache, so the default offline build cannot see them.
+"
+            "cargo metadata --locked --offline failed: ${a13_offline_meta_err}
+"
+            "Fetch them once, then configure again:
+"
+            "cargo fetch --locked --manifest-path app/starlark/rust/Cargo.toml")
     endif()
 endif()
 
