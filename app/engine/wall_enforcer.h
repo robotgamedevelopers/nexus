@@ -81,6 +81,8 @@ public:
                                               std::vector<std::string>& argv,
                                               std::vector<int>& preserve_fds) const;
 
+    [[nodiscard]] std::string resolve_wall_exec_bin(std::string* refusal_reason = nullptr) const;
+
 private:
     [[nodiscard]] core::platform::Status compute_expected_write_roots(const wall::WallPolicySpec& pspec,
                                                                       std::vector<std::string>& out_writes) const;
@@ -93,7 +95,6 @@ private:
                                                         std::vector<int>* driver_preserve_fds,
                                                         std::vector<std::string>* out_env = nullptr,
                                                         const std::string& own_account = {}) const;
-    [[nodiscard]] std::string resolve_wall_exec_bin(std::string* refusal_reason) const;
 
     std::string state_dir_;
     std::string wall_exec_bin_;

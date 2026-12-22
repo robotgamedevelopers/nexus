@@ -12,6 +12,7 @@
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/seat_endpoints.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
@@ -132,6 +133,10 @@ struct EngineConfig {
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
     AsyncMcpToolPlanner async_mcp_planner;
+    // Forces live Unix socket / Linux dial_fd seat endpoints even when driver_process_host_override is set.
+    bool seat_endpoints_live_transport = false;
+    // Simulates Linux --dial-fd launch specs in pure zero-socket unit tests.
+    bool seat_endpoints_synthetic_dial_fd = false;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -273,8 +278,8 @@ public:
     [[nodiscard]] std::shared_ptr<AsyncJobCoordinator> shared_async_jobs() const;
     AsyncJobCoordinator& async_jobs() noexcept { return *async_jobs_; }
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
-    // child is fixed by the acceptor. It is not part of AsyncConnectionTag equality
-    // and is never taken from the RPC JSON.
+    // child is the acceptor's flag. A seat endpoint passes its own is_child.
+    // L6 and SSP pass false: no child dials those channels. Never taken from RPC JSON.
     AsyncConnectionTag open_async_connection(std::uint64_t connection_id, bool child = false);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
     void on_async_connection_closed(std::uint64_t connection_id);
@@ -305,16 +310,30 @@ public:
     [[nodiscard]] const std::string& roster_org() const noexcept { return roster_org_; }
 
     // Credential issued for one seat at driver spawn. Presenting it authenticates that
-    // seat. child is the spawn flag stored on the credential. An unknown credential is
-    // nobody: it does not fall back to the owner or to admin. Neither field is read from JSON.
+    // seat. An unknown credential is nobody: it does not fall back to the owner or to admin.
     [[nodiscard]] static std::vector<std::pair<std::string, std::string>> rpc_exported_functions();
 
-    [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential,
-                                                                 bool child = false);
+    [[nodiscard]] bool has_configured_roster() const noexcept { return !roster_ais_.empty(); }
+    [[nodiscard]] core::platform::Status reload_configured_roster();
+    [[nodiscard]] std::uint64_t engine_now_ms() const noexcept;
+    [[nodiscard]] core::platform::Status issue_driver_credential(const std::string& seat, std::string& out_credential);
+    [[nodiscard]] core::platform::Status issue_seat_credential(const std::string& seat,
+                                                               std::string_view session_id,
+                                                               bool is_child,
+                                                               std::string& out_credential);
+    void revoke_seat_credential(std::string_view credential);
+    [[nodiscard]] std::optional<DriverSeatIdentity> identity_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string principal_for_driver_credential(std::string_view credential) const;
     [[nodiscard]] std::string handle_driver_rpc(std::string_view credential, std::string_view request_json);
     [[nodiscard]] std::string handle_driver_rpc_async(std::string_view credential, std::string_view request_json,
-                                                      AsyncConnectionTag conn, broker::McpServer::Reply on_reply);
+                                                      AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+                                                      bool mcp_only = false);
+
+    SeatEndpointManager* seat_endpoints() noexcept { return seat_endpoints_.get(); }
+    const SeatEndpointManager* seat_endpoints() const noexcept { return seat_endpoints_.get(); }
+    std::size_t pump_seat_endpoints();
+    [[nodiscard]] bool has_open_seat_endpoints() const noexcept;
+    bool wait_for_seat_or_async_wakeup(int timeout_ms);
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
@@ -350,13 +369,9 @@ private:
     std::string server_guid_;
     [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json,
                                                AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
-                                               bool credential_child = false);
-    [[nodiscard]] std::string handle_rpc_async_transport(const std::string& caller_ai, std::string_view request_json,
-                                                         AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
-                                                         bool credential_child);
-    [[nodiscard]] std::string finish_rpc_reply(std::string reply);
-    [[nodiscard]] bool driver_credential_principal(std::string_view credential, std::string& seat,
-                                                   bool& is_child) const;
+                                               std::string_view bound_session_id = "0",
+                                               bool bound_is_child = false,
+                                               bool mcp_only = false);
     [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
 
     mutable std::mutex starlark_state_mu_;
@@ -393,6 +408,7 @@ private:
 
     std::unique_ptr<drivers::ProcessHost> owned_driver_proc_host_;
     drivers::ProcessHost* driver_proc_host_ = nullptr;
+    std::unique_ptr<SeatEndpointManager> seat_endpoints_;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
     DriverPolling driver_polling_;
 
@@ -431,13 +447,9 @@ private:
     std::string roster_owner_;
     std::string roster_org_;
     std::string roster_admin_;
-    struct DriverCredential {
-        std::string seat;
-        bool is_child = false;
-    };
-    std::map<std::string, DriverCredential> driver_credentials_;
+    std::map<std::string, DriverSeatIdentity> driver_credentials_;
     mutable std::mutex driver_cred_mu_;
-    // connection_id -> child accept. Not folded into AsyncConnectionTag equality.
+    // connection_id -> child accept. Set when the socket is accepted, cleared when it closes.
     std::map<std::uint64_t, bool> async_conn_child_;
     mutable std::mutex async_conn_child_mu_;
     std::vector<std::string> roster_ais_;

@@ -1268,6 +1268,47 @@ void test_walled_job_and_driver_enforcement() {
             CHECK(dwrap_st.is_ok());
             for (int fd : ada_dfds) ::close(fd);
 
+            // Row 1.3: in production the seat endpoints' config lives in ~/.nexus/mcp/<seat>/<endpoint>. The driver's
+            // wall reads its own seat's endpoint and nothing else there; wall_floor keeps no ~/.nexus/mcp (nor
+            // ~/.nexus/server/mcp, where nothing lives) exception, so no other read grant reaches any seat's.
+            {
+                const fs::path ada_ep = prod_state / "mcp" / "ada" / "ep-1-1";
+                const fs::path bob_ep = prod_state / "mcp" / "bob" / "ep-1-2";
+                fs::create_directories(ada_ep / "nested");
+                fs::create_directories(bob_ep);
+                auto wrap_with_mcp_dir = [&](const fs::path& dir) {
+                    drv::HarnessLaunchOptions lo;
+                    lo.mcp_config_dir = dir.string();
+                    std::vector<std::string> argv = {"/bin/sh"};
+                    std::vector<int> fds;
+                    const auto st = custom_enf.wrap_driver(ada_dcfg, lo, argv, fds);
+                    for (int fd : fds) ::close(fd);
+                    return st.is_ok();
+                };
+                CHECK(wrap_with_mcp_dir(ada_ep));
+                CHECK(!wrap_with_mcp_dir(bob_ep));
+                CHECK(!wrap_with_mcp_dir(prod_state / "mcp" / "ada"));
+                CHECK(!wrap_with_mcp_dir(prod_state / "mcp"));
+                CHECK(!wrap_with_mcp_dir(ada_ep / "nested"));
+                fs::create_directories(prod_state / "mcp" / "ada" / "other");
+                CHECK(!wrap_with_mcp_dir(prod_state / "mcp" / "ada" / "other"));  // not an ep- endpoint directory
+
+                for (const fs::path& ep : {ada_ep, bob_ep}) {
+                    jobs::WallSpec job_ws = ada_ws;
+                    job_ws.ro_paths = {ep.string()};
+                    core::held::SpawnRequest job_req;
+                    job_req.directory = ada_work.string();
+                    job_req.argv = {"/bin/sh"};
+                    CHECK(!custom_enf.wrap(job_ws, job_req).ok());
+                }
+                std::vector<std::string> dropped;
+                const auto kept = nexus::app::wall::wall_floor(
+                    {ada_ep.string(), (pat_home / ".nexus" / "server" / "mcp" / "ada").string()}, ada_work.string(),
+                    pat_home.string(), {}, &dropped);
+                CHECK(kept.empty());
+                CHECK(dropped.size() == 2u);
+            }
+
             // Refusals in production layout: Documents, .ssh, prod_core, custom_app_core (with NEXUS_CORE_HOME unset!),
             // ancestor write over custom_app_core, accounts/*, sibling bob work/tmp/ais, and symlinked project_dir.
             for (const fs::path& bad_p : {pat_docs, pat_ssh, pat_home, prod_core, custom_app_core,
@@ -1455,9 +1496,10 @@ void test_walled_job_and_driver_enforcement() {
                     CHECK(cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/server/ais/ada/memory/notes.md", "row116_firm").ok());
                     CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_drv", "ada-acct").ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/accounts/ada-acct", "row22_job_no_acct", "").ok());
-                    // Row 1.3 (<state>/mcp/<own_seat>): allowed read-only (!is_write), refused for writes, cross-seat, and /mcp root:
-                    CHECK(cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_ro", {}, false, false).ok());
-                    CHECK(cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/mcp/ada/ep-1/claude-mcp.json", "row13_firm_ro", {}, true, false).ok());
+                    // Row 1.3: the state allow-list has no <state>/mcp rule at all (the driver's own endpoint directory is
+                    // held to its exact place in validate_policy_paths, not here): every mcp path is refused here.
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_ro", {}, false, false).ok());
+                    CHECK(!cstate_enf.check_state_dir_allowlist("ada", firm_cs + "/mcp/ada/ep-1/claude-mcp.json", "row13_firm_ro", {}, true, false).ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/ada/ep-1", "row13_rw_refused", {}, false, true).ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", cs + "/mcp/bob/ep-1", "row13_other_ro", {}, false, false).ok());
                     CHECK(!cstate_enf.check_state_dir_allowlist("ada", upper_cs + "/MCP/BOB/ep-1", "row13_upper_other", {}, true, false).ok());
@@ -1474,7 +1516,7 @@ void test_walled_job_and_driver_enforcement() {
                         core::held::SpawnRequest mr;
                         mr.directory = cstate_work_ada.string();
                         mr.argv = {"/bin/sh"};
-                        CHECK(cstate_enf.wrap(mcp_ro_ok, mr).ok());
+                        CHECK(!cstate_enf.wrap(mcp_ro_ok, mr).ok());  // a job's read grant never reaches it
 
                         jobs::WallSpec mcp_rw_bad = mcp_ro_ok;
                         mcp_rw_bad.ro_paths.clear();

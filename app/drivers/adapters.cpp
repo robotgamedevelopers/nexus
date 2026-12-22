@@ -1895,8 +1895,11 @@ std::string HarnessAdapter::encode_initialize(std::uint64_t req_id, std::string_
             JsonValue::Object ci;
             ci["name"] = "nexus";
             ci["version"] = "2";
+            JsonValue::Array req_caps;
+            req_caps.emplace_back("sessionMcp");
             JsonValue::Object caps;
             caps["experimentalApi"] = true;
+            caps["requestedCapabilities"] = JsonValue(std::move(req_caps));
             JsonValue::Object p;
             p["clientInfo"] = JsonValue(std::move(ci));
             p["capabilities"] = JsonValue(std::move(caps));
@@ -1942,10 +1945,37 @@ std::string HarnessAdapter::encode_session_open(std::uint64_t req_id, std::strin
         return build_jsonrpc_req(req_id, "thread/start", JsonValue(std::move(p)));
     }
     if (harness_ == Harness::Muse) {
+        auto make_muse_mcp_config = [&]() -> JsonValue {
+            JsonValue::Array args_arr;
+            for (const auto& a : project_tools->args) args_arr.emplace_back(a);
+            JsonValue::Object srv;
+            srv["transport"] = "stdio";
+            srv["command"] = project_tools->command;
+            srv["args"] = JsonValue(std::move(args_arr));
+            srv["framing"] = "lineDelimitedJson";
+            JsonValue::Object servers;
+            servers["nexus"] = JsonValue(std::move(srv));
+            JsonValue::Object cfg_obj;
+            cfg_obj["mcpServers"] = JsonValue(std::move(servers));
+            return JsonValue(std::move(cfg_obj));
+        };
+        if (!resume_id.empty()) {
+            JsonValue::Object p;
+            p["sessionId"] = std::string(resume_id);
+            p["excludeItems"] = true;
+            p["missingInputAssets"] = "report";
+            if (include_mcp && project_tools != nullptr) {
+                p["config"] = make_muse_mcp_config();
+            }
+            return build_jsonrpc_req(req_id, "session/resume", JsonValue(std::move(p)));
+        }
         JsonValue::Object p;
         p["workspaceRoot"] = std::string(cwd);
-        p["approvalMode"] = "denyUnmatched";
-        if (!resume_id.empty()) p["sessionId"] = std::string(resume_id);
+        p["approvalMode"] = (include_mcp && project_tools != nullptr) ? "promptUnmatched" : "denyUnmatched";
+        if (!model.empty()) p["modelId"] = std::string(model);
+        if (include_mcp && project_tools != nullptr) {
+            p["config"] = make_muse_mcp_config();
+        }
         return build_jsonrpc_req(req_id, "session/start", JsonValue(std::move(p)));
     }
     return {};
@@ -2690,7 +2720,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         } else if (harness_ == Harness::Muse) {
             if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
-                if (auto msid = ses->get_str("id"); msid && !msid->empty()) {
+                auto msid = ses->get_str("sessionId");
+                if (!msid || msid->empty()) msid = ses->get_str("id");
+                if (msid && !msid->empty()) {
                     vendor_sid_ = *msid;
                     events_out.push_back(proto::Session{*msid});
                 }

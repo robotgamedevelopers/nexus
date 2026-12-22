@@ -1751,6 +1751,59 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         if (!spec.ssh_stand_in_dir.empty()) {
             add_dir_checked("read", spec.ssh_stand_in_dir, plan.read_dirs, true, nullptr);
         }
+        if (!spec.mcp_config_dir.empty()) {
+            add_dir_checked("read", spec.mcp_config_dir, plan.read_dirs, true, nullptr);
+        }
+        for (const std::string& raw_sock : spec.allow_unix_sockets) {
+            if (raw_sock.empty()) continue;
+            if (!is_abs(raw_sock)) {
+                plan.refusals.push_back({"bad_allow_socket", "allow_unix_sockets path must be absolute: " + raw_sock});
+                continue;
+            }
+            const std::string clean = trim_trailing_slashes(lexically_clean_posix(raw_sock));
+            if (clean == "/") {
+                plan.refusals.push_back({"bad_allow_socket", "allow_unix_sockets / is invalid"});
+                continue;
+            }
+            const std::string bp = bad_path_chars(host.os, clean);
+            if (!bp.empty()) {
+                plan.refusals.push_back({"bad_path", "allow_unix_sockets " + bp});
+                continue;
+            }
+            const std::string real = real_if_exists(clean);
+            bool denied = false;
+            for (const std::string& ds : plan.deny_sockets) {
+                if (match_os_under(clean, ds) || (!real.empty() && match_os_under(real, ds))) {
+                    denied = true;
+                    break;
+                }
+            }
+            if (denied) {
+                plan.refusals.push_back(
+                    {"allow_socket_inside_deny_sockets",
+                     "allow_unix_sockets path falls under deny_sockets: " + clean});
+                continue;
+            }
+            push_unique(plan.allow_unix_sockets, clean);
+            if (!real.empty() && bad_path_chars(host.os, real).empty()) {
+                push_unique(plan.allow_unix_sockets, real);
+            }
+        }
+        for (const std::string& raw_hf : spec.helper_exec_files) {
+            if (raw_hf.empty()) continue;
+            if (!is_abs(raw_hf)) {
+                plan.refusals.push_back({"bad_helper_exec", "helper_exec_files path must be absolute: " + raw_hf});
+                continue;
+            }
+            const std::string clean = trim_trailing_slashes(lexically_clean_posix(raw_hf));
+            const std::string bp = bad_path_chars(host.os, clean);
+            if (!bp.empty()) {
+                plan.refusals.push_back({"bad_path", "helper_exec_files " + bp});
+                continue;
+            }
+            const std::string real = real_if_exists(clean);
+            push_unique(plan.helper_exec_files, real.empty() ? clean : real);
+        }
     }
 
     // 6. Build sanitized allow-listed environment.
@@ -1960,6 +2013,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         std::vector<std::string> all_granted = host.darwin_opt_roots;
         all_granted.insert(all_granted.end(), plan.read_dirs.begin(), plan.read_dirs.end());
         all_granted.insert(all_granted.end(), plan.write_dirs.begin(), plan.write_dirs.end());
+        all_granted.insert(all_granted.end(), plan.allow_unix_sockets.begin(), plan.allow_unix_sockets.end());
         for (const std::string& anc : ancestors_sorted(all_granted)) {
             if (sbpl_path_ok(anc, "ancestor path")) {
                 sb << "(allow file-read-metadata (literal \"" << anc << "\"))\n";
@@ -2016,6 +2070,15 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
                 sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
+            }
+        }
+        if (!plan.allow_unix_sockets.empty()) {
+            sb << "(allow process-exec file-read* (literal \"/usr/bin/nc\"))\n";
+            for (std::size_t i = 0; i < plan.allow_unix_sockets.size(); ++i) {
+                if (sbpl_path_ok(plan.allow_unix_sockets[i], "allow unix socket")) {
+                    sb << "(allow file-read-metadata network-outbound (literal (param \"SOCK" << i << "\")))\n";
+                    plan.darwin.params.push_back("SOCK" + std::to_string(i) + "=" + plan.allow_unix_sockets[i]);
+                }
             }
         }
         // deny_write is path-based, as in v1 (profile.go): renaming an ancestor that lies inside the write grant
@@ -2121,6 +2184,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         for (const std::string& wd : plan.write_dirs) {
             plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
+        }
+        for (const std::string& hf : plan.helper_exec_files) {
+            plan.linux_plan.rules.push_back({hf, kFsExecute | kFsReadFile, true});
         }
         build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
                       !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);

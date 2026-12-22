@@ -106,6 +106,9 @@ int main() {
     CHECK(!reached_runner(params_reply));
     CHECK(reached_runner(eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), plain, {})));
 
+    eng.on_async_connection_closed(11);
+    CHECK(reached_runner(eng.handle_rpc_async("quinn", rpc("nexus_secrets", exec_args), child, {})));
+
     const auto reopened = eng.open_async_connection(11, false);
     CHECK(reached_runner(eng.handle_rpc_async("quinn", rpc("nexus_fleet", fleet_args), reopened, {})));
 
@@ -113,15 +116,15 @@ int main() {
     CHECK(reached_runner(eng.handle_rpc("quinn", rpc("nexus_secrets", exec_args))));
 
     std::string child_cred;
-    CHECK(eng.issue_driver_credential("quinn", child_cred, true).ok());
+    CHECK(eng.issue_seat_credential("quinn", "7", true, child_cred).ok());
     CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
     CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_fleet", fleet_args))));
     CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args, ",\"is_child\":false"))));
 
+    // A parent credential for the same seat and session does not erase the child credential.
     std::string admin_cred;
-    CHECK(eng.issue_driver_credential("quinn", admin_cred, false).ok());
-    CHECK(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args)).find("unknown driver credential") !=
-          std::string::npos);
+    CHECK(eng.issue_seat_credential("quinn", "7", false, admin_cred).ok());
+    CHECK(scope_refused(eng.handle_driver_rpc(child_cred, rpc("nexus_secrets", exec_args))));
     CHECK(reached_runner(eng.handle_driver_rpc(admin_cred, rpc("nexus_secrets", exec_args))));
     CHECK(reached_runner(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args))));
     CHECK(reached_runner(eng.handle_driver_rpc(admin_cred, rpc("nexus_fleet", fleet_args, ",\"is_child\":true"))));

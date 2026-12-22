@@ -1,0 +1,183 @@
+// nexus engine, layer A1 (Row 1.3): non-blocking per-seat MCP transport endpoints.
+// Every driver session (and child worker session, is_child=true) receives its own server-bound
+// endpoint mapped on the server to (ai_name, session_id, is_child). Zero blocking waits on the loop.
+#pragma once
+
+#include "app/broker/mcp_server.h"
+#include "app/drivers/sessions.h"
+#include "app/engine/async_jobs.h"
+#include "core/platform/platform.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace nexus::app::engine {
+
+class UnifiedServerEngine;
+class PlatformWallEnforcer;
+
+struct DriverSeatIdentity {
+    std::string ai_name;
+    std::string session_id;
+    bool is_child = false;
+};
+
+class SeatEndpointManager {
+public:
+    // The only count limit nexus has is 1,024 children: a harness and each of its children may hold one connection
+    // to the seat's endpoint at once (Antigravity's sub-agents each open their own), so the fd bound is derived from it.
+    static constexpr std::size_t kMaxSeatChildren = 1024u;
+    static constexpr std::size_t kMaxClientsPerEndpoint = kMaxSeatChildren + 1u;
+    // v1.0.80's line limit: start_unix_server(limit=2**20) in drivers/rpc/nexus_rpc/project_tools.py. A longer request
+    // is read to its newline and passed over, its first kOversizeLineHeadBytes kept to find its id (v1's HEAD), and
+    // answered -32600; the connection stays up (v1's refuse(), after the 2026-12-03 bug that dropped every tool).
+    static constexpr std::size_t kMaxSeatRpcLineBytes = 1u << 20;
+    static constexpr std::size_t kOversizeLineHeadBytes = 256u;
+    // Memory bounds, not work caps. A connection whose unsent answers reach kTxBackpressureStopReadBytes is not read
+    // until it drains; an answer that would take its unsent bytes past kMaxClientTxBufBytes, or the endpoint's held
+    // bytes (every connection's unread requests and unsent answers) past kEndpointMemoryBudgetBytes, is replaced by
+    // that request's error, and the connection stays up. At the budget no new request is read on the endpoint (the
+    // kernel holds it), and an unfinished one that sends more is passed over and refused (its writer cannot wait),
+    // giving its bytes back, so the endpoint never deadlocks on its own unfinished lines.
+    static constexpr std::size_t kTxBackpressureStopReadBytes = 4u * 1024u * 1024u;
+    static constexpr std::size_t kMaxClientTxBufBytes = 16u * 1024u * 1024u;
+    static constexpr std::size_t kEndpointMemoryBudgetBytes = 4u * kMaxClientTxBufBytes;
+    // An answer this small always goes through, past either bound, as an error line would: replacing it would report
+    // a call that already ran (a bus send, a write) as failed, and the harness might run it again.
+    static constexpr std::size_t kAlwaysQueuedAnswerBytes = 4096u;
+    // Descriptors: the server raises its soft open-file limit to the hard one at start, keeps this many free (a
+    // connection that would take one of them is closed at once), and after accept fails for want of descriptors
+    // stops polling that listener for kAcceptPauseMs of loop time instead of spinning on it.
+    static constexpr std::uint64_t kFdReserve = 64u;
+    static constexpr std::uint64_t kAcceptPauseMs = 100u;
+    // Fairness within one pass of the loop (the rest are served on the next), not a limit.
+    static constexpr std::size_t kMaxLinesPerClientPump = 64u;
+    // A peer with answers waiting that takes none of them for this long (counted only while the loop runs: a gap
+    // between passes counts at most kMaxCountedPumpGapMs, so a suspended process or a sleeping laptop is not a stall)
+    // has stopped reading altogether, and only then is its connection closed. There is no timer on an unfinished
+    // request line: v1 has none, and the line limit bounds its memory.
+    static constexpr std::uint64_t kStalledReaderMs = 120000ULL;
+    static constexpr std::uint64_t kMaxCountedPumpGapMs = 1000ULL;
+
+    SeatEndpointManager(UnifiedServerEngine& engine,
+                        std::string state_dir,
+                        const PlatformWallEnforcer* wall_enforcer,
+                        bool synthetic_transport_only,
+                        bool force_synthetic_dial_fd = false);
+    ~SeatEndpointManager();
+
+    SeatEndpointManager(const SeatEndpointManager&) = delete;
+    SeatEndpointManager& operator=(const SeatEndpointManager&) = delete;
+
+    [[nodiscard]] drivers::Status acquire(const drivers::SessionConfig& cfg,
+                                          bool admin,
+                                          bool is_child,
+                                          drivers::DriverSessionManager::SeatMcpBinding& out);
+
+    void release(const std::string& session_id, bool is_child);
+    void shutdown();
+
+    // Non-blocking single-pass service of all active listening sockets, dial_fd pairs, and open client streams.
+    std::size_t pump_nonblocking();
+
+    // Bounded I/O wakeup check across open seat listeners, dial_fd pairs, and client streams.
+    bool wait_for_io(int timeout_ms);
+
+    [[nodiscard]] bool has_open_endpoints() const noexcept { return !endpoints_.empty(); }
+    [[nodiscard]] std::size_t open_endpoint_count() const noexcept { return endpoints_.size(); }
+    [[nodiscard]] std::size_t active_client_count(const std::string& session_id, bool is_child) const;
+    [[nodiscard]] std::size_t pending_client_tx_bytes(const std::string& session_id,
+                                                      bool is_child,
+                                                      std::size_t client_index = 0) const;
+    // Unread request bytes and unsent answer bytes the endpoint holds across its connections (its budget's measure).
+    [[nodiscard]] std::size_t endpoint_held_bytes(const std::string& session_id, bool is_child) const;
+    // Tests only: a smaller budget, so a test can reach it with a few connections.
+    void set_endpoint_memory_budget_for_test(std::size_t bytes) noexcept { endpoint_budget_bytes_ = bytes; }
+    [[nodiscard]] std::size_t endpoint_memory_budget() const noexcept { return endpoint_budget_bytes_; }
+    // Tests only: the open-file limit and reserve the accept path judges by (the real limit is read at start).
+    void set_fd_limit_for_test(std::uint64_t soft_limit, std::uint64_t reserve) noexcept {
+        fd_soft_limit_ = soft_limit;
+        fd_reserve_ = reserve;
+    }
+    [[nodiscard]] std::uint64_t fd_soft_limit() const noexcept { return fd_soft_limit_; }
+
+    // Deterministic unit-test entry point (zero OS sockets): dispatches one JSON-RPC 2.0 MCP line over
+    // the transport-bound per-seat endpoint for (session_id, is_child), using its real AsyncConnectionTag.
+    [[nodiscard]] std::string send_virtual_request(const std::string& session_id,
+                                                   bool is_child,
+                                                   std::string_view request_json,
+                                                   broker::McpServer::Reply on_reply = {});
+
+private:
+    using EndpointKey = std::pair<std::string, bool>; // (session_id, is_child)
+
+    struct DeferredQueue {
+        std::mutex mu;
+        std::deque<std::pair<std::uint64_t, std::string>> items;
+    };
+
+    struct ClientStream {
+        int fd = -1;
+        std::uint64_t conn_id = 0;
+        AsyncConnectionTag tag{};
+        std::string rx_buf;
+        std::size_t rx_off = 0;
+        std::size_t partial_from = 0;  // where the unfinished line starts in rx_buf (rx_off <= partial_from)
+        bool skipping = false;         // passing over a request it will refuse, to its newline
+        bool skip_over_budget = false; // why: the endpoint's budget (else the line limit)
+        std::string skip_head;         // that request's first kOversizeLineHeadBytes, for its id
+        std::string tx_buf;
+        std::size_t tx_off = 0;
+        std::uint64_t stall_ms = 0;    // loop time with answers waiting and none taken
+        bool peer_eof = false;
+        bool peer_err = false;
+    };
+
+    struct EndpointRecord {
+        std::uint64_t endpoint_id = 0;
+        std::string ai_name;
+        std::string session_id;
+        bool is_child = false;
+        std::string credential;
+        std::string config_dir;
+        std::string claude_config_path;
+        std::string socket_path;
+        int listen_fd = -1;
+        int server_dial_fd = -1;
+        std::uint64_t virtual_conn_id = 0;
+        AsyncConnectionTag virtual_tag{};
+        std::vector<ClientStream> clients;
+        std::size_t held_bytes = 0;  // recounted at the start of every pump
+        std::uint64_t accept_paused_until_ms = 0;  // after accept ran out of descriptors
+    };
+
+    void close_endpoint_record(EndpointRecord& ep);
+    [[nodiscard]] std::string choose_socket_dir(const std::string& ai_name, std::string& out_error) const;
+
+    UnifiedServerEngine& engine_;
+    std::string state_dir_;
+    const PlatformWallEnforcer* wall_enforcer_ = nullptr;
+    bool synthetic_only_ = false;
+    bool force_synthetic_dial_fd_ = false;
+    bool closed_ = false;
+    std::uint64_t next_endpoint_id_ = 0;
+    std::uint64_t next_conn_seq_ = 0;
+    std::uint64_t last_pump_ms_ = 0;
+    std::size_t endpoint_budget_bytes_ = kEndpointMemoryBudgetBytes;
+    std::uint64_t fd_soft_limit_ = 0;  // 0: unknown (no reserve is kept)
+    std::uint64_t fd_reserve_ = kFdReserve;
+    bool pumped_once_ = false;
+    std::map<EndpointKey, EndpointRecord> endpoints_;
+    std::shared_ptr<DeferredQueue> deferred_inbox_;
+};
+
+}  // namespace nexus::app::engine
