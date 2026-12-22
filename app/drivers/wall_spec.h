@@ -114,6 +114,26 @@ using EngineEnvLookup = std::function<std::optional<std::string>(std::string_vie
 std::map<std::string, std::string> driver_base_env(Harness harness, const EngineEnvLookup& engine_env, bool admin,
                                                    const std::vector<std::string>& walled_reach);
 
+// Row 1.20: what v1 gives every harness's git and ssh so that they never prompt and never reach the person's
+// credentials: v1's rpc drivers (drivers/rpc/nexus_rpc/account_runtime.py:224, git_grant.py:420-442 no_keychain_env) and
+// its Claude driver (drivers/claude/src/env.ts:62-86 noKeychainGitEnv) give the same names and values.
+//   GIT_TERMINAL_PROMPT=0            git never asks on a terminal for a user name or password
+//   GIT_ASKPASS=/usr/bin/false       git's askpass helper always fails, so git asks no program either
+//   SSH_ASKPASS=/usr/bin/false       ssh's askpass helper always fails, so ssh asks for no passphrase
+//   GIT_CONFIG_KEY_<n>=credential.helper, GIT_CONFIG_VALUE_<n>= (empty), GIT_CONFIG_COUNT=<n+1>
+//                                    an empty credential.helper read after every config file: no credential helper
+//                                    the person's config names (osxkeychain) is asked, so no keychain is reached
+// Added after the git settings `env` already carries (GIT_CONFIG_COUNT and its pairs), once: no pair when the last
+// credential.helper there is already the empty one. A GIT_CONFIG_COUNT that is not 1 to 4 digits, with the pairs it
+// claims, is dropped first (v1 refused it; nothing in v2's base env carries one).
+void add_no_keychain_git_env(std::map<std::string, std::string>& env);
+
+// Row 1.20: GROK_MAX_MCP_OUTPUT_BYTES, Grok's inline limit for one MCP tool result, which it otherwise cuts at
+// 20,000 bytes and spills where the AI cannot read it. v1 gives twice the server's tool answer limit, room for JSON's
+// escapes (drivers/rpc/nexus_rpc/account_runtime.py:189-191, :220), whose default is 64 KiB (result_cap.py:25-28);
+// v2 has no configurable answer limit yet, so the default's.
+inline constexpr std::uint64_t kGrokMcpOutputBytes = 2u * 64u * 1024u;
+
 std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
                                                      const std::map<std::string, std::string>& base_env,
                                                      bool admin = false,
@@ -148,6 +168,34 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
                                                 std::string_view effort, bool with_project_tools,
                                                 unsigned max_subagents = kDefaultMaxSubagents);
 
+// Row 1.13: what Claude's command line adds so it runs as v1's Agent SDK query() did (drivers/claude/src/main.ts:184-215),
+// each the argument the SDK 0.3.322 itself passes for that option (its sdk.mjs ProcessTransport.initialize):
+//   --include-partial-messages      includePartialMessages: true, so replies stream as stream_event deltas
+//   --setting-sources=              settingSources: [] (v1's default): no settings file, so no hooks and no apiKeyHelper
+//   --permission-prompts=none       a call that would still ask is denied at once, never left waiting for an answer
+//                                   on stdin that v2 does not give yet (v1 allowed it through canUseTool; row 2.4)
+// and the permission mode, which is never left out (left out, the CLI picks permissions.defaultMode, else 'auto',
+// where a model classifier approves calls with no person: the SDK's sdk.d.ts:2064-2075):
+//   ClaudePermissionGuard::none       --permission-mode=dontAsk: never prompt, and deny any call not pre-approved
+//                                     (sdk.d.ts:2074 and :2597; the CLI's --help lists dontAsk among the modes)
+//   admin_seat or engine_wall         --permission-mode=bypassPermissions, --allow-dangerously-skip-permissions:
+//                                     file edits and shell commands run with no prompt, the wall being the guard
+//
+// Prompts are off only because the wall is there: the admin seat runs unwalled by the owner's design, and any other
+// seat starts only inside the engine's wall (start_driver refuses a seat with no wrapper, and refuses a Claude start
+// the wrapper returned without wrapping). The wall's own correctness is other rows' work: 2.1 and #1898 (what the
+// wall grants: the shared tmp directory, /proc, and the findings of 2026-12-22), 2.2 (the AI's own account home),
+// 2.17 (core's root); and the engine's validate_policy_paths (app/engine/wall_enforcer.cpp) forbids the vault, store,
+// audit, link and bus directories but not state_dir/nexus-config (ais.json decides who is admin, driver-launch.json
+// names the binary the admin runs unwalled) nor state_dir/accounts, which is safe only while no grant points there.
+enum class ClaudePermissionGuard { none, admin_seat, engine_wall };
+std::vector<std::string> claude_turn_flags(ClaudePermissionGuard guard);
+
+// Whether `wrapped` is `bare` put inside a wall: a different program first, and bare's arguments after argv[0] as its
+// tail (both of the engine's wall forms, sandbox-exec ... -- <command> <args> and nexus-wall-exec --plan-fd N --
+// <command> <args>, end with them; the command itself may be spelled as the wall resolved it).
+bool wraps_command(const std::vector<std::string>& bare, const std::vector<std::string>& wrapped);
+
 // v1.0.41: Checks isolated Antigravity config/settings for useAiCredits / useG1Credits (default true).
 bool antigravity_use_g1_credits_enabled(std::string_view account_home);
 
@@ -178,6 +226,10 @@ struct HarnessLaunchOptions {
     // Row 1.16: ais.json's "memory": false (SessionConfig::memory_off); wall.memory_dir is the AI's memory when on.
     bool memory_off = false;
     std::optional<int> claude_token_fd;
+    // Set by start_driver when the engine's wall wrapper wraps this driver after the spec is built (a non-admin seat:
+    // with no wrapper it is refused before this, and a wrapper that fails stops the start). With wall.admin, the only
+    // condition under which Claude gets its permission bypass (claude_turn_flags).
+    bool walled_by_engine = false;
     WallOptions wall;
     std::map<std::string, std::string> base_env;
 };
