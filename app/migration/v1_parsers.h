@@ -71,8 +71,12 @@ struct V1LoadPaths {
     std::string v1_client_dir;
     std::string server_service_unit_path;
     std::string macos_client_plist_path;
-    std::uint64_t now_ms = 1'796'600'000'000ull;
+    // 0 means resolve from wall clock at migration time; non-zero injects a deterministic clock (tests).
+    std::uint64_t now_ms = 0;
 };
+
+// Returns `explicit_now_ms` if non-zero, otherwise current UTC epoch milliseconds (fable-whole.md M30).
+std::uint64_t resolve_migration_now_ms(std::uint64_t explicit_now_ms) noexcept;
 
 [[nodiscard]] Status capture_v1_manifest(const V1LoadPaths& paths,
                                          const V1Registry* known_registry,
