@@ -613,6 +613,66 @@ bool is_search_tool(const std::string& name) {
     return name == "grep" || name == "egrep" || name == "fgrep" || name == "rg" || name == "ag";
 }
 
+// A script tool's words less its program text, which is no path (awk's /[0-9]+/ read as a glob on /): the first
+// operand unless an option gives the program (-f, or awk's -E, names a file; -e is the text), each -e's value, awk's
+// -F and -v values, and BSD sed's empty -i suffix; the long forms (--expression=, --file=, --source= ...) the same as
+// the short. A program file stays a path. Any other command's words as they are. v1 d4e62d673 (roots.py
+// without_scripts, roots.ts withoutScripts, roots.go withoutScripts).
+std::vector<std::string> without_scripts(const std::string& name, const std::vector<std::string>& args) {
+    const bool awk = name == "awk" || name == "gawk" || name == "mawk" || name == "nawk";
+    const bool sed = name == "sed" || name == "gsed";
+    if (!awk && !sed) return args;
+    auto long_form = [&](const std::string& opt) -> std::string {
+        if (sed) {
+            if (opt == "--expression") return "-e";
+            if (opt == "--file") return "-f";
+        } else {
+            if (opt == "--file" || opt == "--exec") return "-f";
+            if (opt == "--source") return "-e";
+            if (opt == "--field-separator") return "-F";
+            if (opt == "--assign") return "-v";
+        }
+        return {};
+    };
+    std::vector<std::string> out;
+    bool program = true;
+    bool options = true;
+    for (std::size_t i = 0; i < args.size();) {
+        const std::string& w = args[i++];
+        if (options && w == "--") {
+            options = false;
+            continue;
+        }
+        if (options && w.size() > 1 && w[0] == '-') {
+            std::string flag = w.substr(0, 2);
+            bool attached = w.size() > 2;
+            if (w.compare(0, 2, "--") == 0) {
+                const std::size_t eq = w.find('=');
+                const std::string mapped = long_form(w.substr(0, eq));
+                flag = mapped.empty() ? w : mapped;
+                attached = eq != std::string::npos;
+            }
+            const bool is_file = flag == "-f" || (awk && flag == "-E");
+            const bool is_text = flag == "-e" || (awk && (flag == "-F" || flag == "-v"));
+            if (is_file || flag == "-e") program = false;
+            if (is_text) {
+                if (!attached) ++i;
+                continue;
+            }
+            out.push_back(w);
+            if (is_file && !attached && i < args.size()) out.push_back(args[i++]);
+            if (sed && w == "-i" && i < args.size() && args[i].empty()) ++i;
+            continue;
+        }
+        if (program) {
+            program = false;
+            continue;
+        }
+        out.push_back(w);
+    }
+    return out;
+}
+
 bool is_shell_runner(const std::string& cmd) {
     const std::string base = basename_posix(cmd);
     return base == "sh" || base == "bash" || base == "zsh" || base == "dash";
@@ -685,7 +745,7 @@ RefusalStatus check_commands_impl(const std::vector<std::vector<std::string>>& c
             here = at;
             continue;
         }
-        std::vector<std::string> args(words.begin() + 1, words.end());
+        std::vector<std::string> args = without_scripts(name, {words.begin() + 1, words.end()});
         if (is_search_tool(name)) {
             bool skipped_pattern = false;
             for (std::size_t k = 0; k < args.size(); ++k) {

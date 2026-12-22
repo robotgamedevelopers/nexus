@@ -347,6 +347,41 @@ void test_wall_floor_and_command_preflight(const std::string& base) {
         RefusalStatus st = check_command_line(good, ai_home, ai_home, login_home, tmp_dir);
         CHECK_DETAIL(st.ok, std::string("unexpected refuse: ") + good + " -> " + st.message);
     }
+    // v1 d4e62d673 (tests/wall/root-commands.txt): an awk program or a sed script is text, not a path, and the long
+    // options (--expression=, --file=, --source=) are read as their short forms. A program file stays a path.
+    for (const char* good : {
+             "awk '/error.*/ {print}' build.log",
+             "awk '/[0-9]+/ {n++} END {print n}' file",
+             "awk '/./' file",
+             "awk -F: -v OFS=/ '/^#/ {next} {print $1}' file",
+             "gawk '/^\\/Users/ {print}' file",
+             "sed '/^$/d' file",
+             "sed -n '/start/,/end/p' file",
+             "sed -E 's/[0-9]+/N/g' file",
+             "sed --expression='/^ *$/d' file",
+             "awk --field-separator=/ '/x*/' file",
+             "gawk -e '/[0-9]+/' file",
+             "sed -ne '/x*/p' file",
+             "sed -i '' 's/a/b/' file",
+         }) {
+        RefusalStatus st = check_command_line(good, ai_home, ai_home, login_home, tmp_dir);
+        CHECK_DETAIL(st.ok, std::string("unexpected refuse: ") + good + " -> " + st.message);
+    }
+    for (const char* bad : {
+             "awk '{print}' /",
+             "awk -f prog.awk /Users",
+             "sed -e 's/a/b/' /",
+             "awk -- '/x/' ~",
+             "sed --expression='s/a/b/' /",
+             "awk --file=prog.awk /",
+             "gawk --source='/x/' /",
+             "sed -n -e p /Volumes",
+             "awk -f / file",
+             "sed -i '' 's/a/b/' /",
+         }) {
+        RefusalStatus st = check_command_line(bad, ai_home, ai_home, login_home, tmp_dir);
+        CHECK_DETAIL(!st.ok && st.code == "root_walk_refused", std::string("expected refuse for: ") + bad);
+    }
 }
 
 void test_secret_guard_and_policy_refusals(const std::string& base) {
