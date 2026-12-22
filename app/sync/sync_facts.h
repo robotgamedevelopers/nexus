@@ -18,11 +18,14 @@
 
 namespace nexus::app::sync {
 
+// Whether `text` is well-formed UTF-8 with no zero byte, as a JSON reader takes it.
+[[nodiscard]] bool facts_text_ok(std::string_view text) noexcept;
+
 // Whether `kind` is one sync_facts decodes.
 [[nodiscard]] bool sync_facts_kind(std::string_view kind) noexcept;
 
 // The facts of one record of `kind` as a JSON object, or nullopt when the kind is not one sync_facts
-// decodes or the record does not decode.
+// decodes, the record does not decode, or its text is not well-formed UTF-8.
 [[nodiscard]] std::optional<std::string> record_facts_json(std::string_view kind, const store::Record& record);
 
 }  // namespace nexus::app::sync

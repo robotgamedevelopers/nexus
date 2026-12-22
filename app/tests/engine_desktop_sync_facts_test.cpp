@@ -3,6 +3,7 @@
 // (numbers, flags, names, lists; no words made in C++). A script edited while nexus runs sees new facts on
 // its next call, and a fact that changes on the server is seen with no script change and no restart.
 #include "desktop_test_harness.h"
+#include "app/engine/ui_layer_store.h"
 
 #include <chrono>
 #include <cstdint>
@@ -138,7 +139,13 @@ void test_sync_facts_live(const char* repo_root) {
                 "def raw_kind():\n"
                 "    return sync_facts(\"session_waits\")\n"
                 "def driver_kind():\n"
-                "    return sync_facts(\"driver_session\")\n",
+                "    return sync_facts(\"driver_session\")\n"
+                "def layer_kind():\n"
+                "    return sync_facts(\"client.ui_layer\")\n"
+                "def names():\n"
+                "    return sync_facts(\"session_name\")\n"
+                "def statuses():\n"
+                "    return sync_facts(\"session_status\")\n",
                 2);
     bool changed = false;
     const auto reload = desktop.window().reload_starlark_if_changed(&changed);
@@ -149,11 +156,47 @@ void test_sync_facts_live(const char* repo_root) {
             "the children's labels are facts the script reads");
     require(call(desktop, "beta_agents") == "[]", "a key the window holds nothing for is an empty list");
 
-    // 5. Only facts of the kinds sync_facts decodes: raw records are refused.
-    for (const char* fn : {"raw_kind", "driver_kind"}) {
+    // 5. Only facts of the kinds sync_facts decodes: raw records are refused, and so is a kind this window
+    //    does hold but that is not a fact (its own settings layer).
+    {
+        auto tx = server.store().begin();
+        require(tx->put(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey, store::Bytes{'{', '}'}).is_ok(),
+                "put the window layer");
+        require(tx->commit().is_ok(), "commit the window layer");
+    }
+    require(desktop.pump_until([&] {
+                return desktop.window_sync()
+                    ->get(engine::ui_layer_store::kLayerKind, engine::ui_layer_store::kLayerKey)
+                    .has_value();
+            }),
+            "the local window holds its settings layer");
+    for (const char* fn : {"raw_kind", "driver_kind", "layer_kind"}) {
         const auto refused = desktop.window().call_view(kProbe, fn);
         require(!refused.ok && has(refused.error, "no facts for kind"), "a raw record kind is refused");
     }
+
+    // 6. One record whose text is not UTF-8 is left out; the call still answers with the good ones.
+    put(server.store(), sync::kKindSessionName, alpha, store::Bytes{'S', 'u', 'r', 'v', 'e', 'y'});
+    put(server.store(), sync::kKindSessionName, beta, store::Bytes{'b', 0xff, 0xfe, 'd'});
+    require(desktop.pump_until([&] {
+                return desktop.window_sync()->get(sync::kKindSessionName, std::to_string(beta)).has_value();
+            }),
+            "the window holds both names, one of them not UTF-8");
+    const std::string named = call(desktop, "names");
+    require(has(named, "\"name\":\"Survey\"") && !has(named, "\"key\":\"" + std::to_string(beta) + "\""),
+            "the good record is read and the bad one left out, with no error");
+
+    // 7. A status carries its error code as a fact and never the C++ sentence.
+    sync::SessionStatusRecord status;
+    status.session_id = std::to_string(alpha);
+    status.has_terminal_error = true;
+    status.error_code = "dispatch_failed";
+    status.error_message = "a sentence made in C++";
+    put(server.store(), sync::kKindSessionStatus, alpha, sync::encode_session_status_record(status));
+    require(desktop.pump_until([&] { return has(call(desktop, "statuses"), "dispatch_failed"); }),
+            "the status's error code reaches the script");
+    require(!has(call(desktop, "statuses"), "error_message") && !has(call(desktop, "statuses"), "sentence made"),
+            "no C++ sentence reaches the script");
 }
 
 }  // namespace
@@ -162,7 +205,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_sync_facts_live(argv[1]);
-        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 5/5 phases passed\n";
+        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 7/7 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

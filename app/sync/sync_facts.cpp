@@ -144,10 +144,9 @@ std::optional<std::string> status_facts(const store::Record& r) {
         .flag("uncertain_dispatch", s.uncertain_dispatch);
     if (s.last_exit_status) o.snum("last_exit_status", *s.last_exit_status);
     else o.null("last_exit_status");
-    return o.str("error_code", s.error_code)
-        .str("error_message", s.error_message)
-        .str("uncertain_request_id", s.uncertain_request_id)
-        .done();
+    // error_message is left out: it is a sentence made in C++ (engine.cpp record_prompt_result). A view words
+    // the error from error_code (scripts/views/session_labels.star session_status_text).
+    return o.str("error_code", s.error_code).str("uncertain_request_id", s.uncertain_request_id).done();
 }
 
 std::optional<std::string> queue_facts(const store::Record& r) {
@@ -163,14 +162,43 @@ std::string text_of(const store::Record& r) {
     return std::string(r.value.begin(), r.value.end());
 }
 
+// Well-formed UTF-8 with no zero byte: what a JSON reader takes.
+bool text_ok(std::string_view s) noexcept {
+    for (std::size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c == 0) return false;
+        const std::size_t len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 0;
+        if (len == 0 || i + len > s.size()) return false;
+        for (std::size_t k = 1; k < len; ++k) {
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
+std::optional<std::string> decoded_facts(std::string_view kind, const store::Record& record);
+
 }  // namespace
+
+bool facts_text_ok(std::string_view text) noexcept { return text_ok(text); }
+
+std::optional<std::string> record_facts_json(std::string_view kind, const store::Record& record) {
+    // A record whose text is not well-formed UTF-8 is not a fact a script can read: it is left out, so one bad
+    // record never fails a whole sync_facts call.
+    auto facts = decoded_facts(kind, record);
+    if (!facts || !text_ok(*facts)) return std::nullopt;
+    return facts;
+}
 
 bool sync_facts_kind(std::string_view kind) noexcept {
     return kind == "roster" || kind == kKindSessionName || kind == kKindSessionCursor || kind == kKindSessionMeter ||
            kind == kKindSessionAgents || kind == kKindSessionStatus || kind == kKindSessionPromptQueue;
 }
 
-std::optional<std::string> record_facts_json(std::string_view kind, const store::Record& record) {
+namespace {
+
+std::optional<std::string> decoded_facts(std::string_view kind, const store::Record& record) {
     if (kind == "roster") return Obj().str("value", text_of(record)).done();
     if (kind == kKindSessionName) return Obj().str("name", text_of(record)).done();
     if (kind == kKindSessionCursor) return cursor_facts(record);
@@ -180,5 +208,7 @@ std::optional<std::string> record_facts_json(std::string_view kind, const store:
     if (kind == kKindSessionPromptQueue) return queue_facts(record);
     return std::nullopt;
 }
+
+}  // namespace
 
 }  // namespace nexus::app::sync
