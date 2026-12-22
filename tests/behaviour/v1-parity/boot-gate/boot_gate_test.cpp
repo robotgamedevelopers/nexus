@@ -79,7 +79,7 @@ bool acp(Harness h) { return h == Harness::Grok || h == Harness::Antigravity; }
 std::string turn_method(Harness h) { return acp(h) ? "session/prompt" : "turn/start"; }
 std::string session_field(Harness h) { return h == Harness::Codex ? "threadId" : "sessionId"; }
 
-std::string quoted(const std::string& s) {
+std::string in_quotes(const std::string& s) {
     std::string o = "\"";
     for (char c : s) {
         if (c == '\n') o += "\\n";
@@ -450,13 +450,13 @@ void prompt_waits_for_id(Harness h) {
     }
     check(given == 1, label(sc, h, "given exactly once"), "given " + std::to_string(given) + " time(s)");
     check(given >= 1 && named == r.vendor.fresh_id, label(sc, h, "carries the id"),
-          "the prompt named session " + quoted(named) + ", the harness answered " + quoted(r.vendor.fresh_id));
+          "the prompt named session " + in_quotes(named) + ", the harness answered " + in_quotes(r.vendor.fresh_id));
     check(r.snap().vendor_session_id == r.vendor.fresh_id, label(sc, h, "id recognised"),
-          "vendor_session_id is " + quoted(r.snap().vendor_session_id) + " after the open answered " +
-              quoted(r.vendor.fresh_id) + (h == Harness::Muse ? " (v1 reads result.session.sessionId, backends.py:2888)" : ""));
+          "vendor_session_id is " + in_quotes(r.snap().vendor_session_id) + " after the open answered " +
+              in_quotes(r.vendor.fresh_id) + (h == Harness::Muse ? " (v1 reads result.session.sessionId, backends.py:2888)" : ""));
     check(r.prompts_in_transcript() == 1 && !r.snap().last_turn_errored, label(sc, h, "one turn, no error"),
           std::to_string(r.prompts_in_transcript()) + " prompt(s) in the transcript; last error " +
-              quoted(r.snap().last_error_message));
+              in_quotes(r.snap().last_error_message));
 }
 
 // Claude, for contrast: it has no session-open request, and v1 hands the prompt stream to the SDK's query() at once
@@ -488,7 +488,7 @@ void boot_never_completes(Harness h) {
     const std::uint64_t opened = r.now;
     (void)r.mgr->poll_session(r.sid, 0, r.now = opened + 44'000);
     check(!r.snap().last_turn_errored && r.snap().driver_alive, label(sc, h, "still waiting at 44 s"),
-          "the boot was given up before v1's 45 s: " + quoted(r.snap().last_error_message));
+          "the boot was given up before v1's 45 s: " + in_quotes(r.snap().last_error_message));
     (void)r.mgr->poll_session(r.sid, 0, r.now = opened + 46'000);
     r.polls(3, 10);
     check(r.snap().last_turn_errored && !r.snap().last_error_message.empty(), label(sc, h, "reported after 45 s"),
@@ -542,7 +542,7 @@ void load_replay_dropped(Harness h) {
     for (int i = 0; i < 8 && r.snap().driver_alive; ++i) (void)r.poll();
     if (r.snap().vendor_session_id != stored || r.snap().driver_alive || r.snap().driver_down) {
         check(false, label(sc, h, "setup"),
-              "the stored conversation is " + quoted(r.snap().vendor_session_id) + ", driver alive " +
+              "the stored conversation is " + in_quotes(r.snap().vendor_session_id) + ", driver alive " +
                   std::to_string(static_cast<int>(r.snap().driver_alive)) + ", down " +
                   std::to_string(static_cast<int>(r.snap().driver_down)));
         return;
@@ -562,7 +562,7 @@ void load_replay_dropped(Harness h) {
         const std::string got = r.vendor.opens.empty() ? "" : r.vendor.opens.back();
         const JsonValue* p = r.vendor.open_params.empty() ? nullptr : &r.vendor.open_params.back();
         bool ok = got == want && p && Vendor::loaded_id(got, *p) == stored;
-        std::string why = "want " + want + " of " + quoted(stored) + ", got " + (got.empty() ? "none" : got);
+        std::string why = "want " + want + " of " + in_quotes(stored) + ", got " + (got.empty() ? "none" : got);
         if (ok && h == Harness::Muse) {
             ok = p->get_bool("excludeItems").value_or(false);
             why = "session/resume without excludeItems true (backends.py:2873)";
@@ -579,7 +579,7 @@ void load_replay_dropped(Harness h) {
     r.vendor.release();
     (void)r.poll();
     check(r.shown().find(kOld) == std::string::npos, label(sc, h, "replay shows nothing"),
-          "replayed history shown: " + quoted(r.shown()));
+          "replayed history shown: " + in_quotes(r.shown()));
     check(r.snap().child_count == 0, label(sc, h, "replay starts no child"),
           std::to_string(r.snap().child_count) + " child agent(s) counted from the replay");
 
@@ -594,8 +594,8 @@ void load_replay_dropped(Harness h) {
     const bool reply_ok = h == Harness::Muse ? shown.find(kOld) == std::string::npos
                                              : shown == kNewReply && r.prompt_lines() == 1;
     check(reply_ok && r.snap().vendor_session_id == stored, label(sc, h, "the reply is the new one"),
-          "shown " + quoted(shown) + ", " + std::to_string(r.prompt_lines()) + " prompt line(s), session " +
-              quoted(r.snap().vendor_session_id));
+          "shown " + in_quotes(shown) + ", " + std::to_string(r.prompt_lines()) + " prompt line(s), session " +
+              in_quotes(r.snap().vendor_session_id));
 }
 
 } // namespace
