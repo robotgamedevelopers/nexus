@@ -5,7 +5,7 @@
 // steps on its loop); the fake machine is in memory. No real time, no processes, no files, no sockets.
 //
 //   app_drivers_vendor_update_service_test           runs every group
-//   app_drivers_vendor_update_service_test <group>   runs one: cycle gate book narrow
+//   app_drivers_vendor_update_service_test <group>   runs one: cycle gate unended book narrow
 
 #include "vendor_update_service.h"
 
@@ -13,6 +13,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <stdexcept>
 #include <set>
 #include <string>
 #include <thread>
@@ -48,6 +49,7 @@ struct Machine {
     std::string latest = "2.1.355";
     std::string agy_next = "1.5.0";
     std::vector<std::vector<std::string>> ran;
+    bool throw_after_install = false;   // the work ends part way (it throws) once the install has switched the link
 
     std::string end(std::string p) const {
         for (int i = 0; i < 8; ++i) {
@@ -71,6 +73,7 @@ struct Machine {
             } else if (argv.size() == 3 && argv[1] == "install") {
                 files["/h/versions/" + argv[2]] = argv[2];
                 links["/h/bin/claude"] = "/h/versions/" + argv[2];
+                if (throw_after_install) throw std::runtime_error("the worker ended part way");
             } else if (argv.size() == 2 && argv[1] == "update") {
                 files["/h/agy"] = agy_next;
             }
@@ -191,7 +194,13 @@ struct Rig {
         if (jobs.empty()) return false;
         auto [work, done] = std::move(jobs.front());
         jobs.pop_front();
-        std::thread t(work);
+        // As the coordinator's worker: work that throws ends there, and its end still comes back to the loop.
+        std::thread t([&work] {
+            try {
+                work();
+            } catch (const std::exception&) {
+            }
+        });
         t.join();
         done();
         return true;
@@ -370,6 +379,70 @@ void testGate() {
     }
 }
 
+// ---- a step that does not end ---------------------------------------------------------------------------------------
+
+void testUnended() {
+    Policy daily;
+    // An update whose work ends part way after its install switched the link: the machine holds the version tried, so
+    // the book is read back as after a stop (VendorUpdateService.tla StartsOnGood; before, it ended "failed, nothing
+    // changed", lifted the pin, and starts ran the version under trial).
+    {
+        Rig r;
+        r.make();
+        CHECK(r.svc->open(nullptr));
+        CHECK(tick_to(r, 0, claude(true), daily));
+        r.m.throw_after_install = true;
+        CHECK(r.run());
+        r.m.throw_after_install = false;
+        CHECK(r.m.end("/h/bin/claude") == "/h/versions/2.1.355");          // the version tried is installed
+        const Book* b = r.svc->engine().book("claude");
+        CHECK(b->interrupted && b->phase == Phase::Idle && b->from == "2.1.289");
+        CHECK(r.stored.find("updating 2.1.289") != std::string::npos);    // a stop now reads it back the same
+        CHECK(r.said_kind("will-go-back") && !r.said_kind("failed"));
+        CHECK(r.svc->start("claude", "/h/bin/claude").held.kind == "start-held-going-back");
+        r.svc->tick(1, claude(false), daily);                               // the probe: the copy is found whole
+        CHECK(r.run());
+        CHECK(r.svc->start("claude", "/h/bin/claude").program == "/keep/claude/2.1.289/2.1.289");
+        r.svc->tick(2, claude(true), daily);                                // the way back at a quiet moment
+        CHECK(r.jobs.size() == 1);
+        CHECK(r.run());
+        CHECK(r.m.files[r.m.end("/h/bin/claude")] == "2.1.289");
+        CHECK(!r.svc->engine().book("claude")->interrupted);
+        CHECK(r.svc->start("claude", "/h/bin/claude").program == "/h/bin/claude");
+    }
+    // A way back whose job is refused: it never ran, so the book stays read back in the middle of the step, and starts
+    // stay on the copy (before, it ended failed and starts ran the version under trial).
+    {
+        Rig r;
+        r.m.files["/keep/claude/2.1.289/2.1.289"] = "2.1.289";
+        r.m.files["/h/versions/2.1.355"] = "2.1.355";
+        r.m.links["/h/bin/claude"] = "/h/versions/2.1.355";
+        r.stored = "nexus-harness-updates 1\nharness claude\nprogram /h/bin/claude\ninstalled 2.1.289\n"
+                   "updating 2.1.289\nkept-unit /keep/claude/2.1.289/2.1.289\n"
+                   "kept-program /keep/claude/2.1.289/2.1.289\nend\n";
+        r.present = true;
+        r.make();
+        CHECK(r.svc->open(nullptr));
+        r.svc->tick(0, claude(true), daily);
+        CHECK(r.run());
+        r.submit_fails = true;
+        r.svc->tick(1, claude(true), daily);
+        r.submit_fails = false;
+        CHECK(r.jobs.empty() && !r.svc->running());
+        CHECK(r.svc->engine().book("claude")->interrupted);
+        CHECK(r.stored.find("updating 2.1.289") != std::string::npos);
+        CHECK(r.said_kind("will-go-back"));
+        CHECK(r.svc->start("claude", "/h/bin/claude").held.kind == "start-held-going-back");
+        r.svc->tick(2, claude(true), daily);                                // probed again, then the way back
+        CHECK(r.run());
+        CHECK(r.svc->start("claude", "/h/bin/claude").program == "/keep/claude/2.1.289/2.1.289");
+        r.svc->tick(3, claude(true), daily);
+        CHECK(r.run());
+        CHECK(r.m.files[r.m.end("/h/bin/claude")] == "2.1.289");
+        CHECK(!r.svc->engine().book("claude")->interrupted);
+    }
+}
+
 // ---- the book that does not read -----------------------------------------------------------------------------------
 
 void testBook() {
@@ -437,7 +510,7 @@ void testNarrow() {
 
 int main(int argc, char** argv) {
     const std::map<std::string, std::function<void()>> groups = {
-        {"cycle", testCycle}, {"gate", testGate}, {"book", testBook}, {"narrow", testNarrow}};
+        {"cycle", testCycle}, {"gate", testGate}, {"unended", testUnended}, {"book", testBook}, {"narrow", testNarrow}};
     if (argc > 1) {
         const auto it = groups.find(argv[1]);
         if (it == groups.end()) {

@@ -198,6 +198,12 @@ void Service::submit_step(const InUse& u, const Step& s, std::uint64_t now) {
     }
     const std::string from = b->from;
     auto fail = [this, h, from, changes, now, s](const Note& why) {
+        if (s.kind == StepKind::Recover) {
+            // The way back never ran: the book stays read back in the middle of the step (the machine may hold the
+            // version tried), and goes back at the next safe moment.
+            go_back_later(h, why);
+            return;
+        }
         if (changes) {
             Result r;
             r.end = Result::End::Failed;
@@ -249,6 +255,13 @@ void Service::submit_step(const InUse& u, const Step& s, std::uint64_t now) {
         const std::string& h = job->harness;
         if (!job->ok) {
             const Note why = named(job->on_loop ? "on-loop" : "step-did-not-finish");
+            // A way back that did not finish, or an update that ended part way (it may have installed; one asked to
+            // run on the loop ran nothing): read back as after a stop in the middle of it (VendorUpdateService.tla
+            // StartsOnGood, SavedBeforeJob; the fault abortlifts is what this did before).
+            if (job->kind == StepKind::Recover || (job->kind == StepKind::Update && !job->on_loop)) {
+                go_back_later(h, why);
+                return;
+            }
             if (changes) {
                 Result r;
                 r.end = Result::End::Failed;
@@ -274,6 +287,21 @@ void Service::submit_step(const InUse& u, const Step& s, std::uint64_t now) {
         running_ = false;
         fail(named("job-not-submitted").with_why(why));
     }
+}
+
+void Service::go_back_later(const std::string& h, const Note& why) {
+    // As Engine::read() leaves a book read back in the middle of a step: its version before, the copy it names (the
+    // Book is the engine's; this is the one change of it made here, the one read() makes at a start).
+    if (Book* b = engine_.book(h)) {
+        b->phase = Phase::Idle;
+        b->interrupted = true;
+        b->stranded = false;
+        say(h, named("will-go-back", {{"from", b->from}}).with_why(why));
+    }
+    pinned_.erase(h);
+    held_.erase(h);
+    probes_.erase(h);   // the next probe reads the copy a start runs meanwhile (pin_for); held until then
+    (void)save_book(h);
 }
 
 StartGate Service::start(const std::string& harness, const std::string& binary) const {

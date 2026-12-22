@@ -114,6 +114,8 @@ private:
     void submit_step(const InUse& u, const Step& s, std::uint64_t now);
     void say(const std::string& harness, const Note& n) const;
     bool save_book(const std::string& harness);
+    // A step that may have changed the machine and did not end: its book as after a stop in the middle of it.
+    void go_back_later(const std::string& harness, const Note& why);
 
     Updater updater_for(const std::string& harness, const Probe& p) const;
     Hooks hooks_;

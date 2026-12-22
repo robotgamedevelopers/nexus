@@ -118,3 +118,30 @@ endforeach()
 # noback leaves the program answering nothing, after which few steps can happen: a shorter walk.
 app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_noback VendorUpdateTrace VendorUpdateTrace.cfg deadlock
                 WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 40 FAULTY noback)
+
+# The server's half of it (app/drivers/vendor_update_service.h): one step at a time, the pin set and the book saved
+# before the job, the start gate, a stop at any point, a book that does not read.
+app_drivers_tlc(app_drivers_tlc_vendor_update_service VendorUpdateService VendorUpdateService.cfg pass)
+# Reversed witnesses: each planted fault must be refused by the invariant it breaks.
+foreach(pair SubmitFirst:SavedBeforeJob PinLate:StartsOnGood InPlacePin:StartsOnGood FreshBook:NoFreshBook
+             AbortLifts:StartsOnGood TwoRun:OneAtATime)
+    string(REPLACE ":" ";" parts ${pair})
+    list(GET parts 0 fault)
+    list(GET parts 1 invariant)
+    string(TOLOWER ${fault} lower)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_service_witness_${lower} VendorUpdateService
+                    witnesses/WVendorUpdateService${fault}.cfg invariant PROPERTY ${invariant})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_service_trace_${seed} VendorUpdateServiceTrace
+                    VendorUpdateServiceTrace.cfg pass
+                    WALK app_drivers_vendor_update_service_walk DATA VendorUpdateServiceTraceData SEED ${seed} STEPS 200)
+endforeach()
+# Faulty C++ walks (each fault in the walk's own hooks and fakes, none in Service): the un-faulted model must reject
+# each (a record no step of the spec reaches).
+foreach(fault submitfirst pinlate inplacepin freshbook)
+    app_drivers_tlc(app_drivers_tlc_vendor_update_service_trace_faulty_${fault} VendorUpdateServiceTrace
+                    VendorUpdateServiceTrace.cfg deadlock
+                    WALK app_drivers_vendor_update_service_walk DATA VendorUpdateServiceTraceData SEED 1 STEPS 120
+                    FAULTY ${fault})
+endforeach()

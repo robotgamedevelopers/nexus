@@ -228,6 +228,9 @@ def _one(f, inner, back):
                 "; update " + g("harness") + " by hand (" + vendor_update_manual(g("harness")) + ")")
     if k == "failed":
         return "the update failed, nothing changed: " + inner
+    if k == "will-go-back":
+        return ("the step did not end (" + inner + "); it may have installed, so " + g("from") +
+                " goes back at the next quiet moment, and starts run its copy or wait meanwhile")
 
     # what a harness is doing (the state column of `harnesses`)
     if k == "pinned":
@@ -373,6 +376,9 @@ def test_vendor_updates_policy():
                     "beside": "yes"},
          "harness claude: checked: 2.1.355 is newer than 2.1.289; it is installed beside the version the AIs on " +
          "claude run, which their running turns keep"),
+        ("claude", {"kind": "will-go-back", "from": "2.1.289", "why": "step-did-not-finish"},
+         "harness claude: the step did not end (the step ended before it finished); it may have installed, so " +
+         "2.1.289 goes back at the next quiet moment, and starts run its copy or wait meanwhile"),
         ("codex", {"kind": "check-failed", "why": "step-did-not-finish"},
          "harness codex: checked: the check failed: the step ended before it finished"),
         ("codex", {"kind": "look-failed", "why": "on-loop"},
