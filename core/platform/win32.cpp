@@ -1581,6 +1581,7 @@ namespace {
 // The receiver's view of the handoff a frame names, for handoff::take: never DUPLICATE_CLOSE_SOURCE, so nothing in
 // the sender (or in any process that has its pid since) is ever closed from here.
 struct ReceiverView {
+    ReceiverView(DWORD s, const handoff::Frame& f, HANDLE src) : sender(s), frame(f), source(src) {}
     DWORD sender; const handoff::Frame& frame; HANDLE source;
     HANDLE claim = nullptr, ack = nullptr, fresh = nullptr; DWORD err = 0;
     bool open() {
@@ -1627,7 +1628,7 @@ Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms
     // the nonce, so a forged, replayed or stale frame (one naming a value the sender has since reused) opens nothing;
     // the claim lets exactly one of the receiver and the sender's withdrawal act; and the duplicate never closes the
     // source, so this never closes a handle in another process.
-    ReceiverView view{peer, frame, as_handle(source.get())};
+    ReceiverView view(peer, frame, as_handle(source.get()));
     switch (handoff::take(view)) {
         case handoff::Take::taken: out = Handle(as_native(view.fresh)); return Status{};
         case handoff::Take::unknown: return refuse(Code::invalid, 0, "recv_handle: the message carried no staged handle");
