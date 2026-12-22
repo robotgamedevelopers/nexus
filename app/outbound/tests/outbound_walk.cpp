@@ -146,6 +146,8 @@ int main(int argc, char** argv) {
         if (hs == 0) backend.script.tls.kex = "X25519";
         else if (hs == 1) backend.script.tls.peer_verified = false;
         else if (hs == 2) backend.script.tls.cipher = "TLS_AES_128_GCM_SHA256";
+        else if (hs == 3) backend.script.tls.verified_name = "evil.example";  // a certificate for another name
+        else if (hs == 4) backend.script.tls.kex = "MLKEM768";               // a group the client did not offer
         backend.script.connect_ok = rng.below(20) != 0;
         // The answer.
         backend.script.response = answer_with(rng.below(6), rng.below(3));

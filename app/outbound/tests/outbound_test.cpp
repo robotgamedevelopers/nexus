@@ -124,6 +124,23 @@ void test_classical_server_refused() {
     }
 }
 
+// A certificate verified for another name, and a group the client never offered (pure ML-KEM): refused before
+// sending. Catches a backend's report taken on trust.
+void test_name_and_offered_group() {
+    Rig name;
+    name.backend.script.tls.verified_name = "evil.example";
+    name.backend.script.response = fake::ok_response("{}");
+    const ob::HttpsAnswer a = name.client.call(get(), name.cancel);
+    CHECK(a.outcome == ob::Outcome::refused && a.error.find("'evil.example', not 'discord.com'") != std::string::npos);
+    CHECK(name.backend.sent.str().empty());
+    Rig pure;
+    pure.backend.script.tls.kex = "MLKEM1024";
+    pure.backend.script.response = fake::ok_response("{}");
+    const ob::HttpsAnswer b = pure.client.call(get(), pure.cancel);
+    CHECK_MSG(b.outcome == ob::Outcome::refused && b.error.find("was not offered") != std::string::npos, b.error);
+    CHECK(pure.backend.sent.str().empty());
+}
+
 // An unverified chain, TLS 1.2, a 128-bit suite: each refused before sending. Catches a missing check.
 void test_other_handshake_refusals() {
     struct Case {
@@ -537,6 +554,7 @@ int main() {
     test_credential_header();
     test_classical_server_refused();
     test_other_handshake_refusals();
+    test_name_and_offered_group();
     test_request_refusals();
     test_credential_json_body();
     test_credential_failures();
