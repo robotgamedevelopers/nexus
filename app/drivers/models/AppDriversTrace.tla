@@ -2,7 +2,7 @@
 (* Trace validation: binds AppDrivers.tla directly via INSTANCE (Fault = "none")
    to a seeded run of the real C++ Engine Layer A8 components in
    app/drivers/tests/drivers_walk.cpp. Zero inline transitions, zero shadow fields,
-   zero fault flags. *)
+   zero fault flags. A walk ends with the step whose commit the store failed (fail_stop), as the engine then stops. *)
 EXTENDS Naturals, Sequences, TLC, AppDriversTraceData
 
 CONSTANTS Sessions, MaxTurns, MaxTime, MaxCrashes
@@ -11,15 +11,17 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, cursor
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, storeOk, storedOpen, storedSeq,
+          storedOut, sentSeq, steerCommitted, cursor
 
-M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
+M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE, CommitFailures <- TRUE
 
 allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                   queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
-                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed>>
+                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
+                  storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerCommitted>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
@@ -39,6 +41,7 @@ TraceStep(r) ==
       [] r.op = "preempt_mcp"  -> M!PersonSteerPreemptMcp(r.s)
       [] r.op = "kill_child"   -> M!KillChild(r.s)
       [] r.op = "steer_fifo"   -> M!BackToBackSteer(r.s)
+      [] r.op = "fail_stop"    -> M!FailStop(r.s)
       [] OTHER -> FALSE
 
 TraceInit == M!Init /\ cursor = 1
@@ -65,6 +68,13 @@ Matches == LET r == Trace[cursor] IN
         /\ r.cliActive = cliActive
         /\ r.mcpWait = mcpWait["s1"]
         /\ r.inFlightSteers = inFlightSteers["s1"]
+        \* Row 3.8: the store's copy of the record, read back from the store after the step, and the store's state; a
+        \* step whose commit failed (fail_stop) wrote no line to the driver.
+        /\ r.storeOk = storeOk
+        /\ r.storedOpen = storedOpen["s1"]
+        /\ r.storedSeq = storedSeq["s1"]
+        /\ r.storedOut = storedOut["s1"]
+        /\ r.storeOk \/ r.wrote = 0
 
 TraceTypeOK == M!TypeOK
 TraceOneTurn == M!OneTurn
@@ -77,4 +87,8 @@ TraceNoChildrenWhenDown == M!NoChildrenWhenDown
 TraceNoQueuedPromptLost == M!NoQueuedPromptLost
 TraceSteerRecordsKept == M!SteerRecordsKept
 TraceNoPhantomSteer == M!NoPhantomSteer
+TraceNothingSentUnlessStored == M!NothingSentUnlessStored
+TraceSteerSentOnlyCommitted == M!SteerSentOnlyCommitted
+TraceHoldLiftStored == M!HoldLiftStored
+TraceTurnShownIsStored == M!TurnShownIsStored
 =============================================================================

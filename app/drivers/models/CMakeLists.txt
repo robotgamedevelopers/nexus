@@ -45,7 +45,23 @@ app_drivers_tlc(app_drivers_tlc_no_encoded_check AppDrivers witnesses/WAppDriver
 app_drivers_tlc(app_drivers_tlc_retry_too_large AppDrivers witnesses/WAppDriversRetryTooLarge.cfg invariant PROPERTY TooLargeNeverKept)
 app_drivers_tlc(app_drivers_tlc_submit_skips AppDrivers witnesses/WAppDriversSubmitSkips.cfg invariant PROPERTY OldestFirst)
 
-foreach(seed 1 2 3)
+# Row 3.8 (after-commit): commit first, and a failed commit is a fail-stop. Each reversed witness sends, wakes or tells
+# after the failure, as the code did before; the walks below end at a failed commit (MemFs fail_next_write).
+app_drivers_tlc(app_drivers_tlc_commit_failures AppDrivers AppDriversCommitFailures.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_commit_failures_account AppDrivers AppDriversCommitFailuresAccount.cfg pass NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_send_after_fail AppDrivers witnesses/WAppDriversSendAfterFail.cfg invariant
+                PROPERTY NothingSentUnlessStored NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_steer_after_fail AppDrivers witnesses/WAppDriversSteerAfterFail.cfg invariant
+                PROPERTY SteerSentOnlyCommitted NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_wake_after_fail AppDrivers witnesses/WAppDriversWakeAfterFail.cfg invariant
+                PROPERTY NothingSentUnlessStored NODEADLOCK)
+app_drivers_tlc(app_drivers_tlc_tell_after_fail AppDrivers witnesses/WAppDriversTellAfterFail.cfg invariant
+                PROPERTY TurnShownIsStored NODEADLOCK)
+
+# Each clean walk ends at a failed commit (row 3.8), one seed per kind: 1 a Done, 4 an open, 8 a steer, 32 a usage-limit
+# Error, 49 an automated wake. (Not seeds 2 and 3: their walks reach a driver down with credits out or a 0% reading and no
+# wake pending, which no step of the walk leaves, so no step there commits; the walk says so and fails.)
+foreach(seed 1 4 8 32 49)
     app_drivers_tlc(app_drivers_tlc_trace_${seed} AppDriversTrace AppDriversTrace.cfg pass
                     WALK app_drivers_walk DATA AppDriversTraceData SEED ${seed} STEPS 120)
 endforeach()
