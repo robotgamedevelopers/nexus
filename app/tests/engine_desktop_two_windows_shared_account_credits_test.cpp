@@ -424,11 +424,15 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
         win_a.verify_render_clean();
         win_b.verify_render_clean();
 
-        // Direct submit_prompt on beta while held must be refused cleanly without spawning.
+        // Held: nothing but the person's own prompt goes to beta's account before the reset (v1.0.80
+        // src/server/credits.h:86-112). Another AI's message and a wake wait (the gate the bus reads); the person's
+        // prompt would go, as the check, and is not sent here so the queued prompt stays the one that drains.
         {
-            const auto refused = server.drivers().submit_prompt(beta_sid, "Should be refused while credits out");
-            test::require(!refused.is_ok() && host.spawned_specs().size() == 2u,
-                          "Phase 2: direct prompt submission on held beta is refused without spawning");
+            const auto* bdrv = server.drivers().session(beta_sid);
+            test::require(bdrv && !bdrv->credits.can_auto_send(clock.now_ms(), bdrv->config.harness,
+                                                               bdrv->config.account_has_fallback) &&
+                              host.spawned_specs().size() == 2u,
+                          "Phase 2: held beta takes nothing automated and spawns nothing");
         }
 
         // Just before resetsAt: both alpha and beta remain held with beta's prompt queued.
