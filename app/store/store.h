@@ -213,7 +213,8 @@ public:
     std::uint64_t history_floor_seq() const;
     std::uint64_t next_history_seq() const;
     std::uint64_t log_bytes() const;
-    const std::map<std::string, SchemaVersion>& disk_kinds() const;
+    // A copy taken under the lock: a commit on another thread changes the map itself.
+    std::map<std::string, SchemaVersion> disk_kinds() const;
     bool failed() const;
     int lock_descriptor() const;
 
