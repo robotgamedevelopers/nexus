@@ -1,9 +1,12 @@
 # v1 parity fixture: the board
 
 What v1 does for `nexus_bus_status` board verbs, as data: each case is an AI's call and the exact answer v1 gives
-(`isError` and the text). Source: nexus main `01058c7a5` (release 1.0.73). Every string was transcribed from the
+(`isError` and the text). Source: release v1.0.80 (`6f6b54693`). Every string was transcribed from the
 source lines cited below, not captured from a live server. All names, ids, paths and contents are invented (AIs `ada`,
 `bo`, `cy`, `dee`).
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 - `cases.json`: the cases (13 scenarios, 221 checked steps, plus the tools/list schema check). Two race scenarios
   run 8 and 16 times each.
@@ -43,7 +46,8 @@ Each scenario starts from an empty board and empty work directories. A step is o
 
 ## What v1 does, and where it says so
 
-Paths are in nexus main `01058c7a5`.
+Paths and lines are in nexus main `01058c7a5` (release 1.0.73), where the cases were first written; v1.0.80 says the
+same.
 
 | Behaviour | Source |
 |---|---|

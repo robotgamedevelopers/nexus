@@ -25,6 +25,7 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utime.h>
@@ -118,6 +119,67 @@ std::string read_line_h(const Handle& h) {
     }
     return out;
 }
+
+#if !defined(_WIN32)
+// A `child ready-sleep` copy of this program (core/tests/children.h) and the test's end of its standard output.
+struct ReadyChild {
+    nexus::core::platform::Process process;
+    Handle output;
+};
+
+// The longest a test waits for a child to start, or for a killed one to end. A bound, never a pause: each wait returns
+// the moment the child's end of the connection speaks or closes.
+constexpr int kChildBoundMs = 10000;
+
+// Starts one and returns true once it has said "ready" from its own main, so it is past execve and its
+// /proc/<pid>/environ holds its environment. (Process::spawn alone returns when execve closes the report descriptor;
+// on Linux that is before the new image's environment block exists, and a read of environ in that window gives zero
+// bytes: adopt_swap then cannot verify the child, leaves it alive, and a test that waits for its death waits for ever.)
+bool spawn_ready_child(nexus::core::platform::SpawnOptions options, ReadyChild& child) {
+    Handle child_end;
+    if (!nexus::core::platform::local_pair(child.output, child_end).ok()) return false;
+    options.argv = {self, "child", "ready-sleep"};
+    options.handles.push_back({1, child_end.get()});
+    if (!nexus::core::platform::Process::spawn(options, child.process).ok()) return false;
+    child_end.reset();  // the child's copy is now the only one: when the child ends, `output` reads end of file
+    std::string line;
+    char c = 0;
+    std::size_t got = 0;
+    while (line.size() < 16 &&
+           nexus::core::platform::read_some_timeout(child.output, &c, 1, kChildBoundMs, got).ok() && got == 1 &&
+           c != '\n') {
+        line += c;
+    }
+    return line == "ready";
+}
+
+// Whether the child ended without this test killing it: waits, bounded, for end of file on its standard output (its
+// death closes it), then polls for the exit, bounded in iterations. `reaped_elsewhere`: something else (adopt_swap)
+// already reaped it. A child still alive at the bound is killed with its group and reaped, and false returned, so a
+// wrong outcome is a failed check and never a hung test.
+bool ended_on_its_own(ReadyChild& child, ExitStatus& status, bool& reaped_elsewhere) {
+    reaped_elsewhere = false;
+    char c = 0;
+    std::size_t got = 0;
+    const Status eof = nexus::core::platform::read_some_timeout(child.output, &c, 1, kChildBoundMs, got);
+    if (eof.ok() && got == 0) {
+        // End of file comes when the dying child closes its descriptors, a moment before it can be reaped.
+        for (int i = 0; i < 1000000; ++i) {
+            bool ended = false;
+            if (!child.process.poll(ended, status).ok()) {
+                reaped_elsewhere = true;
+                return true;
+            }
+            if (ended) return true;
+            ::sched_yield();
+        }
+    }
+    (void)child.process.kill_group();
+    ExitStatus ignored{};
+    (void)child.process.wait(ignored);  // bounded: its group was just killed
+    return false;
+}
+#endif
 
 int run_jobs_helper(int argc, char** argv) {
     if (argc < 2) return -1;
@@ -470,7 +532,10 @@ void submit_writes_starting_row_before_spawn() {
     CHECK(spy.upsert_calls >= 2);
     CHECK(spy.saw_pre_spawn_row);
     CHECK(spy.saw_starting_with_pid);
-    CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0 && out.proc_start_time != 0);
+    // The child only exits 0, so by the time submit() returns it may already have: `exited` is as right as `running`.
+    CHECK(out.state == JobState::running || out.state == JobState::exited);
+    CHECK(out.pid > 0 && out.held_id > 0);
+    CHECK(out.proc_start_time != 0);
     while (out.state == JobState::running) CHECK_OK(mgr.poll(out.id, out));
     CHECK(out.state == JobState::exited);
 
@@ -494,14 +559,31 @@ void submit_writes_starting_row_before_spawn() {
     EndedSessionState est;
     CHECK(ended.inspect("s-starting", est) && est.pending_lines.size() == 1);
 
+    // What restart recovery makes of the bytes of a Linux /proc/<pid>/environ: the token is there, it is not, or
+    // there is no environment at all (zero bytes: a process still inside execve, or one that has ended), which
+    // verifies nothing either way.
+    {
+        const std::string env_with("PATH=/bin\0NEXUS_CORE_HELD=tok-a\0HOME=/h\0", 40);
+        CHECK(held_token_in_environ(env_with, "tok-a") == HeldTokenInEnviron::present);
+        CHECK(held_token_in_environ(env_with, "tok-b") == HeldTokenInEnviron::absent);
+        CHECK(held_token_in_environ(env_with, "tok") == HeldTokenInEnviron::absent);   // a prefix is not the token
+        CHECK(held_token_in_environ(env_with, "") == HeldTokenInEnviron::absent);      // no token recorded
+        const std::string env_longer_name("XNEXUS_CORE_HELD=tok-a\0", 23);
+        CHECK(held_token_in_environ(env_longer_name, "tok-a") == HeldTokenInEnviron::absent);
+        CHECK(held_token_in_environ("NEXUS_CORE_HELD=tok-a", "tok-a") == HeldTokenInEnviron::present);  // no last NUL
+        CHECK(held_token_in_environ(std::string(), "tok-a") == HeldTokenInEnviron::no_environment);
+        CHECK(held_token_in_environ(std::string(), "") == HeldTokenInEnviron::absent);
+    }
+
 #if !defined(_WIN32)
     // Safety invariant: adopt_swap() MUST NEVER kill an unrelated process whose PID is in a job row
     // without matching OS start time + NEXUS_CORE_HELD token!
     {
-        nexus::core::platform::SpawnOptions usp;
-        usp.argv = {self, "child", "sleep"};
-        nexus::core::platform::Process unrelated;
-        CHECK_OK(nexus::core::platform::Process::spawn(usp, unrelated));
+        // Past execve before any adopt_swap, so that job 202 below is refused for its token (read from a real
+        // environment), not for an environment that is not there yet.
+        ReadyChild unrelated_child;
+        CHECK(spawn_ready_child({}, unrelated_child));
+        nexus::core::platform::Process& unrelated = unrelated_child.process;
         const std::int64_t upid = unrelated.pid();
         CHECK(upid > 1 && ::kill(static_cast<pid_t>(upid), 0) == 0);
 
@@ -555,12 +637,12 @@ void submit_writes_starting_row_before_spawn() {
     // Verified matching orphan (real start time + NEXUS_CORE_HELD=<token>) IS terminated by adopt_swap().
     {
         nexus::core::platform::SpawnOptions osp;
-        osp.argv = {self, "child", "sleep"};
         osp.inherit_environment = false;
         osp.environment = {"NEXUS_CORE_HELD=tok-verified-orphan"};
-        nexus::core::platform::Process orphan;
-        CHECK_OK(nexus::core::platform::Process::spawn(osp, orphan));
-        const std::int64_t opid = orphan.pid();
+        // Past execve before adopt_swap reads its /proc/<pid>/environ (Linux): see spawn_ready_child.
+        ReadyChild orphan;
+        CHECK(spawn_ready_child(osp, orphan));
+        const std::int64_t opid = orphan.process.pid();
         CHECK(opid > 1);
         std::uint64_t ostart = 0;
         std::int64_t opgid = 0;
@@ -585,8 +667,11 @@ void submit_writes_starting_row_before_spawn() {
         JobManager mgr_o(held, clock, audit, &ostore);
         CHECK_OK(mgr_o.adopt_swap());
         ExitStatus oex{};
-        const auto wst = orphan.wait(oex);
-        CHECK(!wst.ok() || oex.signaled);
+        bool reaped_by_adopt = false;
+        const bool orphan_ended = ended_on_its_own(orphan, oex, reaped_by_adopt);
+        check::report(orphan_ended, "adopt_swap() terminated the verified orphan (job 210)", __FILE__, __LINE__,
+                      "the orphan was still alive after adopt_swap(); the test killed it");
+        CHECK(!orphan_ended || reaped_by_adopt || oex.signaled);
         CHECK(::kill(static_cast<pid_t>(opid), 0) != 0);
     }
 #endif
@@ -740,9 +825,15 @@ void owned_ledger_and_ssh_hooks() {
     CHECK_OK(reloaded.release("emma", "own-1"));
     CHECK(reloaded.list("emma").empty());
 
-    // Enforce max 32 declarations per owner cleanly.
-    for (int i = 0; i < 32; ++i) CHECK_OK(reloaded.declare("ada", "job " + std::to_string(i), "+1h", "", oe));
-    CHECK_REFUSED(reloaded.declare("ada", "job 32", "+1h", "", oe), Code::busy);
+    // Row 3.9: no count on an AI's declarations. v1.0.80 refused the 33rd (src/sync/ledger.h:59 kMaxOwnedPerAI);
+    // v1 main removed it (984a1acd4). 200 from one AI all stand, and survive a reload.
+    for (int i = 0; i < 200; ++i) CHECK_OK(reloaded.declare("ada", "job " + std::to_string(i), "+1h", "", oe));
+    CHECK(reloaded.list("ada").size() == 200);
+    {
+        OwnedLedger again(clock, audit, &store);
+        CHECK_OK(again.load());
+        CHECK(again.list("ada").size() == 200);
+    }
 
     // Automatic nexus_ssh hooks declare + deduplicate + release cleanly.
     OwnedEntry ssh_e;
