@@ -9,12 +9,15 @@
 # build. Slots that named no runner were placed by GitHub, which promises nothing: idle runners took several slots each
 # and others none (amd-3-2 took four of six, run 46542756324), and on 2026-12-03 linux-window ran cold on vision-1 (2 min
 # 0 s) and on #816's runner (cut at 2 minutes). The list is the nexus-pr Linux runners of nova-config's machine records
-# (amd-1, amd-2 and amd-3, 2 each; intel, 2; hetzner2, 8); vision's 8 carry nexus-build alone (the
+# (amd-1, amd-2 and amd-3, 2 each; intel-1; hetzner-1, hetzner-2 and hetzner-3, 2 each, since 2026-12-22, when the
+# machine once named hetzner2 and its eight registrations were retired and intel-2 was found without the nexus-pr
+# label); vision's 8 carry nexus-build alone (the
 # window's jobs, linux-window below) and no nexus-pr, so they take no linux or android job and are not warmed for one.
 # A runner added to or taken from nexus is added to or taken from this list in the same change, or its job queues with
 # no runner to take it (hetzner2-5 to -8 joined without it: an android job ran cold on hetzner2-5, run
 # 47966972211, cut at 2 minutes). Each job checks that it ran on the runner it names. macOS is warmed the same way,
-# on each of the three mini-m5 runners by name. Windows (captain, 2) still takes slots by label. The Tailscale shim's
+# on each of the two mini-m5 runners that take nexus-pr jobs, by name (mini-m5-3 left the pool on 2026-12-22: the
+# machine builds two jobs at a time). Windows (captain, 2) still takes slots by label. The Tailscale shim's
 # key directory is per machine (tailscale.yml, prime).
 #
 # The build directories are main's own ($RUNNER_WORKSPACE/v1-build, .github/actions/fleet-build says why): the branch
@@ -60,8 +63,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, intel-1, intel-2,
-                 hetzner2-1, hetzner2-2, hetzner2-3, hetzner2-4, hetzner2-5, hetzner2-6, hetzner2-7, hetzner2-8]
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, intel-1,
+                 hetzner-1-1, hetzner-1-2, hetzner-2-1, hetzner-2-2, hetzner-3-1, hetzner-3-2]
     env:
       CC: clang
       CXX: clang++
@@ -149,8 +152,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, intel-1, intel-2,
-                 hetzner2-1, hetzner2-2, hetzner2-3, hetzner2-4, hetzner2-5, hetzner2-6, hetzner2-7, hetzner2-8]
+        runner: [amd-1-1, amd-1-2, amd-2-1, amd-2-2, amd-3-1, amd-3-2, intel-1,
+                 hetzner-1-1, hetzner-1-2, hetzner-2-1, hetzner-2-2, hetzner-3-1, hetzner-3-2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -189,7 +192,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [mini-m5-1, mini-m5-2, mini-m5-3]
+        runner: [mini-m5-1, mini-m5-2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
