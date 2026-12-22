@@ -10,6 +10,7 @@ std::vector<std::unique_ptr<ImportKind>> default_import_kinds() {
     kinds.push_back(make_bus_messages_kind());
     kinds.push_back(make_board_kind());
     kinds.push_back(make_timers_kind());
+    kinds.push_back(make_dashboards_kind());
     return kinds;
 }
 

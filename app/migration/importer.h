@@ -161,6 +161,9 @@ public:
     [[nodiscard]] virtual Status write(V1Source& v1, ImportSink& v2) = 0;
     // Valid after write() succeeds.
     virtual KindTally tally() const = 0;
+    // What the kind did not carry and why, one line each (a v1 line v2's rules refuse): never dropped silently, each
+    // is in the report, the receipt and the command's output. Valid after write() succeeds.
+    virtual std::vector<std::string> notices() const { return {}; }
 };
 
 // The roster: <v1>/nexus-config/accounts.json and ais.json, checked with the parser the v2 engine reads them with,
@@ -188,6 +191,12 @@ std::unique_ptr<ImportKind> make_board_kind();
 // Timers (row 5.3): v1's pending wakes and timers (notes/notes) into the bus's records (bus.wake), each to the session
 // it was set in under v1's server id, or to the AI. Count: the wakes and timers.
 std::unique_ptr<ImportKind> make_timers_kind();
+
+// Dashboards (row 5.3): the dashboard lines of v1's server config (<v1>/config, `dashboard [id=<id>] <url> <name>`),
+// each read and checked with v1.0.80's rules, into <to>/config in the same form, the one file of v1's config the v2
+// state directory carries. A line those rules refuse is not carried and is a notice. No config, or no dashboard line:
+// count 0 and nothing written. Count: the dashboards carried.
+std::unique_ptr<ImportKind> make_dashboards_kind();
 
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
@@ -219,6 +228,8 @@ struct ImportReport {
     std::string to;    // canonical
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
+    // Each kind's notices (ImportKind::notices), as (kind, line), in the order written.
+    std::vector<std::pair<std::string, std::string>> notices;
 };
 
 // Runs one import. Refused (nothing written): --to non-empty, --to and --from the same directory or one inside the

@@ -141,6 +141,7 @@ add_library(nexus_app_importer STATIC
     importer_bus_messages.cpp
     importer_board.cpp
     importer_timers.cpp
+    importer_dashboards.cpp
 )
 target_include_directories(nexus_app_importer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # v2's own record writers (row 5.3): the driver session record and the bus's codec. The shipped session manager, never
