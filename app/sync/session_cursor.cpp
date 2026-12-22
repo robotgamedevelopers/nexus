@@ -1,4 +1,5 @@
 #include "sync.h"
+#include "session_info.h"
 
 #include "common/stop_rule.h"
 
@@ -433,7 +434,10 @@ bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out) {
     m.cached_read_tokens = r.u64();
     m.cached_write_tokens = r.u64();
     const std::uint32_t qw_cnt = r.u32();
-    if (!r.ok() || qw_cnt > 128) return false;
+    // No count cap (v1 has none): only a count the record's bytes cannot hold is refused, each window
+    // being at least its label's length, its percent and its reset (16 bytes), so a forged count never
+    // reserves memory the record does not back.
+    if (!r.ok() || qw_cnt > r.remaining() / 16u) return false;
     m.quota_windows.reserve(qw_cnt);
     for (std::uint32_t i = 0; i < qw_cnt; ++i) {
         QuotaWindow qw;
@@ -870,6 +874,10 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!da.is_ok()) return da;
         auto dm = tx.erase(kKindSessionMeter, std::to_string(session_id));
         if (!dm.is_ok()) return dm;
+        auto di = tx.erase(kKindSessionInfo, std::to_string(session_id));
+        if (!di.is_ok()) return di;
+        auto dcr = tx.erase(kKindSessionCredits, std::to_string(session_id));
+        if (!dcr.is_ok()) return dcr;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     if (!st.is_ok()) {

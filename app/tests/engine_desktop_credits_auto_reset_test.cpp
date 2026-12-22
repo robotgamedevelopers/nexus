@@ -1,4 +1,5 @@
 #include "desktop_test_harness.h"
+#include "app/sync/session_info.h"
 
 #include <cstdint>
 #include <iostream>
@@ -129,6 +130,14 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
                            banner.has_value() && banner->active && !banner->summary.empty();
                 }),
                 "UsageLimit surfaced credits_out, resetsAt, driver_down, and visible banner");
+        // The window holds the credits as facts (v1 Credits: out, resetAt, account; row t-sp-window-data).
+        require(desktop.pump_until([&] {
+                    const auto c = sync::read_replicated_session_credits(*desktop.window_sync(), alpha_id);
+                    const auto* drv = server.drivers().session(alpha_sid);
+                    return c && c->out && c->reset_at == resets_at_sec && drv &&
+                           c->account == drv->credits.out_account();
+                }),
+                "the window holds out of credits, when they come back and on which account");
         desktop.verify_render_clean();
 
         // Exercise the server poll at the last millisecond of the hold.
@@ -168,6 +177,11 @@ void test_desktop_credits_auto_reset(const char* repo_root) {
                            v->committed_entries().back().text == kWakeAnswer;
                 }),
                 "automatic wake settled cleanly and cleared credits_out + driver_down + terminal error");
+        require(desktop.pump_until([&] {
+                    const auto c = sync::read_replicated_session_credits(*desktop.window_sync(), alpha_id);
+                    return c && !c->out && c->reset_at == 0 && c->account.empty();
+                }),
+                "the window holds credits back, with no reset time or account left over");
         const auto cleared_banner = desktop.shell().session_status_banner_for(alpha_id);
         require(!cleared_banner.has_value() || !cleared_banner->active,
                 "active error banner cleared after automatic credits reset");
