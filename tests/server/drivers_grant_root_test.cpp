@@ -180,6 +180,17 @@ void aWalledAIStartsOnlyInDirectoriesThatAreThemselves() {
         if (s.host.spawns != 1) std::fprintf(stderr, "%s", s.all().c_str());
     }
 
+    // Its temporary directory opened to other users (mode 0755): made private again, and it starts.
+    fs::permissions(own, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
+        fs::perms::others_exec);
+    {
+        Start s(ada, home);
+        CHECK(s.host.spawns == 1);
+        CHECK(s.value("TMPDIR") == own);
+        CHECK((fs::status(own).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+        if (s.host.spawns != 1) std::fprintf(stderr, "%s", s.all().c_str());
+    }
+
     // Its temporary directory moved away and a link left at its name: not started, and never left to the server's own
     // temporary directory.
     fs::rename(own, base + "/held/tmp");
