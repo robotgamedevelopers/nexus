@@ -234,11 +234,12 @@ jobs:
       matrix:
         include:
           - os: Linux
-            arch: X64
+            runner: '["self-hosted", "nexus-pr", "Linux", "X64"]'
+          # xcode, as app-cutover.yml's macOS leg asks: the cutover suite's step below builds and signs on it.
           - os: macOS
-            arch: ARM64
+            runner: '["self-hosted", "nexus-pr", "macOS", "ARM64", "xcode"]'
     name: v2-nightly-tier (${{ matrix.os }})
-    runs-on: [self-hosted, nexus-pr, "${{ matrix.os }}", "${{ matrix.arch }}"]
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -268,13 +269,16 @@ jobs:
           set -euo pipefail
           cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
           export PATH="$cargo_bin:$PATH"
+          # The scratch directory app-cutover.yml's legs give the suite (its sockets and homes), not the system's.
+          mkdir -p "$RUNNER_TEMP/cutover-tmp"
+          export TMPDIR="$RUNNER_TEMP/cutover-tmp"
           cmake -S app/cutover -B "$NEXUS_BUILD/cutover-nightly" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DNEXUS_TLC_UNCAPPED=ON -DNEXUS_CUTOVER_TESTS=ON -DNEXUS_STARLARK_CARGO_OFFLINE=ON
           cmake --build "$NEXUS_BUILD/cutover-nightly" --parallel "$JOBS"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD/cutover-nightly" -L '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  # The nightly tier on Windows, where the top-level build is core alone: core's torture, chaos and load runs, and
-  # ui_kit's wall-clock bench (red per commit on Windows at a 7.5 ms median, the v2 review H2: reported here, every
+  # The nightly tier on Windows, where the top-level build is core alone: core's torture, chaos and load runs, the
+  # window's frame-time bench (app/window, app_window_bench_test), and ui_kit's wall-clock bench (red per commit on Windows at a 7.5 ms median, the v2 review H2: reported here, every
   # night, until it is fixed or its budget is). Rust and the crates come from cache-warm.yml windows-rust.
   v2-nightly-windows:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-nightly-windows '))
@@ -296,7 +300,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & ./.github/windows-rust.ps1 -Mode check
-      - name: Core alone, and app/ui_kit
+      - name: Core alone, app/ui_kit and app/window
         env:
           COMPILER: ${{ matrix.compiler }}
         run: |
@@ -311,15 +315,22 @@ jobs:
           cmake -S app/ui_kit -B $kit -A x64 @toolset -DAPP_UI_KIT_TESTS=ON -DAPP_UI_KIT_MODELS=OFF -DNEXUS_STARLARK_CARGO_OFFLINE=ON -DNEXUS_TLC_UNCAPPED=ON
           if ($LASTEXITCODE -ne 0) { throw "cmake configure (ui_kit) exited $LASTEXITCODE" }
           & ./.github/windows-cmake-build.ps1 -Dir $kit
+          $win = & ./.github/v2-build-dir.ps1 "nightly-app-window-$env:COMPILER"
+          cmake -S app/window -B $win -A x64 @toolset -DAPP_WINDOW_MODELS=OFF -DNEXUS_TLC_UNCAPPED=ON
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure (app/window) exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $win
           "V2_CORE=$core" >> $env:GITHUB_ENV
           "V2_UI_KIT=$kit" >> $env:GITHUB_ENV
+          "V2_APP_WINDOW=$win" >> $env:GITHUB_ENV
       - name: The nightly tier
         run: |
           & ./.github/ctest.ps1 --test-dir "$env:V2_CORE" -C Release -L '^nightly$' -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           $core = $LASTEXITCODE
           & ./.github/ctest.ps1 --test-dir "$env:V2_UI_KIT" -C Release -L '^nightly$' -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           $kit = $LASTEXITCODE
-          if ($core -ne 0 -or $kit -ne 0) { throw "ctest exited $core (core) and $kit (ui_kit)" }
+          & ./.github/ctest.ps1 --test-dir "$env:V2_APP_WINDOW" -C Release -L '^nightly$' -j $env:NUMBER_OF_PROCESSORS --output-on-failure
+          $win = $LASTEXITCODE
+          if ($core -ne 0 -or $kit -ne 0 -or $win -ne 0) { throw "ctest exited $core (core), $kit (ui_kit) and $win (app/window)" }
 
   # v2 carries the v1 in use (roadmap row 0.9): every v1 release tag (v1.N.N) on main is an ancestor of this v2 head, and
   # one that is not fails here by name (.github/v1-releases-merged.sh; its planted cases run in ci.yml's runners job).

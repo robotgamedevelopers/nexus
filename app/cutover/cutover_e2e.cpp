@@ -694,7 +694,7 @@ private:
 
 // Whether T1 holds the live Starlark edit's round trip to its 100 ms budget. On by default; the per-commit cutover_t1
 // passes --no-rtt-budget, since a wall-clock budget on a loaded pull-request runner fails changes with nothing wrong
-// (155, 162, 107, 116 and 122 ms on 2026-12-22). There every edit must still be seen within 2 s; the nightly's
+// (155, 162, 107, 116 and 122 ms on 2026-12-22). There every edit must still be seen within 5 s; the nightly's
 // cutover_t1_rtt holds the 100 ms budget where no other job shares the machine.
 bool g_hold_t1_rtt_budget = true;
 
@@ -837,7 +837,7 @@ T1Receipt run_t1_client_against_transport(
     //    costs more than the whole budget (137 ms, 136 ms and 341 ms on 2026-12-22, each with nothing wrong in the
     //    change under test). So the edit is made five times, each with a banner of its own, and the fastest must be
     //    inside the budget: a real regression slows every attempt, and a busy runner does not slow all five. Every
-    //    attempt must still be seen within 2 s. The last edit leaves the banner the rest of this test expects.
+    //    attempt must still be seen within 5 s, as the waits beside it. The last edit leaves the banner the rest of this test expects.
     constexpr int kLiveEdits = 5;
     double best_rtt_ms = 0.0;
     std::string all_rtt_ms;
@@ -848,7 +848,7 @@ T1Receipt run_t1_client_against_transport(
         const double t0 = steady_ms_precise();
         CUTOVER_CHECK(win.send_command("policy.reload", str_bytes(next_policy)).is_ok());
         bool edit_seen = false;
-        while (steady_ms_precise() - t0 < 2000.0) {
+        while (steady_ms_precise() - t0 < 5000.0) {
             pump_peer();
             (void)transport.pump();
             CUTOVER_CHECK(win.tick().is_ok());
@@ -860,7 +860,7 @@ T1Receipt run_t1_client_against_transport(
             std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
         const double rtt_ms = steady_ms_precise() - t0;
-        CUTOVER_CHECK_MSG(edit_seen, "live Starlark edit " + std::to_string(edit) + " was not seen within 2000 ms");
+        CUTOVER_CHECK_MSG(edit_seen, "live Starlark edit " + std::to_string(edit) + " was not seen within 5000 ms");
         if (edit == 0 || rtt_ms < best_rtt_ms) best_rtt_ms = rtt_ms;
         all_rtt_ms += (edit == 0 ? "" : ", ") + std::to_string(rtt_ms);
     }

@@ -53,7 +53,8 @@ std::size_t g_alloc_calls = 0;
 #endif
 
 // The most draw commands one frame of this tree may make, and the most arena bytes a frame may use: about one and a
-// half times what was measured on 2026-12-22 (printed by every run, both modes). Raise either only with the nightly's
+// half times what was measured on 2026-12-22 on Linux x86_64 with gcc, Release (hetzner-3), and the same on CI's Linux
+// gcc and clang legs (printed by every run, both modes; the counts are of the tree, not of the machine's speed). Raise either only with the nightly's
 // app_window_bench_test still inside its 500 us budget at the new count.
 constexpr std::size_t kMaxCmdsPerFrame = 1400;        // measured 938
 constexpr std::size_t kMaxArenaPeakBytes = 655000;    // measured 436,656 B
@@ -242,6 +243,7 @@ int main(int argc, char** argv) {
         std::size_t allocs = 0;
     };
     Rep reps[kReps];
+    std::size_t timed_max_cmds = 0;
     int ran = 0;
     bool within = false;
     std::uint64_t sink = 0;
@@ -258,6 +260,7 @@ int main(int argc, char** argv) {
             const HitEntry* hit = renderer.hit_test(400.0f + static_cast<float>(f % 400), 200.0f + static_cast<float>(f % 300));
             const auto f1 = std::chrono::steady_clock::now();
             sink += rf.cmd_count + (hit != nullptr ? 1u : 0u);
+            if (rf.cmd_count > timed_max_cmds) timed_max_cmds = rf.cmd_count;
             frame_us.push_back(std::chrono::duration<double, std::micro>(f1 - f0).count());
             if (rf.arena_overflow) {
                 g_count_allocs = false;
@@ -281,9 +284,9 @@ int main(int argc, char** argv) {
         m.fps = static_cast<double>(kFrames) / (m.total_ms / 1000.0);
         ran = r + 1;
 
-        std::printf("240Hz benchmark (repetition %d of at most %d): widgets=%zu frames=%d steady_allocs=%zu total=%.2fms mean=%.2fus p95=%.2fus p99=%.2fus max=%.2fus peak_arena=%zuB throughput=%.0fHz sink=%llu\n",
+        std::printf("240Hz benchmark (repetition %d of at most %d): widgets=%zu frames=%d steady_allocs=%zu total=%.2fms mean=%.2fus p95=%.2fus p99=%.2fus max=%.2fus max_cmds_per_frame=%zu peak_arena=%zuB throughput=%.0fHz sink=%llu\n",
                     r + 1, kReps, tree.nodes().size(), kFrames, m.allocs, m.total_ms, m.mean_us, m.p95_us, m.p99_us,
-                    m.max_us, renderer.arena().peak_used_bytes(), m.fps, static_cast<unsigned long long>(sink));
+                    m.max_us, timed_max_cmds, renderer.arena().peak_used_bytes(), m.fps, static_cast<unsigned long long>(sink));
 
         if (m.allocs != 0) {
             std::fprintf(stderr, "FAILED: steady-state heap allocations = %zu in repetition %d (expected 0)\n", m.allocs,

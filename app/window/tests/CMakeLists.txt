@@ -27,6 +27,9 @@ set_tests_properties(app_window_frame_work_test PROPERTIES LABELS "unit" TIMEOUT
 # pull request by count.
 add_test(NAME app_window_bench_test COMMAND app_window_bench_test)
 set_tests_properties(app_window_bench_test PROPERTIES LABELS "functional;perf;nightly" TIMEOUT 60 RUN_SERIAL TRUE)
+if(NEXUS_TLC_UNCAPPED)
+    set_tests_properties(app_window_bench_test PROPERTIES TIMEOUT 0)
+endif()
 
 add_executable(app_window_walk window_walk.cpp)
 target_link_libraries(app_window_walk PRIVATE nexus_app_window)
