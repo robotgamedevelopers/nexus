@@ -157,6 +157,21 @@ std::unique_ptr<ImportKind> make_roster_kind();
 // could not read, or a session whose harness v2 has no driver for: refused. Count: the sessions.
 std::unique_ptr<ImportKind> make_sessions_kind();
 
+// Bus messages (row 5.3): every message v1 gave an AI (a bus entry of a transcript, with the prompt it was given) into
+// the bus's records (bus.msg), an AI of this nexus's message under v1's id, so that a reply to it resolves; written
+// after the sessions kind, whose registry it adds the next seq to. importer_bus_messages.cpp says what maps to what.
+// Count: the messages.
+std::unique_ptr<ImportKind> make_bus_messages_kind();
+
+// The board (row 5.3): v1's notes/notes board notes into the bus's records (bus.board) and their files
+// (notes/files/<id>/<name>) into the board's file records (bus.board_attachment), with v1's epoch and next id. A file a
+// note names that is missing or not its size: refused. Count: the notes.
+std::unique_ptr<ImportKind> make_board_kind();
+
+// Timers (row 5.3): v1's pending wakes and timers (notes/notes) into the bus's records (bus.wake), each to the session
+// it was set in under v1's server id, or to the AI. Count: the wakes and timers.
+std::unique_ptr<ImportKind> make_timers_kind();
+
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 

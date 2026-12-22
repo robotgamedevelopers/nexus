@@ -237,9 +237,12 @@ void reads_only_what_it_needs() {
     std::vector<std::string> read;
     for (const auto& r : rep.v1_reads) read.push_back(r.rel_path);
     // The roster kind reads the roster files; the sessions kind (row 5.3) v1's session store, the notes (for the
-    // epoch v1's server id is made from) and the roster again. Nothing else: not the link, the house or the builds.
+    // epoch v1's server id is made from) and the roster again; the bus messages kind the store and the notes; the
+    // board and timers kinds the notes (this v1's board has no files). Nothing else: not the link, the house or the
+    // builds.
     check(read == std::vector<std::string>{"nexus-config/accounts.json", "nexus-config/ais.json", "store/snapshot",
-                                           "notes/notes", "nexus-config/accounts.json", "nexus-config/ais.json"},
+                                           "notes/notes", "nexus-config/accounts.json", "nexus-config/ais.json",
+                                           "store/snapshot", "notes/notes", "notes/notes", "notes/notes"},
           "the importer read the files its kinds name and nothing else");
 }
 

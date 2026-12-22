@@ -6,8 +6,13 @@
 // - the engine mints its own server id at that first open, keeps v1's as the predecessor, and stamps the imported
 //   sessions with its own id; the time of each entry is still in the record it re-wrote
 // - a message to <v1 server id>.1 reaches session 1: v1's identities resolve through the predecessor
+// - a reply to the message v1 gave alder (reply_to its v1 id) reaches birch's session
+// - the board lists the imported notes and reads the imported file whole
+// - alder's timer, set in session 1, fires at its time (the clock is an argument) back to session 1; birch's later
+//   wake does not fire early
 // - a second open keeps the same server id
 #include "app/engine/engine.h"
+#include "app/broker/board_bus_host.h"
 #include "app/bus/traits.h"
 #include "app/drivers/sessions.h"
 #include "app/migration/importer.h"
@@ -17,6 +22,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include <limits.h>
 #include <stdlib.h>
@@ -100,6 +106,38 @@ int main() {
             const auto sent = eng.bus().send(req);
             check(sent.status.ok && sent.target_session == 1,
                   "a message to v1's identity of session 1 reaches it: " + sent.status.message);
+
+            // A reply to the message v1 gave alder resolves to it: back to birch's session 2.
+            nexus::app::bus::SendRequest reply;
+            reply.from_session = 1;
+            reply.to = "birch";
+            reply.reply_to = mig::testing::kBirchMessageId;
+            reply.subject = "Re: The fence";
+            reply.body = "Painted.";
+            const auto replied = eng.bus().send(reply);
+            check(replied.status.ok && replied.target_session == 2,
+                  "a reply to v1's message reaches its sender's session: " + replied.status.message);
+
+            // The board's notes and their files read as the board reads them.
+            nexus::app::broker::BusBoardHost board(eng.bus(), eng.store());
+            std::string bytes, why;
+            check(board.file(mig::testing::kSharedNoteId, "seeds.txt", bytes, why) && bytes == mig::testing::kSeedsFile,
+                  "the shared note's file reads whole through the board: " + why);
+            std::vector<nexus::app::broker::BoardNoteInfo> notes;
+            check(board.visible("alder", notes, why) && !notes.empty(), "alder's board lists the imported notes");
+
+            // alder's timer fires at its time, back to session 1; birch's wake waits for its own.
+            clock.set(mig::testing::kT0 + 2 * mig::testing::kHourMs);
+            (void)eng.tick_bus();
+            const std::string occurrence =
+                std::string(mig::testing::kTimerId) + "@" + std::to_string(mig::testing::kT0 + 2 * mig::testing::kHourMs);
+            bool fired = false, early = false;
+            for (const auto& m : eng.bus().snapshot().messages) {
+                if (m.id == occurrence && m.from_timer && m.to_session == 1) fired = true;
+                if (m.from_timer && m.id.rfind(mig::testing::kWakeId, 0) == 0) early = true;
+            }
+            check(fired, "the timer fired at its time to session 1");
+            check(!early, "the one-shot wake has not fired before its time");
 
             nexus::app::store::Record rec;
             check(eng.store().get_into(std::string(nexus::app::drivers::DriverSessionManager::kSessionKind), "1", rec),

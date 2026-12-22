@@ -6,7 +6,10 @@
 //                  (id nx-2-<32 hex>), and the AI's reply; one prompt queued. Each entry has its own time.
 //   session 2      birch's, open: a prompt in the snapshot, and the AI's answer appended by a log record after it
 //   session 3      alder's, archived (/name "old-work"), from an earlier day
-//   notes          the epoch v1's server id is made from
+//   receipts       birch's message was given to session 1 (nexus:mail:1:<id>)
+//   notes          the epoch v1's server id is made from, and the next id; alder's timer, set in session 1, every
+//                  hour, next due two hours in; birch's one-shot wake for alder; a shared note of alder's with a
+//                  file, and a note birch posted to alder that alder took
 #pragma once
 
 #include "../v1_parsers.h"
@@ -23,6 +26,12 @@ namespace nexus::app::migration::testing {
 inline constexpr std::uint64_t kT0 = 1'790'000'000'000ull;  // a made-up day in v1's life, in ms
 inline constexpr const char* kFixtureEpoch = "5eedc0ffee0a1b2c";
 inline constexpr const char* kBirchMessageId = "nx-2-0123456789abcdef0123456789abcdef";
+inline constexpr std::uint64_t kHourMs = 3'600'000ull;
+inline constexpr const char* kTimerId = "nw-5eedc0ffee0a1b2c-3";
+inline constexpr const char* kWakeId = "nw-5eedc0ffee0a1b2c-4";
+inline constexpr const char* kSharedNoteId = "nb-5eedc0ffee0a1b2c-1";
+inline constexpr const char* kTakenNoteId = "nb-5eedc0ffee0a1b2c-2";
+inline constexpr const char* kSeedsFile = "beans\npeas\nchard\n";
 
 inline void fixture_put(const std::string& path, const std::string& bytes) {
     std::filesystem::create_directories(std::filesystem::path(path).parent_path());
@@ -99,10 +108,59 @@ inline V1StoreState fixture_store() {
     c.info.name = "old-work";
     c.transcript.push_back(fixture_entry(0, "Count the seeds.", kT0 - 90'000'000ull));
     c.transcript.push_back(fixture_entry(1, "Forty.", 0));  // an entry from before v1 kept times
+    st.raw_applied[std::string("nexus:mail:1:") + kBirchMessageId] = 1;
     return st;
 }
 
-// The v1 directory: the roster, the store (a snapshot and one log record after it), the notes.
+inline V1NotesState fixture_notes() {
+    V1NotesState notes;
+    notes.next_id = 5;
+    notes.epoch = kFixtureEpoch;
+    V1Wake timer;
+    timer.id = kTimerId;
+    timer.author = "alder";
+    timer.to = "alder";
+    timer.posted_ms = kT0 + 100;
+    timer.start_ms = kT0 + kHourMs;
+    timer.every_ms = kHourMs;
+    timer.due_ms = kT0 + 2 * kHourMs;  // its first time came while v1 was the server; the next is two hours in
+    timer.subject = "Water the beans";
+    timer.body = "Check the soil first.";
+    timer.key = "water";
+    timer.session = 1;
+    notes.wakes.push_back(timer);
+    V1Wake wake;
+    wake.id = kWakeId;
+    wake.author = "birch";
+    wake.to = "alder";
+    wake.posted_ms = kT0 + 200;
+    wake.due_ms = kT0 + 3 * kHourMs;
+    wake.subject = "Fence";
+    wake.body = "Is the paint dry?";
+    notes.wakes.push_back(wake);
+    V1BoardNote shared;
+    shared.id = kSharedNoteId;
+    shared.author = "alder";
+    shared.posted_ms = kT0 + 300;
+    shared.text = "Seeds to buy this week.";
+    V1NoteFile seeds;
+    seeds.name = "seeds.txt";
+    seeds.size = std::string(kSeedsFile).size();
+    shared.files.push_back(seeds);
+    notes.board.push_back(shared);
+    V1BoardNote taken;
+    taken.id = kTakenNoteId;
+    taken.author = "birch";
+    taken.to = "alder";
+    taken.posted_ms = kT0 + 400;
+    taken.text = "Take the ladder back.";
+    taken.taken_by = "alder";
+    taken.taken_at_ms = kT0 + 500;
+    notes.board.push_back(taken);
+    return notes;
+}
+
+// The v1 directory: the roster, the store (a snapshot and one log record after it), the notes and a note's file.
 inline void make_v1_with_sessions(const std::string& v1) {
     fixture_put(v1 + "/nexus-config/accounts.json", fixture_accounts());
     fixture_put(v1 + "/nexus-config/ais.json", fixture_ais());
@@ -113,10 +171,8 @@ inline void make_v1_with_sessions(const std::string& v1) {
     append.entry = fixture_entry(1, "The fence is sound.", kT0 + 6000);
     const auto rec = encode_v1_log_record(2, encode_v1_record_payload(2, {append}));
     fixture_put(v1 + "/store/log", std::string(rec.begin(), rec.end()));
-    V1NotesState notes;
-    notes.next_id = 1;
-    notes.epoch = kFixtureEpoch;
-    fixture_put(v1 + "/notes/notes", encode_v1_notes(notes));
+    fixture_put(v1 + "/notes/notes", encode_v1_notes(fixture_notes()));
+    fixture_put(v1 + "/notes/files/" + std::string(kSharedNoteId) + "/seeds.txt", kSeedsFile);
     // The shapes a real v1 directory has that no kind reads.
     fixture_put(v1 + "/house/rough-edges", "edge 1\n");
     std::error_code ec;
