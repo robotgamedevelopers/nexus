@@ -147,6 +147,7 @@ struct ConfiguredRoster {
     std::vector<bool> is_admin;
     std::vector<std::string> accounts;
     std::vector<std::string> account_providers;
+    std::vector<bool> account_api_billed; // accounts.json "billing": "api" (the usage book keeps no windows for it)
     std::string admin_name;
 };
 

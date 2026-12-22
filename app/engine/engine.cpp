@@ -999,6 +999,7 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
         config.ai_name = ai;
         config.harness = *harness;
         config.account = roster.accounts[i];
+        config.api_billed = i < roster.account_api_billed.size() && roster.account_api_billed[i];
         config.binary = binary->second;
         config.account_home = (root / "accounts" / config.account).string();
         config.project_dir = (root / "work" / ai).string();
@@ -1007,9 +1008,17 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
                 existing->config.harness != config.harness) {
                 return Status{Code::invalid, 0, "stored primary driver disagrees with the configured AI or account for " + ai};
             }
-            if (!existing->config.binary.empty()) continue;
-            // Complete launch settings for an existing, matching placeholder while keeping its history.
+            if (!existing->config.binary.empty() && existing->config.api_billed == config.api_billed) continue;
+            // Complete launch settings for an existing, matching placeholder while keeping its history, and take
+            // the account's billing as the roster says it now.
             auto completed = existing->config;
+            completed.api_billed = config.api_billed;
+            if (!existing->config.binary.empty()) {
+                if (const auto updated = manager.create_or_update_session(completed); !updated.is_ok()) {
+                    return Status{Code::os, 0, "could not update the primary driver for " + ai + ": " + updated.message()};
+                }
+                continue;
+            }
             completed.binary = std::move(config.binary);
             if (completed.account_home.empty()) completed.account_home = std::move(config.account_home);
             if (completed.project_dir.empty()) completed.project_dir = std::move(config.project_dir);
@@ -1141,6 +1150,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.is_admin.reserve(reg.ais.size());
     out.accounts.reserve(reg.ais.size());
     out.account_providers.reserve(reg.ais.size());
+    out.account_api_billed.reserve(reg.ais.size());
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
         const bool admin = explicit_admin[i] == 1;
         out.ais.push_back(reg.ais[i].name);
@@ -1150,6 +1160,8 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         const auto account = std::find_if(reg.accounts.begin(), reg.accounts.end(),
                                           [&](const auto& entry) { return entry.name == acc; });
         out.account_providers.push_back(account == reg.accounts.end() ? "" : account->provider);
+        out.account_api_billed.push_back(account != reg.accounts.end() &&
+                                         account->billing == migration::V1Billing::Api);
         out.accounts.push_back(std::move(acc));
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }

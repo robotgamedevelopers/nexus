@@ -36,6 +36,45 @@ std::string safe_label_trunc(std::string_view s) {
     return proto::sanitize_child_label(s);
 }
 
+// v1 backends.py muse_usage: a session/tokenUsage is one model call's counts. promptTokens holds the cache reads and
+// writes (counted out of the input); the context is totalTokens (else prompt plus output); the session's cost is
+// Muse's own cumulative estimate, said only when no leg of it lacked a price.
+void emit_muse_usage(const JsonValue& params, std::vector<proto::DriverMessage>& events_out) {
+    const JsonValue* usage = params.get("usage");
+    proto::Usage u;
+    std::optional<std::uint64_t> read, write, out;
+    if (usage && usage->is_object()) {
+        read = usage->get_u64("cacheReadTokens");
+        write = usage->get_u64("cacheWriteTokens");
+        out = usage->get_u64("outputTokens");
+    }
+    if (auto prompt = params.get_u64("promptTokens")) {
+        std::uint64_t in = *prompt;
+        in -= std::min(in, read.value_or(0));
+        in -= std::min(in, write.value_or(0));
+        u.input = in;
+    }
+    u.output = out;
+    u.cache_read = read;
+    u.cache_write = write;
+    u.context_used = params.get_u64("totalTokens");
+    if (!u.context_used) {
+        const auto pt = params.get_u64("promptTokens");
+        if (pt && out) u.context_used = *pt + *out;
+    }
+    if (u.input || u.output || u.cache_read || u.cache_write || u.context_used) events_out.push_back(u);
+    if (const JsonValue* cum = params.get("cumulative"); cum && cum->is_object()) {
+        if (const JsonValue* cost = cum->get("cost"); cost && cost->is_object() &&
+            cost->get_bool("partial") == std::optional<bool>(false)) {
+            if (auto usd = cost->get_double("usd")) {
+                proto::MeterUpdate mu;
+                mu.cost_usd = usd;
+                events_out.push_back(std::move(mu));
+            }
+        }
+    }
+}
+
 void collect_acp_option_values(const JsonValue& options_val, std::vector<std::string>& out) {
     const auto* arr = options_val.as_array();
     if (!arr) return;
@@ -2889,6 +2928,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (active_turn && same_session && !muse_turn_id_.empty()) {
             if (method == "session/tokenUsage" && id == muse_turn_id_) {
                 muse_retry_status_.reset();
+                emit_muse_usage(*params, events_out);
             } else if (method == "item/started" || method == "item/completed") {
                 const auto* item = params->get("item");
                 if (item && item->get_str("turnId") == muse_turn_id_) {
