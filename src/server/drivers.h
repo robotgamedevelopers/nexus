@@ -505,7 +505,10 @@ private:
     // Each configured directory the wall refused (policy::limitedWall) goes to `refused`, "<flag> <dir> <why>", and the
     // server starts the driver without it. NEXUS_AI_WRITERS names every directory an AI's tools write (each AI's own and
     // the temporary ones), for the launcher and the drivers to refuse a configured directory inside one.
-    std::vector<std::string> wallEnv(const std::vector<std::string>& argv, std::vector<std::string>* refused = nullptr) const;
+    // An AI that is not the admin and has no temporary directory of its own (ownTemp refused it) gets `tempRefused`
+    // set to why, and the caller does not start it: its TMPDIR is named empty, never left to the server's own.
+    std::vector<std::string> wallEnv(const std::vector<std::string>& argv, std::vector<std::string>* refused = nullptr,
+        std::string* tempRefused = nullptr) const;
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;
