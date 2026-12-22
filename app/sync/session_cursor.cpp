@@ -1084,6 +1084,18 @@ Status SessionCursorEngine::set_session_agents(const SessionAgentsRecord& rec) {
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
+Status SessionCursorEngine::clear_session_agents(std::uint64_t session_id) {
+    if (session_id == 0) return Status::make(Code::Refused, "invalid session_id");
+    std::lock_guard<std::mutex> g(mu_);
+    auto st = store_.transact([&](store::Transaction& tx) {
+        if (!tx.get(kKindSessionAgents, std::to_string(session_id))) return store::Status::ok();
+        return tx.erase(kKindSessionAgents, std::to_string(session_id));
+    });
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    agents_.erase(session_id);
+    return Status::ok();
+}
+
 std::optional<SessionAgentsRecord> SessionCursorEngine::agents_for(std::uint64_t session_id) const {
     std::lock_guard<std::mutex> g(mu_);
     auto it = agents_.find(session_id);

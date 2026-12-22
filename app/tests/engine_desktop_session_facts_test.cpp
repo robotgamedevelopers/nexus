@@ -91,6 +91,7 @@ void test_usage_and_child_agents_reach_the_window(const char* repo_root) {
         beta_id = beta.session_id;
         require(alpha_id != 0 && beta_id != 0 && alpha_id != beta_id, "alpha and beta have distinct sessions");
         require(desktop.shell().meter_for_session(alpha_id) == nullptr, "no usage before any turn");
+        require(desktop.shell().agents_for_session(alpha_id) == nullptr, "no agents at work before any turn");
 
         // 1. A turn opens and starts two child agents: the count, the labels in start order, and the parent's
         //    turn among the agents at work (v1 Supervisor::activeAgents).
@@ -146,10 +147,7 @@ void test_usage_and_child_agents_reach_the_window(const char* repo_root) {
 
         // 4. The last child ends: no agents at work.
         host.enqueue_stdout("alpha", tool_result("tu-2"));
-        require(desktop.pump_until([&] {
-                    const auto* ag = desktop.shell().agents_for_session(alpha_id);
-                    return ag && ag->child_count == 0 && ag->total_agents == 0 && ag->children.empty();
-                }),
+        require(desktop.pump_until([&] { return desktop.shell().agents_for_session(alpha_id) == nullptr; }),
                 "the window holds no agents at work once the last child ended");
     }
 
@@ -161,8 +159,7 @@ void test_usage_and_child_agents_reach_the_window(const char* repo_root) {
                     return m && m->input_tokens == 1200 && m->has_cost && m->cost_ten_thousandths == 125;
                 }),
                 "a new window reads alpha's usage");
-        const auto* ag = again.shell().agents_for_session(alpha_id);
-        require(ag && ag->child_count == 0 && ag->total_agents == 0, "a new window reads no agents at work");
+        require(again.shell().agents_for_session(alpha_id) == nullptr, "a new window reads no agents at work");
     }
     require(alpha_sends == 1, "no prompt was sent twice");
 }

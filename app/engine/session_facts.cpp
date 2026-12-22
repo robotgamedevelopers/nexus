@@ -71,6 +71,14 @@ store::Status publish_session_facts(sync::SessionCursorEngine& cursor, const dri
     }
     const auto agents = session_agents_facts(snap, sid);
     const auto held = cursor.agents_for(sid);
+    if (agents.total_agents == 0 && agents.child_count == 0) {
+        // Nothing at work: no record, as v1 keeps no children for a count of 0 (Hub::setChildren).
+        if (!held) return store::Status::ok();
+        if (const auto st = cursor.clear_session_agents(sid); !st.is_ok()) {
+            return store::Status::failed("session agents were not cleared: " + st.message);
+        }
+        return store::Status::ok();
+    }
     if (!held || !(*held == agents)) {
         if (const auto st = cursor.set_session_agents(agents); !st.is_ok()) {
             return store::Status::failed("session agents were not written: " + st.message);

@@ -291,6 +291,8 @@ public:
     bool friend_raw_credits_out(const std::string& ai) const;
     // v1.0.44 (78d29433): updates replicated per-session /agents table state (children capped at kMaxChildLabels=1024).
     [[nodiscard]] Status set_session_agents(const SessionAgentsRecord& rec);
+    // No agents at work: the record goes (v1 Hub::setChildren with a count of 0 erases the children).
+    [[nodiscard]] Status clear_session_agents(std::uint64_t session_id);
     std::optional<SessionAgentsRecord> agents_for(std::uint64_t session_id) const;
     std::optional<SessionMeter> meter_for(std::uint64_t session_id) const;
 
