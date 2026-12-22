@@ -125,12 +125,9 @@ if(APP_DRIVERS_TESTS)
     set(app_drivers_sign_in_expected_fail
         # The held driver is left running; v1 ends it at the turn's done, or at once with no turn open.
         held_driver_is_ended
-        # A person's prompt is refused while held; v1's starts a driver again.
+        # A person's prompt is refused while held; v1's supervisor starts a driver again (v1's hub refuses it only on
+        # the AI's primary session, which the driver layer cannot tell).
         person_prompt_after_hold_starts_again
-        # Mail to a held session with nothing queued is refused, not kept.
-        peer_prompt_while_held_is_kept
-        # A wake to a held session is refused and not kept.
-        wake_while_held_waits
         # The hold is per session; v1's is the account's.
         hold_covers_every_session_on_the_account
         sign_in_releases_every_session_on_the_account

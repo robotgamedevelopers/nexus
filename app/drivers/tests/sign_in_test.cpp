@@ -284,40 +284,46 @@ void person_prompt_after_hold_starts_again() {
 }
 
 // hub.cpp:2091-2095 (holdReason: "<ai>'s account <a> is signed out; nexus gives it to <ai> when it is signed in"),
-// hub.cpp:1813-1820 (held durably, never refused). v1 test: durable_test.cpp:1944-2030 (durable_unit_native_bus_held:
-// QUEUED, released oldest first, each once).
+// hub.cpp:1813-1820: another AI's mail to a session held for its login is held ON THE BUS, never handed to the
+// supervisor and never refused for good; it is given once the account signs in. v1 test: durable_test.cpp:1944-2030
+// (durable_unit_native_bus_held: QUEUED, released oldest first, each once). The driver layer's part: it does not
+// take the mail (so the bus keeps it), opens no turn, writes nothing, and takes it once signed in.
 void peer_prompt_while_held_is_kept() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1");
     REQUIRE(r.s("s1").queue.empty());
     std::uint64_t turn = 0;
-    CHECK(r.mgr->submit_prompt("s1", "mail-1", &turn, true, 1300).is_ok());
+    CHECK(!r.mgr->submit_prompt("s1", "mail-1", &turn, true, 1300).is_ok());
     CHECK(r.s("s1").open_turn == 0);
-    CHECK(r.s("s1").queue.size() == 1 && r.s("s1").queue.front().text == "mail-1" && r.s("s1").queue.front().is_peer);
+    CHECK(r.s("s1").queue.empty());
     CHECK(r.host.wrote("mail-1") == 0);
     (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
     r.poll("s1", 1400);
+    // The bus gives it again once signed in: one turn, written once.
+    CHECK(r.mgr->submit_prompt("s1", "mail-1", &turn, true, 1500).is_ok());
     CHECK(r.host.wrote("mail-1") == 1);
     CHECK(r.s("s1").open_turn != 0);
 }
 
-// hub.cpp:1900-1912 (deliverNote: busy while holdReason says signed out, so NotNow; the note is kept and given
+// hub.cpp:1900-1912 (deliverNote: busy while holdReason says signed out, so NotNow; the note itself is kept and given
 // later, sync/notes.h:10-14, 140-144). v1 has no unit test of a wake while signed out (none found); this states the
-// code's rule: no turn opens, the wake is kept, and it is given once signed in.
+// code's rule: the driver layer does not take the wake (its sender keeps it), no turn opens, and the same wake is
+// taken once signed in.
 void wake_while_held_waits() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1");
     const std::size_t spawns = r.host.spawns;
-    (void)r.mgr->send_automated_wake("s1", "wake-1", 1300);
+    CHECK(!r.mgr->send_automated_wake("s1", "wake-1", 1300).is_ok());
     CHECK(r.s("s1").open_turn == 0);
     CHECK(r.host.spawns == spawns);
     CHECK(r.host.wrote("wake-1") == 0);
-    CHECK(r.s("s1").wake_pending);
     CHECK(r.s("s1").sign_in_held);
     (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
     r.poll("s1", 1400);
+    CHECK(r.mgr->send_automated_wake("s1", "wake-1", 1500).is_ok());
+    CHECK(r.host.wrote("wake-1") == 1);
     CHECK(r.s("s1").open_turn != 0);
 }
 
@@ -338,11 +344,11 @@ void hold_covers_every_session_on_the_account() {
     Rig r;
     setup_two_ais_one_account(r);
     std::uint64_t turn = 0;
-    CHECK(r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
+    CHECK(!r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
     CHECK(r.s("s2").open_turn == 0);
     CHECK(r.host.wrote("mail-bo") == 0);
-    CHECK(r.s("s2").queue.size() == 1);
-    (void)r.mgr->send_automated_wake("s2", "wake-bo", 1300);
+    CHECK(r.s("s2").queue.empty());
+    CHECK(!r.mgr->send_automated_wake("s2", "wake-bo", 1300).is_ok());
     CHECK(r.s("s2").open_turn == 0);
     CHECK(r.host.wrote("wake-bo") == 0);
     // acct-b is signed in: cy's mail opens a turn at once.
@@ -362,13 +368,15 @@ void sign_in_releases_every_session_on_the_account() {
     REQUIRE(r.mgr->submit_prompt("s3", "mail-cy", &turn, true, 1300).is_ok());
     const std::uint64_t cy_turn = r.s("s3").open_turn;
     REQUIRE(cy_turn != 0);
-    CHECK(r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
+    CHECK(!r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
     CHECK(r.host.wrote("mail-bo") == 0);
     (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
     r.poll("s1", 1400);
     r.poll("s2", 1400);
     CHECK(!r.s("s1").sign_in_held && !r.s("s2").sign_in_held);
     CHECK(r.host.wrote("q-waits") == 1 && r.s("s1").open_turn != 0);
+    // The bus gives bo's mail again: it opens one turn.
+    CHECK(r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1500).is_ok());
     CHECK(r.host.wrote("mail-bo") == 1 && r.s("s2").open_turn != 0);
     CHECK(r.s("s3").open_turn == cy_turn && r.host.wrote("mail-cy") == 1);
 }
@@ -414,14 +422,22 @@ void sign_in_with_nothing_waiting_starts_nothing() {
 // A turn cut by the missing login is owed a recovery (supervisor.cpp:1387 turnErrorRecovers_, :2151-2152 owe), which
 // waits for the sign-in and then, nothing else waiting, sends v1's one "go on" prompt (recover, :2679-2702).
 // v1 test: supervisor_test.cpp:2921-2934 (testRecover: held and owed; signedIn; tick -> Start with waiting ==
-// {kInterruptedPrompt}). v1's backoff after one failure is under 60 s.
+// {kInterruptedPrompt}). The recovery is due at the failure plus the first backoff, 5 s (drivers.h:167,
+// recoveryBackoff{5'000, 30'000, 120'000}; owe, supervisor.cpp:2654-2663), and never while held. Here the failure is
+// at 1100 ms, so it is due at 6100 ms: a sign-in at 2000 ms sends nothing yet; the timed check sends it once due.
 void cut_turn_gets_one_go_on_after_sign_in() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1");
     CHECK(r.host.wrote(kGoOn) == 0);
+    r.poll("s1", 9000);  // due, but held: nothing
+    CHECK(r.host.wrote(kGoOn) == 0);
     (void)r.mgr->clear_account_sign_in_hold("acct-a", 2000);
-    for (std::uint64_t t : {2000ULL, 10000ULL, 62000ULL}) r.poll("s1", t);
+    r.poll("s1", 2000);
+    CHECK(r.host.wrote(kGoOn) == 0);
+    r.poll("s1", 6099);
+    CHECK(r.host.wrote(kGoOn) == 0);
+    for (std::uint64_t t : {6100ULL, 10000ULL, 62000ULL}) r.poll("s1", t);
     CHECK(r.host.wrote(kGoOn) == 1);
     CHECK(r.s("s1").open_turn != 0);
 }
@@ -459,7 +475,7 @@ void output_never_lifts_the_account_hold() {
     r.done("s2", 1, proto::Outcome::Ok, 1400);
     REQUIRE(r.s("s2").open_turn == 0);
     std::uint64_t turn = 0;
-    CHECK(r.mgr->submit_prompt("s2", "mail-bo-2", &turn, true, 1500).is_ok());
+    CHECK(!r.mgr->submit_prompt("s2", "mail-bo-2", &turn, true, 1500).is_ok());
     CHECK(r.s("s2").open_turn == 0);
     CHECK(r.host.wrote("mail-bo-2") == 0);
     CHECK(r.s("s1").sign_in_held);
