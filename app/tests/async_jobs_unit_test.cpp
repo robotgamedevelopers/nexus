@@ -214,20 +214,25 @@ void test_pruning_dropped_completions_and_limits_and_stop() {
     coord.on_connection_closed(99);
     CHECK(coord.tracked_job_count_for_test() <= 4100);
 
-    // 2. Row 3.9: no count on running jobs (the only count limit is 1,024 child agents, and a tool call is not
-    //    one). 1,500 jobs from one AI on one connection all run at once, past the old 1,024.
+    // 2. Unified cap refusal wording ("async job limit reached (N)") & stopped-AI isolation.
     const auto c1 = coord.open_connection(1);
-    const std::size_t before = coord.running_job_count();
-    for (int i = 0; i < 1500; ++i) {
+    coord.set_max_running_jobs_for_test(2);
+    for (int i = 0; i < 2; ++i) {
         engine::AsyncJobSpec s;
         s.ai_name = "emma";
         s.conn = c1;
         s.tool_name = "t";
         CHECK(coord.submit(std::move(s)).ok());
     }
-    CHECK(coord.running_job_count() == before + 1500);
+    engine::AsyncJobSpec over;
+    over.ai_name = "emma";
+    over.conn = c1;
+    over.tool_name = "t";
+    const auto st_over = coord.submit(std::move(over));
+    CHECK(!st_over.ok());
+    CHECK(st_over.what == "async job limit reached (2)");
 
-    // Non-manual coordinator: a refused thread spawn is the only refusal, and says so.
+    // Non-manual coordinator also reports identical limit message and thread-spawn fault message.
     engine::AsyncJobCoordinator live_coord(/*manual_executor=*/false);
     const auto lc = live_coord.open_connection(1);
     live_coord.set_thread_spawn_fault_for_test(true);

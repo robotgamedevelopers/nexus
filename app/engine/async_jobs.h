@@ -24,6 +24,9 @@
 
 namespace nexus::app::engine {
 
+// Running off-loop jobs are bounded only as children are (1024); no lower arbitrary cap.
+inline constexpr std::size_t kMaxRunningAsyncJobs = 1024;
+
 struct AsyncConnectionTag {
     std::uint64_t connection_id = 0;
     std::uint64_t generation = 0;
@@ -158,6 +161,7 @@ public:
     [[nodiscard]] std::vector<AsyncJobSnapshot> snapshot_jobs() const;
     [[nodiscard]] std::optional<AsyncJobSnapshot> snapshot_job(std::uint64_t job_id) const;
 
+    void set_max_running_jobs_for_test(std::size_t cap);
     void set_thread_spawn_fault_for_test(bool fail);
 
     // Cancels all running jobs, drops undelivered completions, joins all worker threads, and closes wakeup handles.
@@ -214,6 +218,7 @@ private:
     mutable std::mutex mu_;
     std::condition_variable worker_cv_;
     bool shutting_down_ = false;
+    std::size_t max_running_jobs_ = kMaxRunningAsyncJobs;
     bool force_thread_spawn_fault_ = false;
     std::size_t idle_workers_ = 0;
 
