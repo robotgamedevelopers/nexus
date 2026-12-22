@@ -125,6 +125,11 @@ app_check_link_libraries(nexus_app_broker)
 add_test(NAME app_broker_no_own_crypto
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/broker
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+# app/vault keeps no hash, curve or ML-DSA code of its own either: they are core/crypto's.
+add_test(NAME app_vault_no_own_crypto
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/vault/src
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+set_tests_properties(app_vault_no_own_crypto PROPERTIES LABELS check)
 add_test(NAME app_no_own_crypto_planted
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/../core/crypto
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
