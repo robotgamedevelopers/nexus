@@ -112,7 +112,7 @@ int main() {
 
     const auto failed = eng.open(true);
     if (failed.ok() || eng.is_open() ||
-        failed.what.find("A9 BusEngine::simulate_restart_recovery failed") == std::string::npos) {
+        failed.what.find("present but unreadable") == std::string::npos) {
         std::fprintf(stderr, "expected restart recovery failure from a closed engine, got: %s\n",
                      failed.what.c_str());
         return 7;

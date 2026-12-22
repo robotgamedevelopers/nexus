@@ -1493,42 +1493,129 @@ Status generate_server_guid(std::string& out) {
 // A store already holding the built-in default is refused: every install that never replaced
 // it shares that id, so opening would keep minting colliding global ids. A non-empty legacy
 // id is kept verbatim; replacing it belongs to the migration that carries the predecessor id.
-Status resolve_server_guid(store::Store& store, const EngineConfig& cfg, std::string& out,
-                           bool& persist_resolved_id) {
-    A2StoreBusBackend backend(store);
-    bus::KeyedSnapshot snap;
-    if (const auto ls = backend.load_keyed(snap); !ls.ok) {
-        return Status{Code::os, 0, "server guid: could not read the bus store: " + ls.message};
-    }
-    // Undecodable records are not this resolver's call: the bus load path stays the strict
-    // one and reports them itself, so a decode failure here just means "no stored id read"
-    // and never a reason to write a fresh id over the top of them.
+// Reads the global_id out of a machine-written driver session record without
+// deserializing it: session records are JSON written by serialize_session with
+// global_id as its first key, and ids contain no escapes. Empty when absent.
+std::string scan_global_id(const store::Bytes& raw) {
+    const std::string text(raw.begin(), raw.end());
+    const auto key = text.find("\"global_id\"");
+    if (key == std::string::npos) return {};
+    const auto quote = text.find('"', key + 11);
+    if (quote == std::string::npos) return {};
+    const auto close = text.find('"', quote + 1);
+    if (close == std::string::npos) return {};
+    return text.substr(quote + 1, close - quote - 1);
+}
+
+// Resolves the effective server id for this open, before anything stamps records with it,
+// and persists it before the driver manager can stamp anything with it. Rules, in order:
+// - A bus record that is present and non-empty but does not decode is refused: minting a
+//   fresh id over it would make the driver manager quarantine every existing session.
+// - A stored id wins and is read back; the built-in default, in any case, is refused.
+// - With no stored id, driver sessions already stamped with an id are refused too: a new
+//   id would quarantine them all the same way.
+// - Otherwise an explicit non-default config id (lower-cased, as init_home stores it) or a
+//   fresh random id is written into the bus meta record here, keeping every other field.
+// A non-empty legacy id is kept verbatim; replacing it belongs to the migration that
+// carries the predecessor id.
+Status resolve_server_guid(store::Store& store, const EngineConfig& cfg, std::string& out) {
+    store::Record meta_rec, legacy_rec;
+    const bool has_meta = store.get_into("bus.meta", "state", meta_rec);
+    const bool has_legacy = !has_meta && store.get_into("bus_state", "primary", legacy_rec);
     bus::BusState existing;
     bool decoded = false;
-    if (snap.has_meta && !snap.meta_bytes.empty()) {
-        decoded = bus::decode_meta(snap.meta_bytes, existing).ok;
-    } else if (snap.has_legacy && !snap.legacy_bytes.empty()) {
-        decoded = bus::decode_state(snap.legacy_bytes, existing).ok;
-    }
-    persist_resolved_id = decoded && existing.server_guid.empty();
-    if (existing.server_guid == kBuiltinDefaultServerGuid) {
-        return Status{Code::invalid, 0,
-                      "state store holds the built-in default server GUID " +
-                          std::string(kBuiltinDefaultServerGuid) +
-                          "; every install that never replaced it shares this id, so the engine "
-                          "refuses to open: delete the state directory to mint a fresh server id "
-                          "(no v2 installs are in use yet), or migrate the store to a real GUID "
-                          "first"};
+    if (has_meta) {
+        decoded = meta_rec.value.empty() ||
+                  bus::decode_meta(std::string(meta_rec.value.begin(), meta_rec.value.end()),
+                                   existing)
+                      .ok;
+        if (!decoded) {
+            return Status{Code::invalid, 0,
+                          "server guid: the bus store record is present but unreadable; refusing "
+                          "to open rather than mint a new server id over it: repair or restore "
+                          "the bus store (bus.meta) first"};
+        }
+    } else if (has_legacy) {
+        decoded = legacy_rec.value.empty() ||
+                  bus::decode_state(std::string(legacy_rec.value.begin(), legacy_rec.value.end()),
+                                     existing)
+                      .ok;
+        if (!decoded) {
+            return Status{Code::invalid, 0,
+                          "server guid: the legacy bus store record is present but unreadable; "
+                          "refusing to open rather than mint a new server id over it: repair or "
+                          "restore the bus store first"};
+        }
     }
     if (!existing.server_guid.empty()) {
+        if (bus::ascii_lower(existing.server_guid) == kBuiltinDefaultServerGuid) {
+            return Status{Code::invalid, 0,
+                          "state store holds the built-in default server GUID " +
+                              std::string(kBuiltinDefaultServerGuid) +
+                              "; every install that never replaced it shares this id, so the "
+                              "engine refuses to open: delete the store directory " +
+                              cfg.state_dir +
+                              "/store to mint a fresh server id (the vault and roster in the "
+                              "state directory are not touched), or migrate the store to a real "
+                              "GUID first"};
+        }
+        if (!cfg.server_guid.empty() &&
+            bus::ascii_lower(cfg.server_guid) != bus::ascii_lower(existing.server_guid) &&
+            bus::ascii_lower(cfg.server_guid) != kBuiltinDefaultServerGuid) {
+            std::fprintf(stderr, "nexus engine: stored server id %s wins over configured %s\n",
+                         existing.server_guid.c_str(), cfg.server_guid.c_str());
+        }
         out = existing.server_guid;
         return Status{};
     }
-    if (!cfg.server_guid.empty() && cfg.server_guid != kBuiltinDefaultServerGuid) {
-        out = cfg.server_guid;
-        return Status{};
+    // No stored id was read. Driver sessions stamped under an earlier id must not be
+    // quarantined by a fresh mint, so their presence refuses the open instead.
+    for (const auto& rec : store.list("driver_session")) {
+        const std::string gid = scan_global_id(rec.value);
+        if (gid.empty()) continue;
+        if (gid.rfind(std::string(kBuiltinDefaultServerGuid) + ".", 0) == 0) {
+            return Status{Code::invalid, 0,
+                          "state store has driver sessions stamped with the built-in default "
+                          "server GUID " +
+                              std::string(kBuiltinDefaultServerGuid) +
+                              " but no stored server id; refusing to open and mint a new one "
+                              "over them: restore the bus store's server id first"};
+        }
+        const auto dot = gid.find('.');
+        return Status{Code::invalid, 0,
+                      "state store has driver sessions stamped with server id " +
+                          gid.substr(0, dot) +
+                          " but no stored server id; refusing to open and mint a new one over "
+                          "them: restore the bus store's server id first"};
     }
-    return generate_server_guid(out);
+    if (!cfg.server_guid.empty()) {
+        const std::string lower = bus::ascii_lower(cfg.server_guid);
+        if (lower != kBuiltinDefaultServerGuid) {
+            if (!bus::is_guid_shape(lower)) {
+                return Status{Code::invalid, 0,
+                              "configured server id \"" + cfg.server_guid +
+                                  "\" is not a GUID (8-4-4-4-12 hex)"};
+            }
+            out = lower;
+        }
+    }
+    if (out.empty()) {
+        if (const auto gs = generate_server_guid(out); !gs.ok()) return gs;
+    }
+    // Persist before returning: the driver manager stamps sessions with this id, and a
+    // failure or kill after that must not leave the next start to mint a different one.
+    bus::BusState to_write = existing;
+    to_write.server_guid = out;
+    const std::string bytes = bus::encode_meta(to_write);
+    const store::Status st = store.transact([&](store::Transaction& tx) {
+        if (has_meta) return tx.put_if_version("bus.meta", "state", str_to_bytes(bytes),
+                                               meta_rec.version);
+        return tx.put("bus.meta", "state", str_to_bytes(bytes));
+    });
+    if (!st.is_ok()) {
+        return Status{Code::os, 0, "server guid: could not persist the resolved server id: " + st.message()};
+    }
+    return Status{};
 }
 
 }  // namespace
@@ -1549,6 +1636,7 @@ Status UnifiedServerEngine::open(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
     if (open_) return Status{};
     // Drop the closed manager before replacing anything it references.
+    server_guid_.clear();
     drivers_.reset();
     owned_driver_proc_host_.reset();
     store_.reset();
@@ -1604,9 +1692,7 @@ Status UnifiedServerEngine::open_components(
     if (!st_open.is_ok()) {
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
-    bool persist_server_guid = false;
-    if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_, persist_server_guid); !gs.ok())
-        return gs;
+    if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
     for (const auto& [actor, grant] : cfg_.initial_grants) {
         if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
     }
@@ -1862,14 +1948,6 @@ Status UnifiedServerEngine::open_components(
         if (const auto bs = bus_->init_home(server_guid_); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
-    } else if (persist_server_guid) {
-        // An existing home whose records predate a stored server id: persist the resolved id
-        // now, keeping the home's epoch, so later starts read back the same one.
-        const std::string epoch = bus_->snapshot().epoch;
-        if (const auto bs = bus_->init_home(server_guid_, epoch.empty() ? "0000000000000001" : epoch);
-            !bs.ok) {
-            return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
-        }
     } else if (is_restart_recovery) {
         if (const auto recovery = bus_->simulate_restart_recovery(); !recovery.ok) {
             return Status{Code::os, 0, "A9 BusEngine::simulate_restart_recovery failed: " + recovery.message};
@@ -2064,6 +2142,7 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
 }
 
 void UnifiedServerEngine::close() {
+    server_guid_.clear();
     open_ = false;
     stop_sync_channel();
     broker_.reset();
