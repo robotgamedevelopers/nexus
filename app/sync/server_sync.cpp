@@ -272,6 +272,18 @@ bool ServerSync::enter_epoch_unlocked(ClientSession& client, const std::string& 
     return !same;
 }
 
+namespace {
+// Bytes the server keeps for the acks of a session it has sent and the window has not reported.
+template <class Session>
+std::size_t unreported_ack_bytes(const Session& c) {
+    std::size_t n = 0;
+    for (const auto* list : {&c.recent_acks, &c.spillover_acks}) {
+        for (const auto& a : *list) n += 32u + a.payload.size();
+    }
+    return n;
+}
+}  // namespace
+
 // The window's acked watermark: every seq at or below it has had its outcome delivered and is
 // never sent again. So the server may resume at max(last_cmd_seq, watermark) (never re-running a
 // command and never skipping a pending one), drop the acks at or below it, and count the record
@@ -300,9 +312,8 @@ void ServerSync::apply_watermark_unlocked(ClientSession& client, std::uint64_t w
     }
 }
 
-// Stage the durable dedup record for this epoch. Prune drained older epochs and
-// trim acknowledged outcomes from undrained older epochs. Past the soft cap,
-// remove the least recently written drained records. Disconnected windows can
+// Stage the durable dedup record for this epoch. Erase every drained record (this one too, once
+// drained) and trim acknowledged outcomes from undrained older epochs. Disconnected windows can
 // still replay unacknowledged commands, so their records must survive restart.
 // A wire-1 session (epoch 0) has no durable record.
 store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSession& cs,
@@ -331,29 +342,22 @@ store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSes
             it->second = std::move(trimmed);
         }
     }
-    const std::size_t cap = opts_.max_durable_dedup_records;
-    std::size_t kept = durable_dedup_.size() - dropped.size() + (durable_dedup_.count(self) ? 0 : 1);
-    if (cap > 0 && kept > cap) {
-        std::vector<std::pair<std::uint64_t, std::pair<std::string, std::uint64_t>>> by_age;
-        for (const auto& [k, rec] : durable_dedup_) {
-            if (k == self || k.first == cs.client_id) continue;
-            if (!is_drained(rec.drained, rec.last_cmd_seq)) continue;
-            by_age.push_back({rec.touch, k});
-        }
-        std::sort(by_age.begin(), by_age.end());
-        for (std::size_t i = 0; i < by_age.size() && kept > cap; ++i, --kept) dropped.push_back(by_age[i].second);
-        if (kept > cap) {
-            if (dedup_cap_overflows_++ == 0) {
-                std::fprintf(stderr, "ServerSync: %zu dedup records exceed "
-                             "max_durable_dedup_records=%zu; keeping them\n", kept, cap);
-            }
-        }
+    // Every other drained record goes now: all its outcomes were delivered (row 3.9: no count bound).
+    for (const auto& [k, rec] : durable_dedup_) {
+        if (k == self || k.first == cs.client_id) continue;
+        if (is_drained(rec.drained, rec.last_cmd_seq)) dropped.push_back(k);
     }
     for (const auto& k : dropped) {
         store::Status es = tx.erase(kSyncDedupKind, dedup_store_key(k.first, k.second));
         if (!es.is_ok()) return es;
     }
     cs.touch = ++touch_clock_;
+    if (is_drained(cs.drained, cs.last_cmd_seq)) {
+        // Fully delivered: nothing in it can be asked for again, so it is erased, not kept.
+        if (durable_dedup_.count(self) == 0) return store::Status::ok();
+        dropped.push_back(self);
+        return tx.erase(kSyncDedupKind, dedup_store_key(cs.client_id, cs.client_epoch));
+    }
     return tx.put(kSyncDedupKind, dedup_store_key(cs.client_id, cs.client_epoch), encode_dedup_record(cs));
 }
 
@@ -361,7 +365,7 @@ void ServerSync::commit_dedup_unlocked(const ClientSession& cs,
                                        const std::vector<std::pair<std::string, std::uint64_t>>& dropped) {
     if (cs.client_epoch == 0) return;
     for (const auto& k : dropped) durable_dedup_.erase(k);
-    durable_dedup_[{cs.client_id, cs.client_epoch}] = cs;
+    if (!is_drained(cs.drained, cs.last_cmd_seq)) durable_dedup_[{cs.client_id, cs.client_epoch}] = cs;
 }
 
 void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count) {
@@ -764,6 +768,10 @@ Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
                   "sync outbox would hold %zu bytes, past max_outbox_bytes=%zu: the window is not reading; "
                   "dropping the link",
                   would_hold, opts_.max_outbox_bytes);
+    return drop_link_why_unlocked(why);
+}
+
+Status ServerSync::drop_link_why_unlocked(const std::string& why) {
     clear_link_buffers_unlocked();
     // The connection is gone with the link: the next one may bind whichever client_id it carries.
     const std::uint64_t conn_id = current_link_unlocked();
@@ -774,7 +782,7 @@ Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
         conn_to_client_.erase(it);
     }
     ++links_dropped_;
-    std::fprintf(stderr, "nexus sync: %s\n", why);
+    std::fprintf(stderr, "nexus sync: %s\n", why.c_str());
     transport_.drop_link(why);
     return Status::make(Code::Closed, why);
 }
@@ -838,6 +846,7 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
     (void)enter_epoch_unlocked(client, cmd.client_id, client_epoch, std::nullopt);
     cmd.client_epoch = client.client_epoch;
     CommandResult res;
+    bool appended_ack = false;  // this command added an ack (not a resend answered from the list)
     res.cmd_seq = cmd.cmd_seq;
 
     if (is_dedup_corrupt_unlocked(cmd.client_id, client.client_epoch)) {
@@ -888,12 +897,18 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
         res.code = static_cast<std::uint32_t>(Code::OutOfOrder);
     } else {
         auto append_ack = [&](ClientSession& cs, const CommandResult& r_in) {
+            appended_ack = true;
             cs.last_cmd_seq = cmd.cmd_seq;
             cs.recent_acks.push_back(r_in);
             while (cs.recent_acks.size() > opts_.max_cmd_history_per_client) {
                 CommandResult evicted = std::move(cs.recent_acks.front());
                 cs.recent_acks.pop_front();
                 cs.spillover_acks.push_back(std::move(evicted));
+            }
+            // A wire-1 window never reports what it received, so its oldest acks go past the bound.
+            if (cs.client_epoch == 0 && opts_.max_unreported_ack_bytes != 0) {
+                while (!cs.spillover_acks.empty() && unreported_ack_bytes(cs) > opts_.max_unreported_ack_bytes)
+                    cs.spillover_acks.pop_front();
             }
         };
         // Single atomic transaction: command effect + per-(client_id, client_epoch) durable dedup record.
@@ -945,6 +960,21 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
         }
     }
 
+    // A wire-2 window that has not reported past max_unreported_ack_bytes: drop the link. The command
+    // ran and its outcome is in the record, so the resend on the next link is answered from it; the
+    // hello there carries the window's watermark and trims the list. Reading is never stopped, since
+    // the report itself would come on sync.cmd.
+    if (appended_ack && client.client_epoch != 0 && opts_.max_unreported_ack_bytes != 0) {
+        const std::size_t held = unreported_ack_bytes(client);
+        if (held > opts_.max_unreported_ack_bytes) {
+            char why[220];
+            std::snprintf(why, sizeof why,
+                          "sync acks the window has not reported come to %zu bytes, past "
+                          "max_unreported_ack_bytes=%zu: dropping the link",
+                          held, opts_.max_unreported_ack_bytes);
+            return drop_link_why_unlocked(why);
+        }
+    }
     store::Writer wa;
     wa.str(cmd.client_id);
     wa.u64(res.cmd_seq);
@@ -1345,8 +1375,18 @@ std::uint64_t ServerSync::client_last_cmd_seq(const std::string& id) const {
     auto it = clients_.find(id);
     return it == clients_.end() ? 0 : it->second.last_cmd_seq;
 }
+std::size_t ServerSync::drained_dedup_records() const {
+    std::lock_guard<std::mutex> g(mu_);
+    std::size_t n = 0;
+    for (const auto& [k, rec] : durable_dedup_) n += is_drained(rec.drained, rec.last_cmd_seq) ? 1 : 0;
+    return n;
+}
 std::size_t ServerSync::durable_dedup_records() const { std::lock_guard<std::mutex> g(mu_); return durable_dedup_.size(); }
-std::uint64_t ServerSync::dedup_cap_overflows() const { std::lock_guard<std::mutex> g(mu_); return dedup_cap_overflows_; }
+std::size_t ServerSync::held_cmds(const std::string& client_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto it = clients_.find(client_id);
+    return it == clients_.end() ? 0 : it->second.parked.size();
+}
 std::uint64_t ServerSync::cmd_read_stalls() const { std::lock_guard<std::mutex> g(mu_); return cmd_read_stalls_; }
 std::uint64_t ServerSync::sends_deferred() const { std::lock_guard<std::mutex> g(mu_); return sends_deferred_; }
 std::size_t ServerSync::outbox_bytes() const { std::lock_guard<std::mutex> g(mu_); return outbox_bytes_; }

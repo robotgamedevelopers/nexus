@@ -207,17 +207,22 @@ struct ServerOptions {
     // ack by count (row 3.9). An ack leaves only once the window's watermark is at or above its
     // seq (apply_watermark_unlocked), so a retried command always gets its real outcome.
     std::size_t max_cmd_history_per_client = 64;
-    // Durable dedup records kept, one per (client_id, client_epoch). A record is erased only once
-    // it is drained: its window reported (by hello or CommandWatermark) a watermark at or above the
-    // record's last seq, so every outcome in it was delivered and none can be asked for again.
-    // A new epoch of a client_id erases that client_id's drained older records. Past the cap, the
-    // drained record least recently written goes; undrained records are never dropped, and when
-    // only undrained ones are left over the cap, dedup_cap_overflows() counts it. 0 = no cap.
-    std::size_t max_durable_dedup_records = 256;
+    // Durable dedup records, one per (client_id, client_epoch) with an outcome its window has not
+    // reported. A record is erased as soon as it is drained: its window reported (by hello or
+    // CommandWatermark) a watermark at or above the record's last seq, so every outcome in it was
+    // delivered and none can be asked for again. There is no count bound (row 3.9; v1 has none).
+    // Bytes of acks a wire-2 window has been sent but not reported, per window. Past this the server
+    // drops the link (as for max_outbox_bytes): it must not stop reading, since the report itself comes
+    // on sync.cmd. The window's next hello carries its watermark on sync.state and trims the list. A
+    // wire-1 window never reports, so past this its oldest acks go. 4 MiB is v1's nearest bound, the
+    // largest diff a v1 window takes (src/sync/codec.h:108 kMaxDiffBytes). 0 = no bound.
+    std::size_t max_unreported_ack_bytes = 4u * 1024u * 1024u;
     // Commands held per client while their epoch waits for its hello (see handle_command), by
     // bytes, not by count (row 3.9; one command is always held, whatever its size). Past the bound
     // the server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
-    std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
+    // v1 holds no commands on the server, so it has no value here; 4 MiB is the same bound as the
+    // unreported acks above (v1's kMaxDiffBytes), the most one window may make the server keep.
+    std::size_t max_parked_bytes_per_client = 4u * 1024u * 1024u;
     // Bytes the server may hold for the window in its outbox (frames the link refused), all
     // channels together. It reads no hello or resync request while sync.state frames wait, so a
     // slow window holds at most one snapshot (plus acks and blob chunks); a window that stops
@@ -266,10 +271,13 @@ public:
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
+    // Durable records kept whose every outcome was delivered: 0 always, as each is erased when drained.
+    std::size_t drained_dedup_records() const;
     // Pruning attempts that leave durable records above the soft cap.
-    std::uint64_t dedup_cap_overflows() const;
     // Times sync.cmd reading stopped because a client's held commands reached their bound.
     std::uint64_t cmd_read_stalls() const;
+    // Commands held for this client_id while its epoch waits for its hello.
+    std::size_t held_cmds(const std::string& client_id) const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
     // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.
@@ -313,6 +321,7 @@ private:
     void flush_outbox_unlocked();
     bool outbox_holds_unlocked(const std::string& ch) const;
     Status drop_link_unlocked(std::size_t would_hold);
+    Status drop_link_why_unlocked(const std::string& why);
     Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
@@ -352,7 +361,6 @@ private:
     std::set<std::pair<std::string, std::uint64_t>> corrupt_dedup_;
     bool corrupt_dedup_unparseable_ = false;
     std::uint64_t touch_clock_ = 0;
-    std::uint64_t dedup_cap_overflows_ = 0;
     std::uint64_t cmd_read_stalls_ = 0;
     // A Command frame body the server could not hold (its client's bound is reached): sync.cmd is
     // not read past it until it is judged (handle_command), after that client's hello.

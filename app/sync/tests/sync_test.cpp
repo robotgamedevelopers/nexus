@@ -1404,6 +1404,7 @@ void test_evicted_command_ack_spillover_and_refusal() {
         out.accepted = r.u8() != 0;
         out.code = r.u32();
         out.payload = r.bytes();
+        if (r.ok() && !r.done()) (void)r.u64();  // a wire-2 ack ends with the client epoch
         CHECK(r.ok() && r.done());
         return out;
     };
@@ -1458,8 +1459,10 @@ void test_evicted_command_ack_spillover_and_refusal() {
         CHECK(store->close().is_ok());
     }
 
-    // Case B (row 3.9): no count drops an ack the window has not had. With a recent list of 1, 5,000 commands
-    // later (past the old 4,096 spillover bound), a retried seq 1 still gets its real outcome, never AckEvicted.
+    // Case B (row 3.9): no count drops an ack the window has not had. A wire-2 window (epoch 77, so its
+    // durable dedup record is written each time) with a recent list of 1: 5,000 commands later (past the
+    // old 4,096 spillover bound), a retried seq 1 still gets its real outcome, never AckEvicted, and the
+    // record in the store holds it.
     {
         store_ns::MemFs fs;
         std::unique_ptr<store_ns::Store> store;
@@ -1478,15 +1481,24 @@ void test_evicted_command_ack_spillover_and_refusal() {
         });
         CHECK(srv.start().is_ok());
 
-        auto c1 = raw_cmd_frame("win-spot4b", 1, "op", "in1");
-        auto c2 = raw_cmd_frame("win-spot4b", 2, "op", "in2");
+        auto wire2 = [&](std::uint64_t seq, const std::string& in) {
+            store_ns::Writer w;
+            w.str("win-spot4b");
+            w.u64(seq);
+            w.str("op");
+            w.bytes(store_ns::ByteSpan(reinterpret_cast<const std::uint8_t*>(in.data()), in.size()));
+            w.u64(77);  // the client epoch: wire 2
+            return sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::Command, w.out());
+        };
+        auto c1 = wire2(1, "in1");
+        auto c2 = wire2(2, "in2");
         ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
         CHECK(srv.tick().is_ok());
         (void)read_ack(ch.window_side());
 
         (void)c2;
         for (std::uint64_t seq = 2; seq <= 5001; ++seq) {
-            ch.inject_window_to_server(sync_ns::kChannelCmd, raw_cmd_frame("win-spot4b", seq, "op", "in"));
+            ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(seq, "in"));
             CHECK(srv.tick().is_ok());
             (void)read_ack(ch.window_side());
         }
@@ -1498,6 +1510,55 @@ void test_evicted_command_ack_spillover_and_refusal() {
         CHECK(retry1.accepted);
         CHECK(retry1.code == 0u);
         CHECK(retry1.payload == bytes_of("P1"));
+        CHECK(store->get(sync_ns::kSyncDedupKind, "win-spot4b#77").has_value());
+        srv.stop();
+        CHECK(store->close().is_ok());
+    }
+
+    // Case C (row 3.9 review, decision A): a wire-2 window that never reports what it received. Its
+    // unreported acks are bounded by bytes (max_unreported_ack_bytes; 4 MiB by default, v1's
+    // kMaxDiffBytes): past the bound the server drops the link, never stops reading sync.cmd (the
+    // report comes there). Every command ran once, and its outcome stays in the durable record.
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "spot4c", store_ns::OpenOptions{}, store).is_ok());
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::ServerOptions sopts;
+        sopts.max_unreported_ack_bytes = 1000;  // each ack below keeps 32 + 100 bytes
+        sync_ns::ServerSync srv(*store, ch.server_side(), sopts);
+        int ran = 0;
+        srv.set_command_handler([&](const sync_ns::SyncCommand& c, store_ns::Transaction&, sync_ns::CommandResult& r) {
+            ++ran;
+            r.cmd_seq = c.cmd_seq;
+            r.accepted = true;
+            r.payload = bytes_of(std::string(100, 'p'));
+            return store_ns::Status::ok();
+        });
+        CHECK(srv.start().is_ok());
+        auto wire2 = [&](std::uint64_t seq) {
+            store_ns::Writer w;
+            w.str("win-silent");
+            w.u64(seq);
+            w.str("op");
+            const std::string in = "in";
+            w.bytes(store_ns::ByteSpan(reinterpret_cast<const std::uint8_t*>(in.data()), in.size()));
+            w.u64(88);
+            return sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::Command, w.out());
+        };
+        for (std::uint64_t seq = 1; seq <= 7; ++seq) {  // 7 x 132 = 924 bytes: within the bound
+            ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(seq));
+            CHECK(srv.tick().is_ok());
+            CHECK(read_ack(ch.window_side()).accepted);
+        }
+        CHECK(srv.links_dropped() == 0);
+        ch.inject_window_to_server(sync_ns::kChannelCmd, wire2(8));  // 1056 bytes: past it
+        const auto st = srv.tick();
+        CHECK(st.code == sync_ns::Code::Closed);
+        CHECK(srv.links_dropped() == 1);
+        CHECK(srv.cmd_read_stalls() == 0);  // the read was never stopped
+        CHECK(ran == 8);                    // the eighth ran once; its outcome waits in the record
+        CHECK(store->get(sync_ns::kSyncDedupKind, "win-silent#88").has_value());
         srv.stop();
         CHECK(store->close().is_ok());
     }
@@ -2281,9 +2342,9 @@ void test_dedup_records_superseded_by_new_epoch() {
     srv->stop();
 }
 
-// Distinct client_ids are capped: past max_durable_dedup_records the least recently written goes,
-// and a restarted server loads only what is kept.
-void test_dedup_records_capped_least_recently_written() {
+// Row 3.9: no count bound on dedup records; a record is erased as soon as its window has reported
+// every outcome in it (drained), and a restarted server loads none of them back.
+void test_dedup_records_erased_once_delivered() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "dedup-cap", store_ns::OpenOptions{}, store).is_ok());
@@ -2295,7 +2356,6 @@ void test_dedup_records_capped_least_recently_written() {
         return store_ns::Status::ok();
     };
     sync_ns::ServerOptions sopt;
-    sopt.max_durable_dedup_records = 3;
     auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
     srv->set_command_handler(handler);
     CHECK(srv->start().is_ok());
@@ -2310,22 +2370,17 @@ void test_dedup_records_capped_least_recently_written() {
         pump(*srv, win);
         auto acks = win.take_command_results();
         CHECK(acks.size() == 1 && acks[0].accepted);
+        pump(*srv, win);  // its watermark reaches the server: the record is drained
+        CHECK(!store->get(sync_ns::kSyncDedupKind, id + "#" + std::to_string(epoch)).has_value());
     };
-    for (int i = 0; i < 6; ++i) run_window("w" + std::to_string(i), 100 + static_cast<std::uint64_t>(i));
-    // Kept now: w3, w4, w5. w3 relaunches (new epoch 203): it supersedes w3#103 and is the most
-    // recent, so w4 is the least recently written and goes when w6 arrives.
-    run_window("w3", 203);
-    run_window("w6", 106);
-    auto recs = store->list(sync_ns::kSyncDedupKind);
-    CHECK(recs.size() == 3);
-    std::vector<std::string> keys;
-    for (const auto& r : recs) keys.push_back(r.key);
-    CHECK((keys == std::vector<std::string>{"w3#203", "w5#105", "w6#106"}));
-    CHECK(srv->durable_dedup_records() == 3);
+    for (int i = 0; i < 300; ++i) run_window("w" + std::to_string(i), 100 + static_cast<std::uint64_t>(i));
+    run_window("w3", 403);
+    CHECK(store->list(sync_ns::kSyncDedupKind).empty());
+    CHECK(srv->durable_dedup_records() == 0);
     srv->stop();
     srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
     CHECK(srv->start().is_ok());
-    CHECK(srv->durable_dedup_records() == 3);
+    CHECK(srv->durable_dedup_records() == 0);
     srv->stop();
 }
 
@@ -2488,14 +2543,14 @@ void test_cmd_read_before_hello_is_held_then_runs() {
     srv.stop();
 }
 
-// A disconnected window can still replay a command with an unread outcome.
+// A disconnected window can still replay a command with an unread outcome: an undrained record is
+// never dropped, however many there are (row 3.9: 300, past the old cap of 256).
 void test_dedup_cap_preserves_undrained_windows() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "dedup-undrained", store_ns::OpenOptions{}, store).is_ok());
     sync_ns::MemoryChannelPair channels;
     sync_ns::ServerOptions sopt;
-    sopt.max_durable_dedup_records = 2;
     sync_ns::ServerSync srv(*store, channels.server_side(), sopt);
     srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
         auto pst = tx.put("cmds", cmd.client_id, cmd.payload);
@@ -2504,7 +2559,7 @@ void test_dedup_cap_preserves_undrained_windows() {
         return store_ns::Status::ok();
     });
     CHECK(srv.start().is_ok());
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 300; ++i) {
         srv.unbind_connection(1);
         sync_ns::WindowOptions wopt;
         wopt.client_id = "u" + std::to_string(i);
@@ -2515,9 +2570,8 @@ void test_dedup_cap_preserves_undrained_windows() {
         channels.drop_channel_queues(sync_ns::kChannelCmd);
     }
     auto recs = store->list(sync_ns::kSyncDedupKind);
-    CHECK(recs.size() == 3);
-    CHECK(srv.dedup_cap_overflows() == 1);
-    CHECK(srv.durable_dedup_records() == 3);
+    CHECK(recs.size() == 300);
+    CHECK(srv.durable_dedup_records() == 300);
     srv.stop();
 }
 
@@ -2701,6 +2755,19 @@ namespace r3 {
 // (same client_id) erased A's record, so A's next commands reach a server with no record for its
 // epoch. A reconnects and queues a3 to a6; sync.state is held for one server tick, so the server
 // reads a3 to a6 before the hello.
+// The bytes one held command of HeldSetup ("shared", epoch 1001, op "op", payload "aN") takes, as
+// the window encodes it (window_sync.cpp: client_id, seq, name, payload, epoch).
+std::size_t held_body_bytes() {
+    store_ns::Writer w;
+    w.str("shared");
+    w.u64(3);
+    w.str("op");
+    const std::string p = "a3";
+    w.bytes(store_ns::ByteSpan(reinterpret_cast<const std::uint8_t*>(p.data()), p.size()));
+    w.u64(1001);
+    return w.out().size();
+}
+
 struct HeldSetup {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
@@ -2778,12 +2845,14 @@ struct HeldSetup {
 }  // namespace r3
 
 // Round 3 review, finding 2: past the parked bound a held command was dropped unanswered, wedging
-// the window. With the byte bound below one command, a3 is held and a4 is past it; every one of
-// a3..a7 must still run exactly once.
+// the window. With the byte bound at two commands, a3 and a4 are held and a5 is past it; every one
+// of a3..a7 must still run exactly once, in order.
 void review_r3_held_bound_two_every_cmd_once() {
     r3::HeldSetup h;
-    h.sopt.max_parked_bytes_per_client = 1;  // one held, the next stalls sync.cmd
+    h.sopt.max_parked_bytes_per_client = 2 * r3::held_body_bytes();  // exactly two held, the third stalls
     h.start("r3-held-bound");
+    CHECK(h.srv->held_cmds("shared") == 2);  // a3 and a4 held
+    CHECK(h.srv->cmd_read_stalls() == 1);    // a5 stopped the read
     h.finish(*h.srv);
     h.srv->stop();
 }
@@ -2791,7 +2860,7 @@ void review_r3_held_bound_two_every_cmd_once() {
 // The same, with an Engine swap while commands are held: the handover carries them.
 void review_r3_held_cmds_survive_server_swap() {
     r3::HeldSetup h;
-    h.sopt.max_parked_bytes_per_client = 1;  // one held, the next stalls sync.cmd
+    h.sopt.max_parked_bytes_per_client = 2 * r3::held_body_bytes();  // exactly two held, the third stalls
     h.start("r3-held-swap");
     store_ns::Bytes ho;
     CHECK(h.srv->save_handover(ho).is_ok());
@@ -2829,8 +2898,10 @@ void test_reconnect_discards_old_link_held_commands() {
 void test_held_commands_have_no_count() {
     r3::HeldSetup h;
     h.held = 1100;
+    h.sopt.max_parked_bytes_per_client = 1100 * r3::held_body_bytes() * 2;  // bytes for all, as the default is
     h.start("held-no-count");
     CHECK(h.srv->cmd_read_stalls() == 0);
+    CHECK(h.srv->held_cmds("shared") == 1100);
     h.finish(*h.srv);
     h.srv->stop();
 }
@@ -3349,7 +3420,7 @@ int main(int argc, char** argv) {
         test_h1_epochless_session_then_hello_runs_pending_command();
         test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed();
         test_dedup_records_superseded_by_new_epoch();
-        test_dedup_records_capped_least_recently_written();
+        test_dedup_records_erased_once_delivered();
         review_r1_cmd_before_hello_wedges();
         review_r2_superseded_rerun();
         test_cmd_read_before_hello_is_held_then_runs();
