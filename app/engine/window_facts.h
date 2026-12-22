@@ -32,7 +32,7 @@ inline bool sync_facts_json(const sync::WindowSync& win, const std::string& kind
     bool first = true;
     for (const auto& rec : records) {
         const auto facts = sync::record_facts_json(kind, rec);
-        if (!facts) continue;
+        if (!facts || !sync::facts_text_ok(rec.key)) continue;  // one bad record never fails the call
         const std::string key_json = common::json_escape_needle(rec.key, false, false, false);
         json += first ? "" : ",";
         first = false;
