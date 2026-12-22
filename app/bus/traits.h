@@ -98,6 +98,10 @@ struct KeyedSnapshot {
     std::map<std::string, std::string> board;
     bool has_legacy = false;
     std::string legacy_bytes;
+    std::map<std::string, std::string> quarantine;
+    // Notices owed (bus.aside_owed, "<kind>/<key>" -> "newer" | "corrupt"): written by the commit that moves a
+    // record into bus.quarantine, erased once the person has been told, so a restart in between still tells.
+    std::map<std::string, std::string> aside_owed;
 };
 
 struct KeyedDelta {
@@ -108,6 +112,12 @@ struct KeyedDelta {
     std::vector<std::string> wake_dels;
     std::map<std::string, std::string> board_puts;
     std::vector<std::string> board_dels;
+    // Copies of set-aside records, keyed "<kind>/<key>", plus removals when a later
+    // load revives one. Nothing ever deletes from the quarantine kind otherwise.
+    std::map<std::string, std::string> quarantine_puts;
+    std::vector<std::string> quarantine_dels;
+    std::map<std::string, std::string> aside_owed_puts;
+    std::vector<std::string> aside_owed_dels;
     bool delete_legacy = false;
 };
 
@@ -126,6 +136,13 @@ public:
     }
     virtual Status commit_keyed(std::uint64_t /*expected_meta_version*/, const KeyedDelta& /*delta*/) {
         return Status::Refused("unsupported", "keyed store backend not supported", "use legacy blob backend");
+    }
+    // Optional point read (swap row 3.1): the meta record and the one message record stored under message_id,
+    // reading no other record. out.messages holds that record, or nothing when there is none; out.has_legacy
+    // says a single-record bus is still waiting to be migrated. A backend that cannot read one record answers
+    // "unsupported", and the caller reads the whole snapshot instead.
+    virtual Status load_keyed_message(const std::string& /*message_id*/, KeyedSnapshot& /*out*/) {
+        return Status::Refused("unsupported", "keyed point reads not supported", "load the whole snapshot");
     }
 };
 
@@ -179,8 +196,22 @@ public:
         out.messages = messages_;
         out.wakes = wakes_;
         out.board = board_;
+        out.quarantine = quarantine_;
+        out.aside_owed = aside_owed_;
         out.has_legacy = has_legacy_;
         out.legacy_bytes = state_.encoded_bytes;
+        return Status::Ok();
+    }
+
+    Status load_keyed_message(const std::string& message_id, KeyedSnapshot& out) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (legacy_mode_) return StoreBackend::load_keyed_message(message_id, out);
+        out = KeyedSnapshot{};
+        out.meta_version = meta_version_;
+        out.has_meta = has_meta_;
+        out.meta_bytes = meta_bytes_;
+        if (const auto it = messages_.find(message_id); it != messages_.end()) out.messages.insert(*it);
+        out.has_legacy = has_legacy_;
         return Status::Ok();
     }
 
@@ -202,6 +233,10 @@ public:
         for (const auto& id : delta.wake_dels) wakes_.erase(id);
         for (const auto& kv : delta.board_puts) board_[kv.first] = kv.second;
         for (const auto& id : delta.board_dels) board_.erase(id);
+        for (const auto& kv : delta.quarantine_puts) quarantine_[kv.first] = kv.second;
+        for (const auto& id : delta.quarantine_dels) quarantine_.erase(id);
+        for (const auto& kv : delta.aside_owed_puts) aside_owed_[kv.first] = kv.second;
+        for (const auto& id : delta.aside_owed_dels) aside_owed_.erase(id);
         if (delta.delete_legacy) {
             has_legacy_ = false;
             state_.encoded_bytes.clear();
@@ -265,6 +300,8 @@ private:
     std::uint64_t meta_version_ = 0;
     std::string meta_bytes_;
     std::map<std::string, std::string> messages_;
+    std::map<std::string, std::string> quarantine_;
+    std::map<std::string, std::string> aside_owed_;
     std::map<std::string, std::string> wakes_;
     std::map<std::string, std::string> board_;
     bool conflict_once_ = false;

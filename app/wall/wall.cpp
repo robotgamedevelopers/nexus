@@ -145,6 +145,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     }
 
 #if defined(_WIN32)
+    (void)capture_output;
     res.plan.refusals.push_back({"unsupported_os", "Win32 wall execution not implemented yet"});
     return res;
 #else
