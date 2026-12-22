@@ -389,6 +389,66 @@ void test_cold_reader_cases() {
     CHECK(!nexus::guards::nexus_kill_refusal(nested("echo ok", 1), counted, guards_cases::kServer, guards_cases::kHarness, 2));
 }
 
+/** The delta read's cases (2026-12-22, second read of part 1): each refused, where part 1 at 1e113e7b3 let it through. */
+void test_delta_reader_cases() {
+    const std::string ok_ssh = "ssh -F /dev/null -i ~/.ssh/rowan-pq -o IdentitiesOnly=yes";
+    // 1. An escaped quote does not close a double-quoted string, and $'...' is a quote whose \' does not close it.
+    expect("git commit -m \"say \\\"hi\\\"\"; ssh root@h", true, "reads_ssh_config");
+    CHECK(kill_refusal("echo \"\\\"\" ; pkill -f nova-bus #\"").has_value());
+    expect("echo $'\\'' ; ssh root@h #'", true, "reads_ssh_config");
+    CHECK(kill_refusal("echo $'\\'' ; pkill -f nova-bus #'").has_value());
+    expect("$'\\x73sh' root@h", true, "reads_ssh_config");      // $'...' escapes spell the program
+    expect("$'\\163\\163h' root@h", true, "reads_ssh_config");
+    expect("$\"ssh\" root@h", true, "reads_ssh_config");        // $"..." is the text it quotes
+    expect("git commit -m \"a \\\"b\\\" c\" && " + ok_ssh + " root@h", false, "");
+    expect("echo $'it\\'s' && " + ok_ssh + " root@h", false, "");
+    {
+        const auto w = nexus::guards::simple_commands("x \"a\\\"b\\\\\" $'c\\'d\\n' \"\\$e\"");
+        CHECK(w.size() == 1 && w[0].words.size() == 4);
+        CHECK(w.size() == 1 && w[0].words.size() == 4 && w[0].words[1] == "a\"b\\" && w[0].words[2] == "c'd\n" &&
+              w[0].words[3] == "\\$e");
+    }
+    // 2. The kill guard reads past keywords and assignments, as the ssh guard does (one function for both).
+    for (const char* command : {"for i in 1; do pkill -f nova-bus; done", "if pkill -f nova-bus; then :; fi",
+                                "while pkill -f nova-bus; do :; done", "! pkill -f nova-bus", "{ pkill -f nova-bus; }",
+                                "X=1 pkill -f nova-bus", "X=1 Y=2 sudo -u nova pkill -f nova-bus",
+                                "if true; then pkill -f nova-bus; fi"}) {
+        CHECK_DETAIL(kill_refusal(command).has_value(), std::string("refused: ") + command);
+    }
+    CHECK(!kill_refusal("for i in 1; do pkill git; done").has_value());  // the AI's own still go
+    // 3. A comment read as words sets nothing the shell does not: the line is judged with comments dropped too.
+    const std::string compliant = "GIT_SSH_COMMAND=\"" + ok_ssh + "\"";
+    expect("# ; export " + compliant + "\ngit push git@github.com:o/r.git", true, "");
+    expect("true # ; export " + compliant + "\ngit push git@github.com:o/r.git", true, "");
+    expect("export " + compliant + "\ngit push git@github.com:o/r.git", false, "");  // set for real, it goes
+    expect("S=(ssh root@h) # S=(" + ok_ssh + ")\n\"${S[@]}\" true", true, "");
+    expect("# ; unset GIT_SSH_COMMAND\nexport " + compliant + "; git push git@github.com:o/r.git", false, "");
+    CHECK(nexus::guards::without_comments("a # b\nc '#x' \"#y\" d#e # f") == "a \nc '#x' \"#y\" d#e ");
+    // 4. A here-document's delimiter is its whole word: a line spelling only its name does not close it.
+    expect("cat <<X-Y\nX-Y\nssh root@h\nX", true, "reads_ssh_config");
+    expect("cat <<\"X\"Y\nXY\nssh root@h\nX", true, "reads_ssh_config");
+    expect("cat <<X.Y\nX.Y\nssh root@h\nX", true, "reads_ssh_config");
+    CHECK(kill_refusal("cat <<X-Y\nX-Y\npkill -f nova-bus\nX").has_value());
+    expect("cat <<X-Y\nssh root@h\nX\nX-Y\nls", false, "");  // the body, to its own delimiter, is text
+    expect("cat <<\\EOF\nssh root@h\nEOF\nls", false, "");
+    expect("cat <<'E O'\nssh root@h\nE O\nls", false, "");
+    // 5. builtin, noglob, coproc, function, time -p, timeout -s, and bash -c with options after -c.
+    for (const std::string& command : std::vector<std::string>{
+             "builtin exec ssh root@h", "noglob ssh root@h", "nocorrect ssh root@h", "coproc ssh root@h",
+             "coproc S { ssh root@h; }", "function f { ssh root@h; }", "time -p ssh root@h",
+             "timeout -s KILL 5 ssh root@h", "bash -c -- 'ssh root@h'", "bash -c -e 'ssh root@h'",
+             "bash -c -o pipefail 'ssh root@h'", "bash -c +e 'ssh root@h'", "bash -c - 'ssh root@h'"}) {
+        expect(command, true, "reads_ssh_config");
+    }
+    expect("time -p " + ok_ssh + " root@h", false, "");
+    CHECK(kill_refusal("builtin kill -9 76322").has_value());
+    CHECK(kill_refusal("noglob pkill -f nova-bus").has_value());
+    CHECK(kill_refusal("time -p pkill -f nova-bus").has_value());
+    CHECK(kill_refusal("timeout -s KILL 5 pkill -f nova-bus").has_value());
+    CHECK(kill_refusal("function f { pkill -f nova-bus; }").has_value());
+    CHECK(kill_refusal("coproc pkill -f nova-bus").has_value());
+}
+
 /** One very long line and one very deep line: an answer, and the right one, with no crash. */
 void test_very_long_and_very_deep_lines() {
     const std::string mb(1 << 20, 'x');
@@ -558,6 +618,7 @@ int main() {
     test_nesting_past_the_bound_is_refused();
     test_cold_reader_cases();
     test_judge();
+    test_delta_reader_cases();
     test_very_long_and_very_deep_lines();
     test_json_for_the_words();
     test_arbitrary_text_never_breaks_the_guards();
