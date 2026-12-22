@@ -116,7 +116,7 @@ std::string tla_seq(const std::vector<std::uint64_t>& v) {
     return out + ">>";
 }
 
-struct Record {
+struct WalkRecord {
     std::string op;
     bool observed = false;
     bool up = false;
@@ -132,7 +132,7 @@ struct Record {
 };
 
 // Reads the files as they are now (MemFs, below the walk's wrapper) and the store's own state into r.
-void observe(MemFs& mem, const Store* store, Record& r) {
+void observe(MemFs& mem, const Store* store, WalkRecord& r) {
     r.up = store != nullptr;
     r.failed = false;
     r.mem = 0;
@@ -163,7 +163,7 @@ void observe(MemFs& mem, const Store* store, Record& r) {
     }
 }
 
-std::string format(const Record& r) {
+std::string format(const WalkRecord& r) {
     std::ostringstream os;
     os << "[op |-> \"" << r.op << "\", observed |-> " << (r.observed ? "TRUE" : "FALSE")
        << ", up |-> " << (r.up ? "TRUE" : "FALSE") << ", failed |-> " << (r.failed ? "TRUE" : "FALSE")
@@ -188,7 +188,7 @@ int main(int argc, char** argv) {
     Rng rng(seed == 0 ? 1 : seed);
     MemFs mem;
     WalkFs wfs(mem);
-    std::vector<Record> records;
+    std::vector<WalkRecord> records;
     std::unique_ptr<Store> store;
     std::map<std::uint64_t, std::shared_ptr<Compaction>> jobs;  // the jobs of the store now open, by model id
     std::uint64_t next_job = 1;
@@ -201,7 +201,7 @@ int main(int argc, char** argv) {
     if (faulty_droptail) opts.journal_fault = Journal::Fault::DropCompactionTail;
 
     const auto record = [&](const std::string& op, bool observed, std::uint64_t job = 0, bool ok = true) {
-        Record r;
+        WalkRecord r;
         r.op = op;
         r.observed = observed;
         r.job = job;
@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
     };
     // Observe the last record again, now that the call it was made in has returned.
     const auto observe_last = [&]() {
-        Record& r = records.back();
+        WalkRecord& r = records.back();
         r.observed = true;
         r.acked = acked;
         observe(mem, store.get(), r);
@@ -258,7 +258,7 @@ int main(int argc, char** argv) {
         wfs.dead = false;
         wfs.fail_syncdir_in = 0;
     };
-    records.push_back(Record{"init", true});  // the model's Init: no step leads to it
+    records.push_back(WalkRecord{"init", true});  // the model's Init: no step leads to it
     int guard = 0;
     while (static_cast<int>(records.size()) - 1 < steps && ++guard < steps * 20) {
         if (store == nullptr) {
