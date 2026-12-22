@@ -1,8 +1,11 @@
 # v1 parity fixture: `nexus_own` and the ended-work notice (card `own`)
 
-v1's behaviour as data, from `main` at `01058c7a` (v1.0.73). `cases.json` is the contract; `gen_cases.py` is how it
+v1's behaviour as data, from release v1.0.80 (`6f6b54693`). `cases.json` is the contract; `gen_cases.py` is how it
 was written (`python3 -I gen_cases.py > cases.json`). The behaviour test that drives v2 with it is
 `tests/behaviour/v1-parity/own/`.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 Synthetic data only: two invented AIs (`wren`, `pike`), conversations `7`, `8`, `9`, invented hosts and processes, and
 a fixed wall clock, `clock_ms` 1797336000000 = 2026-12-15T12:00:00Z.
@@ -33,7 +36,7 @@ The context every `list` answer assumes: the AI's only conversations are the one
 wait for it or from it; no friend is unavailable; it never set a presence (so `Your presence: on duty.`). Those parts of
 the ledger belong to other cards (`duty`, the bus, who); here they are absent.
 
-## Cases and their source (paths at `01058c7a`)
+## Cases and their source (paths and lines at `01058c7a`, the same at v1.0.80)
 
 | Scenario | What it pins | Source |
 |---|---|---|

@@ -64,6 +64,8 @@ add_library(nexus_app_drivers_base STATIC
     harness_update.cpp
     vendor_update.h
     vendor_update.cpp
+    claude_renewal.h
+    claude_renewal.cpp
     grok_batch.h
     grok_batch.cpp
     process.h
