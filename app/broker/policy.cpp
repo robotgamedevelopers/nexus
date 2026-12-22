@@ -1,6 +1,7 @@
 // nexus application, layer A7: access domains, PQ-crypto verification, owner key isolation, GitHub floor, auth, redactor.
 #include "app/broker/policy.h"
 
+#include "app/broker/ai_login.h"
 #include "app/broker/board_tools.h"
 
 #include "app/common/ai_name.h"
@@ -1572,6 +1573,17 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.allowed = false;
             dec.reason = "SSH REFUSED: unknown fleet host '" + query.target + "'";
             return dec;
+        }
+        // Row 1.19: a machine with no shell login for an AI other than the admin (v1 policy/ai_login.py), asked of
+        // every action but a deploy login's, by the registry name; the admin's own children are the admin's, as in v1.
+        if (!query.caller.is_admin && query.action != "login") {
+            const auto os = dir_.ssh_host_os.find(it->first);
+            if (std::optional<std::string> no_login =
+                    ai_shell_login_refusal(it->first, os == dir_.ssh_host_os.end() ? "" : os->second)) {
+                dec.allowed = false;
+                dec.reason = std::move(*no_login);
+                return dec;
+            }
         }
         if (it->second.domain == AccessDomain::mas_bandwidth &&
             (dec.domain != AccessDomain::mas_bandwidth || to_lower(query.caller.owner) != "glenn")) {

@@ -79,6 +79,9 @@ struct BrokerDirectory {
     std::string config_sidecar;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
+    // The registry's os for each machine of ssh_hosts, by the same name ("linux", "darwin"); a machine not here is
+    // not known. Row 1.19: a non-admin AI has no shell login on a Darwin machine yet (ai_login.h).
+    std::map<std::string, std::string> ssh_host_os;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
     std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;

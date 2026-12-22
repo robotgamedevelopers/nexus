@@ -67,6 +67,8 @@ add_library(nexus_app_broker STATIC
     broker/traits.h
     broker/policy.h
     broker/policy.cpp
+    broker/ai_login.h
+    broker/ai_login.cpp
     broker/confined_io.h
     broker/confined_io.cpp
     broker/ssh_github.h
