@@ -765,6 +765,27 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+// Audit 06 L1 (#2296): jobs_now_ms is the whole Unix time in ms, and an integer over 32 bits stays an int in
+// the views host (alloc_json made it a float: 1800000006000.0).
+static void test_jobs_now_ms_is_a_64_bit_int() {
+    ViewsHost host;
+    auto sources = read_default_sources(g_repo_root);
+    sources.push_back(ModuleSource{"scripts/views/clock_probe.star",
+                                   "def jnow():\n"
+                                   "    jobs_set_now_ms(1800000006000)\n"
+                                   "    return jobs_now_ms()\n"
+                                   "def jtype():\n"
+                                   "    jobs_set_now_ms(1800000006000)\n"
+                                   "    return type(jobs_now_ms())\n"});
+    CompileReport rep = host.load_from_sources(sources);
+    check_str(rep.ok, "clock probe load failed: " + rep.error);
+    CallOutcome now = host.call("scripts/views/clock_probe.star", "jnow", "[]");
+    check_str(now.ok && now.result_json == "1800000006000",
+              "jobs_now_ms must be 1800000006000, got " + now.result_json + " " + now.error);
+    CallOutcome kind = host.call("scripts/views/clock_probe.star", "jtype", "[]");
+    check_str(kind.ok && kind.result_json == "\"int\"", "jobs_now_ms must be an int, got " + kind.result_json);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -785,6 +806,7 @@ int main(int argc, char** argv) {
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
     test_concurrent_reader_reload_contention();
+    test_jobs_now_ms_is_a_64_bit_int();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
     return 0;
