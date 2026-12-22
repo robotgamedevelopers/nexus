@@ -59,11 +59,12 @@ public:
         p.outk += n;
         return static_cast<long>(n);
     }
-    std::string dispatch(const engine::SeatStream&, std::string_view) override {
+    std::string dispatch(const engine::SeatStream&, std::string_view, bool& answer_later) override {
         dispatched = true;
+        answer_later = next_answer.empty();  // a = 0: its answer comes later
         return next_answer;
     }
-    std::size_t open_calls(const engine::SeatStream& s) override { return peer(s).calls; }
+    std::string empty_line(std::size_t) override { return std::string(kOwed - 1u, 'e') + "\n"; }
     std::string refusal_line(std::string_view, bool over_budget) override {
         ++(over_budget ? refused_over_budget : refused_past_limit);
         return std::string(kOwed - 1u, 'e') + "\n";
@@ -148,7 +149,16 @@ int main(int argc, char** argv) {
             const Peer& p = peers[static_cast<std::size_t>(k)];
             const std::string sep = k > 0 ? ", " : "";
             open += sep + walk::boolean(p.open);
-            calls += sep + std::to_string(p.calls);
+            {
+                const std::size_t ci = index_of(k);
+                const std::size_t code_calls = ci < streams.size() ? streams.at(ci).open_calls : 0u;
+                if (p.open && code_calls != p.calls) {
+                    std::fprintf(stderr, "walk: connection %d has %zu open calls, the walk counts %zu\n", k + 1,
+                                 code_calls, p.calls);
+                    std::exit(1);
+                }
+                calls += sep + std::to_string(code_calls);
+            }
             inq += sep + seq(p.inq);
             outk += sep + std::to_string(p.outk);
             shut += sep + walk::boolean(p.shut);
@@ -207,7 +217,7 @@ int main(int argc, char** argv) {
                 ((s.pending_tx() > 0 && s.taken == 0) || s.stall_ms > 0 || s.taken > 0 || (s.eof && p.calls > 0))) {
                 choices.push_back({7, c, 2});
             }
-            if (streams.closable(host, i)) choices.push_back({8, c, 4});
+            if (streams.closable(i)) choices.push_back({8, c, 4});
         }
         if (choices.empty()) break;
         unsigned total = 0;
@@ -280,13 +290,13 @@ int main(int argc, char** argv) {
             }
             case 6: {
                 const std::size_t a = kAnswerSizes[rnd.below(2)];
-                streams.answer(host, p.id, std::string(a, 'a'));
+                streams.answer(host, p.id, std::string(a, 'a'), /*closes_call=*/true);
                 --p.calls;
                 emit("complete", ch.c, 'x', a);
                 break;
             }
             case 7:
-                streams.tick(host, i, 1);
+                streams.tick(i, 1);
                 emit("tick", ch.c, 'x', 0);
                 break;
             case 8: {

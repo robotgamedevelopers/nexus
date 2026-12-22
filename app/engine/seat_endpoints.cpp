@@ -267,6 +267,144 @@ bool write_private_seat_config_portable(const fs::path& state_root,
 #endif
 }
 
+// Decodes UTF-8 as Python decodes it with surrogatepass (json.loads on bytes): a surrogate encoded in three bytes is
+// let through; false when the bytes are not UTF-8 (v1's json.loads fails, and the id is then null).
+bool utf8_code_points(std::string_view s, std::vector<std::uint32_t>& out) {
+    out.clear();
+    std::size_t i = 0;
+    const auto cont = [&](std::size_t k) { return k < s.size() && (static_cast<unsigned char>(s[k]) & 0xC0u) == 0x80u; };
+    while (i < s.size()) {
+        const unsigned char b0 = static_cast<unsigned char>(s[i]);
+        if (b0 < 0x80u) {
+            out.push_back(b0);
+            ++i;
+            continue;
+        }
+        std::size_t len = 0;
+        std::uint32_t cp = 0;
+        unsigned char lo = 0x80u, hi = 0xBFu;
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            len = 2;
+            cp = b0 & 0x1Fu;
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            len = 3;
+            cp = b0 & 0x0Fu;
+            if (b0 == 0xE0u) lo = 0xA0u;  // no overlong forms; 0xED keeps 0xA0..0xBF (surrogates, as surrogatepass)
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            len = 4;
+            cp = b0 & 0x07u;
+            if (b0 == 0xF0u) lo = 0x90u;
+            if (b0 == 0xF4u) hi = 0x8Fu;
+        } else {
+            return false;
+        }
+        if (i + len > s.size()) return false;
+        const unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+        if (b1 < lo || b1 > hi) return false;
+        for (std::size_t k = 1; k < len; ++k) {
+            if (!cont(i + k)) return false;
+            cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3Fu);
+        }
+        out.push_back(cp);
+        i += len;
+    }
+    return true;
+}
+
+// An id as v1 answers it: json.loads of the matched token, then json.dumps (ASCII only: every other character escaped
+// as lowercase \uXXXX, a character past U+FFFF as its surrogate pair); "null" where json.loads fails.
+std::string id_token_as_v1(std::string_view token) {
+    if (token.empty()) return "null";
+    if (token[0] != '"') {  // 1 to 18 digits, perhaps signed: no leading zero, and -0 is 0
+        const bool neg = token[0] == '-';
+        const std::string_view digits = token.substr(neg ? 1u : 0u);
+        if (digits.size() > 1u && digits[0] == '0') return "null";
+        if (digits == "0") return "0";
+        return std::string(token);
+    }
+    std::vector<std::uint32_t> cps;
+    if (!utf8_code_points(token, cps) || cps.size() < 2u) return "null";
+    std::vector<std::uint32_t> text;
+    const auto hex4 = [&](std::size_t at, std::uint32_t& v) {
+        if (at + 4u > cps.size() - 1u) return false;
+        v = 0;
+        for (std::size_t k = 0; k < 4u; ++k) {
+            const std::uint32_t c = cps[at + k];
+            std::uint32_t d = 0;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = c - 'a' + 10u;
+            else if (c >= 'A' && c <= 'F') d = c - 'A' + 10u;
+            else return false;
+            v = (v << 4) | d;
+        }
+        return true;
+    };
+    for (std::size_t i = 1; i + 1u < cps.size(); ++i) {
+        const std::uint32_t c = cps[i];
+        if (c < 0x20u) return "null";  // json.loads is strict: no raw control characters in a string
+        if (c != '\\') {
+            text.push_back(c);
+            continue;
+        }
+        if (i + 2u > cps.size() - 1u) return "null";
+        const std::uint32_t e = cps[++i];
+        switch (e) {
+            case '"': text.push_back('"'); break;
+            case '\\': text.push_back('\\'); break;
+            case '/': text.push_back('/'); break;
+            case 'b': text.push_back(0x08u); break;
+            case 'f': text.push_back(0x0Cu); break;
+            case 'n': text.push_back(0x0Au); break;
+            case 'r': text.push_back(0x0Du); break;
+            case 't': text.push_back(0x09u); break;
+            case 'u': {
+                std::uint32_t v = 0;
+                if (!hex4(i + 1u, v)) return "null";
+                i += 4u;
+                std::uint32_t lo = 0;
+                if (v >= 0xD800u && v <= 0xDBFFu && i + 2u < cps.size() - 1u && cps[i + 1u] == '\\' &&
+                    cps[i + 2u] == 'u' && hex4(i + 3u, lo) && lo >= 0xDC00u && lo <= 0xDFFFu) {
+                    v = 0x10000u + ((v - 0xD800u) << 10) + (lo - 0xDC00u);
+                    i += 6u;
+                }
+                text.push_back(v);
+                break;
+            }
+            default:
+                return "null";
+        }
+    }
+    static const char* const kHex = "0123456789abcdef";
+    std::string out = "\"";
+    const auto u_escape = [&](std::uint32_t v) {
+        out += "\\u";
+        for (int sh = 12; sh >= 0; sh -= 4) out.push_back(kHex[(v >> sh) & 0xFu]);
+    };
+    for (const std::uint32_t c : text) {
+        switch (c) {
+            case '"': out += "\\\""; continue;
+            case '\\': out += "\\\\"; continue;
+            case 0x0Au: out += "\\n"; continue;
+            case 0x0Du: out += "\\r"; continue;
+            case 0x09u: out += "\\t"; continue;
+            case 0x08u: out += "\\b"; continue;
+            case 0x0Cu: out += "\\f"; continue;
+            default: break;
+        }
+        if (c >= 0x20u && c <= 0x7Eu) {
+            out.push_back(static_cast<char>(c));
+        } else if (c > 0xFFFFu) {
+            const std::uint32_t v = c - 0x10000u;
+            u_escape(0xD800u + (v >> 10));
+            u_escape(0xDC00u + (v & 0x3FFu));
+        } else {
+            u_escape(c);
+        }
+    }
+    out += "\"";
+    return out;
+}
+
 // The JSON-RPC id at the head of a request nexus could not read whole, as v1.0.80's request_id() finds it
 // (drivers/rpc/nexus_rpc/project_tools.py): the first "id" followed by a number of 1 to 18 digits or a string of at
 // most 128 characters, as JSON text; "null" when there is none or it is not valid JSON (JSON-RPC allows null for a
@@ -315,10 +453,7 @@ std::string request_id_json(std::string_view head) {
         } else {
             continue;
         }
-        broker::JsonValue id;
-        std::string why;
-        if (!broker::parse_json(token, id, why)) return "null";
-        return broker::dump_json(id);
+        return id_token_as_v1(token);
     }
     return "null";
 }
@@ -344,6 +479,14 @@ std::string refused_request_line(std::string_view head, bool over_budget, std::s
                           "The request is longer than the " + std::to_string(line_limit) +
                               " bytes nexus reads in one line, so it was not run; send a smaller one (write a large "
                               "file in parts, or from a file in your work directory).");
+}
+
+// The answer to an empty line, in v1's words: json.loads(b"\n") fails with "Expecting value: line 2 column 1 (char 1)"
+// (char 2 for "\r\n"), and refuse() answers -32700 with it.
+std::string empty_line_reply(std::size_t char_at) {
+    return rpc_error_line("null", -32700,
+                          "The request is not JSON (Expecting value: line 2 column 1 (char " + std::to_string(char_at) +
+                              ")), so it was not run.");
 }
 
 // The error that stands in for an answer nexus cannot hold for its connection.
@@ -768,48 +911,41 @@ public:
 #endif
     }
 
-    std::string dispatch(const SeatStream& s, std::string_view line) override {
-        // The call is open while the engine holds its reply callback: until it answers through it, or drops it.
+    std::string dispatch(const SeatStream& s, std::string_view line, bool& answer_later) override {
+        // The call is open while the engine holds its reply callback after it returns: until it answers through it
+        // (the answer goes to the inbox), or drops it (an empty item closes the call). An answer given before it
+        // returns is not an open call.
         struct Pending {
-            explicit Pending(std::shared_ptr<std::atomic<std::size_t>> count) : n(std::move(count)) {
-                n->fetch_add(1);
-            }
-            ~Pending() { finish(); }
+            Pending(std::shared_ptr<DeferredQueue> q, std::uint64_t c) : inbox(std::move(q)), cid(c) {}
+            ~Pending() { finish({}); }
             Pending(const Pending&) = delete;
             Pending& operator=(const Pending&) = delete;
-            void finish() {
-                if (!done.exchange(true)) n->fetch_sub(1);
+            void finish(std::string payload) {
+                if (done.exchange(true)) return;
+                const bool closes = counted.load();
+                if (payload.empty() && !closes) return;
+                std::lock_guard<std::mutex> lock(inbox->mu);
+                inbox->items.push_back(DeferredItem{cid, std::move(payload), closes});
             }
-            std::shared_ptr<std::atomic<std::size_t>> n;
+            std::shared_ptr<DeferredQueue> inbox;
+            std::uint64_t cid = 0;
             std::atomic<bool> done{false};
+            std::atomic<bool> counted{false};
         };
-        auto& count = m_.open_calls_[s.id];
-        if (!count) count = std::make_shared<std::atomic<std::size_t>>(0u);
-        auto pending = std::make_shared<Pending>(count);
-        auto inbox = m_.deferred_inbox_;
-        const std::uint64_t cid = s.id;
-        return m_.engine_.handle_driver_rpc_async(
+        auto pending = std::make_shared<Pending>(m_.deferred_inbox_, s.id);
+        std::string immediate = m_.engine_.handle_driver_rpc_async(
             ep_.credential, line, AsyncConnectionTag{s.id, s.generation},
-            [inbox, cid, pending](std::string deferred) {
-                if (!deferred.empty() && inbox) {
-                    std::lock_guard<std::mutex> lock(inbox->mu);
-                    inbox->items.emplace_back(cid, std::move(deferred));
-                }
-                pending->finish();
-            },
+            [pending](std::string deferred) { pending->finish(std::move(deferred)); },
             /*mcp_only=*/true);
+        // Still held, and not yet answered: an open call. (Replies come on this loop thread, so none can slip in.)
+        if (pending.use_count() > 1 && !pending->done.load()) {
+            pending->counted.store(true);
+            answer_later = true;
+        }
+        return immediate;
     }
 
-    std::size_t open_calls(const SeatStream& s) override {
-        std::size_t open = 0;
-        const auto it = m_.open_calls_.find(s.id);
-        if (it != m_.open_calls_.end() && it->second) open = it->second->load();
-        std::lock_guard<std::mutex> lock(m_.deferred_inbox_->mu);
-        for (const auto& item : m_.deferred_inbox_->items) {
-            if (item.first == s.id) ++open;
-        }
-        return open;
-    }
+    std::string empty_line(std::size_t char_at) override { return empty_line_reply(char_at); }
 
     std::string refusal_line(std::string_view head, bool over_budget) override {
         return refused_request_line(head, over_budget, kMaxSeatRpcLineBytes, ep_.streams.limits().budget);
@@ -827,7 +963,6 @@ private:
 void SeatEndpointManager::close_stream(SeatStream& s) {
     if (s.id != 0) {
         engine_.on_async_connection_closed(s.id);
-        open_calls_.erase(s.id);
     }
 #if !defined(_WIN32)
     if (s.fd >= 0) {
@@ -886,16 +1021,16 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
 
     // 1. Route the answers that came later to their connections.
     {
-        std::deque<std::pair<std::uint64_t, std::string>> ready;
+        std::deque<DeferredItem> ready;
         {
             std::lock_guard<std::mutex> lock(deferred_inbox_->mu);
             ready.swap(deferred_inbox_->items);
         }
-        for (auto& [cid, payload] : ready) {
+        for (auto& item : ready) {
             for (auto& kv : endpoints_) {
-                if (kv.second.streams.find(cid) == nullptr) continue;
+                if (kv.second.streams.find(item.conn_id) == nullptr) continue;
                 SocketHost host(*this, kv.second);
-                kv.second.streams.answer(host, cid, payload);
+                kv.second.streams.answer(host, item.conn_id, item.payload, item.closes_call);
                 ++progressed;
                 break;
             }
@@ -908,7 +1043,6 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
             const std::uint64_t conn_id = kSeatConnIdBase + (++next_conn_seq_);
             const AsyncConnectionTag tag = engine_.open_async_connection(conn_id);
             ep.streams.add(conn_id, fd, tag.generation);
-            open_calls_[conn_id] = std::make_shared<std::atomic<std::size_t>>(0u);
             ++progressed;
         };
         // A connection that would take one of the reserved descriptors is closed at once.

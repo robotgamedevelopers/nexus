@@ -406,31 +406,39 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(clients_a() == 0u);
     }
 
-    // ---- (b) O(N) offset line parser: 256 KiB burst of bare newlines + trailing request in < 50 ms ----
+    // ---- (b) Empty lines, as v1: each is answered -32700 with id null (json.loads of a bare newline fails); a burst
+    //          of 64 Ki of them, then a request, is answered in order and in time linear in its length ----
     {
         const int cfd = connect_unix_stream(mcp_a->mcp_socket);
         CHECK(cfd >= 0);
         if (cfd >= 0) {
             eng.pump_seat_endpoints();
-            std::string burst(256u * 1024u, '\n');
+            constexpr std::size_t kEmpty = 64u * 1024u;
+            std::string burst = "\r\n";  // the first, with a carriage return: v1 says char 2
+            burst.append(kEmpty - 1u, '\n');
             burst += R"({"jsonrpc":"2.0","id":202,"method":"tools/list"})";
             burst.push_back('\n');
 
             const auto t0 = std::chrono::steady_clock::now();
             CHECK(write_raw_nonblocking_all(cfd, burst, eng));
-            std::string rx, reply;
-            for (int i = 0; i < 64 && reply.empty(); ++i) {
-                eng.pump_seat_endpoints();
-                (void)try_read_line_nonblocking(cfd, rx, reply);
-            }
+            std::string rx;
+            std::vector<std::string> lines;
+            pump_until_lines(eng, cfd, rx, lines, kEmpty + 1u, 40000);
             const auto elapsed_ms =
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-            if (elapsed_ms >= 50) {
-                std::fprintf(stderr, "256 KiB newline burst took %lld ms (expected < 50 ms)\n",
+            if (elapsed_ms >= 2000) {
+                std::fprintf(stderr, "64 Ki empty lines took %lld ms (expected < 2000 ms)\n",
                              static_cast<long long>(elapsed_ms));
             }
-            CHECK(elapsed_ms < 50);
-            CHECK(reply.find("\"id\":202") != std::string::npos);
+            CHECK(elapsed_ms < 2000);
+            CHECK(lines.size() == kEmpty + 1u);
+            const std::string want_crlf =
+                R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"The request is not JSON (Expecting value: line 2 column 1 (char 2)), so it was not run."}})";
+            const std::string want_lf =
+                R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"The request is not JSON (Expecting value: line 2 column 1 (char 1)), so it was not run."}})";
+            CHECK(!lines.empty() && lines[0] == want_crlf);
+            CHECK(lines.size() > 2u && lines[1] == want_lf && lines[kEmpty - 1u] == want_lf);
+            CHECK(lines.size() == kEmpty + 1u && lines[kEmpty].find("\"id\":202") != std::string::npos);
             ::close(cfd);
             eng.pump_seat_endpoints();
         }
@@ -548,6 +556,28 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             CHECK(r79 != nullptr && r79->find("\"tools\"") != std::string::npos);
             CHECK(r80 != nullptr && r80->find("longer than") == std::string::npos);
             CHECK(clients_a() == 1u);
+
+            // The ids of refused requests, as v1 answers them (json.loads, then json.dumps): invalid UTF-8 is null;
+            // a surrogate encoded in UTF-8 passes (surrogatepass); other characters come back ASCII-escaped; JSON
+            // escapes are decoded; a number with a leading zero is not JSON, so null.
+            const std::vector<std::pair<std::string, std::string>> ids = {
+                {"\"bad\xff\"", "null"},
+                {"\"\xed\xa0\x80\"", "\"\\ud800\""},
+                {"\"caf\xc3\xa9-\xf0\x9f\x98\x80\"", "\"caf\\u00e9-\\ud83d\\ude00\""},
+                {"\"a\\/b\\u0041\"", "\"a/bA\""},
+                {"007", "null"},
+                {"-0", "0"},
+            };
+            for (const auto& [raw, want] : ids) {
+                CHECK(write_raw_nonblocking_all(cfd, padded_request(raw, 2u * lim) + "\n", eng));
+                std::vector<std::string> one;
+                pump_until_lines(eng, cfd, rx, one, 1, 400);
+                CHECK(one.size() == 1u && one[0].find("\"id\":" + want + ",") != std::string::npos &&
+                      one[0].find("-32600") != std::string::npos);
+                if (one.size() == 1u && one[0].find("\"id\":" + want + ",") == std::string::npos) {
+                    std::fprintf(stderr, "id %s answered as: %.120s\n", want.c_str(), one[0].c_str());
+                }
+            }
 
             // An over-long request whose stream ends before its newline is still refused (v1's next_line).
             CHECK(write_raw_nonblocking_all(cfd, padded_request("81", 2u * lim), eng));

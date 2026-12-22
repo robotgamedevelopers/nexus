@@ -45,12 +45,13 @@ Fresh == [rx |-> <<>>, off |-> 0, pf |-> 0, skip |-> FALSE, over |-> FALSE, head
 
 PendRx(s) == Len(s.rx) - s.off
 PendTx(s) == s.tlen - s.toff
-HeldOf(s) == IF s.open THEN PendRx(s) + PendTx(s) + Len(s.head) ELSE 0
+\* What a connection holds: unread requests, unsent answers, the kept head, and room held for each open call's answer.
+HeldRec(s, k) == IF s.open THEN PendRx(s) + PendTx(s) + Len(s.head) + k * AlwaysQueued ELSE 0
 MidLine(s) == s.skip \/ Len(s.rx) > s.pf
 LinesReady(s) == s.pf > s.off
 
 RECURSIVE SumHeld(_)
-SumHeld(S) == IF S = {} THEN 0 ELSE LET x == CHOOSE x \in S : TRUE IN HeldOf(st[x]) + SumHeld(S \ {x})
+SumHeld(S) == IF S = {} THEN 0 ELSE LET x == CHOOSE x \in S : TRUE IN HeldRec(st[x], calls[x]) + SumHeld(S \ {x})
 HeldAll == SumHeld(Conns)
 
 FirstN(b) == IF \E i \in 1..Len(b) : b[i] = "n"
@@ -194,8 +195,8 @@ Dispatch(c, a) ==
            len == i - 1                                       \* measured to the newline, a "r" before it included
            bare == IF len >= 1 /\ s.rx[s.off + len] = "r" THEN len - 1 ELSE len
            s1 == [s EXCEPT !.off = s.off + i]
-           heldNow == HeldAll - HeldOf(s) + HeldOf(s1)
-           s2 == IF bare = 0 THEN s1
+           heldNow == HeldAll - HeldRec(s, calls[c]) + HeldRec(s1, calls[c])
+           s2 == IF bare = 0 THEN QueueOwed(s1)   \* as v1: an empty line is answered -32700
                  ELSE IF len > LineLimit THEN QueueOwed(s1)
                  ELSE IF a = 0 THEN s1
                  ELSE QueueAnswer(s1, heldNow, a)
@@ -207,7 +208,8 @@ Dispatch(c, a) ==
 Complete(c, a) ==
     /\ st[c].open /\ calls[c] > 0
     /\ calls' = [calls EXCEPT ![c] = @ - 1]
-    /\ st' = IF st[c].err = "no" THEN [st EXCEPT ![c] = QueueAnswer(st[c], HeldAll, a)] ELSE st
+    \* Its held room is given back first, then its answer is queued (a small one always fits in what was held).
+    /\ st' = IF st[c].err = "no" THEN [st EXCEPT ![c] = QueueAnswer(st[c], HeldAll - AlwaysQueued, a)] ELSE st
     /\ UNCHANGED <<inq, written, shut, outk, peerReads, cancelledAtEof>>
 
 \* tick, one unit of loop time, after a flush that could send nothing: the stopped-reader clock, then the wait of an

@@ -40,6 +40,7 @@ SeatStream& SeatStreams::add(std::uint64_t id, int fd, std::uint64_t generation)
     s.id = id;
     s.fd = fd;
     s.generation = generation;
+    s.reserve_each = limits_.always_queued_answer;
     streams_.push_back(std::move(s));
     return streams_.back();
 }
@@ -213,6 +214,8 @@ SeatStreams::Line SeatStreams::dispatch_one(SeatStreamHost& host, std::size_t i)
     s.rx_off = nl + 1u;
     Line kind = Line::request;
     if (len == 0) {
+        // As v1: json.loads of a bare newline fails, and it is answered -32700 (char 1, or 2 after a "\r").
+        queue_owed(s, host.empty_line(nl - start + 1u));
         kind = Line::empty;
     } else if (nl - start > limits_.line_limit) {  // measured to the newline, a \r before it included, as v1
         // A line finished in the same read that took it past the limit: refused as one passed over.
@@ -220,7 +223,9 @@ SeatStreams::Line SeatStreams::dispatch_one(SeatStreamHost& host, std::size_t i)
                                         /*over_budget=*/false));
         kind = Line::refused;
     } else {
-        const std::string answer = host.dispatch(s, std::string_view(s.rx).substr(start, len));
+        bool answer_later = false;
+        const std::string answer = host.dispatch(s, std::string_view(s.rx).substr(start, len), answer_later);
+        if (answer_later) ++s.open_calls;  // its answer's room is held until it comes
         queue_answer(host, s, held_ - before + s.held(), answer);
     }
     compact_rx(s);
@@ -228,7 +233,7 @@ SeatStreams::Line SeatStreams::dispatch_one(SeatStreamHost& host, std::size_t i)
     return kind;
 }
 
-void SeatStreams::tick(SeatStreamHost& host, std::size_t i, std::uint64_t gap_ms) {
+void SeatStreams::tick(std::size_t i, std::uint64_t gap_ms) {
     SeatStream& s = streams_[i];
     if (s.err != SeatStream::Closed::no) return;
     const std::uint64_t counted = std::min(gap_ms, limits_.max_gap_ms);
@@ -240,24 +245,27 @@ void SeatStreams::tick(SeatStreamHost& host, std::size_t i, std::uint64_t gap_ms
     }
     s.taken = 0;
     // The stream ended and calls are still open: they are waited for, but not forever.
-    if (s.err == SeatStream::Closed::no && s.eof && host.open_calls(s) > 0u) {
+    if (s.err == SeatStream::Closed::no && s.eof && s.open_calls > 0u) {
         s.eof_wait_ms += counted;
         if (s.eof_wait_ms >= limits_.eof_wait_ms) s.err = SeatStream::Closed::abandoned;
     }
 }
 
-bool SeatStreams::closable(SeatStreamHost& host, std::size_t i) const {
+bool SeatStreams::closable(std::size_t i) const {
     const SeatStream& s = streams_[i];
     if (s.err != SeatStream::Closed::no) return true;
     // As v1 (answer_each): at the end of the stream the calls still running finish and are answered first.
-    return s.eof && s.pending_tx() == 0u && !s.lines_ready() && host.open_calls(s) == 0u;
+    return s.eof && s.pending_tx() == 0u && !s.lines_ready() && s.open_calls == 0u;
 }
 
-void SeatStreams::answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload) {
+void SeatStreams::answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload, bool closes_call) {
     SeatStream* s = find(id);
-    if (s == nullptr || s->err != SeatStream::Closed::no) return;
+    if (s == nullptr) return;
     const std::size_t before = s->held();
-    queue_answer(host, *s, held_, payload);
+    if (closes_call && s->open_calls > 0u) --s->open_calls;  // its held room is given back to its answer
+    if (s->err == SeatStream::Closed::no) {
+        queue_answer(host, *s, held_ - before + s->held(), payload);
+    }
     recount(before, *s);
 }
 
@@ -281,8 +289,8 @@ std::size_t SeatStreams::pump(SeatStreamHost& host, std::uint64_t gap_ms, std::v
             if (res != Line::empty) ++k;  // bare newlines are free
         }
         if (flush(host, i) > 0) ++moved;
-        tick(host, i, gap_ms);
-        if (closable(host, i)) {
+        tick(i, gap_ms);
+        if (closable(i)) {
             closed.push_back(remove(i));
             ++moved;
         } else {

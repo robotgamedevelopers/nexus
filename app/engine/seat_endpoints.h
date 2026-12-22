@@ -129,9 +129,14 @@ public:
 private:
     using EndpointKey = std::pair<std::string, bool>; // (session_id, is_child)
 
+    struct DeferredItem {
+        std::uint64_t conn_id = 0;
+        std::string payload;  // the answer, or "" for a call dropped unanswered
+        bool closes_call = false;  // it ends one of the connection's open calls
+    };
     struct DeferredQueue {
         std::mutex mu;
-        std::deque<std::pair<std::uint64_t, std::string>> items;
+        std::deque<DeferredItem> items;
     };
 
     struct EndpointRecord {
@@ -171,9 +176,6 @@ private:
     std::size_t endpoint_budget_bytes_ = kEndpointMemoryBudgetBytes;
     std::uint64_t fd_soft_limit_ = 0;  // 0: unknown (no reserve is kept)
     std::uint64_t fd_reserve_ = kFdReserve;
-    // Each open connection's calls not yet answered (a request whose answer comes later holds one until it comes or
-    // is dropped), so the end of a stream closes the connection only once they are answered, as v1's answer_each.
-    std::map<std::uint64_t, std::shared_ptr<std::atomic<std::size_t>>> open_calls_;
     bool pumped_once_ = false;
     std::map<EndpointKey, EndpointRecord> endpoints_;
     std::shared_ptr<DeferredQueue> deferred_inbox_;

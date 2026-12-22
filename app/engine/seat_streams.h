@@ -51,11 +51,11 @@ public:
     virtual long recv(const SeatStream& s, char* buf, std::size_t cap) = 0;
     // >=0 bytes the peer's side took (0: none now), or kError.
     virtual long send(const SeatStream& s, const char* buf, std::size_t len) = 0;
-    // Runs one request line; returns its answer now, or "" (a notification, or an answer that comes later through
-    // SeatStreams::answer).
-    virtual std::string dispatch(const SeatStream& s, std::string_view line) = 0;
-    // The calls of this connection still running, or answered but not yet handed to SeatStreams::answer.
-    virtual std::size_t open_calls(const SeatStream& s) = 0;
+    // Runs one request line; returns its answer now, or "" with answer_later set when its answer will come through
+    // SeatStreams::answer (with closes_call), or "" alone for a notification.
+    virtual std::string dispatch(const SeatStream& s, std::string_view line, bool& answer_later) = 0;
+    // The error line (ending in a newline) for an empty line, as v1 answers it; char_at is where json.loads stopped.
+    virtual std::string empty_line(std::size_t char_at) = 0;
     // The error line (ending in a newline) for a request passed over: past the line limit, or at the budget.
     virtual std::string refusal_line(std::string_view head, bool over_budget) = 0;
     // The error line (ending in a newline) that stands in for an answer that does not fit.
@@ -80,12 +80,16 @@ struct SeatStream {
     std::uint64_t stall_ms = 0;    // loop time with answers waiting and none taken
     std::size_t taken = 0;         // bytes the peer took since the last tick
     std::uint64_t eof_wait_ms = 0;  // loop time since the stream ended with calls open
+    std::size_t open_calls = 0;     // requests whose answers come later
+    std::size_t reserve_each = 0;   // held for each open call: its answer, if small, always goes through
     bool eof = false;              // the peer's stream ended
     Closed err = Closed::no;       // to be closed: its peer failed, stopped reading, or ended with calls left too long
 
     [[nodiscard]] std::size_t pending_rx() const noexcept { return rx.size() - rx_off; }
     [[nodiscard]] std::size_t pending_tx() const noexcept { return tx.size() - tx_off; }
-    [[nodiscard]] std::size_t held() const noexcept { return pending_rx() + pending_tx() + skip_head.size(); }
+    [[nodiscard]] std::size_t held() const noexcept {
+        return pending_rx() + pending_tx() + skip_head.size() + open_calls * reserve_each;
+    }
     [[nodiscard]] bool mid_line() const noexcept { return skipping || rx.size() > partial_from; }
     [[nodiscard]] bool lines_ready() const noexcept { return partial_from > rx_off; }
 };
@@ -113,10 +117,11 @@ public:
     std::size_t flush(SeatStreamHost& host, std::size_t i);
     Read read_once(SeatStreamHost& host, std::size_t i);
     Line dispatch_one(SeatStreamHost& host, std::size_t i);
-    void tick(SeatStreamHost& host, std::size_t i, std::uint64_t gap_ms);
-    [[nodiscard]] bool closable(SeatStreamHost& host, std::size_t i) const;
+    void tick(std::size_t i, std::uint64_t gap_ms);
+    [[nodiscard]] bool closable(std::size_t i) const;
     // A later answer for connection `id` (dropped when it has closed).
-    void answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload);
+    // closes_call: this ends one of its open calls (an answer, or "" when the call was dropped unanswered).
+    void answer(SeatStreamHost& host, std::uint64_t id, std::string_view payload, bool closes_call);
 
     // Whether connection i would be read now (for the loop's poll), and whether it has requests ready to run.
     [[nodiscard]] bool wants_read(std::size_t i) const;
