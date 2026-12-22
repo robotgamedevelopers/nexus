@@ -300,6 +300,13 @@ KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after,
     return d;
 }
 
+// True when committing the delta would leave every bus record exactly as the snapshot holds it.
+bool keyed_delta_unchanged(const KeyedSnapshot& before, const KeyedDelta& d) {
+    return !d.delete_legacy && d.msg_puts.empty() && d.msg_dels.empty() && d.wake_puts.empty() &&
+           d.wake_dels.empty() && d.board_puts.empty() && d.board_dels.empty() &&
+           d.meta_bytes == before.meta_bytes;
+}
+
 } // namespace
 
 Status BusEngine::load_checked_unlocked(BusState& out) const {
@@ -355,6 +362,10 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
             if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
                 delta.msg_puts.erase(st.messages.back().id);
             }
+            // Write only what changed: a mutation that left every record as the store holds it commits
+            // nothing (an idle tick, a poll of a driver that is still down). A caller's own commit still
+            // runs: it may stage a record of its own beside the bus's.
+            if (!commit && snap.has_meta && keyed_delta_unchanged(snap, delta)) return Status::Ok();
             const Status cs = commit ? commit(snap.meta_version, delta) :
                                        store_.commit_keyed(snap.meta_version, delta);
             if (cs.ok) return Status::Ok();
@@ -375,6 +386,8 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
         StoredState next;
         next.version = raw.version;
         next.encoded_bytes = encode_state(st);
+        // Write only what changed (as the keyed path above).
+        if (!raw.encoded_bytes.empty() && next.encoded_bytes == raw.encoded_bytes) return Status::Ok();
         const Status cs = store_.commit(raw.version, next);
         if (cs.ok) return Status::Ok();
         if (cs.code != "cas_conflict") return cs;
