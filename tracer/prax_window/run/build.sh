@@ -4,7 +4,7 @@
 # Each build holds one slot of the pool the CI jobs use (nova-reserve), so it queues with them, and runs niced.
 set -eu
 here=$(pwd)
-reserve="/Users/glenn/.local/bin/nova-reserve run --wait 90m --why rowan-window-tracer --dir /var/lib/nova-ci-builds --"
+reserve="/Users/glenn/.local/bin/nova-reserve run --wait 90m --why rowan-window-tracer-gpu --dir /var/lib/nova-ci-builds --"
 case "${1:-}" in
 v1)
     # The v1-legacy tree, where Prax and v1's window libraries are, with the tracer dylib. Ad hoc signing: no keychain.

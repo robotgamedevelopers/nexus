@@ -10,7 +10,7 @@
 #include "app/runtime/runtime.h"
 #include "core/interface/interface.h"
 #include "core/platform/platform.h"
-#include "surface_bridge.h"
+#include "gpu_bridge.h"
 #include "sync.h"
 
 #include <algorithm>
@@ -30,7 +30,6 @@ namespace {
 namespace runtime = nexus::app::runtime;
 namespace sync = nexus::app::sync;
 namespace store = nexus::app::store;
-namespace application = nexus::app::application;
 namespace ci = nexus::core::interface;
 using nexus::core::platform::Code;
 using nexus::core::platform::Handle;
@@ -227,18 +226,25 @@ public:
     }
 
     bool acquire(std::uint32_t w, std::uint32_t h, V2Slot& out, std::string& error) override {
-        if (!surface_) surface_ = application::make_surface_bridge();
-        if (!surface_->resize(w, h, error)) return false;
-        out = V2Slot{};
-        out.widthPx = w;
-        out.heightPx = h;
-        return surface_->acquire_write_slot(out.index, out.bgra, out.stride, error);
+        return acquireSlot(true, w, h, out, error);
+    }
+
+    bool acquireGpu(std::uint32_t w, std::uint32_t h, V2Slot& out, std::string& error) override {
+        return acquireSlot(false, w, h, out, error);
+    }
+
+    bool lockRead(const V2Slot& slot, const std::uint8_t** pixels, std::uint32_t* stride, std::string& error) override {
+        return surface_ && surface_->lockRead(slot.index, *pixels, *stride, error);
+    }
+
+    void unlockRead(const V2Slot& slot) override {
+        if (surface_) surface_->unlockRead(slot.index);
     }
 
     bool commit(const V2Slot& slot, std::uint64_t frame, float scale, std::string& error) override {
         ci::Surface surface;
         Handle handle;
-        if (!surface_->commit_and_export(slot.index, frame, scale, surface, handle, error)) return false;
+        if (!surface_->commitAndExport(slot.index, frame, scale, surface, handle, error)) return false;
         if (Status ss = host_.submit_surface(conn_, surface, std::move(handle)); !ss.ok()) {
             error = ss.what;
             return false;
@@ -259,7 +265,24 @@ private:
     runtime::AppHost& host_;
     const Handle& conn_;
     sync::WindowSync& win_;
-    std::unique_ptr<application::SurfaceBridge> surface_;
+    // The tracer's own bridge (gpu_bridge.h), for the CPU path too. NEXUS_TRACER_SLOTS: how many IOSurfaces (v2's
+    // bridge has three). NEXUS_TRACER_HALF=1: half-float RGBA slots.
+    bool acquireSlot(bool lock, std::uint32_t w, std::uint32_t h, V2Slot& out, std::string& error) {
+        if (!surface_) {
+            const char* slots = std::getenv("NEXUS_TRACER_SLOTS");
+            const char* half = std::getenv("NEXUS_TRACER_HALF");
+            const int n = slots != nullptr ? std::atoi(slots) : 3;
+            surface_ = makeGpuBridge(static_cast<std::uint32_t>(n > 0 ? n : 3), half != nullptr && std::strcmp(half, "1") == 0);
+        }
+        if (!surface_->resize(w, h, error)) return false;
+        out = V2Slot{};
+        out.widthPx = w;
+        out.heightPx = h;
+        out.generation = surface_->generation();
+        return surface_->acquire(lock, out.index, out.surface, out.bgra, out.stride, error);
+    }
+
+    std::unique_ptr<GpuBridge> surface_;
 };
 
 Status syncStatus(const sync::Status& status) {

@@ -423,6 +423,14 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, const std::
     auto pair = std::make_unique<LocalApplicationPair>();
     auto status = pair->start(cfg, dylib_path, window_dylib_path);
     const auto once_deadline = Clock::now() + kFrameBudget;
+    // TRACER ONLY (tracer/prax_window/NOTES-GPU.md), not for main: NEXUS_TRACER_LOOP_SLEEP_US replaces this loop's fixed
+    // 16 ms sleep, to measure the frame rate the window child reaches when the loop is not what limits it. Unset, the
+    // loop is unchanged.
+    auto loop_sleep = std::chrono::microseconds(16000);
+    if (const char* us = std::getenv("NEXUS_TRACER_LOOP_SLEEP_US")) {
+        const long value = std::strtol(us, nullptr, 10);
+        if (value >= 0 && value <= 1000000) loop_sleep = std::chrono::microseconds(value);
+    }
     for (;;) {
         @autoreleasepool {
             if (!status.ok()) {
@@ -452,7 +460,7 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, const std::
             }
             if (pair) status = pair->step(display, tick);
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        std::this_thread::sleep_for(loop_sleep);
     }
 }
 

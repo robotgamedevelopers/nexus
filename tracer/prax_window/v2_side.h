@@ -73,12 +73,17 @@ struct V2Input {
     float scale = 1;
 };
 
-// A slot of the surface bridge, locked for writing: premultiplied BGRA8.
+// A slot of the surface bridge: premultiplied BGRA8 (or half-float RGBA, NEXUS_TRACER_HALF). Acquired for the CPU, its
+// pixels are mapped for writing (`bgra`); acquired for the GPU, nothing is mapped and `surface` is its IOSurfaceRef,
+// for a Metal texture made over it. `generation` changes when the slots are made again (a new size): a texture over a
+// slot of an older generation is stale.
 struct V2Slot {
     std::uint32_t index = 0;
     std::uint8_t* bgra = nullptr;
     std::uint32_t stride = 0;
     std::uint32_t widthPx = 0, heightPx = 0;
+    void* surface = nullptr;
+    std::uint64_t generation = 0;
 };
 
 // v2's side, as v1's side uses it.
@@ -95,6 +100,11 @@ public:
     virtual std::vector<V2CommandDone> takeDone() = 0;
     // The frame's surface: a slot of the tick's size to draw into, then committed to core with the frame's number.
     virtual bool acquire(std::uint32_t widthPx, std::uint32_t heightPx, V2Slot& out, std::string& error) = 0;
+    // The same for a GPU render: the slot's IOSurface, with nothing mapped.
+    virtual bool acquireGpu(std::uint32_t widthPx, std::uint32_t heightPx, V2Slot& out, std::string& error) = 0;
+    // A slot's pixels mapped read-only, for a PNG of what the GPU drew, and unmapped again.
+    virtual bool lockRead(const V2Slot& slot, const std::uint8_t** pixels, std::uint32_t* stride, std::string& error) = 0;
+    virtual void unlockRead(const V2Slot& slot) = 0;
     virtual bool commit(const V2Slot& slot, std::uint64_t frame, float scale, std::string& error) = 0;
     // --state-dir, as the launcher gave it to the child (NEXUS_ENGINE_STATE_DIR).
     virtual std::string stateDir() const = 0;

@@ -14,7 +14,7 @@ size=${3:-}
 [ $# -ge 3 ] && shift 3 || shift 2
 run="$here/runs/$name"
 state="$run/state"
-label="ai.robotgamedevelopers.rowan.window-tracer"
+label="ai.robotgamedevelopers.rowan.window-tracer-gpu"
 plist="$run/$label.plist"
 python=/usr/bin/python3
 nexus="$here/build-v2/Nexus.app/Contents/MacOS/Nexus"

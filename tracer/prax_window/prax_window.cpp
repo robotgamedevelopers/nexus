@@ -12,8 +12,20 @@
 //                         window), to measure a screen-sized frame in the launcher's fixed 960x600 window
 //   NEXUS_TRACER_RGBA     1: render RGBA8 into a buffer and swizzle into the slot, as v2's window does, instead of
 //                         rendering BGRA8 into the slot directly
+//
+// The second tracer (NOTES-GPU.md) adds the GPU path, in the same module so that one build draws both ways:
+//   NEXUS_TRACER_GPU      1: draw on Prax's Metal device, with Prax's GPU renderer, straight into the slot's IOSurface
+//                         (a Metal texture made over it), and wait for the GPU before the commit to core
+//   NEXUS_TRACER_RENDERER fragment | triangles: which of Prax's GPU renderers (default: Prax's own choice, fragment)
+//   NEXUS_TRACER_COMPARE  1 (with GPU): at every PNG, the same draw list is also rendered on the CPU and the two
+//                         frames are compared pixel by pixel (in no frame's time)
+//   NEXUS_TRACER_COMPARE_PNG  the PNG names whose CPU frame and difference picture are also written (comma list;
+//                         default 07-reply-complete)
+//   NEXUS_TRACER_HALF     1 (with GPU): half-float RGBA slots, rendered as Prax renders for HDR (v2_side.cpp makes them)
+//   NEXUS_TRACER_SLOTS    how many IOSurfaces the bridge keeps (v2_side.cpp; default 3)
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -37,6 +49,7 @@
 #include "pr/draw_select.h"
 #include "pr/font_set.h"
 #include "pr/gpu.h"
+#include "pr/gpu_metal.h"
 #include "pr/gpu_select.h"
 #include "pr/image.h"
 #include "pr/image_select.h"
@@ -59,6 +72,7 @@
 #include "ui_compositor.h"
 #include "view.h"
 
+#include "gpu_target.h"
 #include "input_map.h"
 #include "v2_link_port.h"
 #include "v2_side.h"
@@ -106,10 +120,15 @@ struct Spread {
     }
 };
 
-const char* const kPhaseNames[] = {"begin", "link", "layout", "play", "acquire", "clear", "render", "swizzle", "commit",
-                                   "total", "interval"};
-enum PhaseIndex { kBegin, kLink, kLayout, kPlay, kAcquire, kClear, kRender, kSwizzle, kCommit, kTotal, kInterval,
-                  kPhaseCount };
+// clear, render and swizzle are the CPU path's; prepare, encode, gpuwait and gputime the GPU path's. prepare is Prax's
+// prDrawFramePrepare (the draw list lowered to instances and records, the frame's data uploaded, any offscreen passes
+// recorded); encode is the barrier, the target's pass, prDrawFrameRender and the submit; gpuwait is the wall time from
+// the submit to the command buffer's completion (prGpuDeviceWait); gputime is Metal's own GPUEndTime - GPUStartTime
+// for that command buffer, which lies inside gpuwait and is added to no total.
+const char* const kPhaseNames[] = {"begin", "link", "layout", "play", "acquire", "clear", "render", "swizzle", "prepare",
+                                   "encode", "gpuwait", "gputime", "commit", "total", "interval"};
+enum PhaseIndex { kBegin, kLink, kLayout, kPlay, kAcquire, kClear, kRender, kSwizzle, kPrepare, kEncode, kGpuWait,
+                  kGpuTime, kCommit, kTotal, kInterval, kPhaseCount };
 
 enum class Step { WaitReady, Settle, Typing, Typed, Entered, Bubble, Person, Growing, Complete, Idle, Done };
 
@@ -179,6 +198,10 @@ private:
     void typeNext();
     void stepAfterFrame(const V2Slot& slot, double committedAt);
     void dump(const std::string& name, const V2Slot& slot);
+    void compare(const std::string& name, const std::uint8_t* gpu, std::uint32_t stride, std::uint32_t w, std::uint32_t h);
+    bool makeGpu();
+    PrGpuTexture targetFor(const V2Slot& slot, std::string& error);
+    void dropTargets();
     void summary(const char* why);
     void fontProbe();
     void enter(Step next);
@@ -197,6 +220,8 @@ private:
     std::uint32_t forceW_ = 0, forceH_ = 0;
     float forceScale_ = 0;
     bool rgba_ = false;
+    bool gpu_ = false, half_ = false, compare_ = false;
+    std::string comparePngs_ = "07-reply-complete";
 
     // v1's window with no window (tests/window/test_frames.cpp Window).
     HitchDetector hitch_{HitchClock{hitchNow, nullptr}, HitchLog{hitchLine, this}};
@@ -219,6 +244,22 @@ private:
     View view_;
     FrameHost host_;
     std::vector<std::uint8_t> rgbaBuffer_;
+
+    // The GPU path: Prax's GPU renderer on its Metal device, one frame object, and a wrapped texture over each slot's
+    // IOSurface. With NEXUS_TRACER_COMPARE, a CPU renderer of its own on a memory device beside it.
+    PrDrawFrame* drawFrame_ = nullptr;
+    struct SlotTarget {
+        void* surface = nullptr;
+        PrGpuTexture texture{};
+    };
+    std::vector<SlotTarget> targets_;
+    std::uint64_t targetsGeneration_ = 0;
+    std::atomic<double> gpuSeconds_{0};
+    PrDrawStats lastStats_{};
+    PrGpuDevice* cpuDevice_ = nullptr;
+    PrTextureCache* cpuTextures_ = nullptr;
+    PrDrawGlyphDecoder* cpuGlyphs_ = nullptr;
+    PrDrawRenderer* cpuRenderer_ = nullptr;
 
     // The frames.
     std::uint64_t frames_ = 0;
@@ -280,8 +321,13 @@ PraxWindow::PraxWindow(V2Side& side) : side_(side), link_(side) {
         }
     }
     if (const char* r = std::getenv("NEXUS_TRACER_RGBA")) rgba_ = std::strcmp(r, "1") == 0;
+    if (const char* g = std::getenv("NEXUS_TRACER_GPU")) gpu_ = std::strcmp(g, "1") == 0;
+    if (const char* f = std::getenv("NEXUS_TRACER_HALF")) half_ = gpu_ && std::strcmp(f, "1") == 0;
+    if (const char* c = std::getenv("NEXUS_TRACER_COMPARE")) compare_ = gpu_ && !half_ && std::strcmp(c, "1") == 0;
+    if (const char* c = std::getenv("NEXUS_TRACER_COMPARE_PNG")) comparePngs_ = c;
     say("tracer: out=%s prompt=%zu bytes size=%ux%u@%.2f path=%s", out_.c_str(), prompt_.size(), forceW_, forceH_,
-        double(forceScale_), rgba_ ? "rgba+swizzle" : "bgra-direct");
+        double(forceScale_), gpu_ ? (half_ ? "gpu-metal-into-iosurface-rgba16f" : "gpu-metal-into-iosurface-bgra8")
+                                  : rgba_ ? "cpu-rgba+swizzle" : "cpu-bgra-direct");
     // The wall clock at the child's start, for the time from the launch (run.sh notes its own) to the first frame.
     say("tracer: child started at epoch-ms %lld", static_cast<long long>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
@@ -307,23 +353,33 @@ PraxWindow::PraxWindow(V2Side& side) : side_(side), link_(side) {
     warmShaper(shaper_, fonts_, false);
     lap("shaper warm");
 
-    // The memory device the CPU renderer draws on, its texture cache and glyph decoder (src/offscreen.cpp).
-    device_ = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
     compress_ = prCompressCodecSetCreateDefault();
     images_ = compress_ != nullptr ? prImageCodecSetCreateDefault(compress_) : nullptr;
-    if (device_ != nullptr) {
-        const PrTextureCacheDesc cache = prTextureCacheDescDefault(device_);
-        textures_ = prTextureCacheCreate(&cache);
-        glyphs_ = images_ != nullptr ? prSvgGlyphDecoderCreate(images_, compress_, textures_) : nullptr;
-        PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-        options.glyphDecoder = glyphs_;
-        if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, device_, &options, &renderer_) != PrStatus_Ok)
-            renderer_ = nullptr;
+    if (gpu_) {
+        if (!makeGpu()) renderer_ = nullptr;
+        lap("metal device and renderer");
+    } else {
+        // The memory device the CPU renderer draws on, its texture cache and glyph decoder (src/offscreen.cpp).
+        device_ = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
+        if (device_ != nullptr) {
+            const PrTextureCacheDesc cache = prTextureCacheDescDefault(device_);
+            textures_ = prTextureCacheCreate(&cache);
+            glyphs_ = images_ != nullptr ? prSvgGlyphDecoderCreate(images_, compress_, textures_) : nullptr;
+            PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+            options.glyphDecoder = glyphs_;
+            if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, device_, &options, &renderer_) != PrStatus_Ok)
+                renderer_ = nullptr;
+        }
+        lap("memory device and renderer");
     }
     list_ = prDrawListCreate();
-    lap("memory device and renderer");
-    say("init renderer=%s device=%s glyphs=%s", renderer_ != nullptr ? "cpu" : "NONE", device_ != nullptr ? "memory" : "NONE",
-        glyphs_ != nullptr ? "yes" : "NONE");
+    {
+        const PrStringView name = renderer_ != nullptr ? prDrawRendererName(renderer_) : PrStringView{"NONE", 4};
+        const PrGpuDeviceInfo info = device_ != nullptr ? prGpuDeviceInfo(device_) : PrGpuDeviceInfo{};
+        say("init renderer=%.*s device=%.*s adapter='%.*s' glyphs=%s", int(name.size), name.data, int(info.backend.size),
+            info.backend.data != nullptr ? info.backend.data : "", int(info.adapter.size),
+            info.adapter.data != nullptr ? info.adapter.data : "", glyphs_ != nullptr ? "yes" : "NONE");
+    }
 
     look_.overlay = false;      // core's window is an ordinary one here (--no-overlay): opaque
     view_.model = &model_;
@@ -358,6 +414,13 @@ PraxWindow::~PraxWindow() {
     view_.pictureLoads.finish();
     destroyTree();
     prDrawListRelease(list_);
+    if (gpu_ && device_ != nullptr) prGpuDeviceWaitIdle(device_);
+    dropTargets();
+    prDrawFrameDestroy(drawFrame_);
+    prDrawRendererDestroy(cpuRenderer_);
+    prDrawGlyphDecoderDestroy(cpuGlyphs_);
+    prTextureCacheDestroy(cpuTextures_);
+    prGpuDeviceDestroy(cpuDevice_);
     prDrawRendererDestroy(renderer_);
     prDrawGlyphDecoderDestroy(glyphs_);
     prTextureCacheDestroy(textures_);
@@ -368,6 +431,169 @@ PraxWindow::~PraxWindow() {
     prFontSetDestroy(fonts_);
     prFontSystemDestroy(system_);
     if (log_ != nullptr) std::fclose(log_);
+}
+
+// Prax's Metal device with no window and no PrApp, its texture cache and glyph decoder, and Prax's GPU renderer on it,
+// as lib/studio's studioAppMakeDevice makes them for a window (there with a swap chain, here with none).
+bool PraxWindow::makeGpu() {
+    PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();   // no pool: the creation runs during the call
+    device_ = prGpuDeviceCreate(PrGpuBackend_Metal, &options);
+    if (device_ == nullptr) {
+        say("gpu: prGpuDeviceCreate(Metal) returned no device");
+        return false;
+    }
+    if (!prGpuDeviceIsReady(device_) || prGpuDeviceIsLost(device_)) {
+        say("gpu: the Metal device is not usable: ready=%d lost=%d status=%d", prGpuDeviceIsReady(device_) ? 1 : 0,
+            prGpuDeviceIsLost(device_) ? 1 : 0, int(prGpuDeviceLostStatus(device_)));
+        return false;
+    }
+    say("gpu: Metal device '%s'; hands out Metal objects: %d", metalDeviceSays(prGpuMetalDevice(device_)).c_str(),
+        prGpuDeviceHasNative(device_, PrGpuNativeKind_Metal) ? 1 : 0);
+    const PrTextureCacheDesc cache = prTextureCacheDescDefault(device_);
+    textures_ = prTextureCacheCreate(&cache);
+    glyphs_ = images_ != nullptr ? prSvgGlyphDecoderCreate(images_, compress_, textures_) : nullptr;
+    PrDrawRendererOptions renderer = prDrawRendererOptionsDefault();
+    renderer.glyphDecoder = glyphs_;
+    PrDrawRendererBackend backend = PrDrawRendererBackend_Default;
+    if (const char* r = std::getenv("NEXUS_TRACER_RENDERER")) {
+        if (std::strcmp(r, "fragment") == 0) backend = PrDrawRendererBackend_Fragment;
+        if (std::strcmp(r, "triangles") == 0) backend = PrDrawRendererBackend_Triangles;
+    }
+    const PrStatus status = prDrawRendererCreate(backend, device_, &renderer, &renderer_);
+    if (status != PrStatus_Ok) {
+        say("gpu: prDrawRendererCreate failed with status %d", int(status));
+        return false;
+    }
+    drawFrame_ = prDrawFrameCreate(renderer_);
+    if (compare_) {
+        // The first tracer's CPU renderer beside it, with a texture cache and glyph decoder of its own on its own
+        // memory device: the draw list's text and paths are drawn from the list itself, so both renderers can play it.
+        cpuDevice_ = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
+        if (cpuDevice_ != nullptr) {
+            const PrTextureCacheDesc cpuCache = prTextureCacheDescDefault(cpuDevice_);
+            cpuTextures_ = prTextureCacheCreate(&cpuCache);
+            cpuGlyphs_ = images_ != nullptr ? prSvgGlyphDecoderCreate(images_, compress_, cpuTextures_) : nullptr;
+            PrDrawRendererOptions cpu = prDrawRendererOptionsDefault();
+            cpu.glyphDecoder = cpuGlyphs_;
+            if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, cpuDevice_, &cpu, &cpuRenderer_) != PrStatus_Ok)
+                cpuRenderer_ = nullptr;
+        }
+        say("gpu: CPU renderer for the comparison: %s", cpuRenderer_ != nullptr ? "made" : "NONE");
+    }
+    return drawFrame_ != nullptr;
+}
+
+void PraxWindow::dropTargets() {
+    for (SlotTarget& target : targets_)
+        if (target.texture.id != 0) prGpuTextureRelease(device_, target.texture);
+    targets_.clear();
+}
+
+// The slot's IOSurface as a texture of Prax's device: a Metal texture made over the surface on Prax's own MTLDevice
+// (gpu_target.mm) and wrapped (prGpuMetalTextureWrap), once per slot; made again when the bridge makes its slots again.
+PrGpuTexture PraxWindow::targetFor(const V2Slot& slot, std::string& error) {
+    if (slot.generation != targetsGeneration_) {
+        prGpuDeviceWaitIdle(device_);
+        dropTargets();
+        targetsGeneration_ = slot.generation;
+    }
+    if (targets_.size() <= slot.index) targets_.resize(slot.index + 1);
+    SlotTarget& target = targets_[slot.index];
+    if (target.texture.id != 0 && target.surface == slot.surface) return target.texture;
+    const double began = nowMs();
+    void* metal = metalTextureOverSurface(prGpuMetalDevice(device_), slot.surface, half_, error);
+    if (metal == nullptr) return PrGpuTexture{};
+    PrGpuTexture wrapped{};
+    const PrStatus status = prGpuMetalTextureWrap(device_, metal,
+        PrGpuTextureUsageFlag_RenderTarget | PrGpuTextureUsageFlag_Sampled, &wrapped);
+    metalTextureRelease(metal);     // the device retains it while the wrapped texture lives
+    if (status != PrStatus_Ok) {
+        error = "tracer: prGpuMetalTextureWrap failed (status " + std::to_string(int(status)) + ")";
+        return PrGpuTexture{};
+    }
+    target.surface = slot.surface;
+    target.texture = wrapped;
+    say("gpu: slot %u: a Metal texture over its IOSurface, wrapped as Prax texture %u, %ux%u, in %.2f ms", slot.index,
+        unsigned(wrapped.id), slot.widthPx, slot.heightPx, nowMs() - began);
+    return wrapped;
+}
+
+// The frame the GPU just drew against the same draw list rendered by the first tracer's CPU renderer: how many pixels
+// differ and by how much. Run at a PNG, in no frame's time.
+void PraxWindow::compare(const std::string& name, const std::uint8_t* gpu, std::uint32_t stride, std::uint32_t w,
+                         std::uint32_t h) {
+    if (cpuRenderer_ == nullptr) return;
+    const double began = nowMs();
+    std::vector<std::uint8_t> cpu(std::size_t(w) * h * 4, 0);
+    const PrStatus status = prDrawRendererRenderPixels(cpuRenderer_, list_, PrPixels{cpu.data(), std::size_t(w) * 4, PrUVec2{w, h}},
+                                                       PrPixelFormat_Bgra8);
+    const double rendered = nowMs();
+    if (status != PrStatus_Ok) {
+        say("COMPARE %s: the CPU render failed (status %d)", name.c_str(), int(status));
+        return;
+    }
+    // A pixel's difference is its largest channel difference, of 255.
+    std::uint64_t over[5] = {};                         // > 0, > 1, > 8, > 32, > 64
+    const int limits[5] = {0, 1, 8, 32, 64};
+    std::uint64_t sum = 0;
+    int worst = 0;
+    std::uint32_t worstX = 0, worstY = 0;
+    std::uint32_t boxL = w, boxT = h, boxR = 0, boxB = 0;   // of the pixels over 8
+    const bool pictures = (("," + comparePngs_ + ",").find("," + name + ",") != std::string::npos);
+    std::vector<std::uint8_t> diff;
+    if (pictures) diff.assign(std::size_t(w) * h * 4, 255);
+    for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint8_t* a = gpu + std::size_t(y) * stride;
+        const std::uint8_t* b = cpu.data() + std::size_t(y) * w * 4;
+        for (std::uint32_t x = 0; x < w; ++x, a += 4, b += 4) {
+            int d = 0;
+            for (int c = 0; c < 4; ++c) d = std::max(d, std::abs(int(a[c]) - int(b[c])));
+            sum += std::uint64_t(d);
+            for (int i = 0; i < 5; ++i)
+                if (d > limits[i]) ++over[i];
+            if (d > worst) {
+                worst = d;
+                worstX = x;
+                worstY = y;
+            }
+            if (d > 8) {
+                boxL = std::min(boxL, x);
+                boxT = std::min(boxT, y);
+                boxR = std::max(boxR, x);
+                boxB = std::max(boxB, y);
+            }
+            if (pictures) {
+                // White where the frames agree; darker the more they differ (a difference of 32 or more is black).
+                const auto shade = static_cast<std::uint8_t>(255 - std::min(255, d * 8));
+                std::uint8_t* out = diff.data() + (std::size_t(y) * w + x) * 4;
+                out[0] = out[1] = out[2] = shade;
+            }
+        }
+    }
+    const double pixels = double(w) * double(h);
+    say("COMPARE %s %ux%u GPU against CPU, same draw list: differing pixels (largest channel difference of 255) >0: %llu "
+        "(%.3f%%) >1: %llu (%.3f%%) >8: %llu (%.3f%%) >32: %llu (%.4f%%) >64: %llu (%.4f%%); mean difference %.4f; "
+        "worst %d at (%u,%u); box of the >8 pixels: %u,%u to %u,%u; CPU render %.2f ms",
+        name.c_str(), w, h, static_cast<unsigned long long>(over[0]), 100.0 * double(over[0]) / pixels,
+        static_cast<unsigned long long>(over[1]), 100.0 * double(over[1]) / pixels,
+        static_cast<unsigned long long>(over[2]), 100.0 * double(over[2]) / pixels,
+        static_cast<unsigned long long>(over[3]), 100.0 * double(over[3]) / pixels,
+        static_cast<unsigned long long>(over[4]), 100.0 * double(over[4]) / pixels, double(sum) / pixels, worst, worstX,
+        worstY, boxL, boxT, boxR, boxB, rendered - began);
+    if (pictures) {
+        std::vector<std::uint8_t> rgba(std::size_t(w) * h * 4);
+        for (std::size_t i = 0; i < rgba.size(); i += 4) {
+            rgba[i] = cpu[i + 2];
+            rgba[i + 1] = cpu[i + 1];
+            rgba[i + 2] = cpu[i];
+            rgba[i + 3] = cpu[i + 3];
+        }
+        const std::string cpuPath = out_ + "/" + name + ".cpu.png", diffPath = out_ + "/" + name + ".diff.png";
+        const bool a = writePng(rgba, PrUVec2{w, h}, cpuPath.c_str());
+        const bool b = writePng(diff, PrUVec2{w, h}, diffPath.c_str());
+        say("COMPARE %s: wrote the CPU frame %s (%d) and the difference picture %s (%d)", name.c_str(), cpuPath.c_str(),
+            a ? 1 : 0, diffPath.c_str(), b ? 1 : 0);
+    }
 }
 
 void PraxWindow::destroyTree() {
@@ -443,13 +669,38 @@ void PraxWindow::enter(Step next) {
     stepFrames_ = 0;
 }
 
+// A half float (IEEE 754 binary16) as the 8-bit value of its [0, 1] part, for a PNG of a half-float slot.
+std::uint8_t halfTo8(std::uint16_t half) {
+    const int exponent = (half >> 10) & 0x1F;
+    const int mantissa = half & 0x3FF;
+    double value = exponent == 0 ? std::ldexp(double(mantissa), -24)
+                 : exponent == 31 ? 1.0 : std::ldexp(double(mantissa + 1024), exponent - 25);
+    if ((half & 0x8000) != 0) value = 0;
+    return static_cast<std::uint8_t>(std::lround(std::min(1.0, value) * 255.0));
+}
+
+// The PNG of a slot's pixels as they are: in the CPU path the mapped slot the render wrote, in the GPU path the
+// IOSurface mapped read-only after the GPU finished (the bytes core will show).
 void PraxWindow::dump(const std::string& name, const V2Slot& slot) {
     const double began = nowMs();
     const std::uint32_t w = slot.widthPx, h = slot.heightPx;
+    const std::uint8_t* pixels = slot.bgra;
+    std::uint32_t stride = slot.stride;
+    const bool mapped = pixels == nullptr;
+    std::string error;
+    if (mapped && !side_.lockRead(slot, &pixels, &stride, error)) {
+        say("png FAILED %s: %s", name.c_str(), error.c_str());
+        return;
+    }
     std::vector<std::uint8_t> rgba(std::size_t(w) * h * 4);
     for (std::uint32_t y = 0; y < h; ++y) {
-        const std::uint8_t* src = slot.bgra + std::size_t(y) * slot.stride;
+        const std::uint8_t* src = pixels + std::size_t(y) * stride;
         std::uint8_t* dst = rgba.data() + std::size_t(y) * w * 4;
+        if (half_) {
+            const auto* texel = reinterpret_cast<const std::uint16_t*>(src);
+            for (std::uint32_t x = 0; x < w * 4; ++x) dst[x] = halfTo8(texel[x]);
+            continue;
+        }
         for (std::uint32_t x = 0; x < w; ++x, src += 4, dst += 4) {
             dst[0] = src[2];
             dst[1] = src[1];
@@ -461,6 +712,8 @@ void PraxWindow::dump(const std::string& name, const V2Slot& slot) {
     const bool ok = writePng(rgba, PrUVec2{w, h}, path.c_str());
     say("png %s %s %ux%u in %.2f ms (not in any frame's time)", ok ? "wrote" : "FAILED", path.c_str(), w, h,
         nowMs() - began);
+    if (compare_ && mapped) compare(name, pixels, stride, w, h);
+    if (mapped) side_.unlockRead(slot);
 }
 
 bool PraxWindow::onFrame(const V2Frame& frame, std::string& error) {
@@ -477,7 +730,8 @@ bool PraxWindow::onFrame(const V2Frame& frame, std::string& error) {
         scale = forceScale_;
     }
     if (renderer_ == nullptr) {
-        error = "tracer: no CPU renderer on the memory device";
+        error = gpu_ ? "tracer: no GPU renderer on Prax's Metal device (see tracer.log)"
+                     : "tracer: no CPU renderer on the memory device";
         return false;
     }
     if (tree_ == nullptr || scale != ratio_) makeTree(scale);
@@ -539,10 +793,52 @@ bool PraxWindow::onFrame(const V2Frame& frame, std::string& error) {
     lap(kPlay);
 
     V2Slot slot;
-    if (!side_.acquire(w, h, slot, error)) return false;
-    lap(kAcquire);
     PrStatus status = PrStatus_Ok;
-    {
+    if (gpu_) {
+        // Prax's GPU renderer straight into the slot's IOSurface, as lib/studio's render() draws into a swap chain's
+        // drawable: prepare, one pass over the target, render, submit. Then the wait: core must be told of the frame
+        // only once its pixels are in the surface, so the commit waits for the command buffer's completion.
+        HitchScope scope(&hitch_, Phase::Present);
+        if (!side_.acquireGpu(w, h, slot, error)) return false;
+        const PrGpuTexture target = targetFor(slot, error);
+        if (target.id == 0) return false;
+        lap(kAcquire);
+        PrGpuCommands* commands = nullptr;
+        if (!prGpuCommandsBegin(device_, nullptr, &commands)) {
+            error = "tracer: prGpuCommandsBegin failed (the Metal device is lost)";
+            return false;
+        }
+        PrDrawTarget drawn{.extent = PrUVec2{w, h},
+            .format = PrPixelFormat(half_ ? PrPixelFormat_RgbaF16 : PrPixelFormat_Bgra8), .commands = commands,
+            .beneath = nullptr};
+        status = prDrawFramePrepare(drawFrame_, list_, &drawn);
+        if (status != PrStatus_Ok) {
+            prGpuCommandsCancel(commands);
+            error = "tracer: prDrawFramePrepare failed (status " + std::to_string(int(status)) + ")";
+            return false;
+        }
+        lap(kPrepare);
+        const PrGpuSubresources all{};
+        prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_Discard, PrGpuAccessFlag_ColorAttachment);
+        PrGpuPassDesc pass = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+        PrGpuPass* encoder = prGpuPassBegin(commands, &pass);
+        prDrawFrameRender(drawFrame_, encoder, PrIVec2{0, 0});
+        prGpuPassEnd(encoder);
+        prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_FragmentRead);
+        gpuSeconds_.store(0);
+        prGpuCommandsOnDone(commands, [](void* self, PrGpuOutcome, double seconds) {
+            static_cast<PraxWindow*>(self)->gpuSeconds_.store(seconds);
+        }, this);
+        const PrGpuFence fence = prGpuCommandsSubmit(commands);
+        lap(kEncode);
+        prGpuDeviceWait(device_, fence);
+        lap(kGpuWait);
+        t[kGpuTime] = gpuSeconds_.load() * 1000.0;
+        lastStats_ = prDrawFrameStats(drawFrame_);
+        mark = nowMs();
+    } else {
+        if (!side_.acquire(w, h, slot, error)) return false;
+        lap(kAcquire);
         HitchScope scope(&hitch_, Phase::Present);
         if (!rgba_) {
             for (std::uint32_t y = 0; y < h; ++y) std::memset(slot.bgra + std::size_t(y) * slot.stride, 0, std::size_t(w) * 4);
@@ -570,7 +866,7 @@ bool PraxWindow::onFrame(const V2Frame& frame, std::string& error) {
         }
     }
     if (status != PrStatus_Ok) {
-        error = "tracer: the CPU render failed (status " + std::to_string(int(status)) + ")";
+        error = "tracer: the render failed (status " + std::to_string(int(status)) + ")";
         return false;
     }
     // The frame's work so far, before any PNG: a PNG is the tracer's own, and in no frame's time.
@@ -612,12 +908,21 @@ bool PraxWindow::onFrame(const V2Frame& frame, std::string& error) {
     }
     const Tab* tab = aiTab();
     say("frame %llu tick=%llu %ux%u@%.2f step=%s interval=%.2f begin=%.2f link=%.2f layout=%.2f play=%.2f acquire=%.2f "
-        "clear=%.2f render=%.2f swizzle=%.2f commit=%.2f total=%.2f wants=%d tabs=%zu entries=%zu outgoing=%zu open=%zu",
+        "clear=%.2f render=%.2f swizzle=%.2f prepare=%.2f encode=%.2f gpuwait=%.2f gputime=%.2f commit=%.2f total=%.2f "
+        "wants=%d tabs=%zu entries=%zu outgoing=%zu open=%zu",
         static_cast<unsigned long long>(frames_), static_cast<unsigned long long>(frame.number), w, h, double(scale),
         stepName(step_), t[kInterval], t[kBegin], t[kLink], t[kLayout], t[kPlay], t[kAcquire], t[kClear], t[kRender],
-        t[kSwizzle], t[kCommit], t[kTotal], wantedNext_ ? 1 : 0, model_.tab_count(),
-        tab != nullptr ? tab->transcript.size() : std::size_t(0), view_.outgoing.size(),
+        t[kSwizzle], t[kPrepare], t[kEncode], t[kGpuWait], t[kGpuTime], t[kCommit], t[kTotal], wantedNext_ ? 1 : 0,
+        model_.tab_count(), tab != nullptr ? tab->transcript.size() : std::size_t(0), view_.outgoing.size(),
         tab != nullptr && host_.mirror.open(tab->id) != nullptr ? host_.mirror.open(tab->id)->text.size() : std::size_t(0));
+    // What Prax's renderer did for the frame, now and then (it changes little from frame to frame).
+    if (gpu_ && (frames_ <= 3 || frames_ % 120 == 0))
+        say("gpu-stats frame %llu: passes=%u layer-passes=%u layers=%u layer-pixels=%llu kept-layers=%u draws=%u "
+            "primitives=%u records=%u path-fills=%u upload-bytes=%llu layer-bytes=%llu",
+            static_cast<unsigned long long>(frames_), lastStats_.passes, lastStats_.layerPasses, lastStats_.layers,
+            static_cast<unsigned long long>(lastStats_.layerPixels), lastStats_.keptLayers, lastStats_.draws,
+            lastStats_.primitives, lastStats_.records, lastStats_.pathFills,
+            static_cast<unsigned long long>(lastStats_.uploadBytes), static_cast<unsigned long long>(lastStats_.layerBytes));
     if (first) {
         double resident = 0, footprint = 0;
         memoryMb(&resident, &footprint);
@@ -781,7 +1086,8 @@ void PraxWindow::summary(const char* why) {
         say("SUMMARY all-frames-after-first %-9s %s", kPhaseNames[i], all_[std::size_t(i)].say().c_str());
     for (const auto& [step, spreads] : spreads_)
         for (int i = 0; i < kPhaseCount; ++i)
-            if (i == kLayout || i == kRender || i == kTotal || i == kInterval || i == kBegin || i == kCommit)
+            if (i == kLayout || i == kRender || i == kTotal || i == kInterval || i == kBegin || i == kCommit ||
+                i == kPrepare || i == kEncode || i == kGpuWait || i == kGpuTime)
                 say("SUMMARY step=%-10s %-9s %s", stepName(step), kPhaseNames[i], spreads[std::size_t(i)].say().c_str());
     say("SUMMARY sync-change-to-frame-committed ms: %s (changes=%llu)", syncToFrame_.say().c_str(),
         static_cast<unsigned long long>(syncChanges_));

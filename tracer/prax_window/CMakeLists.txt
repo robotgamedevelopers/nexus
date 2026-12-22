@@ -35,8 +35,9 @@ add_library(nexus_prax_window_tracer_v2 STATIC
     ${tracer_repo}/app/sync/session_cursor.cpp
     ${tracer_repo}/app/sync/wire.cpp
     ${tracer_repo}/app/sync/server_sync.cpp
-    ${tracer_repo}/app/sync/window_sync.cpp
-    ${tracer_repo}/app/application/surface_bridge_mac.mm)
+    ${tracer_repo}/app/sync/window_sync.cpp)
+# (The first tracer also compiled app/application/surface_bridge_mac.mm here. The second uses a copy of it that hands
+# out its IOSurfaces, gpu_bridge.mm, in the seam library below.)
 set_target_properties(nexus_prax_window_tracer_v2 PROPERTIES
     CXX_STANDARD ${NEXUS_TRACER_V2_STD} CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
     OBJCXX_STANDARD ${NEXUS_TRACER_V2_STD} OBJCXX_STANDARD_REQUIRED ON
@@ -53,10 +54,11 @@ target_link_libraries(nexus_prax_window_tracer_v2 PUBLIC
 
 # The seam (v2_side.h) is plain C++ with no header of either world, so each side compiles against its own headers
 # alone: v2_side.cpp with v2's, the rest with v1's and Prax's.
-add_library(nexus_prax_window_tracer_seam STATIC v2_side.cpp)
+add_library(nexus_prax_window_tracer_seam STATIC v2_side.cpp gpu_bridge.mm)
 set_target_properties(nexus_prax_window_tracer_seam PROPERTIES
     CXX_STANDARD ${NEXUS_TRACER_V2_STD} CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON
-    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    OBJCXX_STANDARD ${NEXUS_TRACER_V2_STD} OBJCXX_STANDARD_REQUIRED ON
+    CXX_VISIBILITY_PRESET hidden OBJCXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_include_directories(nexus_prax_window_tracer_seam PRIVATE
     ${tracer_repo} ${tracer_repo}/core ${tracer_repo}/core/gen
     ${tracer_repo}/app/store ${tracer_repo}/app/sync ${tracer_repo}/app/application)
@@ -68,6 +70,7 @@ add_library(nexus_prax_window_tracer SHARED
     prax_window.cpp
     v2_link_port.cpp
     input_map.cpp
+    gpu_target.mm                          # the second tracer: a Metal texture over the slot's IOSurface
     ${tracer_repo}/src/offscreen.cpp)      # writePng, as `nexus --screenshot` writes one
 target_include_directories(nexus_prax_window_tracer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nexus_prax_window_tracer PRIVATE ${NEXUS_WARNINGS})
@@ -80,7 +83,8 @@ target_link_libraries(nexus_prax_window_tracer PRIVATE
     nexus_frame nexus_view nexus_policy nexus_sync nexus_hitch
     prax::png prax::gpu prax::gpu_select prax::draw prax::draw_select prax::image_select prax::compress_select
     prax::font_select prax::text_select)
-target_link_libraries(nexus_prax_window_tracer PRIVATE "-framework CoreText" "-framework CoreFoundation")
+target_link_libraries(nexus_prax_window_tracer PRIVATE "-framework CoreText" "-framework CoreFoundation"
+    "-framework Metal" "-framework IOSurface")
 if(TARGET prax::gpu_memory)
     target_link_libraries(nexus_prax_window_tracer PRIVATE prax::gpu_memory)
 endif()

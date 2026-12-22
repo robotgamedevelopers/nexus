@@ -1,0 +1,70 @@
+      0.39 tracer: out=/Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/runs/ssh-once-gpu/out prompt=0 bytes size=0x0@0.00 path=gpu-metal-into-iosurface-bgra8
+      0.43 tracer: child started at epoch-ms 1797928784856
+      0.47 init font system and set              0.03 ms
+     42.95 init font prefetch                   42.48 ms
+     47.86 init shaper warm                      4.92 ms
+     79.78 gpu: Metal device 'Apple M5 Pro, unified memory, has a display'; hands out Metal objects: 1
+     80.69 gpu: CPU renderer for the comparison: made
+     80.70 init metal device and renderer       32.84 ms
+     80.72 init renderer=fragment device=Metal adapter='Apple M5 Pro' glyphs=yes
+     80.83 init frame host connect               0.12 ms
+     90.97 init client policy                   10.15 ms
+     91.00 unset view callbacks: copy=1 copyClip=1 paste=1 dropFiles=1 dropText=1 openLink=1 unlock=1 quit=1 hide=1 restartClient=1 playChirp=1 setQuiet=1 selected=1 moved=1 scaled=1 hideModeChanged=1 restoreTabLayout=1 dismissAI=0
+     91.01 init done in 91.01 ms; memory resident=56.0 MB footprint=77.8 MB
+     91.56 first tick: frame 1, 960x600 px, logical 480.0x300.0, scale 2.00, 91.56 ms after the child started
+     91.67 tree made at ratio 2.00 in 0.06 ms
+     94.68 gpu: slot 0: a Metal texture over its IOSurface, wrapped as Prax texture 2, 960x600, in 0.07 ms
+    229.52 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/runs/ssh-once-gpu/out/01-first-frame.png 960x600 in 23.73 ms (not in any frame's time)
+    234.52 COMPARE 01-first-frame 960x600 GPU against CPU, same draw list: differing pixels (largest channel difference of 255) >0: 5791 (1.005%) >1: 4865 (0.845%) >8: 2541 (0.441%) >32: 0 (0.0000%) >64: 0 (0.0000%); mean difference 0.1009; worst 30 at (269,289); box of the >8 pixels: 269,265 to 836,506; CPU render 3.19 ms
+    282.96 COMPARE 01-first-frame: wrote the CPU frame /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/runs/ssh-once-gpu/out/01-first-frame.cpu.png (1) and the difference picture /Users/glenn/rowan-working/nexus-v2-window-tracer-gpu/runs/ssh-once-gpu/out/01-first-frame.diff.png (1)
+    283.18 hitch nexus: hitch: frame 1 took 191.47 ms of main-thread work (budget 8.33 ms, 0.00 ms since the frame before): keep 0.00 ms; sync apply 0.14 ms; layout 2.42 ms; draw 0.00 ms; present 111.51 ms;
+    283.21 frame 1 tick=1 960x600@2.00 step=wait-ready interval=0.00 begin=0.17 link=0.01 layout=2.39 play=0.00 acquire=1.54 clear=0.00 render=0.00 swizzle=0.00 prepare=8.00 encode=98.49 gpuwait=3.49 gputime=0.10 commit=0.20 total=114.44 wants=1 tabs=0 entries=0 outgoing=0 open=0
+    283.22 gpu-stats frame 1: passes=1 layer-passes=0 layers=0 layer-pixels=0 kept-layers=0 draws=3 primitives=27 records=0 path-fills=0 upload-bytes=1050656 layer-bytes=0
+    283.23 first frame: committed 283.18 ms after the child started (epoch-ms 1797928785139); its work 114.44 ms; memory resident=114.0 MB footprint=247.7 MB
+    299.17 gpu: slot 1: a Metal texture over its IOSurface, wrapped as Prax texture 6, 960x600, in 0.10 ms
+    337.52 SUMMARY (the window child is ending)
+    337.53 SUMMARY frames=2 not-wanted-by-v1=0 over-5s=0 hitch-detector: frames=1 over-8.3ms=1 worst=191.47 ms
+    337.54 SUMMARY all-frames-after-first begin     n=0
+    337.55 SUMMARY all-frames-after-first link      n=0
+    337.55 SUMMARY all-frames-after-first layout    n=0
+    337.56 SUMMARY all-frames-after-first play      n=0
+    337.57 SUMMARY all-frames-after-first acquire   n=0
+    337.57 SUMMARY all-frames-after-first clear     n=0
+    337.58 SUMMARY all-frames-after-first render    n=0
+    337.58 SUMMARY all-frames-after-first swizzle   n=0
+    337.59 SUMMARY all-frames-after-first prepare   n=0
+    337.60 SUMMARY all-frames-after-first encode    n=0
+    337.61 SUMMARY all-frames-after-first gpuwait   n=0
+    337.61 SUMMARY all-frames-after-first gputime   n=0
+    337.62 SUMMARY all-frames-after-first commit    n=0
+    337.62 SUMMARY all-frames-after-first total     n=0
+    337.63 SUMMARY all-frames-after-first interval  n=0
+    337.64 SUMMARY step=wait-ready begin     n=0
+    337.69 SUMMARY step=wait-ready layout    n=0
+    337.69 SUMMARY step=wait-ready render    n=0
+    337.69 SUMMARY step=wait-ready prepare   n=0
+    337.70 SUMMARY step=wait-ready encode    n=0
+    337.70 SUMMARY step=wait-ready gpuwait   n=0
+    337.70 SUMMARY step=wait-ready gputime   n=0
+    337.70 SUMMARY step=wait-ready commit    n=0
+    337.71 SUMMARY step=wait-ready total     n=0
+    337.71 SUMMARY step=wait-ready interval  n=0
+    337.71 SUMMARY sync-change-to-frame-committed ms: n=0 (changes=1)
+    337.72 SUMMARY link: polls=2 builds=2 build-ms mean=0.006 worst=0.011 sends=0 local=0 refused=0
+    337.72 SUMMARY input: events=0 unknown-key-code=0 key-sym-surrogate=0 composition-updates=0 composition-ends=0 pointer=0 scroll=0 dropped(resize,focus)=0
+    337.72 SUMMARY fonts: fallback family 0 '.Apple Color Emoji UI' system=1
+    337.73 SUMMARY fonts: fallback family 1 '.PingFang UI SC' system=1
+    337.73 SUMMARY fonts: fallback family 2 '.CJK Symbols Fallback SC' system=1
+    337.73 SUMMARY fonts: fallback family 3 '.Apple SD Gothic NeoI' system=1
+    337.74 SUMMARY fonts: fallback family 4 '.SF Arabic' system=1
+    337.74 SUMMARY fonts: fallback family 5 '.SF Hebrew' system=1
+    337.74 SUMMARY fonts: fallback family 6 '.ThonburiUI' system=1
+    337.75 SUMMARY fonts: fallback family 7 '.SF Devanagari' system=1
+    337.82 SUMMARY fonts: Han U+65E5         CoreText: family '.PingFang UI SC' file /System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc; Prax's font set took a new family for it now: 0
+    337.84 SUMMARY fonts: Han U+4E2D         CoreText: family '.PingFang UI SC' file /System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc; Prax's font set took a new family for it now: 0
+    337.86 SUMMARY fonts: CJK comma U+3001   CoreText: family '.PingFang UI SC' file /System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc; Prax's font set took a new family for it now: 0
+    337.88 SUMMARY fonts: kana U+306E        CoreText: family '.CJK Symbols Fallback SC' file /System/Library/Fonts/CJKSymbolsFallback.ttc; Prax's font set took a new family for it now: 0
+    337.90 SUMMARY fonts: hangul U+D55C      CoreText: family '.Apple SD Gothic NeoI' file /System/Library/Fonts/AppleSDGothicNeo.ttc; Prax's font set took a new family for it now: 0
+    337.92 SUMMARY fonts: emoji U+1F680      CoreText: family '.Apple Color Emoji UI' file /System/Library/Fonts/Apple Color Emoji.ttc; Prax's font set took a new family for it now: 0
+    337.93 SUMMARY memory resident=108.6 MB footprint=244.7 MB
+    337.93 SUMMARY view: problem='' status='' connecting=0 promptOpen=1
