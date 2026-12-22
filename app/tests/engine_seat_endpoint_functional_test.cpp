@@ -850,11 +850,15 @@ void test_walled_driver_end_to_end_linux_and_macos() {
     CHECK(sst.is_ok());
 
     if (sst.is_ok()) {
-        for (int i = 0; i < 600; ++i) {
+        const auto t0_wall = std::chrono::steady_clock::now();
+        for (int i = 0; i < 2000; ++i) {
             eng.pump_seat_endpoints();
             (void)eng.drain_async_completions();
             eng.pump_seat_endpoints();
-            (void)eng.drivers().poll_session("72", 5, static_cast<std::uint64_t>(5000 + i * 10));
+            const std::uint64_t real_now_ms = 5000ULL + static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0_wall).count());
+            (void)eng.drivers().poll_session("72", 5, real_now_ms);
             const auto* snap = eng.drivers().session("72");
             if (snap != nullptr && !snap->driver_alive) break;
             (void)eng.wait_for_seat_or_async_wakeup(5);

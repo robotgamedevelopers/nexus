@@ -22,6 +22,7 @@
 #if defined(_WIN32)
 #include <process.h>
 #else
+#include <dirent.h>
 #include <unistd.h>
 #endif
 
@@ -149,6 +150,16 @@ int probe_child_main(int argc, char** argv) {
         std::printf("RW_OK\n");
         return 0;
     }
+    if (mode == "try-readdir" && argc == 4) {
+        DIR* dp = ::opendir(argv[3]);
+        if (dp != nullptr) {
+            ::closedir(dp);
+            std::printf("READDIR_OK\n");
+            return 0;
+        }
+        std::printf("READDIR_ERRNO=%d\n", errno);
+        return 12;
+    }
     if (mode == "try-read" && argc == 4) {
         int fd = ::open(argv[3], O_RDONLY);
         if (fd >= 0) {
@@ -188,6 +199,75 @@ int probe_child_main(int argc, char** argv) {
         std::printf("WRITE_ERRNO=%d\n", errno);
         return 11;
     }
+    if (mode == "write-root-guard" && argc == 6) {
+        const std::string w1 = argv[3];
+        const std::string w2 = argv[4];
+        const std::string core_dir = argv[5];
+        const std::string f1 = w1 + "/inside_w1.txt";
+        const std::string f2 = w2 + "/inside_w2.txt";
+        int fd1 = ::open(f1.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd1 < 0) { std::printf("FAIL_CREATE_W1=%d\n", errno); return 31; }
+        ::close(fd1);
+        if (::unlink(f1.c_str()) != 0) { std::printf("FAIL_UNLINK_W1=%d\n", errno); return 32; }
+        int fd2 = ::open(f2.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd2 < 0) { std::printf("FAIL_CREATE_W2=%d\n", errno); return 33; }
+        ::close(fd2);
+        if (::unlink(f2.c_str()) != 0) { std::printf("FAIL_UNLINK_W2=%d\n", errno); return 34; }
+        const std::string bad_core = core_dir + "/pwn.txt";
+        int cfd = ::open(bad_core.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (cfd >= 0) { ::close(cfd); std::printf("FAIL_CORE_WRITE_ALLOWED\n"); return 35; }
+        if (::rmdir(w2.c_str()) == 0) { std::printf("FAIL_RMDIR_W2_ALLOWED\n"); return 36; }
+        const std::string moved = w1 + "/moved_w2";
+        if (::rename(w2.c_str(), moved.c_str()) == 0) { std::printf("FAIL_RENAME_W2_ALLOWED\n"); return 37; }
+        std::printf("WRITE_ROOT_GUARD_OK\n");
+        return 0;
+    }
+#if defined(__linux__)
+    if (mode == "check-proc-pins") {
+        char self_target[64]{};
+        const ssize_t sn = ::readlink("/proc/self", self_target, sizeof(self_target) - 1);
+        if (sn <= 0) { std::printf("FAIL_READLINK_PROC_SELF\n"); return 41; }
+        self_target[sn] = '\0';
+        const std::string want_self = std::string("/proc/") + self_target;
+        bool has_self = false;
+        bool has_cpu = false;
+        bool has_mem = false;
+        bool has_osrel = false;
+        DIR* dp = ::opendir("/proc/self/fd");
+        if (dp == nullptr) { std::printf("FAIL_OPENDIR_FD=%d\n", errno); return 42; }
+        const int dfd = ::dirfd(dp);
+        while (struct dirent* de = ::readdir(dp)) {
+            if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+            const int fd = std::atoi(de->d_name);
+            if (fd < 3 || fd == dfd) continue;
+            const std::string lpath = std::string("/proc/self/fd/") + de->d_name;
+            char targ[4096]{};
+            const ssize_t tn = ::readlink(lpath.c_str(), targ, sizeof(targ) - 1);
+            if (tn <= 0) continue;
+            targ[tn] = '\0';
+            const int fl = ::fcntl(fd, F_GETFL);
+#ifdef O_PATH
+            const bool is_opath = (fl >= 0) && ((fl & O_PATH) != 0);
+#else
+            const bool is_opath = (fl >= 0);
+#endif
+            if (!is_opath) continue;
+            const std::string ts(targ);
+            if (ts == want_self) has_self = true;
+            else if (ts == "/proc/cpuinfo") has_cpu = true;
+            else if (ts == "/proc/meminfo") has_mem = true;
+            else if (ts == "/proc/sys/kernel/osrelease") has_osrel = true;
+        }
+        ::closedir(dp);
+        if (!has_self || !has_cpu || !has_mem || !has_osrel) {
+            std::printf("FAIL_PINS self=%d cpu=%d mem=%d osrel=%d\n",
+                        has_self ? 1 : 0, has_cpu ? 1 : 0, has_mem ? 1 : 0, has_osrel ? 1 : 0);
+            return 43;
+        }
+        std::printf("PROC_PINS_OK\n");
+        return 0;
+    }
+#endif
     if (mode == "env-check") {
         auto get = [](const char* k) -> const char* { return std::getenv(k) ? "SET" : "UNSET"; };
         std::printf("SSH_AUTH_SOCK=%s SSH_AGENT_PID=%s GIT_ASKPASS=%s SSH_ASKPASS=%s HOME=%s TMPDIR=%s\n",
@@ -1429,6 +1509,248 @@ int main(int argc, char** argv) {
         fs::remove_all(wroot);
     }
 #endif
+
+    // Swap Row 2.1 (Audit 01 M-1/M-2 + ~/.nexus/core & NEXUS_CORE_HOME floor):
+    //   1) linux_system_roots() never includes /proc; Linux plan grants /proc/self (must=true) + linux_proc_ro_files() (READ_FILE).
+    //   2) wall_floor & build_plan refuse /proc and /proc/<pid> grants.
+    //   3) TMPDIR, TMP, and TEMP in plan.env are pinned to spec.tmp_dir for walled seats.
+    //   4) <login_home>/.nexus/core and NEXUS_CORE_HOME are in plan.deny_dirs, rejected by wall_floor/check_command_line,
+    //      and ancestor write grants overlapping them are refused on both macOS and Linux.
+    //   5) On Linux Landlock, live run_walled allows /proc/self/status, /proc/cpuinfo, /proc/meminfo while denying
+    //      opendir("/proc"), /proc/1/cmdline, and /proc/<outside_pid>/environ.
+    {
+        std::printf("-- row 2.1: /proc/self + short-list, TMP/TEMP pinning, and ~/.nexus/core + NEXUS_CORE_HOME floor\n");
+        const auto& lroots = linux_system_roots();
+        CHECK(std::find(lroots.begin(), lroots.end(), "/proc") == lroots.end());
+        const auto& lproc = linux_proc_ro_files();
+        CHECK(std::find(lproc.begin(), lproc.end(), "/proc/cpuinfo") != lproc.end());
+        CHECK(std::find(lproc.begin(), lproc.end(), "/proc/meminfo") != lproc.end());
+
+        const ScopedUniqueTempDir r21_guard("nexus_wall_row21_test");
+        const fs::path r21 = r21_guard.path;
+        const fs::path login_h = r21 / "login";
+        const fs::path ai_h = login_h / "emma";
+        const fs::path tmp_h = r21 / "tmp" / "emma";
+        const fs::path nx_core = login_h / ".nexus" / "core";
+        const fs::path ext_parent = r21 / "ext_root";
+        const fs::path ext_core = ext_parent / "custom_core";
+        for (const auto& d : {ai_h, tmp_h, nx_core, ext_core}) fs::create_directories(d);
+
+        HostCapabilities lin_hc;
+        lin_hc.os = TargetOS::linux_os;
+        lin_hc.arch = CpuArch::x86_64;
+        lin_hc.landlock_available = true;
+        lin_hc.landlock_abi = 6;
+        lin_hc.seccomp_available = true;
+
+        HostCapabilities mac_hc;
+        mac_hc.os = TargetOS::macos;
+        mac_hc.arch = CpuArch::arm64;
+
+        WallPolicySpec sp;
+        sp.role = SeatRole::ai;
+        sp.seat_name = "emma";
+        sp.login_home = login_h.string();
+        sp.ai_home = ai_h.string();
+        sp.tmp_dir = tmp_h.string();
+        sp.cwd = ai_h.string();
+        sp.net_deny = true;
+        sp.preflight_command = false;
+        sp.argv = {"/bin/sh"};
+        sp.caller_env = {"PATH=/usr/bin:/bin", "TMP=/tmp", "TEMP=/var/tmp",
+                         "NEXUS_CORE_HOME=" + ext_core.string()};
+        sp.pass_env = {"TMP", "TEMP"};
+        sp.explicit_env = {"TMP=/tmp/escape", "TEMP=/tmp/escape2"};
+
+        const WallPlan lp = build_plan(sp, lin_hc);
+        CHECK(lp.ok());
+        bool saw_whole_proc = false;
+        bool saw_proc_self = false;
+        bool saw_cpuinfo_ro = false;
+        for (const auto& ru : lp.linux_plan.rules) {
+            if (ru.path == "/proc") saw_whole_proc = true;
+            if (ru.path == "/proc/self" && ru.must) saw_proc_self = true;
+            if (ru.path == "/proc/cpuinfo" && !ru.must && ru.access == (1ull << 2)) saw_cpuinfo_ro = true;
+        }
+        CHECK(!saw_whole_proc);
+        CHECK(saw_proc_self);
+        CHECK(saw_cpuinfo_ro);
+
+        const std::string canon_tmp = fs::canonical(tmp_h).string();
+        auto env_val = [&](const std::vector<std::string>& env, const std::string& key) -> std::string {
+            const std::string pfx = key + "=";
+            for (const std::string& e : env) {
+                if (e.rfind(pfx, 0) == 0) return e.substr(pfx.size());
+            }
+            return {};
+        };
+        CHECK(env_val(lp.env, "TMPDIR") == canon_tmp);
+        CHECK(env_val(lp.env, "TMP") == canon_tmp);
+        CHECK(env_val(lp.env, "TEMP") == canon_tmp);
+
+        const std::string canon_nx_core = fs::canonical(nx_core).string();
+        const std::string canon_ext_core = fs::canonical(ext_core).string();
+        CHECK(std::find(lp.deny_dirs.begin(), lp.deny_dirs.end(), canon_nx_core) != lp.deny_dirs.end());
+        CHECK(std::find(lp.deny_dirs.begin(), lp.deny_dirs.end(), canon_ext_core) != lp.deny_dirs.end());
+
+        const fs::path custom_app_root_parent = r21 / "opt_sup";
+        const fs::path custom_app_root = custom_app_root_parent / "custom-core";
+        fs::create_directories(custom_app_root);
+        const std::string canon_custom_app_root = fs::canonical(custom_app_root).string();
+
+        sp.core_root = custom_app_root.string();
+        const WallPlan lp_cr = build_plan(sp, lin_hc);
+        CHECK(lp_cr.ok());
+        CHECK(std::find(lp_cr.deny_dirs.begin(), lp_cr.deny_dirs.end(), canon_custom_app_root) != lp_cr.deny_dirs.end());
+
+        const WallPlan mp = build_plan(sp, mac_hc);
+        CHECK(mp.ok());
+        CHECK(std::find(mp.deny_dirs.begin(), mp.deny_dirs.end(), canon_nx_core) != mp.deny_dirs.end());
+        CHECK(std::find(mp.deny_dirs.begin(), mp.deny_dirs.end(), canon_ext_core) != mp.deny_dirs.end());
+        CHECK(std::find(mp.deny_dirs.begin(), mp.deny_dirs.end(), canon_custom_app_root) != mp.deny_dirs.end());
+        // Verify macOS Seatbelt profile denies unlink on every write grant root after the write allows.
+        {
+            const std::size_t allow_w0 = mp.darwin.profile_text.find("(allow file-read* file-write* (subpath (param \"WRITE0\")))");
+            const std::size_t allow_w1 = mp.darwin.profile_text.find("(allow file-read* file-write* (subpath (param \"WRITE1\")))");
+            const std::size_t deny_u0 = mp.darwin.profile_text.find("(deny file-write-unlink (literal (param \"WRITE0\")))");
+            const std::size_t deny_u1 = mp.darwin.profile_text.find("(deny file-write-unlink (literal (param \"WRITE1\")))");
+            CHECK(allow_w0 != std::string::npos && allow_w1 != std::string::npos);
+            CHECK(deny_u0 != std::string::npos && deny_u1 != std::string::npos);
+            CHECK(deny_u0 > allow_w1 && deny_u1 > allow_w1);
+        }
+
+        // Refusals: /proc grant, ~/.nexus/core grant, NEXUS_CORE_HOME grant, explicit core_root grant (without NEXUS_CORE_HOME),
+        // ancestor write grant over core_root, and ai_home / tmp_dir violating wall_floor (e.g. ~/Documents).
+        {
+            WallPolicySpec bad_proc = sp;
+            bad_proc.extra_read_dirs = {"/proc"};
+            CHECK(!build_plan(bad_proc, lin_hc).ok());
+        }
+        {
+            WallPolicySpec bad_core_ro = sp;
+            bad_core_ro.extra_read_dirs = {nx_core.string()};
+            CHECK(!build_plan(bad_core_ro, lin_hc).ok());
+            CHECK(!build_plan(bad_core_ro, mac_hc).ok());
+        }
+        {
+            WallPolicySpec bad_cr_only = sp;
+            bad_cr_only.caller_env.clear();
+            bad_cr_only.extra_read_dirs = {custom_app_root.string()};
+            CHECK(!build_plan(bad_cr_only, lin_hc).ok());
+            CHECK(!build_plan(bad_cr_only, mac_hc).ok());
+            WallPolicySpec bad_cr_anc = sp;
+            bad_cr_anc.caller_env.clear();
+            bad_cr_anc.ai_home = custom_app_root_parent.string();
+            bad_cr_anc.cwd = custom_app_root_parent.string();
+            CHECK(!build_plan(bad_cr_anc, lin_hc).ok());
+            CHECK(!build_plan(bad_cr_anc, mac_hc).ok());
+        }
+        {
+            const fs::path docs_dir = login_h / "Documents";
+            fs::create_directories(docs_dir);
+            WallPolicySpec bad_docs_ai = sp;
+            bad_docs_ai.ai_home = docs_dir.string();
+            bad_docs_ai.cwd = docs_dir.string();
+            CHECK(!build_plan(bad_docs_ai, lin_hc).ok());
+            CHECK(!build_plan(bad_docs_ai, mac_hc).ok());
+            WallPolicySpec bad_docs_tmp = sp;
+            bad_docs_tmp.tmp_dir = docs_dir.string();
+            CHECK(!build_plan(bad_docs_tmp, lin_hc).ok());
+            CHECK(!build_plan(bad_docs_tmp, mac_hc).ok());
+        }
+        {
+            WallPolicySpec bad_ext_rw = sp;
+            bad_ext_rw.extra_write_dirs = {ext_core.string()};
+            CHECK(!build_plan(bad_ext_rw, lin_hc).ok());
+            CHECK(!build_plan(bad_ext_rw, mac_hc).ok());
+        }
+        {
+            WallPolicySpec bad_anc_rw = sp;
+            bad_anc_rw.ai_home = ext_parent.string();
+            bad_anc_rw.cwd = ext_parent.string();
+            CHECK(!build_plan(bad_anc_rw, lin_hc).ok());
+            CHECK(!build_plan(bad_anc_rw, mac_hc).ok());
+        }
+        CHECK(!check_command_line("ls ~/.nexus/core", ai_h.string(), ai_h.string(), login_h.string(), tmp_h.string()).ok);
+        CHECK(!check_command_line("ls " + custom_app_root.string(), ai_h.string(), ai_h.string(), login_h.string(),
+                                  tmp_h.string(), custom_app_root.string()).ok);
+
+#if defined(__APPLE__) || defined(__linux__)
+        const HostCapabilities live_hc = probe_host_wall();
+        const bool can_run_live =
+#if defined(__APPLE__)
+            live_hc.sandbox_exec_available;
+#else
+            (live_hc.landlock_available && live_hc.seccomp_available);
+#endif
+        if (can_run_live) {
+            const std::string self_exe = self_executable_path();
+            const fs::path bin_parent = fs::path(self_exe).parent_path();
+            WallPolicySpec lsp;
+            lsp.role = SeatRole::ai;
+            lsp.seat_name = "emma";
+            lsp.login_home = login_h.string();
+            lsp.core_root = custom_app_root.string();
+            lsp.ai_home = ai_h.string();
+            lsp.tmp_dir = tmp_h.string();
+            lsp.cwd = ai_h.string();
+            lsp.extra_read_dirs = {bin_parent.string()};
+            lsp.net_deny = true;
+            lsp.preflight_command = false;
+#if defined(__SANITIZE_ADDRESS__)
+            lsp.explicit_env.push_back("ASAN_OPTIONS=detect_leaks=0");
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+            lsp.explicit_env.push_back("ASAN_OPTIONS=detect_leaks=0");
+#endif
+#endif
+            // Live write-root & core_root probe on both macOS Seatbelt and Linux Landlock:
+            // creating & deleting files inside W1 (ai_h) and W2 (tmp_h) succeeds; writing inside core_root,
+            // rmdir(W2), and rename(W2, W1/moved_w2) are denied.
+            lsp.argv = {self_exe, "--probe", "write-root-guard",
+                        fs::canonical(ai_h).string(), fs::canonical(tmp_h).string(), canon_custom_app_root};
+            const RunResult r_wrg = run_walled(lsp);
+            CHECK_DETAIL(r_wrg.launched && r_wrg.exit_code == 0 &&
+                             r_wrg.stdout_text.find("WRITE_ROOT_GUARD_OK") != std::string::npos,
+                         r_wrg.stdout_text + r_wrg.stderr_text);
+
+#if defined(__linux__)
+            // Deterministic non-root check that O_PATH descriptors for /proc/<self_pid>, /proc/cpuinfo,
+            // /proc/meminfo, and /proc/sys/kernel/osrelease remain pinned open across execve.
+            lsp.argv = {self_exe, "--probe", "check-proc-pins"};
+            const RunResult r_pins = run_walled(lsp);
+            CHECK_DETAIL(r_pins.launched && r_pins.exit_code == 0 &&
+                             r_pins.stdout_text.find("PROC_PINS_OK") != std::string::npos,
+                         r_pins.stdout_text + r_pins.stderr_text);
+
+            // Own /proc/self/status, /proc/cpuinfo, /proc/meminfo succeed.
+            for (const char* allowed_proc : {"/proc/self/status", "/proc/cpuinfo", "/proc/meminfo"}) {
+                lsp.argv = {self_exe, "--probe", "try-read", allowed_proc};
+                const RunResult r_ok = run_walled(lsp);
+                CHECK(r_ok.launched && r_ok.exit_code == 0);
+            }
+            // /proc directory listing, /proc/1/cmdline, and parent outside-wall /proc/<ppid>/environ are denied by kernel
+            // (EACCES on bare-metal Landlock, EACCES or EPERM/ENOENT inside rootless container namespaces).
+            lsp.argv = {self_exe, "--probe", "try-readdir", "/proc"};
+            const RunResult r_dir = run_walled(lsp);
+            CHECK_DETAIL(r_dir.launched && r_dir.exit_code == 12 &&
+                             r_dir.stdout_text.find("READDIR_ERRNO=") != std::string::npos &&
+                             r_dir.stdout_text.find("READDIR_OK") == std::string::npos,
+                         r_dir.stdout_text + r_dir.stderr_text);
+
+            const std::string parent_env = "/proc/" + std::to_string(static_cast<long>(::getpid())) + "/environ";
+            for (const std::string& denied_proc : {std::string("/proc/1/cmdline"), parent_env}) {
+                lsp.argv = {self_exe, "--probe", "try-read", denied_proc};
+                const RunResult r_den = run_walled(lsp);
+                CHECK_DETAIL(r_den.launched && r_den.exit_code == 10 &&
+                                 r_den.stdout_text.find("READ_ERRNO=") != std::string::npos &&
+                                 r_den.stdout_text.find("READ_OK") == std::string::npos,
+                             r_den.stdout_text + r_den.stderr_text);
+            }
+#endif
+        }
+#endif
+    }
 
     // Row 1.3: macOS Seatbelt allow_unix_sockets ordering (after DENY, before NOSOCK), ancestor metadata, and deny_sockets refusal.
     {

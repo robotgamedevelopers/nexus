@@ -73,9 +73,11 @@ public:
 
 // Deterministic command & argv pre-flight floor blocking root, login home, parent walks, and mdfind before spawn.
 [[nodiscard]] RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
-                                 const std::string& login_home, const std::string& tmp_dir = {});
+                                 const std::string& login_home, const std::string& tmp_dir = {},
+                                 const std::string& core_root = {});
 [[nodiscard]] RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
-                              const std::string& login_home, const std::string& tmp_dir = {});
+                              const std::string& login_home, const std::string& tmp_dir = {},
+                              const std::string& core_root = {});
 
 // Writes 0700 executable stand-in scripts (ssh, scp, sftp, slogin, ssh-add, ssh-keygen, ssh-agent, ssh-keyscan)
 // that guide the AI to use nexus_ssh and exit 255.
@@ -107,6 +109,7 @@ struct WallPolicySpec {
     bool admin_unwalled = false;  // allowed ONLY when role == SeatRole::admin
     std::string seat_name;
     std::string login_home;
+    std::string core_root;
     std::string ai_home;
     std::string tmp_dir;
     std::string cwd;
@@ -234,6 +237,7 @@ public:
 
 const std::vector<std::string>& darwin_system_roots();
 const std::vector<std::string>& linux_system_roots();
+const std::vector<std::string>& linux_proc_ro_files();
 
 struct [[nodiscard]] RunResult {
     bool launched = false;
