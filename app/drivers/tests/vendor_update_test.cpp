@@ -40,9 +40,11 @@ constexpr std::uint64_t kHour = 3'600'000;
 // A table like the real one, with the checks and installs pointing nowhere real.
 std::vector<Updater> table(const std::string& claudeCeiling = {}) {
     return {
-        {"claude", "claude", {"fake-check", "claude"}, "", {"{program}", "install", "{version}"}, claudeCeiling},
-        {"grok", "grok", {}, "", {"{program}", "update"}, ""},
-        {"muse", "muse", {}, "", {}, ""},
+        {"claude", "claude", {"fake-check", "claude"}, "", {"{program}", "install", "{version}"}, claudeCeiling, true,
+         ""},
+        {"grok", "grok", {}, "", {"{program}", "update"}, "", true, ""},
+        {"antigravity", "agy", {}, "", {"{program}", "update"}, "", false, ""},
+        {"muse", "muse", {}, "", {}, "", false, ""},
     };
 }
 
@@ -261,6 +263,10 @@ void testVersions() {
     CHECK(Engine().updater("claude")->can_check() && Engine().updater("codex")->can_check());
     CHECK(!Engine().updater("grok")->can_check() && Engine().updater("grok")->automatic());
     CHECK(Engine().updater("muse") != nullptr && !Engine().updater("muse")->automatic());
+    // Updated beside the old version (a new file, a link switched): Claude Code, Codex, Grok; in place: Antigravity.
+    CHECK(Engine().updater("claude")->beside && Engine().updater("codex")->beside && Engine().updater("grok")->beside);
+    CHECK(!Engine().updater("antigravity")->beside);
+    CHECK(Engine().updater("codex")->installed_by == "/.codex/packages/standalone/");
     CHECK(Engine().updater("nobody") == nullptr);
     // A reason inside a note, and back out.
     Note outer{"refused", {{"from", "1"}}};
@@ -342,6 +348,22 @@ void testEngine() {
         CHECK((u == Note{"updated", {{"from", "2.1.289"}, {"to", "2.1.333"}}}));
         CHECK(e.book("claude")->installed == "2.1.333" && e.book("claude")->phase == Phase::Idle);
         CHECK(e.cycle("claude") == Cycle::Applied);
+    }
+    // A busy fleet: a harness updated beside its old version begins while turns run (NeverCut holds: no running turn's
+    // file changes); one updated in place waits for no turn.
+    {
+        Engine e(table());
+        begin(e, "claude", "/home/bin/claude", "2.1.289");
+        e.next("claude", 0, daily, false);
+        e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        const auto s = e.next("claude", 1, daily, false);
+        CHECK(s && s->kind == StepKind::Update && s->target == "2.1.333");
+        begin(e, "antigravity", "/opt/agy", "1.4.0");
+        CHECK(!e.next("antigravity", 0, daily, false));        // straight to waiting (its updater is its check)
+        CHECK(e.book("antigravity")->phase == Phase::Waiting);
+        CHECK(!e.next("antigravity", 1, daily, false));        // an AI works: wait
+        const auto a = e.next("antigravity", 2, daily, true);
+        CHECK(a && a->kind == StepKind::Update);
     }
     // Refused once, never again (BrokenOnce): a check that finds it again stays.
     {
@@ -707,18 +729,18 @@ void testSteps() {
     {
         Machine m;
         const std::string program = "/home/.local/bin/codex";
-        m.links[program] = "/home/.codex/current/bin/codex";
-        m.links["/home/.codex/current"] = "/home/.codex/releases/0.153.4-x";
-        m.files["/home/.codex/releases/0.153.4-x/bin/codex"] = "0.153.4";
-        m.files["/home/.codex/releases/0.153.4-x/lib/helper"] = "0.153.4";
+        m.links[program] = "/home/.codex/packages/standalone/current/bin/codex";
+        m.links["/home/.codex/packages/standalone/current"] = "/home/.codex/packages/standalone/releases/0.153.4-x";
+        m.files["/home/.codex/packages/standalone/releases/0.153.4-x/bin/codex"] = "0.153.4";
+        m.files["/home/.codex/packages/standalone/releases/0.153.4-x/lib/helper"] = "0.153.4";
         m.latest = "0.154.0";
         m.updater = [](Machine& self, const std::vector<std::string>&) {
-            const std::string dir = "/home/.codex/releases/" + self.latest + "-x";
+            const std::string dir = "/home/.codex/packages/standalone/releases/" + self.latest + "-x";
             self.files[dir + "/bin/codex"] = self.latest;
             self.files[dir + "/lib/helper"] = self.latest;
-            self.links["/home/.codex/current"] = dir;
+            self.links["/home/.codex/packages/standalone/current"] = dir;
         };
-        const Updater codex{"codex", "codex", {"fake-check"}, "", {"{program}", "update"}, ""};
+        const Updater codex = *Engine().updater("codex");
         Ports p = m.ports();
         const Kept k = kept_paths(program, "0.153.4", "/keep", p);
         CHECK(k.unit == "/keep/0.153.4/0.153.4-x" && k.program == "/keep/0.153.4/0.153.4-x/bin/codex");
@@ -729,12 +751,12 @@ void testSteps() {
         };
         const Result r = update(codex, program, "", "/keep", {}, p);
         CHECK(r.end == Result::End::RolledBack && !r.back_failed && r.to == "0.154.0");
-        CHECK(m.links["/home/.codex/current"] == "/home/.codex/releases/0.153.4-x" && m.version(program) == "0.153.4");
+        CHECK(m.links["/home/.codex/packages/standalone/current"] == "/home/.codex/packages/standalone/releases/0.153.4-x" && m.version(program) == "0.153.4");
         CHECK(m.kept.count(k.program) == 1 && m.kept.count(k.unit + "/lib/helper") == 1);
         // The server stopped after the install: the release before is gone, the book names the copy.
         m.updater(m, {});
-        m.files.erase("/home/.codex/releases/0.153.4-x/bin/codex");
-        m.files.erase("/home/.codex/releases/0.153.4-x/lib/helper");
+        m.files.erase("/home/.codex/packages/standalone/releases/0.153.4-x/bin/codex");
+        m.files.erase("/home/.codex/packages/standalone/releases/0.153.4-x/lib/helper");
         Book b;
         b.from = "0.153.4";
         b.interrupted = true;
@@ -744,7 +766,40 @@ void testSteps() {
         CHECK(pin == k.program && m.version(pin) == "0.153.4");
         const Result back = recover(program, "0.153.4", b.kept_unit, "/keep", p);
         CHECK(back.end == Result::End::RolledBack && !back.back_failed && m.version(program) == "0.153.4");
-        CHECK(m.files.count("/home/.codex/releases/0.153.4-x/lib/helper") == 1);
+        CHECK(m.files.count("/home/.codex/packages/standalone/releases/0.153.4-x/lib/helper") == 1);
+    }
+    // Codex placed by hand (not its standalone install): `codex update` would refuse it ("Could not detect the Codex
+    // installation method"), every day. Nothing runs; the book reads its version only, until other hands change it.
+    {
+        Machine m;
+        m.files["/srv/harness-binaries/codex"] = "0.153.4";
+        Ports p = m.ports();
+        p.canary = [](const std::string&, std::vector<Ready>* ais, Note*) {
+            *ais = {Ready{"ai1", true, ""}};
+            return true;
+        };
+        const Updater codex = *Engine().updater("codex");
+        const Result r = update(codex, "/srv/harness-binaries/codex", "0.154.0", "/keep", {}, p);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "foreign-install" && m.installs == 0 && m.kept.empty());
+        Engine book;
+        Policy daily;
+        book.use("codex", "/srv/harness-binaries/codex");
+        book.next("codex", 0, daily, true);
+        book.checked("codex", 0, answer("0.153.4", ""));
+        book.next("codex", 0, daily, true);
+        book.checked("codex", 0, answer("0.153.4", "0.154.0"));
+        CHECK(book.next("codex", 1, daily, true));
+        book.updated("codex", 2, r);
+        CHECK(book.book("codex")->foreign == "0.153.4" && book.rows(daily)[0].state.kind == "foreign");
+        CHECK(!book.next("codex", 3, daily, true));            // not due: nothing
+        const auto look_step = book.next("codex", 2 + kDayMs, daily, true);
+        CHECK(look_step && look_step->kind == StepKind::Look); // due: its version read, nothing installed
+        book.checked("codex", 2 + kDayMs, answer("0.155.0", ""));
+        CHECK(book.book("codex")->foreign.empty());            // other hands changed it: lifted
+        Engine again;
+        Note why;
+        book.book("codex")->foreign = "0.155.0";
+        CHECK(again.read(book.text(), &why) && again.book("codex")->foreign == "0.155.0");
     }
     // No AI ready before the install: nothing is installed (the check after could catch nothing), unless each was
     // refused only for a version too old, which is what the update is for.

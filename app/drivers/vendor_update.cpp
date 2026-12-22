@@ -179,17 +179,18 @@ const std::vector<Updater>& updaters() {
         // `claude install <version>` installs a named one; the newest is the text of the release server's `latest`.
         {"claude", "claude",
          {"/usr/bin/curl", "-fsS", "--max-time", "30", "https://downloads.claude.ai/claude-code-releases/latest"}, "",
-         {"{program}", "install", "{version}"}, ""},
+         {"{program}", "install", "{version}"}, "", true, ""},
         // Codex's standalone install: `codex update` installs the newest; the newest is the latest GitHub release's tag.
+        // `codex update` refuses any other install ("Could not detect the Codex installation method"): installed_by.
         {"codex", "codex",
          {"/usr/bin/curl", "-fsS", "--max-time", "30", "https://api.github.com/repos/openai/codex/releases/latest"},
-         "\"tag_name\"", {"{program}", "update"}, ""},
+         "\"tag_name\"", {"{program}", "update"}, "", true, "/.codex/packages/standalone/"},
         // Grok: `grok update` installs the newest; its own check is not used (not confirmed from its help).
-        {"grok", "grok", {}, "", {"{program}", "update"}, ""},
+        {"grok", "grok", {}, "", {"{program}", "update"}, "", true, ""},
         // Antigravity: one file, replaced in place by `agy update`; a copy is kept to go back to.
-        {"antigravity", "agy", {}, "", {"{program}", "update"}, ""},
+        {"antigravity", "agy", {}, "", {"{program}", "update"}, "", false, ""},
         // Muse: no update command is known; its version is read, nothing more.
-        {"muse", "muse", {}, "", {}, ""},
+        {"muse", "muse", {}, "", {}, "", false, ""},
     };
     return table;
 }
@@ -345,8 +346,16 @@ std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, 
         return Step{StepKind::Look, {}};
     }
     if (policy.pins.count(harness) != 0) return std::nullopt;   // PinHolds
+    if (!b->foreign.empty() && b->foreign == b->installed) {
+        // Its updater cannot update this install: its version is read on the timer, nothing more.
+        const bool due = requested || (policy.every_ms > 0 && (!b->last_check || now >= *b->last_check + policy.every_ms));
+        if (b->phase != Phase::Idle || !due) return std::nullopt;
+        b->last_check = now;
+        return Step{StepKind::Look, {}};
+    }
     if (b->phase == Phase::Waiting) {
-        if (!quiet) return std::nullopt;   // NeverCut
+        // NeverCut: no running turn's file changes. One updated beside its old version may begin while turns run.
+        if (!quiet && !u->beside) return std::nullopt;
         b->phase = Phase::Updating;
         b->from = b->installed;
         return Step{StepKind::Update, b->target};
@@ -387,6 +396,7 @@ Note Engine::checked(const std::string& harness, std::uint64_t now, const CheckR
     if (!r.installed.empty()) {
         b->installed = r.installed;
         if (!b->held.empty() && b->held != b->installed) b->held.clear();   // another version: other hands lifted it
+        if (!b->foreign.empty() && b->foreign != b->installed) b->foreign.clear();
     }
     if (b->phase != Phase::Checking) {
         b->check_note = r.ok ? note("looked", {{"version", b->installed}}) : note("look-failed").with_why(r.why);
@@ -461,6 +471,7 @@ Note Engine::updated(const std::string& harness, std::uint64_t now, const Result
             break;
         case Result::End::Failed:
             if (!r.from.empty()) b->installed = r.from;
+            if (r.why.kind == "foreign-install" && !r.from.empty()) b->foreign = r.from;
             b->outcome = Outcome::Failed;
             line = note("failed").with_why(r.why);
             break;
@@ -495,6 +506,7 @@ std::string Engine::text() const {
         if (b.phase == Phase::Updating || b.interrupted) out += "updating " + one_line(b.from) + "\n";
         if (b.updated_at) out += "updated " + std::to_string(*b.updated_at) + "\n";
         // v2's keys (v1.0.80 skips them).
+        if (!b.foreign.empty()) out += "foreign " + one_line(b.foreign) + "\n";
         if (!b.kept_unit.empty()) out += "kept-unit " + one_line(b.kept_unit) + "\n";
         if (!b.kept_program.empty()) out += "kept-program " + one_line(b.kept_program) + "\n";
         if (b.outcome != Outcome::None) out += "outcome " + std::string(outcome_name(b.outcome)) + "\n";
@@ -540,6 +552,7 @@ bool Engine::read(const std::string& text, Note* why) {
         else if (key == "held" && version) b->held = value;
         else if (key == "too-old" && version) b->too_old_seen = value;
         else if (key == "updating" && version) { b->from = value; b->interrupted = true; }
+        else if (key == "foreign" && version) b->foreign = value;
         else if (key == "kept-unit" && clean_path(value)) b->kept_unit = value;
         else if (key == "kept-program" && clean_path(value)) b->kept_program = value;
         else if (key == "updated" && read_ms(value, &ms)) b->updated_at = ms;
@@ -577,6 +590,8 @@ std::vector<Row> Engine::rows(const Policy& policy) const {
             row.state = note("by-hand");
         } else if (!b.held.empty() && b.held == b.installed) {
             row.state = note("held", {{"version", b.held}});
+        } else if (!b.foreign.empty() && b.foreign == b.installed) {
+            row.state = note("foreign", {{"harness", name}, {"version", b.foreign}, {"program", b.program}});
         } else if (policy.every_ms == 0) {
             row.state = note("off");
         } else if (b.stranded) {
@@ -682,6 +697,16 @@ Result update(const Updater& u, const std::string& program, const std::string& t
         return r;
     }
     const std::vector<Link> chain = ports.chain(program);
+    if (!u.installed_by.empty() &&
+        std::none_of(chain.begin(), chain.end(), [&](const Link& l) {
+            return l.path.find(u.installed_by) != std::string::npos ||
+                   resolved(l).find(u.installed_by) != std::string::npos;
+        })) {
+        // Its updater cannot update this install (it refuses, and would every day): nothing runs.
+        r.end = Result::End::Failed;
+        r.why = note("foreign-install", {{"harness", u.harness}, {"program", program}});
+        return r;
+    }
     const std::string unit = kept_unit(program, chain);
     std::vector<Ready> before;
     Note canary_why;

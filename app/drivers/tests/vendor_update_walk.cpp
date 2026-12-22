@@ -119,7 +119,10 @@ public:
         wantBack_ = seed % 4 == 3;
         wantStop_ = seed % 5 == 2 || fault_ == Fault::CrashPin;
         wantDead_ = seed % 7 == 4 || fault_ == Fault::NoBack;
-        codex_ = (seed / 2) % 2 == 1;
+        // A harness updated in place (Antigravity's shape) on seeds 2 mod 3, and always for the busy fault (one updated
+        // beside its old version may begin while turns run); else beside, Codex's shape on some seeds.
+        beside_ = seed % 3 != 2 && fault_ != Fault::Busy;
+        codex_ = beside_ && (seed / 2) % 2 == 1;
         harness_ = canCheck_ ? "claude" : "grok";
         Updater u;
         u.harness = harness_;
@@ -131,6 +134,7 @@ public:
             u.install = {"{program}", "update"};
         }
         if (ceiling_ > 0) u.ceiling = ver(ceiling_);
+        u.beside = beside_;
         table_ = {u};
         engine_ = Engine(table_);
         policy_.every_ms = fault_ == Fault::Rate ? 1 : kInterval * kTick;
@@ -177,7 +181,8 @@ public:
             << "TraceMaxVersion == " << kMaxVersion << "\nTraceInitial == 1\nTraceBreaks == " << setText(kBreaks)
             << "\nTraceCeiling == " << ceiling_ << "\nTraceInterval == " << kInterval << "\nTraceMaxTime == "
             << kMaxTime << "\nTraceAIs == {\"a1\", \"a2\"}\nTraceCanCheck == " << (canCheck_ ? "TRUE" : "FALSE")
-            << "\nTracePersonPin == " << (personPin_ ? "TRUE" : "FALSE") << "\nTraceMaxCrashes == 1\nTrace == <<\n";
+            << "\nTracePersonPin == " << (personPin_ ? "TRUE" : "FALSE") << "\nTraceMaxCrashes == 1\nTraceBeside == "
+            << (beside_ ? "TRUE" : "FALSE") << "\nTrace == <<\n";
         for (std::size_t i = 0; i < trace_.size(); ++i) out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
         out << ">>\n====\n";
         if (!out) fail("cannot write " + path);
@@ -188,6 +193,10 @@ private:
     std::string unitOf(int v) const { return codex_ ? "/h/releases/" + ver(v) : "/h/versions/" + ver(v); }
     std::string flipped() const { return codex_ ? "/h/current" : kProgram; }
     void place(int v) {
+        if (!beside_) {
+            files_[kProgram] = v;   // replaced in place
+            return;
+        }
         if (codex_) {
             links_[kProgram] = "/h/current/bin/h";
             files_[unitOf(v) + "/bin/h"] = v;
@@ -197,7 +206,10 @@ private:
         }
         links_[flipped()] = unitOf(v);
     }
-    void breakLink() { links_[flipped()] = codex_ ? "/h/releases/broken" : "/h/versions/broken"; }
+    void breakLink() {
+        if (!beside_) files_.erase(kProgram);
+        else links_[flipped()] = codex_ ? "/h/releases/broken" : "/h/versions/broken";
+    }
     std::string end(const std::string& path) const {
         std::string out;
         chainIn(links_, path, &out);
@@ -362,6 +374,9 @@ private:
     void startOrEnd() {
         const std::string& a = kAIs[std::uniform_int_distribution<std::size_t>(0, kAIs.size() - 1)(rng_)];
         if (turns_[a] == 0) {
+            // A start during an in-place install is held (its file is being replaced).
+            const Book* held = engine_.book(harness_);
+            if (!beside_ && held != nullptr && held->phase == Phase::Updating && !held->interrupted) return;
             // The start runs the program, pinned while a step runs and after a stop in the middle of one.
             const auto pin = pins_.find(kProgram);
             const int v = versionAt(pin == pins_.end() ? kProgram : pin->second);
@@ -442,7 +457,8 @@ private:
             }
             case StepKind::Update:
             case StepKind::Recover:
-                if (!quiet()) cut_ = true;
+                // One updated beside its old version may begin while turns run (their files are not touched).
+                if (!quiet() && (!beside_ || s->kind == StepKind::Recover)) cut_ = true;
                 if (s->kind == StepKind::Update) {
                     Ports q = ports();
                     const Kept k = kept_paths(kProgram, b.from, kKeep, q);
@@ -550,6 +566,7 @@ private:
     Policy policy_;
     int now_ = 0;
     int latest_ = 1;
+    bool beside_ = true;             // its updater installs beside the old version (else in place)
     bool codex_ = false;             // the install has Codex's shape
     std::map<std::string, std::string> links_;
     std::map<std::string, int> files_;

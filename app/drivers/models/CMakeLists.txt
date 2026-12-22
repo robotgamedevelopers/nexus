@@ -85,13 +85,14 @@ endforeach()
 
 # Keeping each vendor CLI up to date (app/drivers/vendor_update.h), v1.0.80's HarnessUpdate.tla extended with the first
 # look, an install that leaves no version, and a stop in the middle of a step.
-foreach(cfg VendorUpdate VendorUpdateCeiling VendorUpdateLatest VendorUpdatePinned)
+foreach(cfg VendorUpdate VendorUpdateCeiling VendorUpdateLatest VendorUpdatePinned VendorUpdateInPlace)
     string(TOLOWER ${cfg} lower)
     app_drivers_tlc(app_drivers_tlc_${lower} VendorUpdate ${cfg}.cfg pass)
 endforeach()
 # Reversed witnesses: each planted fault must be refused by the invariant it breaks.
 foreach(pair Busy:NeverCut Keep:NoBreakerKept NoBack:AlwaysAVersion Retry:BrokenOnce RetryLatest:BrokenOnce
-             Rate:NotEarly NoPin:TurnsOnGood CrashPin:TurnsOnGood Ceiling:UnderCeiling)
+             Rate:NotEarly NoPin:TurnsOnGood CrashPin:TurnsOnGood Ceiling:UnderCeiling
+             InPlaceBusy:TurnsKeepTheirFile)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 fault)
     list(GET parts 1 invariant)

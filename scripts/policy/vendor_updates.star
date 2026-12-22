@@ -66,6 +66,9 @@ def _one(f, inner, back):
             return "no AI on " + g("harness") + " was reported before the update, so nothing was installed"
         return ("no AI on " + g("harness") + " was ready before the update, so nothing was installed: " + g("ai") +
                 ": " + g("reason"))
+    if k == "foreign-install":
+        return (g("program") + " is not an install " + g("harness") + "'s own updater can update, so nothing was run; " +
+                "update it the way it was installed")
     if k == "printed-no-version":
         return "`" + g("program") + " --version` printed no version"
     if k == "check-printed-no-version":
@@ -149,6 +152,9 @@ def _one(f, inner, back):
         return "held on " + g("version") + " after a refusal; update by hand"
     if k == "off":
         return "automatic updates off in the policy"
+    if k == "foreign":
+        return ("on " + g("version") + ", at " + g("program") + ", which its own updater cannot update; reports its " +
+                "version; update it the way it was installed")
     if k == "stranded":
         said = ("stopped in the middle of an update from " + g("from") + " on " + g("book_program") +
                 "; nothing goes back and no start is pinned to its copy")
@@ -251,6 +257,10 @@ def test_vendor_updates_policy():
                     "why.reason": "not signed in"},
          "harness claude: the update failed, nothing changed: no AI on claude was ready before the update, so " +
          "nothing was installed: ai1: not signed in"),
+        ("codex", {"kind": "failed", "why": "foreign-install", "why.harness": "codex",
+                   "why.program": "/srv/harness-binaries/codex"},
+         "harness codex: the update failed, nothing changed: /srv/harness-binaries/codex is not an install codex's own " +
+         "updater can update, so nothing was run; update it the way it was installed"),
         ("muse", {"kind": "look-failed", "why": "printed-no-version", "why.program": "/h/bin/muse"},
          "harness muse: looked: its version could not be read: `/h/bin/muse --version` printed no version"),
     ]
@@ -267,6 +277,9 @@ def test_vendor_updates_policy():
         ({"kind": "going-back", "from": "1.0.92"}, "going back to 1.0.92 after a stop in the middle of an update"),
         ({"kind": "phase", "phase": "waiting", "target": "2.1.333"}, "waiting to install 2.1.333"),
         ({"kind": "phase", "phase": "idle"}, "idle"),
+        ({"kind": "foreign", "harness": "codex", "version": "0.153.4", "program": "/srv/harness-binaries/codex"},
+         "on 0.153.4, at /srv/harness-binaries/codex, which its own updater cannot update; reports its version; " +
+         "update it the way it was installed"),
         ({"kind": "stranded", "harness": "codex", "from": "0.153.4", "book_program": "/h/a/codex"},
          "stopped in the middle of an update from 0.153.4 on /h/a/codex; nothing goes back and no start is pinned " +
          "to its copy; check it by hand"),

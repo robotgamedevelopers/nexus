@@ -4,9 +4,13 @@
 //
 // For each harness an AI uses, the server checks for a newer version at most once per the policy's interval (a day by
 // default; 0: never on a timer), and once more when an AI's start is refused for a version too old, once per version
-// installed. It installs only at a safe moment: no turn open and no background work on any AI of that harness, and
-// while it does, every start of that harness runs the version before (the program pinned to its real file), never the
-// version being tried. After the install it runs every AI's no-provider check (the canary) on the new version; an AI
+// installed. It installs only at a safe moment, and while it does, every start of that harness runs the version
+// before (the program pinned to its file), never the version being tried. A safe moment, as v1.0.80: no turn open and
+// no background work on any AI of that harness. v2 adds one (2026-12-22: v1 waited from 08:30 on a fleet never idle):
+// a harness whose updater puts the new version beside the old one and switches a link (Updater::beside: Claude Code,
+// Codex, Grok) installs while turns run. A running turn keeps the file it started on (the old version is not
+// touched), new starts stay on the old version during the trial, and move once the readiness checks pass. A harness
+// updated in place (Antigravity) still waits for no turn, and its starts are held while it installs. After the install it runs every AI's no-provider check (the canary) on the new version; an AI
 // that was ready and is not, or a program that answers no version at all, sends the harness back to the version before
 // (its links flipped back, or the copy kept put back), and the version is refused and never installed again. Nothing
 // past a ceiling a driver declares is installed, and a harness the person pins is never updated. After a stop in the
@@ -67,6 +71,12 @@ struct Updater {
     std::string check_after;            // the check's output is read from just after this text (empty: from its start)
     std::vector<std::string> install;   // installs; with {version} that one, else its newest; empty: by hand only
     std::string ceiling;                // the newest version the harness's driver works with; empty: none declared
+    // Its updater writes the new version beside the old one and switches a link: the old file is left as it is, so the
+    // install may run while turns run on it. False: it replaces the file in place.
+    bool beside = false;
+    // The install the updater can update: a link of the program's chain must pass through this (Codex's standalone
+    // install). Empty: any. Another install (a copy placed by hand) is never handed to it: it is updated by hand.
+    std::string installed_by;
     bool automatic() const { return !install.empty(); }
     bool can_check() const { return !check.empty(); }
     bool named() const;                 // install names {version}
@@ -115,6 +125,9 @@ struct Book {
     // Read back mid-step for another program than its sessions now run: nothing goes back and no start is pinned to
     // the copy (said loudly by use()), until its sessions run the book's program again.
     bool stranded = false;
+    // Its updater cannot update this install (Updater::installed_by): the version it was found on. While installed,
+    // its version is read, nothing installed; another version (other hands) lifts it.
+    std::string foreign;
     Outcome outcome = Outcome::None;
     Note check_note;                    // what the last check or look said
     Note update_note;                   // the last update, refusal or failure
