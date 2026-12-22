@@ -215,6 +215,13 @@ private:
     Harness harness_;
     std::string vendor_sid_;
     bool codex_thread_bound_ = false;
+    // Row 2.3: the request that opened this process's session (ACP session/new or session/load, Muse session/start)
+    // until it is answered, and the id it loaded ("" for a new one). encode_session_open records them; its answer
+    // binds the session id (an ACP load answers with none: the id loaded is the session's, as v1 backends.py:2256);
+    // and while an ACP load is unanswered, what the harness sends is the conversation's replay and is dropped (v1
+    // backends.py:2195-2202). Codex's open is answered to the driver manager (advance_codex_boot), so it is not kept.
+    mutable std::uint64_t open_req_id_ = 0;
+    mutable std::string open_loaded_id_;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
