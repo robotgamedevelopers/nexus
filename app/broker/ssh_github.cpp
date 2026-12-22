@@ -1,5 +1,6 @@
 // nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "app/broker/ssh_login.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
 #include "app/broker/registry_tool.h"
@@ -649,6 +650,15 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     static const std::set<std::string_view> allowed = {"action", "host", "command", "job", "timeoutSeconds", "path", "remote"};
     static const std::set<std::string_view> spoof = {"ai", "user", "login", "key", "identity", "identity_file",
                                                      "ssh_auth_sock", "as", "from"};
+    // action login: the caller's own forced-command deploy logins, a separate path (app/broker/ssh_login.h).
+    if (const JsonValue* av = args.is_object() ? args.find("action") : nullptr; av && av->is_string() &&
+                                                                                av->string_val == "login") {
+        return handle_ssh_login(caller, args, policy, dir, runner);
+    }
+    if (args.is_object() && args.find("login") != nullptr) {
+        return make_refusal("", "", "ssh", caller.access_domain(), {},
+                            "login is for action login only: run, wait, copy_to and copy_from reach fleet machines.");
+    }
     std::string why;
     if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("", "", "ssh", caller.access_domain(), {}, why);
     std::string action, host, command, job, path, remote;

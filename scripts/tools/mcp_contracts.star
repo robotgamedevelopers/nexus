@@ -37,10 +37,11 @@ MCP_TOOL_SCHEMAS = {
     "nexus_ssh": {
         "required": ["action", "host"],
         "props": {
-            "action": {"type": "string", "enum": ["run", "wait", "copy_to", "copy_from"]},
+            "action": {"type": "string", "enum": ["run", "wait", "copy_to", "copy_from", "login"]},
             "host": {"type": "string", "min_len": 1, "max_len": 128},
             "command": {"type": "string", "min_len": 1, "max_len": 65536},
             "job": {"type": "string", "min_len": 1, "max_len": 128},
+            "login": {"type": "string", "min_len": 1, "max_len": 32},
             "timeoutSeconds": {"type": "int", "min": 1, "max": 7200},
             "path": {"type": "string", "min_len": 1, "max_len": 1024},
             "remote": {"type": "string", "min_len": 1, "max_len": 1024},

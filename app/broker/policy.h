@@ -33,6 +33,19 @@ struct SshHostEntry {
     AccessDomain domain = AccessDomain::robotgamedevelopers;
 };
 
+// One deploy login (nexus_ssh action login; v1.0.80 docs/policy.md "Deploy logins"): an entry of the server profile's
+// config.json ssh_logins, read by parse_ssh_logins (app/broker/ssh_login.h). The key and known_hosts are never an
+// entry's: both derive from the calling AI's name and the server login's home alone (ssh_login_files).
+struct SshLoginEntry {
+    std::string name;      // what the AI calls the login's host
+    std::string host;      // the machine's ssh name, connected to as it is
+    std::string host_key;  // the name its host key is pinned under in known_hosts
+    std::string user;      // the forced-command deploy login there
+    int port = 22;
+    bool enabled = false;
+    std::vector<std::string> ais;  // the AIs that may use it
+};
+
 struct BskyAccountEntry {
     std::string handle;
     std::string pds_url = "https://bsky.social";
@@ -79,6 +92,14 @@ struct BrokerDirectory {
     std::string config_sidecar;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
+    // Deploy logins (nexus_ssh action login): the closed list from configuration, never from a call. A caller uses
+    // only the enabled entries that list it (own_ssh_logins).
+    std::vector<SshLoginEntry> ssh_logins;
+    // The server login's home, which holds each AI's deploy key (.ssh/nexus-git-mas/<ai>) and the pinned known_hosts.
+    // Empty: the home the kernel names for this process's uid, never HOME.
+    std::string ssh_login_home;
+    // Whether a host is this machine (a deploy login is always another machine's). Empty: ssh_login_reaches_here.
+    std::function<bool(const std::string&)> ssh_login_host_is_here;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
     std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;

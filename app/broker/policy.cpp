@@ -1559,6 +1559,11 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             dec.reason = "SEC REFUSED: unknown nexus_secrets action '" + query.action + "'";
             return dec;
         }
+    } else if (query.tool == "nexus_ssh" && query.action == "login") {
+        // A deploy login is no fleet machine and takes no vault key: its route, owner and key files are checked by
+        // handle_ssh_login (app/broker/ssh_login.h) against the configured list, for the caller this connection is.
+        dec.capability = "ssh.login";
+        dec.allowed = true;
     } else if (query.tool == "nexus_ssh") {
         dec.capability = "ssh." + query.action;
         std::string why;
