@@ -119,7 +119,7 @@ own_no_previous = [
 
 doc = {
     "tool": "nexus_cairn",
-    "source": "main 01058c7a5 (release 1.0.73)",
+    "source": "release v1.0.80 (6f6b54693); lines cited at main 01058c7a5 (release 1.0.73)",
     # Applied to v1's answer and v2's alike before they are compared: a timing and a wall-clock stamp, and (per call)
     # a size that holds the stamp. Everything else is compared byte for byte.
     "normalise": [[r"build=[^ \n]+", "build=<t>"], [r"stamp=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z", "stamp=<t>"]],

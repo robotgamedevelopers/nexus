@@ -1,8 +1,8 @@
 #!/bin/sh
-# Prove cases.json is v1's behaviour: run it through main's own nexus-reserve (tools/reserve at 01058c7a) with a fake
+# Prove cases.json is v1's behaviour: run it through main's own nexus-reserve (tools/reserve, as at v1.0.80) with a fake
 # clock. Linux bench only (the run cases need the packaged wall's Landlock check; a stand-in nexus-sandbox answers it
 # and runs the command unconfined, which is fine for the fixture's printf commands). Usage:
-#   verify.sh <checkout at or after main 01058c7a> [scratch dir]
+#   verify.sh <checkout of v1.0.80> [scratch dir]
 set -eu
 src=$(cd "$1" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)

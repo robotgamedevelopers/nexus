@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes expected.json from v1's own helper: python3 -I gen_expected.py <nexus-cairn built from main 01058c7a5>.
+"""Writes expected.json from v1's own helper: python3 -I gen_expected.py <nexus-cairn built from release v1.0.80>.
 
 Each call goes to the helper as v1's drivers send it (drivers/rpc/nexus_rpc/tool_helper.py call, and
 drivers/claude/src/tool-helper.ts callHelperWith): the arguments as compact JSON on stdin, argv
