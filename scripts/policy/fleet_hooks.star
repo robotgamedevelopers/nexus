@@ -19,7 +19,9 @@ def decide_fleet_play(context):
 def decide_fleet_secrets(context):
     # nexus_fleet secrets is secrets.exec. is_child is the connection, not the request.
     secrets = context.get("secrets", [])
-    if type(secrets) != "list" or len(secrets) == 0:
+    if type(secrets) != "list":
+        return {"allowed": False, "reason": "FLEET REFUSED: secrets must be a list"}
+    if len(secrets) == 0:
         return {"allowed": True, "capability": "fleet.read"}
     is_admin = bool(context.get("is_admin", False))
     is_child = bool(context.get("is_child", False))
@@ -67,3 +69,5 @@ def test_fleet_hooks_policy():
         fail("non-child admin fleet secrets must allow")
     if not decide_fleet_secrets({"secrets": [], "is_admin": True, "is_child": True})["allowed"]:
         fail("empty secrets list is not secrets.exec")
+    if decide_fleet_secrets({"secrets": "X", "is_admin": True, "is_child": False})["allowed"]:
+        fail("non-list secrets must refuse")

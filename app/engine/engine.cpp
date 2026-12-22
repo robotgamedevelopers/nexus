@@ -3720,8 +3720,9 @@ AsyncConnectionTag UnifiedServerEngine::ensure_async_connection(std::uint64_t co
     const bool already = jobs && jobs->active_generation(connection_id) != 0;
     const AsyncConnectionTag tag =
         jobs ? jobs->ensure_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
-    // L6 and SSP reach this for a connection they did not open as a child. No child dials those
-    // channels, so a fresh id is the owner. An id already accepted as a child keeps that flag.
+    // A fresh id here is the owner window (L6 or SSP). Those calls run as the owner, and the
+    // owner is not an admin seat, so the secrets gates refuse there anyway. An id already
+    // accepted as a child keeps that flag.
     if (!already) {
         std::lock_guard<std::mutex> lock(async_conn_child_mu_);
         async_conn_child_[connection_id] = false;
@@ -3732,7 +3733,9 @@ AsyncConnectionTag UnifiedServerEngine::ensure_async_connection(std::uint64_t co
 bool UnifiedServerEngine::async_connection_is_child(std::uint64_t connection_id) const {
     std::lock_guard<std::mutex> lock(async_conn_child_mu_);
     const auto it = async_conn_child_.find(connection_id);
-    return it != async_conn_child_.end() && it->second;
+    if (it != async_conn_child_.end()) return it->second;
+    // Fail closed: a seat-range id with no accept record is a child.
+    return connection_id >= SeatEndpointManager::kSeatConnIdBase;
 }
 
 void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id) {
@@ -5676,7 +5679,7 @@ public:
         }
         if (ch.op == core::interface::ChannelOp::open) {
             if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
-                // The owner's window channel. No child dials it. A child uses its seat endpoint.
+                // Runs as the owner. The owner is not an admin seat, so the secrets gates refuse here anyway.
                 (void)eng_.open_async_connection(ch.id, false);
             }
             return Status{};
@@ -6395,7 +6398,7 @@ int run_ssp_server_loop(
                             const std::string line = buf.substr(0, nl);
                             buf.erase(0, nl + 1);
                             if (!line.empty()) {
-                                // SSP serves the owner. No child dials this listener.
+                                // Runs as the owner. The owner is not an admin seat, so the secrets gates refuse here anyway.
                                 const auto tag = engine.ensure_async_connection(cid);
                                 std::string resp = engine.handle_rpc_async(
                                     engine.transport_caller(), line, tag,

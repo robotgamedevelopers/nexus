@@ -279,7 +279,7 @@ public:
     AsyncJobCoordinator& async_jobs() noexcept { return *async_jobs_; }
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
     // child is the acceptor's flag. A seat endpoint passes its own is_child.
-    // L6 and SSP pass false: no child dials those channels. Never taken from RPC JSON.
+    // Never taken from RPC JSON.
     AsyncConnectionTag open_async_connection(std::uint64_t connection_id, bool child = false);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
     void on_async_connection_closed(std::uint64_t connection_id);
