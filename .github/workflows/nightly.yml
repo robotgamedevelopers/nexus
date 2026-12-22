@@ -7,10 +7,16 @@
 # ctest TIMEOUT on a model check). .github/nightly-no-limit-check.sh refuses a change that breaks any of these; ci.yml
 # runs it on every pull request.
 name: nightly
+run-name: ${{ inputs.nexus_nightly && format('nexus-nightly {0}', inputs.nexus_nightly) || 'nightly' }}
 
+# Dispatched only. No `schedule:`: GitHub delivered this workflow's schedule event 6 to 16 hours late, and the runners'
+# job-started hook (nova-ci-rules, nightly-deadline) refuses a nightly outside 01:00-07:00 America/New_York, so every
+# scheduled run was a refused red run in the afternoon, and one that ever arrived on time would be a second nightly.
+# The nexus server's nightly dispatcher starts the night's run inside that window, with `nexus_nightly` set to its
+# marker (<the window's 01:00 in Unix seconds>-<attempt>-<16 hex>). The hook reads that input: with a valid marker the
+# run is the night's nightly, every job is held to 07:00 Eastern by its watchdog, and the jobs marked by hand only
+# below are left out, as the schedule left them out; without one it is a run by hand.
 on:
-  schedule:
-    - cron: "17 9 * * *"
   # By hand: every job, or only the jobs `only` names (space-separated job ids), to prove a fix to one job without
   # starting the whole nightly: gh workflow run nightly.yml --ref main -f only=python-native
   workflow_dispatch:
@@ -19,16 +25,19 @@ on:
         description: the job ids to run, space-separated (empty runs every job)
         type: string
         default: ""
+      nexus_nightly:
+        description: the nightly dispatcher's marker (empty for a run by hand)
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
-# The scheduled run has a group that nothing else enters, so no dispatch can displace or cancel it. A GitHub group holds
-# one waiting run and a newer one cancels it, so each dispatch has a group of its own (its run id): it never replaces
-# another. What bounds the load is the nightly runners themselves: each runs one job at a time, so runs that overlap
+# A GitHub group holds one waiting run and a newer one cancels it, so each run has a group of its own (its run id): it
+# never replaces another. What bounds the load is the nightly runners themselves: each runs one job at a time, so runs that overlap
 # queue job by job on them, and each job keeps its runner's own build directory.
 concurrency:
-  group: ${{ github.event_name == 'schedule' && 'nightly-schedule' || format('nightly-{0}-{1}', github.event_name, github.run_id) }}
+  group: ${{ format('nightly-{0}-{1}', github.event_name, github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -170,7 +179,7 @@ jobs:
 
   # nexus 2's core (core/ on the v2 branch): its TLA+ checks (core/models: each model, its reversed witnesses, and the
   # code's trace checks with their reversed trace witnesses), which no pull request runs (Glenn, 2026-12-04: "There is
-  # no need to run TLC in each PR. We run them nightly only."). A schedule fires only from the default branch, so this
+  # no need to run TLC in each PR. We run them nightly only."). The nightly is dispatched on main, so this
   # job lives here and checks out v2. NEXUS_TLC_UNCAPPED=ON takes the checks' ctest TIMEOUT off (core/models).
   core-models-v2:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' core-models-v2 '))
@@ -211,47 +220,6 @@ jobs:
           share=$(sh .github/job-cores.sh)
           NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$RUNNER_TEMP/core-models" -L '^model$' \
             -j "$(( share > 2 ? share / 2 : 1 ))" --output-on-failure
-
-  # nexus 2's own nightly, on this schedule. A schedule fires only from the default branch (main), and v2's nightly jobs
-  # (v2-models: every v2 TLA+ check with its witnesses and trace walks; v2-nightly-tier and v2-nightly-windows: the tests
-  # labelled nightly; v2-carries-main) are defined in the v2 branch's nightly.yml, so until v2 is the default branch they
-  # ran only when someone dispatched them: none ran from 2026-12-10 to 2026-12-22. This job dispatches v2's nightly.yml
-  # on v2 with `only` naming every job of that file whose id starts with v2- (read from v2's head at dispatch), so v2's
-  # file stays the one definition of what its nightly runs, built from v2's head with v2's own steps. A workflow_dispatch
-  # made with the job's GITHUB_TOKEN starts a run (the event GitHub lets that token start), given actions: write.
-  # Its own id does not start with v2-, so the run it starts (which carries this file once v2 merges main) never names it
-  # and never dispatches again. Once a night: on the schedule, and only on main (once v2 is the default branch, its own
-  # schedule runs its nightly and this job does nothing there); a by-hand run starts it only when `only` names it
-  # (gh workflow run nightly.yml --ref main -f only=dispatch-v2-nightly), so a by-hand run of the whole nightly does not
-  # add a second v2 run. v2's jobs run on the nexus-pr runners (the nexus-nightly group admits only nightly.yml on main), never
-  # on the nexus-nightly runners main's jobs here hold, so neither queues behind the other. The dispatched run is a run
-  # of its own, on v2: its jobs' verdicts (passed, failed, or cancelled at a job's 7200 minutes, which is a time limit
-  # and not a failure) are read there; this job says only whether GitHub accepted the dispatch, and links the run.
-  dispatch-v2-nightly:
-    if: (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || contains(format(' {0} ', inputs.only), ' dispatch-v2-nightly ')
-    runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 7200
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - name: Dispatch v2's nightly.yml on v2, its v2 jobs only
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
-          head=(-H "Authorization: Bearer $GH_TOKEN" -H "X-GitHub-Api-Version: 2022-11-28")
-          file=$(curl -fsS "${head[@]}" -H "Accept: application/vnd.github.raw" "$api/contents/.github/workflows/nightly.yml?ref=v2")
-          only=$(printf '%s\n' "$file" | sed -n 's/^  \(v2-[A-Za-z0-9_-]*\):[[:space:]]*$/\1/p' | tr '\n' ' ' | sed 's/ *$//')
-          [ -n "$only" ] || { echo "::error::the v2 branch's nightly.yml has no job whose id starts with v2-: nothing to dispatch"; exit 1; }
-          body=$(python3 -I -c 'import json, sys; print(json.dumps({"ref": "v2", "inputs": {"only": sys.argv[1]}, "return_run_details": True}))' "$only")
-          # No retry: a dispatch GitHub took but whose reply was lost would start a second run.
-          reply=$(curl -fsS -X POST "${head[@]}" -H "Accept: application/vnd.github+json" "$api/actions/workflows/nightly.yml/dispatches" -d "$body")
-          url=$(printf '%s' "$reply" | python3 -I -c 'import json, sys; t = sys.stdin.read().strip(); print(json.loads(t).get("html_url", "") if t else "")')
-          echo "dispatched nightly.yml on v2 with only=\"$only\": ${url:-GitHub returned no run link; see the runs of nightly.yml on v2}"
-          echo "v2's nightly: ${url:-$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/nightly.yml?query=branch%3Av2} (only: $only)" >> "$GITHUB_STEP_SUMMARY"
 
   # The tab label's trace checks (TabLabelTrace.tla), whose walk needs the window's logic: on macOS, as the model job
   # ran them before it moved to Linux.
@@ -332,7 +300,7 @@ jobs:
   # job in this file (watch-speech, wsl2-*, windows-*, claude-driver-wall-wsl2, tailscale-windows) runs by
   # hand only (workflow_dispatch) until Nexus is feature complete on macOS (docs/ci-tiers.md "Parked platforms").
   watch-speech:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' watch-speech '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' watch-speech '))
     runs-on: [self-hosted, nexus-nightly, macOS, ARM64, xcode]
     timeout-minutes: 7200
     steps:
@@ -362,7 +330,7 @@ jobs:
   # and socat), all but the window. The first step refuses to run anywhere but WSL2.
   # Caches as ci.yml's build-linux's, under ~/.cache/nexus-ci inside the distro.
   wsl2-functional:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-functional '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-functional '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
     env:
@@ -448,7 +416,7 @@ jobs:
   # The Claude driver's token wall inside captain's WSL2 (claude-driver-wall-linux below runs it on the fleet's Ubuntu
   # benches).
   claude-driver-wall-wsl2:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-wsl2 '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' claude-driver-wall-wsl2 '))
     strategy:
       fail-fast: false
       matrix:
@@ -560,7 +528,7 @@ jobs:
   # (captain's Windows side) as windows.yml's windows job builds them (.github/actions/windows-build, the runner's own build
   # directory; no limit here).
   windows-wsl2-test:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-wsl2-test '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-wsl2-test '))
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 7200
     defaults:
@@ -596,7 +564,7 @@ jobs:
   # WSL2 runners, through WSL interop, which starts it on Windows as the user whose WSL2 distribution that is. It cannot
   # run in the windows job: those runners run as NETWORK SERVICE, which has no WSL2 distribution.
   wsl2-terminal:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-terminal '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-terminal '))
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
@@ -634,7 +602,7 @@ jobs:
   # under /tmp (--local, no ssh) and keeps mosh's session to it; the test ensures ada's session, sends a prompt and
   # reads it and ada's reply back from the server's state, then queues six and finds each once.
   wsl2-link:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-link '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' wsl2-link '))
     needs: windows-wsl2-test
     runs-on: [self-hosted, nexus-nightly, Linux, X64, wsl2]
     timeout-minutes: 7200
@@ -733,7 +701,7 @@ jobs:
   # The Tailscale shim on Windows (tailscale-windows.yml), with no time limit, on captain's Windows runners: no
   # per-commit workflow calls it (docs/tailscale.md), so it runs here, in the runner's own key directory.
   tailscale-windows:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' tailscale-windows '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' tailscale-windows '))
     uses: ./.github/workflows/tailscale-windows.yml
     permissions:
       contents: read
@@ -1542,7 +1510,7 @@ jobs:
   # Windows, as windows.yml's windows job builds it, on a fleet Windows runner: the unit tests too slow for a pull request. The WSL2
   # terminal test needs a WSL2 distribution: wsl2-terminal runs it inside captain's.
   windows-nightly:
-    if: github.event_name == 'workflow_dispatch' && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-nightly '))
+    if: (!inputs.nexus_nightly) && (!inputs.only || contains(format(' {0} ', inputs.only), ' windows-nightly '))
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 7200
     defaults:
