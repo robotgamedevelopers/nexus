@@ -1467,6 +1467,72 @@ private:
     vault::Redactor& redactor_;
 };
 
+namespace {
+
+// Mints a random UUID (version 4) for a first start. Randomness comes from the platform
+// CSPRNG, the same source as the install link key.
+Status generate_server_guid(std::string& out) {
+    std::uint8_t bytes[16];
+    if (const Status gs = core::platform::random_bytes(bytes, sizeof(bytes)); !gs.ok()) return gs;
+    bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0f) | 0x40);
+    bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3f) | 0x80);
+    static constexpr char kHex[] = "0123456789abcdef";
+    out.clear();
+    out.reserve(36);
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) out.push_back('-');
+        out.push_back(kHex[bytes[i] >> 4]);
+        out.push_back(kHex[bytes[i] & 0x0f]);
+    }
+    return Status{};
+}
+
+// Resolves the effective server id for this open, before anything stamps records with it:
+// the stored id wins (later starts read it back), an explicit non-default EngineConfig id
+// seeds a fresh store, and anything else mints a fresh random id that init_home persists.
+// A store already holding the built-in default is refused: every install that never replaced
+// it shares that id, so opening would keep minting colliding global ids. A non-empty legacy
+// id is kept verbatim; replacing it belongs to the migration that carries the predecessor id.
+Status resolve_server_guid(store::Store& store, const EngineConfig& cfg, std::string& out,
+                           bool& persist_resolved_id) {
+    A2StoreBusBackend backend(store);
+    bus::KeyedSnapshot snap;
+    if (const auto ls = backend.load_keyed(snap); !ls.ok) {
+        return Status{Code::os, 0, "server guid: could not read the bus store: " + ls.message};
+    }
+    // Undecodable records are not this resolver's call: the bus load path stays the strict
+    // one and reports them itself, so a decode failure here just means "no stored id read"
+    // and never a reason to write a fresh id over the top of them.
+    bus::BusState existing;
+    bool decoded = false;
+    if (snap.has_meta && !snap.meta_bytes.empty()) {
+        decoded = bus::decode_meta(snap.meta_bytes, existing).ok;
+    } else if (snap.has_legacy && !snap.legacy_bytes.empty()) {
+        decoded = bus::decode_state(snap.legacy_bytes, existing).ok;
+    }
+    persist_resolved_id = decoded && existing.server_guid.empty();
+    if (existing.server_guid == kBuiltinDefaultServerGuid) {
+        return Status{Code::invalid, 0,
+                      "state store holds the built-in default server GUID " +
+                          std::string(kBuiltinDefaultServerGuid) +
+                          "; every install that never replaced it shares this id, so the engine "
+                          "refuses to open: delete the state directory to mint a fresh server id "
+                          "(no v2 installs are in use yet), or migrate the store to a real GUID "
+                          "first"};
+    }
+    if (!existing.server_guid.empty()) {
+        out = existing.server_guid;
+        return Status{};
+    }
+    if (!cfg.server_guid.empty() && cfg.server_guid != kBuiltinDefaultServerGuid) {
+        out = cfg.server_guid;
+        return Status{};
+    }
+    return generate_server_guid(out);
+}
+
+}  // namespace
+
 UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {
     if (cfg_.local_roster_window) {
         cfg_.allow_window_prompt = [this, extra = std::move(cfg_.allow_window_prompt)](
@@ -1538,6 +1604,9 @@ Status UnifiedServerEngine::open_components(
     if (!st_open.is_ok()) {
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
+    bool persist_server_guid = false;
+    if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_, persist_server_guid); !gs.ok())
+        return gs;
     for (const auto& [actor, grant] : cfg_.initial_grants) {
         if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
     }
@@ -1736,10 +1805,10 @@ Status UnifiedServerEngine::open_components(
     };
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
-            *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir,
+            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir,
             *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
         : drivers::DriverSessionManager::open(
-            *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
+            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
@@ -1790,7 +1859,15 @@ Status UnifiedServerEngine::open_components(
     bus::KeyedSnapshot existing_bus;
     (void)bus_backend_->load_keyed(existing_bus);
     if (!existing_bus.has_meta && !existing_bus.has_legacy) {
-        if (const auto bs = bus_->init_home(cfg_.server_guid); !bs.ok) {
+        if (const auto bs = bus_->init_home(server_guid_); !bs.ok) {
+            return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
+        }
+    } else if (persist_server_guid) {
+        // An existing home whose records predate a stored server id: persist the resolved id
+        // now, keeping the home's epoch, so later starts read back the same one.
+        const std::string epoch = bus_->snapshot().epoch;
+        if (const auto bs = bus_->init_home(server_guid_, epoch.empty() ? "0000000000000001" : epoch);
+            !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
     } else if (is_restart_recovery) {
