@@ -1,0 +1,74 @@
+// The Prax window (roadmap row 4.3): v1's window carried into v2, the engine's half.
+//
+// The game (scripts/views/*.star) decides what the window shows and how: it returns a kit tree, one node per Prax kit
+// call, with every word, size and colour in it, and a kit theme. This class declares that tree through Prax's kit each
+// frame and draws it into pixels. It holds no word, colour, size or choice of its own: change the Starlark or the
+// settings layer and the next frame shows it (docs/ui-customization.md).
+//
+// This header is plain C++17 with no Prax header, so the engine's C++17 code can hold a PraxWindow; Prax is behind the
+// pointer, in prax_window.cpp (C++20, as Prax's headers need).
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nexus::app::window_prax {
+
+// A frame's pixels: RGBA8, straight alpha, rows top down, `width_px` * 4 bytes a row.
+struct Pixels {
+    std::uint32_t width_px = 0;
+    std::uint32_t height_px = 0;
+    std::vector<std::uint8_t> rgba;
+};
+
+// Where the last frame laid out a node that the kit tree keyed, in logical px from the window's top left, and the
+// text it drew, if it is a label.
+struct NodeBox {
+    std::string key;
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+    std::string text;
+};
+
+class PraxWindow {
+public:
+    // A window drawn at `pixel_ratio` device pixels per logical px, headless: Prax lays out and draws on its memory
+    // device and CPU renderer, with the system's fonts.
+    explicit PraxWindow(float pixel_ratio);
+    ~PraxWindow();
+    PraxWindow(const PraxWindow&) = delete;
+    PraxWindow& operator=(const PraxWindow&) = delete;
+
+    // Whether Prax gave a font system, shaper, layout tree, UI context and kit.
+    bool ready() const noexcept;
+
+    // The kit's theme, as JSON from the game (window_tabs.star kit_theme): {"variant", "palette": {slot: "#rrggbb[aa]"},
+    // "types": {role: {"size", "line_height", "weight", "mono", "italic", "letter_spacing"}}, "ui_family",
+    // "mono_family"}. A theme that does not parse leaves the one in force and says why.
+    bool set_theme(std::string_view theme_json, std::string& error);
+
+    // One frame of the kit tree `view_json` (window_tabs.star tab_view) at `width` x `height` logical px, at `time_s`
+    // seconds of the window's clock. A tree that does not parse draws nothing new and says why.
+    bool frame(std::string_view view_json, double time_s, float width, float height, std::string& error);
+
+    // The last frame's pixels, at its size times the pixel ratio.
+    bool render(Pixels& out, std::string& error);
+
+    // The box of the node keyed `key` in the last frame, if it drew one.
+    std::optional<NodeBox> box(std::string_view key) const;
+
+    // Every keyed node of the last frame, in the order the tree declared them.
+    std::vector<NodeBox> boxes() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace nexus::app::window_prax

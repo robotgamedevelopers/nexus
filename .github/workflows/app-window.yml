@@ -1,7 +1,7 @@
 # Engine Layer A11 (app/window): fast (< 2m) multi-OS CI across Linux, macOS, and Windows on fleet self-hosted runners.
 # Runs no TLC model checks per #966 (models run in nightly); builds nexus_app_window + app_window_probe with
 # -Wall -Wextra -Wpedantic -Wswitch-enum -Werror (/W4 /w44061 /w44062 /WX), checks build_unit_app_window_inputs
-# (zero Node/TS/Python/Prax), and runs app_window_tests + 240Hz zero-allocation app_window_bench_test.
+# (zero Node/TS/Python), and runs app_window_tests + 240Hz zero-allocation app_window_bench_test.
 
 name: app-window
 
