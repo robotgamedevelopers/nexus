@@ -9,6 +9,8 @@
 //   {work:ai}  that AI's work directory (board_surface.h)
 //   {winner}   in a race step, the one taker that won
 // No real network or sockets; the server's own clock is never compared, only the shape of what it prints.
+// overrides.json beside cases.json names v2's deliberate differences (common/overrides.h); a step whose answer is
+// "Posted {X} ..." with {X} not yet bound binds {X}, as a recorded "bind" does.
 //
 // Usage: board_parity_test [cases.json] (default: NEXUS_BOARD_CASES, set by CMakeLists.txt).
 #include <algorithm>
@@ -30,6 +32,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "../common/overrides.h"
 #include "app/broker/json.h"
 #include "board_surface.h"
 
@@ -228,7 +231,19 @@ bool call_step(const JsonValue& st, Scope& sc, const std::string& bind_prefix, s
     if (!substitute_json(args, sc, missing)) return why = "unbound " + missing + " (an earlier step failed)", false;
     const std::string as = str(st, "as");
     const Reply r = sc.surface->bus_status(as, dump_json(args));
-    const std::string bind = str(st, "bind");
+    std::string bind = str(st, "bind");
+    if (bind.empty()) {
+        // An override's answer may be an accepted post where v1 refused: its {X} is bound here.
+        const std::string text = str(st, "text");
+        const std::string head = bind_prefix + "{";
+        const std::size_t close = text.find('}', head.size());
+        if (text.compare(0, head.size(), head) == 0 && close != std::string::npos) {
+            const std::string tok = text.substr(head.size(), close - head.size());
+            if (!tok.empty() && tok != "T" && tok != "winner" && sc.binds.count(tok) == 0 &&
+                std::all_of(tok.begin(), tok.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)); }))
+                bind = tok;
+        }
+    }
     Scope expected = sc;
     if (!bind.empty()) {
         if (!r.rpc_ok || r.is_error || r.text.compare(0, bind_prefix.size(), bind_prefix) != 0)
@@ -370,6 +385,16 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "board parity: %s is not the cases file: %s\n", path.c_str(), why.c_str());
         return 2;
     }
+    int named = 0;
+    {
+        std::string err;
+        JsonValue* scenarios = cases.mutable_find("scenarios");
+        if (scenarios == nullptr || !nexus::v1_parity::apply_case_overrides(
+                *scenarios, fs::path(path).parent_path() / "overrides.json", "v1-parity board", err, named)) {
+            std::fprintf(stderr, "board parity: %s\n", scenarios == nullptr ? "no scenarios" : err.c_str());
+            return 2;
+        }
+    }
     std::vector<std::string> ais;
     for (const JsonValue& a : cases.find("ais")->array_val) ais.push_back(a.string_val);
     std::string bind_prefix = "Posted ";   // cases.json bindPattern: ^Posted (nb-[^ ]+) on
@@ -436,8 +461,8 @@ int main(int argc, char** argv) {
     for (const auto& kv : by_scenario)
         std::printf("  %-32s %4d / %-4d %s\n", kv.first.c_str(), kv.second.pass, kv.second.pass + kv.second.fail,
                     kv.second.fail == 0 ? "PASS" : "FAIL");
-    std::printf("board v1 parity: %d of %d checks pass; %s\n", total.pass, total.pass + total.fail,
-                total.fail == 0 && total.pass > 0 ? "PASS" : "FAIL");
+    std::printf("board v1 parity: %d of %d checks pass, %d named differences; %s\n", total.pass,
+                total.pass + total.fail, named, total.fail == 0 && total.pass > 0 ? "PASS" : "FAIL");
     parity_line("v1_parity_board", total.pass, total.fail);
     return total.fail == 0 && total.pass > 0 ? 0 : 1;
 }
