@@ -41,8 +41,9 @@
 #include <filesystem>
 #include <map>
 #include <memory>
-#include <set>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -213,7 +214,6 @@ struct Rig {
         c.session_id = std::to_string(s);
         c.ai_name = ai;
         c.harness = drivers::Harness::Mock;
-        c.account = ai + "-account";
         c.binary = "/bin/mock";
         c.project_dir = (dir / ai).string();
         fs::create_directories(c.project_dir);
