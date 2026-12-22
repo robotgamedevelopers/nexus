@@ -1,6 +1,6 @@
 {
   "card": "tab-address",
-  "v1": "main 01058c7a (src/ identical at e7a726da4)",
+  "v1": "release v1.0.80 (6f6b54693); line numbers at main 01058c7a",
   "feature": "nexus_bus_send addressing (bare name, nexus/<name>, nexus-<ai>-<id>, nexus-<ai>-*), reply_to, its refusals, and the receipt lines (DELIVERED, QUEUED, Scheduled), as an AI sees them through MCP",
   "clock_ms": 1796000000000,
   "world": {

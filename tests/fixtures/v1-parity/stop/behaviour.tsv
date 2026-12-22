@@ -1,4 +1,4 @@
-# v1 (main 01058c7a) behaviour of /stop and stay-stopped that has no text of its own: input -> observable effect.
+# v1 (release v1.0.80; lines at main 01058c7a) behaviour of /stop and stay-stopped that has no text of its own: input -> observable effect.
 id	driven	input	expected	source
 stop-ends-open-turn	yes	ada's turn open; the person types /stop in ada's tab	a stop line for the open turn reaches ada's driver; once its done comes, ada has no open turn	src/sync/hub.cpp:579-591 (every person's stop is the blank slate); tests/server/notes_test.cpp:2549-2551
 stop-clears-person-queue	yes	the person queued "queued for later" behind ada's open turn, then /stop	ada's queue is empty at once; "queued for later" never reaches ada's driver, before or after the person's next prompt	src/sync/stop_rule.h:18-33 (keptByStop false for the person's prompts); docs/coming-back.md:149-153; models/TurnStop.tla StopClearsQueue; tests/server/notes_test.cpp:2533-2577

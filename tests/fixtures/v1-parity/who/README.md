@@ -1,6 +1,6 @@
 # v1 parity fixture: nexus_bus_status who, status, delivery, pending, scheduled, cancel
 
-What v1 (main) answers for these `nexus_bus_status` actions, byte for byte, for v2 to match. Every
+What v1 (release v1.0.80, `6f6b54693`) answers for these `nexus_bus_status` actions, byte for byte, for v2 to match. Every
 expected answer in `expected/` was written by v1's own code, not typed by hand: `gen_v1_who_fixture.cpp`
 runs `sync::Hub::busStatus` (src/sync/hub.cpp) and the notes functions `sync::scheduledText` and
 `sync::cancelWake` (src/sync/notes.cpp) on invented data with a fixed clock. It was built from
@@ -45,6 +45,8 @@ First line: `As of <YYYY-MM-DDTHH:MM:SSZ>`. An unknown name gives a single line 
 Online AIs come first, then offline AIs. The order is stable: ais.json order within each group.
 
 - Online: `<name>\t<working|idle|stopped>\tpips <n>[\tfor <s>s][\tblocked on prompt][\t<presence>]`
+- v1.0.80 adds the state `stalled` (86902f63b): `<name>\tstalled\tpips <n>[\tfor <s>s]\t<quiet since|not taken in since> <time>\tunconsumed <n>…`
+  (v1.0.80 `src/sync/hub.cpp:1101-1103`). No case here is stalled (the generator never calls `setStalled`).
 - Offline: `<name>\toffline\t<why>\t<last online <time>|not online since this server started <time>>[\tstopped][\tblocked on prompt][\t<presence>]`
 - `<presence>` appears only when the AI is not plainly on duty. Its form is
   `<on duty|available|off duty>[ until <time>| (said until <time>)][ ("<note>")]`.
@@ -90,6 +92,9 @@ Online AIs come first, then offline AIs. The order is stable: ais.json order wit
   its next turn.`):
   - `DELIVERED <t>: <ai> was given it in a turn.`
   - `QUEUED since <sent>: nexus holds it. <reason | It goes to <ai> now.>`
+  - v1.0.80 (9aa0d3be4): `WRITTEN <t> into <ai>'s running turn, but <ai>'s harness has not taken it in …` for a
+    message written into a running turn its harness has not taken in, and a held count added to the `QUEUED … given`
+    line while such messages wait (v1.0.80 `src/sync/hub.cpp:2314-2318`, `:2333-2336`). No case here holds one.
   - suffixes ` STOPPED: …`, ` A restart of nexus cut the turn …` and ` WAKE FAILED <t>: …`
   - `RETURNED: <ai> is no longer an AI of this nexus, …`
 

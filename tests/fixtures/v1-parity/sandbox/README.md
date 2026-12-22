@@ -1,9 +1,12 @@
 # v1 parity fixture: nexus_sandbox
 
-v1's behaviour for `nexus_sandbox` (main `01058c7a`, nexus 1.0.73) as data: each case is the MCP call's arguments and
+v1's behaviour for `nexus_sandbox` (release v1.0.80, `6f6b54693`) as data: each case is the MCP call's arguments and
 the server's context in, and out: whether nova-sandbox runs, its argv, working directory, environment and time limit,
 and the tool result's `isError` and exact text. 55 cases, in `cases.json`. All data is synthetic: the AI is
 `fixture-ai`, every path is under `/v1parity-fx` (which no host has), and nothing is secret.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 ## How v1 answers a call
 
@@ -61,7 +64,7 @@ refuses). A v2 port may fix that quirk; if it does, change that one case and say
 
 ## Cases
 
-| name | layer | source (main 01058c7a) |
+| name | layer | source (main 01058c7a; the same at v1.0.80) |
 |---|---|---|
 | check-ok-hint-rewritten | helper | tools/nova/args.go:114-123; tools/nova/main.go:241-245; tools/capabilities/hints.go:71-76; tools/sandbox/main.go:382; drivers/claude/src/nova.ts:121-123 |
 | check-failed-exit-1 | helper | tools/sandbox/main.go:375-376; drivers/claude/src/nova.ts:123 |

@@ -1,8 +1,11 @@
 # v1 parity fixture: /usage
 
-v1's expected behaviour for `/usage`, taken offline from main `01058c7a` (v1.0.73), as data in `cases.json`:
+v1's expected behaviour for `/usage`, taken offline from release v1.0.80 (`6f6b54693`), as data in `cases.json`:
 22 `/usage` cases and 10 purchase-command cases (32 in all). The test that drives v2 with it is
 `tests/behaviour/v1-parity/usage/`.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 The usage card is locked by the owner (AGENTS.md "The usage card", 2026-12-08). These cases restate it; they do not
 change it.
@@ -22,7 +25,7 @@ The unbound session with cached quota checks the account prerequisite in `Hub::u
   extra usage, credits), no "% left", no meter, context, tokens or cost, no "No usage reported", "No subscription
   bound", "Unavailable" or retry line.
 
-## Where each rule comes from (main 01058c7a)
+## Where each rule comes from (main 01058c7a, the same at v1.0.80)
 
 | Rule | Cases | Source |
 |---|---|---|
@@ -51,6 +54,6 @@ corpus, guarded by `tests/server/usage_card_test.cpp`), taken after the server's
 - The lookup itself (when it runs, the five-minute rule, the 20 s wait for a running lookup): v1 server timing, not
   the answer's text; v2 has no lookup helper. A port that adds one must keep `AGENTS.md:293`.
 - The driver-level `extra_usage` notice ("... is now using paid extra usage ...", `policy/rules/config.json:107`,
-  `src/server/driver_messages.cpp:45`): still in main 01058c7a, but Glenn ruled it out on 2026-12-12 ("I don't even
+  `src/server/driver_messages.cpp:45` at 01058c7a): quiet since v1.0.75 (5696c8466: the driver logs it and shows nothing), and Glenn ruled it out on 2026-12-12 ("I don't even
   want to see this in nexus"). It is not part of `/usage` and is not a parity target.
 - Window 0 (the limit mark a usage-limit stop leaves): its interplay with a running lookup is hub timing.

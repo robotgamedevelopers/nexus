@@ -1,8 +1,11 @@
 # v1 parity fixture: /stop and stay-stopped (card `stop`)
 
-What v1 (main `01058c7a`, v1.0.73) does when the person stops an AI, as data: inputs and the exact outputs, each
+What v1 (release v1.0.80, `6f6b54693`) does when the person stops an AI, as data: inputs and the exact outputs, each
 row citing the v1 source lines and tests it comes from. Written from main's source and tests alone, independent of
 the port (`rowan/v2w-p-stop`). Names (`ada`, `bo`), ids and times are synthetic.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 The v2 acceptance test that reads it: `tests/behaviour/v1-parity/stop/stop_parity_test.cpp`.
 

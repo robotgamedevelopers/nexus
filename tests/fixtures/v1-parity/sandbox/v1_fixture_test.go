@@ -2,7 +2,7 @@
 
 package main
 
-// The v1 check of tests/fixtures/v1-parity/sandbox/cases.json: copy this file into tools/nova of main 01058c7a and run
+// The v1 check of tests/fixtures/v1-parity/sandbox/cases.json: copy this file into tools/nova of v1.0.80 and run
 //
 //	V1_PARITY_CASES=<abs path>/cases.json go test -tags v1parity -run TestV1ParityFixture .
 //
