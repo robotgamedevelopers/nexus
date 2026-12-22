@@ -318,6 +318,7 @@ private:
     void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
     Status handle_blob_request(store::ByteSpan body);
     bool visible_kind(std::string_view kind) const;
+    bool project_head(const ClientSession& client, store::Bytes& value) const;
     Status send_snapshot(ClientSession& client);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);

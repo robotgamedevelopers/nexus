@@ -23,6 +23,7 @@
 #include "app/store/store.h"
 #include "app/sync/session_cursor.h"
 #include "app/sync/sync.h"
+#include "app/sync/transcript_log.h"
 #include "app/ui_kit/ui_reconciler.h"
 #include "app/users/users.h"
 #include "app/vault/include/nexus/vault/vault.h"
@@ -331,6 +332,8 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid);
     bool recover_prompts_ = true;
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
+    // What each session's transcript records hold, so a projection writes only what changed.
+    sync::TranscriptLog transcript_log_;
     bool dispatch_starlark_capability(
         const std::string& cap,
         const std::string& args_json,

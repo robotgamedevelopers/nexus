@@ -52,11 +52,11 @@ void require_no_raw_secret_anywhere(engine::UnifiedServerEngine& server,
             require(e.text.find(kDummySecret) == std::string::npos, context);
         }
     }
-    if (const auto rec = server.store().get(sync::kKindSessionTranscript, sid)) {
+    if (const auto rec = sync::whole_transcript_record(server.store(), sid)) {
         require(!bytes_contain(rec->value, kDummySecret), context);
     }
     if (desktop.window_sync()) {
-        if (const auto wrec = desktop.window_sync()->get(sync::kKindSessionTranscript, sid)) {
+        if (const auto wrec = sync::whole_transcript_record(*desktop.window_sync(), sid)) {
             require(!bytes_contain(wrec->value, kDummySecret), context);
         }
     }

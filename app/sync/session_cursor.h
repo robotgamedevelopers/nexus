@@ -381,8 +381,9 @@ struct SyncedTranscriptEntry {
                                             std::uint64_t& out_open_turn_id,
                                             std::vector<SyncedTranscriptEntry>& out_entries);
 
-// Zero-allocation window-side check verifying R243 (every entry before any CommandNotice is sealed,
-// strictly monotonic entry_seq, and post-command streaming resumes as continues=true).
+// Window-side check verifying R243 (every entry before any CommandNotice is sealed, strictly
+// monotonic entry_seq, and post-command streaming resumes as continues=true). Zero-allocation over a
+// head in the legacy whole format; a head with entry records (transcript_log.h) is assembled first.
 [[nodiscard]] bool verify_replicated_r243_sealed(const WindowSync& win,
                                                  std::uint64_t session_id,
                                                  std::uint32_t* out_entry_count = nullptr) noexcept;

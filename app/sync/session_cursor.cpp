@@ -1,4 +1,5 @@
 #include "sync.h"
+#include "transcript_log.h"
 
 #include "common/stop_rule.h"
 
@@ -1540,11 +1541,45 @@ bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
 
 }  // namespace
 
+// The same two invariants over an assembled transcript (head format 2, transcript_log.h).
+static bool verify_r243_entries(const std::vector<SyncedTranscriptEntry>& entries) {
+    std::uint64_t prev_seq = 0;
+    std::uint64_t sealed_before_cmd_turn = 0;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        if (e.entry_seq <= prev_seq) return false;
+        prev_seq = e.entry_seq;
+        if (!e.sealed && (i + 1u < entries.size() || e.kind != SyncedTranscriptKind::Ai)) return false;
+        if (e.kind == SyncedTranscriptKind::CommandNotice) {
+            if (!e.sealed) return false;
+            if (i > 0) sealed_before_cmd_turn = e.turn_id;
+        } else if (e.kind == SyncedTranscriptKind::Ai && sealed_before_cmd_turn != 0 &&
+                   e.turn_id == sealed_before_cmd_turn) {
+            if (!e.continues) return false;
+            sealed_before_cmd_turn = 0;
+        }
+    }
+    return true;
+}
+
 bool verify_replicated_r243_sealed(const WindowSync& win,
                                    std::uint64_t session_id,
                                    std::uint32_t* out_entry_count) noexcept {
     char sid_buf[24];
     const std::string_view sid_sv = format_u64_stack(session_id, sid_buf);
+    std::uint8_t format = 0;
+    (void)win.read_record_span(kKindSessionTranscript, sid_sv, [](store::ByteSpan data, void* ctx) {
+        *static_cast<std::uint8_t*>(ctx) = transcript_head_format(data);
+        return true;
+    }, &format);
+    if (format == kTranscriptHeadFormat) {
+        // Entry records and the head's tail, assembled (this path allocates).
+        std::uint64_t open = 0;
+        std::vector<SyncedTranscriptEntry> entries;
+        const bool read = read_session_transcript(win, session_id, open, entries);
+        if (out_entry_count) *out_entry_count = read ? static_cast<std::uint32_t>(entries.size()) : 0u;
+        return read && verify_r243_entries(entries);
+    }
     R243ScanCtx ctx;
     if (!win.read_record_span(kKindSessionTranscript, sid_sv, &verify_r243_fast_cb, &ctx)) {
         if (out_entry_count) *out_entry_count = 0;

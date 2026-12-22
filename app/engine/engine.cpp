@@ -2419,6 +2419,7 @@ void UnifiedServerEngine::close() {
     active_reserves_.clear();
     recover_prompts_ = true;
     published_activity_.clear();
+    transcript_log_.clear();
     if (store_) (void)store_->close();
 }
 
@@ -2858,7 +2859,7 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
         const auto* snap = drivers_->session(row.session_id);
         auto input = driver_projection(*snap, numeric_session_id(row.session_id));
         apply_dispatch_status(input, status);
-        return sync::publish_session_projection(*store_, input);
+        return sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
     }
     // Recovery can encounter an outbox row whose session is no longer available.
     status.has_terminal_error = status.uncertain_dispatch || status.error_code == "dispatch_failed";
@@ -3010,7 +3011,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
         apply_dispatch_status(input, prior);
     }
-    auto published = sync::publish_session_projection(*store_, input);
+    auto published = sync::publish_session_projection(*store_, input, nullptr, &transcript_log_);
     if (!published.is_ok()) return published;
     if (!cursor_->is_open(sid)) {
         if (!cursor_->register_session(snap.config.ai_name, sid, false).is_ok())

@@ -964,11 +964,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             if (auto tx_rec = win.get(sync::kKindSessionTranscript, sid)) {
                 auto prev = last_synced_transcript_raw_.find(t.session_id);
                 if (prev == last_synced_transcript_raw_.end() || prev->second != tx_rec->value) {
-                    std::uint64_t parsed_sid = 0;
+                    // The head moves whenever an entry record does (transcript_log.h), so
+                    // comparing it is enough to know the transcript changed.
                     std::uint64_t open_turn = 0;
                     std::vector<sync::SyncedTranscriptEntry> entries;
-                    if (sync::decode_synced_transcript(tx_rec->value, parsed_sid, open_turn, entries) &&
-                        parsed_sid == t.session_id) {
+                    if (sync::read_replicated_session_transcript(win, t.session_id, open_turn, entries)) {
                         SessionTranscript dst;
                         for (const auto& e : entries) {
                             switch (e.kind) {

@@ -23,6 +23,7 @@ namespace nexus::app::sync {
 // pulls in `prompt_outbox.h`. `SessionProjectionInput::transcript_entries` relies on C++17
 // incomplete-type support in `std::vector` until `session_cursor.h` finishes defining it.
 struct SyncedTranscriptEntry;
+class TranscriptLog;
 
 inline constexpr const char* kKindPromptOutbox = "__sync_prompt_outbox";
 inline constexpr const char* kKindSessionPromptQueue = "session_prompt_queue";
@@ -119,7 +120,8 @@ struct SessionStatusRecord {
 [[nodiscard]] store::Status write_session_status_record(store::Store& store,
                                                         const SessionStatusRecord& rec);
 
-// Window-side helper to decode replicated kKindSessionTranscript ("session_transcript") verbatim.
+// Window-side helper: a session's replicated transcript, its head and entry records assembled
+// (transcript_log.h); a head written before that layout is read as it is.
 [[nodiscard]] bool read_replicated_session_transcript(const WindowSync& win,
                                                       std::uint64_t session_id,
                                                       std::uint64_t& out_open_turn_id,
@@ -230,8 +232,12 @@ struct SessionProjectionInput {
 [[nodiscard]] bool decode_session_prompt_queue(store::ByteSpan bytes, std::vector<std::string>& out);
 
 // Publish transcript, person prompt queue, and live status together. An unchanged projection is a no-op.
+// The transcript is appended to (transcript_log.h): only the entries that changed and the head are
+// written. `log` remembers what is stored so unchanged entries are not read back; without one the
+// stored entries are read from the store on each call.
 [[nodiscard]] store::Status publish_session_projection(store::Store& store,
                                                        const SessionProjectionInput& input,
-                                                       bool* out_changed = nullptr);
+                                                       bool* out_changed = nullptr,
+                                                       TranscriptLog* log = nullptr);
 
 }  // namespace nexus::app::sync

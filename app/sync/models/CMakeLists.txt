@@ -99,3 +99,22 @@ app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invar
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)
+
+# Row 3.7, the transcript's append-only layout and its record-by-record sync (AppTranscript.tla):
+# capacity 3, two transactions, both views, per PR; each reversed witness refused by its invariant;
+# the trace walk over the real TranscriptLog, Store, ServerSync and WindowSync at capacity 4.
+app_sync_tlc(app_transcript_tlc_model AppTranscript AppTranscript.cfg pass)
+app_sync_tlc(app_transcript_tlc_noerase AppTranscript witnesses/WAppTranscriptNoErase.cfg invariant
+             PROPERTY StoreHoldsPublished)
+app_sync_tlc(app_transcript_tlc_skiphidden AppTranscript witnesses/WAppTranscriptSkipHidden.cfg invariant
+             PROPERTY Converged)
+app_sync_tlc(app_transcript_tlc_stalecache AppTranscript witnesses/WAppTranscriptStaleCache.cfg invariant
+             PROPERTY CacheTruth)
+app_sync_tlc(app_transcript_tlc_rewriteall AppTranscript witnesses/WAppTranscriptRewriteAll.cfg invariant
+             PROPERTY MinimalWrites)
+foreach(seed 1 2 3)
+    app_sync_tlc(app_transcript_trace_${seed} AppTranscriptTrace AppTranscriptTrace.cfg pass
+                 WALK app_transcript_walk DATA AppTranscriptTraceData SEED ${seed} STEPS 120)
+endforeach()
+app_sync_tlc(app_transcript_trace_faulty AppTranscriptTrace AppTranscriptTrace.cfg invariant PROPERTY Matches
+             NODEADLOCK WALK app_transcript_walk DATA AppTranscriptTraceData SEED 1 STEPS 1 FAULTY stale)

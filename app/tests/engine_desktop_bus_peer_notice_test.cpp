@@ -233,7 +233,7 @@ public:
         window_.shell().hide_mode_config().peer_talk = window::PeerTalkMode::Fold;
         window_.shell().set_hide_mode(true);
         pump();
-        const auto row = window_.window_sync()->get(sync::kKindSessionTranscript, std::to_string(sid));
+        const auto row = sync::whole_transcript_record(*window_.window_sync(), std::to_string(sid));
         require(row.has_value(), "folded session still present");
         const std::string bytes(row->value.begin(), row->value.end());
         require(bytes.find(kPeerBody) == std::string::npos && bytes.find(kBetaPeerPartial) == std::string::npos,

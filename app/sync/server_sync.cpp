@@ -1,3 +1,4 @@
+#include "transcript_log.h"
 #include "wire.h"
 #include "../common/peer_question.h"
 
@@ -375,7 +376,25 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 
 bool ServerSync::visible_kind(std::string_view kind) const {
     if (!opts_.text_session.empty() && kind != kKindSessionTranscript) return false;
+    // A transcript's entry records go wherever its head goes (transcript_log.h).
+    if (kind == kKindSessionTranscriptEntry) kind = kKindSessionTranscript;
     return !is_internal_sync_kind(kind) && (!opts_.expose_kind || opts_.expose_kind(kind));
+}
+
+bool ServerSync::project_head(const ClientSession& client, store::Bytes& value) const {
+    const bool text_only = !opts_.text_session.empty();
+    if (transcript_head_format(store::ByteSpan(value.data(), value.size())) != kTranscriptHeadFormat)
+        return project_transcript(client.view, value, text_only);
+    TranscriptHead head;
+    if (text_only && !decode_transcript_head(store::ByteSpan(value.data(), value.size()), head)) return false;
+    // A text listener's head is made from the entries the store holds now; a later head brings it
+    // up to date, as each head of a session is projected again from the store as it comes.
+    return project_transcript_head(client.view, text_only, value, [&](std::uint64_t seq) {
+        std::optional<store::Bytes> out;
+        if (auto rec = store_.get(kKindSessionTranscriptEntry, transcript_entry_key(head.session_id, seq)))
+            out = std::move(rec->value);
+        return out;
+    });
 }
 
 Status ServerSync::start() {
@@ -479,8 +498,11 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         for (auto& [rk, rec] : assembled) {
             (void)rk;
             if (!opts_.text_session.empty() && rec.key != opts_.text_session) continue;
-            if (rec.kind == kKindSessionTranscript && !project_transcript(client.view, rec.value, !opts_.text_session.empty()))
+            if (rec.kind == kKindSessionTranscript && !project_head(client, rec.value))
                 return Status::make(Code::Failed, "invalid stored transcript");
+            if (rec.kind == kKindSessionTranscriptEntry &&
+                !transcript_entry_visible(client.view, store::ByteSpan(rec.value.data(), rec.value.size())))
+                continue;
             records.push_back(std::move(rec));
         }
         break;
@@ -580,9 +602,16 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
                 ev.kind.clear();
                 continue;
             }
+            if (client.view != TranscriptView::Full && ev.kind == kKindSessionTranscriptEntry &&
+                ev.op == store::HistoryOp::Put &&
+                !transcript_entry_visible(client.view, store::ByteSpan(ev.value.data(), ev.value.size()))) {
+                // Hidden from this view: the window drops whatever it held at this position.
+                ev.op = store::HistoryOp::Erase;
+                ev.value.clear();
+            }
             if ((!opts_.text_session.empty() || client.view != TranscriptView::Full) && ev.kind == kKindSessionTranscript) {
                 if (ev.op == store::HistoryOp::Put) {
-                    if (!project_transcript(client.view, ev.value, !opts_.text_session.empty()))
+                    if (!project_head(client, ev.value))
                         return Status::make(Code::Failed, "invalid transcript update");
                     // A growing hidden reply would otherwise resend all visible history on every token.
                     const auto& prev = client.last_transcript;

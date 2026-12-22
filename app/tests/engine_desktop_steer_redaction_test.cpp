@@ -37,13 +37,13 @@ void require_no_raw_secret_anywhere(engine::UnifiedServerEngine& server,
         }
     }
     const std::string key = std::to_string(session_id);
-    if (const auto raw = server.store().get(sync::kKindSessionTranscript, key); raw.has_value()) {
+    if (const auto raw = sync::whole_transcript_record(server.store(), key); raw.has_value()) {
         const std::string bytes(reinterpret_cast<const char*>(raw->value.data()),
                                 raw->value.size());
         require(bytes.find(kDummySecret) == std::string::npos, context);
     }
     if (const auto* ws = desktop.window_sync()) {
-        if (const auto wraw = ws->get(sync::kKindSessionTranscript, key); wraw.has_value()) {
+        if (const auto wraw = sync::whole_transcript_record(*ws, key); wraw.has_value()) {
             const std::string bytes(reinterpret_cast<const char*>(wraw->value.data()),
                                     wraw->value.size());
             require(bytes.find(kDummySecret) == std::string::npos, context);
@@ -84,7 +84,7 @@ void require_settled_redacted_transcript(engine::UnifiedServerEngine& server,
             context);
 
     const std::string key = std::to_string(session_id);
-    const auto raw = server.store().get(sync::kKindSessionTranscript, key);
+    const auto raw = sync::whole_transcript_record(server.store(), key);
     require(raw.has_value(), context);
     const std::string bytes(reinterpret_cast<const char*>(raw->value.data()), raw->value.size());
     require(bytes.find(kRedactedTag) != std::string::npos &&

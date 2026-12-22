@@ -36,6 +36,8 @@ add_library(nexus_app_sync STATIC
     prompt_outbox.cpp
     session_cursor.h
     session_cursor.cpp
+    transcript_log.h
+    transcript_log.cpp
     wire.h
     wire.cpp
     server_sync.cpp
