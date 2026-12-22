@@ -32,7 +32,7 @@ jobs:
   app-ui-kit-everywhere-paths:
     name: app-ui-kit-everywhere-paths
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       contents: read
       pull-requests: read

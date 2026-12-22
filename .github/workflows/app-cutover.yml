@@ -31,7 +31,7 @@ jobs:
   app-cutover-everywhere-paths:
     name: app-cutover-everywhere-paths
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       contents: read
       pull-requests: read
@@ -152,7 +152,7 @@ jobs:
     needs: [app-cutover-everywhere-paths, linux, macos]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions:
       actions: read
       contents: read
@@ -188,7 +188,7 @@ jobs:
     needs: [app-cutover-everywhere-legs]
     if: ${{ !cancelled() }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     permissions: {}
     steps:
       - name: The verdict
