@@ -162,6 +162,18 @@ void test_usage_and_child_agents_reach_the_window(const char* repo_root) {
         require(again.shell().agents_for_session(alpha_id) == nullptr, "a new window reads no agents at work");
     }
     require(alpha_sends == 1, "no prompt was sent twice");
+
+    // 6. A meter record that goes leaves the window too (as an agents record does).
+    {
+        Desktop third(server, config);
+        require(third.pump_until([&] { return third.shell().meter_for_session(alpha_id) != nullptr; }),
+                "the window holds alpha's usage");
+        auto tx = server.store().begin();
+        require(tx->erase(sync::kKindSessionMeter, std::to_string(alpha_id)).is_ok(), "erase the meter record");
+        require(tx->commit().is_ok(), "commit the erase");
+        require(third.pump_until([&] { return third.shell().meter_for_session(alpha_id) == nullptr; }),
+                "the window dropped alpha's usage once its record went");
+    }
 }
 
 }  // namespace
@@ -170,7 +182,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         test_usage_and_child_agents_reach_the_window(argv[1]);
-        std::cout << "desktop session facts: usage and child agents reach the window: 5/5 phases passed\n";
+        std::cout << "desktop session facts: usage and child agents reach the window: 6/6 phases passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

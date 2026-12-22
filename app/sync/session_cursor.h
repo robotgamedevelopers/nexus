@@ -276,6 +276,8 @@ public:
     // Refused (NotFound) for a session that is not open: a late update never reopens a closed session.
     [[nodiscard]] Status set_session_state(const SessionActivityInputs& in);
     [[nodiscard]] Status set_session_meter(const SessionMeter& meter);
+    // No usage known: the record goes (v1 erases an empty SessionUsage, src/sync/hub.cpp:3312).
+    [[nodiscard]] Status clear_session_meter(std::uint64_t session_id);
     // Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295). blank_slate: the person's stop of `ai`: each
     // of its open sessions stopped (only what runs shows at work: the grey pip), its self-wakes dropped and its
     // declarations released. prompted_by_person: the person's prompt ends the stop. A state update keeps the stop.

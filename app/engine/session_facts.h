@@ -23,7 +23,8 @@ std::optional<sync::SessionMeter> session_meter_facts(const drivers::SessionSnap
 sync::SessionAgentsRecord session_agents_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid);
 
 // Writes both records through the cursor engine when they differ from what it holds: a tick that changed
-// nothing writes nothing. With no agents at work the agents record is erased.
+// nothing writes nothing. With no usage known the meter record is erased, and with no agents at work the
+// agents record is.
 store::Status publish_session_facts(sync::SessionCursorEngine& cursor, const drivers::SessionSnapshot& snap,
                                     std::uint64_t sid);
 

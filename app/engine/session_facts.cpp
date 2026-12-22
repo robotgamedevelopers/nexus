@@ -61,12 +61,19 @@ sync::SessionAgentsRecord session_agents_facts(const drivers::SessionSnapshot& s
 
 store::Status publish_session_facts(sync::SessionCursorEngine& cursor, const drivers::SessionSnapshot& snap,
                                     std::uint64_t sid) {
-    if (const auto meter = session_meter_facts(snap, sid)) {
-        const auto held = cursor.meter_for(sid);
-        if (!held || sync::encode_session_meter_record(*held) != sync::encode_session_meter_record(*meter)) {
-            if (const auto st = cursor.set_session_meter(*meter); !st.is_ok()) {
-                return store::Status::failed("session meter was not written: " + st.message);
+    const auto meter = session_meter_facts(snap, sid);
+    const auto held_meter = cursor.meter_for(sid);
+    if (!meter) {
+        // An empty usage is erased, never shown (v1 Hub::setSessionUsage, src/sync/hub.cpp:3312).
+        if (held_meter) {
+            if (const auto st = cursor.clear_session_meter(sid); !st.is_ok()) {
+                return store::Status::failed("session meter was not cleared: " + st.message);
             }
+        }
+    } else if (!held_meter ||
+               sync::encode_session_meter_record(*held_meter) != sync::encode_session_meter_record(*meter)) {
+        if (const auto st = cursor.set_session_meter(*meter); !st.is_ok()) {
+            return store::Status::failed("session meter was not written: " + st.message);
         }
     }
     const auto agents = session_agents_facts(snap, sid);
