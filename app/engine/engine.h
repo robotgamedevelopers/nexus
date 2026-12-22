@@ -301,6 +301,8 @@ private:
     std::unique_ptr<jobs::JobManager> job_mgr_;
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
+    std::unique_ptr<A2EndedNoticeStore> jobs_notice_store_;
+    std::unique_ptr<jobs::EndedNoticeBoard> notice_board_;
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;
@@ -330,6 +332,7 @@ private:
     std::unique_ptr<broker::TimerPort> broker_timer_port_;
     std::unique_ptr<broker::DutyHost> duty_host_;
     std::unique_ptr<broker::ThemeStarUiLayer> ui_layer_host_;
+    std::unique_ptr<broker::OwnPort> own_port_;
     std::unique_ptr<broker::McpServer> broker_;
 
     mutable std::mutex game_mu_;

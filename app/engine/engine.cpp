@@ -1,4 +1,6 @@
 #include "app/engine/engine.h"
+#include "app/engine/own_facts.h"
+#include "app/engine/own_port.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
@@ -1664,6 +1666,16 @@ Status UnifiedServerEngine::open_components(
     bcfg.timer_port = broker_timer_port_.get();
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
     bcfg.duty_host = duty_host_.get();
+    jobs_notice_store_ = std::make_unique<A2EndedNoticeStore>(*store_);
+    notice_board_ = std::make_unique<jobs::EndedNoticeBoard>(jobs_notice_store_.get());
+    if (Status ns = notice_board_->load(); !ns.ok()) return ns;
+    own_port_ = std::make_unique<broker::JobsOwnPort>(
+        *owned_ledger_, *notice_board_,
+        [this](const broker::CallerContext& caller) {
+            const std::uint64_t now_ms = bus_clock_ != nullptr ? bus_clock_->now_ms() : 0;
+            return own_ledger_facts(drivers_.get(), bus_.get(), cfg_.server_guid, caller, now_ms);
+        });
+    bcfg.own_port = own_port_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -1721,6 +1733,7 @@ void UnifiedServerEngine::close() {
     open_ = false;
     stop_sync_channel();
     broker_.reset();
+    own_port_.reset();
     ui_layer_host_.reset();
     duty_host_.reset();
     broker_timer_port_.reset();
@@ -1747,6 +1760,8 @@ void UnifiedServerEngine::close() {
     job_mgr_.reset();
     wall_enforcer_.reset();
     reserve_pool_.reset();
+    notice_board_.reset();
+    jobs_notice_store_.reset();
     owned_ledger_.reset();
     timer_wheel_.reset();
     ended_work_.reset();

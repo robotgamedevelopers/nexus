@@ -35,6 +35,7 @@ add_library(nexus_app_jobs STATIC
     runner.cpp
     timers.cpp
     ledger.cpp
+    own_words.cpp
     reserve.cpp
     housekeep.cpp
 )

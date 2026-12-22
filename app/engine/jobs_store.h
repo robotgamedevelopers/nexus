@@ -54,6 +54,16 @@ private:
     store::Store& store_;
 };
 
+class A2EndedNoticeStore final : public jobs::EndedNoticeStore {
+public:
+    explicit A2EndedNoticeStore(store::Store& store) noexcept : store_(store) {}
+    core::platform::Status load(std::vector<jobs::EndedNotice>& out) override;
+    core::platform::Status save(const std::vector<jobs::EndedNotice>& notices) override;
+
+private:
+    store::Store& store_;
+};
+
 class A2ReserveStore final : public jobs::ReserveStore {
 public:
     explicit A2ReserveStore(store::Store& store) noexcept : store_(store) {}

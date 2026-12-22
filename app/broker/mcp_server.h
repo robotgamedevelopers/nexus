@@ -17,6 +17,8 @@
 #include "app/broker/policy.h"
 #include "app/broker/social_services.h"
 #include "app/broker/ssh_github.h"
+#include "app/broker/own_tool.h"
+#include "app/broker/own_tool.h"
 #include "app/broker/status_tools.h"
 #include "app/broker/timer_tools.h"
 #include "app/broker/traits.h"
@@ -52,6 +54,10 @@ struct BrokerConfig {
     std::function<std::string()> utc_now;
     // The optional presence backend equips this broker to serve nexus_duty.
     DutyHost* duty_host = nullptr;
+    // Persisted nexus_own. Null keeps the in-memory ledger on this server, which a restart drops.
+    OwnPort* own_port = nullptr;
+    // Persisted nexus_own. Null keeps the in-memory ledger on this server, which a restart drops.
+    OwnPort* own_port = nullptr;
     // Native immediate peer mail. Used only when the host nova bridge is disabled.
     PeerBusHost* peer_bus_host = nullptr;
     // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.

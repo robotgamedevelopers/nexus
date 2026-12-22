@@ -19,6 +19,7 @@ constexpr const char* kKindRecord = "jobs_record";
 constexpr const char* kKindTimer = "jobs_timer";
 constexpr const char* kKindOwned = "jobs_owned";
 constexpr const char* kKindReserve = "jobs_reserve";
+constexpr const char* kKindOwnNotice = "jobs_own_notice";
 
 Status from_store_status(const store::Status& st) {
     if (st.is_ok()) return Status{};
@@ -344,6 +345,7 @@ Status A2OwnedStore::load(std::uint64_t& next_id, std::vector<jobs::OwnedEntry>&
         e.ssh_host = get_str(o, "ssh_host");
         e.ssh_job = get_str(o, "ssh_job");
         e.past_until = get_bool(o, "past_until");
+        e.released = get_bool(o, "released");
         entries.push_back(std::move(e));
     }
     return Status{};
@@ -364,6 +366,7 @@ Status A2OwnedStore::upsert(const jobs::OwnedEntry& e) {
     o["ssh_host"] = jl::JsonValue(e.ssh_host);
     o["ssh_job"] = jl::JsonValue(e.ssh_job);
     o["past_until"] = jl::JsonValue(e.past_until);
+    o["released"] = jl::JsonValue(e.released);
     return store_put(store_, kKindOwned, "e/" + e.owner + "/" + e.id, jl::json_dump(jl::JsonValue(std::move(o))));
 }
 
@@ -417,6 +420,51 @@ Status A2ReserveStore::save(int capacity, const std::vector<jobs::ReserveLease>&
     }
     o["leases"] = jl::JsonValue(std::move(arr));
     return store_put(store_, kKindReserve, "state", jl::json_dump(jl::JsonValue(std::move(o))));
+}
+
+
+Status A2EndedNoticeStore::load(std::vector<jobs::EndedNotice>& out) {
+    out.clear();
+    const auto rec = store_.get(kKindOwnNotice, "board");
+    if (!rec.has_value()) return Status{};
+    jl::JsonObject root;
+    if (!parse_record_obj(*rec, root)) {
+        return Status{Code::invalid, 0, "jobs_own_notice: board record is not JSON"};
+    }
+    const auto it = root.find("notices");
+    if (it == root.end() || !it->second.as_array()) return Status{};
+    for (const auto& item : *it->second.as_array()) {
+        const auto* row = item.as_object();
+        if (!row) continue;
+        jobs::EndedNotice notice;
+        notice.ai = get_str(*row, "ai");
+        notice.session = get_u64(*row, "session");
+        notice.id = get_u64(*row, "id");
+        notice.next_id = get_u64(*row, "next_id");
+        notice.lines = decode_str_vec(*row, "lines");
+        notice.later = decode_str_vec(*row, "later");
+        if (notice.ai.empty() || notice.id == 0) continue;
+        out.push_back(std::move(notice));
+    }
+    return Status{};
+}
+
+Status A2EndedNoticeStore::save(const std::vector<jobs::EndedNotice>& notices) {
+    jl::JsonArray arr;
+    arr.reserve(notices.size());
+    for (const jobs::EndedNotice& notice : notices) {
+        jl::JsonObject row;
+        row["ai"] = jl::JsonValue(notice.ai);
+        row["session"] = jl::JsonValue(static_cast<std::int64_t>(notice.session));
+        row["id"] = jl::JsonValue(static_cast<std::int64_t>(notice.id));
+        row["next_id"] = jl::JsonValue(static_cast<std::int64_t>(notice.next_id));
+        row["lines"] = jl::JsonValue(encode_str_vec(notice.lines));
+        row["later"] = jl::JsonValue(encode_str_vec(notice.later));
+        arr.emplace_back(std::move(row));
+    }
+    jl::JsonObject root;
+    root["notices"] = jl::JsonValue(std::move(arr));
+    return store_put(store_, kKindOwnNotice, "board", jl::json_dump(jl::JsonValue(std::move(root))));
 }
 
 }  // namespace nexus::app::engine

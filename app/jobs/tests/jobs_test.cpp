@@ -710,6 +710,107 @@ void timers_cadence_replace_coalesce() {
     CHECK(fired.empty());
 }
 
+void own_words_match_v1() {
+    phase("own_words_match_v1");
+    ManualClock clock{1797336000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    MemoryOwnedStore store;
+    OwnedLedger ledger(clock, audit, &store);
+    CHECK_OK(ledger.load());
+    MemoryEndedNoticeStore notice_store;
+    EndedNoticeBoard board(&notice_store);
+
+    OwnCall call;
+    call.action = "list";
+    OwnAnswer ans = answer_own(ledger, board, "wren", call);
+    CHECK(ans.ok);
+    CHECK(ans.text == "[nexus: your ledger]\nNothing is in flight.\nYour presence: on duty.");
+
+    call.action = "declare";
+    call.has_what = true;
+    call.what = "bench run on box-a";
+    ans = answer_own(ledger, board, "wren", call);
+    CHECK(ans.ok);
+    CHECK(ans.text ==
+          "Declared own-1: bench run on box-a. It stays on your ledger, across restarts, until you release it "
+          "(nexus_own release own-1).");
+
+    call.what = "pike one";
+    ans = answer_own(ledger, board, "pike", call);
+    CHECK(ans.ok);
+    CHECK(ans.text.find("Declared own-1: pike one.") == 0);
+
+    call = OwnCall{};
+    call.action = "release";
+    call.has_id = true;
+    call.id = "own-1";
+    ans = answer_own(ledger, board, "wren", call);
+    CHECK(ans.ok);
+    CHECK(ans.text == "Released own-1: bench run on box-a.");
+    ans = answer_own(ledger, board, "wren", call);
+    CHECK(ans.ok);
+    CHECK(ans.text == "own-1 was released already.");
+
+    call = OwnCall{};
+    call.action = "declare";
+    call.has_what = true;
+    for (int i = 0; i < 32; ++i) {
+        call.what = "ada " + std::to_string(i);
+        ans = answer_own(ledger, board, "ada", call);
+        CHECK(ans.ok);
+    }
+    call.what = "ada overflow";
+    ans = answer_own(ledger, board, "ada", call);
+    CHECK(!ans.ok);
+    CHECK(ans.text ==
+          "You hold 32 declarations, the most there may be; release one first (nexus_own list shows them).");
+
+    call = OwnCall{};
+    call.action = "declare";
+    call.has_what = true;
+    call.what = "over a week";
+    call.has_until = true;
+    call.until = "+169h";
+    ans = answer_own(ledger, board, "wren", call);
+    CHECK(!ans.ok);
+    CHECK(ans.text ==
+          "Give until as +<n>m or +<n>h from now, or a UTC time after now such as 2026-12-01T18:00:00Z.");
+
+    OwnedLedger again(clock, audit, &store);
+    CHECK_OK(again.load());
+    call = OwnCall{};
+    call.action = "declare";
+    call.has_what = true;
+    call.what = "second bench";
+    ans = answer_own(again, board, "wren", call);
+    CHECK(ans.ok);
+    CHECK(ans.text.find("Declared own-2: second bench.") == 0);
+
+    const std::string original = "zsh (pid 4102): nexus asked it to stop at 2026-12-15T11:58:00Z (SIGTERM); outcome unknown";
+    const std::string later = "zsh (pid 4102): ended: nexus asked it to stop at 2026-12-15T11:58:00Z, and it was gone at 2026-12-15T11:58:05Z";
+    CHECK_OK(board.plant("wren", "7", 12, {original, "sleep (pid 4110): finished on its own"}, {later}, 15));
+    call = OwnCall{};
+    call.action = "list";
+    ans = answer_own(ledger, board, "wren", call);
+    CHECK(ans.ok);
+    CHECK(ans.text.find("ended-work-12") != std::string::npos);
+    CHECK(ans.text.find(std::string(kEndedWorkUpdateMark)) != std::string::npos);
+    call.action = "release";
+    call.has_id = true;
+    call.id = "ended-work-12";
+    ans = answer_own(ledger, board, "wren", call);
+    CHECK(ans.ok);
+    CHECK(ans.text.find(original) != std::string::npos);
+    CHECK(ans.text.find(later) == std::string::npos);
+    call = OwnCall{};
+    call.action = "list";
+    ans = answer_own(ledger, board, "wren", call);
+    CHECK(ans.ok);
+    CHECK(ans.text.find("ended-work-15") != std::string::npos);
+    CHECK(ans.text.find(later) != std::string::npos);
+}
+
 void owned_ledger_and_ssh_hooks() {
     phase("owned_ledger_and_ssh_hooks");
     ManualClock clock{1700000000};
@@ -1101,6 +1202,7 @@ int main(int argc, char** argv) {
 #endif
     ended_work_three_step_and_updates();
     timers_cadence_replace_coalesce();
+    own_words_match_v1();
     owned_ledger_and_ssh_hooks();
     reserve_failed_save_is_retryable();
     reserve_pool_capacity_exclusive_cap();

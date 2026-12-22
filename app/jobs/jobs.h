@@ -500,6 +500,8 @@ struct OwnedEntry {
     std::string ssh_host;
     std::string ssh_job;
     bool past_until = false;
+    // Kept after release so the id is not reused and a second release can say it was released already.
+    bool released = false;
 };
 
 class OwnedStore {
@@ -539,6 +541,10 @@ public:
                                 const std::string& command_preview, OwnedEntry& out);
     Status note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id);
     std::string format_summary_section(const std::string& owner) const;
+    // Wall time the declarations were stamped with. nexus_own reads this, not the broker's audit clock.
+    std::int64_t now_seconds() const { return clock_.now_seconds(); }
+    // Active and released rows. A released id stays so it is never given out again.
+    const OwnedEntry* find_any(const std::string& owner, const std::string& id) const;
 
 private:
     Clock& clock_;
@@ -548,6 +554,118 @@ private:
     std::uint64_t next_id_ = 1;
     std::vector<OwnedEntry> entries_;
 };
+
+
+// ---- nexus_own words (v1 ledger) and ended-work notices the tool can release ----
+
+inline constexpr std::string_view kEndedWorkUpdateMark =
+    " (an update: newer evidence than an earlier notice gave)";
+
+enum class StoreKind { Absent, Missing, Known };
+
+struct OwnMail {
+    std::string who;
+    std::string sent;
+    std::string subject;
+    std::string where;
+    std::string id;
+};
+
+// Facts the engine can actually read. Absent: this world has no such section (the parity
+// fixture). Missing: v1 would show it and this server has no store, so the list says so.
+// Known: render what was read, including an empty store (the section is omitted).
+struct OwnLedgerFacts {
+    StoreKind conversations = StoreKind::Absent;
+    std::vector<std::string> working;
+    std::vector<std::string> others;
+    std::vector<std::string> unknown_activity;
+    StoreKind messages = StoreKind::Absent;
+    std::vector<OwnMail> waiting;
+    std::vector<OwnMail> sent;
+    bool person_queue_known = true;
+    std::size_t person_queued = 0;
+    bool presence_known = true;
+    std::string presence = "on duty";
+    bool presence_off = false;
+};
+
+struct EndedNotice {
+    std::string ai;
+    std::uint64_t session = 0;
+    std::uint64_t id = 0;
+    std::uint64_t next_id = 0;
+    std::vector<std::string> lines;
+    std::vector<std::string> later;
+};
+
+class EndedNoticeStore {
+public:
+    virtual ~EndedNoticeStore() = default;
+    virtual Status load(std::vector<EndedNotice>& out) = 0;
+    virtual Status save(const std::vector<EndedNotice>& notices) = 0;
+};
+
+class MemoryEndedNoticeStore : public EndedNoticeStore {
+public:
+    Status load(std::vector<EndedNotice>& out) override;
+    Status save(const std::vector<EndedNotice>& notices) override;
+
+private:
+    std::vector<EndedNotice> notices_;
+};
+
+struct EndedNoticeView {
+    std::uint64_t session = 0;
+    std::uint64_t id = 0;
+    std::vector<std::string> lines;
+};
+
+struct EndedRelease {
+    bool found = false;
+    std::string text;
+};
+
+// Notices planted where nexus_own can see them. Not EndedWorkTracker: those lines are a different shape.
+class EndedNoticeBoard {
+public:
+    explicit EndedNoticeBoard(EndedNoticeStore* store = nullptr);
+    Status load();
+    Status plant(const std::string& ai, const std::string& session, std::uint64_t notice,
+                 const std::vector<std::string>& lines, const std::vector<std::string>& later,
+                 std::uint64_t next_turn);
+    std::vector<EndedNoticeView> visible(const std::string& ai) const;
+    EndedRelease release(const std::string& ai, std::uint64_t notice);
+
+private:
+    MemoryEndedNoticeStore fallback_;
+    EndedNoticeStore* store_;
+    std::vector<EndedNotice> notices_;
+    Status persist();
+};
+
+struct OwnCall {
+    std::string action;
+    bool has_what = false;
+    std::string what;
+    bool has_id = false;
+    std::string id;
+    bool has_until = false;
+    std::string until;
+    bool has_how = false;
+    std::string how_to_stop;
+    bool bad_type = false;
+    bool unknown_key = false;
+};
+
+struct OwnAnswer {
+    bool ok = false;
+    std::string text;
+};
+
+// v1 nexus_own words. Identity is `owner` from the connection. `facts` supplies conversations,
+// mail and presence; declarations and ended-work notices come from the ledger and the board.
+OwnAnswer answer_own(OwnedLedger& ledger, EndedNoticeBoard& notices, const std::string& owner,
+                     const OwnCall& call, const OwnLedgerFacts& facts = {});
 
 // ---- Host Pool Reservations (nova-reserve + Reserve.tla parity) ----
 

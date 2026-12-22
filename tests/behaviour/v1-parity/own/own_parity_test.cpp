@@ -16,6 +16,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "jobs/jobs.h"
+#include "app/engine/own_port.h"
 
 #include <cstdio>
 #include <fstream>
@@ -86,33 +87,48 @@ struct Answer {
 
 // The v2 server under test, with the fixture's wall clock.
 struct Harness {
+    jobs::ManualClock clock{0};
+    jobs::MemoryAuditSink sink;
+    jobs::AuditLog audit{clock, &sink};
+    jobs::MemoryOwnedStore owned_store;
+    jobs::OwnedLedger ledger{clock, audit, &owned_store};
+    jobs::MemoryEndedNoticeStore notice_store;
+    jobs::EndedNoticeBoard board{&notice_store};
+    std::unique_ptr<nexus::app::broker::JobsOwnPort> port;
     std::uint64_t now_ms = 0;
     std::unique_ptr<McpServer> server;
     std::int64_t next_id = 1;
 
     Harness() { make(); }
 
+    void sync_clock() { clock.set(static_cast<std::int64_t>(now_ms / 1000)); }
+
     void make() {
+        sync_clock();
+        if (!port) {
+            (void)ledger.load();
+            port = std::make_unique<nexus::app::broker::JobsOwnPort>(ledger, board);
+        }
         BrokerConfig cfg;
         cfg.directory.owner = "person";
         cfg.clock_ms = [this] { return now_ms; };
+        cfg.own_port = port.get();
         server = std::make_unique<McpServer>(std::move(cfg));
     }
 
-    // ADAPTER: a restart of the server over the same durable state. A port that keeps the ledger in a store passes
-    // the same store to the new server here.
+    // ADAPTER: a new McpServer over the same ledger and ended-work notices.
     void restart() { make(); }
 
-    // ADAPTER: put a notice of ended work, as v1's driver end leaves it, on conversation `session` of AI `ai`: its
-    // id `notice`, its lines as sent, newer evidence seen while it was in flight (`later`), and the conversation's
-    // next turn (the id of the notice that evidence becomes). v2's MCP surface reaches no ended-work state today.
+    // ADAPTER: a notice of ended work, where nexus_own can release it.
     bool plant_ended_work(const std::string& ai, const std::string& session, std::uint64_t notice,
                           const std::vector<std::string>& lines, const std::vector<std::string>& later,
                           std::uint64_t next_turn, std::string& why) {
-        (void)ai, (void)session, (void)notice, (void)lines, (void)later, (void)next_turn;
-        why = "v2 has no way to put an ended-work notice where nexus_own reaches it (McpServer holds no ended-work "
-              "state; app/jobs EndedWorkTracker is not given to the broker)";
-        return false;
+        const jobs::Status st = board.plant(ai, session, notice, lines, later, next_turn);
+        if (!st.ok()) {
+            why = st.what;
+            return false;
+        }
+        return true;
     }
 
     static CallerContext caller(const std::string& ai, const std::string& session) {
@@ -134,6 +150,7 @@ struct Harness {
     }
 
     Answer call(const std::string& ai, const std::string& session, const JsonValue& args) {
+        sync_clock();
         JsonValue params = JsonValue::make_object();
         params.set("name", JsonValue::make_string("nexus_own"));
         params.set("arguments", args);
@@ -145,7 +162,7 @@ struct Harness {
             out.text = "(unparseable reply: " + reply + ")";
             return out;
         }
-        if (const JsonValue* err = doc.find("error")) {    // a JSON-RPC error is a refusal too
+        if (const JsonValue* err = doc.find("error")) {
             err->get_string("message", out.text);
             return out;
         }
