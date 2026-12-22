@@ -89,7 +89,7 @@ add_library(nexus_app_broker STATIC
     broker/mcp_server.h
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
+target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform nexus_core_crypto)
 target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
@@ -120,6 +120,20 @@ include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_async_jobs)
 app_check_link_libraries(nexus_app_broker)
+# app/broker keeps no hash code of its own: core/crypto is the one copy. Reads the library's sources only; the planted
+# run proves the guard sees an implementation (a copy of core's SHA-2 constants would trip it).
+add_test(NAME app_broker_no_own_crypto
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/broker
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+add_test(NAME app_no_own_crypto_planted
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/../core/crypto
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+add_test(NAME app_no_own_crypto_planted_ed25519
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/../core/vendor/monocypher/src
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+set_tests_properties(app_no_own_crypto_planted app_no_own_crypto_planted_ed25519 PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(app_broker_no_own_crypto app_no_own_crypto_planted app_no_own_crypto_planted_ed25519
+                     PROPERTIES LABELS check)
 app_check_link_libraries(nexus_application)
 app_check_link_libraries(nexus_app_host)
 app_check_link_libraries(nexus_broker_host)
