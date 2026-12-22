@@ -124,7 +124,13 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_roster.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v1_state.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v1_state.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_sessions.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_sessions.cpp
+    # and the v1 readers it links (nexus_app_migration_v1)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_types.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_json.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_json.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_parsers.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../v1_parsers.cpp)
 string(REPLACE ";" "|" importer_sources_arg "${importer_sources}")
 add_test(NAME app_migration_importer_no_units
          COMMAND ${CMAKE_COMMAND} "-DSOURCES=${importer_sources_arg}" -P ${CMAKE_CURRENT_SOURCE_DIR}/importer_no_units.cmake)

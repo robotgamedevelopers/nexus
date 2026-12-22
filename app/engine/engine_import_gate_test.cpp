@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 #include <limits.h>
@@ -85,15 +86,17 @@ int main() {
         check(err.empty(), "the engine opens a complete import: " + err);
     }
     {
-        auto os = nexus::app::store::make_os_fs();
         // Write 4 is the second roster file: the marker and part of the roster are on disk.
-        nexus::app::migration::testing::FaultFs fault(*os, 4);
+        std::optional<nexus::app::migration::testing::FaultFs> fault;
         mig::ImportOptions o;
         o.from = v1;
         o.to = base + "/cut";
-        o.v2_fs = &fault;
+        o.wrap_v2_fs = [&fault](nexus::app::store::Fs& pinned) -> nexus::app::store::Fs* {
+            fault.emplace(pinned, 4);
+            return &*fault;
+        };
         mig::ImportReport rep;
-        check(!mig::run_import(o, rep).ok() && fault.failed, "the cut-off import fails");
+        check(!mig::run_import(o, rep).ok() && fault && fault->failed, "the cut-off import fails");
         check(fs::exists(o.to + "/" + mig::kImportMarkerName), "the cut-off import is marked");
         const std::string err = open_engine(o.to);
         check(err.find("did not finish") != std::string::npos, "the engine refuses it by name: " + err);

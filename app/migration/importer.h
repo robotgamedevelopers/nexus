@@ -4,13 +4,22 @@
 //
 // The three guarantees and where each is held:
 //   (a) v1 is only read. V1Source is the importer's one way to v1's files, and it has no write operation: every open
-//       is O_RDONLY | O_NOFOLLOW, relative to a directory descriptor, never through a symbolic link.
-//   (b) Nothing outside --to is written. ImportSink is the one way to the v2 side; its file system is wrapped in a
-//       root guard (RootedFs) that refuses every path that is not --to or beneath it, whatever file system it wraps.
-//       The importer library links no service controller and names no launch unit (a check test greps its sources).
-//   (c) A second run into a non-empty --to refuses before writing. A run places the in-progress marker FIRST, writes
-//       every kind, writes the receipt, and removes the marker LAST; an interrupted run leaves the marker, and the
-//       engine refuses to open a state directory that carries it (check_state_dir_openable).
+//       is O_RDONLY | O_NOFOLLOW, relative to a directory descriptor, never through a symbolic link; a file is
+//       lstat'ed and must be regular before it is opened (no open of a device or a pipe), and its identity (device,
+//       inode) must be the same after.
+//   (b) Nothing outside --to is written. --to must not be v1's directory, inside it, or hold it, compared by
+//       (device, inode) up the parent chain, so another spelling of the same directory (a macOS firmlink such as
+//       /System/Volumes/Data/Users, a bind mount, a link) is caught. --to is made and opened O_DIRECTORY | O_NOFOLLOW
+//       once, through the descriptor of its parent, and every write is made relative to that descriptor (PinnedFs):
+//       a link or a rename put in place of --to or of a directory under it afterwards cannot redirect a write.
+//       Directories below --to are made new (an existing one is refused) and files are created O_EXCL. On top, a
+//       lexical guard (RootedFs) refuses any path string that is not --to or beneath it, so a kind cannot even name
+//       one. The importer library links no service controller and names no launch unit (a check greps its sources
+//       and the v1 readers it links).
+//   (c) A second run into a non-empty --to refuses before writing, and the marker is created O_CREAT | O_EXCL, so of
+//       two runs racing into one empty --to only one starts. A run places the in-progress marker FIRST, writes every
+//       kind, writes the receipt, and removes the marker LAST; an interrupted run leaves the marker, and the engine
+//       refuses to open a state directory that carries it (check_state_dir_openable).
 //
 // The state machine (not started, in progress, complete, refused) is app/migration/models/V1Import.tla; the walk
 // app/migration/tests/importer_walk.cpp binds it to this code.
@@ -22,6 +31,7 @@
 #include "v1_types.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -69,6 +79,8 @@ public:
 
     // The canonical absolute path of the v1 directory.
     const std::string& root() const noexcept { return root_; }
+    // The v1 directory's descriptor (read only), for comparing it with --to by (device, inode).
+    int root_fd() const noexcept { return root_fd_; }
 
     // Reads a regular file whole. A missing file (or missing directory on the way) is exists = false and Ok; a
     // symbolic link, a directory or any other non-regular file is refused. The read is recorded in reads().
@@ -95,8 +107,10 @@ private:
 // and no empty component. Exposed for tests.
 [[nodiscard]] bool path_within_root(std::string_view root, std::string_view path) noexcept;
 
-// Wraps a file system so that every operation, read or write, on a path outside `root` is refused before it reaches
-// the wrapped one. The importer hands only this to kinds; a store opened for v2 records (row 5.3) is opened on it too.
+// The lexical guard: wraps a file system so that every operation, read or write, whose path string is not `root` or
+// beneath it (path_within_root) is refused before it reaches the wrapped one. It checks strings only; that what a
+// path names stays inside the directory is held by the pinned file system it wraps in a run (importer.cpp PinnedFs).
+// The importer hands only this to kinds; a store opened for v2 records (row 5.3) is opened on it too.
 std::unique_ptr<store::Fs> make_rooted_fs(store::Fs& inner, std::string root);
 
 // The v2 state directory being written. Paths are relative to it.
@@ -107,13 +121,15 @@ public:
     // The canonical absolute path of --to.
     const std::string& root() const noexcept { return root_; }
 
-    // The root-guarded file system, for writers that need it whole (an A2 store under <to>/store, row 5.3).
+    // The guarded, pinned file system, for writers that need it whole (an A2 store under <to>/store, row 5.3). Below
+    // --to, make_dir refuses a directory that already exists and write_new refuses a file that already exists.
     store::Fs& fs() noexcept { return fs_; }
 
-    // Makes `rel` and every directory above it inside --to (mode 0700).
+    // Makes `rel` and every directory above it inside --to (mode 0700). Each must be new: one this sink made already
+    // in this run is passed over, any other that exists is refused.
     [[nodiscard]] Status make_dirs(std::string_view rel);
 
-    // Writes a new file and syncs it. Its directory must exist (make_dirs).
+    // Writes a NEW file (O_EXCL) and syncs it and its directory. Its directory must exist (make_dirs).
     [[nodiscard]] Status write_file(std::string_view rel, std::string_view bytes);
 
 private:
@@ -121,6 +137,7 @@ private:
 
     store::Fs& fs_;
     std::string root_;
+    std::vector<std::string> made_;
 };
 
 // ---- One kind of data ----
@@ -174,8 +191,9 @@ public:
 struct ImportOptions {
     std::string from;  // the v1 server directory
     std::string to;    // the new v2 state directory: absent (its parent must exist) or an empty directory
-    // The file system the v2 side is written through (default: the OS's). Always wrapped in the root guard.
-    store::Fs* v2_fs = nullptr;
+    // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a
+    // recorder, a fault), owned by the caller and alive for the run. Whatever it returns is still under the guard.
+    std::function<store::Fs*(store::Fs& pinned)> wrap_v2_fs;
     // The kinds to carry (default: default_import_kinds()).
     std::vector<std::unique_ptr<ImportKind>>* kinds = nullptr;
     ImportObserver* observer = nullptr;
@@ -188,8 +206,9 @@ struct ImportReport {
     std::vector<V1ReadRecord> v1_reads;
 };
 
-// Runs one import. Refused (nothing written): --to non-empty, --to and --from the same or one inside the other,
-// --from unreadable, or any kind's read() refusing. Any other failure leaves --to marked in progress.
+// Runs one import. Refused (nothing written): --to non-empty, --to and --from the same directory or one inside the
+// other, --from unreadable, any kind's read() refusing, or another run's marker already in --to. Any failure after
+// the marker leaves --to marked in progress. (A refused run may leave an empty --to it made itself.)
 [[nodiscard]] Status run_import(const ImportOptions& opts, ImportReport& report);
 
 // ---- The state of a v2 state directory, as the importer and the engine see it ----
