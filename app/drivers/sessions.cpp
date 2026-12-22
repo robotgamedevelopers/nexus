@@ -2596,8 +2596,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             // A capped read can leave output behind. Bound the wait even if a descendant
             // keeps writing to the inherited pipe after the driver has exited.
             ++rt.closing_polls;
-            const bool grace_spent = now_ms >= *rt.closing_since_ms + kEofReapGraceMs ||
-                                     rt.closing_polls >= kEofReapMaxPolls;
+            // An upgrade's quiet stop waits v1's endGrace by the clock alone (swap row 3.10).
+            const bool grace_spent = rt.upgrade_ending
+                                         ? now_ms >= *rt.closing_since_ms + kUpgradeEndGraceMs
+                                         : (now_ms >= *rt.closing_since_ms + kEofReapGraceMs ||
+                                            rt.closing_polls >= kEofReapMaxPolls);
             if (!grace_spent) return Status::ok();
         }
         if (ex.exited) rt.snap.last_exit_status = ex.status;
@@ -2606,6 +2609,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
+        const bool quiet_end = rt.upgrade_ending && !had_open && !had_children;
         rt.proc.reset();
         reset_dead_driver(rt);
         if ((had_open || had_children) && !faults_.drop_turn_return_on_crash) {
@@ -2616,8 +2620,8 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             rt.snap.return_owed = 0;
             rt.snap.driver_down = true;
         }
-        if (!rt.snap.last_turn_errored && (had_open || had_children || ex.signal ||
-                                             (ex.status && *ex.status != 0))) {
+        if (!quiet_end && !rt.snap.last_turn_errored && (had_open || had_children || ex.signal ||
+                                                           (ex.status && *ex.status != 0))) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_exit";
             if (ex.signal) {
@@ -2695,6 +2699,7 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
+    rt.upgrade_ending = false;
     rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;

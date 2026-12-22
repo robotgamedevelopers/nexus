@@ -87,7 +87,8 @@ endforeach()
 # over the real DriverSessionManager and UpgradeDrain; each faulty walk must be refused by the un-faulted model.
 app_drivers_tlc(app_drivers_tlc_upgrade_drain AppUpgradeDrain AppUpgradeDrain.cfg pass NODEADLOCK)
 foreach(w WaitsOnIdle:WaitsOnlyForWork NoDeadline:WithdrawnAtDeadline StopsBusy:NeverCutsWork MarksDown:QuietStop
-          KeepsLive:HandoverClean StopsEarly:StopsOnlyAtQuietPoint)
+          KeepsLive:HandoverClean StopsEarly:StopsOnlyAtQuietPoint
+          KeepsDeadline:DeadlineClearedOnHandover)
     string(REPLACE ":" ";" parts "${w}")
     list(GET parts 0 witness)
     list(GET parts 1 property)

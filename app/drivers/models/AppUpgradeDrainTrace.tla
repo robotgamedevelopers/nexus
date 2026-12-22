@@ -9,12 +9,16 @@
 (* requires the spec's to equal the code's, and a step the spec cannot     *)
 (* take is a deadlock. The model's invariants are checked on the trace.    *)
 (*                                                                         *)
-(* The seam: the fake process host (which driver a line goes to; a stop's  *)
-(* exit) and the clock, which is the walk's, in ticks of a second.         *)
+(* The seam: the fake process host (which driver a line goes to; when a   *)
+(* driver whose input was closed exits), the clock, which is the walk's,  *)
+(* in ticks of a second, and the application layer's refusal of a        *)
+(* handover (l6refuse). A failed record write is not walked: a failed     *)
+(* store stays failed, so the model's failure branch is checked by TLC    *)
+(* alone and by tests/upgrade_drain_test.cpp.                             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, AppUpgradeDrainTraceData
 
-VARIABLES clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop, i
+VARIABLES clock, alive, work, live, down, owed, deadline, lastAsk, verdict, cut, idleWait, lateWait, earlyStop, i
 
 M == INSTANCE AppUpgradeDrain WITH Sessions <- TraceSessions, MaxTime <- TraceMaxTime, Limit <- TraceLimit,
                                    Fault <- "none"
@@ -28,6 +32,8 @@ Step(r) ==
       [] r.op = "agentend" -> M!AgentEnds(r.s)
       [] r.op = "tick"     -> M!Tick
       [] r.op = "ask"      -> M!Ask
+      [] r.op = "exit"     -> M!Exits(r.s)
+      [] r.op = "l6refuse" -> M!HandoverLost
       [] OTHER             -> FALSE
 
 \* The code's state after record i - 1 (none before the first).
@@ -36,7 +42,7 @@ TraceMatches ==
              /\ alive = r.alive /\ work = r.work /\ live = r.live /\ down = r.down /\ owed = r.owed
              /\ deadline = r.deadline /\ verdict = r.verdict
 
-traceVars == <<clock, alive, work, live, down, owed, deadline, verdict, cut, idleWait, lateWait, earlyStop, i>>
+traceVars == <<clock, alive, work, live, down, owed, deadline, lastAsk, verdict, cut, idleWait, lateWait, earlyStop, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -55,4 +61,5 @@ StopsOnlyAtQuietPoint == M!StopsOnlyAtQuietPoint
 QuietStop == M!QuietStop
 HandoverClean == M!HandoverClean
 WorkHasDriver == M!WorkHasDriver
+DeadlineClearedOnHandover == M!DeadlineClearedOnHandover
 =============================================================================

@@ -4467,8 +4467,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(
 Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
     out.clear();
     if (!cursor_ || !drivers_) return Status{Code::closed, 0, "server is not open"};
-    // Swap row 3.10, as v1.0.80's drain (src/server/drain.h): a driver with no work is stopped now, quietly, and
-    // starts again on its next prompt; the drain waits only for work, and withdraws, cutting nothing, at its deadline.
+    // Swap row 3.10, as v1.0.80's drain (src/server/drain.h): the drain waits for work and stops nothing before its
+    // quiet point; there every idle driver is ended gently, and the build hands over once none runs. Work still held
+    // at the deadline is not cut: the drain is withdrawn. The refusals are v1's fixed words; like v1's they name no
+    // AI (server.cpp:3352-3355).
     const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
     const drivers::UpgradeDrain::Answer drain = upgrade_drain_.ask(*drivers_, now_ms);
     switch (drain.verdict) {
@@ -4477,15 +4479,12 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
         case drivers::UpgradeDrain::Verdict::withdrawn:
             return Status{Code::busy, 0,
                           std::string(core::interface::kDrainWithdrawn) +
-                              ": work was still running when its deadline passed (" + drain.waiting +
-                              (drain.stop_failed.empty() ? std::string() : "; " + drain.stop_failed) +
-                              "), so this build serves on; nothing was cut. Hand over again at a quiet point"};
+                              ": work was still running when its deadline passed (an open turn or a background "
+                              "agent), so this build serves on; nothing was cut. Hand over again at a quiet point"};
         case drivers::UpgradeDrain::Verdict::wait:
             return Status{Code::busy, 0,
-                          "waiting for " + drain.waiting +
-                              (drain.stop_failed.empty() ? std::string()
-                                                         : std::string(drain.waiting.empty() ? "" : "; ") +
-                                                               "a driver that did not stop: " + drain.stop_failed)};
+                          drain.work ? "draining: work is still running (an open turn or a background agent)"
+                                     : "draining: the drivers are ending"};
     }
     // The L6 cursor frame cannot carry process handles or buffered driver I/O.
     // Only a separate, explicit detach/adopt can preserve those across a swap.

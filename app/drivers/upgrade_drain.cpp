@@ -19,12 +19,12 @@ std::string DriverSessionManager::upgrade_work(const std::string& session_id) co
     if (rt.snap.open_turn != 0) return "an open turn";
     if (rt.snap.child_count > 0) return "a background agent";
     if (rt.restart_pending) return "a driver restarting";
-    if (rt.closing_since_ms) return "a driver ending";
+    if (rt.closing_since_ms) return kUpgradeWorkEnding;
     if (rt.proc != nullptr && rt.codex_boot != Runtime::CodexBoot::Ready) return "a driver starting";
     return {};
 }
 
-Status DriverSessionManager::stop_idle_for_upgrade(const std::string& session_id) {
+Status DriverSessionManager::stop_idle_for_upgrade(const std::string& session_id, std::uint64_t now_ms) {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
@@ -34,62 +34,84 @@ Status DriverSessionManager::stop_idle_for_upgrade(const std::string& session_id
     // No process of its own: none runs, or it was detached and belongs to the handover (detach_session_for_handover
     // keeps the live mark with the held process).
     if (rt.proc == nullptr) return Status::ok();
-    (void)rt.proc->terminate(true);
-    rt.proc.reset();
-    rt.started_key.clear();
-    // The driver's in-memory state goes with it (reset_dead_driver also clears driver_alive and the live mark); the
-    // session's queue, its stop, its holds and what it is owed stay as they were.
-    reset_dead_driver(rt);
+    // The record first, as the next build should find it. A failed write stops nothing: the driver runs on and the
+    // next ask tries again (a stop torn down before its write would leave a live mark for the next build to read as
+    // a crash, and nothing to retry).
+    SessionSnapshot next = rt.snap;
+    next.driver_alive = false;
+    next.durable_live = false;
+    next.driver_down = false;
+    next.last_exit_status.reset();
+    if (Status ps = persist_session(next); !ps.is_ok()) return ps;
+    // Then gently, as v1's endQuietly (supervisor.cpp:2138-2145): the input closed, and the exit path (poll_session)
+    // reaps it when it exits or ends it after kUpgradeEndGraceMs. Until then upgrade_work says kUpgradeWorkEnding.
+    (void)rt.proc->close_stdin();
+    rt.closing_since_ms = now_ms;
+    rt.closing_polls = 0;
+    rt.upgrade_ending = true;
     rt.snap.driver_down = false;
-    rt.snap.last_exit_status.reset();
-    return persist_session(rt.snap);
+    return Status::ok();
 }
 
 UpgradeDrain::Answer UpgradeDrain::ask(DriverSessionManager& drivers, std::uint64_t now_ms) {
     Answer a;
+    // A drain past its deadline that nobody has asked about for a whole drain is over (v1 withdraws it at its deadline
+    // whether asked or not): this ask starts a new one.
+    if (deadline_ms_ != 0 && now_ms >= deadline_ms_ && now_ms - last_ask_ms_ >= limit_ms_) deadline_ms_ = 0;
     if (deadline_ms_ == 0) deadline_ms_ = now_ms + limit_ms_;
-    const auto who_of = [&drivers](const std::string& id) {
-        const SessionSnapshot* snap = drivers.session(id);
-        return snap != nullptr ? snap->config.ai_name : id;
-    };
+    last_ask_ms_ = now_ms;
     std::vector<std::string> idle;
+    bool work = false;
+    bool ending = false;
     for (const auto& id : drivers.session_ids()) {
-        std::string work = drivers.upgrade_work(id);
-        if (faults_.waits_on_idle && work.empty() && drivers.driver_pid(id) > 0) work = "a live driver";
-        if (work.empty()) {
-            idle.push_back(id);
+        std::string w = drivers.upgrade_work(id);
+        if (faults_.waits_on_idle && w.empty() && drivers.driver_pid(id) > 0) w = "a live driver";
+        if (w == DriverSessionManager::kUpgradeWorkEnding) {
+            ending = true;
+            continue;
+        }
+        if (w.empty()) {
+            if (drivers.driver_pid(id) > 0) idle.push_back(id);
             continue;
         }
         if (faults_.stops_busy && !faults_.waits_on_idle) {
             (void)drivers.handle_driver_crash(id, "the upgrade stopped it");
             continue;
         }
-        if (!a.waiting.empty()) a.waiting += ", ";
-        a.waiting += who_of(id) + " (" + work + ")";
+        work = true;
     }
-    // Before the quiet point nothing is stopped; at it, every idle driver is.
-    if (a.waiting.empty() || faults_.stops_early) {
+    const auto close_idle = [&] {
         for (const auto& id : idle) {
-            const Status st = faults_.marks_down
-                                  ? (drivers.driver_pid(id) > 0 ? drivers.handle_driver_crash(id, "the upgrade stopped it")
-                                                                : Status::ok())
-                                  : drivers.stop_idle_for_upgrade(id);
-            if (!st.is_ok()) {
-                if (!a.stop_failed.empty()) a.stop_failed += "; ";
-                a.stop_failed += who_of(id) + ": " + st.message();
+            const Status st = faults_.marks_down ? drivers.handle_driver_crash(id, "the upgrade stopped it")
+                                                 : drivers.stop_idle_for_upgrade(id, now_ms);
+            if (st.is_ok()) {
+                if (!faults_.marks_down) ending = true;
+            } else {
+                a.stop_failed = true;
             }
         }
-    }
-    if (a.waiting.empty() && a.stop_failed.empty()) {
-        a.verdict = Verdict::hand_over;
+    };
+    if (work) {
+        // Before the quiet point nothing is stopped (v1 server.cpp:1591-1598: a drain only sets a deadline).
+        if (faults_.stops_early) close_idle();
+        a.work = true;
+        if (!faults_.no_deadline && now_ms >= deadline_ms_) {
+            deadline_ms_ = 0;
+            a.verdict = Verdict::withdrawn;
+            return a;
+        }
+        a.verdict = Verdict::wait;
         return a;
     }
-    if (!faults_.no_deadline && now_ms >= deadline_ms_) {
-        deadline_ms_ = 0;
-        a.verdict = Verdict::withdrawn;
+    // The quiet point: every idle driver is ended; the build hands over once none is left running. A driver on its
+    // way out is not work, so the deadline does not withdraw this drain (v1 exits at its quiet point).
+    close_idle();
+    if (ending || a.stop_failed) {
+        a.verdict = Verdict::wait;
         return a;
     }
-    a.verdict = Verdict::wait;
+    deadline_ms_ = 0;
+    a.verdict = Verdict::hand_over;
     return a;
 }
 

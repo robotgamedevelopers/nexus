@@ -28,19 +28,20 @@ public:
     enum class Verdict { hand_over, wait, withdrawn };
     struct Answer {
         Verdict verdict = Verdict::wait;
-        // Each session's AI that holds work, with the work (DriverSessionManager::upgrade_work), comma separated.
-        std::string waiting;
-        // A quiet stop that failed (the session's record not written): the ask answers wait and names it.
-        std::string stop_failed;
+        // Work was held: an open turn, a background agent, a driver starting or restarting.
+        bool work = false;
+        // A quiet stop's record could not be written; that driver runs on, and the next ask tries again.
+        bool stop_failed = false;
     };
 
     explicit UpgradeDrain(std::uint64_t limit_ms = kUpgradeDrainMs, UpgradeDrainFaults faults = {})
         : limit_ms_(limit_ms), faults_(faults) {}
 
     // One ask (AppUpgradeDrain.tla Ask). The first ask starts the drain, its deadline limit_ms from now_ms; that is
-    // all a drain does to running work (v1 server.cpp:1591-1598). With no work held, every idle driver is stopped
-    // quietly (stop_idle_for_upgrade) and the answer is hand_over; with work held before the deadline, wait, and
-    // nothing is stopped; at or past it, withdrawn, and the drain ends (a later ask starts a new one).
+    // all a drain does to running work (v1 server.cpp:1591-1598). With work held: wait, and nothing is stopped; at or
+    // past the deadline, withdrawn, and the drain ends. With none, the quiet point: every idle driver is ended
+    // gently (stop_idle_for_upgrade) and the answer is wait until none is left running, then hand_over, which ends the
+    // drain too. A drain past its deadline and unasked for a whole drain is over; the next ask starts a new one.
     Answer ask(DriverSessionManager& drivers, std::uint64_t now_ms);
 
     // A drain runs: asked, not withdrawn, and its deadline not reached.
@@ -52,6 +53,7 @@ private:
     std::uint64_t limit_ms_;
     UpgradeDrainFaults faults_;
     std::uint64_t deadline_ms_ = 0;
+    std::uint64_t last_ask_ms_ = 0;
 };
 
 }  // namespace nexus::app::drivers

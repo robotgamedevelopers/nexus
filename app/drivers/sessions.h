@@ -334,12 +334,17 @@ public:
 
     // Swap row 3.10 (app/drivers/upgrade_drain.cpp), as v1.0.80's drain (src/server/drain.h): what an upgrade waits
     // for, and the quiet stop of a driver it need not wait for. upgrade_work names the work a session holds, or is
-    // empty: an open turn, a background agent, or a driver starting, ending or restarting (v1 Supervisor::holdsWork).
-    // stop_idle_for_upgrade stops a live driver whose session holds none as v1's endQuietly does: nothing goes in the
-    // transcript, no cut is owed, the session is not down, and no live mark is left for the next build to read as a
-    // crash; its next prompt starts it again on the same vendor session. A session that holds work is refused.
+    // empty: an open turn, a background agent, a driver starting or restarting (v1 Supervisor::holdsWork), or
+    // kUpgradeWorkEnding for a driver on its way out. stop_idle_for_upgrade ends a live driver whose session holds
+    // none as v1's endQuietly does: it first writes the session's record as the next build should find it (not live,
+    // not down, nothing owed; a failed write stops nothing, so the next ask tries again), then closes the driver's
+    // input; the exit path reaps it when it exits, or after kUpgradeEndGraceMs (v1's endGrace) ends it, with nothing
+    // in the transcript and no error. Its next prompt starts it again on the same vendor session. A session that
+    // holds work is refused.
+    static inline constexpr char kUpgradeWorkEnding[] = "a driver ending";
+    static inline constexpr std::uint64_t kUpgradeEndGraceMs = 2'000;  // v1.0.80 src/server/supervisor.h:81 endGrace
     std::string upgrade_work(const std::string& session_id) const;
-    Status stop_idle_for_upgrade(const std::string& session_id);
+    Status stop_idle_for_upgrade(const std::string& session_id, std::uint64_t now_ms);
 
     HarnessUpdaterEngine& updater() { return updater_; }
     const HarnessUpdaterEngine& updater() const { return updater_; }
@@ -374,6 +379,9 @@ private:
         // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
         // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
         bool stopped_for_oversized_line = false;
+        // Swap row 3.10: its input was closed by stop_idle_for_upgrade; the exit path gives it kUpgradeEndGraceMs and
+        // reaps it quietly. Cleared when the driver is reaped.
+        bool upgrade_ending = false;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
         // The restart's stop is out and the stopped turn has not ended yet (restart.cpp restart_step); since is the

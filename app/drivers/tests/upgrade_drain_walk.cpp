@@ -9,6 +9,7 @@
 //
 // The seam: the fake host (which driver a line goes to, a stop's exit) and the clock are the walk's.
 #include "upgrade_drain.h"
+#include "upgrade_drain_seat_host.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -31,62 +32,8 @@ constexpr std::uint64_t kTickMs = 1000;
 constexpr std::uint64_t kMaxTime = 4;
 constexpr std::uint64_t kLimit = 2;
 const char* const kSessions[] = {"s1", "s2"};
+using nexus::app::drivers::test::SeatHost;
 
-// One fake driver per session, found by the session's directory in the launch's cwd.
-class SeatHost final : public ProcessHost {
-public:
-    class Handle final : public ProcessHandle {
-    public:
-        Handle(SeatHost& host, std::string seat, std::int64_t pid) : host_(host), seat_(std::move(seat)), pid_(pid) {}
-        ~Handle() override {
-            auto it = host_.handles_.find(seat_);
-            if (it != host_.handles_.end() && it->second == this) host_.handles_.erase(it);
-        }
-        Status write_line(std::string_view) override {
-            return exited ? Status::failed("fake driver exited") : Status::ok();
-        }
-        Status close_stdin() override { return Status::ok(); }
-        Status read_lines(int, std::vector<std::string>& out, bool& eof) override {
-            out.assign(lines.begin(), lines.end());
-            lines.clear();
-            eof = exited;
-            return Status::ok();
-        }
-        ProcessExit poll_exit() override { return ProcessExit{exited, exited ? std::optional<int>(0) : std::nullopt, {}}; }
-        Status terminate(bool) override {
-            exited = true;
-            return Status::ok();
-        }
-        std::int64_t pid() const override { return pid_; }
-        std::deque<std::string> lines;
-        bool exited = false;
-
-    private:
-        SeatHost& host_;
-        std::string seat_;
-        std::int64_t pid_;
-    };
-
-    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
-        std::string seat;
-        for (const char* s : kSessions) {
-            if (spec.cwd.find(std::string("/") + s + "/") != std::string::npos) seat = s;
-        }
-        if (seat.empty()) return Status::refused("fake host: no session in cwd " + spec.cwd);
-        auto h = std::make_unique<Handle>(*this, seat, next_pid_++);
-        handles_[seat] = h.get();
-        out = std::move(h);
-        return Status::ok();
-    }
-    void say(const std::string& seat, std::string line) {
-        auto it = handles_.find(seat);
-        if (it != handles_.end()) it->second->lines.push_back(std::move(line));
-    }
-
-private:
-    std::map<std::string, Handle*> handles_;
-    std::int64_t next_pid_ = 7001;
-};
 
 std::string done_line(std::uint64_t turn) {
     proto::Done d;
@@ -103,9 +50,10 @@ std::string agents_line(std::uint32_t count) {
     return proto::encode_driver_message(ca);
 }
 
-const char* work_of(const SessionSnapshot& s) {
+const char* work_of(const DriverSessionManager& mgr, const std::string& id, const SessionSnapshot& s) {
     if (s.open_turn != 0) return "turn";
     if (s.child_count > 0) return "agent";
+    if (mgr.upgrade_work(id) == DriverSessionManager::kUpgradeWorkEnding) return "ending";
     return "none";
 }
 
@@ -202,7 +150,7 @@ int main(int argc, char** argv) {
             r.alive[id] = snap->driver_alive;
             r.live[id] = snap->durable_live;
             r.down[id] = snap->driver_down;
-            r.work[id] = work_of(*snap);
+            r.work[id] = work_of(*mgr, id, *snap);
             r.owed[id] = snap->return_owed != 0 ? 1 : 0;
         }
         r.deadline = drain.deadline_ms() / kTickMs;
@@ -220,6 +168,15 @@ int main(int argc, char** argv) {
         record("ask", "");
         return answer.verdict == UpgradeDrain::Verdict::hand_over;
     };
+    // A driver whose input the drain closed exits; the poll reaps it.
+    auto exit_ended = [&](const std::string& id) {
+        SeatHost::Handle* h = host.find(id);
+        if (h == nullptr || !h->input_closed || h->exited) return false;
+        host.exit(id);
+        if (!mgr->poll_session(id, 0, clock * kTickMs).is_ok()) return false;
+        record("exit", id);
+        return true;
+    };
     auto any_work = [&] {
         for (const char* id : kSessions) {
             if (!mgr->upgrade_work(id).empty()) return true;
@@ -236,7 +193,7 @@ int main(int argc, char** argv) {
         const SessionSnapshot* snap = mgr->session(s);
         const std::uint64_t now = clock * kTickMs;
         if (roll < 30) {
-            if (snap->open_turn != 0 || snap->child_count > 0 || snap->driver_down) continue;
+            if (!mgr->upgrade_work(s).empty() || snap->driver_down) continue;
             if (!mgr->submit_prompt(s, "walk prompt", nullptr, false).is_ok()) return 1;
             record("prompt", s);
         } else if (roll < 50) {
@@ -251,6 +208,8 @@ int main(int argc, char** argv) {
             host.say(s, agents_line(0));
             if (!mgr->poll_session(s, 0, now).is_ok()) return 1;
             record("agentend", s);
+        } else if (roll < 66) {
+            if (!exit_ended(s)) continue;
         } else if (roll < 75) {
             // The clock runs once the drain may be asked, so its deadline comes within the walk.
             if (clock >= kMaxTime || trace.size() < steps / 3) continue;
@@ -277,7 +236,29 @@ int main(int argc, char** argv) {
             record("agentend", id);
         }
     }
-    if (!handed) (void)ask(clock * kTickMs);
+    // At the quiet point the first ask ends the idle drivers; each exits, and an ask after hands over.
+    auto quiet_handover = [&] {
+        for (int round = 0; round < 4 && !handed; ++round) {
+            handed = ask(clock * kTickMs);
+            for (const char* id : kSessions) (void)exit_ended(id);
+        }
+    };
+    quiet_handover();
+    // The application layer refuses that handover (L6): the build serves on with no drain; one more turn, and a new
+    // drain hands over at its own quiet point.
+    if (handed) {
+        handed = false;
+        verdict = "none";
+        record("l6refuse", "");
+        if (mgr->upgrade_work("s1").empty() && !mgr->session("s1")->driver_down &&
+            mgr->submit_prompt("s1", "walk prompt", nullptr, false).is_ok()) {
+            record("prompt", "s1");
+            host.say("s1", done_line(mgr->session("s1")->open_turn));
+            if (!mgr->poll_session("s1", 0, clock * kTickMs).is_ok()) return 1;
+            record("end", "s1");
+        }
+        quiet_handover();
+    }
 
     std::ofstream f(out_path);
     f << "------------------------ MODULE AppUpgradeDrainTraceData ------------------------\n"
