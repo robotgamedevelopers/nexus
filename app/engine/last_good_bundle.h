@@ -5,9 +5,9 @@
 // keep()), or after a live reload put it live on an open server (reloaded(), then keep()): never before.
 //
 // The kept bundle is one A2 store record (kind kLastGoodKind, key kLastGoodKey), written in one transaction: a magic,
-// its format version, the SHA-256 of its body, and the body: the scripts tree's root and the modules. A crash during the write leaves the record that was
-// there before, whole (the store commits a transaction as one journal batch); a record whose hash is not its own
-// modules' is refused by name and never goes live.
+// its format version, the SHA-256 of its body, and the body: the scripts tree's root and the modules. A crash during
+// the write leaves the record that was there before, whole (the store commits a transaction as one journal batch); a
+// record whose hash is not its own body's is refused by name and never goes live.
 //
 // The state machine (source: none, disk or kept; the pending candidate; what boot told) is
 // app/engine/models/EngineLastGood.tla, bound to this class by app/tests/engine_last_good_walk.cpp.
@@ -75,8 +75,9 @@ public:
 
     // Opens the game tree at root on host. The tree on disk goes live when it is good, and is the candidate unless it
     // is the kept bundle already or has no modules (an empty or half-made scripts/ never replaces the last good). A
-    // kept bundle recorded for another root is refused, by name, as if there were none. When the tree on disk is refused, the kept bundle goes live, compiled and checked
-    // under the game tree's limits: the answer is ok, its error is the refusal of the tree on disk, and told() is Kept.
+    // kept bundle recorded for another root is refused, by name, as if there were none.
+    // When the tree on disk is refused, the kept bundle goes live, compiled and checked under the game tree's limits:
+    // the answer is ok, its error is the refusal of the tree on disk, and told() is Kept.
     // With no usable kept bundle nothing is live: the answer is not ok, its error is the refusal of the tree on disk,
     // told() is NoKept, and kept_error() names why there is no kept bundle ("no_kept_bundle", or its refusal).
     [[nodiscard]] starlark::ReloadResult boot(starlark::StarlarkHost& host, const store::Store& store,
@@ -89,7 +90,8 @@ public:
     // has no modules),
     // and the tree on disk is no longer refused. False, and nothing changes, before opened().
     bool reloaded(std::vector<starlark::ModuleSource> modules);
-    // Writes the candidate to the store as the kept bundle, in one transaction, and forgets it. Refused before opened().
+    // Writes the candidate to the store as the kept bundle, in one transaction, and forgets it. Refused before
+    // opened().
     // Ok with nothing to write. A failed write keeps the candidate pending and the kept bundle as it was.
     [[nodiscard]] store::Status keep(store::Store& store);
 
@@ -105,8 +107,8 @@ public:
     [[nodiscard]] std::string kept_error() const;
     // The kept bundle's own words for the person when the server started on it; empty otherwise.
     [[nodiscard]] std::string notice() const;
-    // {"source":...,"told":...,"pending":bool,"root":...,"live_sha256":...,"kept_sha256":...,"disk_error":...,"kept_error":...,
-    //  "notice":...}: the facts for starlark.status.
+    // {"source":...,"told":...,"pending":bool,"root":...,"live_sha256":...,"kept_sha256":...,"disk_error":...,
+    //  "kept_error":...,"notice":...}: the facts for starlark.status.
     [[nodiscard]] std::string status_json() const;
 
     // Reads the kept record: false with why ("no_kept_bundle", or the record's refusal) when there is none to use.

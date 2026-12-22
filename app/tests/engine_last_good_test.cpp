@@ -450,8 +450,8 @@ void test_reload_keeps_what_went_live() {
     CHECK(s->get(engine::kLastGoodKind, engine::kLastGoodKey)->version == version_before);
 }
 
-// An empty or half-made scripts/ (no modules) never replaces the last good, at boot or on reload. The compiler refuses a
-// bundle with no module, so such a tree is a refused tree; LastGoodBundle also never takes one as its candidate.
+// An empty or half-made scripts/ (no modules) never replaces the last good, at boot or on reload. The compiler refuses
+// a bundle with no module, so such a tree is a refused tree; LastGoodBundle also never takes one as its candidate.
 void test_no_modules_never_kept() {
     const fs::path root = fresh("no-modules");
     store::MemFs mem;
