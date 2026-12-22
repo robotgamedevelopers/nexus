@@ -9,6 +9,8 @@
 // tool's listing, each call's text and isError, and the two files a change writes in the client home
 // ($HOME/.nexus/client/ui-layer.json and ui-layer-history.jsonl). v2 stores those same texts in the layer records.
 // app_ui_tool_test separately checks intentional v2 differences. See README.md beside this test.
+// Deliberate v2 differences are overrides.json beside the fixture: one {id, reason, patch} per case.
+// This test merges each patch into that case and prints the reason. cases.json stays the generator's record.
 //
 // Placeholders in the fixture: {AI} is the caller the server binds (never an argument), {HOST} this machine's
 // gethostname(2), {DIR} the store location, {TIME} any UTC time YYYY-MM-DDTHH:MM:SSZ.
@@ -143,6 +145,35 @@ const JsonValue* at(const JsonValue& root, const JsonValue& path) {
 
 std::string shorten(const std::string& s) {
     return s.size() <= 600 ? s : s.substr(0, 600) + "... (" + std::to_string(s.size()) + " bytes)";
+}
+
+
+// Objects merge member by member. An array or a scalar replaces the whole value.
+void merge_patch(JsonValue& dst, const JsonValue& patch) {
+    if (!(dst.is_object() && patch.is_object())) {
+        dst = patch;
+        return;
+    }
+    for (const auto& kv : patch.object_val) {
+        JsonValue* slot = dst.mutable_find(kv.first);
+        if (slot != nullptr && slot->is_object() && kv.second.is_object()) merge_patch(*slot, kv.second);
+        else dst.set(kv.first, kv.second);
+    }
+}
+
+JsonValue* find_case(JsonValue& cases, const std::string& id) {
+    if (JsonValue* tools = cases.mutable_find("tools_list")) {
+        std::string got;
+        if (tools->get_string("id", got) && got == id) return tools;
+    }
+    JsonValue* steps = cases.mutable_find("steps");
+    if (steps != nullptr && steps->is_array()) {
+        for (JsonValue& step : steps->array_val) {
+            std::string got;
+            if (step.get_string("id", got) && got == id) return &step;
+        }
+    }
+    return nullptr;
 }
 
 struct Run {
@@ -282,6 +313,51 @@ int main(int argc, char** argv) {
     if (!exists || !parse_json(text, cases, why, false, 16u * 1024u * 1024u) || !cases.is_object()) {
         std::fprintf(stderr, "cannot read the fixture %s: %s\n", fixture.c_str(), exists ? why.c_str() : "no such file");
         return 2;
+    }
+
+    const fs::path overrides_path = fs::path(fixture).parent_path() / "overrides.json";
+    bool overrides_exist = false;
+    const std::string overrides_text = readFile(overrides_path, &overrides_exist);
+    JsonValue overrides;
+    why.clear();
+    if (!overrides_exist || !parse_json(overrides_text, overrides, why, false, 16u * 1024u * 1024u) ||
+        !overrides.is_array()) {
+        std::fprintf(stderr, "cannot read the overrides %s: %s\n", overrides_path.c_str(),
+                     !overrides_exist ? "no such file" : (why.empty() ? "not a JSON array" : why.c_str()));
+        return 2;
+    }
+    std::vector<std::string> seen_overrides;
+    for (std::size_t i = 0; i < overrides.array_val.size(); ++i) {
+        const JsonValue& entry = overrides.array_val[i];
+        std::string id, reason;
+        const JsonValue* patch = entry.is_object() ? entry.find("patch") : nullptr;
+        const std::string nth = std::to_string(i);
+        if (!entry.is_object() || !entry.get_string("id", id) || id.empty()) {
+            std::fprintf(stderr, "override %s has no id\n", nth.c_str());
+            return 2;
+        }
+        if (!entry.get_string("reason", reason) || reason.empty()) {
+            std::fprintf(stderr, "override %s has no reason\n", id.c_str());
+            return 2;
+        }
+        if (patch == nullptr || !patch->is_object()) {
+            std::fprintf(stderr, "override %s has no patch object\n", id.c_str());
+            return 2;
+        }
+        for (const std::string& prev : seen_overrides) {
+            if (prev == id) {
+                std::fprintf(stderr, "override %s is listed twice\n", id.c_str());
+                return 2;
+            }
+        }
+        seen_overrides.push_back(id);
+        JsonValue* target = find_case(cases, id);
+        if (target == nullptr) {
+            std::fprintf(stderr, "override %s matches no case\n", id.c_str());
+            return 2;
+        }
+        merge_patch(*target, *patch);
+        std::printf("override %s: %s\n", id.c_str(), reason.c_str());
     }
 
 #if !defined(_WIN32)

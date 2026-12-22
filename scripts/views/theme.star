@@ -186,6 +186,21 @@ ALLOWED_ROOT_KEYS = [
     "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_text",
 ]
 
+# show, unset and undo still read these. Set is refused: the frame does not apply them.
+# The 39 are origin/main's client settings this list added. ui_fonts and ui_keys were already
+# listed; the frame applies the canvas colour and the selected-tab opacity, and nothing from those two.
+UNAPPLIED_ROOTS = [
+    "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts",
+    "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
+    "clock", "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
+    "help", "hide_when_apps_open", "limit_choice_keys", "message_card", "modals",
+    "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
+    "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
+    "repeating_keys", "session_menu_passes", "show_tabs", "sign_in_on_select", "sounds",
+    "tab_navigation", "tab_navigation_wrap", "tab_types", "terminal_undo_close_kept",
+    "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_fonts", "ui_keys", "ui_text",
+]
+
 _HEX_DIGITS = "0123456789abcdefABCDEF"
 
 def is_hex_color(v):
@@ -221,6 +236,12 @@ def check_locked(key):
         if key == lp or key.startswith(lp + ".") or lp.startswith(key + "."):
             return {"ok": False, "error": "locked setting '{}': {}".format(key, why)}
     return {"ok": True}
+
+def window_applies(root):
+    if type(root) != "string" or root in UNAPPLIED_ROOTS:
+        name = root if type(root) == "string" else ""
+        return {"applies": False, "error": "v2's window does not apply " + name + " yet."}
+    return {"applies": True}
 
 def _is_num(v):
     return type(v) in ["int", "float"]
@@ -289,9 +310,41 @@ def _validate_merged(merged):
             return {"ok": False, "error": "transcript_style.hide_mode.kinds cannot hide " + str(k)}
     return {"ok": True, "palette": pal}
 
-# Settings origin/main's client table has that this validator did not. A person's ui-layer.json
-# names these keys. Values are main's shipped config, or the client rule's fallback when main
-# leaves the key out of config.json. theme_mode, client_lock and rescue_chord are v2 keys.
+# Defaults for the client settings origin/main's table has and this validator did not.
+# A person's ui-layer.json names these keys. show, unset and undo read them. Set is refused
+# (window_applies): v2's window does not apply the root yet. theme_mode, client_lock and
+# rescue_chord are v2 keys and are not in this table.
+#
+# From origin/main policy/rules/config.json:
+#   account_menu, account_picker_shortcuts, account_switch_keys, centered_account_menu (true),
+#   clock, close_session, copy_message_keys, find_bar_keys, find_keys, hide_when_apps_open,
+#   message_card, notification_quiet_ais, output_selection_keys, prompt_style, quote_style,
+#   sign_in_on_select (true), sounds, ui_text.
+#
+# From the client rule's fallback, where main leaves the key out of config.json:
+#   account_auto_label "auto"
+#   account_picker_keys ArrowUp previous, ArrowDown next, Enter confirm, Escape cancel
+#   account_shortcuts {}
+#   clear_draft_keys Command+Backspace and Command+Delete
+#   command_help {}
+#   help {}
+#   limit_choice_keys account Command+Shift+A, model Command+Shift+O (the help-sheet fallback,
+#     the chords the window binds when the map omits them)
+#   modals {}
+#   phone {}
+#   prompt_commands the 24 _NEXUS_COMMANDS
+#   prompt_selection_shortcuts Command+Shift+ArrowLeft start, Command+Shift+ArrowRight end
+#   reload_dashboard_keys []
+#   repeating_keys [] (v2's window.star, when config omits the key, repeats tab-select chords.
+#     That runtime fallback is unchanged. The layer's shipped default is v1's empty list.)
+#   session_menu_passes new_session, archive_session, select_tab
+#   show_tabs true
+#   tab_navigation Command+ArrowLeft -1, Command+ArrowRight 1
+#   tab_navigation_wrap true
+#   tab_types []
+#   terminal_undo_close_kept 16
+#   terminal_undo_close_seconds 600
+#   transcript_scroll_keys the page and top/bottom chords
 V1_LAYER_DEFAULTS = {
     "account_auto_label": "auto",
     "account_menu": {
@@ -821,6 +874,8 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
     if not lk["ok"]:
         return lk
     parts = sp["parts"]
+    if op == "set" and parts[0] in UNAPPLIED_ROOTS:
+        return {"ok": False, "error": "v2's window does not apply " + parts[0] + " yet."}
     prev = _get_path(layer, parts)
     if op == "set":
         next_layer = _set_path(layer, parts, value)
@@ -898,3 +953,13 @@ def test_theme_tokens_and_locked_refusals():
         bad = apply_layer_op({}, [], "set", k, v, "emma", "bad")
         if bad["ok"]:
             fail("expected refusal for " + k + "=" + str(v))
+
+    refused_sound = apply_layer_op({}, [], "set", "sounds.tab", "ding", "emma", "no")
+    if refused_sound["ok"] or refused_sound["error"] != "v2's window does not apply sounds yet.":
+        fail("set of sounds must be refused")
+    refused_font = apply_layer_op({}, [], "set", "ui_fonts.body", "Serif", "emma", "no")
+    if refused_font["ok"] or refused_font["error"] != "v2's window does not apply ui_fonts yet.":
+        fail("set of ui_fonts must be refused")
+    cleared = apply_layer_op({"sounds": {"tab": "ding"}}, [], "unset", "sounds.tab", None, "emma", "clear")
+    if not cleared["ok"] or cleared["layer"].get("sounds", None) != None:
+        fail("unset of sounds.tab must still clear it")

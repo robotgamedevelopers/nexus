@@ -345,11 +345,79 @@ void test_theme_star_is_the_validator() {
                         "(docs/ui-configuration.md)"));
     t = text_of(call_tool(srv, emma(), 182, R"({"action":"unset","key":"ui_keys.rescue","who":"Glenn"})"), err);
     CHECK(err && has(t, "ui_keys.rescue is locked: rescue chord cannot be rebound"));
-    // The refusal names every root theme.star accepts, sorted. A server key is still not one of them.
+    // The 63 names, written out. Dropping one from theme.star and from theme_star_settable_roots() still fails here.
+    static const char* const kAcceptedRoots[] = {
+        "account_auto_label",
+        "account_menu",
+        "account_picker_keys",
+        "account_picker_shortcuts",
+        "account_shortcuts",
+        "account_switch_keys",
+        "centered_account_menu",
+        "clear_draft_keys",
+        "client_lock",
+        "clock",
+        "close_session",
+        "command_help",
+        "copy_message_keys",
+        "dashboards",
+        "find_bar_keys",
+        "find_keys",
+        "help",
+        "hide_mode_keys",
+        "hide_when_apps_open",
+        "hold_on_enter",
+        "limit_choice_keys",
+        "lock_idle_minutes",
+        "message_card",
+        "modals",
+        "model_effort_keys",
+        "notification_quiet_ais",
+        "output_selection_keys",
+        "overlay_hotkey",
+        "overlay_opacity",
+        "phone",
+        "prompt_commands",
+        "prompt_selection_shortcuts",
+        "prompt_style",
+        "quote_style",
+        "reload_dashboard_keys",
+        "reorder_tabs",
+        "repeating_keys",
+        "rescue_chord",
+        "session_menu_passes",
+        "show_tabs",
+        "sign_in_on_select",
+        "sounds",
+        "tab_groups",
+        "tab_labels",
+        "tab_navigation",
+        "tab_navigation_wrap",
+        "tab_reorder",
+        "tab_style",
+        "tab_types",
+        "terminal_undo_close_kept",
+        "terminal_undo_close_seconds",
+        "theme_mode",
+        "transcript_scroll_keys",
+        "transcript_style",
+        "ui_colors",
+        "ui_flags",
+        "ui_fonts",
+        "ui_keys",
+        "ui_palette",
+        "ui_scroll",
+        "ui_style",
+        "ui_text",
+        "window_keys",
+    };
+    std::vector<std::string> pinned;
+    for (const char* name : kAcceptedRoots) pinned.emplace_back(name);
     std::vector<std::string> roots = theme_star_settable_roots();
     std::sort(roots.begin(), roots.end());
+    CHECK(pinned.size() == 63 && roots == pinned);
     std::string v2Roots;
-    for (const std::string& r : roots) v2Roots += (v2Roots.empty() ? "" : ", ") + r;
+    for (const std::string& r : pinned) v2Roots += (v2Roots.empty() ? "" : ", ") + r;
     const std::string refusal = "nexus_ui refused on studio; the window keeps the last good settings: ";
     const std::string unknown = " is not a setting of the window. The window's settings are: " + v2Roots;
     t = text_of(call_tool(srv, emma(), 82, R"({"action":"set","key":"take_queue.join","value":"1","who":"Glenn"})"), err);
@@ -364,6 +432,19 @@ void test_theme_star_is_the_validator() {
         CHECK(!err && t == pre + R"({"ok":true,"show":{"key":")" + key +
             R"json(","locked":null,"note":"not in the config: the window's rules (scripts/views/theme.star) give its default"}})json");
     }
+
+    // A migrated key shows its shipped default. Set is refused: the frame does not apply it.
+    t = text_of(call_tool(srv, emma(), 188, R"({"action":"show","key":"sounds.tab"})"), err);
+    CHECK(!err);
+    CHECK(t == pre + R"({"ok":true,"show":{"effective":"select","key":"sounds.tab","locked":null,"shipped":"select"}})");
+    t = text_of(call_tool(srv, emma(), 189, R"({"action":"set","key":"sounds.tab","value":"\"ding\"","who":"Glenn"})"), err);
+    CHECK(err && t == refusal + "v2's window does not apply sounds yet.");
+    t = text_of(call_tool(srv, emma(), 190, R"({"action":"set","key":"ui_fonts.body","value":"\"Serif\"","who":"Glenn"})"), err);
+    CHECK(err && t == refusal + "v2's window does not apply ui_fonts yet.");
+    t = text_of(call_tool(srv, emma(), 191, R"({"action":"set","key":"ui_keys.copy","value":"\"Command+C\"","who":"Glenn"})"), err);
+    CHECK(err && t == refusal + "v2's window does not apply ui_keys yet.");
+    CHECK(mem.saves == 0 && !mem.layer_exists);
+
     // The validator's refusal, v1's words around it.
     t = text_of(call_tool(srv, emma(), 83, R"({"action":"set","key":"overlay_opacity","value":"1.5","who":"Glenn"})"),
                 err);
@@ -455,6 +536,25 @@ void test_theme_star_is_the_validator() {
     t = text_of(call_tool(srv, emma(), 99, R"({"action":"show","key":"ui_colors.background"})"), err);
     CHECK(!err && t == pre + R"({"ok":true,"show":{"effective":"#000000","key":"ui_colors.background",)"
                              R"("locked":null,"shipped":"#0c0f13"}})");
+
+    // Unset and undo of a v1-only key still change the stored layer.
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer_exists = true;
+    mem.history.clear();
+    mem.history_exists = false;
+    t = text_of(call_tool(srv, emma(), 311, R"({"action":"unset","key":"sounds.tab","who":"Glenn"})"), err);
+    CHECK(!err && has(t, "sounds.tab: \"ding\" -> the shipped default."));
+    CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
+
+    mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
+    mem.layer_exists = true;
+    mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"key\":\"sounds.tab\",\"n\":0,"
+                  "\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
+    mem.history_exists = true;
+    t = text_of(call_tool(srv, emma(), 312, R"({"action":"undo","who":"Glenn"})"), err);
+    CHECK(!err && has(t, "Undid change 0: sounds.tab is the shipped default again."));
+    CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
+    CHECK(has(mem.history, "\"verb\":\"undo\"") && has(mem.history, "\"key\":\"sounds.tab\""));
 }
 
 void test_large_history_is_returned_without_saving() {

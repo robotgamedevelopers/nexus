@@ -2,7 +2,7 @@
 
 `v1_parity_ui` compares the MCP listing, receipts, layer and history with the v1 fixture. It also tests refusal of an undo that would restore a locked dashboard setting. A difference still fails the strict test.
 
-`app_ui_tool_test` with Starlark enabled checks the v2 contract separately. The fixture follows v2 on four honest differences, and an unknown root now names v1's client settings plus the three v2-only keys.
+`app_ui_tool_test` with Starlark enabled checks the v2 contract separately. Six differences from the v1 record are overrides.json beside the fixture (T01, C03, C13, C20, C21, D02). This test applies each patch and prints its name and reason. An unknown root names v1's client settings plus client_lock, rescue_chord, and theme_mode.
 
 | v1 case | What v2 requires |
 | --- | --- |

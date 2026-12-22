@@ -642,6 +642,21 @@ std::string ThemeStarUiLayer::call(const std::string& request_json) {
         if (!locked(key, lk)) return refused_json(why);
         if (lk.is_string()) return refused_json(lk.string_val);
         if (verb == "set") {
+            // theme.star window_applies: the frame does not use this root, so set is refused.
+            JsonValue wargs = JsonValue::make_array();
+            wargs.array_val.push_back(JsonValue::make_string(path[0]));
+            JsonValue applied;
+            if (!star("window_applies", wargs, applied)) return refused_json(why);
+            bool applies = false;
+            if (!applied.get_bool("applies", applies)) {
+                return refused_json("the window's rules (theme.star window_applies) gave no answer");
+            }
+            if (!applies) {
+                std::string sentence;
+                applied.get_string("error", sentence);
+                if (sentence.empty()) sentence = "v2's window does not apply " + path[0] + " yet.";
+                return refused_json(sentence);
+            }
             after = req.find("value");
             if (after == nullptr) return refused_json("set needs a value");
         }
