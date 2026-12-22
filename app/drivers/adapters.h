@@ -251,6 +251,9 @@ private:
     std::string codex_last_closed_id_;
     std::string muse_turn_id_;
     std::string muse_closed_turn_id_;
+    // The turn id the turn/start answer gave (v1 backends.py muse_prompt: tid = result["turnId"]): only that turn's
+    // completed agentMessage is reply text. Empty until the answer, and again from turn/completed.
+    std::string muse_reply_turn_id_;
     std::optional<std::uint64_t> muse_retry_status_;
     std::set<std::string> muse_open_items_;
     std::optional<proto::Error> codex_error_notice_;

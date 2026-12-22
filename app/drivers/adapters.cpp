@@ -1690,6 +1690,7 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     turn_active_ = true;
     p0_req_id_ = p0_req_id;
     muse_turn_id_.clear();
+    muse_reply_turn_id_.clear();
     muse_retry_status_.reset();
     muse_open_items_.clear();
     ahead_ = (harness_ == Harness::Antigravity);
@@ -2676,8 +2677,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     if (result && result->is_object()) {
         if (harness_ == Harness::Muse && active_turn && p0_req_id_ &&
             doc.get_u64("id") == p0_req_id_) {
-            if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_)
+            if (const auto id = result->get_str("turnId"); id && *id != muse_closed_turn_id_) {
                 muse_turn_id_ = *id;
+                muse_reply_turn_id_ = *id;
+            }
         }
         if (auto sid = result->get_str("sessionId"); !codex_thread_bound_ && sid && !sid->empty()) {
             vendor_sid_ = *sid;
@@ -3360,7 +3363,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                harness_ == Harness::Muse) {
         if (const JsonValue* item = params->get("item"); item && item->is_object()) {
             const auto ikind = item->get_str("kind").value_or("");
-            if (ikind == "subagent" || ikind == "reminderChild") {
+            if (method == "item/completed" && ikind == "agentMessage") {
+                // v1 backends.py muse_turn 2962-2965: a completed agentMessage of this turn (the id its turn/start
+                // answer gave) in this session (2935) is one reply block, Turn.block (driver.py:1569-1571). An
+                // older turn's, a replayed one's, or one seen before the answer never is. item/delta is not reply
+                // text in v1, so it is not here.
+                const auto session = params->get_str("sessionId");
+                const auto text = item->get_str("text");
+                if (active_turn != 0 && session && (vendor_sid_.empty() || *session == vendor_sid_) &&
+                    !muse_reply_turn_id_.empty() && item->get_str("turnId") == muse_reply_turn_id_ && text &&
+                    !text->empty()) {
+                    events_out.push_back(proto::Text{active_turn, *text});
+                    in_text_block_ = true;
+                    (void)seal_text_block(active_turn, events_out);
+                }
+            } else if (ikind == "subagent" || ikind == "reminderChild") {
                 if (const auto key_opt = item->get_str("itemId"); key_opt && !key_opt->empty()) {
                     const std::string& key = *key_opt;
                     bool live = (method != "item/completed") &&
@@ -3429,6 +3446,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             st = params->get_str("terminal").value_or(st);
             muse_closed_turn_id_ = params->get_str("turnId").value_or(muse_turn_id_);
             muse_turn_id_.clear();
+            muse_reply_turn_id_.clear();
             const auto retry_status = muse_retry_status_;
             muse_retry_status_.reset();
             muse_open_items_.clear();
