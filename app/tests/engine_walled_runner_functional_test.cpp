@@ -481,17 +481,26 @@ void run_functional_suite() {
     eng.close();
 
     // -------------------------------------------------------------------------
-    // 8. Default production HOME/.nexus/server/ais/<seat>/memory layout:
-    //    both PlatformWallEnforcer::wrap_driver AND WalledProcessRunner allow
+    // 8. The production layout under core: the state dir is HOME/.nexus, the
+    //    parent of core's NEXUS_APP_ROOT HOME/.nexus/core (resolve_state_dir),
+    //    so a seat's tmp is HOME/.nexus/tmp/<seat> and its work HOME/.nexus/work/<seat>;
+    //    the AI's memory stays at v1's HOME/.nexus/server/ais/<seat>/memory and the
+    //    account home at v1's HOME/.nexus/server/harness/<harness>/<account>.
+    //    Both PlatformWallEnforcer::wrap_driver AND WalledProcessRunner allow
     //    read/write in HOME/.nexus/server/ais/emma/memory while denying
     //    HOME/.ssh, HOME/.nexus/core, and HOME/.nexus/server/ais/rowan/memory.
+    //    8c: the desktop's own state dir, HOME/.nexus-v2 (resolve_desktop_state's
+    //    default, refused inside HOME/.nexus), also wraps a driver.
+    //    8d: a state dir inside v1's server dir (HOME/.nexus/server) is refused by
+    //    wall_floor: its seat tmp, HOME/.nexus/server/tmp/<seat>, is not granted.
     // -------------------------------------------------------------------------
     {
         const fs::path fake_home = base / "prod_home";
-        const fs::path prod_state = fake_home / ".nexus" / "server";
-        const fs::path acct_home = prod_state / "harness" / "claude" / "claude-main";
-        const fs::path emma_mem = prod_state / "ais" / "emma" / "memory";
-        const fs::path rowan_mem = prod_state / "ais" / "rowan" / "memory";
+        const fs::path prod_state = fake_home / ".nexus";
+        const fs::path v1_server = prod_state / "server";
+        const fs::path acct_home = v1_server / "harness" / "claude" / "claude-main";
+        const fs::path emma_mem = v1_server / "ais" / "emma" / "memory";
+        const fs::path rowan_mem = v1_server / "ais" / "rowan" / "memory";
         const fs::path emma_proj = fake_home / "NexusWorkspaces" / "emma";
         fs::create_directories(acct_home, ec);
         fs::create_directories(emma_mem, ec);
@@ -499,6 +508,7 @@ void run_functional_suite() {
         fs::create_directories(emma_proj, ec);
         CHECK_F(::chmod(fake_home.c_str(), 0700) == 0);
         CHECK_F(::chmod(prod_state.c_str(), 0700) == 0);
+        CHECK_F(::chmod(v1_server.c_str(), 0700) == 0);
 
         write_text_file(fake_home / ".ssh" / "id_ed25519", "SSH_KEY_SECRET\n");
         write_text_file(fake_home / ".nexus" / "core" / "trusted_keys", "CORE_TRUST_SECRET\n");
@@ -527,7 +537,7 @@ void run_functional_suite() {
 #endif
         engine::PlatformWallEnforcer enforcer(prod_state.string(), wall_bin);
 
-        // 8a. Verify wrap_driver succeeds on the default HOME/.nexus/server layout!
+        // 8a. Verify wrap_driver succeeds on the production HOME/.nexus layout!
         nexus::app::drivers::SessionConfig dcfg;
         dcfg.session_id = "prod-sess-1";
         dcfg.ai_name = "emma";
@@ -542,7 +552,36 @@ void run_functional_suite() {
         for (int fd : drv_fds) {
             if (fd >= 3) ::close(fd);
         }
+        if (!drv_st.is_ok()) std::fprintf(stderr, "8a wrap_driver refused: %s\n", drv_st.message().c_str());
         CHECK_F(drv_st.is_ok());
+
+        // 8c. The desktop's state dir, HOME/.nexus-v2, outside HOME/.nexus: a driver wraps there too.
+        {
+            const fs::path desk_state = fake_home / ".nexus-v2";
+            engine::PlatformWallEnforcer desk_enforcer(desk_state.string(), wall_bin);
+            std::vector<std::string> desk_argv = {"/bin/echo", "driver-ok"};
+            std::vector<int> desk_fds;
+            const auto desk_st = desk_enforcer.wrap_driver(dcfg, lopts, desk_argv, desk_fds);
+            for (int fd : desk_fds) {
+                if (fd >= 3) ::close(fd);
+            }
+            if (!desk_st.is_ok()) std::fprintf(stderr, "8c wrap_driver refused: %s\n", desk_st.message().c_str());
+            CHECK_F(desk_st.is_ok());
+        }
+
+        // 8d. A state dir inside v1's server dir is refused, naming wall_floor and the seat's tmp there.
+        {
+            engine::PlatformWallEnforcer v1dir_enforcer(v1_server.string(), wall_bin);
+            std::vector<std::string> v1dir_argv = {"/bin/echo", "driver-ok"};
+            std::vector<int> v1dir_fds;
+            const auto v1dir_st = v1dir_enforcer.wrap_driver(dcfg, lopts, v1dir_argv, v1dir_fds);
+            for (int fd : v1dir_fds) {
+                if (fd >= 3) ::close(fd);
+            }
+            CHECK_F(!v1dir_st.is_ok());
+            CHECK_F(v1dir_st.message().find("wall_floor") != std::string::npos);
+            CHECK_F(v1dir_st.message().find("/.nexus/server/tmp/emma") != std::string::npos);
+        }
 
         // 8b. Verify WalledProcessRunner inside the real OS wall reads & writes emma_mem
         //     and cannot read ~/.ssh, ~/.nexus/core, or sibling rowan_mem!
