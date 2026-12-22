@@ -256,8 +256,9 @@ int main(int argc, char** argv) {
     PlaysConfig pcfg{play_bin, ssh_bin, WallSpec{false, "walk-play", {}, {}, false}, {}, 60};
     PlaysRunner plays(jobs, git, clock, audit, pcfg);
 
-    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
-    CallerIdentity glenn{"emma", "EMMA", AiOwner::glenn, "sg", "mas-bandwidth"};
+    // Made-up owners mapped by the configured mas_owner, as the engine maps its roster: quill holds mas, harbor not.
+    CallerIdentity patrick{"patrick-ai", "PATRICK_AI", ai_owner_role("harbor", "quill"), "sp", "robotgamedevelopers"};
+    CallerIdentity glenn{"emma", "EMMA", ai_owner_role("quill", "quill"), "sg", "mas-bandwidth"};
 
     int pr_head = 0;
     int ci_head = 0;
@@ -271,7 +272,7 @@ int main(int argc, char** argv) {
     int audit_step_count = 0;
 
     std::vector<std::string> records;
-    auto emit = [&](const std::string& op, const std::string& c = "\"glenn\"", const std::string& r = "\"mas\"",
+    auto emit = [&](const std::string& op, const std::string& c = "\"mas_owner\"", const std::string& r = "\"mas\"",
                     const std::string& m = "\"mas\"", int h = 1, bool gr = false, int slots = 1,
                     bool paths_ok = true, int pid = 1, bool ck = false, bool pq = true, bool g = false) {
         const auto leases = reserve.active_leases();
@@ -313,7 +314,7 @@ int main(int argc, char** argv) {
             DomainDecision dec;
             if (git.authorize_domain(cid, repo, mir, dec).ok()) {
                 ++audit_step_count;
-                emit("git_clone", is_glenn ? "\"glenn\"" : "\"patrick\"", is_mas_repo ? "\"mas\"" : "\"robot\"",
+                emit("git_clone", "\"" + std::string(ai_owner_name(cid.owner)) + "\"", is_mas_repo ? "\"mas\"" : "\"robot\"",
                      is_mas_cache ? "\"mas\"" : "\"robot\"");
             }
         } else if (act == 1) {
@@ -329,7 +330,7 @@ int main(int argc, char** argv) {
                 DomainDecision dec;
                 if (git.authorize_domain(glenn, pr_req.repo, {}, dec).ok()) {
                     ++audit_step_count;
-                    emit("git_push", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, 1, false, true, false);
+                    emit("git_push", "\"mas_owner\"", "\"mas\"", "\"mas\"", 1, false, 1, true, 1, false, true, false);
                 }
             }
         } else if (act == 2 && pr_state == "none") {
@@ -346,7 +347,7 @@ int main(int argc, char** argv) {
                 ci_head = 0;
                 ci_green = false;
                 ++audit_step_count;
-                emit("forge_create", "\"glenn\"", "\"mas\"", "\"mas\"", h);
+                emit("forge_create", "\"mas_owner\"", "\"mas\"", "\"mas\"", h);
             }
         } else if (act == 3 && pr_state == "open") {
             const bool gr = rnd.below(3) != 0;
@@ -357,19 +358,19 @@ int main(int argc, char** argv) {
                 ci_head = pr_head;
                 ci_green = rep.all_passed;
                 ++audit_step_count;
-                emit("forge_ci", "\"glenn\"", "\"mas\"", "\"mas\"", pr_head, gr);
+                emit("forge_ci", "\"mas_owner\"", "\"mas\"", "\"mas\"", pr_head, gr);
             }
         } else if (act == 4 && pr_state == "open") {
             const int nh = pr_head == 1 ? 2 : 1;
             pr_head = nh;
             http.pr_head = nh;
-            emit("forge_head", "\"glenn\"", "\"mas\"", "\"mas\"", nh);
+            emit("forge_head", "\"mas_owner\"", "\"mas\"", "\"mas\"", nh);
             if (faulty) {
                 // Faulty walk injects a stale merge record right after head moved while expected is old head!
                 const int old_h = nh == 1 ? 2 : 1;
                 pr_state = "merged";
                 ++audit_step_count;
-                emit("forge_merge", "\"glenn\"", "\"mas\"", "\"mas\"", old_h);
+                emit("forge_merge", "\"mas_owner\"", "\"mas\"", "\"mas\"", old_h);
                 faulted = true;
                 break;
             }
@@ -381,7 +382,7 @@ int main(int argc, char** argv) {
             if (forge.merge_pr(glenn, mpr, mres).ok() && mres.merged) {
                 pr_state = "merged";
                 ++audit_step_count;
-                emit("forge_merge", "\"glenn\"", "\"mas\"", "\"mas\"", exp);
+                emit("forge_merge", "\"mas_owner\"", "\"mas\"", "\"mas\"", exp);
             }
         } else if (act == 6 && pr_state == "merged") {
             pr_state = "none";
@@ -403,7 +404,7 @@ int main(int argc, char** argv) {
                 res_tokens.push_back({rowner, rep.your_lease.token});
                 bench_reserved += want;
                 ++audit_step_count;
-                emit("bench_acq", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, want);
+                emit("bench_acq", "\"mas_owner\"", "\"mas\"", "\"mas\"", 1, false, want);
             }
         } else if (act == 8 && !bench_active && bench_reserved > 0) {
             for (const auto& kv : res_tokens) {
@@ -433,7 +434,7 @@ int main(int argc, char** argv) {
                 bench_active = false;
                 bench_result = matched ? "PASS" : "FAIL";
                 ++audit_step_count;
-                emit("bench_finish", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, matched);
+                emit("bench_finish", "\"mas_owner\"", "\"mas\"", "\"mas\"", 1, false, 1, matched);
             }
         } else if (act == 10) {
             const int pid = 1 + static_cast<int>(rnd.below(2));
@@ -446,7 +447,7 @@ int main(int argc, char** argv) {
                 if (plays.run(ps, pres).ok() && pres.state == "completed") {
                     play_state[pid - 1] = ck ? "check" : "applied";
                     ++audit_step_count;
-                    emit("play_run", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, ck);
+                    emit("play_run", "\"mas_owner\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, ck);
                 }
             }
         } else if (act == 11) {
@@ -456,7 +457,7 @@ int main(int argc, char** argv) {
                 if (plays.cancel("play-" + std::to_string(pid), pres).ok()) {
                     play_state[pid - 1] = "cancelled";
                     ++audit_step_count;
-                    emit("play_cancel", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid);
+                    emit("play_cancel", "\"mas_owner\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid);
                 }
             }
         }

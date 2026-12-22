@@ -193,8 +193,8 @@ bool check_forge_domain(const std::vector<DomainGrant>& grants, const CallerIden
         why = "forge: ungranted org '" + repo.org + "'";
         return false;
     }
-    if (dom == AccessDomain::mas && caller.owner != AiOwner::glenn) {
-        why = "forge: non-glenn owner denied mas-bandwidth";
+    if (dom == AccessDomain::mas && caller.owner != AiOwner::mas_owner) {
+        why = "forge: owner other than the mas_owner denied mas-bandwidth";
         return false;
     }
     return true;

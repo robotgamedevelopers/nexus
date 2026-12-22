@@ -1110,7 +1110,7 @@ void test_audit_starlark_and_forge_redaction() {
         nexus::app::edges::ForgeConfig fcfg;
         fcfg.domain_grants.push_back({"mas-bandwidth", nexus::app::edges::AccessDomain::mas});
         nexus::app::edges::ForgeClient forge(http, creds, eng.jobs_audit(), fcfg, &eng.edges_redactor());
-        nexus::app::edges::CallerIdentity caller{"emma", "emma", nexus::app::edges::AiOwner::glenn, "s1", "mas-bandwidth"};
+        nexus::app::edges::CallerIdentity caller{"emma", "emma", nexus::app::edges::AiOwner::mas_owner, "s1", "mas-bandwidth"};
         nexus::app::edges::PullRequestInfo pr_info;
         const auto fst = forge.view_pr(caller, {"mas-bandwidth", "nexus"}, 1, pr_info);
         CHECK(!fst.ok());

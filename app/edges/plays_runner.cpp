@@ -170,10 +170,11 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         return Status{Code::invalid, 0, ssh_why};
     }
     for (const FleetHostRecord& h : spec.hosts) {
-        if (h.domain == AccessDomain::mas && spec.caller.owner != AiOwner::glenn) {
+        if (h.domain == AccessDomain::mas && spec.caller.owner != AiOwner::mas_owner) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:host:" + h.name,
-                          "refused", "non-glenn owner denied mas host");
-            return Status{Code::invalid, 0, "plays: robot/patrick caller denied mas host '" + h.name + "'"};
+                          "refused", "owner other than the mas_owner denied mas host");
+            return Status{Code::invalid, 0, "plays: caller of an owner other than the mas_owner denied mas host '" +
+                                                h.name + "'"};
         }
     }
     for (const auto& kv : spec.extra_vars) {

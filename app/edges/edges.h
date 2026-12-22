@@ -114,10 +114,15 @@ struct CommandResult {
 // ---- Domain-Scoped Walled Git Engine ----
 
 enum class AccessDomain { robot = 1, mas = 2 };
-enum class AiOwner { patrick = 1, glenn = 2 };
+// A caller's owner, as the edges see it: the configured mas-bandwidth owner (config key "mas_owner"), or any other
+// owner. Never a built-in name: ai_owner_role maps the configured names to it.
+enum class AiOwner { other = 1, mas_owner = 2 };
 
 const char* access_domain_name(AccessDomain d);
 const char* ai_owner_name(AiOwner owner);
+// mas_owner only when owner is non-empty and equals the configured mas_owner; other otherwise (an empty mas_owner:
+// no owner holds the mas-bandwidth domain).
+AiOwner ai_owner_role(std::string_view owner, std::string_view mas_owner);
 
 struct RepoRef {
     std::string org;
@@ -140,7 +145,7 @@ struct MirrorDomainConfig {
 struct CallerIdentity {
     std::string principal;
     std::string ssh_key_prefix;
-    AiOwner owner = AiOwner::patrick;
+    AiOwner owner = AiOwner::other;
     std::string session_id;
     std::string workspace_org;
 };

@@ -21,7 +21,11 @@ const char* access_domain_name(AccessDomain d) {
 }
 
 const char* ai_owner_name(AiOwner owner) {
-    return owner == AiOwner::glenn ? "glenn" : "patrick";
+    return owner == AiOwner::mas_owner ? "mas_owner" : "other";
+}
+
+AiOwner ai_owner_role(std::string_view owner, std::string_view mas_owner) {
+    return !owner.empty() && owner == mas_owner ? AiOwner::mas_owner : AiOwner::other;
 }
 
 namespace {
@@ -393,10 +397,10 @@ Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& 
         return Status{Code::invalid, 0, "git domain: org '" + repo.org + "' is not granted"};
     }
     if (repo_dom == AccessDomain::mas) {
-        if (caller.owner != AiOwner::glenn) {
+        if (caller.owner != AiOwner::mas_owner) {
             (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
-                          "non-glenn owner denied mas access");
-            return Status{Code::invalid, 0, "git domain: robot/patrick owner cannot read mas-bandwidth"};
+                          "owner other than the mas_owner denied mas access");
+            return Status{Code::invalid, 0, "git domain: an owner other than the mas_owner cannot read mas-bandwidth"};
         }
         if (!caller.workspace_org.empty()) {
             AccessDomain ws_dom = AccessDomain::robot;
