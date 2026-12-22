@@ -89,10 +89,10 @@ std::string boot_build_state(const std::string& root, const std::string& id) { i
 
 int cli_err(std::FILE* err, const char* what, const Status& s) { std::fprintf(err, "%s (%s)\n", what, s.what.c_str()); return 1; }
 
+// One update: record::update itself waits for a held record.lock until its own 500 ms steady-clock deadline, so that
+// is the verb's whole wait. (The retries this once had predate that wait; on top of it they made 50 x 500 ms.)
 Status update_record_locked(const std::string& root, const std::function<Status(record::CoreRecord&)>& fn) { platform::EmergencyFdReserve reserve; (void)reserve.reserve(8);
-    record::WriteOptions wopts; wopts.fd_reserve = &reserve; Status s; for (int tries = 0; tries < 50; ++tries) { s = record::update(root, fn, wopts);
-        if (s.code != Code::busy) return s;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2)); } return s; }
+    record::WriteOptions wopts; wopts.fd_reserve = &reserve; return record::update(root, fn, wopts); }
 
 
 Status ensure_parent_dirs(const std::string& path) { for (std::size_t i = 1; i < path.size(); ++i) { if (path[i] != '/' && path[i] != '\\') continue;
@@ -617,15 +617,19 @@ Status check_trusted_keys_file(const std::string& root, const std::string& key_f
     return Status{};
 }
 
+// Waits for a held trusted_keys.lock until a 100 ms steady-clock deadline, busy past it. Measured on the clock, not
+// counted in sleeps: a 2 ms sleep lasts a whole timer tick on Windows (about 12 to 16 ms), so 50 counted sleeps
+// waited about 0.8 s there.
+constexpr int kTrustKeyLockWaitMs = 100;
+
 Status acquire_trust_key_lock(const std::string& root, platform::Lock& out_lock) {
     const std::string lock_path = root + "/trusted_keys.lock";
-    Status s;
-    for (int tries = 0; tries < 50; ++tries) {
-        s = platform::Lock::try_acquire(lock_path, out_lock);
-        if (s.code != Code::busy) return s;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTrustKeyLockWaitMs);
+    for (;;) {
+        Status s = platform::Lock::try_acquire(lock_path, out_lock);
+        if (s.code != Code::busy || std::chrono::steady_clock::now() >= deadline) return s;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    return s;
 }
 
 Status install_trusted_keys_file(const std::string& root, const std::string& key_file, bool allow_replace,
