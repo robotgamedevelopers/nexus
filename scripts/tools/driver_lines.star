@@ -5,9 +5,9 @@ admission conflict (app/drivers/muse_spawns.h; app/engine/muse_stuck_line.cpp st
 v1's drivers/rpc/nexus_rpc/spawn_slots.py stuck_line (main at e83970d9a, #2149): what was seen, that Muse does not
 release the slot, and what to do. It names no cause the driver did not see (no checkpoint, no resume), and never says
 to try again.
-"""
 
-__exports__ = ("muse_stuck_line",)
+Nothing here is exported: the engine calls it (StarlarkHost::call), and no AI may (starlark.call refuses it).
+"""
 
 def muse_stuck_line(conflict, limit):
     """conflict: Muse's error text, as the driver matched it; limit: Muse's execution slots (agents.execution_capacity,
