@@ -235,7 +235,9 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             ...(memorySettings === undefined ? {} : { settings: memorySettings }),
         },
     });
-    const refreshCatalog = () => sessionModel(directory, account.name, captured, () => stream.supportedModels()).then(async first => {
+    // The catalog is stamped with the running Claude Code's version, and rediscovered at a start on another one.
+    const refreshCatalog = () => sessionModel(directory, account.name, captured, () => stream.supportedModels(), Date.now,
+        () => stream.initializationResult().then(init => init.claude_code_version)).then(async first => {
         const after = modelAfterStart(start.model, model, first === undefined ? [] : [first]);
         if (after !== undefined) await stream.setModel(after);
     }).catch(() => process.stderr.write('Claude model discovery did not update the nexus catalog.\n'));
