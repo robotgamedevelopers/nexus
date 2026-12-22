@@ -1,13 +1,13 @@
 # v1 parity fixture: PORTS row 42 (v1.0.72, #1894)
 
 Per-dashboard CSS, script and panel fitting, selected by an optional stable `Dashboard.id` across tab renames;
-dashboard scripts locked to the client profile. v1 source: `main` at `01058c7a` (`git show 01058c7a:<path>`); the PR
+dashboard scripts locked to the client profile. v1 source: `main` at `01058c7a` (`git show 01058c7a:<path>`), the same at v1.0.80; the PR
 is `f6615917e` ("Configure CSS, script and panel fitting per dashboard (#1894)"). All names, addresses and scripts are
 invented (`*.test`, `*.example`).
 
 Driven by `tests/behaviour/v1-parity/row-42/row42_dashboard_profiles_test.cpp`.
 
-| File | Cases | v1 behaviour | v1 source (01058c7a) |
+| File | Cases | v1 behaviour | v1 source (01058c7a; the same at v1.0.80) |
 |---|---|---|---|
 | `config_lines.json` | 17 | `dashboard [id=<id>] <url> <name>` lines: parsed fields, effective profile id, exact error text with `<path> line <n>: `, good lines kept beside bad | `src/sync/dashboards.cpp` 19-42 (`dashboardProblem`), 44-71 (`parseDashboardLine`); `src/sync/dashboards.h` 19 (`profileId`); `src/server/home.cpp` 296-322 (`readServerConfig`, name then id duplicates); `src/config.cpp` 40-86 (line numbering, trimming); `tests/server/home_test.cpp` 115-122 |
 | `profiles.json` | 1 + 5 + 3 | shipped profile (`sprint` by id); tabs a window admits and each tab's look: id selects, rename keeps the look, a copy of an id gets no tab, a name without id is the key (case-sensitive), unlisted is plain; first showable dashboard and its id | `policy/rules/config.json` 93-99; `src/frame_host.cpp` 141-170 (`takeDashboards`); `src/window_app.h` 159-163 (`dashboardStyle`); `src/sync/dashboards.cpp` 73-81 (`boardAddress`); `tests/window/test_frame_host.cpp` 184-200; `tests/window/test_sprint.cpp` 162-170; `docs/ui-configuration.md` 139-180 |

@@ -64,6 +64,8 @@ add_library(nexus_app_drivers_base STATIC
     credits.cpp
     harness_update.h
     harness_update.cpp
+    claude_renewal.h
+    claude_renewal.cpp
     grok_batch.h
     grok_batch.cpp
     process.h

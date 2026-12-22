@@ -487,11 +487,76 @@ void test_lost_acks_with_queued_prompts_driver_error_and_roster_change() {
     CHECK(replica->take_command_results().empty());
 }
 
+// Row 3.9: the only count limit in nexus is 1,024 child agents. The server took at most 64 queued session
+// creations and refused the 65th ("session creation queue is full"); v1 has no such queue bound. 100 queued
+// creations from one window, before the server drains any, are all accepted.
+void test_session_create_queue_has_no_count() {
+    const ScopedUniqueTempDir dir("nexus_session_create_no_cap");
+    std::filesystem::create_directories(dir.path / "nexus-config");
+    std::ofstream(dir.path / "nexus-config/accounts.json")
+        << R"({"version":3,"owner":"fixture","accounts":[{"name":"test-account","provider":"claude","billing":"subscription"}]})";
+    std::ofstream(dir.path / "nexus-config/ais.json")
+        << R"({"version":2,"ais":[{"name":"alpha","accounts":["test-account"],"admin":true}]})";
+    drivers::MockProcessHost host;
+    bus::ManualClock clock(1000u);
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir.path.string();
+    cfg.clock_override = &clock;
+    cfg.driver_process_host_override = &host;
+    cfg.local_roster_window = true;
+    sync::MemoryChannelPair link;
+    engine::UnifiedServerEngine server(cfg);
+    const auto opened = server.open();
+    CHECK(opened.ok());
+    if (!opened.ok()) return;
+    const auto primary = server.store().get("roster", "primary:alpha");
+    CHECK(primary.has_value());
+    if (!primary) return;
+    drivers::SessionConfig driver;
+    driver.session_id = std::string(primary->value.begin(), primary->value.end());
+    driver.ai_name = "alpha";
+    driver.account = "test-account";
+    driver.harness = drivers::Harness::Mock;
+    driver.binary = "/bin/mock";
+    driver.project_dir = dir.path.string();
+    CHECK(server.drivers().create_or_update_session(driver).is_ok());
+    CHECK(server.start_sync_channel(link.server_side()).ok());
+    engine::UnifiedWindowEngine window(cfg);
+    CHECK(window.open(&link.window_side()).ok());
+    auto* replica = window.window_sync();
+    CHECK(replica != nullptr);
+    if (!replica) return;
+    const auto pump = [&] {
+        for (int i = 0; i < 8; ++i) {
+            CHECK(replica->tick().is_ok());
+            server.pump_sync();
+        }
+    };
+    pump();
+    CHECK(replica->ready());
+
+    constexpr int kCreates = 100;
+    std::vector<std::uint64_t> seqs(kCreates, 0);
+    for (auto& seq : seqs) CHECK(window.create_session_for_ai("alpha", &seq).is_ok());
+    pump();
+    int accepted = 0;
+    for (const auto seq : seqs) {
+        const auto result = replica->take_command_result(seq);
+        if (result && result->accepted) ++accepted;
+    }
+    CHECK(accepted == kCreates);
+    const std::size_t queued = server.store().list("session_create_outbox").size();
+    const std::size_t done = server.store().list("roster", "created:").size() +
+                             server.store().list("roster", "failed:").size();
+    CHECK(queued + done == static_cast<std::size_t>(kCreates));
+}
+
 }  // namespace
 
 int main() {
     test_l3a_window_prompt_failure_and_no_replay();
     test_lost_acks_with_queued_prompts_driver_error_and_roster_change();
+    test_session_create_queue_has_no_count();
     if (g_failed != 0) {
         std::fprintf(stderr, "app_engine_window_sync_l3a_test: %d/%d FAILED\n", g_failed, g_checks);
         return 1;

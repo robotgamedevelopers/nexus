@@ -1,7 +1,9 @@
+#include <cerrno>
 #include <cstdio>
 #include "sessions.h"
 #include "usage_book.h"
 #if !defined(_WIN32)
+#include <signal.h>
 #include <unistd.h>
 #endif
 #include "common/stop_rule.h"
@@ -41,6 +43,16 @@ Status deserialize_string_list(const JsonValue* value, std::string_view field, s
     return Status::ok();
 }
 
+bool os_pid_is_alive(std::int64_t pid) noexcept {
+#if !defined(_WIN32)
+    if (pid <= 1) return false;
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#else
+    (void)pid;
+    return false;
+#endif
+}
+
 std::int64_t handover_pid(const HandoverProcessState& state) {
     if (state.held_process && *state.held_process) return (*state.held_process)->pid();
     return state.pid;
@@ -73,6 +85,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["vendor_session_id"] = s.vendor_session_id;
     o["durable_live"] = s.durable_live;
     o["driver_down"] = s.driver_down;
+    if (s.last_driver_pid > 1) o["last_driver_pid"] = JsonValue(static_cast<std::uint64_t>(s.last_driver_pid));
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
         o["last_error_code"] = s.last_error_code;
@@ -199,6 +212,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
+    if (const auto lp = doc.get_u64("last_driver_pid")) out.last_driver_pid = static_cast<std::int64_t>(*lp);
     out.last_turn_errored = doc.get_bool("last_turn_errored").value_or(false);
     if (out.last_turn_errored) {
         out.last_error_code = doc.get_str("last_error_code").value_or("");
@@ -495,6 +509,8 @@ void DriverSessionManager::shutdown() {
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
+    // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
+    host_.reap_at_close();
 }
 
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
@@ -763,6 +779,7 @@ Status DriverSessionManager::recover_from_store(
                         s.driver_alive = true;
                         s.durable_live = true;
                         s.driver_down = false;
+                        s.last_driver_pid = adopted_proc->pid();
                         s.last_exit_status.reset();
                     }
                 } else {
@@ -802,6 +819,10 @@ Status DriverSessionManager::recover_from_store(
             s.return_carried = false;
             mutated = true;
         }
+        if (!adopted_proc && s.last_driver_pid != 0 && !os_pid_is_alive(s.last_driver_pid)) {
+            s.last_driver_pid = 0;
+            mutated = true;
+        }
         if (apply_credits_book_if_idle(s, now_ms)) {
             mutated = true;
         }
@@ -835,7 +856,9 @@ Status DriverSessionManager::recover_from_store(
     }
     for (auto& [id, proc] : rejected) {
         (void)id;
+        if (!proc) continue;
         (void)proc->terminate(true);
+        proc.reset();
     }
     // A successful swap owns the whole handover. Stop any drivers left in the
     // map because their session was missing, quarantined, or could not adopt.
@@ -848,6 +871,7 @@ Status DriverSessionManager::recover_from_store(
             }
         }
     }
+    // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.
     return Status::ok();
 }
 
@@ -936,6 +960,19 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     auto it = sessions_.find(session_id);
     if (it == sessions_.end() || !it->second.proc) return -1;
     return it->second.proc->pid();
+}
+
+std::set<std::string> DriverSessionManager::seats_with_live_processes() const {
+    std::set<std::string> out;
+    for (const auto& [sid, rt] : sessions_) {
+        const std::string seat = !rt.snap.config.ai_name.empty() ? rt.snap.config.ai_name : sid;
+        if (seat.empty()) continue;
+        if ((rt.snap.driver_alive && rt.proc != nullptr) ||
+            (rt.snap.last_driver_pid > 1 && os_pid_is_alive(rt.snap.last_driver_pid))) {
+            out.insert(seat);
+        }
+    }
+    return out;
 }
 
 Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) {
@@ -1190,6 +1227,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.driver_down = false;
+    rt.snap.last_driver_pid = rt.proc ? rt.proc->pid() : 0;
+    if (rt.snap.last_driver_pid > 1) {
+        (void)persist_session(rt.snap);
+    }
 
     rt.codex_boot = Runtime::CodexBoot::Ready;
     if (rt.snap.config.harness == Harness::Codex) {
@@ -1228,7 +1269,7 @@ bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
 Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     if (rt.proc) (void)rt.proc->terminate(true);
     reset_dead_driver(rt);
-    // The POSIX handle destructor waits if a child has not been reaped. Keep that wait off the poll path.
+    // The POSIX handle destructor does not wait. Close drains a child it SIGKILLed and left unreaped.
     rt.codex_boot_reaping = rt.proc != nullptr;
     (void)reap_failed_codex_boot(rt);
     rt.snap.driver_down = true;
@@ -2689,6 +2730,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
+    rt.snap.last_driver_pid = 0;
     rt.snap.open_turn = 0;
     rt.snap.open_turn_is_peer = false;
     rt.snap.open_turn_is_wake = false;
