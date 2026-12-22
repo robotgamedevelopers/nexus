@@ -40,6 +40,8 @@ app_bus_tlc(app_bus_tlc_secretmessage AppBus witnesses/WAppBusSecretMessage.cfg 
 app_bus_tlc(app_bus_tlc_stackscheduled AppBus witnesses/WAppBusStackScheduled.cfg invariant PROPERTY NoStackedScheduled)
 app_bus_tlc(app_bus_tlc_closerestores AppBus witnesses/WAppBusCloseRestores.cfg invariant PROPERTY ArchivedStaysArchived)
 app_bus_tlc(app_bus_tlc_migratedrop AppBus witnesses/WAppBusMigrateDrop.cfg invariant PROPERTY NoMessageLostOnMigrate)
+# Row 3.8 (BUS-9): a send whose commit is uncertain told refused, as before; the resend would duplicate it.
+app_bus_tlc(app_bus_tlc_uncertainasrefused AppBus witnesses/WAppBusUncertainAsRefused.cfg invariant PROPERTY RefusedMeansAbsent)
 
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_trace_${seed} AppBusTrace AppBusTrace.cfg pass

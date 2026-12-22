@@ -127,9 +127,19 @@ public:
         auto tx = store_.begin();
         auto st = tx->put_if_version("bus.engine", "state", b.finish(), expected_version, {1, 0, 1});
         if (!st.is_ok()) {
-            return nexus::app::bus::Status::Refused("cas_conflict", st.message());
+            // Staging only validates (JOBS-26): a version mismatch is found by commit, so this is no CAS conflict.
+            return nexus::app::bus::Status::Refused("store_refused", st.message());
         }
         st = tx->commit();
+        if (st.code() == nexus::app::store::Status::Code::Conflict) {
+            return nexus::app::bus::Status::Refused("cas_conflict", st.message());
+        }
+        if (st.code() == nexus::app::store::Status::Code::Uncertain) {
+            return nexus::app::bus::Status::Refused(nexus::app::bus::kStoreUncertain, st.message());
+        }
+        if (st.code() == nexus::app::store::Status::Code::Failed) {
+            return nexus::app::bus::Status::Refused(nexus::app::bus::kStoreFailed, st.message());
+        }
         if (!st.is_ok()) {
             return nexus::app::bus::Status::Refused("io_error", st.message());
         }
