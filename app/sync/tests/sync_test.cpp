@@ -1,5 +1,6 @@
 #include "wire.h"
 #include "session_info.h"
+#include "dashboards.h"
 
 #include <atomic>
 #include <cstdio>
@@ -1073,6 +1074,48 @@ void test_functional_session_cursor_restart_handover_and_sync() {
     srv->stop();
     CHECK(store->close().is_ok());
     std::filesystem::remove_all(dir);
+}
+
+// The server config's dashboard lines, by v1.0.80's rules (src/config.cpp, src/server/home.cpp, src/sync/dashboards.cpp).
+void test_config_dashboards() {
+    std::string text = "# the server's settings\r\n"
+                       "machine studio\n"
+                       "dashboard https://sprint.example.test/board Sprint\n"
+                       "\n"
+                       "dashboard id=fleet-view   http://fleet.example.test:8080/  Fleet and hosts  \n"
+                       "dashboard ftp://bad.example.test Nope\n"
+                       "dashboard https:///nohost Nope\n"
+                       "dashboard https://dup.example.test Sprint\n"
+                       "dashboard id=fleet-view https://other.example.test Other\n"
+                       "dashboard id= https://x.example.test X\n"
+                       "dashboard https://onlyurl.example.test\n"
+                       "dashboard\n";
+    std::vector<std::string> problems;
+    auto list = sync_ns::parse_config_dashboards(text, "config", &problems);
+    CHECK(list.size() == 2u);
+    CHECK(list[0] == (sync_ns::Dashboard{"Sprint", "https://sprint.example.test/board", ""}));
+    CHECK(list[1] == (sync_ns::Dashboard{"Fleet and hosts", "http://fleet.example.test:8080/", "fleet-view"}));
+    CHECK(problems.size() == 7u);
+    CHECK(problems.size() == 7u && problems[0].rfind("config line 6: ", 0) == 0);
+
+    // v1's bound: 16 dashboards; the 17th is left out and named.
+    std::string many;
+    for (int i = 0; i < 17; ++i) many += "dashboard https://d" + std::to_string(i) + ".example.test D" + std::to_string(i) + "\n";
+    problems.clear();
+    list = sync_ns::parse_config_dashboards(many, "config", &problems);
+    CHECK(list.size() == sync_ns::kDashboardsMax && problems.size() == 1u);
+
+    // The record round-trips, and refuses what a window cannot show.
+    std::vector<sync_ns::Dashboard> back;
+    CHECK(sync_ns::decode_dashboards_record(sync_ns::encode_dashboards_record(list), back) && back == list);
+    CHECK(!sync_ns::decode_dashboards_record(
+        sync_ns::encode_dashboards_record({{"Bad", "javascript:alert(1)", ""}}), back));
+    list.push_back({"D16", "https://d16.example.test", ""});
+    CHECK(!sync_ns::decode_dashboards_record(sync_ns::encode_dashboards_record(list), back));
+    const auto one = sync_ns::encode_dashboards_record({{"Sprint", "https://sprint.example.test", ""}});
+    for (std::size_t cut = 0; cut < one.size(); ++cut) {
+        CHECK(!sync_ns::decode_dashboards_record(store_ns::ByteSpan(one.data(), cut), back));
+    }
 }
 
 void test_session_meter_replication() {
@@ -3351,6 +3394,7 @@ int main(int argc, char** argv) {
         test_failed_close_keeps_memory_and_disk_agreeing();
         test_open_writes_the_repaired_primary();
         test_session_meter_replication();
+        test_config_dashboards();
         test_r243_seal_before_command_and_r245_knight_rider_cap();
         test_evicted_command_ack_spillover_and_refusal();
         test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear();

@@ -7,6 +7,7 @@
 #include "app/engine/ui_layer_store.h"
 #include "app/sync/prompt_outbox.h"
 #include "app/sync/session_cursor.h"
+#include "app/sync/dashboards.h"
 #include "app/sync/session_info.h"
 
 #include <string_view>
@@ -21,7 +22,7 @@ inline bool window_session_record_kind(std::string_view kind) {
            kind == sync::kKindSessionMeter || kind == sync::kKindSessionAgents ||
            kind == sync::kKindSessionStatus || kind == sync::kKindSessionTranscript ||
            kind == sync::kKindSessionPromptQueue || kind == sync::kKindSessionName ||
-           kind == sync::kKindSessionInfo || kind == sync::kKindSessionCredits;
+           kind == sync::kKindSessionInfo || kind == sync::kKindSessionCredits || kind == sync::kKindDashboards;
 }
 
 // The local window also reads the person's window layer (ui_layer); start_sync_channel still keeps it

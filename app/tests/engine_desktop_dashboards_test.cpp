@@ -1,0 +1,90 @@
+// Swap row t-sp-window-data, part 7: the dashboards a server offers (v1.0.80 src/sync/dashboards.h; the sprint
+// tab is one of them) reach the window from the server's config, through the real UnifiedServerEngine, ServerSync
+// and WindowSync. (The window's Starlark reads them with sync_facts("dashboards"), app/sync/sync_facts.cpp.)
+#include "desktop_test_harness.h"
+#include "app/sync/dashboards.h"
+
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app;
+using nexus::app::test::Desktop;
+using nexus::app::test::PerSessionMockHost;
+using nexus::app::test::Scratch;
+using nexus::app::test::require;
+using nexus::app::test::write_fixture;
+using nexus::app::test::write_roster_fixtures;
+
+std::vector<sync::Dashboard> window_dashboards(Desktop& desktop) {
+    return sync::read_replicated_dashboards(*desktop.window_sync()).value_or(std::vector<sync::Dashboard>{});
+}
+
+void test_dashboards_reach_the_window(const char* repo_root) {
+    Scratch state("nexus-dashboards");
+    write_roster_fixtures(state.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
+    PerSessionMockHost host([](const std::string&, std::string_view) -> std::vector<std::string> { return {}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8f4";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+
+    const std::vector<sync::Dashboard> two = {
+        {"Sprint", "https://sprint.example.test/board", "sprint"},
+        {"Fleet", "http://fleet.example.test:8080/", ""},
+    };
+
+    // 1. No config: no dashboards, as v1's default.
+    {
+        engine::UnifiedServerEngine server(config);
+        if (const auto o = server.open(); !o.ok()) throw std::runtime_error("open: " + o.what);
+        Desktop desktop(server, config);
+        require(window_dashboards(desktop).empty(), "no config, no dashboards");
+    }
+
+    // 2. The config names two (and one a window cannot show): the window holds the two, in order.
+    write_fixture(state.path / "config",
+                  "machine studio\n"
+                  "dashboard id=sprint https://sprint.example.test/board Sprint\n"
+                  "dashboard file:///etc/passwd Bad\n"
+                  "dashboard http://fleet.example.test:8080/ Fleet\n");
+    {
+        engine::UnifiedServerEngine server(config);
+        if (const auto o = server.open(); !o.ok()) throw std::runtime_error("open: " + o.what);
+        Desktop desktop(server, config);
+        require(desktop.pump_until([&] { return window_dashboards(desktop) == two; }),
+                "the window holds the config's dashboards in order, without the one it cannot show");
+    }
+
+    // 3. The config no longer names any: the record goes.
+    write_fixture(state.path / "config", "machine studio\n");
+    {
+        engine::UnifiedServerEngine server(config);
+        if (const auto o = server.open(); !o.ok()) throw std::runtime_error("open: " + o.what);
+        require(!server.store().get(sync::kKindDashboards, sync::kDashboardsKey).has_value(),
+                "a config with no dashboards clears the record");
+        Desktop desktop(server, config);
+        require(window_dashboards(desktop).empty(), "the window holds no dashboards");
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "expected the Nexus source root");
+        test_dashboards_reach_the_window(argv[1]);
+        std::cout << "desktop dashboards: the server config's dashboards reach the window: 3/3 phases passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

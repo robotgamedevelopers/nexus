@@ -4,6 +4,7 @@
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
+#include "app/engine/server_dashboards.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
 #include "app/engine/window_facts.h"
@@ -1721,6 +1722,9 @@ Status UnifiedServerEngine::open_components(
         if (!roster_put.is_ok()) {
             return Status{Code::os, 0, "roster store record was not written: " + roster_put.message()};
         }
+    }
+    if (const auto dashboards = publish_server_dashboards(*store_, cfg_.state_dir); !dashboards.is_ok()) {
+        return Status{Code::os, 0, "dashboards store record was not written: " + dashboards.message()};
     }
 
     // A3: Post-Quantum Vault
