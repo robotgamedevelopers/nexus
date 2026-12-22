@@ -508,6 +508,7 @@ void real_wall_keep_out() {
     fs::create_directories(exe_dir, ec);
     fs::copy_file(g_self_exe, exe_dir / "probe", fs::copy_options::overwrite_existing, ec);
     CHECK(!ec);
+    fs::permissions(exe_dir / "probe", fs::perms::owner_all, fs::perm_options::replace, ec);
     const std::string probe = (exe_dir / "probe").string();
     fs::create_directories(visible_dir, ec);
     fs::create_directories(s.state / "accounts" / "grok-sub", ec);
