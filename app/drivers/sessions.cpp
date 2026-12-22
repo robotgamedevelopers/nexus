@@ -1100,6 +1100,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
     lopts.wall.admin = admin;
+    // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
+    // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
+    // build is the one unwalled case; it gets no Claude flags.)
+    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && static_cast<bool>(wall_wrapper_);
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
@@ -1150,8 +1154,16 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // A non-admin Mock session reaches here only in a test build (refused above otherwise); any other non-admin
     // session has a wall wrapper (refused above otherwise).
     if (!admin && rt.snap.config.harness != Harness::Mock) {
+        const std::vector<std::string> bare = spec.argv;
         Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
+        // Claude's permission bypass is bound to this command having been wrapped, not to a wrapper being set: a
+        // wrapper that returns ok and leaves the command as it was would start an unwalled CLI with prompts off.
+        if (lopts.walled_by_engine && rt.snap.config.harness == Harness::Claude && !wraps_command(bare, spec.argv)) {
+            return Status::refused("driver refused for non-admin session " + session_id +
+                                   ": the wall wrapper returned without wrapping the command, and Claude's permission "
+                                   "bypass is given only inside the wall");
+        }
     }
 
     // EndedWork.tla StartDriver: commit durable_live BEFORE spawning the child process!
