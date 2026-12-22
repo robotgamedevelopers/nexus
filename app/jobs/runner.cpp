@@ -325,10 +325,14 @@ std::string format_line(const EndedWorkLine& l) {
 
 Status EndedWorkTracker::start_session(const std::string& session_id) {
     if (session_id.empty()) return Status{Code::invalid, 0, "ended-work: empty session_id"};
-    EndedSessionState& st = get_or_create(session_id);
-    if (st.live) return Status{};
+    EndedSessionState& current = get_or_create(session_id);
+    if (current.live) return Status{};
+    // Commit first: memory says live only once the store does (row 3.8, JOBS-9/JOBS-12).
+    EndedSessionState st = current;
     st.live = true;
-    return persist(st);
+    if (Status s = persist(st); !s.ok()) return s;
+    current = std::move(st);
+    return Status{};
 }
 
 Status EndedWorkTracker::note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines,
@@ -820,7 +824,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     if (!hs.ok()) {
         entry.record.state = JobState::lost;
         entry.record.ended_unix = clock_.now_seconds();
-        (void)store_->upsert(entry.record);
+        if (Status ls = store_->upsert(entry.record); !ls.ok()) return ls;
         return hs;
     }
 
@@ -832,12 +836,11 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     (void)read_process_start_time(entry.record.pid, entry.record.proc_start_time);
     (void)read_process_pgid(entry.record.pid, entry.record.pgid);
     if (!(ss = store_->upsert(entry.record)).ok()) {
+        // The store refused: nothing more is written (the engine fails stop on it). The child is stopped so it never
+        // runs unwatched; the starting row has no held id, so its exit has no reader and is retired.
         ExitStatus ignored;
         (void)held_.stop(hinfo.record.id, ignored);
         (void)held_.retire(hinfo.record.id);
-        entry.record.state = JobState::lost;
-        entry.record.ended_unix = clock_.now_seconds();
-        (void)store_->upsert(entry.record);
         return ss;
     }
 
@@ -845,12 +848,13 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
 
     Status ls = lend_into(entry);
     if (!ls.ok()) {
+        // Stop the child, commit it lost, and only then retire its exit.
         ExitStatus ignored;
         (void)held_.stop(hinfo.record.id, ignored);
-        (void)held_.retire(hinfo.record.id);
         entry.record.state = JobState::lost;
         entry.record.ended_unix = clock_.now_seconds();
-        (void)store_->upsert(entry.record);
+        if (Status us = store_->upsert(entry.record); !us.ok()) return us;
+        (void)held_.retire(hinfo.record.id);
         return ls;
     }
     if (entry.record.state == JobState::exited) {
@@ -860,22 +864,14 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         entry.lent_handles.clear();
     }
     if (!(ss = store_->upsert(entry.record)).ok()) {
-        if (entry.record.state == JobState::exited) {
-            // The child ran. Keep its result retryable in this manager, as well as adoptable by a live core.
-            out = entry.record;
-            entry.pending_terminal = std::make_unique<JobRecord>(entry.record);
-            entry.record.state = JobState::starting;
-            entry.record.report_pending = false;
-            entry.record.has_exit_status = false;
-            entry.record.exit_status = {};
-            entry.record.ended_unix = 0;
-            entries_.push_back(std::move(entry));
-            ss.what = "job submit: job ran and exited, terminal save pending: " + ss.what;
-            return ss;
+        // The store refused: the caller is told the failure and nothing else, and nothing more is written (the engine
+        // fails stop on it, row 3.8). An exit already seen stays held, unretired, for the store's next reader (a
+        // live-core adoption finds the starting row and its held id); a running child is stopped, never left unwatched.
+        if (entry.record.state != JobState::exited) {
+            ExitStatus ignored;
+            (void)held_.stop(hinfo.record.id, ignored);
+            (void)held_.retire(hinfo.record.id);
         }
-        ExitStatus ignored;
-        (void)held_.stop(hinfo.record.id, ignored);
-        (void)held_.retire(hinfo.record.id);
         return ss;
     }
     const bool exited = entry.record.state == JobState::exited;
@@ -949,34 +945,26 @@ Status JobManager::report_terminal(Entry& e, bool replay) {
 }
 
 Status JobManager::save_terminal(Entry& e, JobState state, bool has_status, ExitStatus status) {
-    if (!e.pending_terminal) {
-        drain_handles(e);
-        flush_redactor(e);
-        e.lent_handles.clear();
-        auto next = std::make_unique<JobRecord>(e.record);
-        next->state = state;
-        next->report_pending = true;
-        next->has_exit_status = has_status;
-        next->exit_status = status;
-        next->ended_unix = clock_.now_seconds();
-        e.pending_terminal = std::move(next);
-    }
-    // A refused terminal write can be retried here or adopted while the same core survives.
-    if (Status s = store_->upsert(*e.pending_terminal); !s.ok()) return s;
-    e.record = std::move(*e.pending_terminal);
-    e.pending_terminal.reset();
+    // Commit first (row 3.8): the terminal row, carrying the report it owes, is written before memory, the held exit,
+    // the audit log or the ended-work notice change. A refused write leaves all of them as they were and is answered as
+    // the failure; the engine fails stop on it, and the held exit stays for whoever reads the store next. No retry.
+    JobRecord next = e.record;
+    next.state = state;
+    next.report_pending = true;
+    next.has_exit_status = has_status;
+    next.exit_status = status;
+    next.ended_unix = clock_.now_seconds();
+    if (Status s = store_->upsert(next); !s.ok()) return s;
+    e.record = std::move(next);
+    drain_handles(e);
+    flush_redactor(e);
+    e.lent_handles.clear();
     return report_terminal(e);
 }
 
 Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
     Entry* e = find(job_id);
     if (e == nullptr) return Status{Code::not_found, 0, "job poll: not found"};
-    if (e->pending_terminal) {
-        Status s = save_terminal(*e, e->pending_terminal->state, e->pending_terminal->has_exit_status,
-                                 e->pending_terminal->exit_status);
-        out = e->record;
-        return s;
-    }
     if (e->record.state == JobState::running) {
         core::held::HeldInfo hinfo;
         Status s = held_.poll(e->record.held_id, hinfo);
@@ -994,14 +982,16 @@ Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
 }
 
 Status JobManager::poll_all() {
+    // A failed commit ends the pass at once (the engine fails stop on it); only an exit whose audit record alone failed
+    // (done_unrecorded: its row and notice committed) lets the other jobs be polled. A report left owed is replayed from
+    // the store by the next adopt_swap, never retried here.
     Status first_failure;
     for (Entry& e : entries_) {
-        if (e.record.report_pending) {
-            first_failure = audit_gate::first_failure(first_failure, report_terminal(e, true));
-        } else if (e.pending_terminal || e.record.state == JobState::running) {
-            JobRecord ignored;
-            first_failure = audit_gate::first_failure(first_failure, poll(e.record.id, ignored));
-        }
+        if (e.record.state != JobState::running) continue;
+        JobRecord ignored;
+        const Status s = poll(e.record.id, ignored);
+        if (!s.ok() && !audit_gate::is_done_unrecorded(s)) return s;
+        first_failure = audit_gate::first_failure(first_failure, s);
     }
     return first_failure;
 }
@@ -1013,12 +1003,7 @@ Status JobManager::cancel(std::uint64_t job_id, JobRecord& out) {
         return Status{Code::closed, 0, "job cancel: job is already " + std::string(job_state_name(e->record.state))};
     }
     ExitStatus st;
-    if (e->pending_terminal) {
-        if (e->pending_terminal->state != JobState::cancelled)
-            return Status{Code::closed, 0, "job cancel: job already exited"};
-    } else {
-        if (Status s = held_.stop(e->record.held_id, st); !s.ok()) return s;
-    }
+    if (Status s = held_.stop(e->record.held_id, st); !s.ok()) return s;
     Status s = save_terminal(*e, JobState::cancelled, true, st);
     out = e->record;
     return s;
@@ -1031,8 +1016,11 @@ Status JobManager::adopt_swap() {
     if (!s.ok()) return s;
     std::set<std::string> live_sessions;
     Status first_failure;
+    // Only an audit record's failure (done_unrecorded) lets the open go on; any other failure ends it at once, so nothing
+    // more is written after a refused commit (the engine fails stop, row 3.8).
     auto note = [&first_failure](const Status& result) {
         if (!result.ok() && first_failure.ok()) first_failure = result;
+        return result.ok() || audit_gate::is_done_unrecorded(result);
     };
     auto note_audit = [&note](const Status& result) {
         if (!result.ok()) note(audit_gate::done_unrecorded("job adopt", result));
@@ -1054,7 +1042,7 @@ Status JobManager::adopt_swap() {
                 e.record.ended_unix = clock_.now_seconds();
                 Status ps = store_->upsert(e.record);
                 if (!ps.ok()) return ps;
-                note(report_terminal(e));
+                if (const Status r = report_terminal(e); !note(r)) return r;
             } else {
                 Status ls = lend_into(e);
                 if (!ls.ok()) return ls;
@@ -1063,12 +1051,10 @@ Status JobManager::adopt_swap() {
                     drain_handles(e);
                     flush_redactor(e);
                     e.lent_handles.clear();
+                    // Commit first: a refused write leaves the held exit held (never retired) and is the answer.
                     Status ps = store_->upsert(e.record);
-                    if (!ps.ok()) {
-                        (void)held_.reclaim(e.record.held_id);
-                        return ps;
-                    }
-                    note(report_terminal(e));
+                    if (!ps.ok()) return ps;
+                    if (const Status r = report_terminal(e); !note(r)) return r;
                 } else {
                     if (was_starting) {
                         e.record.state = JobState::running;
@@ -1091,7 +1077,7 @@ Status JobManager::adopt_swap() {
                 if (Status ps = store_->upsert(e.record); !ps.ok()) return ps;
             }
             if (e.record.report_pending) {
-                note(report_terminal(e, true));
+                if (const Status r = report_terminal(e, true); !note(r)) return r;
             } else if (ended_work_) {
                 ended_work_->forget_job_receipt(rec.session_id, rec.id);
             }

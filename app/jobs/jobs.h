@@ -389,8 +389,6 @@ private:
         std::size_t bytes_drained = 0;
         std::vector<std::string> lent_names;  // channel name of each lent handle
         std::vector<OutputChannel> outputs;   // output_channels(lent_names)
-        // Drained and stopped, but the terminal row has not committed. Never stop twice.
-        std::unique_ptr<JobRecord> pending_terminal{};
     };
 
     core::held::Manager& held_;

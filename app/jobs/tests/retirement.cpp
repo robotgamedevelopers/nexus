@@ -1,9 +1,9 @@
 // A reaped child, two in-memory stores and a manual clock. No process or descriptor is created.
+// Row 3.8 (after commit): a job's terminal row commits before its exit is applied, told or retired; a refused write
+// changes nothing and is not retried (the engine fails stop), and the next engine recovers from the store.
 #include "check.h"
 #include "jobs/jobs.h"
 
-#include <cstdio>
-#include <fstream>
 #include <string>
 #include <utility>
 
@@ -52,9 +52,14 @@ struct CutStore final : MemoryJobStore {
     }
 };
 
-void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, bool reverse = false, bool duplicate = false) {
+// A refused terminal write (poll's exit, or cancel) changes nothing: the store row and memory still say running, the
+// held exit is kept, and nothing is audited or told. There is no retry (row 3.8: the engine fails stop on a refused
+// commit). The next engine reads the store: on a live core (`cold` false) it adopts the kept exit and reports it once;
+// on a cold core (no held table) the job is lost, reported once as driver_unknown.
+void refused_then_restart(bool cancel, bool cold) {
     ManualClock clock;
-    AuditLog audit(clock);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
     held::Manager core;
     CHECK_OK(core.open());
     held::Epoch epoch = 0;
@@ -70,76 +75,65 @@ void exercise(bool cancel, bool retry_by_poll, std::ofstream* trace = nullptr, b
     MemoryEndedWorkStore end_store;
     EndedWorkTracker ended(clock, audit, &end_store);
     CHECK_OK(ended.start_session(initial.session_id));
-    JobManager jobs(core, clock, audit, &store, nullptr, nullptr, &ended);
-    JobRecoveryTestAccess::attach(jobs, initial);
-
-    store.fail = true;
-    JobRecord out;
-    const auto finish = [&]() { return cancel ? jobs.cancel(1, out) : jobs.poll(1, out); };
-    CHECK_REFUSED(finish(), Code::os);
-    auto observe = [&](bool last) {
-        const auto row = store.read();
-        held::HeldInfo snapshot;
-        CHECK_OK(core.get(17, snapshot));
-        const bool retained = snapshot.record.state == held::State::exited &&
-                              snapshot.record.has_exit_status && snapshot.record.exit_status.code == 23;
-        const bool committed = row.has_exit_status && row.exit_status.code == 23 &&
-                               row.state == (cancel ? JobState::cancelled : JobState::exited);
+    {
+        JobManager jobs(core, clock, audit, &store, nullptr, nullptr, &ended);
+        JobRecoveryTestAccess::attach(jobs, initial);
+        store.fail = true;
+        JobRecord out;
+        CHECK_REFUSED(cancel ? jobs.cancel(1, out) : jobs.poll(1, out), Code::os);
+        store.fail = false;
+        CHECK(store.read().state == JobState::running);
+        CHECK_OK(jobs.get(1, out));
+        CHECK(out.state == JobState::running);
+        held::HeldInfo info;
+        CHECK_OK(core.get(17, info));
+        CHECK(info.record.state == held::State::exited && info.record.exit_status.code == 23);
+        CHECK(audit.entries().empty());
         EndedSessionState session;
         CHECK(ended.inspect(initial.session_id, session));
-        *trace << "  [notices |-> " << session.pending_lines.size() << ", retained |-> " << (retained ? "TRUE" : "FALSE")
-               << ", committed |-> " << (committed ? "TRUE" : "FALSE") << (last ? "]\n" : "],\n");
-    };
-    if (trace) {
-        // Recreate the original order at the failed write boundary with the actual held manager.
-        if (reverse) CHECK_OK(core.retire(17));
-        observe(false);
-        if (!reverse) {
-            store.fail = false;
-            CHECK_OK(jobs.poll_all());
-            if (duplicate) CHECK_OK(ended.note_session_ended(initial.session_id, {EndedWorkLine{}}));
-            CHECK_OK(jobs.adopt_swap());
-        }
-        observe(cancel);
-        return;
+        CHECK(session.live && session.pending_lines.empty());
     }
-    CHECK(store.read().state == JobState::running);
-    CHECK_OK(jobs.get(1, out));
-    CHECK(out.state == JobState::running);
-    held::HeldInfo info;
-    CHECK_OK(core.get(17, info));
-    CHECK(info.record.state == held::State::exited && info.record.exit_status.code == 23);
-    CHECK(audit.entries().empty());
-    // The previous engine can no longer report an exit if the core has discarded it.
-    CHECK_OK(core.adopt({17, initial.held_token, initial.pid}, info));
-    CHECK(info.record.has_exit_status && info.record.exit_status.code == 23);
     clock.advance(10);
 
-    store.fail = false;
-    if (retry_by_poll) {
-        CHECK_OK(jobs.poll_all());
+    held::Manager cold_core;
+    if (cold) {
+        CHECK_OK(cold_core.open());
+        CHECK_OK(cold_core.begin_app(epoch));
     } else {
-        CHECK_OK(finish());
+        CHECK_OK(core.begin_app(epoch));  // a live-core swap: the held table survives
     }
-    const auto saved = store.read();
-    CHECK(saved.state == (cancel ? JobState::cancelled : JobState::exited));
-    CHECK(saved.has_exit_status && saved.exit_status.code == 23);
-    CHECK(saved.ended_unix == clock.now_seconds() - 10);
-    CHECK_OK(core.get(17, info));
-    CHECK(info.record.state == held::State::retired);
-    CHECK(audit.entries().size() == 1);
-    EndedWorkTracker restored(clock, audit, &end_store);
+    held::Manager& next_core = cold ? cold_core : core;
+    AuditLog reopened(clock, &sink);
+    EndedWorkTracker restored(clock, reopened, &end_store);
     CHECK_OK(restored.load());
-    JobManager fresh(core, clock, audit, &store, nullptr, nullptr, &restored);
+    JobManager fresh(next_core, clock, reopened, &store, nullptr, nullptr, &restored);
     CHECK_OK(fresh.adopt_swap());
+    CHECK_OK(fresh.adopt_swap());  // idempotent: told once
     CHECK_OK(fresh.poll_all());
+    const auto saved = store.read();
+    CHECK(!saved.report_pending);
+    JobRecord out;
+    CHECK_OK(fresh.get(1, out));
+    CHECK(out.state == saved.state);
     EndedSessionState session;
     CHECK(restored.inspect(initial.session_id, session));
     CHECK(!session.live && session.pending_lines.size() == 1);
-    CHECK(session.pending_lines.size() == 1 && session.pending_lines[0].outcome ==
-          (cancel ? EndedOutcome::ended : EndedOutcome::finished_on_own));
-    CHECK_OK(fresh.get(1, out));
-    CHECK(out.state == saved.state && out.has_exit_status && out.exit_status.code == 23);
+    int exits = 0;
+    for (const auto& r : reopened.entries()) {
+        if (r.kind == AuditKind::job_exit && r.subject == "job-1") ++exits;
+    }
+    CHECK(exits == 1);
+    if (cold) {
+        CHECK(saved.state == JobState::lost && !saved.has_exit_status);
+        CHECK(session.pending_lines.size() == 1 && session.pending_lines[0].outcome == EndedOutcome::driver_unknown);
+    } else {
+        CHECK(saved.state == JobState::exited && saved.has_exit_status && saved.exit_status.code == 23);
+        CHECK(session.pending_lines.size() == 1 &&
+              session.pending_lines[0].outcome == EndedOutcome::finished_on_own);
+        held::HeldInfo info;
+        CHECK_OK(core.get(17, info));
+        CHECK(info.record.state == held::State::retired);
+    }
 }
 
 struct RefusingTable final : held::HeldTable {
@@ -160,7 +154,10 @@ struct RefusingNotices final : MemoryEndedWorkStore {
     }
 };
 
-void reporting_failure(bool refuse_retire, bool restart, std::ofstream* trace = nullptr, bool drop = false) {
+// The terminal row commits with its report owed (report_pending); then the ended-work line's write (or the held exit's
+// retirement) is refused. poll answers the failure and stops there. The owed report is replayed from the store by the
+// next engine, on a live core (`cold` false) or a cold one, exactly once: one line, one audit record, nothing owed.
+void reporting_failure(bool refuse_retire, bool cold) {
     ManualClock clock;
     MemoryAuditSink sink;
     AuditLog audit(clock, &sink);
@@ -186,60 +183,57 @@ void reporting_failure(bool refuse_retire, bool restart, std::ofstream* trace = 
     first.label = "other job";
     CHECK_OK(ended.note_session_ended(row.session_id, {first}));
     lines.reject = !refuse_retire;
-    JobManager jobs(core, clock, audit, &store, nullptr, nullptr, &ended);
-    JobRecoveryTestAccess::attach(jobs, row);
-    JobRecord out;
-    CHECK_REFUSED(jobs.poll(1, out), Code::os);
-    CHECK(out.state == JobState::exited && out.exit_status.code == 23);
-    EndedSessionState session;
-    CHECK(ended.inspect(row.session_id, session));
-    if (!refuse_retire) CHECK(session.pending_lines.size() == 1);
-    CHECK(store.read().report_pending);
-    // Recreate the missing durable obligation at exactly the failed-notice cut.
-    if (drop && !refuse_retire && restart) {
-        auto interrupted = store.read();
-        interrupted.report_pending = false;
-        CHECK_OK(store.upsert(interrupted));
+    {
+        JobManager jobs(core, clock, audit, &store, nullptr, nullptr, &ended);
+        JobRecoveryTestAccess::attach(jobs, row);
+        JobRecord out;
+        CHECK_REFUSED(jobs.poll(1, out), Code::os);
+        CHECK(out.state == JobState::exited && out.exit_status.code == 23);
+        EndedSessionState session;
+        CHECK(ended.inspect(row.session_id, session));
+        // A refused line write leaves memory as the store says: only the sibling's line.
+        CHECK(session.pending_lines.size() == (refuse_retire ? 2u : 1u));
+        CHECK(store.read().report_pending);
+        held::HeldInfo hi;
+        CHECK_OK(core.get(17, hi));
+        CHECK(hi.record.state == held::State::exited);  // never retired before the report is in the store
     }
     table.reject = false;
     lines.reject = false;
-    if (!restart) {
-        CHECK_OK(jobs.poll_all());
-        CHECK_OK(jobs.poll_all());
-        held::HeldInfo hi;
-        CHECK_OK(core.get(17, hi));
-        CHECK(hi.record.state == held::State::retired);
+
+    held::Manager cold_core;
+    if (cold) {
+        CHECK_OK(cold_core.open());
+        CHECK_OK(cold_core.begin_app(epoch));
+    } else {
+        CHECK_OK(core.begin_app(epoch));
     }
-    // A fresh core has no held entries, but the job store and the notice store survive.
-    held::Manager cold;
-    CHECK_OK(cold.open());
-    CHECK_OK(cold.begin_app(epoch));
+    held::Manager& next_core = cold ? cold_core : core;
     AuditLog reopened(clock, &sink);
     EndedWorkTracker restored(clock, reopened, &lines);
     CHECK_OK(restored.load());
-    JobManager fresh(cold, clock, reopened, &store, nullptr, nullptr, &restored);
+    JobManager fresh(next_core, clock, reopened, &store, nullptr, nullptr, &restored);
     CHECK_OK(fresh.adopt_swap());
     CHECK_OK(fresh.adopt_swap());
     CHECK_OK(fresh.poll_all());
+    EndedSessionState session;
     CHECK(restored.inspect(row.session_id, session));
-    const bool delivered = session.pending_lines.size() == 2 && session.pending_lines[1].label == row.name &&
-                           session.pending_lines[1].outcome == EndedOutcome::finished_on_own;
+    CHECK(session.pending_lines.size() == 2 && session.pending_lines[1].label == row.name &&
+          session.pending_lines[1].outcome == EndedOutcome::finished_on_own);
     int exits = 0;
     for (const auto& r : reopened.entries()) {
         if (r.kind == AuditKind::job_exit && r.subject == "job-1") ++exits;
     }
-    const bool pending = store.read().report_pending;
-    if (trace) {
-        *trace << "  [delivered |-> " << (delivered ? "TRUE" : "FALSE") << ", audits |-> " << exits
-               << ", pending |-> " << (pending ? "TRUE" : "FALSE") << (restart && refuse_retire ? "]\n" : "],\n");
-    } else {
-        CHECK(delivered);
-        CHECK(exits == 1);
-        CHECK(!pending);
+    CHECK(exits == 1);
+    CHECK(!store.read().report_pending);
+    if (!cold) {
+        held::HeldInfo hi;
+        CHECK_OK(core.get(17, hi));
+        CHECK(hi.record.state == held::State::retired);
     }
 }
 
-bool lost_on_adopt_after_commit(bool drop) {
+bool lost_on_adopt_after_commit() {
     bool recovered = true;
     ManualClock clock;
     MemoryAuditSink sink;
@@ -283,12 +277,6 @@ bool lost_on_adopt_after_commit(bool drop) {
         if (attempt == 0) {
             CHECK(audit.entries().empty());
             CHECK(!ended.inspect(row.session_id, session));
-            if (drop) {
-                auto interrupted = saved;
-                interrupted.report_pending = false;
-                store.cut_after_lost = false;
-                CHECK_OK(store.upsert(interrupted));
-            }
             continue;
         }
         recovered &= ended.inspect(row.session_id, session);
@@ -346,35 +334,15 @@ void swap_after_commit(bool same_job) {
 }
 }  // namespace
 
-int main(int argc, char** argv) {
-    if (argc != 1) {
-        const bool reverse = argc == 5 && std::string(argv[4]) == "--faulty-early";
-        const bool duplicate = argc == 5 && std::string(argv[4]) == "--faulty-duplicate";
-        const bool drop = argc == 5 && std::string(argv[4]) == "--faulty-drop";
-        const bool lost = argc == 5 && std::string(argv[4]) == "--faulty-lost";
-        if (argc != 4 && !reverse && !duplicate && !drop && !lost) return 2;
-        std::ofstream trace(argv[3]);
-        trace << "---- MODULE JobRetirementData ----\nObserved == <<\n";
-        exercise(false, false, &trace, reverse, duplicate);
-        exercise(true, true, &trace, reverse, duplicate);
-        trace << ">>\nRecovered == <<\n";
-        for (bool fail_retire : {false, true}) {
-            for (bool reopen : {false, true}) reporting_failure(fail_retire, reopen, &trace, drop);
-        }
-        trace << ">>\nLostRecovered == " << (lost_on_adopt_after_commit(lost) ? "TRUE" : "FALSE") << "\n====\n";
-        trace.close();
-        CHECK(trace.good());
-        std::printf("records 4\n");
-        return check::finish("app_jobs_retirement_trace");
+int main() {
+    for (bool cancel : {false, true}) {
+        for (bool cold : {false, true}) refused_then_restart(cancel, cold);
     }
     for (bool fail_retire : {false, true}) {
-        for (bool reopen : {false, true}) reporting_failure(fail_retire, reopen);
+        for (bool cold : {false, true}) reporting_failure(fail_retire, cold);
     }
-    CHECK(lost_on_adopt_after_commit(false));
+    CHECK(lost_on_adopt_after_commit());
     swap_after_commit(true);
     swap_after_commit(false);
-    exercise(false, false);
-    exercise(true, false);
-    exercise(true, true);
     return check::finish("app_jobs_retirement");
 }
