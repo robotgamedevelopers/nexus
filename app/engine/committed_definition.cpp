@@ -184,7 +184,9 @@ void CommittedDefinitionLoader::landed(const std::string& session_id, std::uint6
     }
     drivers::GitExecResult answer;
     // A cut answer is never read as whole: the reader sees git as failed and refuses with its own words.
-    answer.exit_status = r.stdout_truncated ? 128 : r.exit_code;
+    const bool cut = r.stdout_truncated || r.stdout_total_bytes > drivers::kMaxStartupContextBytes ||
+                     r.stdout_text.size() > drivers::kMaxStartupContextBytes;
+    answer.exit_status = cut ? 128 : r.exit_code;
     answer.stdout_bytes = std::move(r.stdout_text);
     answer.stderr_bytes = std::move(r.stderr_text);
     load.answers.emplace(std::move(git_args), std::move(answer));
