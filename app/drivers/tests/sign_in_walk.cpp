@@ -177,7 +177,11 @@ int main(int argc, char** argv) {
         const SessionSnapshot* snap = mgr->session(s);
         const std::string text = std::to_string(++n);
         std::uint64_t turn = 0;
-        switch (next_rand() % 9) {
+        // Ticks are a third of the draws, so that a go-on owed after a sign-in often comes due before a prompt
+        // settles it: the walk exercises the timed check, not only the settling.
+        std::uint32_t pick = next_rand() % 12;
+        if (pick >= 9) pick = 7;
+        switch (pick) {
             case 0:
             case 1: {
                 const Status st = mgr->submit_prompt(s, "person " + text, &turn, false, now());
