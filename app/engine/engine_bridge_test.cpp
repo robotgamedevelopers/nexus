@@ -354,9 +354,25 @@ int main() {
         CHECK(hung.find("\"ok\":false") != std::string::npos);
         CHECK(hung.find("\"timed_out\":true") != std::string::npos);
         CHECK(ms < 2500);
+        eng.close();
+    }
 
-        // 3. Leader exits immediately after spawning a sleeping grandchild in the same process group:
-        //    bridge MUST kill the whole process group on exit so the grandchild does not survive!
+    // 3. Leader exits immediately after spawning a sleeping grandchild in the same process group:
+    //    bridge MUST kill the whole process group on exit so the grandchild does not survive!
+    //    The leader exits at once, so the deadline is only a bound: 500 ms (above) was shorter than a
+    //    loaded macOS runner takes to start the shell, which then was killed by the deadline before it
+    //    wrote the grandchild's pid. The answer must not be a timeout: that kill is not the one tested.
+    {
+        BridgeCaps caps;
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = (state_dir / "s3").string();
+        cfg.day1_bridge_nova_clis = true;
+        cfg.nova_bin_dir = bin_dir.string();
+        cfg.bridge_caps = &caps;
+        cfg.bridge_deadline_ms = 30'000;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+
         const fs::path gc_pid_file = root / "grandchild.pid";
         const fs::path fake_gc_tool = bin_dir / "nova-cairn";
         {
@@ -371,6 +387,7 @@ int main() {
         const std::string gc_resp = eng.handle_rpc(
             "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})");
         CHECK(gc_resp.find("\"bridged_tool\":\"nova-cairn\"") != std::string::npos);
+        CHECK(gc_resp.find("\"timed_out\":false") != std::string::npos);
 
         pid_t gc_pid = 0;
         {

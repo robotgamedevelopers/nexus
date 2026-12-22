@@ -1,0 +1,126 @@
+// The parent's half of a POSIX driver spawn's process-group handshake (process_group.h): which answers
+// of setpgid(pid, pid) mean the child leads its own group. setpgid and getpgid are stand-ins that play
+// a fixed list of answers, so nothing is forked and nothing waits.
+#include "process_group.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+#if !defined(_WIN32)
+#include <cerrno>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::drivers;
+
+int g_checks = 0;
+
+[[noreturn]] void fail_at(const char* expr, int line) {
+    std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", line, expr);
+    std::abort();
+}
+
+#define CHECK(x)                          \
+    do {                                  \
+        ++g_checks;                       \
+        if (!(x)) fail_at(#x, __LINE__);  \
+    } while (0)
+
+constexpr pid_t kChild = 4242;
+constexpr pid_t kParentGroup = 100;
+
+// The errno each setpgid call answers with, in order (0 is success); the last one repeats.
+std::vector<int> g_answers;
+std::size_t g_set_calls = 0;
+pid_t g_group_of = kParentGroup;
+int g_group_of_calls = 0;
+
+int fake_setpgid(pid_t pid, pid_t pgid) {
+    CHECK(pid == kChild && pgid == kChild);
+    const int answer = g_answers[g_set_calls < g_answers.size() ? g_set_calls : g_answers.size() - 1];
+    ++g_set_calls;
+    if (answer == 0) return 0;
+    errno = answer;
+    return -1;
+}
+
+pid_t fake_getpgid(pid_t pid) {
+    CHECK(pid == kChild);
+    ++g_group_of_calls;
+    return g_group_of;
+}
+
+int run(std::vector<int> answers, pid_t group_of = kParentGroup) {
+    g_answers = std::move(answers);
+    g_set_calls = 0;
+    g_group_of = group_of;
+    g_group_of_calls = 0;
+    return establish_child_group(kChild, fake_setpgid, fake_getpgid);
+}
+
+void test_parent_sets_the_group() {
+    CHECK(run({0}) == 0);
+    CHECK(g_set_calls == 1 && g_group_of_calls == 0);
+}
+
+void test_interrupted_call_is_asked_again() {
+    CHECK(run({EINTR, EINTR, 0}) == 0);
+    CHECK(g_set_calls == 3);
+}
+
+// The child won the race: it set its own group, then exec'd (EACCES) or also exited (ESRCH).
+void test_child_already_grouped_before_exec_or_exit() {
+    CHECK(run({EACCES}) == 0);
+    CHECK(g_set_calls == 1);
+    CHECK(run({ESRCH}) == 0);
+    CHECK(g_set_calls == 1);
+}
+
+// macOS: EPERM while the child's own setpgid(0, 0) is in the kernel. The flake in app_engine_bridge_test
+// ("POSIX driver did not establish its process group") was this answer taken as final.
+void test_passing_eperm_is_asked_again() {
+    CHECK(run({EPERM, 0}) == 0);
+    CHECK(g_set_calls == 2 && g_group_of_calls == 1);
+    CHECK(run({EPERM, EPERM, EACCES}) == 0);
+    CHECK(g_set_calls == 3);
+}
+
+// EPERM after the child already leads its own group: it is grouped, so nothing is asked again.
+void test_eperm_with_child_leading_its_group() {
+    CHECK(run({EPERM}, kChild) == 0);
+    CHECK(g_set_calls == 1 && g_group_of_calls == 1);
+}
+
+// An EPERM that stays while the child is not its group's leader is a real refusal, given after a bounded
+// number of asks: the spawn fails and does not spin.
+void test_lasting_eperm_is_refused_after_the_bound() {
+    CHECK(run({EPERM}) == EPERM);
+    CHECK(g_set_calls == static_cast<std::size_t>(kChildGroupEpermAsks));
+    CHECK(g_group_of_calls == kChildGroupEpermAsks);
+}
+
+void test_other_errors_are_refused_at_once() {
+    CHECK(run({EINVAL}) == EINVAL);
+    CHECK(g_set_calls == 1 && g_group_of_calls == 0);
+}
+
+} // namespace
+
+int main() {
+    test_parent_sets_the_group();
+    test_interrupted_call_is_asked_again();
+    test_child_already_grouped_before_exec_or_exit();
+    test_passing_eperm_is_asked_again();
+    test_eperm_with_child_leading_its_group();
+    test_lasting_eperm_is_refused_after_the_bound();
+    test_other_errors_are_refused_at_once();
+    std::printf("app_drivers_process_group: %d checks passed\n", g_checks);
+    return 0;
+}
+#else
+int main() {
+    std::printf("app_drivers_process_group: POSIX only\n");
+    return 0;
+}
+#endif

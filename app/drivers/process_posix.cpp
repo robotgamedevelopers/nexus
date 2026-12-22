@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "process.h"
+#include "process_group.h"
 
 #include <algorithm>
 #include <cstring>
@@ -470,21 +471,18 @@ public:
             ::execve(argv[0], argv.data(), envp.data());
             ::_exit(127);
         }
-        // No ready pipe and no deadline. EACCES means the child already exec'd after its own
-        // setpgid. ESRCH (macOS and FreeBSD) means that child has also exited. Either way it set
-        // its own group before exec; poll_exit reports the exit. Do not abandon it.
-        int grouped;
-        do {
-            grouped = ::setpgid(pid, pid);
-        } while (grouped != 0 && errno == EINTR);
-        const int group_errno = grouped == 0 ? 0 : errno;
+        // No ready pipe and no deadline. A child that already exec'd or exited set its own group
+        // first; poll_exit reports the exit, so do not abandon it. process_group.h says which
+        // answers mean the child leads its own group, macOS's passing EPERM among them.
+        const int group_errno = establish_child_group(pid, ::setpgid, ::getpgid);
         ::close(in_pipe[0]);
         ::close(out_pipe[1]);
-        if (grouped != 0 && group_errno != EACCES && group_errno != ESRCH) {
+        if (group_errno != 0) {
             ::close(in_pipe[1]);
             ::close(out_pipe[0]);
             abandon_child(pid);
-            return Status::failed("POSIX driver did not establish its process group");
+            return Status::failed("POSIX driver did not establish its process group: errno " +
+                                  std::to_string(group_errno));
         }
         (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
         (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
