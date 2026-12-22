@@ -6066,7 +6066,7 @@ int run_ssp_server_loop(
     bool sync_started = false;
     std::uint64_t restarts = 0;
 
-    // A channel's line so far, never more than kMaxChannelLineBytes of it (channel_lines.h).
+    // A channel's line so far, never more than kMaxChannelLineBytes of it (channel_lines.h, line_buffer.h).
     ChannelLines rx_lines;
     std::set<core::link::ChannelId> live_mcp_cids;
     auto ssp_deferred_outbox =
@@ -6121,13 +6121,11 @@ int run_ssp_server_loop(
             core::link::ChannelStatus st;
             if (!session.channel_status(cid, st) || !st.open) continue;
             if (st.name == "nexus.mcp") {
-                // Closed here for a line past the limit: nothing more is read from it, and the sweep below ends
-                // its connection.
-                if (st.local_closed) continue;
                 seen_open_mcp.insert(cid);
                 live_mcp_cids.insert(cid);
                 if (st.readable_bytes > 0) {
-                    (void)read_line_channel(session, cid, rx_lines, [&](std::string_view line) {
+                    // A line past the limit is answered there and passed over; the channel stays open (v1.0.80).
+                    read_line_channel(session, cid, rx_lines, [&](std::string_view line) {
                         const auto tag = engine.ensure_async_connection(cid);
                         std::string resp = engine.handle_rpc_async(
                             engine.transport_caller(), line, tag,

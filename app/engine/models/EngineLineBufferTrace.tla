@@ -1,15 +1,14 @@
------------------------ MODULE EngineChannelLinesTrace -----------------------
-\* Binds EngineChannelLines to the real ChannelLines: app/tests/engine_channel_lines_walk.cpp feeds a
-\* ChannelLines(3) seeded reads of one channel, closes it when a feed says too_long and erases it as the loop's sweep
-\* does, and records after each step what the object holds of the channel and every line it delivered.
-EXTENDS EngineChannelLines, EngineChannelLinesTraceData, TLC
+------------------------ MODULE EngineLineBufferTrace ------------------------
+\* Binds EngineLineBuffer to the real LineBuffer: app/tests/engine_line_buffer_walk.cpp feeds a LineBuffer(3, 2)
+\* seeded chunks and resets, and records after each step what the object holds and every line or head it gave.
+EXTENDS EngineLineBuffer, EngineLineBufferTraceData, TLC
 
 VARIABLE cursor
 allVars == <<cursor, vars>>
 
 Step(r) ==
-    CASE r.op = "feed"  -> Feed(r.chunk)
-      [] r.op = "erase" -> Erase
+    CASE r.op = "feed"  -> FeedChunk(r.chunk)
+      [] r.op = "reset" -> Reset
       [] OTHER          -> FALSE
 
 TraceInit == Init /\ cursor = 1
@@ -26,6 +25,6 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 Matches ==
     LET r == Trace[cursor] IN
     /\ partial = r.buffered
-    /\ closed = r.closed
+    /\ dropping = r.dropping
     /\ out = r.out
 =============================================================================

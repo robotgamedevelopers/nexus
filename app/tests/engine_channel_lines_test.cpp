@@ -1,7 +1,8 @@
-// The engine's line channels hold at most kMaxChannelLineBytes of one line (app/engine/channel_lines.h): a line of
-// the limit is read, a line one byte longer closes its channel with the named error, and a peer that never sends a
-// newline costs the limit and no more. The second half runs the reader over a real link::Session pair, joined by
-// queues in memory and a clock the test advances: no socket and no real time.
+// The engine's line channels hold at most kMaxChannelLineBytes of one line (app/engine/channel_lines.h,
+// line_buffer.h): a line of the limit is read, a line one byte longer is answered with JSON-RPC -32600 and the id of
+// its head, as v1.0.80 answers it (drivers/rpc/nexus_rpc/project_tools.py:1003-1023), and the channel goes on with the
+// next line; a peer that never sends a newline costs the limit and no more. The second half runs the reader over a
+// real link::Session pair, joined by queues in memory and a clock the test advances: no socket and no real time.
 #include "app/engine/channel_lines.h"
 
 #include "check.h"
@@ -18,133 +19,96 @@ namespace link = nexus::core::link;
 
 namespace {
 
-using Feed = engine::ChannelLines::Feed;
-
 struct Seen {
     std::vector<std::string> lines;
-    void operator()(std::string_view line) { lines.emplace_back(line); }
+    std::vector<std::string> heads;
+    void feed(engine::ChannelLines& cl, std::uint64_t ch, std::string_view chunk) {
+        cl.feed(ch, chunk, [&](std::string_view l) { lines.emplace_back(l); },
+                [&](std::string_view h) { heads.emplace_back(h); });
+    }
 };
 
-// A line one byte under the limit, at the limit, and one byte over, each with its newline in the same read.
+// A line one byte under the limit, at the limit, and one byte over, each with its newline in the same read, then a
+// line after it: the one over is answered by its head, the others are read, and the channel goes on.
 void test_whole_line_at_the_limit(std::size_t limit) {
-    for (const std::size_t size : {limit - 1, limit}) {
-        engine::ChannelLines lines(limit);
-        Seen seen;
-        const std::string text = std::string(size, 'a') + "\n";
-        CHECK(lines.feed(7, text, seen) == Feed::ok);
-        CHECK(seen.lines.size() == 1 && seen.lines[0].size() == size);
-        CHECK(lines.buffered_bytes(7) == 0);
-    }
     engine::ChannelLines lines(limit);
     Seen seen;
-    const std::string over = std::string(limit + 1, 'a') + "\n";
-    CHECK(lines.feed(7, over, seen) == Feed::too_long);
-    CHECK(seen.lines.empty());
-    CHECK(lines.buffered_bytes(7) == 0 && lines.channel_count() == 0);
+    const std::string over = R"({"id":7,)" + std::string(limit + 1 - 8, 'c');
+    const std::string text = std::string(limit - 1, 'a') + "\n" + std::string(limit, 'b') + "\n" + over + "\nnext\n";
+    seen.feed(lines, 7, text);
+    CHECK(seen.lines.size() == 3);
+    CHECK(seen.lines[0].size() == limit - 1 && seen.lines[1].size() == limit && seen.lines[2] == "next");
+    CHECK(seen.heads.size() == 1 && seen.heads[0] == over.substr(0, std::min(limit, engine::kOverlongHeadBytes)));
+    CHECK(lines.buffered_bytes(7) == 0 && !lines.dropping(7));
 }
 
-// The same three lines arriving in pieces: what is held follows what was fed up to the limit, and the read that
-// passes it is the one refused, newline or not.
+// The same lines arriving in pieces: what is held follows what was fed up to the limit, and past it only the head.
 void test_split_line_at_the_limit(std::size_t limit, std::size_t piece) {
-    for (const std::size_t size : {limit - 1, limit}) {
+    for (const std::size_t size : {limit - 1, limit, limit + 1}) {
         engine::ChannelLines lines(limit);
         Seen seen;
         const std::string body(size, 'b');
         std::size_t fed = 0;
         while (fed < size) {
             const std::size_t n = std::min(piece, size - fed);
-            CHECK(lines.feed(3, std::string_view(body).substr(fed, n), seen) == Feed::ok);
+            seen.feed(lines, 3, std::string_view(body).substr(fed, n));
             fed += n;
-            CHECK(lines.buffered_bytes(3) == fed);
             CHECK(lines.buffered_bytes(3) <= limit);
+            if (fed <= limit) CHECK(lines.buffered_bytes(3) == fed);
         }
-        CHECK(seen.lines.empty());
-        CHECK(lines.feed(3, "\n", seen) == Feed::ok);
-        CHECK(seen.lines.size() == 1 && seen.lines[0] == body);
-        CHECK(lines.buffered_bytes(3) == 0);
+        CHECK(seen.lines.empty() && seen.heads.empty());
+        CHECK(lines.dropping(3) == (size > limit));
+        seen.feed(lines, 3, "\n");
+        if (size > limit) {
+            CHECK(seen.lines.empty() && seen.heads.size() == 1);
+        } else {
+            CHECK(seen.lines.size() == 1 && seen.lines[0] == body);
+        }
+        CHECK(lines.buffered_bytes(3) == 0 && !lines.dropping(3));
+        seen.feed(lines, 3, "after\n");
+        CHECK(!seen.lines.empty() && seen.lines.back() == "after");
     }
-    // One byte over, no newline ever: refused at the byte that passes the limit, nothing kept.
-    engine::ChannelLines lines(limit);
-    Seen seen;
-    const std::string body(limit, 'c');
-    std::size_t fed = 0;
-    while (fed < limit) {
-        const std::size_t n = std::min(piece, limit - fed);
-        CHECK(lines.feed(3, std::string_view(body).substr(fed, n), seen) == Feed::ok);
-        fed += n;
-    }
-    CHECK(lines.buffered_bytes(3) == limit);
-    CHECK(lines.feed(3, "c", seen) == Feed::too_long);
-    CHECK(seen.lines.empty());
-    CHECK(lines.buffered_bytes(3) == 0 && lines.channel_count() == 0);
 }
 
-void test_order_carriage_returns_and_channels() {
+void test_order_empty_lines_and_channels() {
     const std::size_t limit = 8;
     {
-        // Lines before the over-long one are delivered; it and what follows it are not.
+        // Lines before and after the over-long one are read, in order; empty lines are not handed on.
         engine::ChannelLines lines(limit);
         Seen seen;
-        CHECK(lines.feed(1, "one\n\ntwo\n123456789\nthree\n", seen) == Feed::too_long);
-        CHECK(seen.lines.size() == 2 && seen.lines[0] == "one" && seen.lines[1] == "two");
-    }
-    {
-        // The over-long line starts in one read and passes the limit in the next, with a line after it.
-        engine::ChannelLines lines(limit);
-        Seen seen;
-        CHECK(lines.feed(1, "ok\n12345", seen) == Feed::ok);
-        CHECK(lines.feed(1, "6789\nlater\n", seen) == Feed::too_long);
-        CHECK(seen.lines.size() == 1 && seen.lines[0] == "ok");
-    }
-    {
-        // A carriage return before the newline is dropped from the line and counts toward the limit, as in v1.
-        engine::ChannelLines lines(limit);
-        Seen seen;
-        CHECK(lines.feed(1, "1234567\r\n", seen) == Feed::ok);
-        CHECK(seen.lines.size() == 1 && seen.lines[0] == "1234567");
-        CHECK(lines.feed(1, "12345678\r\n", seen) == Feed::too_long);
-        CHECK(seen.lines.size() == 1);
+        seen.feed(lines, 1, "one\n\ntwo\n123456789\nthree\n");
+        CHECK(seen.lines.size() == 3 && seen.lines[0] == "one" && seen.lines[1] == "two" && seen.lines[2] == "three");
+        CHECK(seen.heads.size() == 1);
     }
     {
         // One channel passing the limit leaves another channel's line as it was.
         engine::ChannelLines lines(limit);
         Seen seen;
-        CHECK(lines.feed(2, "half", seen) == Feed::ok);
-        CHECK(lines.feed(1, "123456789", seen) == Feed::too_long);
-        CHECK(lines.buffered_bytes(2) == 4 && lines.channel_count() == 1);
-        CHECK(lines.feed(2, "-two\n", seen) == Feed::ok);
+        seen.feed(lines, 2, "half");
+        seen.feed(lines, 1, "123456789");
+        CHECK(lines.dropping(1) && lines.buffered_bytes(2) == 4 && lines.channel_count() == 2);
+        seen.feed(lines, 2, "-two\n");
         CHECK(seen.lines.size() == 1 && seen.lines[0] == "half-two");
         lines.erase(2);
+        lines.erase(1);
         CHECK(lines.channel_count() == 0);
     }
 }
 
 // A peer that sends bytes and never a newline, read the way the loop reads (kChannelReadBytes a pass): the reader
-// holds the limit at most, and the pass that takes it over ends the channel.
+// holds the limit at most, then only the head, however much comes.
 void test_no_newline_costs_the_limit() {
     engine::ChannelLines lines;
     Seen seen;
     const std::string chunk(engine::kChannelReadBytes, 'x');
-    std::size_t fed = 0, peak = 0;
-    Feed last = Feed::ok;
-    while (last == Feed::ok && fed < (64u << 20)) {
-        last = lines.feed(9, chunk, seen);
-        fed += chunk.size();
+    std::size_t peak = 0;
+    for (std::size_t fed = 0; fed < (64u << 20); fed += chunk.size()) {
+        seen.feed(lines, 9, chunk);
         peak = std::max(peak, lines.buffered_bytes(9));
     }
-    CHECK(last == Feed::too_long);
-    CHECK(fed == engine::kMaxChannelLineBytes + engine::kChannelReadBytes);
     CHECK(peak == engine::kMaxChannelLineBytes);
-    CHECK(seen.lines.empty() && lines.channel_count() == 0);
-}
-
-void test_reply_names_the_error() {
-    CHECK(engine::kMaxChannelLineBytes == (1u << 20));
-    const std::string reply = engine::channel_line_too_long_reply(engine::kMaxChannelLineBytes);
-    CHECK(reply.find(R"("ok":false)") != std::string::npos);
-    CHECK(reply.find(R"("error":"line-too-long: )") != std::string::npos);
-    CHECK(reply.find("1048576") != std::string::npos);
-    CHECK(reply.find('\n') == std::string::npos);
+    CHECK(lines.dropping(9) && lines.buffered_bytes(9) == engine::kOverlongHeadBytes);
+    CHECK(seen.lines.empty() && seen.heads.empty());
 }
 
 // ---- over a link::Session pair ----
@@ -214,23 +178,18 @@ link::SessionOptions options(link::Role role, const link::Endpoint& peer, link::
 struct ServerSide {
     engine::ChannelLines lines;
     std::vector<std::size_t> line_sizes;
-    std::size_t closed = 0, peak_buffered = 0;
+    std::size_t peak_buffered = 0;
 
     void pass(link::Session& server) {
         for (const link::ChannelId cid : server.channels()) {
             link::ChannelStatus st;
             if (!server.channel_status(cid, st) || !st.open || st.name != "nexus.mcp") continue;
-            if (st.local_closed) {
-                lines.erase(cid);
-                continue;
-            }
             if (st.readable_bytes > 0) {
-                const bool open = engine::read_line_channel(server, cid, lines, [&](std::string_view line) {
+                engine::read_line_channel(server, cid, lines, [&](std::string_view line) {
                     line_sizes.push_back(line.size());
                     const std::string reply = "{\"ok\":true,\"bytes\":" + std::to_string(line.size()) + "}\n";
                     (void)server.write_channel(cid, reply.data(), reply.size());
                 });
-                if (!open) ++closed;
             }
             peak_buffered = std::max(peak_buffered, lines.buffered_bytes(cid));
         }
@@ -262,7 +221,7 @@ bool send_all(Pair& pair, link::Session& client, link::Session& server, ServerSi
     return at == bytes.size();
 }
 
-void test_channel_closed_with_named_error_over_the_link() {
+void test_line_past_the_limit_answered_and_channel_kept_over_the_link() {
     Pair pair;
     std::vector<std::uint8_t> key(32);
     for (std::size_t i = 0; i < key.size(); ++i) key[i] = static_cast<std::uint8_t>(0x40 + i);
@@ -278,49 +237,44 @@ void test_channel_closed_with_named_error_over_the_link() {
     CHECK(client.open_channel("nexus.mcp", cid).ok());
 
     std::string replies;
-    bool client_saw_end = false;
     const auto read_replies = [&] {
         std::string got;
-        const link::Status rs = client.read_channel_string(cid, 4096, got);
+        (void)client.read_channel_string(cid, 4096, got);
         replies += got;
-        if (rs.code == link::Code::closed) client_saw_end = true;
+    };
+    const auto wait_reply = [&] {
+        for (int i = 0; i < 400000 && replies.find('\n') == std::string::npos; ++i) {
+            round(pair, client, server, side);
+            read_replies();
+        }
     };
 
     // A line of exactly the limit is read and answered.
     const std::size_t limit = engine::kMaxChannelLineBytes;
     CHECK(send_all(pair, client, server, side, cid, std::string(limit, 'a') + "\n"));
-    for (int i = 0; i < 400000 && replies.find('\n') == std::string::npos; ++i) {
-        round(pair, client, server, side);
-        read_replies();
-    }
+    wait_reply();
     CHECK(side.line_sizes.size() == 1 && side.line_sizes[0] == limit);
     CHECK(replies == "{\"ok\":true,\"bytes\":" + std::to_string(limit) + "}\n");
-    CHECK(side.closed == 0);
     replies.clear();
 
-    // One byte more and no newline: the channel is closed with the named error, and the line is never delivered.
-    CHECK(send_all(pair, client, server, side, cid, std::string(limit + 1, 'b')));
-    for (int i = 0; i < 400000 && !client_saw_end; ++i) {
-        round(pair, client, server, side);
-        read_replies();
-    }
-    CHECK(side.closed == 1);
+    // One byte more: answered with -32600 and the id from its head, never delivered, and never more than the limit
+    // held of it.
+    const std::string over = R"({"jsonrpc":"2.0","id":41,"method":"tools/call","params":")";
+    CHECK(send_all(pair, client, server, side, cid, over + std::string(limit + 1 - over.size(), 'b') + "\n"));
+    wait_reply();
     CHECK(side.line_sizes.size() == 1);
-    // The read that passed the limit was at most kChannelReadBytes long, and nothing past the limit was ever held.
     CHECK(side.peak_buffered <= limit);
-    CHECK(side.peak_buffered + engine::kChannelReadBytes > limit);
-    CHECK(replies == engine::channel_line_too_long_reply(limit) + "\n");
-    CHECK(replies.find(std::string(engine::kChannelLineTooLong)) != std::string::npos);
-    CHECK(client_saw_end);
-    link::ChannelStatus st;
-    CHECK(server.channel_status(cid, st) && st.local_closed);
-    CHECK(side.lines.channel_count() == 0);
+    CHECK(replies == engine::overlong_rpc_reply(over, limit) + "\n");
+    CHECK(replies.find(R"("id":41,"error":{"code":-32600)") != std::string::npos);
+    replies.clear();
 
-    // What the peer sends after that is not read into the engine: the reader holds nothing of the channel.
-    (void)client.write_channel(cid, "more\n", 5);
-    for (int i = 0; i < 200; ++i) round(pair, client, server, side);
-    CHECK(side.line_sizes.size() == 1);
-    CHECK(side.lines.channel_count() == 0 && side.closed == 1);
+    // The channel is still open: the next request on it is read and answered.
+    CHECK(send_all(pair, client, server, side, cid, "next\n"));
+    wait_reply();
+    CHECK(side.line_sizes.size() == 2 && side.line_sizes[1] == 4);
+    CHECK(replies == "{\"ok\":true,\"bytes\":4}\n");
+    link::ChannelStatus st;
+    CHECK(server.channel_status(cid, st) && st.open && !st.local_closed);
 }
 
 }  // namespace
@@ -331,9 +285,8 @@ int main() {
     test_split_line_at_the_limit(8, 1);
     test_split_line_at_the_limit(engine::kMaxChannelLineBytes, 4096);
     test_split_line_at_the_limit(engine::kMaxChannelLineBytes, engine::kChannelReadBytes);
-    test_order_carriage_returns_and_channels();
+    test_order_empty_lines_and_channels();
     test_no_newline_costs_the_limit();
-    test_reply_names_the_error();
-    test_channel_closed_with_named_error_over_the_link();
+    test_line_past_the_limit_answered_and_channel_kept_over_the_link();
     return check::finish("app_engine_channel_lines_test");
 }
