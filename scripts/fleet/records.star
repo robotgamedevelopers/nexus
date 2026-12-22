@@ -443,9 +443,8 @@ def api_write(req):
     if "\r" in reason or "\n" in reason:
         return err("bad_reason", "--reason must be single-line text", "remove line breaks")
 
-    fault = host_fault_mode()
     grant = "registry." + kind + "." + op
-    if fault != "unauthwrite" and not host_has_grant(actor, grant):
+    if not host_has_grant(actor, grant):
         return err("forbidden", actor + " lacks capability '" + grant + "'", "grant " + grant + " or use admin")
 
     cur = host_store_get(kind, name)

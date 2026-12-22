@@ -52,9 +52,6 @@ def api_read_verb(verb, args = None):
     return err("unknown_verb", "unknown fleet read verb '" + verb + "'", "use one of " + ",".join(READ_VERBS))
 
 def _require_play_auth(actor, profile):
-    fault = host_fault_mode()
-    if fault == "nonadminplay":
-        return ok_res()
     if host_has_grant(actor, "fleet.run"):
         return ok_res()
     if host_has_grant(actor, "fleet." + profile + "." + profile):
