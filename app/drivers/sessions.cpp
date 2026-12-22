@@ -506,6 +506,65 @@ std::unique_ptr<TurnStreamRedactor> DriverSessionManager::make_turn_redactor() c
     return std::make_unique<StructuralTurnRedactor>();
 }
 
+void DriverSessionManager::log_line(std::string_view line) const {
+    if (driver_log_) {
+        driver_log_(line);
+        return;
+    }
+    std::fprintf(stderr, "%.*s\n", static_cast<int>(line.size()), line.data());
+}
+
+Status DriverSessionManager::handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
+                                                   const std::vector<proto::OversizedLine>& over,
+                                                   std::uint64_t turn_at_read, std::uint64_t now_ms) {
+    if (over.empty()) return Status::ok();
+    const bool stopping = rt.closing_since_ms.has_value() || rt.restart_pending || rt.stopped_for_oversized_line;
+    // Only the turn that was open when the read began: every byte of that read was written before any turn opened
+    // since (a Done among the same read's lines can close it and open the next from the queue).
+    const bool same_turn = turn_at_read != 0 && rt.snap.open_turn == turn_at_read;
+    const bool end_turn = same_turn && !stopping;
+    for (std::size_t i = 0; i < over.size(); ++i) {
+        // The first bytes go through the turn redactor, then every byte outside printable ASCII is shown as '.'.
+        std::string head = scrub_text(over[i].head);
+        for (char& c : head) {
+            const auto u = static_cast<unsigned char>(c);
+            if (u < 0x20 || u > 0x7e) c = '.';
+        }
+        std::string what;
+        if (end_turn && i == 0) {
+            what = "turn " + std::to_string(rt.snap.open_turn) + " is ended and the driver stopped";
+        } else if (end_turn || stopping) {
+            what = "the driver is already stopping";
+        } else if (turn_at_read != 0) {
+            what = "turn " + std::to_string(turn_at_read) + ", open when it was read, has already ended, so nothing "
+                   "else is done";
+        } else {
+            what = "no turn is open, so nothing else is done";
+        }
+        log_line("nexus drivers[" + session_id + "]: a " + std::string(harness_name(rt.snap.config.harness)) +
+                 " stdout line passed the " + std::to_string(limit) + "-byte limit (" + std::to_string(over[i].bytes) +
+                 " bytes of it read); " + what + ". It began: " + head);
+    }
+    if (!end_turn) return Status::ok();
+    // v1's sentence and the failed-turn code (driver_turn_failed, as a Harness error), shown as the turn's notice.
+    const std::string cause =
+        "The harness sent an RPC line longer than the " + std::to_string(limit) + " bytes nexus reads.";
+    seal_growing_internal(rt, false);
+    rt.snap.last_turn_errored = true;
+    rt.snap.last_error_code = terminal_error_code(proto::ErrorCode::Harness);
+    rt.snap.last_error_message = cause;
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+        SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, cause});
+    if (!rt.proc) return handle_driver_crash(session_id, cause);
+    // Stopped as v1 reaps its harness. The exit path (poll_session, closing_since_ms) closes the turn once the driver
+    // is gone, owes its return as for any driver that dies mid-turn, and keeps the error above; nothing is sent to
+    // this driver meanwhile (drain_queue_internal waits while it closes).
+    (void)rt.proc->terminate(true);
+    rt.closing_since_ms = now_ms;
+    rt.stopped_for_oversized_line = true;
+    return persist_session(rt.snap);
+}
+
 std::string DriverSessionManager::scrub_text(std::string_view in) const {
     if (in.empty()) return {};
     auto r = make_turn_redactor();
@@ -759,6 +818,7 @@ Status DriverSessionManager::recover_from_store(
         if (adopted_proc) rt.started_key = live_handovers->at(s.config.session_id).launch_key;
         rt.snap = std::move(s);
         rt.proc = std::move(adopted_proc);
+        rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
@@ -861,6 +921,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.snap = std::move(next);
     rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
+    rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     if (state.continuation) {
         state.continuation->install(rt);
         configure_adapter_context(rt);
@@ -1110,6 +1171,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
+    rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
     rt.started_key = decision;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
@@ -1167,7 +1229,7 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
 Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
     if (rt.closing_since_ms) return Status::ok();
     JsonValue doc;
-    if (!parse_json(line, doc, 64u << 20).is_ok() || doc.get("method") ||
+    if (!parse_json(line, doc, proto::kMaxVendorLineBytes).is_ok() || doc.get("method") ||
         doc.get_u64("id") != rt.codex_boot_req_id) {
         return Status::ok();
     }
@@ -2403,8 +2465,12 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     const bool booting = rt.codex_boot != Runtime::CodexBoot::Ready;
     // Explicit start_driver callers have no clock value. Begin the initialize budget at the first poll.
     if (booting && !rt.codex_boot_started_ms) rt.codex_boot_started_ms = now_ms;
+    // The turn open as this read begins: an over-limit line in it may end that turn and no other (B1, #2167).
+    const std::uint64_t turn_at_read = rt.snap.open_turn;
     Status rs = rt.proc->read_lines(booting || rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
     if (!rs.is_ok()) return rs;
+    // Stopped for an over-limit line: nothing it wrote after is applied, as v1 reads nothing after that line.
+    if (rt.stopped_for_oversized_line) lines.clear();
 
     // Observe closure before applying output: a final Done, Hello or Wake can otherwise send on this handle.
     // Exit can follow an empty nonblocking read, with the last output still in the pipe.
@@ -2441,15 +2507,12 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             ? "Codex initialize timed out. Restart the driver to retry."
             : "Codex thread open timed out. Restart the driver to retry.");
     }
-    const std::size_t host_dropped = rt.proc->take_dropped_oversized_lines();
-    if (host_dropped > 0 && rt.snap.open_turn != 0) {
-        const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
-        proto::Error err;
-        err.cause = msg;
-        err.turn = rt.snap.open_turn;
-        err.code = proto::ErrorCode::Other;
-        Status as = apply_driver_message(rt, err, now_ms);
-        if (!as.is_ok()) return as;
+    {
+        std::vector<proto::OversizedLine> over;
+        rt.proc->take_oversized_lines(over);
+        Status os = handle_oversized_lines(rt, session_id, rt.proc->stdout_line_limit(), over, turn_at_read, now_ms);
+        if (!os.is_ok()) return os;
+        if (!rt.proc) return Status::ok();
     }
     if (rt.snap.open_turn != 0 && !rt.closing_since_ms) {
         rt.adapter->advance_clock(now_ms);
@@ -2579,6 +2642,7 @@ void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
+    rt.stopped_for_oversized_line = false;
     rt.codex_boot = Runtime::CodexBoot::Ready;
     rt.codex_boot_reaping = false;
     seal_growing_internal(rt, false);
@@ -2872,9 +2936,10 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     if (rt.codex_boot_reaping) return Status::ok();
     std::vector<proto::DriverMessage> evs;
     evs.reserve(4);
-    const std::size_t dropped_before = reader.dropped_oversized_lines();
     Status cb_err = Status::ok();
+    const std::uint64_t turn_at_read = rt.snap.open_turn;
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
+        if (rt.stopped_for_oversized_line) return Status::ok();
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, line, now_ms);
             if (bs.is_ok() && rt.codex_boot == Runtime::CodexBoot::Ready)
@@ -2906,24 +2971,12 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         sync_steer_tracking(rt);
         return Status::ok();
     });
-    const std::size_t dropped_now = reader.dropped_oversized_lines() - dropped_before;
-    if (dropped_now > 0) {
-        std::fprintf(stderr, "nexus drivers[%s]: discarded %zu oversized stdout line(s)\n",
-                     session_id.c_str(), dropped_now);
-    }
+    // A line that passed the reader's limit ends the open turn and stops the driver (handle_oversized_lines).
+    std::vector<proto::OversizedLine> over;
+    reader.take_oversized(over);
     if (!cb_err.is_ok()) return cb_err;
-    if (dropped_now > 0) {
-        if (rt.snap.open_turn != 0) {
-            const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
-            proto::Error err;
-            err.cause = msg;
-            err.turn = rt.snap.open_turn;
-            err.code = proto::ErrorCode::Other;
-            Status as = apply_driver_message(rt, err, now_ms);
-            if (!as.is_ok()) return as;
-        }
-        return Status::ok();
-    }
+    Status os = handle_oversized_lines(rt, session_id, reader.max_line_bytes(), over, turn_at_read, now_ms);
+    if (!os.is_ok()) return os;
     return scan_st;
 }
 
