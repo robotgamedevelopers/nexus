@@ -11,6 +11,7 @@
 #include "app/window/prompt_clipboard.h"
 
 #include "app/migration/v1_json.h"
+#include "app/migration/importer.h"
 #include "app/starlark/json_lite.h"
 #include "app/window/prompt_lines.h"
 #include "app/window/composer_key_event.h"
@@ -1722,6 +1723,10 @@ Status UnifiedServerEngine::open_components(
 #endif
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
+    }
+    // An import that did not finish (app/migration/importer.h) is never opened: it is not a whole state directory.
+    if (const migration::Status gate = migration::check_state_dir_openable(cfg_.state_dir); !gate.ok()) {
+        return Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)};
     }
     ConfiguredRoster loaded;
     if (Status rs = load_configured_roster(cfg_.state_dir, loaded); !rs.ok()) return rs;
@@ -5725,6 +5730,10 @@ Status resolve_state_dir(const std::string& given, const char* env_dir, const ch
         return Status{Code::invalid, 0, from + " must be an absolute path that is not a filesystem root, not '" +
                                             p.string() + "'"};
     out = q.string();
+    // Every opener resolves its state dir here: an import that did not finish is refused before anything opens it.
+    if (const migration::Status gate = migration::check_state_dir_openable(out); !gate.ok()) {
+        return Status{Code::invalid, 0, gate.message + (gate.fix.empty() ? "" : "; " + gate.fix)};
+    }
     return Status{};
 }
 

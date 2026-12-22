@@ -1,5 +1,6 @@
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
+#include "app/migration/importer.h"
 #include "app/runtime/loader.h"
 
 #include <charconv>
@@ -32,7 +33,7 @@ int main(int argc, char** argv) {
 
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: nexus-engine <server|window|ssp-server|ssp-client|text-client|cutover|self-check> [options]\n");
+                     "usage: nexus-engine <server|window|ssp-server|ssp-client|text-client|import|cutover|self-check> [options]\n");
         return 2;
     }
 
@@ -58,6 +59,8 @@ int main(int argc, char** argv) {
     std::string v1_server_dir;
     std::string v1_client_dir;
     std::string v2_root_dir;
+    std::string import_from;
+    std::string import_to;
     std::string server_unit_path;
     std::string macos_plist_path;
     std::string service_ctl_bin;
@@ -113,6 +116,8 @@ int main(int argc, char** argv) {
         else if (arg == "--v1-server-dir") v1_server_dir = next_val();
         else if (arg == "--v1-client-dir") v1_client_dir = next_val();
         else if (arg == "--v2-root-dir") v2_root_dir = next_val();
+        else if (arg == "--from") import_from = next_val();
+        else if (arg == "--to") import_to = next_val();
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
         else if (arg == "--service-ctl") service_ctl_bin = next_val();
@@ -267,6 +272,31 @@ int main(int argc, char** argv) {
                 rep.sync_replicated && rep.iosurface_or_shm_presented)
                    ? 0
                    : 1;
+    }
+
+    // The side-by-side import (app/migration/importer.h): reads a v1 server directory, writes a new v2 state directory,
+    // and touches nothing else. One line per kind: its name, how many, and the checksum the receipt keeps.
+    if (mode == "import") {
+        if (import_from.empty() || import_to.empty()) {
+            std::fprintf(stderr, "nexus-engine import: --from <v1 server dir> and --to <new v2 state dir> required\n");
+            return 2;
+        }
+        nexus::app::migration::ImportOptions iopts;
+        iopts.from = import_from;
+        iopts.to = import_to;
+        nexus::app::migration::ImportReport irep;
+        if (const auto st = nexus::app::migration::run_import(iopts, irep); !st.ok()) {
+            std::fprintf(stderr, "nexus-engine import %s: %s%s%s\n",
+                         nexus::app::migration::status_code_name(st.code), st.message.c_str(),
+                         st.fix.empty() ? "" : "; ", st.fix.c_str());
+            return 1;
+        }
+        std::printf("nexus-engine import ok: kinds=%zu reads=%zu\n", irep.kinds.size(), irep.v1_reads.size());
+        for (const auto& [name, tally] : irep.kinds) {
+            std::printf("kind %s count=%llu sha256=%s\n", name.c_str(),
+                        static_cast<unsigned long long>(tally.count), tally.sha256.c_str());
+        }
+        return 0;
     }
 
     if (mode == "cutover") {
