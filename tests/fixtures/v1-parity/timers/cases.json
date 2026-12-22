@@ -1525,101 +1525,101 @@
    ]
   },
   {
-    "id": "pending-limit",
-    "title": "at most 50 pending per author; a key already held still replaces at the limit",
-    "v1": [
-      "src/sync/notes.h:35",
-      "src/sync/notes.cpp:280-286"
-    ],
-    "steps": [
-      {
-        "clock": "2026-12-01T16:00:00Z"
-      },
-      {
-        "repeat": 49,
-        "call": {
-          "tool": "nexus_bus_send",
-          "as": "ada",
-          "args": {
-            "to": "ada",
-            "subject": "s{i}",
-            "body": "b",
-            "in": "{i}h"
-          }
-        },
-        "expect": {
-          "isError": false,
-          "prefix": "Scheduled nw-"
-        }
-      },
-      {
-        "call": {
-          "tool": "nexus_bus_send",
-          "as": "ada",
-          "args": {
-            "to": "ada",
-            "subject": "Last",
-            "body": "b",
-            "key": "last",
-            "in": "50h"
-          }
-        },
-        "expect": {
-          "isError": false,
-          "text": "Scheduled {w1} for 2026-12-03T18:00:00Z, to yourself. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id {w1} takes it back."
-        }
-      },
-      {
-        "call": {
-          "tool": "nexus_bus_send",
-          "as": "ada",
-          "args": {
-            "to": "ada",
-            "subject": "One more",
-            "body": "b",
-            "in": "51h"
-          }
-        },
-        "expect": {
-          "isError": true,
-          "text": "You have 50 timed messages pending, the most one AI may have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered."
-        }
-      },
-      {
-        "call": {
-          "tool": "nexus_bus_send",
-          "as": "ada",
-          "args": {
-            "to": "ada",
-            "subject": "Last",
-            "body": "b2",
-            "key": "last",
-            "in": "52h"
-          }
-        },
-        "expect": {
-          "isError": false,
-          "text": "Scheduled {w2} for 2026-12-03T20:00:00Z, to yourself, replacing {w1} (key last). It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id {w2} takes it back."
-        }
-      },
-      {
-        "call": {
-          "tool": "nexus_bus_send",
-          "as": "bo",
-          "args": {
-            "to": "bo",
-            "subject": "Mine",
-            "body": "b",
-            "in": "1h"
-          }
-        },
-        "expect": {
-          "isError": false,
-          "text": "Scheduled {w3} for 2026-12-01T17:00:00Z, to yourself. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id {w3} takes it back."
-        },
-        "note": "the limit is per author"
+   "id": "pending-limit",
+   "title": "at most 50 pending per author; a key already held still replaces at the limit",
+   "v1": [
+    "src/sync/notes.h:35",
+    "src/sync/notes.cpp:280-286"
+   ],
+   "steps": [
+    {
+     "clock": "2026-12-01T16:00:00Z"
+    },
+    {
+     "repeat": 49,
+     "call": {
+      "tool": "nexus_bus_send",
+      "as": "ada",
+      "args": {
+       "to": "ada",
+       "subject": "s{i}",
+       "body": "b",
+       "in": "{i}h"
       }
-    ]
+     },
+     "expect": {
+      "isError": false,
+      "prefix": "Scheduled nw-"
+     }
+    },
+    {
+     "call": {
+      "tool": "nexus_bus_send",
+      "as": "ada",
+      "args": {
+       "to": "ada",
+       "subject": "Last",
+       "body": "b",
+       "key": "last",
+       "in": "50h"
+      }
+     },
+     "expect": {
+      "isError": false,
+      "text": "Scheduled {w1} for 2026-12-03T18:00:00Z, to yourself. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id {w1} takes it back."
+     }
+    },
+    {
+     "call": {
+      "tool": "nexus_bus_send",
+      "as": "ada",
+      "args": {
+       "to": "ada",
+       "subject": "One more",
+       "body": "b",
+       "in": "51h"
+      }
+     },
+     "expect": {
+      "isError": true,
+      "text": "You have 50 timed messages pending, the most one AI may have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered."
+     }
+    },
+    {
+     "call": {
+      "tool": "nexus_bus_send",
+      "as": "ada",
+      "args": {
+       "to": "ada",
+       "subject": "Last",
+       "body": "b2",
+       "key": "last",
+       "in": "52h"
+      }
+     },
+     "expect": {
+      "isError": false,
+      "text": "Scheduled {w2} for 2026-12-03T20:00:00Z, to yourself, replacing {w1} (key last). It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id {w2} takes it back."
+     }
+    },
+    {
+     "call": {
+      "tool": "nexus_bus_send",
+      "as": "bo",
+      "args": {
+       "to": "bo",
+       "subject": "Mine",
+       "body": "b",
+       "in": "1h"
+      }
+     },
+     "expect": {
+      "isError": false,
+      "text": "Scheduled {w3} for 2026-12-01T17:00:00Z, to yourself. It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id {w3} takes it back."
+     },
+     "note": "the limit is per author"
+    }
+   ]
   }
  ]
 }

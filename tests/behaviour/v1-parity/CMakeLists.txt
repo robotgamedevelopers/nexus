@@ -136,34 +136,50 @@ else()
     message(FATAL_ERROR "v1-parity: cairn needs nexus_broker_host and Python 3")
 endif()
 
-# The parity job builds this target, not the whole tree, so it stays inside its time cap.
-add_custom_target(v1_parity_tests)
-foreach(id IN LISTS NEXUS_V1_PARITY_ADDED)
-    if(id STREQUAL "" OR NOT IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${id}")
+# Each v2-parity job builds only the executables its own tests run.
+# v1_parity_gate_tests is the gate. v1_parity_inverse_tests is the marked suites.
+# v1_parity_tests is both, for a local build of the whole set. v1_parity_ui_test stays
+# out: it links starlark, and its test is v1-parity-not-run.
+set(_v1p_classify "${CMAKE_CURRENT_BINARY_DIR}/v1-parity-build-targets.txt")
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/classify_build.py"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "${CMAKE_BINARY_DIR}/app/v1_parity_usage"
+    OUTPUT_FILE "${_v1p_classify}"
+    RESULT_VARIABLE _v1p_classify_rc
+)
+if(NOT _v1p_classify_rc EQUAL 0)
+    message(FATAL_ERROR "v1-parity: classify_build.py failed (${_v1p_classify_rc})")
+endif()
+file(STRINGS "${_v1p_classify}" _v1p_lines)
+add_custom_target(v1_parity_gate_tests)
+add_custom_target(v1_parity_inverse_tests)
+set(_v1p_gate_n 0)
+set(_v1p_inverse_n 0)
+foreach(_v1p_line IN LISTS _v1p_lines)
+    string(REPLACE " " ";" _v1p_parts "${_v1p_line}")
+    list(GET _v1p_parts 0 _v1p_kind)
+    list(GET _v1p_parts 1 _v1p_name)
+    if(_v1p_name STREQUAL "v1_parity_ui_test")
         continue()
     endif()
-    get_property(_v1p_targets DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${id}" PROPERTY BUILDSYSTEM_TARGETS)
-    foreach(_v1p_t IN LISTS _v1p_targets)
-        if(NOT TARGET ${_v1p_t})
-            continue()
-        endif()
-        get_target_property(_v1p_type ${_v1p_t} TYPE)
-        # v1_parity_ui_test links nexus_app_starlark. A cold release staticlib does not
-        # finish inside this job's 2 minutes, so the binary stays out of v1_parity_tests.
-        # The test is labelled v1-parity-not-run: the gate and the inverse both leave it
-        # out. It runs in a job that does not build starlark inside those 2 minutes, or
-        # in this job once that build is kept warm. Before this exclusion it ran, 54 of 60.
-        if(_v1p_type STREQUAL "EXECUTABLE" AND NOT _v1p_t STREQUAL "v1_parity_ui_test")
-            add_dependencies(v1_parity_tests ${_v1p_t})
-        endif()
-    endforeach()
+    if(NOT TARGET "${_v1p_name}")
+        continue()
+    endif()
+    get_target_property(_v1p_type "${_v1p_name}" TYPE)
+    if(NOT _v1p_type STREQUAL "EXECUTABLE")
+        continue()
+    endif()
+    if(_v1p_kind STREQUAL "gate")
+        add_dependencies(v1_parity_gate_tests "${_v1p_name}")
+        math(EXPR _v1p_gate_n "${_v1p_gate_n} + 1")
+    elseif(_v1p_kind STREQUAL "inverse")
+        add_dependencies(v1_parity_inverse_tests "${_v1p_name}")
+        math(EXPR _v1p_inverse_n "${_v1p_inverse_n} + 1")
+    endif()
 endforeach()
-if(TARGET v1_parity_usage_test)
-    add_dependencies(v1_parity_tests v1_parity_usage_test)
+if(_v1p_gate_n LESS 1 OR _v1p_inverse_n LESS 1)
+    message(FATAL_ERROR "v1-parity: gate ${_v1p_gate_n} inverse ${_v1p_inverse_n} executables")
 endif()
-if(TARGET v1_parity_row_53)
-    add_dependencies(v1_parity_tests v1_parity_row_53)
-endif()
-if(TARGET nexus_broker_host)
-    add_dependencies(v1_parity_tests nexus_broker_host)
-endif()
+add_custom_target(v1_parity_tests)
+add_dependencies(v1_parity_tests v1_parity_gate_tests v1_parity_inverse_tests)
