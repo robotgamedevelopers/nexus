@@ -2062,6 +2062,26 @@ Status UnifiedServerEngine::open_components(
 #endif
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
     }
+    // Row 1.12: which fleet machines a non-admin AI has no login on is the server policy's (scripts/policy/ssh_github.star
+    // ai_shell_login_refusal, v1 policy/ai_login.py). A policy that cannot be read refuses the call.
+    bcfg.directory.ssh_login_refusal = [this](const std::string& name, const std::string& os) -> std::string {
+        if (!starlark_) return "SSH REFUSED: the server's login policy is not loaded";
+        (void)reload_starlark_if_changed();
+        broker::JsonValue args = broker::JsonValue::make_array();
+        args.array_val.push_back(broker::JsonValue::make_string(name));
+        args.array_val.push_back(broker::JsonValue::make_string(os));
+        std::string out, error;
+        if (!starlark_->call_into("scripts/policy/ssh_github.star", "ai_shell_login_refusal", broker::dump_json(args),
+                                  out, error)) {
+            return "SSH REFUSED: the server's login policy could not be read: " + error;
+        }
+        broker::JsonValue v;
+        std::string why;
+        if (!broker::parse_json(out, v, why) || !v.is_string()) {
+            return "SSH REFUSED: the server's login policy answered something that is not words";
+        }
+        return v.string_val;
+    };
     if (cfg_.local_roster_window && !s_root.empty()) {
         std::string host = "this server's machine";
 #if !defined(_WIN32)

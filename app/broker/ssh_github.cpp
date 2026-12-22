@@ -762,11 +762,11 @@ BrokerRunPlan plan_ssh(const CallerContext& caller, const JsonValue& args, const
     const SshHostEntry* found = find_ssh_host(dir.ssh_hosts, host);
     if (found == nullptr) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, not_a_fleet_machine_words(host)));
     const SshHostEntry& entry = *found;
-    // v1 _pq_options_for: a non-admin AI has no shell login on some machines (policy/ai_login.py).
-    if (!(caller.is_admin && !caller.is_child)) {
+    // v1 _pq_options_for: a non-admin AI has no shell login on some machines (the server policy's lists).
+    if (!(caller.is_admin && !caller.is_child) && dir.ssh_login_refusal) {
         const std::string name = entry.host.empty() ? host : entry.host;
         const auto os = dir.ssh_host_os.find(name);
-        const std::string no_login = ai_shell_login_refusal(name, os == dir.ssh_host_os.end() ? std::string() : os->second);
+        const std::string no_login = dir.ssh_login_refusal(name, os == dir.ssh_host_os.end() ? std::string() : os->second);
         if (!no_login.empty()) return refused_plan(make_refusal(action, host, dec.capability, dec.domain, dec.key_names, no_login));
     }
     const std::string login = entry.user_override.empty() ? caller.ai_name : entry.user_override;

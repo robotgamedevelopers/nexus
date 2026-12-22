@@ -91,6 +91,10 @@ struct BrokerDirectory {
     std::map<std::string, SshHostEntry> ssh_hosts;
     // Each ssh_hosts entry's registry os, by its name (row 1.12: a non-admin AI has no login on a Darwin machine).
     std::map<std::string, std::string> ssh_host_os;
+    // Why a non-admin AI has no shell login on a fleet machine (its name and registry os), or "": the server policy's
+    // ai_shell_login_refusal (scripts/policy/ssh_github.star; v1 policy/ai_login.py), its lists and its words. Unset:
+    // no machine is refused for its login.
+    std::function<std::string(const std::string& name, const std::string& os)> ssh_login_refusal;
     // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
     std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;

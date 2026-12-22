@@ -159,19 +159,6 @@ std::map<std::string, SshHostEntry> ssh_hosts_from_rows(const std::vector<FleetR
     return out;
 }
 
-std::string ai_shell_login_refusal(std::string_view name, std::string_view os) {
-    // v1 policy/ai_login.py AI_LOGINS_NEVER and AI_LOGINS_SUDO_ONLY, as at v1.0.80.
-    static const std::set<std::string> never = {"crash", "uptime", "git-mas", "git-robot", "web", "mail"};
-    static const std::set<std::string> sudo_only = {"captain", "captain-ci"};
-    const std::string n = lower_trimmed(name);
-    if (never.count(n) != 0) return std::string(name) + " has no AI shell login.";
-    if (sudo_only.count(n) != 0) return std::string(name) + " takes only the admin AI's login.";
-    std::string o(os);
-    for (char& c : o) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (o == "darwin") return std::string(name) + " is not on a post-quantum login yet.";
-    return {};
-}
-
 bool reaches_here(std::string_view host, std::string_view target_in, const HereProbe& probe) {
     const std::string target = lower_trimmed(target_in.empty() ? host : target_in);
     std::string own = lower_trimmed(probe.own_hostname);
