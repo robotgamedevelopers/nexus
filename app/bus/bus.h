@@ -44,6 +44,7 @@ struct DispatchScratch {
     BusState st;
     bool cached_valid = false;
     std::uint64_t cached_version = 0;
+    std::uint64_t cached_outside = 0;  // the store's outside_generation when cached_version was read
     std::string cached_bytes;
     std::string combined;
     WakeDeliveryRequest req;
@@ -187,12 +188,15 @@ private:
     struct DecodedCache {
         bool valid = false;
         std::uint64_t version = 0;
+        std::uint64_t outside = 0;  // the store's outside_generation read before the state was read
         std::string meta_bytes;
         BusState st;
     };
     bool cache_current_unlocked() const;
-    void cache_set_unlocked(std::uint64_t version, const std::string& meta_bytes, const BusState& st) const;
-    void cache_after_commit_unlocked(std::uint64_t version, const std::string& meta_bytes, BusState&& st) const;
+    void cache_set_unlocked(std::uint64_t version, std::uint64_t outside, const std::string& meta_bytes,
+                            const BusState& st) const;
+    void cache_after_commit_unlocked(std::uint64_t version, std::uint64_t outside, const std::string& meta_bytes,
+                                     BusState&& st) const;
 
     StoreBackend& store_;
     Clock& clock_;

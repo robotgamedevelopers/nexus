@@ -34,6 +34,7 @@
 #include "core/link/link.h"
 #include "core/platform/platform.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -158,7 +159,10 @@ struct ConfiguredRoster {
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
 class A2StoreBusBackend final : public bus::StoreBackend {
 public:
-    explicit A2StoreBusBackend(store::Store& store) : store_(store) {}
+    explicit A2StoreBusBackend(store::Store& store);
+    ~A2StoreBusBackend() override;
+    A2StoreBusBackend(const A2StoreBusBackend&) = delete;
+    A2StoreBusBackend& operator=(const A2StoreBusBackend&) = delete;
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
@@ -171,11 +175,17 @@ public:
     // Swap row 3.1: the meta record's version alone, and a commit that says the version it made, so the bus
     // keeps what it wrote decoded instead of reading every record again.
     [[nodiscard]] bool peek_keyed_version(std::uint64_t& out_version) const override;
+    [[nodiscard]] std::uint64_t outside_generation() const override;
     [[nodiscard]] bus::Status commit_keyed_versioned(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
                                                      std::uint64_t& new_meta_version) override;
 
 private:
     store::Store& store_;
+    // Counts store batches that write a bus record but not bus.meta (an import, a repair, a test planting a
+    // record): the meta version alone cannot show them (outside_generation). Shared with the watch callback,
+    // which the store may still call from a copy of its watcher list after unwatch.
+    std::shared_ptr<std::atomic<std::uint64_t>> outside_writes_;
+    store::WatcherId watch_id_ = 0;
 };
 
 // Converts a reconciled ui_kit::UiNodeArena + UiReconciler into an A11 window::WidgetTree.

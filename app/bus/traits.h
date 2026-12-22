@@ -131,6 +131,11 @@ public:
     // Optional keyed per-record transactional interface (bus.meta, bus.msg, bus.wake, bus.board).
     virtual bool supports_keyed() const { return false; }
     virtual bool peek_keyed_version(std::uint64_t& /*out_version*/) const { return false; }
+    // A count that moves whenever something other than a bus commit writes a bus record without bus.meta (an
+    // import, a repair, a test planting a record): the meta version alone cannot show such a write, so a kept
+    // decoded state is the store's only while this count is also unchanged. Read it before a load. A backend
+    // whose every bus write goes through commit_keyed (which moves the meta version) keeps 0.
+    virtual std::uint64_t outside_generation() const { return 0; }
     virtual Status load_keyed(KeyedSnapshot& /*out*/) {
         return Status::Refused("unsupported", "keyed store backend not supported", "use legacy blob backend");
     }

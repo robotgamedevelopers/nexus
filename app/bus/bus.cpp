@@ -519,12 +519,16 @@ bool delta_has_records(const KeyedDelta& d) {
 bool BusEngine::cache_current_unlocked() const {
     if (!cache_.valid) return false;
     std::uint64_t version = 0;
-    if (store_.peek_keyed_version(version) && version == cache_.version) return true;
+    if (store_.peek_keyed_version(version) && version == cache_.version &&
+        store_.outside_generation() == cache_.outside) {
+        return true;
+    }
     cache_ = DecodedCache{};
     return false;
 }
 
-void BusEngine::cache_set_unlocked(std::uint64_t version, const std::string& meta_bytes, const BusState& st) const {
+void BusEngine::cache_set_unlocked(std::uint64_t version, std::uint64_t outside, const std::string& meta_bytes,
+                                   const BusState& st) const {
     std::uint64_t peeked = 0;
     // Only a store that names its version can say later whether the kept state is still the store's.
     if (!store_.peek_keyed_version(peeked) || peeked != version) {
@@ -533,12 +537,13 @@ void BusEngine::cache_set_unlocked(std::uint64_t version, const std::string& met
     }
     cache_.valid = true;
     cache_.version = version;
+    cache_.outside = outside;
     cache_.meta_bytes = meta_bytes;
     cache_.st = st;
 }
 
-void BusEngine::cache_after_commit_unlocked(std::uint64_t version, const std::string& meta_bytes,
-                                            BusState&& st) const {
+void BusEngine::cache_after_commit_unlocked(std::uint64_t version, std::uint64_t outside,
+                                            const std::string& meta_bytes, BusState&& st) const {
     // The meta as a load decodes it (what encode_meta keeps, and no more), with the records the operation built.
     BusState kept;
     if (version == 0 || !decode_meta(meta_bytes, kept).ok) {
@@ -551,6 +556,7 @@ void BusEngine::cache_after_commit_unlocked(std::uint64_t version, const std::st
     order_like_load(kept);
     cache_.valid = true;
     cache_.version = version;
+    cache_.outside = outside;
     cache_.meta_bytes = meta_bytes;
     cache_.st = std::move(kept);
 }
@@ -562,13 +568,15 @@ Status BusEngine::load_checked_unlocked(BusState& out) const {
             out = cache_.st;
             return Status::Ok();
         }
+        // Read before the load: an outside write that lands during it moves the count, so it is never missed.
+        const std::uint64_t outside = store_.outside_generation();
         KeyedSnapshot snap;
         if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
         const Status ds = decode_keyed_snapshot(snap, out, opts_.strict_quarantine);
         // Never keep a state that has records set aside (or copies in bus.quarantine): their moves and revivals
         // are written by build_keyed_delta from the snapshot, which the kept state does not carry.
         if (ds.ok && snap.has_meta && snap.quarantine.empty() && snap.aside_owed.empty() && out.quarantined.empty()) {
-            cache_set_unlocked(snap.meta_version, snap.meta_bytes, out);
+            cache_set_unlocked(snap.meta_version, outside, snap.meta_bytes, out);
         }
         return ds;
     }
@@ -616,11 +624,13 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
             bool unchanged = false;
             bool keepable = true;
             bool owes = false;
+            std::uint64_t outside = 0;
             if (cache_current_unlocked()) {
                 // Nothing wrote since the bus last read or wrote the store: start from what it holds decoded, and
                 // encode only the records this operation changes.
                 st = cache_.st;
                 base_version = cache_.version;
+                outside = cache_.outside;
                 if (const Status fs = fn(st); !fs.ok) return fs;
                 if (!st.quarantined.empty()) {
                     // A kept state never has records set aside; if one ever did, read the store whole instead.
@@ -630,6 +640,7 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
                 delta = build_delta_from_decoded(cache_.st, st, repeated);
                 unchanged = !delta_has_records(delta) && delta.meta_bytes == cache_.meta_bytes;
             } else {
+                outside = store_.outside_generation();
                 KeyedSnapshot snap;
                 if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
                 migrating = !snap.has_meta && snap.has_legacy;
@@ -637,7 +648,7 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
                 // Set-aside records and quarantine copies are moved and revived from the snapshot (build_keyed_delta):
                 // a state with any of them is never kept.
                 keepable = snap.quarantine.empty() && snap.aside_owed.empty() && st.quarantined.empty();
-                if (snap.has_meta && keepable) cache_set_unlocked(snap.meta_version, snap.meta_bytes, st);
+                if (snap.has_meta && keepable) cache_set_unlocked(snap.meta_version, outside, snap.meta_bytes, st);
                 base_version = snap.meta_version;
                 if (const Status fs = fn(st); !fs.ok) return fs;
                 delta = build_keyed_delta(migrating ? KeyedSnapshot{} : snap, st, migrating);
@@ -670,7 +681,7 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
                 if (commit || migrating || repeated || !keepable) {
                     cache_ = DecodedCache{};
                 } else {
-                    cache_after_commit_unlocked(new_version, delta.meta_bytes, std::move(st));
+                    cache_after_commit_unlocked(new_version, outside, delta.meta_bytes, std::move(st));
                 }
                 return Status::Ok();
             }
@@ -1892,8 +1903,9 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         if (fault_ == BusFault::None) {
             if (store_.supports_keyed()) {
                 std::uint64_t peek_ver = 0;
+                const std::uint64_t outside = store_.outside_generation();
                 if (!scratch.cached_valid || !store_.peek_keyed_version(peek_ver) ||
-                    peek_ver != scratch.cached_version) {
+                    peek_ver != scratch.cached_version || outside != scratch.cached_outside) {
                     KeyedSnapshot snap;
                     const Status ls = store_.load_keyed(snap);
                     if (!ls.ok) {
@@ -1902,7 +1914,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     }
                     const std::string& cache_key = snap.has_meta ? snap.meta_bytes : snap.legacy_bytes;
                     if (!scratch.cached_valid || scratch.cached_version != snap.meta_version ||
-                        scratch.cached_bytes != cache_key) {
+                        scratch.cached_outside != outside || scratch.cached_bytes != cache_key) {
                         const Status ds = decode_keyed_snapshot(snap, scratch.st, opts_.strict_quarantine);
                         if (!ds.ok) {
                             rep.status = ds;
@@ -1910,6 +1922,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                         }
                         scratch.cached_valid = true;
                         scratch.cached_version = snap.meta_version;
+                        scratch.cached_outside = outside;
                         scratch.cached_bytes.assign(cache_key.data(), cache_key.size());
                     }
                 }
