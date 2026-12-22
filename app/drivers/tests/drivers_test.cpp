@@ -5905,14 +5905,20 @@ void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
     }
     std::unique_ptr<ProcessHandle> proc;
     CHECK(host->spawn(spec, {}, proc).is_ok());
-    // stdout EOF is not the stdin read end closing. waitid returns only after
-    // exit, which is after every descriptor is closed.
+    // stdout EOF is not the stdin read end closing. Exit is. WNOHANG so a
+    // child that never exits cannot sit here; si_pid == 0 means not yet.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     siginfo_t info{};
-    int observed;
-    do {
-        observed = ::waitid(P_PID, static_cast<id_t>(proc->pid()), &info, WEXITED | WNOWAIT);
-    } while (observed < 0 && errno == EINTR);
+    int observed = -1;
+    while (std::chrono::steady_clock::now() < deadline) {
+        info = {};
+        observed = ::waitid(P_PID, static_cast<id_t>(proc->pid()), &info, WEXITED | WNOHANG | WNOWAIT);
+        if (observed < 0 && errno == EINTR) continue;
+        if (observed == 0 && info.si_pid != 0) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     CHECK(observed == 0);
+    CHECK(info.si_pid != 0);
     CHECK(proc->poll_exit().exited);
     // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
     const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
