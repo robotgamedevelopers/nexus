@@ -547,6 +547,21 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        # Row 1.3: the trace walk of engine/models/EngineSeatStreams.tla over the real SeatStreams (its own small
+        # library, so the models job builds it alone); run here as a test too, so every pull request walks it.
+        add_executable(app_engine_seat_streams_walk tests/engine_seat_streams_walk.cpp)
+        target_link_libraries(app_engine_seat_streams_walk PRIVATE nexus_app_seat_streams)
+        target_include_directories(app_engine_seat_streams_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_seat_streams_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_seat_streams_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
+        add_test(NAME app_engine_seat_streams_walk_test
+                 COMMAND app_engine_seat_streams_walk 1 300 EngineSeatStreamsTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_seat_streams_walk)
+        set_tests_properties(app_engine_seat_streams_walk_test PROPERTIES LABELS unit TIMEOUT 30)
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -686,6 +701,26 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant_store_nonowner EngineGrant witnesses/WEngineGrantStoreNonOwner.cfg invariant PROPERTY StoreAllowListOnly NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
                        WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 24)
+
+            # Row 1.3: a seat endpoint's connections (SeatStreams): the model with its deadlock check, five reversed
+            # witnesses, and the trace walk with its reversed (faulty) walk.
+            engine_tlc(app_engine_tlc_seat_streams EngineSeatStreams EngineSeatStreams.cfg pass)
+            engine_tlc(app_engine_tlc_seat_no_skip EngineSeatStreams witnesses/WEngineSeatNoSkip.cfg
+                       invariant PROPERTY ConnStaysUp NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_budget_deadlock EngineSeatStreams witnesses/WEngineSeatBudgetDeadlock.cfg
+                       deadlock)
+            engine_tlc(app_engine_tlc_seat_stall EngineSeatStreams witnesses/WEngineSeatStall.cfg
+                       invariant PROPERTY StallBounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_off_by_one EngineSeatStreams witnesses/WEngineSeatOffByOne.cfg
+                       invariant PROPERTY NoWrongRefusal NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_eof_cancels EngineSeatStreams witnesses/WEngineSeatEofCancels.cfg
+                       invariant PROPERTY EofAnswersFirst NODEADLOCK)
+            engine_tlc(app_engine_tlc_seat_trace EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg pass
+                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 1 STEPS 300)
+            engine_tlc(app_engine_tlc_seat_trace_bad EngineSeatStreamsTrace EngineSeatStreamsTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_seat_streams_walk DATA EngineSeatStreamsTraceData SEED 1 STEPS 300
+                       FAULTY partial-shift)
 
             engine_tlc(app_engine_tlc_async_jobs EngineAsyncJobs EngineAsyncJobs.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_async_double_reply EngineAsyncJobs witnesses/WEngineAsyncDoubleReply.cfg

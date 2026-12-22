@@ -143,7 +143,7 @@ std::size_t SeatStreams::flush(SeatStreamHost& host, std::size_t i) {
         s.tx_off += static_cast<std::size_t>(r);
         sent += static_cast<std::size_t>(r);
     }
-    compact_tx(s);
+    if (sent > 0) compact_tx(s);  // a flush that sent nothing changes nothing
     s.taken += sent;
     recount(before, s);
     return sent;

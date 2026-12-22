@@ -1,0 +1,267 @@
+------------------------------ MODULE EngineSeatStreams ------------------------------
+\* The connections of one seat MCP endpoint (app/engine/seat_streams.{h,cpp}, row 1.3), at a tiny size and with the
+\* code's own layout: each connection's read buffer with its consumed offset and the start of its unfinished line,
+\* the skip to the newline of a request passed over and the head kept of it, the send buffer with its offset, both
+\* compacted as the code compacts them, the endpoint's held bytes against its budget (backpressure), the stopped-
+\* reader clock, the peer's two pipes, and the calls still running at the end of a stream (v1's answer_each).
+\*
+\* Every operator below mirrors the C++ function of the same name; a byte is "x" or "n" (the newline). The trace walk
+\* (app/tests/engine_seat_streams_walk.cpp, EngineSeatStreamsTrace.tla) binds it to the real SeatStreams.
+\*
+\* Fault (reversed witnesses, each refused):
+\*   "no_skip"          an unfinished line past the limit closes the connection (the fault #2185's read found)
+\*   "budget_deadlock"  at the budget no connection is read, an unfinished request included
+\*   "no_stall_close"   a peer that stopped reading is never closed
+\*   "off_by_one"       a line of exactly the limit is taken as past it (a read-boundary off by one)
+\*   "eof_cancels"      the end of a stream closes the connection with calls still running
+EXTENDS Naturals, Sequences, FiniteSets
+
+CONSTANTS Conns, LineLimit, HeadBytes, StopReadTx, ConnTxCap, Budget, ReadChunk, CompactAt, StallLimit,
+          KernelCap, MaxWrites, AnswerSizes, AlwaysQueued, OwedSize, Fault
+
+VARIABLES st,         \* st[c]: the connection's buffers (SeatStream), plus two ghosts (skipTotal, wrong)
+          inq,        \* bytes the peer wrote that the server has not read (its pipe, at most KernelCap)
+          written,    \* bytes the peer has written in all
+          shut,       \* the peer ended its stream
+          outk,       \* answer bytes in the pipe to the peer (at most KernelCap)
+          peerReads,  \* whether this peer reads its answers at all
+          calls,      \* requests of this connection whose answers come later
+          cancelledAtEof  \* ghost: a connection closed at the end of its stream with calls running
+
+vars == <<st, inq, written, shut, outk, peerReads, calls, cancelledAtEof>>
+
+Sym == {"x", "n"}
+Errs == {"no", "peer", "stalled", "too_long"}
+Min(a, b) == IF a <= b THEN a ELSE b
+Max(a, b) == IF a >= b THEN a ELSE b
+
+Fresh == [rx |-> <<>>, off |-> 0, pf |-> 0, skip |-> FALSE, over |-> FALSE, head |-> <<>>,
+          tlen |-> 0, toff |-> 0, stall |-> 0, taken |-> 0, eof |-> FALSE, err |-> "no", open |-> TRUE,
+          skipTotal |-> 0, wrong |-> FALSE]
+
+PendRx(s) == Len(s.rx) - s.off
+PendTx(s) == s.tlen - s.toff
+HeldOf(s) == IF s.open THEN PendRx(s) + PendTx(s) + Len(s.head) ELSE 0
+MidLine(s) == s.skip \/ Len(s.rx) > s.pf
+LinesReady(s) == s.pf > s.off
+
+RECURSIVE SumHeld(_)
+SumHeld(S) == IF S = {} THEN 0 ELSE LET x == CHOOSE x \in S : TRUE IN HeldOf(st[x]) + SumHeld(S \ {x})
+HeldAll == SumHeld(Conns)
+
+FirstN(b) == IF \E i \in 1..Len(b) : b[i] = "n"
+             THEN CHOOSE i \in 1..Len(b) : b[i] = "n" /\ \A j \in 1..(i - 1) : b[j] # "n"
+             ELSE 0
+LastN(b) == IF \E i \in 1..Len(b) : b[i] = "n"
+            THEN CHOOSE i \in 1..Len(b) : b[i] = "n" /\ \A j \in (i + 1)..Len(b) : b[j] # "n"
+            ELSE 0
+
+\* compact_buffer on the read buffer (compact_rx): rx_off and partial_from move with the erased front.
+CompactRx(s) ==
+    IF s.off >= Len(s.rx) THEN [s EXCEPT !.rx = <<>>, !.off = 0, !.pf = 0]
+    ELSE IF s.off >= CompactAt THEN [s EXCEPT !.rx = SubSeq(s.rx, s.off + 1, Len(s.rx)), !.pf = s.pf - s.off, !.off = 0]
+    ELSE s
+CompactTx(s) ==
+    IF s.toff >= s.tlen THEN [s EXCEPT !.tlen = 0, !.toff = 0]
+    ELSE IF s.toff >= CompactAt THEN [s EXCEPT !.tlen = s.tlen - s.toff, !.toff = 0]
+    ELSE s
+
+QueueOwed(s) == LET t == CompactTx(s) IN [t EXCEPT !.tlen = t.tlen + OwedSize]
+
+\* queue_answer: a payload of a bytes (no newline) needs a + 1.
+QueueAnswer(s, heldNow, a) ==
+    LET need == a + 1
+        connRoom == ConnTxCap - Min(PendTx(s), ConnTxCap)
+        epRoom == Budget - Min(heldNow, Budget)
+    IN IF need <= AlwaysQueued \/ (need <= connRoom /\ need <= epRoom)
+       THEN LET t == CompactTx(s) IN [t EXCEPT !.tlen = t.tlen + need]
+       ELSE QueueOwed(s)
+
+BeginSkip(s, over) ==
+    LET len == Len(s.rx) - s.pf
+    IN [s EXCEPT !.head = SubSeq(s.rx, s.pf + 1, s.pf + Min(len, HeadBytes)), !.rx = SubSeq(s.rx, 1, s.pf),
+                 !.skip = TRUE, !.over = over, !.skipTotal = len]
+
+FinishSkip(s) ==
+    LET o == QueueOwed(s)
+    IN [o EXCEPT !.skip = FALSE, !.over = FALSE, !.head = <<>>, !.skipTotal = 0,
+                 !.wrong = o.wrong \/ (~s.over /\ s.skipTotal <= LineLimit)]
+
+RECURSIVE Ingest(_, _)
+Ingest(s, b) ==
+    IF Len(b) = 0 THEN s
+    ELSE IF s.skip
+    THEN LET i == FirstN(b)
+             upto == IF i = 0 THEN Len(b) ELSE i - 1
+             s1 == IF Len(s.head) < HeadBytes
+                   THEN [s EXCEPT !.head = s.head \o SubSeq(b, 1, Min(upto, HeadBytes - Len(s.head)))]
+                   ELSE s
+             s2 == [s1 EXCEPT !.skipTotal = s1.skipTotal + upto]
+         IN IF i = 0 THEN s2 ELSE Ingest(FinishSkip(s2), SubSeq(b, i + 1, Len(b)))
+    ELSE LET r == s.rx \o b
+             ln == LastN(b)
+             s1 == [s EXCEPT !.rx = r, !.pf = IF ln = 0 THEN s.pf ELSE Len(s.rx) + ln]
+             partial == Len(r) - s1.pf
+             tooLong == IF Fault = "off_by_one" THEN partial >= LineLimit ELSE partial > LineLimit
+         IN IF ~tooLong THEN s1
+            ELSE IF Fault = "no_skip" THEN [s1 EXCEPT !.err = "too_long"]
+            ELSE BeginSkip(s1, FALSE)
+
+WantsRead(c) ==
+    LET s == st[c] IN
+    /\ s.open /\ ~s.eof /\ s.err = "no"
+    /\ PendTx(s) < StopReadTx
+    /\ ~(~MidLine(s) /\ LinesReady(s) /\ PendRx(s) >= LineLimit)
+    /\ IF Fault = "budget_deadlock" THEN HeldAll < Budget ELSE (MidLine(s) \/ HeldAll < Budget)
+
+CanDispatch(c) == LET s == st[c] IN s.open /\ s.err = "no" /\ PendTx(s) < StopReadTx /\ LinesReady(s)
+CanFlush(c) == LET s == st[c] IN s.open /\ s.err = "no" /\ PendTx(s) > 0 /\ outk[c] < KernelCap
+
+Closable(c) ==
+    LET s == st[c] IN
+    \/ s.err # "no"
+    \/ (s.eof /\ PendTx(s) = 0 /\ ~LinesReady(s) /\ (calls[c] = 0 \/ Fault = "eof_cancels"))
+
+----------------------------------------------------------------------------------------------------------------
+Init ==
+    /\ st = [c \in Conns |-> Fresh]
+    /\ inq = [c \in Conns |-> <<>>]
+    /\ written = [c \in Conns |-> 0]
+    /\ shut = [c \in Conns |-> FALSE]
+    /\ outk = [c \in Conns |-> 0]
+    /\ peerReads \in [Conns -> BOOLEAN]
+    /\ calls = [c \in Conns |-> 0]
+    /\ cancelledAtEof = FALSE
+
+PeerWrite(c, b) ==
+    /\ st[c].open /\ ~shut[c] /\ written[c] < MaxWrites /\ Len(inq[c]) < KernelCap
+    /\ inq' = [inq EXCEPT ![c] = Append(@, b)]
+    /\ written' = [written EXCEPT ![c] = @ + 1]
+    /\ UNCHANGED <<st, shut, outk, peerReads, calls, cancelledAtEof>>
+
+PeerShut(c) ==
+    /\ st[c].open /\ ~shut[c]
+    /\ shut' = [shut EXCEPT ![c] = TRUE]
+    /\ UNCHANGED <<st, inq, written, outk, peerReads, calls, cancelledAtEof>>
+
+PeerRead(c) ==
+    /\ st[c].open /\ peerReads[c] /\ outk[c] > 0
+    /\ outk' = [outk EXCEPT ![c] = 0]
+    /\ UNCHANGED <<st, inq, written, shut, peerReads, calls, cancelledAtEof>>
+
+\* flush: one send takes what the pipe has room for.
+Flush(c) ==
+    /\ CanFlush(c)
+    /\ LET s == st[c]
+           n == Min(PendTx(s), KernelCap - outk[c])
+           t == CompactTx([s EXCEPT !.toff = s.toff + n])
+       IN /\ st' = [st EXCEPT ![c] = [t EXCEPT !.taken = s.taken + n]]
+          /\ outk' = [outk EXCEPT ![c] = @ + n]
+    /\ UNCHANGED <<inq, written, shut, peerReads, calls, cancelledAtEof>>
+
+\* read_once: recv of up to ReadChunk bytes, or the end of the stream once the pipe is empty and the peer shut it.
+Read(c) ==
+    /\ WantsRead(c)
+    /\ Len(inq[c]) > 0 \/ shut[c]
+    /\ LET s0 == CompactRx(st[c]) IN
+       IF Len(inq[c]) > 0
+       THEN LET k == Min(ReadChunk, Len(inq[c]))
+                b == SubSeq(inq[c], 1, k)
+                s1 == IF ~s0.skip /\ Len(s0.rx) > s0.pf /\ HeldAll >= Budget THEN BeginSkip(s0, TRUE) ELSE s0
+            IN /\ st' = [st EXCEPT ![c] = Ingest(s1, b)]
+               /\ inq' = [inq EXCEPT ![c] = SubSeq(@, k + 1, Len(@))]
+       ELSE LET s1 == [s0 EXCEPT !.eof = TRUE]
+                s2 == IF s1.skip THEN FinishSkip(s1)
+                      ELSE IF Len(s1.rx) > s1.pf THEN [s1 EXCEPT !.rx = Append(s1.rx, "n"), !.pf = Len(s1.rx) + 1]
+                      ELSE s1
+            IN /\ st' = [st EXCEPT ![c] = s2]
+               /\ UNCHANGED inq
+    /\ UNCHANGED <<written, shut, outk, peerReads, calls, cancelledAtEof>>
+
+\* dispatch_one: the next complete line; a = 0 is a request whose answer comes later, else an answer of a bytes.
+Dispatch(c, a) ==
+    /\ CanDispatch(c)
+    /\ LET s == st[c]
+           i == FirstN(SubSeq(s.rx, s.off + 1, s.pf))
+           len == i - 1
+           s1 == [s EXCEPT !.off = s.off + i]
+           heldNow == HeldAll - HeldOf(s) + HeldOf(s1)
+           s2 == IF len = 0 THEN s1
+                 ELSE IF len > LineLimit THEN QueueOwed(s1)
+                 ELSE IF a = 0 THEN s1
+                 ELSE QueueAnswer(s1, heldNow, a)
+       IN /\ st' = [st EXCEPT ![c] = CompactRx(s2)]
+          /\ calls' = [calls EXCEPT ![c] = IF len > 0 /\ len <= LineLimit /\ a = 0 THEN @ + 1 ELSE @]
+    /\ UNCHANGED <<inq, written, shut, outk, peerReads, cancelledAtEof>>
+
+\* answer: a later answer; dropped by a connection that is to be closed.
+Complete(c, a) ==
+    /\ st[c].open /\ calls[c] > 0
+    /\ calls' = [calls EXCEPT ![c] = @ - 1]
+    /\ st' = IF st[c].err = "no" THEN [st EXCEPT ![c] = QueueAnswer(st[c], HeldAll, a)] ELSE st
+    /\ UNCHANGED <<inq, written, shut, outk, peerReads, cancelledAtEof>>
+
+\* tick, one unit of loop time, after a flush that could send nothing.
+Tick(c) ==
+    LET s == st[c] IN
+    /\ s.open /\ s.err = "no" /\ ~CanFlush(c)
+    /\ (PendTx(s) > 0 /\ s.taken = 0) \/ s.stall > 0 \/ s.taken > 0
+    /\ st' = [st EXCEPT ![c] =
+                IF PendTx(s) > 0 /\ s.taken = 0
+                THEN [s EXCEPT !.stall = s.stall + 1, !.taken = 0,
+                               !.err = IF s.stall + 1 >= StallLimit /\ Fault # "no_stall_close" THEN "stalled" ELSE "no"]
+                ELSE [s EXCEPT !.stall = 0, !.taken = 0]]
+    /\ UNCHANGED <<inq, written, shut, outk, peerReads, calls, cancelledAtEof>>
+
+\* The owner closes it: calls still running on it are cancelled.
+Close(c) ==
+    /\ st[c].open /\ Closable(c)
+    /\ st' = [st EXCEPT ![c].open = FALSE]
+    /\ cancelledAtEof' = (cancelledAtEof \/ (st[c].err = "no" /\ calls[c] > 0))
+    /\ calls' = [calls EXCEPT ![c] = 0]
+    /\ UNCHANGED <<inq, written, shut, outk, peerReads>>
+
+Done == /\ \A c \in Conns : ~st[c].open
+        /\ UNCHANGED vars
+
+Next ==
+    \/ \E c \in Conns :
+        \/ \E b \in Sym : PeerWrite(c, b)
+        \/ PeerShut(c) \/ PeerRead(c) \/ Flush(c) \/ Read(c) \/ Tick(c) \/ Close(c)
+        \/ \E a \in ({0} \cup AnswerSizes) : Dispatch(c, a)
+        \/ \E a \in AnswerSizes : Complete(c, a)
+    \/ Done
+
+Spec == Init /\ [][Next]_vars
+
+----------------------------------------------------------------------------------------------------------------
+TypeOK ==
+    /\ \A c \in Conns :
+        /\ st[c].err \in Errs
+        /\ st[c].off <= st[c].pf /\ st[c].pf <= Len(st[c].rx)
+        /\ st[c].toff <= st[c].tlen
+        /\ Len(st[c].head) <= HeadBytes
+        /\ Len(inq[c]) <= KernelCap /\ outk[c] <= KernelCap
+
+\* The connection stays up for every request it reads: it is closed only by its peer, or for a stopped reader.
+ConnStaysUp == \A c \in Conns : st[c].err \in {"no", "peer", "stalled"}
+
+\* No unfinished line is held past the limit: it is passed over, its head kept.
+PartialBounded == \A c \in Conns : st[c].open /\ ~st[c].skip => Len(st[c].rx) - st[c].pf <= LineLimit
+
+\* A request is refused for its length only when it is longer than the limit.
+NoWrongRefusal == \A c \in Conns : ~st[c].wrong
+
+\* A peer that stopped reading is closed once its clock reaches the limit.
+StallBounded == \A c \in Conns : st[c].stall <= StallLimit
+
+\* The end of a stream closes a connection only once its calls are answered (v1's answer_each).
+EofAnswersFirst == ~cancelledAtEof
+
+\* What the endpoint holds stays near its budget: past it by at most one read, one line's limit, and the small
+\* answers and error lines owed for the requests read (one each).
+HeldBounded ==
+    HeldAll <= Budget + ReadChunk + LineLimit + Cardinality(Conns) * MaxWrites * Max(OwedSize, AlwaysQueued)
+
+StallConstraint == \A c \in Conns : st[c].stall <= StallLimit + 1
+=================================================================================================================

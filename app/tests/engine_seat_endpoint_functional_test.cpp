@@ -2,7 +2,8 @@
 //   1. Live AF_UNIX per-seat endpoints (parent is_child=false and child is_child=true): real client sockets
 //      round-trip tools/list and deferred async tools/call with transport-bound (ai_name, session_id, is_child),
 //      PID+seq unique socket leaf names, <state_dir>/mcp/<ai_name>/ep-<id> isolation, and <1ms poll wakeup.
-//   2. Live socket EOF immediately cancels an in-flight deferred async job via on_async_connection_closed.
+//   2. As v1's answer_each: at the end of a client's stream a call still running finishes and is answered before the
+//      connection closes; a connection the server closes for its own reason cancels the calls running on it.
 //   3. Live OS-walled driver end-to-end on BOTH Linux (Landlock+seccomp --dial-fd + SCM_RIGHTS via
 //      <nexus-wall-exec> dial --fd <N>) AND macOS (Seatbelt sandbox-exec + /usr/bin/nc -U <mcp_socket>,
 //      verifying another seat's MCP socket and state_dir/vault are blocked while own MCP socket succeeds).
@@ -848,6 +849,7 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     }
 
     std::atomic<bool> block_forever_mode{false};
+    std::atomic<bool> release_blocks{false};  // ends a blocked call as finished (not cancelled)
     std::atomic<int> started_blocks{0};
     std::atomic<int> cancelled_blocks{0};
 
@@ -859,14 +861,14 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
             engine::UnifiedServerEngine::AsyncMcpToolPlan plan;
             plan.timeout_ms = 60000;
             if (block_forever_mode.load()) {
-                plan.work = [&started_blocks](const std::atomic<bool>& cancelled) {
+                plan.work = [&started_blocks, &release_blocks](const std::atomic<bool>& cancelled) {
                     started_blocks.fetch_add(1);
-                    while (!cancelled.load()) {
+                    while (!cancelled.load() && !release_blocks.load()) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
                     broker::BrokerInfraResult r;
-                    r.ok = false;
-                    r.text = "unwound";
+                    r.ok = !cancelled.load();
+                    r.text = cancelled.load() ? "unwound" : "finished-after-eof";
                     return r;
                 };
                 plan.on_cancel = [&cancelled_blocks]() {
@@ -939,7 +941,8 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     CHECK(got_c1 && cline1.find("live-rowan-sid-71-child-1") != std::string::npos);
     ::close(cfd);
 
-    // 2. Client socket EOF mid-call cancels the in-flight async job and drains cleanly!
+    // 2. As v1 (answer_each): the end of the client's stream does not cancel a call still running. It finishes and
+    //    is answered, and only then is the connection closed.
     block_forever_mode.store(true);
     CHECK(write_line_fd(
         pfd, R"({"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"nexus_fleet","arguments":{"action":"status"}}})"));
@@ -951,8 +954,52 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     CHECK(started_blocks.load() == 1);
     CHECK(eng.running_async_job_count() == 1);
 
-    // Abruptly close client socket while async tool worker is in flight!
+    ::shutdown(pfd, SHUT_WR);  // the end of the client's stream, the call still running
+    for (int i = 0; i < 60; ++i) {
+        eng.pump_seat_endpoints();
+        (void)eng.drain_async_completions();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(cancelled_blocks.load() == 0);
+    CHECK(eng.running_async_job_count() == 1);
+    CHECK(eng.seat_endpoints()->active_client_count("71", false) == 1u);
+
+    release_blocks.store(true);
+    std::string last;
+    for (int i = 0; i < 400 && last.empty(); ++i) {
+        eng.pump_seat_endpoints();
+        (void)eng.drain_async_completions();
+        eng.pump_seat_endpoints();
+        if (!try_read_line_nonblocking(pfd, prx, last)) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(last.find("\"id\":99") != std::string::npos && last.find("finished-after-eof") != std::string::npos);
+    CHECK(cancelled_blocks.load() == 0);
+    for (int i = 0; i < 100 && eng.seat_endpoints()->active_client_count("71", false) != 0u; ++i) {
+        eng.pump_seat_endpoints();
+    }
+    CHECK(eng.seat_endpoints()->active_client_count("71", false) == 0u);  // closed once answered
+    {
+        struct pollfd ended{pfd, POLLIN, 0};
+        CHECK(::poll(&ended, 1, 1000) == 1);
+        char c = 0;
+        CHECK(::recv(pfd, &c, 1, MSG_DONTWAIT) == 0);
+    }
     ::close(pfd);
+
+    // 3. A connection the server closes for its own reason (here its endpoint released) still cancels the calls
+    //    running on it.
+    release_blocks.store(false);
+    const int pfd2 = connect_unix_stream(parent_mcp->mcp_socket);
+    CHECK(pfd2 >= 0);
+    eng.pump_seat_endpoints();
+    CHECK(write_line_fd(
+        pfd2, R"({"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"nexus_fleet","arguments":{"action":"status"}}})"));
+    for (int i = 0; i < 300 && started_blocks.load() < 2; ++i) {
+        eng.pump_seat_endpoints();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(started_blocks.load() == 2);
+    eng.seat_endpoints()->release("71", false);
     for (int i = 0; i < 300 && (cancelled_blocks.load() == 0 || !eng.async_drain_refusal().empty()); ++i) {
         eng.pump_seat_endpoints();
         (void)eng.drain_async_completions();
@@ -961,6 +1008,7 @@ void test_live_unix_socket_roundtrip_and_eof_cancels_async_job() {
     CHECK(cancelled_blocks.load() == 1);
     CHECK(eng.running_async_job_count() == 0);
     CHECK(eng.async_drain_refusal().empty());
+    if (pfd2 >= 0) ::close(pfd2);
 
     eng.close();
     std::error_code ec;
