@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Regenerates the nexus_roadmap v1-parity fixture by running v1's own helper (tools/roadmap at main 01058c7a).
+"""Regenerates the nexus_roadmap v1-parity fixture by running v1's own helper (tools/roadmap at v1.0.80).
 
-usage: python3 -I gen_v1_roadmap_fixture.py <fixture dir> <nexus-roadmap helper built from main> <main's tools.json>
+usage: python3 -I gen_v1_roadmap_fixture.py <fixture dir> <nexus-roadmap helper built from v1.0.80> <v1.0.80's tools.json>
 
 Each case runs the helper exactly as the v1 drivers do (drivers/claude/src/tool-helper.ts callHelperWith,
 drivers/rpc/nexus_rpc/tool_helper.py call): `<helper> mcp-call <project>`, the arguments as JSON on standard input,
