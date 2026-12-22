@@ -1078,7 +1078,9 @@ bool connect_instance(HANDLE h) {
 }
 
 Status open_client(const std::string& call, const std::wstring& full, bool overlapped_end, int timeout_ms, Handle& out) {
-    const auto start = std::chrono::steady_clock::now();
+    const auto deadline = timeout_ms > 0
+                              ? std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms)
+                              : std::chrono::steady_clock::time_point{};
     int retries = 0;
     for (;;) {
         HANDLE h = CreateFileW(full.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
@@ -1099,32 +1101,32 @@ Status open_client(const std::string& call, const std::wstring& full, bool overl
             }
             continue;
         }
-        const int limit_ms = timeout_ms;
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count();
-        if (limit_ms == 0 || elapsed >= limit_ms) {
-            return limit_ms == 0
-                       ? Status{Code::busy, ERROR_TIMEOUT, "busy"}
-                       : refuse(Code::busy, ERROR_TIMEOUT, call + ": timed out waiting for pipe instance");
+        if (timeout_ms == 0) {
+            return Status{Code::busy, ERROR_TIMEOUT, "busy"};
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return refuse(Code::busy, ERROR_TIMEOUT, call + ": timed out waiting for pipe instance");
         }
         // WaitNamedPipeW interprets 0 as NMPWAIT_USE_DEFAULT_WAIT and 0xffffffff as NMPWAIT_WAIT_FOREVER:
-        // clamp strictly to [1, 60000] so every wait is bounded by our monotonic deadline.
-        const std::int64_t rem = limit_ms - elapsed;
+        // clamp strictly to [1, 60000] so every wait is bounded by our monotonic steady_clock deadline.
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
         const DWORD wait_ms = static_cast<DWORD>(std::max<std::int64_t>(1, std::min<std::int64_t>(rem, 60000)));
         if (!WaitNamedPipeW(full.c_str(), wait_ms)) {
             DWORD e = GetLastError();
             if (e == ERROR_FILE_NOT_FOUND) return refuse(Code::not_found, e, call + ": nobody listens there");
             if (e == ERROR_SEM_TIMEOUT || e == WAIT_TIMEOUT || e == ERROR_TIMEOUT) {
-                const auto after = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - start).count();
-                if (after >= limit_ms) {
+                if (std::chrono::steady_clock::now() >= deadline) {
                     return refuse(Code::busy, e, call + ": timed out waiting for pipe instance");
                 }
                 continue;
             }
             return refuse(code_for(e), e, call + ": WaitNamedPipe");
         }
-        if (retries++ > 0) Sleep(1);
+        // Windows rounds Sleep(1) up to a 12-16 ms timer tick: only back off when the deadline leaves room for a tick.
+        if (retries++ > 0 && std::chrono::steady_clock::now() + std::chrono::milliseconds(16) < deadline) {
+            Sleep(1);
+        }
     }
 }
 
