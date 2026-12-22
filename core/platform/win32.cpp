@@ -1077,10 +1077,7 @@ bool connect_instance(HANDLE h) {
     DWORD err = GetLastError(); return err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA;
 }
 
-constexpr int kDefaultConnectTimeoutMs = 5000;
-
 Status open_client(const std::string& call, const std::wstring& full, bool overlapped_end, int timeout_ms, Handle& out) {
-    const int limit_ms = timeout_ms < 0 ? kDefaultConnectTimeoutMs : timeout_ms;
     const auto start = std::chrono::steady_clock::now();
     int retries = 0;
     for (;;) {
@@ -1093,6 +1090,16 @@ Status open_client(const std::string& call, const std::wstring& full, bool overl
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND) return refuse(Code::not_found, err, call + ": nobody listens there");
         if (err != ERROR_PIPE_BUSY) return refuse(code_for(err), err, call);
+        if (timeout_ms < 0) {
+            // Every instance is taken this moment: wait for one to come free (no clock: until the OS says so).
+            if (!WaitNamedPipeW(full.c_str(), NMPWAIT_WAIT_FOREVER)) {
+                DWORD e = GetLastError();
+                if (e == ERROR_FILE_NOT_FOUND) return refuse(Code::not_found, e, call + ": nobody listens there");
+                return refuse(code_for(e), e, call + ": WaitNamedPipe");
+            }
+            continue;
+        }
+        const int limit_ms = timeout_ms;
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start).count();
         if (limit_ms == 0 || elapsed >= limit_ms) {
@@ -1272,7 +1279,7 @@ Status local_pair(Handle& a, Handle& b) {
         }
         Handle first(as_native(server));
         Handle second;
-        if (Status s = open_client("local_pair", full, false, kDefaultConnectTimeoutMs, second); !s.ok()) return s;
+        if (Status s = open_client("local_pair", full, false, -1, second); !s.ok()) return s;
         if (!connect_instance(server)) return from_last("local_pair: connect");
         a = std::move(first);
         b = std::move(second);

@@ -1235,14 +1235,27 @@ void Listener::close() {
 }
 
 Status connect_local_timeout(const std::string& name, int timeout_ms, Handle& out) {
-    constexpr int kDefaultConnectTimeoutMs = 5000;
-    const int limit_ms = timeout_ms < 0 ? kDefaultConnectTimeoutMs : timeout_ms;
     const std::string call = "connect " + name;
     sockaddr_un addr;
     if (Status s = address(call, name, addr); !s.ok()) return s;
     Handle socket(make_socket(SOCK_STREAM));
     if (!socket.valid()) return from_errno(call + ": socket");
     const int fd = static_cast<int>(socket.get());
+    if (timeout_ms < 0) {
+        int r;
+        while ((r = ::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr)) != 0 && errno == EINTR) {
+        }
+        if (r != 0) {
+            int err = errno;
+            if (err == ECONNREFUSED || err == ENOENT) {
+                return refuse(Code::not_found, err, call + ": nobody listens there");
+            }
+            return refuse(code_for(err), err, call);
+        }
+        out = std::move(socket);
+        return Status{};
+    }
+    const int limit_ms = timeout_ms;
     const int orig_flags = ::fcntl(fd, F_GETFL, 0);
     if (orig_flags >= 0) (void)::fcntl(fd, F_SETFL, orig_flags | O_NONBLOCK);
     const auto start = std::chrono::steady_clock::now();

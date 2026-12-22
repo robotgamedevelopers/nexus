@@ -751,7 +751,7 @@ int place_app_impl(const std::string& root, const std::string& app_lib, const st
         // Live package placement stays available, with any activation routed through control.
         if (ownership.code != Code::busy) return offline_lock_error(err, "nexus core place-app", ownership);
         std::string reply;
-        if (!control_request_timeout(root, "status", reply, kControlStatusTimeoutMs).ok() || reply.rfind("ok ", 0) != 0) {
+        if (!control_request(root, "status", reply).ok() || reply.rfind("ok ", 0) != 0) {
             return offline_lock_error(err, "nexus core place-app", ownership);
         }
     }

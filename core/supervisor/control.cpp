@@ -15,7 +15,7 @@ namespace nexus::core::supervisor {
 namespace {
 
 constexpr int kMaxConnectTimeoutMs = 5000;
-constexpr std::size_t kMaxControlReplyBytes = 64 * 1024;
+constexpr std::size_t kMaxControlLineBytes = 4096;
 
 }  // namespace
 
@@ -54,6 +54,7 @@ Status control_request_timeout(const std::string& root, const std::string& reque
         return s;
     }
     std::string answer;
+    std::size_t line_bytes = 0;
     char buf[1024];
     for (;;) {
         const int read_ms = remaining_ms();
@@ -67,8 +68,12 @@ Status control_request_timeout(const std::string& root, const std::string& reque
         if (got == 0) {
             break;
         }
-        if (got > kMaxControlReplyBytes - answer.size()) {
-            return Status{Code::closed, 0, "control " + root + ": daemon answer exceeded 64 KiB limit"};
+        for (std::size_t i = 0; i < got; ++i) {
+            if (buf[i] == '\n') {
+                line_bytes = 0;
+            } else if (++line_bytes > kMaxControlLineBytes) {
+                return Status{Code::closed, 0, "control " + root + ": daemon answer line exceeded 4096-byte limit"};
+            }
         }
         answer.append(buf, got);
     }

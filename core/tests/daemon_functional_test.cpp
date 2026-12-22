@@ -363,13 +363,34 @@ void test_control_reconnect() {
             CHECK(elapsed_ms >= 80 && elapsed_ms < 5000);
         }
 
-        // 3) Oversized daemon reply (> 64 KiB) is refused as closed (never too_long, which via_daemon reserves for socket paths).
+        // 3a) Multi-line daemon reply > 64 KiB across <= 4096-byte lines (including an exact 4096-byte line) succeeds.
+        {
+            std::string multiline = "ok " + std::string(4093, 'x') + "\n";
+            const std::string one_line = "line " + std::string(1000, 'm') + "\n";
+            for (int i = 0; i < 80; ++i) {
+                multiline += one_line;
+            }
+            CHECK(multiline.size() > 64 * 1024);
+            std::thread peer([&] {
+                platform::Handle conn;
+                if (!accept_and_read_status(conn)) return;
+                (void)platform::write_all_timeout(conn, multiline.data(), multiline.size(), 5000);
+            });
+            reply.clear();
+            CHECK_OK(supervisor::control_request_timeout(root, "status", reply, 5000));
+            peer.join();
+            std::string expected = multiline;
+            expected.pop_back();
+            CHECK(reply == expected);
+        }
+
+        // 3b) Single line > 4096 bytes without '\n' is refused as closed (never too_long, which via_daemon reserves for socket paths).
         {
             std::thread peer([&] {
                 platform::Handle conn;
                 if (!accept_and_read_status(conn)) return;
-                const std::string huge(70 * 1024, 'a');
-                (void)platform::write_all_timeout(conn, huge.data(), huge.size(), 2000);
+                const std::string over_line(4097, 'a');
+                (void)platform::write_all_timeout(conn, over_line.data(), over_line.size(), 2000);
             });
             reply = "stale";
             const auto st = supervisor::control_request_timeout(root, "status", reply, 3000);
@@ -705,7 +726,48 @@ void test_status_cli_timeout() {
         CHECK(ran.code == 0);
         CHECK(field(ran.out, "daemon") == "(not running)");
         CHECK(elapsed_ms >= 2000 && elapsed_ms < 15000);
-        listener.close();
+
+        // With supervisor.lock held and an unresponsive control listener, core status times out in ~3 s,
+        // falls back to supervisor.lock, reports "(running; control unavailable)", and leaves no lock leak.
+        {
+            platform::Lock held_lock;
+            CHECK_OK(platform::Lock::try_acquire(root + "/supervisor.lock", held_lock));
+            std::atomic<bool> done_locked{false};
+            std::thread peer_locked([&] {
+                platform::Handle conn;
+                bool accepted = false;
+                const bool ready = wait_for(5000, [&] {
+                    const auto status = listener.accept_ready(conn, accepted);
+                    return !status.ok() || accepted;
+                });
+                if (!ready || !accepted) return;
+                char bytes[32];
+                std::size_t got = 0;
+                (void)platform::read_some_timeout(conn, bytes, sizeof bytes, 5000, got);
+                while (!done_locked.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+            });
+            const auto t1 = std::chrono::steady_clock::now();
+            const Ran ran_locked = run_cli({"status", root}, clean_env(root));
+            const auto locked_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t1).count();
+            done_locked.store(true, std::memory_order_release);
+            peer_locked.join();
+            CHECK(ran_locked.code == 0);
+            CHECK(field(ran_locked.out, "daemon") == "(running; control unavailable)");
+            CHECK(locked_ms >= 2000 && locked_ms < 15000);
+
+            listener.close();
+            const Ran ran_no_listener = run_cli({"status", root}, clean_env(root));
+            CHECK(ran_no_listener.code == 0);
+            CHECK(field(ran_no_listener.out, "daemon") == "(running; control unavailable)");
+
+            held_lock.release();
+            platform::Lock verify_unlocked;
+            CHECK_OK(platform::Lock::try_acquire(root + "/supervisor.lock", verify_unlocked));
+            verify_unlocked.release();
+        }
     }
     fs::remove_all(root);
 }
