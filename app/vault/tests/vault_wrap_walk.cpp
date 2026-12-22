@@ -87,7 +87,10 @@ struct Walk {
             if (it != store->items.end()) store_key = key_name(it->second);
         }
         std::string files[3];
-        for (int i = 0; i < 3; ++i) files[i] = file_state(kSeats[i], m.id);
+        // Seat keys are sealed under the vault's one id (i1). While the environment has taken the marker away the
+        // files are still wrapped under it: read them back under first_id, not under the absent marker's empty id.
+        const std::string& seal_id = m.id.empty() ? first_id : m.id;
+        for (int i = 0; i < 3; ++i) files[i] = file_state(kSeats[i], seal_id);
         if (fault == "regenerate" && !fault_done && op == "refused" && store_key == "none") {
             check = "k2";
             fault_done = true;
