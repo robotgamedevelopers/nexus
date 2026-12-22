@@ -492,7 +492,7 @@ void test_walled_job_and_driver_enforcement() {
         jobs::WallSpec wspec;
         wspec.profile_id = "emma";
         wspec.rw_paths = {allowed_dir.string()};
-        wall::WallPolicySpec built;
+        nexus::app::wall::WallPolicySpec built;
         CHECK(wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built).ok());
         CHECK(std::find(built.deny_dirs.begin(), built.deny_dirs.end(), custom_wrap.string()) != built.deny_dirs.end());
         for (const fs::path& bad : {custom_wrap, custom_parent, custom_wrap / "sub"}) {
