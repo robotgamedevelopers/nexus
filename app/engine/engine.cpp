@@ -65,11 +65,20 @@ public:
 
 class EngineBusWakeSink final : public bus::WakeSink {
 public:
-    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock)
-        : drivers_(drivers), clock_(clock) {}
+    EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock,
+                      const drivers::UpgradeDrain& upgrade_drain)
+        : drivers_(drivers), clock_(clock), upgrade_drain_(upgrade_drain) {}
 
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
         bus::WakeDeliveryOutcome out;
+        // Swap row 3.10: mail waits while an upgrade drains, and the next build delivers it (v1.0.80
+        // src/server/server.cpp:3170, deliverHeld only when not draining). The bus sends at once (auto_dispatch), so
+        // the hold is here, where every delivery passes.
+        if (upgrade_drain_.draining(clock_.now_ms())) {
+            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
+            out.detail = "held while an upgrade drains";
+            return out;
+        }
         const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
         if (sid.empty()) {
             out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
@@ -162,6 +171,7 @@ private:
 
     drivers::DriverSessionManager& drivers_;
     bus::Clock& clock_;
+    const drivers::UpgradeDrain& upgrade_drain_;
 };
 
 store::Bytes str_to_bytes(std::string_view sv) {
@@ -1940,7 +1950,7 @@ Status UnifiedServerEngine::open_components(
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
-    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_);
+    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>(*drivers_, *bus_clock_, upgrade_drain_);
     bus::BusOptions bus_opts;
     bus_opts.auto_dispatch = true;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
@@ -3141,9 +3151,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
             [] { return std::chrono::steady_clock::now(); });
     }
     std::size_t progressed = bus_->tick();
-    // Swap row 3.10: mail waits while an upgrade drains, and the next build delivers it (v1.0.80
-    // src/server/server.cpp:3170, deliverHeld only when not draining).
-    if (!upgrade_drain_.draining(bus_clock_ ? bus_clock_->now_ms() : 0ULL)) progressed += bus_->dispatch_all();
+    progressed += bus_->dispatch_all();
     return progressed;
 }
 
