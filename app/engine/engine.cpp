@@ -2,6 +2,7 @@
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/bus_set_aside_notice.h"
+#include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
@@ -1153,6 +1154,23 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
     for (const auto& rec : store_.list("bus.aside_owed")) {
         out.aside_owed[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
     }
+    return bus::Status::Ok();
+}
+
+// One message by its id: the meta record and that one bus.msg record, no other (swap row 3.1).
+bus::Status A2StoreBusBackend::load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) {
+    out = bus::KeyedSnapshot{};
+    store::Record rec;
+    if (store_.get_into("bus.meta", "state", rec)) {
+        out.has_meta = true;
+        out.meta_version = rec.version;
+        out.meta_bytes.assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        if (store_.get_into("bus.msg", message_id, rec)) {
+            out.messages[message_id].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        return bus::Status::Ok();
+    }
+    out.has_legacy = store_.get_into("bus_state", "primary", rec);
     return bus::Status::Ok();
 }
 
@@ -4164,7 +4182,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "jobs_now_ms") {
         handled = true;
         const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-        out_json = std::to_string(now % 1000000000ULL);
+        out_json = std::to_string(now);
         return true;
     }
 
@@ -6291,7 +6309,8 @@ int run_ssp_server_loop(
     bool sync_started = false;
     std::uint64_t restarts = 0;
 
-    std::map<core::link::ChannelId, std::string> rx_accum;
+    // A channel's line so far, never more than kMaxChannelLineBytes of it (channel_lines.h, line_buffer.h).
+    ChannelLines rx_lines;
     std::set<core::link::ChannelId> live_mcp_cids;
     auto ssp_deferred_outbox =
         std::make_shared<std::deque<std::pair<core::link::ChannelId, std::string>>>();
@@ -6307,7 +6326,7 @@ int run_ssp_server_loop(
             ssp_deferred_outbox->clear();
             engine.stop_sync_channel();
             sync_started = false;
-            rx_accum.clear();
+            rx_lines.clear();
             sync_bridge.reset();
         }
         if (session.connected() && !sync_started) {
@@ -6343,30 +6362,21 @@ int run_ssp_server_loop(
                 seen_open_mcp.insert(cid);
                 live_mcp_cids.insert(cid);
                 if (st.readable_bytes > 0) {
-                    std::string chunk;
-                    if (session.read_channel_string(cid, 262144, chunk).ok() && !chunk.empty()) {
-                        std::string& buf = rx_accum[cid];
-                        buf.append(chunk);
-                        std::size_t nl = 0;
-                        while ((nl = buf.find('\n')) != std::string::npos) {
-                            const std::string line = buf.substr(0, nl);
-                            buf.erase(0, nl + 1);
-                            if (!line.empty()) {
-                                const auto tag = engine.ensure_async_connection(cid);
-                                std::string resp = engine.handle_rpc_async(
-                                    engine.transport_caller(), line, tag,
-                                    [ssp_deferred_outbox, cid](std::string late_resp) {
-                                        if (late_resp.empty() || !ssp_deferred_outbox) return;
-                                        late_resp.push_back('\n');
-                                        ssp_deferred_outbox->emplace_back(cid, std::move(late_resp));
-                                    });
-                                if (!resp.empty()) {
-                                    resp.push_back('\n');
-                                    (void)session.write_channel(cid, resp.data(), resp.size());
-                                }
-                            }
+                    // A line past the limit is answered there and passed over; the channel stays open (v1.0.80).
+                    read_line_channel(session, cid, rx_lines, [&](std::string_view line) {
+                        const auto tag = engine.ensure_async_connection(cid);
+                        std::string resp = engine.handle_rpc_async(
+                            engine.transport_caller(), line, tag,
+                            [ssp_deferred_outbox, cid](std::string late_resp) {
+                                if (late_resp.empty() || !ssp_deferred_outbox) return;
+                                late_resp.push_back('\n');
+                                ssp_deferred_outbox->emplace_back(cid, std::move(late_resp));
+                            });
+                        if (!resp.empty()) {
+                            resp.push_back('\n');
+                            (void)session.write_channel(cid, resp.data(), resp.size());
                         }
-                    }
+                    });
                 }
             } else if (st.name == "nexus.control" && st.readable_bytes > 0) {
                 std::string cmd;
@@ -6380,7 +6390,7 @@ int run_ssp_server_loop(
         for (auto it = live_mcp_cids.begin(); it != live_mcp_cids.end();) {
             if (seen_open_mcp.count(*it) == 0) {
                 engine.on_async_connection_closed(*it);
-                rx_accum.erase(*it);
+                rx_lines.erase(*it);
                 it = live_mcp_cids.erase(it);
             } else {
                 ++it;
