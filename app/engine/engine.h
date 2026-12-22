@@ -15,6 +15,7 @@
 #include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
+#include "app/engine/roster_settings.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -86,6 +87,14 @@ struct EngineConfig {
     bool fold_peer_talk = false;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
+    // Row 1.16: the person's login home, v1's server HOME: where each AI's memory lives unless ais.json names one
+    // (~/.nexus/server/ais/<AI>/memory) and where its home root is unless ais.json's "home_root" says (~/nexus).
+    // Empty: no AI gets nexus's own place for its memory. The production entries set it from HOME; tests name one.
+    std::string login_home;
+    // Row 1.16: this server's machine name (v1's server config `machine`), matched without case, as is the whole host
+    // name, against the machine of each AI's default instance; an AI whose instance is here works in its "dir". Empty:
+    // the host name up to its first dot (v1's serverMachine), which run_unified_l6_side sets and the engine falls back to.
+    std::string machine_name;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
@@ -151,6 +160,8 @@ struct ConfiguredRoster {
     std::vector<std::string> accounts;
     std::vector<std::string> account_providers;
     std::string admin_name;
+    // Row 1.16: each AI's settings from ais.json and accounts.json (app/engine/roster_settings.h), by index as ais.
+    std::vector<RosterAiSettings> settings;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -164,6 +175,7 @@ public:
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
     [[nodiscard]] bool supports_keyed() const override { return true; }
     [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
+    [[nodiscard]] bus::Status load_keyed_message(const std::string& message_id, bus::KeyedSnapshot& out) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
     [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta,
                                           const std::function<store::Status(store::Transaction&)>& stage);

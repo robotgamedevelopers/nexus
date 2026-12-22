@@ -4,6 +4,13 @@ target_compile_options(app_bus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_test COMMAND app_bus_test)
 set_tests_properties(app_bus_test PROPERTIES LABELS unit)
 
+# Swap row 3.1: a message is found by its id with one record read (a counting backend, 100,000 messages kept).
+add_executable(app_bus_find_by_id_test find_by_id_test.cpp)
+target_link_libraries(app_bus_find_by_id_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_find_by_id_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_find_by_id_test COMMAND app_bus_find_by_id_test)
+set_tests_properties(app_bus_find_by_id_test PROPERTIES LABELS unit TIMEOUT 120)
+
 # Swap row 3.1: an idle bus writes nothing (store writes counted across 1,000 idle ticks, time an argument).
 add_executable(app_bus_idle_writes_test idle_writes_test.cpp)
 target_link_libraries(app_bus_idle_writes_test PRIVATE nexus_app_bus)
