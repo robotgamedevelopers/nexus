@@ -3,7 +3,7 @@
   "overrides": [
     {
       "case": "W1",
-      "reason": "no 50-pending cap, row 3.9",
+      "reason": "wake_count 50 to 51. v2 has no 50-pending cap, row 3.9",
       "patch": {
         "wake_count": 51,
         "refusal": null,

@@ -8,7 +8,7 @@ and its draft are separate. v2 home: A11 `app/window/transcript.cpp` / `app/wind
 `cases.txt` is v1's expected behaviour as data, read by `tests/behaviour/v1-parity/row-46/`. Its grammar is in its
 header. All data is synthetic (an invented AI "Wren", session ids 101 and 102, made-up queries and offsets).
 
-## Sources (main `01058c7a`)
+## Sources (main `01058c7a`, the same at v1.0.80, `6f6b54693`)
 
 | Case | What it pins | Source |
 |---|---|---|
