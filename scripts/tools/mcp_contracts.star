@@ -116,7 +116,7 @@ def _utf8_over(s, most):
         return False
     n = ascii_n
     for c in rest.codepoints():
-        o = ord(c)
+        o = c if type(c) == "int" else ord(c)  # this runtime yields code points as ints
         n += 2 if o < 0x800 else (3 if o < 0x10000 else 4)
     return n > most
 
