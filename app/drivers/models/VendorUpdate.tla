@@ -328,8 +328,9 @@ AlwaysAVersion == ~Updating => installed # NoVersion
 \* one) runs the version before it.
 TurnsOnGood == \A a \in AIs : turns[a] \notin Breaks
 
-\* A version refused is never tried again: each version that stops an AI is installed at most once.
-BrokenOnce == \A v \in Breaks : installs[v] <= 1
+\* A version refused is never tried again: each version that stops an AI is installed at most once, and once more for
+\* each stop that cut its trial short (a trial never judged is not a refusal: the version goes back unrefused).
+BrokenOnce == \A v \in Breaks : installs[v] <= 1 + crashes
 
 \* No check runs before it is due: once per interval on the timer, once per version for a too-old start.
 NotEarly == ~early

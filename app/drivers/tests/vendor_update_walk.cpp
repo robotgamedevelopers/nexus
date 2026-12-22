@@ -205,8 +205,10 @@ private:
             }
             return r;
         };
-        p.chain = [this](const std::string& path) {
-            return path == kProgram ? std::vector<Link>{Link{kProgram, link_}} : std::vector<Link>{};
+        p.chain = [this](const std::string& path) -> std::vector<Link> {
+            std::vector<Link> out;
+            if (path == kProgram) out.push_back(Link{kProgram, link_});
+            return out;
         };
         p.exists = [this](const std::string& path) { return files_.count(path) != 0 || path == kProgram; };
         p.relink = [this](const std::string& link, const std::string& target, std::string* detail) {
