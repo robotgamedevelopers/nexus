@@ -2,7 +2,7 @@
 
 The comparison starts at v1.0.0 and ends at main 73f5e722b, including changes after 1.0.80. The v2 code baseline is e6e828270. The unit is a first-parent change, including the work brought in by a merge. The three ranges below cover 635 changes once each. A change can have several destinations.
 
-Use the [milestone](ROADMAP.md#milestone-v2-nexus-20) for status. A reference here assigns work for review. Close parity work with a passing scenario on the integrated build or a documented replacement decision. Keep historical release tags, test infrastructure and unmerged proposals distinct from shipped features.
+The order of the work to swap v1 for v2 is [gates 0 to 6](ROADMAP.md#swap-v1-for-v2-the-fixes-required-in-order); use the [milestone](ROADMAP.md#milestone-v2-nexus-20) for the older v2 rows. A reference here assigns work for review. Close parity work with a passing scenario on the integrated build or a documented replacement decision. Keep historical release tags, test infrastructure and unmerged proposals distinct from shipped features.
 
 ## What would let us switch?
 
@@ -23,37 +23,35 @@ Three focused Mac comparisons at e6e828270 exercised the broker with recorded v1
 | Board | 6/288 | The broker rejects board actions | 899f590f4 |
 | Fleet registry | 0/83 | Unexpected helper replies and rejected fields | 0626bac22 |
 
-### December 21 integrated build
+<a id="december-21-integrated-build"></a>
 
-The Linux comparison for #2136 passes three of nine frozen suites, up from two on `c335f8dd6`. Rows count different units and some tests exercise additional checks. Keep the original comparison separate from the current v1 behavior tests. Each uses a fixture or synthetic provider. A green row does not establish production readiness.
+### The v1 parity suites today
 
-| Workflow | Passed | What remains |
-|---|---:|---|
-| Board | 288/288 | Exercise two live sessions. The test follows the ID returned by the post. |
-| Health | 147/147 | Check live status under load. |
-| Timers | 168/169 | The frozen comparison refuses message 51. Current v1 accepts it since `984a1acd4`. The separate `timers_current_v1` test passes 170/170, including persistence. |
-| Duty | 48/48 | Peer IDs match across receipts, stored messages and prompts. Verify a live handoff. |
-| UI customization | 54/60 | [Six recorded differences](../tests/behaviour/v1-parity/ui/README.md) include setting names, supported roots and additional locks. Verify live paint and undo after reopen. |
-| Registry | 66/83 | Remaining differences include grants, redacted diagnostics, server-owned flags, tool schemas and helper availability. Verify installed changes across restart. |
-| Stop | 101/102 | V2 holds mail on the bus. A driver receipt requires a durable driver acknowledgment. Seven more rows are fixture data only. |
-| Restart | 8/14 | Idle child setup now works. Six replies differ. Keep prompts and peer-mail notices accurate during a pending restart. Another 24 rows are fixture data only. |
-| Child batches | 14/16 | The old schema and one refusal expect a limit of 256. Current v1 accepts larger batches. Verify the production project tool connection and real worker launch. |
+The suites are in [`tests/behaviour/v1-parity/`](../tests/behaviour/v1-parity/), with v1.0.80's recorded answers in `tests/fixtures/v1-parity/`. Their inventory is three files beside them, and this page does not copy their counts, which move with every port:
+
+- [`gate.txt`](../tests/behaviour/v1-parity/gate.txt): the tests that pass, all of them. `v2-parity (linux-gcc)` ([`.github/workflows/v2-parity.yml`](../.github/workflows/v2-parity.yml)) runs them on every pull request against v2 and on every push to v2. A suite whose v2 answer differs from v1's on purpose passes through an override that names that one step, its reason and its roadmap row.
+- [`expected-fail.tsv`](../tests/behaviour/v1-parity/expected-fail.tsv): every suite marked expected to fail, with the number of its checks that pass today, why it is marked, and the roadmap row that unmarks it. `v2-parity inverse (linux-gcc)` fails a marked suite that passes outright or passes a different number of checks than the file says, so a port changes the number, or removes the mark, in its own pull request.
+- [`not-run.tsv`](../tests/behaviour/v1-parity/not-run.tsv): the suite that job cannot run, and why.
+
+Eight of the marked suites are v1 tools that v2 has not ported or does not answer as v1 does: asked (`v1_parity_asked`), rough-edge (`v1_parity_rough_edge_test`), source (`v1_parity_source_test`), sandbox (`v1_parity_sandbox_test`), reserve (`v1_parity_reserve`), roadmap (`roadmap_v1_parity_test`), own (`v1_parity_own`) and cairn (`v1_parity_cairn`). Their rows in `expected-fail.tsv` name the roadmap rows that port them (1.5, 1.8 and 1.9).
+
+A suite in the gate proves what its test drives, and no more:
+
+- **Health is a formatting test.** `v1_parity_health_test` writes the health and version snapshots into the caller's context itself (`adapt_health` and `adapt_version` in [its test](../tests/behaviour/v1-parity/health/v1_parity_health_test.cpp)) and checks how the broker words them ([`app/broker/status_tools.cpp`](../app/broker/status_tools.cpp), `format_health_report`). The engine never fills that snapshot, so the running server's `nexus_health` answers its defaults whatever the server's state (audit 04, H3 and M6; roadmap row 1.7).
+- **Board** drives the real engine's broker, but through `handle_json` ([`board_surface.cpp`](../tests/behaviour/v1-parity/board/board_surface.cpp)), not the transport's `handle_rpc`, so the binding of a caller to its connection is not exercised.
+- **Child batches** (marked) runs on a broker its own test builds with the batch tool installed ([`v2_binding.cpp`](../tests/behaviour/v1-parity/child-batch/v2_binding.cpp)). Only tests call `set_child_batch_hooks` ([`app/engine/engine.cpp`](../app/engine/engine.cpp)), so the running server does not offer the tool.
+
+To run them, configure with `-DNEXUS_V1_PARITY_TESTS=ON`, build `v1_parity_gate_tests` and `v1_parity_inverse_tests`, and run `ctest -L '^v1-parity$'` in the build directory; the workflow's comments say what each job selects.
 
 The desktop test starts scripted Claude and Codex processes and reopens their conversations on a fresh server. The bridge test preserves a driver PID across engine instances within one parent. The supervisor also has an independent rollback test with a real child process. A production upgrade still needs to transfer store ownership and driver I/O across application processes. See [Mac acceptance](v2-desktop-acceptance.md) for the remaining desktop checks.
 
 Stop and restart now enter through the desktop command queue with mock drivers. The batch driver test admits 1,500 tasks with 1,024 running and 476 queued. It does not exercise remote placement. Keep these roadmap items open until the live workflows are verified.
 
-To repeat the comparison, configure with `-DNEXUS_V1_PARITY_TESTS=ON`, build the test executables and run this in the build directory.
-
-```sh
-ctest --no-tests=error -V -R '^v1_parity_(board|health_test|registry|timers|stop_test|restart|child_batch|duty_test|ui)$'
-```
-
 ### Separate work
 
-For migration, review #1433 (C1), #1419 (C5), #1423 (H3), #1417 (H4) and #1412 (N1) together. They modify the same handover paths. The standalone tests use synthetic v1.0.38/39-era data. A switch from current v1 still needs a separate rehearsal.
+For migration, #1433, #1419, #1423, #1417 and #1412 are in v2 (`cfde3ea19`, in #2134), and cutover H3, H4, N1 and C5 are fixed; C2, C3, C4, H1 and H2 are open and have no pull request, and C1 is open in a new form ([audit 05](design/audit-2026-12-22/05-migration-models.md)). The in-place cutover stays compiled out. The standalone tests use synthetic v1.0.38/39-era data. A switch from current v1 still needs a separate rehearsal.
 
-For game hosts, compare draft #1306 (de510b4ef) with the separate isolation branch (7c5211838). The example launcher exercises a C interface. A real game must validate decisions before applying them. Try a legal move and an expired turn in Virtual Go, a command against a stale world snapshot in Nova Stella, and late paddle input in Ping Pong. Verify that the simulation continues while the AI is silent.
+For game hosts, compare the closed, unmerged draft #1306 (de510b4ef) with the separate isolation branch (7c5211838). The example launcher exercises a C interface. A real game must validate decisions before applying them. Try a legal move and an expired turn in Virtual Go, a command against a stale world snapshot in Nova Stella, and late paddle input in Ping Pong. Verify that the simulation continues while the AI is silent.
 
 ## Changes since the previous inventory
 
