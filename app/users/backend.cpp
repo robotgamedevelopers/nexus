@@ -24,6 +24,48 @@
 namespace nexus::app::users {
 namespace {
 
+#if !defined(_WIN32)
+// Audit r1 (identity): an AI home or tmp is prepared as root, by path. Every ancestor of that path must be one no
+// AI can change: a directory owned by root or the owner, writable by no one else unless sticky, or a symlink owned by
+// root whose target is such a directory (macOS /tmp, /var). Without it an AI that can write an ancestor swaps in a
+// symlink, and the descriptor-anchored steps below start from a directory of its choosing, such as the owner's
+// ~/.ssh, then chown it, and everything in it, to an AI.
+bool trusted_dir_stat(const struct stat& st, std::uint32_t owner_uid) {
+    if (!S_ISDIR(st.st_mode)) return false;
+    const auto uid = static_cast<std::uint32_t>(st.st_uid);
+    if (uid != 0 && uid != owner_uid) return false;
+    return (st.st_mode & 022) == 0 || (st.st_mode & S_ISVTX) != 0;
+}
+
+Status check_trusted_ancestors(const std::string& path, std::uint32_t owner_uid) {
+    const std::string clean = detail::trim_slashes(path);
+    if (clean.empty() || clean[0] != '/') return {false, "invalid_path", "path must be absolute: " + path};
+    std::vector<std::string> ancestors{"/"};
+    for (std::size_t i = 1; i < clean.size(); ++i) {
+        if (clean[i] == '/') ancestors.push_back(clean.substr(0, i));
+    }
+    // The last component is the directory itself, checked by the caller without following it.
+    for (const std::string& anc : ancestors) {
+        struct stat lst {};
+        if (::lstat(anc.c_str(), &lst) != 0) {
+            return {false, "missing_ancestor", "ancestor " + anc + " of " + path + ": " + std::strerror(errno)};
+        }
+        if (S_ISLNK(lst.st_mode)) {
+            struct stat tst {};
+            if (lst.st_uid != 0 || ::stat(anc.c_str(), &tst) != 0 || !trusted_dir_stat(tst, owner_uid)) {
+                return {false, "untrusted_ancestor",
+                        "ancestor " + anc + " of " + path + " is a symlink not owned by root, or to an unsafe directory"};
+            }
+        } else if (!trusted_dir_stat(lst, owner_uid)) {
+            return {false, "untrusted_ancestor",
+                    "ancestor " + anc + " of " + path +
+                        " must be a directory owned by root or the owner and writable by no one else (or sticky)"};
+        }
+    }
+    return {true, {}, {}};
+}
+#endif
+
 class PosixFsOps final : public FsOps {
 public:
     FsStat lstat_path(const std::string& path) const override {
@@ -50,6 +92,7 @@ public:
         if (path.empty() || path[0] != '/') {
             return {false, "invalid_path", "path must be absolute: " + path};
         }
+        if (Status as = check_trusted_ancestors(path, owner_uid); !as.ok) return as;
         struct stat lst {};
         if (::lstat(path.c_str(), &lst) == 0) {
             if (S_ISLNK(lst.st_mode)) {
@@ -485,6 +528,16 @@ EnsureUserResult ensure_user(const EnsureUserSpec& spec, OsAccountBackend& os, F
     // Create directories safely without following symlinks (owner UID first before ACL, or chown safely).
     for (const std::string& dir : {spec.home_dir, spec.tmp_dir}) {
         const FsStat existing = fs.lstat_path(dir);
+        // Audit r1 (identity): the directory is looked at again here, after the plan, so whatever owns it now must
+        // still be the owner or this AI. Taking its present owner as the expected one would accept a directory
+        // another AI made in the gap (a shared /tmp) and hand it to this AI with whatever it holds.
+        if (existing.exists && existing.uid != spec.owner_uid && existing.uid != res.plan.uid) {
+            const std::string why = dir + " is owned by UID " + std::to_string(existing.uid) +
+                                    ", neither the owner nor this AI";
+            res.plan.refusals.push_back({"foreign_owner", why});
+            res.detail = why;
+            return res;
+        }
         const std::uint32_t initial_uid = existing.exists ? existing.uid : spec.owner_uid;
         const std::uint32_t initial_gid = existing.exists ? existing.gid : spec.owner_uid;
         const Status mk = fs.ensure_dir_0700(dir, initial_uid == 0 ? spec.owner_uid : initial_uid,
