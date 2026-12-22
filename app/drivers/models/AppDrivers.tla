@@ -24,7 +24,7 @@
    window and the bus see it. A commit the store fails is a fail-stop (FailStop): the store refuses every
    later commit, so the engine stops, sending, waking and telling nothing of it, and starts again from the
    store; no action follows it here. storedOpen, storedSeq and storedOut are the store's copy of the record;
-   sentSeq and steerCommitted are history. *)
+   sentSeq and steerAfterCommit are history. *)
 EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
@@ -87,19 +87,20 @@ VARIABLES
     storedSeq,          \* [s -> 0..MaxTurns]: the store's record: next_turn - 1, the turns opened
     storedOut,          \* [s -> BOOLEAN]: the store's record: credits_out
     sentSeq,            \* [s -> 0..MaxTurns]: history: the last turn whose line reached the driver
-    steerCommitted      \* [s -> BOOLEAN]: history: the last steer line written was committed for first
+    steerAfterCommit    \* [s -> BOOLEAN]: history: the session's record was committed just before the last steer line
+                        \* was written (the steer itself is not in the record: pending steers are not serialized)
 
 vars == <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
           ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
-          storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerCommitted>>
+          storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerAfterCommit>>
 
 qVars == <<q, nextId, openedId, tooLargeKept, noticed>>
 steerVars == <<queuedTotal, fromQueue, steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId,
                tooLargeKept, noticed>>
-storeVars == <<storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerCommitted>>
+storeVars == <<storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerAfterCommit>>
 
 ZeroMap == [s \in Sessions |-> 0]
 FalseMap == [s \in Sessions |-> FALSE]
@@ -147,7 +148,7 @@ TypeOK ==
     /\ storedSeq \in [Sessions -> 0..MaxTurns]
     /\ storedOut \in [Sessions -> BOOLEAN]
     /\ sentSeq \in [Sessions -> 0..MaxTurns]
-    /\ steerCommitted \in [Sessions -> BOOLEAN]
+    /\ steerAfterCommit \in [Sessions -> BOOLEAN]
 
 Init ==
     /\ clock = 0
@@ -191,7 +192,7 @@ Init ==
     /\ storedSeq = ZeroMap
     /\ storedOut = FalseMap
     /\ sentSeq = ZeroMap
-    /\ steerCommitted = FalseMap
+    /\ steerAfterCommit = FalseMap
 
 IsHeld(s) == creditsOut[s] /\ resetAt[s] > clock /\ ~hasFallback[s]
 QuietAll == \A s \in Sessions: openTurns[s] = 0
@@ -242,7 +243,7 @@ SetFallback(s, val) ==
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
     /\ Commit(s)
-    /\ UNCHANGED <<sentSeq, steerCommitted>>
+    /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 OpenHumanTurn(s) ==
     /\ turnsTotal < MaxTurns
@@ -269,7 +270,7 @@ OpenHumanTurn(s) ==
     /\ UNCHANGED <<q, tooLargeKept, noticed>>
     /\ Commit(s)
     /\ SendTurn(s)
-    /\ UNCHANGED steerCommitted
+    /\ UNCHANGED steerAfterCommit
 
 \* A prompt submitted while a turn is open, or (OpenFailures) while prompts wait with none open: it goes behind
 \* them. One whose line could never be sent (big) is refused at once, never queued (queued_prompt_fits).
@@ -292,7 +293,7 @@ QueuePrompt(s, big) ==
                          cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, fromQueue, steerKept,
                          steerKeptHist, ackAwait, steerLive, openedId, tooLargeKept, noticed>>
             /\ Commit(s)
-            /\ UNCHANGED <<sentSeq, steerCommitted>>
+            /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 SpawnChild(s) ==
     /\ driverAlive[s]
@@ -332,7 +333,7 @@ CompleteTurnOk(s) ==
                  cliVerified, cliCanaryOk, cliUpdating>>
     /\ TurnEndsSteers(s)
     /\ Commit(s)
-    /\ UNCHANGED <<sentSeq, steerCommitted>>
+    /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 HitQuotaLimit(s) ==
     /\ openTurns[s] = 1
@@ -351,7 +352,7 @@ HitQuotaLimit(s) ==
                  cliVerified, cliCanaryOk, cliUpdating>>
     /\ TurnEndsSteers(s)
     /\ Commit(s)
-    /\ UNCHANGED <<sentSeq, steerCommitted>>
+    /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 LiftCreditHoldWake(s) ==
     /\ wakePending[s]
@@ -391,7 +392,36 @@ LiftCreditHoldWake(s) ==
     /\ UNCHANGED qVars
     /\ Commit(s)
     /\ SendTurn(s)
-    /\ UNCHANGED steerCommitted
+    /\ UNCHANGED steerAfterCommit
+
+\* The engine's tick for a session out of credits (check_session_credit_reset): once its reset time has passed, or
+\* with fallback credits, the hold is lifted and the driver is no longer down; a wake owed opens its turn. Committed
+\* (the open's commit, or the session's) before the wake's line is sent.
+CreditReset(s) ==
+    /\ creditsOut[s]
+    /\ hasFallback[s] \/ (resetAt[s] > 0 /\ resetAt[s] <= clock)
+    /\ creditsOut' = [creditsOut EXCEPT ![s] = FALSE]
+    /\ resetAt' = [resetAt EXCEPT ![s] = 0]
+    /\ LET wake == wakePending[s] /\ openTurns[s] = 0 /\ ~signInHeld[s] /\ turnsTotal < MaxTurns IN
+       /\ driverDown' = [driverDown EXCEPT ![s] = IF signInHeld[s] THEN @ ELSE FALSE]
+       /\ IF wake
+          THEN /\ openTurns' = [openTurns EXCEPT ![s] = 1]
+               /\ turnsTotal' = turnsTotal + 1
+               /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
+               /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
+               /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
+               /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
+               /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
+               /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
+               /\ OpenClearsSteers(s)
+               /\ SendTurn(s)
+          ELSE /\ UNCHANGED <<openTurns, turnsTotal, turnSeq, wakePending, driverAlive, durableLive, returnCarried,
+                             inFlightSteers, steerKept, steerKeptHist, ackAwait, steerLive, sentSeq>>
+    /\ UNCHANGED <<clock, crashes, queueLen, children, quotaZero, hasFallback, signInHeld, returnOwed, cliActive,
+                 cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait, queuedTotal, fromQueue>>
+    /\ UNCHANGED qVars
+    /\ Commit(s)
+    /\ UNCHANGED steerAfterCommit
 
 MeterUpdate(s, isZero) ==
     /\ driverAlive[s]
@@ -407,7 +437,7 @@ MeterUpdate(s, isZero) ==
     \* A reading that says the account has credits releases a held session with a commit (clear_account_credits);
     \* one of 0% with no fallback marks the hold in memory only (and in the account's book).
     /\ IF ~(isZero /\ ~hasFallback[s]) /\ creditsOut[s]
-       THEN Commit(s) /\ UNCHANGED <<sentSeq, steerCommitted>>
+       THEN Commit(s) /\ UNCHANGED <<sentSeq, steerAfterCommit>>
        ELSE UNCHANGED storeVars
 
 AdminStart(s) ==
@@ -423,7 +453,7 @@ AdminStart(s) ==
                  cliUpdating, mcpWait, inFlightSteers>>
     /\ UNCHANGED steerVars
     /\ Commit(s)
-    /\ UNCHANGED <<sentSeq, steerCommitted>>
+    /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 CrashOrCutDriver(s) ==
     /\ crashes < MaxCrashes
@@ -445,8 +475,12 @@ CrashOrCutDriver(s) ==
     /\ OpenClearsSteers(s)  \* a new adapter: its lists, which the session copies, start empty
     /\ UNCHANGED <<queuedTotal, fromQueue>>
     /\ UNCHANGED qVars
-    /\ Commit(s)
-    /\ UNCHANGED <<sentSeq, steerCommitted>>
+    \* Then its commit. The driver is gone either way (a fact, not a decision): a commit the store fails is a
+    \* fail-stop that has already ended the turn in memory, as recovery will from the store's record (its open turn
+    \* and durable_live) on the next start (handle_driver_crash, poll_session's exit path; row 3.8).
+    /\ \/ Commit(s)
+       \/ CommitFailures /\ storeOk' = FALSE /\ UNCHANGED <<storedOpen, storedSeq, storedOut>>
+    /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 TryUpdateCli(ver, canary) ==
     /\ QuietAll
@@ -490,7 +524,7 @@ PersonSteerPreemptMcp(s) ==
                  cliCanaryOk, cliUpdating>>
     /\ UNCHANGED steerVars
     /\ Commit(s)
-    /\ steerCommitted' = [steerCommitted EXCEPT ![s] = TRUE]
+    /\ steerAfterCommit' = [steerAfterCommit EXCEPT ![s] = TRUE]
     /\ UNCHANGED sentSeq
 
 KillChild(s) ==
@@ -515,7 +549,7 @@ BackToBackSteer(s) ==
                  cliCanaryOk, cliUpdating, mcpWait>>
     /\ UNCHANGED steerVars
     /\ Commit(s)
-    /\ steerCommitted' = [steerCommitted EXCEPT ![s] = TRUE]
+    /\ steerAfterCommit' = [steerAfterCommit EXCEPT ![s] = TRUE]
     /\ UNCHANGED sentSeq
 
 \* Done, or an admin start, opens a turn with the queue's oldest prompt (drain_queue_internal).
@@ -545,7 +579,7 @@ TakeQueued(s) ==
                  cliCanaryOk, cliUpdating, mcpWait, queuedTotal>>
     /\ Commit(s)
     /\ SendTurn(s)
-    /\ UNCHANGED steerCommitted
+    /\ UNCHANGED steerAfterCommit
 
 \* A turn that fails to open: its line is over the harness's cap, or its write fails. The open rolls back,
 \* so nothing changes (open_turn_internal's restore_in_memory; drain_queue_internal puts the prompt back).
@@ -583,7 +617,7 @@ SteerWrite(s, ok) ==
                  steerKept, steerKeptHist>>
     /\ UNCHANGED qVars
     /\ Commit(s)
-    /\ steerCommitted' = IF ok THEN [steerCommitted EXCEPT ![s] = TRUE] ELSE steerCommitted
+    /\ steerAfterCommit' = IF ok THEN [steerAfterCommit EXCEPT ![s] = TRUE] ELSE steerAfterCommit
     /\ UNCHANGED sentSeq
 
 \* The harness acks the steer (taken in, or given back as refused at the turn's end): it is recorded.
@@ -631,7 +665,7 @@ OpenTooLarge(s) ==
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept,
                  steerKeptHist, ackAwait, steerLive, nextId, openedId>>
     /\ Commit(s)
-    /\ UNCHANGED <<sentSeq, steerCommitted>>
+    /\ UNCHANGED <<sentSeq, steerAfterCommit>>
 
 \* A reply or reading on s says the account has credits (clear_account_credits, row 3.8 DRV-3): the account's book
 \* is released, then each held session on it is released and committed, and only then may one be woken
@@ -646,7 +680,7 @@ ReleaseAccount(s) ==
     /\ storedOpen' = [t \in Sessions |-> IF Released(t) THEN openTurns[t] ELSE storedOpen[t]]
     /\ storedSeq' = [t \in Sessions |-> IF Released(t) THEN turnSeq[t] ELSE storedSeq[t]]
     /\ storedOut' = [t \in Sessions |-> IF Released(t) THEN FALSE ELSE storedOut[t]]
-    /\ UNCHANGED <<storeOk, sentSeq, steerCommitted>>
+    /\ UNCHANGED <<storeOk, sentSeq, steerAfterCommit>>
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, quotaZero, hasFallback, wakePending, signInHeld, returnOwed, returnCarried,
                  cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
@@ -665,22 +699,22 @@ FailStop(s) ==
     /\ UNCHANGED <<storedOpen, storedSeq, storedOut>>
     /\ CASE Fault = "sendafterfail" /\ openTurns[s] = 0 /\ turnSeq[s] < MaxTurns ->
               /\ sentSeq' = [sentSeq EXCEPT ![s] = turnSeq[s] + 1]
-              /\ UNCHANGED <<steerCommitted, ackAwait, steerLive, creditsOut, openTurns>>
+              /\ UNCHANGED <<steerAfterCommit, ackAwait, steerLive, creditsOut, openTurns>>
          [] Fault = "steerafterfail" /\ openTurns[s] = 1 /\ ~ackAwait[s] ->
               /\ ackAwait' = [ackAwait EXCEPT ![s] = TRUE]
               /\ steerLive' = [steerLive EXCEPT ![s] = TRUE]
-              /\ steerCommitted' = [steerCommitted EXCEPT ![s] = FALSE]
+              /\ steerAfterCommit' = [steerAfterCommit EXCEPT ![s] = FALSE]
               /\ UNCHANGED <<sentSeq, creditsOut, openTurns>>
          [] Fault = "wakeafterfail" /\ \E t \in Sessions \ {s}: creditsOut[t] /\ turnSeq[t] < MaxTurns ->
               \E t \in Sessions \ {s}:
                   /\ creditsOut[t] /\ turnSeq[t] < MaxTurns
                   /\ creditsOut' = [creditsOut EXCEPT ![t] = FALSE]
                   /\ sentSeq' = [sentSeq EXCEPT ![t] = turnSeq[t] + 1]
-                  /\ UNCHANGED <<steerCommitted, ackAwait, steerLive, openTurns>>
+                  /\ UNCHANGED <<steerAfterCommit, ackAwait, steerLive, openTurns>>
          [] Fault = "tellafterfail" /\ openTurns[s] = 1 ->
               /\ openTurns' = [openTurns EXCEPT ![s] = 0]
-              /\ UNCHANGED <<sentSeq, steerCommitted, ackAwait, steerLive, creditsOut>>
-         [] OTHER -> UNCHANGED <<sentSeq, steerCommitted, ackAwait, steerLive, creditsOut, openTurns>>
+              /\ UNCHANGED <<sentSeq, steerAfterCommit, ackAwait, steerLive, creditsOut>>
+         [] OTHER -> UNCHANGED <<sentSeq, steerAfterCommit, ackAwait, steerLive, creditsOut, openTurns>>
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen, children, quotaZero,
                  hasFallback, resetAt, wakePending, driverDown, signInHeld, returnOwed, returnCarried, cliActive,
                  cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
@@ -703,6 +737,7 @@ Next ==
         \/ MeterUpdate(s, TRUE)
         \/ MeterUpdate(s, FALSE)
         \/ LiftCreditHoldWake(s)
+        \/ CreditReset(s)
         \/ AdminStart(s)
         \/ CrashOrCutDriver(s)
         \/ BeginMcpWait(s)
@@ -741,7 +776,8 @@ NoPhantomSteer == \A s \in Sessions: ackAwait[s] => steerLive[s]
 \* Row 3.8: a turn's line reaches a driver only once its open is stored (DRV-1, and the wake of DRV-3); a steer's only
 \* after its commit (DRV-2); memory lifts no hold the store still has (DRV-3) and shows the open turn as stored (DRV-4).
 NothingSentUnlessStored == \A s \in Sessions: sentSeq[s] <= storedSeq[s]
-SteerSentOnlyCommitted == \A s \in Sessions: steerLive[s] => steerCommitted[s]
+SteerSentAfterCommit == \A s \in Sessions: steerLive[s] => steerAfterCommit[s]
 HoldLiftStored == \A s \in Sessions: storedOut[s] => creditsOut[s]
-TurnShownIsStored == \A s \in Sessions: openTurns[s] = storedOpen[s]
+\* The one exception: a crash whose commit failed (CrashOrCutDriver), its turn ended with its driver.
+TurnShownIsStored == \A s \in Sessions: openTurns[s] = storedOpen[s] \/ (~storeOk /\ ~driverAlive[s] /\ openTurns[s] = 0)
 =============================================================================

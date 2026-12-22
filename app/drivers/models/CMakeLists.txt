@@ -52,7 +52,7 @@ app_drivers_tlc(app_drivers_tlc_commit_failures_account AppDrivers AppDriversCom
 app_drivers_tlc(app_drivers_tlc_send_after_fail AppDrivers witnesses/WAppDriversSendAfterFail.cfg invariant
                 PROPERTY NothingSentUnlessStored NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_steer_after_fail AppDrivers witnesses/WAppDriversSteerAfterFail.cfg invariant
-                PROPERTY SteerSentOnlyCommitted NODEADLOCK)
+                PROPERTY SteerSentAfterCommit NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_wake_after_fail AppDrivers witnesses/WAppDriversWakeAfterFail.cfg invariant
                 PROPERTY NothingSentUnlessStored NODEADLOCK)
 app_drivers_tlc(app_drivers_tlc_tell_after_fail AppDrivers witnesses/WAppDriversTellAfterFail.cfg invariant

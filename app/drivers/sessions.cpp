@@ -2180,36 +2180,52 @@ std::vector<std::string> DriverSessionManager::clear_account_credits(std::string
     std::vector<std::string> woke;
     if (status_out) *status_out = Status::ok();
     if (account.empty()) return woke;
-    const auto stop = [&](Status failed) {
-        if (status_out) *status_out = std::move(failed);
-        return woke;
-    };
-    // Row 3.8, DRV-3: the account's book is released first. While the store still has the account out, no sibling's
-    // hold is lifted (a restart would put it back from the book) and none is woken. A book with no entry for the
-    // account (an account name the book never takes) has nothing to release.
+    // Row 3.8, DRV-3: the account's book entry and every held session's release commit in one transaction (as v1
+    // flushes one batch), and only then is any of them woken. A refused or failed commit leaves the book, the sessions
+    // and memory as they were, wakes no one and is reported in status_out (a failed one is a fail-stop).
     const std::string book_key(account);
     const bool booked = store_.get(std::string(CreditsBook::kKind), book_key).has_value();
-    if (Status rb = CreditsBook::record_back(store_, book_key); !rb.is_ok() && booked) return stop(std::move(rb));
-    std::vector<std::string> wake_ids;
+    struct Held {
+        Runtime* rt;
+        SessionCredits credits;
+        bool driver_down;
+    };
+    std::vector<Held> held;
     for (auto& [sid, sib] : sessions_) {
         if (sib.snap.config.account != account) continue;
-        const bool was_held = sib.snap.credits.out() || sib.snap.credits.wait_until() != 0;
-        if (was_held) {
-            // Each sibling's release is kept only once its commit succeeded: one whose commit is refused stays held,
-            // as stored, and is not woken; a failed commit (fail-stop) ends the release there, waking no one.
-            const SessionCredits held_credits = sib.snap.credits;
-            const bool held_down = sib.snap.driver_down;
-            sib.snap.credits.answered();
-            if (!sib.snap.sign_in_held) sib.snap.driver_down = false;
-            if (Status ps = persist_session(sib.snap); !ps.is_ok()) {
-                sib.snap.credits = held_credits;
-                sib.snap.driver_down = held_down;
-                if (store_.failed()) return stop(std::move(ps));
-                continue;
-            }
-            if (sib.snap.wake_pending && sib.snap.open_turn == 0 && !sib.snap.driver_down && !sib.snap.sign_in_held) {
-                wake_ids.push_back(sid);
-            }
+        if (sib.snap.credits.out() || sib.snap.credits.wait_until() != 0) {
+            held.push_back(Held{&sib, sib.snap.credits, sib.snap.driver_down});
+        }
+    }
+    if (!booked && held.empty()) return woke;
+    for (const Held& h : held) {
+        h.rt->snap.credits.answered();
+        if (!h.rt->snap.sign_in_held) h.rt->snap.driver_down = false;
+    }
+    Status cs = store_.transact([&](store::Transaction& tx) {
+        if (booked) {
+            if (Status bs = CreditsBook::stage_back(tx, book_key); !bs.is_ok()) return bs;
+        }
+        for (const Held& h : held) {
+            Status ps = tx.put(std::string(kSessionKind), h.rt->snap.config.session_id, serialize_session(h.rt->snap),
+                               store::SchemaVersion{1, 1, 1});
+            if (!ps.is_ok()) return ps;
+        }
+        return Status::ok();
+    });
+    if (!cs.is_ok()) {
+        for (const Held& h : held) {
+            h.rt->snap.credits = h.credits;
+            h.rt->snap.driver_down = h.driver_down;
+        }
+        if (status_out) *status_out = std::move(cs);
+        return woke;
+    }
+    std::vector<std::string> wake_ids;
+    for (const Held& h : held) {
+        const SessionSnapshot& s = h.rt->snap;
+        if (s.wake_pending && s.open_turn == 0 && !s.driver_down && !s.sign_in_held) {
+            wake_ids.push_back(s.config.session_id);
         }
     }
     for (const auto& sid : wake_ids) {
@@ -2217,7 +2233,8 @@ std::vector<std::string> DriverSessionManager::clear_account_credits(std::string
         if (ws.is_ok()) {
             woke.push_back(sid);
         } else if (store_.failed()) {
-            return stop(std::move(ws));
+            if (status_out) *status_out = std::move(ws);
+            return woke;
         }
     }
     return woke;
@@ -2293,7 +2310,8 @@ Status DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_m
     if (release_account && !rt.snap.config.account.empty()) {
         (void)clear_account_credits(rt.snap.config.account, now_ms, &released);
     }
-    return released;
+    // A refused release leaves the account held, as stored, and this reply goes on; only a failed commit stops it.
+    return store_.failed() ? released : Status::ok();
 }
 
 void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
@@ -2416,7 +2434,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             if (!rt.snap.config.account.empty()) {
                 Status released = Status::ok();
                 (void)clear_account_credits(rt.snap.config.account, now_ms, &released);
-                if (!released.is_ok()) return released;  // fail-stop: the hold stays, as stored
+                if (!released.is_ok() && store_.failed()) return released;  // fail-stop: the hold stays, as stored
             } else if (rt.snap.credits.out()) {
                 rt.snap.credits.answered();
                 if (!rt.snap.sign_in_held) rt.snap.driver_down = false;
@@ -2459,6 +2477,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // failed commit leaves the turn open in memory, as the store has it, and the poll reports the failure.
         flush_turn_redactor(rt);
         TurnEndUndo undo(rt.snap, *rt.adapter);
+        std::optional<std::uint64_t> book_out;  // the account's book entry, committed with the session (as v1's batch)
         const auto failed_turn = rt.snap.open_turn;
         rt.snap.turn_errored = true;
         rt.snap.turn_answered = false;
@@ -2477,12 +2496,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             if (!fallback) {
                 rt.snap.credits.limit_reported(er->resets_at, rt.snap.config.account);
                 rt.snap.credits.exhausted();
-                if (er->resets_at && !rt.snap.config.account.empty()) {
-                    if (Status rb = CreditsBook::record_out(store_, rt.snap.config.account, *er->resets_at);
-                        !rb.is_ok() && store_.failed()) {
-                        undo.restore(rt.snap, *rt.adapter);
-                        return rb;  // fail-stop: the turn stays open, as stored
-                    }
+                if (er->resets_at && CreditsBook::takes(rt.snap.config.account, *er->resets_at)) {
+                    book_out = *er->resets_at;
                 }
                 rt.snap.driver_down = true;
             }
@@ -2525,7 +2540,13 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, failed_turn, rt.snap.last_error_message});
         }
-        Status ps = persist_session(rt.snap);
+        Status ps = store_.transact([&](store::Transaction& tx) {
+            if (book_out) {
+                if (Status bs = CreditsBook::stage_out(tx, rt.snap.config.account, *book_out); !bs.is_ok()) return bs;
+            }
+            return tx.put(std::string(kSessionKind), rt.snap.config.session_id, serialize_session(rt.snap),
+                          store::SchemaVersion{1, 1, 1});
+        });
         if (!ps.is_ok()) {
             undo.restore(rt.snap, *rt.adapter);
             return ps;
@@ -2617,7 +2638,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (answered && !rt.snap.config.account.empty()) {
             Status released = Status::ok();
             (void)clear_account_credits(rt.snap.config.account, now_ms, &released);
-            if (!released.is_ok()) return released;  // fail-stop
+            if (!released.is_ok() && store_.failed()) return released;  // fail-stop
         }
 
         // Drain next queued prompt (including any steer requeued on timeout or second unacked result).

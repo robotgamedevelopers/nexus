@@ -12,7 +12,7 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
           ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, storeOk, storedOpen, storedSeq,
-          storedOut, sentSeq, steerCommitted, cursor
+          storedOut, sentSeq, steerAfterCommit, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE, CommitFailures <- TRUE
 
@@ -21,7 +21,7 @@ allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, 
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
                   steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed,
-                  storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerCommitted>>
+                  storeOk, storedOpen, storedSeq, storedOut, sentSeq, steerAfterCommit>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
@@ -34,6 +34,7 @@ TraceStep(r) ==
       [] r.op = "quota_limit"  -> M!HitQuotaLimit(r.s)
       [] r.op = "meter_quota"  -> M!MeterUpdate(r.s, r.val)
       [] r.op = "wake"         -> M!LiftCreditHoldWake(r.s)
+      [] r.op = "credit_reset" -> M!CreditReset(r.s)
       [] r.op = "admin_start"  -> M!AdminStart(r.s)
       [] r.op = "crash"        -> M!CrashOrCutDriver(r.s)
       [] r.op = "try_cli"      -> M!TryUpdateCli(r.verified, r.canaryOk)
@@ -88,7 +89,7 @@ TraceNoQueuedPromptLost == M!NoQueuedPromptLost
 TraceSteerRecordsKept == M!SteerRecordsKept
 TraceNoPhantomSteer == M!NoPhantomSteer
 TraceNothingSentUnlessStored == M!NothingSentUnlessStored
-TraceSteerSentOnlyCommitted == M!SteerSentOnlyCommitted
+TraceSteerSentAfterCommit == M!SteerSentAfterCommit
 TraceHoldLiftStored == M!HoldLiftStored
 TraceTurnShownIsStored == M!TurnShownIsStored
 =============================================================================

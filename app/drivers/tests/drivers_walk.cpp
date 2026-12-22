@@ -469,6 +469,18 @@ int main(int argc, char** argv) {
             }
         }
 
+        // The engine's tick for a session out of credits (engine.cpp tick_bus, check_session_credit_reset): once the
+        // reset time has passed (or with fallback credits) the hold lifts and an owed wake opens its turn. Without it a
+        // walk whose driver went down out of credits could never come back (row 3.8 cold read).
+        if (faulty.empty() && snap->credits.out()) {
+            bool reset = false;
+            if (!mgr->check_session_credit_reset("s1", clock * 1000ULL, reset).is_ok()) return 1;
+            if (reset) {
+                trace.push_back(emit_state("credit_reset"));
+                continue;
+            }
+        }
+
         const std::uint32_t c = next_rand() % 100u;
         const bool is_quota_zero =
             snap->meter.has_value() &&
@@ -482,16 +494,17 @@ int main(int argc, char** argv) {
                                       snap->open_turn == 0 && can_human_open && !snap->credits.out();
 
         // Row 3.8: a clean walk ends with one commit the store fails (MemFs fail_next_write, the knob the after-commit
-        // checks use), from its last record on, at a step of the seed's own kind (seed mod 5: an open, a Done, a
-        // usage-limit Error, a steer, an automated wake) if one can be taken within 20 records, else the first that
-        // can from there in that order. The step must fail with the store failed, write nothing to the driver and
-        // leave memory as it was (AppDrivers.tla FailStop); the engine stops there, and so does the walk.
+        // checks use), from its last record on, at a step of the seed's own kind (seed mod 6: an open, a Done, a
+        // usage-limit Error, a steer, an automated wake, a crash) if one can be taken within 20 records, else the
+        // first that can from there in that order. The step must fail with the store failed, write nothing to the
+        // driver and leave memory as it was (AppDrivers.tla FailStop; a crash ends the turn with its driver,
+        // CrashOrCutDriver); the engine stops there, and so does the walk.
         if (faulty.empty() && trace.size() + 1 >= min_steps) {
-            static const char* const kinds[] = {"open", "done", "error", "steer", "wake"};
+            static const char* const kinds[] = {"open", "done", "error", "steer", "wake", "crash"};
             // For its first 20 records from there the walk waits for the seed's own kind, then takes any.
-            const std::uint64_t tries = trace.size() + 1 < min_steps + 20 ? 1 : 5;
+            const std::uint64_t tries = trace.size() + 1 < min_steps + 20 ? 1 : 6;
             for (std::uint64_t k = 0; k < tries && commit_fault.empty(); ++k) {
-                const std::string kind = kinds[(seed0 + k) % 5];
+                const std::string kind = kinds[(seed0 + k) % 6];
                 const std::uint64_t now = clock * 1000ULL;
                 Status st = Status::ok();
                 if (kind == "open" && snap->open_turn == 0 && can_human_open && snap->queue.empty() &&
@@ -512,6 +525,9 @@ int main(int argc, char** argv) {
                 } else if (kind == "wake" && snap->wake_pending && snap->open_turn == 0) {
                     fs.fail_next_write(4);
                     st = mgr->send_automated_wake("s1", "wake-at-fault", now);
+                } else if (kind == "crash" && snap->durable_live) {
+                    fs.fail_next_write(4);
+                    st = mgr->handle_driver_crash("s1", "crash at the failed commit");
                 } else {
                     continue;
                 }
@@ -521,7 +537,8 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 commit_fault = kind;
-                TraceStep stop = emit_state("fail_stop");
+                // A crash is the one step whose memory change stands after its failed commit (the driver is gone).
+                TraceStep stop = emit_state(kind == "crash" ? "crash" : "fail_stop");
                 stop.via = kind;
                 trace.push_back(std::move(stop));
             }
