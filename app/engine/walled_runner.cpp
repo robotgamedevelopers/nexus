@@ -231,47 +231,57 @@ Status check_personal_and_core_floor(std::string_view clean_path,
         }
     }
 
-    if (!state_dir_clean.empty()) {
-        if (clean_path == state_dir_clean) {
+    auto check_server_tree = [&](const std::string& srv_root) -> Status {
+        if (srv_root.empty()) return Status{};
+        if (clean_path == srv_root) {
             return Status{Code::invalid, 0, "wall refused: server state_dir root cannot be granted"};
         }
-        static constexpr std::array<std::string_view, 6> kServerFloors = {
-            "/vault", "/store", "/audit", "/link", "/bus", "/harness",
+        static constexpr std::array<std::string_view, 7> kServerFloors = {
+            "/vault", "/store", "/audit", "/link", "/bus", "/harness", "/nexus-config",
         };
         for (std::string_view sf : kServerFloors) {
-            const std::string floor_dir = state_dir_clean + std::string(sf);
+            const std::string floor_dir = srv_root + std::string(sf);
             if (overlaps_either_way(clean_path, floor_dir)) {
                 return Status{Code::invalid, 0, "wall refused: server state floor cannot be granted"};
             }
         }
-        const std::string work_root = state_dir_clean + "/work";
+        const std::string work_root = srv_root + "/work";
         if (is_same_or_under(clean_path, work_root)) {
             const std::string own_work = work_root + "/" + std::string(seat_name);
             if (!is_same_or_under(clean_path, own_work)) {
                 return Status{Code::invalid, 0, "wall refused: cannot access another seat's work directory"};
             }
         }
-        const std::string ais_root = state_dir_clean + "/ais";
+        const std::string ais_root = srv_root + "/ais";
         if (is_same_or_under(clean_path, ais_root)) {
             const std::string own_ai = ais_root + "/" + std::string(seat_name);
             if (!is_same_or_under(clean_path, own_ai)) {
                 return Status{Code::invalid, 0, "wall refused: cannot access another seat's directory"};
             }
         }
-        const std::string accounts_root = state_dir_clean + "/accounts";
+        const std::string accounts_root = srv_root + "/accounts";
         if (is_same_or_under(clean_path, accounts_root)) {
             const std::string own_acc = accounts_root + "/" + std::string(seat_name);
             if (!is_same_or_under(clean_path, own_acc)) {
                 return Status{Code::invalid, 0, "wall refused: cannot access another seat's account directory"};
             }
         }
-        const std::string tmp_root = state_dir_clean + "/tmp";
+        const std::string tmp_root = srv_root + "/tmp";
         if (is_same_or_under(clean_path, tmp_root)) {
             const std::string own_tmp = tmp_root + "/" + std::string(seat_name);
             if (!is_same_or_under(clean_path, own_tmp)) {
                 return Status{Code::invalid, 0, "wall refused: cannot access shared or sibling tmp directory"};
             }
         }
+        return Status{};
+    };
+
+    if (!state_dir_clean.empty()) {
+        if (Status s = check_server_tree(state_dir_clean); !s.ok()) return s;
+        if (Status s = check_server_tree(state_dir_clean + "/server"); !s.ok()) return s;
+    }
+    for (const std::string& home : login_homes) {
+        if (Status s = check_server_tree(home + "/.nexus/server"); !s.ok()) return s;
     }
     return Status{};
 }
@@ -987,13 +997,15 @@ Status validate_pinned_helper_binary(const std::string& pinned_dir,
         return Status{Code::invalid, 0, "pinned helper refused: helper binary is not executable"};
     }
 #else
-    std::error_code ec;
-    const fs::file_status fst = fs::symlink_status(candidate, ec);
-    if (ec || fst.type() == fs::file_type::not_found) {
-        return Status{Code::not_found, 0, "pinned helper refused: helper binary not found in pinned directory"};
-    }
-    if (fs::is_symlink(fst) || !fs::is_regular_file(fst)) {
-        return Status{Code::invalid, 0, "pinned helper refused: helper must be a regular non-symlink file"};
+    {
+        std::error_code st_ec;
+        const fs::file_status fst = fs::symlink_status(candidate, st_ec);
+        if (st_ec || fst.type() == fs::file_type::not_found) {
+            return Status{Code::not_found, 0, "pinned helper refused: helper binary not found in pinned directory"};
+        }
+        if (fs::is_symlink(fst) || !fs::is_regular_file(fst)) {
+            return Status{Code::invalid, 0, "pinned helper refused: helper must be a regular non-symlink file"};
+        }
     }
 #endif
     std::error_code ec;
@@ -1101,6 +1113,12 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         }
         if (has_nul(sec_val.view_utf8())) {
             return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
+        }
+        const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
+        if (sec_val.size() < min_secret_len) {
+            return Status{Code::invalid, 0,
+                          "walled runner refused: injected secret shorter than redactor minimum length (" +
+                              std::to_string(min_secret_len) + " bytes)"};
         }
     }
 

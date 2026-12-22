@@ -1241,12 +1241,15 @@ RefusalStatus write_ssh_stand_ins(const std::string& dir) {
     if (!is_abs(dir) || !exists_dir(dir)) {
         return RefusalStatus{false, "bad_stand_ins", "ssh_stand_in_dir must be an existing absolute directory"};
     }
+#if defined(_WIN32)
+    (void)dir;
+    return RefusalStatus{true, {}, {}};
+#else
     static const char* const kTools[] = {"ssh", "scp", "sftp", "slogin", "ssh-add", "ssh-keygen", "ssh-agent",
                                          "ssh-keyscan"};
     for (const char* name : kTools) {
         const std::string path = trim_trailing_slashes(dir) + "/" + name;
         const std::string script = ssh_stand_in_script(name);
-#if !defined(_WIN32)
         const std::string tmp = path + ".tmp";
         const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0700);
         if (fd < 0) return RefusalStatus{false, "stand_in_io", "cannot write " + path};
@@ -1265,9 +1268,9 @@ RefusalStatus write_ssh_stand_ins(const std::string& dir) {
         if (::rename(tmp.c_str(), path.c_str()) != 0 || ::chmod(path.c_str(), 0700) != 0) {
             return RefusalStatus{false, "stand_in_io", "cannot finalize " + path};
         }
-#endif
     }
     return RefusalStatus{true, {}, {}};
+#endif
 }
 
 RefusalStatus wire_push_guard(const std::string& guard_dir, std::vector<std::string>& env,

@@ -964,6 +964,139 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
     }
 }
 
+void test_default_home_server_memory_layout_and_short_secrets() {
+    ScopedTempDir tmp;
+    const fs::path fake_home = tmp.path / "fake_home";
+    const fs::path state_dir = fake_home / ".nexus" / "server";
+    const fs::path account_home = state_dir / "harness" / "claude" / "claude-main";
+    const fs::path emma_mem = state_dir / "ais" / "emma" / "memory";
+    const fs::path rowan_mem = state_dir / "ais" / "rowan" / "memory";
+    const fs::path emma_work = fake_home / "work" / "emma";
+    const fs::path alt_state = tmp.path / "alt_state";
+    const fs::path alt_emma_mem = alt_state / "server" / "ais" / "emma" / "memory";
+    const fs::path alt_rowan_mem = alt_state / "server" / "ais" / "rowan" / "memory";
+
+    std::error_code ec;
+    fs::create_directories(account_home, ec);
+    fs::create_directories(emma_mem, ec);
+    fs::create_directories(rowan_mem, ec);
+    fs::create_directories(emma_work, ec);
+    fs::create_directories(fake_home / ".ssh", ec);
+    fs::create_directories(fake_home / ".nexus" / "core", ec);
+    fs::create_directories(alt_emma_mem, ec);
+    fs::create_directories(alt_rowan_mem, ec);
+
+    AsyncJobCoordinator coord(/*manual_executor=*/true);
+    FakeSeatWallBuilder wall_builder;
+    auto backend = std::make_shared<FakeProcessBackend>();
+
+    std::vector<std::string> configured_rw_roots = {
+        emma_work.string(), emma_mem.string(), alt_emma_mem.string(),
+    };
+
+    WalledRunnerConfig cfg;
+    cfg.state_dir = state_dir.string();
+    cfg.wall_builder = &wall_builder;
+    cfg.backend = backend;
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        if (caller != "emma") return std::nullopt;
+        WalledSeatConfig sc;
+        sc.seat_name = "emma";
+        sc.session_id = "sess-home";
+        sc.is_admin = false;
+        sc.account_home = account_home.string();
+        sc.rw_roots = configured_rw_roots;
+        return sc;
+    };
+
+    WalledProcessRunner runner(coord, cfg);
+    const auto conn = coord.open_connection(55);
+
+    // 1. Default HOME/.nexus/server/ais/emma/memory and <alt_state>/server/ais/emma/memory are ALLOWED
+    for (const fs::path& allowed_mem : {emma_mem, alt_emma_mem}) {
+        WalledRunRequest ok_req;
+        ok_req.caller_ai = "emma";
+        ok_req.conn = conn;
+        ok_req.mode = WalledRunMode::SeatWorkspace;
+        ok_req.argv = {"/bin/echo", "mem-ok"};
+        ok_req.working_directory = allowed_mem.string();
+        ok_req.narrow_rw_paths = {emma_work.string(), allowed_mem.string()};
+        std::optional<WalledRunResult> got;
+        CHECK_TRUE(runner.submit(std::move(ok_req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1 && got.has_value() && got->ok);
+    }
+
+    // 2a. Sibling AI memory under HOME/.nexus/server, ~/.ssh, ~/.nexus/core, and harness account_home are REFUSED
+    for (const fs::path& bad_dir : {rowan_mem, fake_home / ".ssh", fake_home / ".nexus" / "core", account_home}) {
+        configured_rw_roots = {emma_work.string(), emma_mem.string()};
+        WalledRunRequest bad_narrow;
+        bad_narrow.caller_ai = "emma";
+        bad_narrow.conn = conn;
+        bad_narrow.mode = WalledRunMode::SeatWorkspace;
+        bad_narrow.argv = {"/bin/echo", "nope"};
+        bad_narrow.working_directory = emma_work.string();
+        bad_narrow.narrow_rw_paths = {bad_dir.string()};
+        CHECK_TRUE(!runner.submit(std::move(bad_narrow), [](WalledRunResult) {}).ok());
+
+        configured_rw_roots = {emma_work.string(), bad_dir.string()};
+        WalledRunRequest bad_root;
+        bad_root.caller_ai = "emma";
+        bad_root.conn = conn;
+        bad_root.mode = WalledRunMode::SeatWorkspace;
+        bad_root.argv = {"/bin/echo", "nope"};
+        bad_root.working_directory = emma_work.string();
+        CHECK_TRUE(!runner.submit(std::move(bad_root), [](WalledRunResult) {}).ok());
+    }
+
+    // 2b. <alt_state>/server/ais/rowan/memory is REFUSED when state_dir == alt_state
+    {
+        WalledRunnerConfig alt_cfg = cfg;
+        alt_cfg.state_dir = alt_state.string();
+        WalledProcessRunner alt_runner(coord, alt_cfg);
+        configured_rw_roots = {emma_work.string(), alt_rowan_mem.string()};
+        WalledRunRequest bad_alt;
+        bad_alt.caller_ai = "emma";
+        bad_alt.conn = conn;
+        bad_alt.mode = WalledRunMode::SeatWorkspace;
+        bad_alt.argv = {"/bin/echo", "nope"};
+        bad_alt.working_directory = emma_work.string();
+        CHECK_TRUE(!alt_runner.submit(std::move(bad_alt), [](WalledRunResult) {}).ok());
+    }
+    configured_rw_roots = {emma_work.string(), emma_mem.string(), alt_emma_mem.string()};
+
+    // 3. Injected secrets shorter than RedactorConfig{}.min_secret_len (6 bytes) are REFUSED; >= 6 bytes SUCCEED & redact
+    const int calls_before = backend->execute_calls;
+    for (const char* short_sec : {"", "a", "abcd", "abcde"}) {
+        WalledRunRequest sreq;
+        sreq.caller_ai = "emma";
+        sreq.conn = conn;
+        sreq.mode = WalledRunMode::SeatWorkspace;
+        sreq.argv = {"/bin/echo", "short"};
+        sreq.working_directory = emma_work.string();
+        sreq.narrow_rw_paths = {emma_work.string()};
+        sreq.injected_secrets = {{"API_SECRET", vault::SecretBytes(std::string_view(short_sec))}};
+        CHECK_TRUE(!runner.submit(std::move(sreq), [](WalledRunResult) {}).ok());
+    }
+    CHECK_TRUE(backend->execute_calls == calls_before);
+
+    backend->next_script.chunks = {{WalledStreamKind::Stdout, "tok=abcdef6_ok\n"}};
+    WalledRunRequest ok6;
+    ok6.caller_ai = "emma";
+    ok6.conn = conn;
+    ok6.mode = WalledRunMode::SeatWorkspace;
+    ok6.argv = {"/bin/echo", "six"};
+    ok6.working_directory = emma_work.string();
+    ok6.narrow_rw_paths = {emma_work.string()};
+    ok6.injected_secrets = {{"SIX_BYTE_TOK", vault::SecretBytes(std::string_view("abcdef"))}};
+    std::optional<WalledRunResult> res6;
+    CHECK_TRUE(runner.submit(std::move(ok6), [&](WalledRunResult r) { res6 = std::move(r); }).ok());
+    CHECK_TRUE(coord.run_next_manual_work());
+    CHECK_TRUE(coord.drain_completions() == 1 && res6.has_value() && res6->ok);
+    CHECK_TRUE(res6->stdout_text.find("abcdef") == std::string::npos);
+    CHECK_TRUE(res6->stdout_text.find("<SIX_BYTE_TOK>") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -972,6 +1105,7 @@ int main() {
     test_bounded_output_capture_v1_markers();
     test_secrets_env_guard_and_split_chunk_redaction();
     test_timeouts_cancel_conn_close_stop_and_1024_cap();
+    test_default_home_server_memory_layout_and_short_secrets();
     std::printf("app_walled_runner_unit_test: ALL PASSED\n");
     return 0;
 }

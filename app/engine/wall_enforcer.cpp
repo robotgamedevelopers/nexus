@@ -458,6 +458,10 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
         return ts;
     }
 
+    // Keep pspec.login_home on account_home (else state_dir_) so policy.cpp's login_home/.nexus/server
+    // floor never blocks the default HOME/.nexus/server/ais/<AI>/memory layout.
+    pspec.login_home = !scfg.account_home.empty() ? scfg.account_home : state_dir_;
+
     std::string real_login_home;
     if (!core::platform::environment_value("HOME", real_login_home) ||
         real_login_home.empty() || !fs::path(real_login_home).is_absolute()) {
@@ -472,10 +476,6 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
         }
 #endif
     }
-    if (real_login_home.empty()) {
-        real_login_home = !scfg.account_home.empty() ? scfg.account_home : state_dir_;
-    }
-    pspec.login_home = real_login_home;
 
     // Never grant account_home root as a write root: grant project_dir (or narrowed write_dirs[0] / state_dir/work/<ai>).
     if (!wopts.write_dirs.empty()) {
@@ -511,21 +511,17 @@ Status PlatformWallEnforcer::build_driver_policy(const drivers::SessionConfig& s
     for (const std::string& d : scfg.keep_out) add_deny(d);
     for (const std::string& d : wopts.keep_out) add_deny(d);
 
-    if (!scfg.account_home.empty()) {
-        const std::string c_home = canonical_clean(scfg.account_home);
-        if (!c_home.empty() && c_home != "/") {
-            add_deny(c_home + "/.ssh");
-            add_deny(c_home + "/.nexus/core");
-            add_deny(c_home + "/.nexus/server");
-            add_deny(c_home + "/.config/nova-bus");
-            add_deny(c_home + "/.config/nova-secrets");
-        }
-    }
-    const std::string c_login = canonical_clean(real_login_home);
-    if (!c_login.empty() && c_login != "/") {
-        add_deny(c_login + "/.nexus/core");
-        add_deny(c_login + "/.nexus/server");
-    }
+    auto add_home_cred_and_core_denies = [&](const std::string& raw_home) {
+        if (raw_home.empty()) return;
+        const std::string h = canonical_clean(raw_home);
+        if (h.empty() || h == "/") return;
+        add_deny(h + "/.ssh");
+        add_deny(h + "/.config/nova-secrets");
+        add_deny(h + "/.config/nova-bus");
+        add_deny(h + "/.nexus/core");
+    };
+    add_home_cred_and_core_denies(scfg.account_home);
+    add_home_cred_and_core_denies(real_login_home);
     for (const char* floor_var : {"NEXUS_APP_ROOT", "NEXUS_CORE_HOME"}) {
         std::string fval;
         if (core::platform::environment_value(floor_var, fval) && !fval.empty() && fs::path(fval).is_absolute()) {

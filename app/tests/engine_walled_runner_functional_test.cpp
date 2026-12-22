@@ -7,6 +7,7 @@
 //  6. Mid-run `on_async_connection_closed(conn_id)` with a live walled child + grandchild: group killed (`ESRCH`),
 //     `0` replies delivered, and `has_active_async_work()` drains cleanly to `false`.
 #include "app/engine/engine.h"
+#include "app/engine/wall_enforcer.h"
 #include "app/engine/walled_runner.h"
 #include "core/platform/platform.h"
 
@@ -478,6 +479,126 @@ void run_functional_suite() {
     }
 
     eng.close();
+
+    // -------------------------------------------------------------------------
+    // 8. Default production HOME/.nexus/server/ais/<seat>/memory layout:
+    //    both PlatformWallEnforcer::wrap_driver AND WalledProcessRunner allow
+    //    read/write in HOME/.nexus/server/ais/emma/memory while denying
+    //    HOME/.ssh, HOME/.nexus/core, and HOME/.nexus/server/ais/rowan/memory.
+    // -------------------------------------------------------------------------
+    {
+        const fs::path fake_home = base / "prod_home";
+        const fs::path prod_state = fake_home / ".nexus" / "server";
+        const fs::path acct_home = prod_state / "harness" / "claude" / "claude-main";
+        const fs::path emma_mem = prod_state / "ais" / "emma" / "memory";
+        const fs::path rowan_mem = prod_state / "ais" / "rowan" / "memory";
+        const fs::path emma_proj = fake_home / "NexusWorkspaces" / "emma";
+        fs::create_directories(acct_home, ec);
+        fs::create_directories(emma_mem, ec);
+        fs::create_directories(rowan_mem, ec);
+        fs::create_directories(emma_proj, ec);
+        CHECK_F(::chmod(fake_home.c_str(), 0700) == 0);
+        CHECK_F(::chmod(prod_state.c_str(), 0700) == 0);
+
+        write_text_file(fake_home / ".ssh" / "id_ed25519", "SSH_KEY_SECRET\n");
+        write_text_file(fake_home / ".nexus" / "core" / "trusted_keys", "CORE_TRUST_SECRET\n");
+        write_text_file(rowan_mem / "MEMORY.md", "ROWAN_PRIVATE_MEM\n");
+        write_text_file(emma_mem / "MEMORY.md", "EMMA_MEM_INITIAL\n");
+
+        std::string prev_home;
+        const bool had_home = cp::environment_value("HOME", prev_home);
+        CHECK_F(::setenv("HOME", fake_home.c_str(), 1) == 0);
+        struct RestoreHome {
+            bool had;
+            std::string val;
+            ~RestoreHome() {
+                if (had) (void)::setenv("HOME", val.c_str(), 1);
+                else (void)::unsetenv("HOME");
+            }
+        } restore_home{had_home, prev_home};
+
+        std::string wall_bin;
+#if defined(__linux__)
+        const fs::path self_exe = fs::read_symlink("/proc/self/exe", ec);
+        if (!ec) {
+            const fs::path cand = self_exe.parent_path().parent_path() / "nexus-wall-exec";
+            if (fs::exists(cand, ec)) wall_bin = cand.string();
+        }
+#endif
+        engine::PlatformWallEnforcer enforcer(prod_state.string(), wall_bin);
+
+        // 8a. Verify wrap_driver succeeds on the default HOME/.nexus/server layout!
+        nexus::app::drivers::SessionConfig dcfg;
+        dcfg.session_id = "prod-sess-1";
+        dcfg.ai_name = "emma";
+        dcfg.account_home = acct_home.string();
+        dcfg.project_dir = emma_proj.string();
+        dcfg.memory_dir = emma_mem.string();
+        nexus::app::drivers::HarnessLaunchOptions lopts;
+        lopts.wall.admin = false;
+        std::vector<std::string> drv_argv = {"/bin/echo", "driver-ok"};
+        std::vector<int> drv_fds;
+        const auto drv_st = enforcer.wrap_driver(dcfg, lopts, drv_argv, drv_fds);
+        for (int fd : drv_fds) {
+            if (fd >= 3) ::close(fd);
+        }
+        CHECK_F(drv_st.is_ok());
+
+        // 8b. Verify WalledProcessRunner inside the real OS wall reads & writes emma_mem
+        //     and cannot read ~/.ssh, ~/.nexus/core, or sibling rowan_mem!
+        engine::AsyncJobCoordinator coord(/*manual_executor=*/false);
+        engine::WalledRunnerConfig wcfg;
+        wcfg.state_dir = prod_state.string();
+        wcfg.wall_builder = &enforcer;
+        wcfg.seat_lookup = [&](std::string_view caller, engine::AsyncConnectionTag)
+            -> std::optional<engine::WalledSeatConfig> {
+            if (caller != "emma") return std::nullopt;
+            engine::WalledSeatConfig sc;
+            sc.seat_name = "emma";
+            sc.session_id = "prod-sess-1";
+            sc.is_admin = false;
+            sc.account_home = acct_home.string();
+            sc.rw_roots = {emma_proj.string(), emma_mem.string()};
+            return sc;
+        };
+        engine::WalledProcessRunner wrunner(coord, wcfg);
+        const auto pconn = coord.open_connection(88);
+
+        const fs::path written_note = emma_mem / "note.md";
+        engine::WalledRunRequest mreq;
+        mreq.caller_ai = "emma";
+        mreq.conn = pconn;
+        mreq.mode = engine::WalledRunMode::SeatWorkspace;
+        mreq.working_directory = emma_proj.string();
+        mreq.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+        mreq.timeout_ms = 10000;
+        mreq.argv = {
+            "/bin/sh", "-c",
+            "cat \"$1\" && printf 'UPDATED_NOTE\\n' > \"$2\" && "
+            "if cat \"$3\" >/dev/null 2>&1; then echo LEAK_SSH; exit 21; fi && "
+            "if cat \"$4\" >/dev/null 2>&1; then echo LEAK_CORE; exit 22; fi && "
+            "if cat \"$5\" >/dev/null 2>&1; then echo LEAK_ROWAN; exit 23; fi",
+            "_",
+            (emma_mem / "MEMORY.md").string(),
+            written_note.string(),
+            (fake_home / ".ssh" / "id_ed25519").string(),
+            (fake_home / ".nexus" / "core" / "trusted_keys").string(),
+            (rowan_mem / "MEMORY.md").string(),
+        };
+        std::optional<engine::WalledRunResult> mres;
+        CHECK_F(wrunner.submit(std::move(mreq), [&](engine::WalledRunResult r) { mres = std::move(r); }).ok());
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!mres.has_value() && std::chrono::steady_clock::now() < deadline) {
+            (void)coord.drain_completions();
+            if (!mres.has_value()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        coord.shutdown();
+        CHECK_F(mres.has_value() && mres->ok && mres->exit_code == 0);
+        CHECK_F(mres->stdout_text == "EMMA_MEM_INITIAL\n");
+        std::ifstream ifs(written_note);
+        std::string note_body((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        CHECK_F(note_body == "UPDATED_NOTE\n");
+    }
 }
 
 #endif  // !defined(_WIN32)
