@@ -192,8 +192,12 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine.cpp
         engine/bus_wake_sink.h
         engine/bus_wake_sink.cpp
+        engine/channel_lines.h
+        engine/line_buffer.h
         engine/composer_checkpoint.h
         engine/roster_selection.h
+        engine/roster_settings.h
+        engine/roster_settings.cpp
         engine/session_facts.h
         engine/session_facts.cpp
         engine/ui_layer_store.h
@@ -626,6 +630,34 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        # The link's line channels: the limit a line may reach, a longer line answered with -32600 and passed over, and
+        # the channel kept open for the next. A link::Session pair joined in memory with a clock the test advances: no
+        # socket, no real time.
+        add_executable(app_engine_channel_lines_test tests/engine_channel_lines_test.cpp)
+        target_link_libraries(app_engine_channel_lines_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_channel_lines_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_channel_lines_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_channel_lines_test COMMAND app_engine_channel_lines_test)
+        set_tests_properties(app_engine_channel_lines_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        # The line buffer itself: v1.0.80's 1 MiB line one byte under, at and over, every chunking at a limit of 3, a
+        # peer with no newline, and the -32600 answer with the id v1 reads from the head.
+        add_executable(engine_line_buffer_test engine/line_buffer_test.cpp)
+        target_link_libraries(engine_line_buffer_test PRIVATE nexus_app_engine)
+        target_compile_options(engine_line_buffer_test PRIVATE ${app_warnings})
+        add_test(NAME engine_line_buffer_test COMMAND engine_line_buffer_test)
+        set_tests_properties(engine_line_buffer_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+        add_executable(app_engine_line_buffer_walk tests/engine_line_buffer_walk.cpp)
+        target_link_libraries(app_engine_line_buffer_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_line_buffer_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_line_buffer_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_line_buffer_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -722,7 +754,7 @@ if(NEXUS_UNIFIED_ENGINE)
         set_tests_properties(app_engine_no_loop_spawn_or_sleep_stale PROPERTIES LABELS unit TIMEOUT 30
             PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:STALE")
 
-        option(NEXUS_ENGINE_MODELS "Run EngineGrant and EngineAsyncJobs TLC models, witnesses, and trace walks" OFF)
+        option(NEXUS_ENGINE_MODELS "Run EngineGrant, EngineAsyncJobs and EngineLineBuffer TLC models, witnesses, and trace walks" OFF)
         if(NEXUS_ENGINE_MODELS)
             if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
                 message(FATAL_ERROR "NEXUS_ENGINE_MODELS is ON but TLA2TOOLS_JAR is not set")
@@ -773,6 +805,20 @@ if(NEXUS_UNIFIED_ENGINE)
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
 
+            engine_tlc(app_engine_tlc_line_buffer EngineLineBuffer EngineLineBuffer.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_unbounded EngineLineBuffer witnesses/WEngineLineUnbounded.cfg
+                       invariant PROPERTY BufferBounded NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_tail EngineLineBuffer witnesses/WEngineLineTail.cfg
+                       invariant PROPERTY EventPerNewline NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_off_by_one EngineLineBuffer witnesses/WEngineLineOffByOne.cfg
+                       invariant PROPERTY LongLinesRefused NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_close EngineLineBuffer witnesses/WEngineLineClose.cfg
+                       invariant PROPERTY EventPerNewline NODEADLOCK)
+            engine_tlc(app_engine_tlc_line_buffer_trace EngineLineBufferTrace EngineLineBufferTrace.cfg pass
+                       WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64)
+            engine_tlc(app_engine_tlc_line_buffer_trace_bad EngineLineBufferTrace EngineLineBufferTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_engine_line_buffer_walk DATA EngineLineBufferTraceData SEED 1 STEPS 64 FAULTY count)
             engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
                        invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)
@@ -801,6 +847,36 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_wall_test COMMAND app_engine_wall_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_wall_test)
         set_tests_properties(app_engine_wall_test PROPERTIES LABELS functional TIMEOUT 60)
+        # Row 1.16 part 1: the roster's per-AI settings (app/engine/roster_settings.h), unit and through the start path.
+        add_executable(app_engine_roster_settings_unit_test tests/engine_roster_settings_unit_test.cpp)
+        target_link_libraries(app_engine_roster_settings_unit_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_roster_settings_unit_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_unit_test)
+        add_test(NAME app_engine_roster_settings_unit_test COMMAND app_engine_roster_settings_unit_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_unit_test)
+        set_tests_properties(app_engine_roster_settings_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_roster_settings_test tests/engine_roster_settings_test.cpp)
+        target_link_libraries(app_engine_roster_settings_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_roster_settings_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_roster_settings_test PRIVATE ${app_warnings})
+        # Each mode in its own working directory: the scratch state, homes and old homes are made there, never in
+        # the login's temporary directories (where v1 refuses an old home).
+        foreach(roster_mode IN ITEMS settings acp_model keep_out_wall)
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_${roster_mode}_test)
+        endforeach()
+        add_test(NAME app_engine_roster_settings_test COMMAND app_engine_roster_settings_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_settings_test)
+        set_tests_properties(app_engine_roster_settings_test PROPERTIES LABELS functional TIMEOUT 60)
+        # The open part of the row, pinned exactly (Grok and Antigravity not given the session's model, after row 2.3).
+        add_test(NAME app_engine_roster_acp_model_test COMMAND app_engine_roster_settings_test acp-model
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_acp_model_test)
+        set_tests_properties(app_engine_roster_acp_model_test PROPERTIES LABELS functional TIMEOUT 60)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME app_engine_roster_keep_out_wall_test COMMAND app_engine_roster_settings_test real-wall
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_roster_keep_out_wall_test)
+            set_tests_properties(app_engine_roster_keep_out_wall_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_per_record_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")

@@ -199,13 +199,22 @@ int main() {
         CHECK(meng.open(false).ok());
         const auto lr = meng.starlark().load_modules({nexus::starlark::ModuleSource{
             "test_clock.star",
-            "def now():\n    return host_clock_now()\n"}});
+            "def now():\n    return host_clock_now()\ndef jnow():\n    return jobs_now_ms()\n"}});
         CHECK(lr.ok);
         const auto m1 = meng.starlark().call("test_clock.star", "now", "[]");
         CHECK(m1.ok && std::stoull(m1.result_json) == 1800000001000ULL);
         mc.advance(5000ULL);
         const auto m2 = meng.starlark().call("test_clock.star", "now", "[]");
         CHECK(m2.ok && std::stoull(m2.result_json) == 1800000006000ULL);
+        // Audit 06 L1 (game M1): jobs_now_ms is the whole Unix time in ms, never wrapped (it was taken modulo
+        // 1e9, every 11.6 days, and cut to 32 bits), so a lease reckoned across the wrap stays right.
+        const auto j1 = meng.starlark().call("test_clock.star", "jnow", "[]");
+        CHECK(j1.ok && j1.result_json == "1800000006000");
+        mc.set(1800999999999ULL);
+        const auto j2 = meng.starlark().call("test_clock.star", "jnow", "[]");
+        mc.advance(2ULL);
+        const auto j3 = meng.starlark().call("test_clock.star", "jnow", "[]");
+        CHECK(j2.ok && j3.ok && j2.result_json == "1800999999999" && j3.result_json == "1801000000001");
         meng.close();
         std::filesystem::remove_all(tmp2, ec);
     }

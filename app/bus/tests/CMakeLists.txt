@@ -4,6 +4,13 @@ target_compile_options(app_bus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_test COMMAND app_bus_test)
 set_tests_properties(app_bus_test PROPERTIES LABELS unit)
 
+# Swap row 3.1: a message is found by its id with one record read (a counting backend, 100,000 messages kept).
+add_executable(app_bus_find_by_id_test find_by_id_test.cpp)
+target_link_libraries(app_bus_find_by_id_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_find_by_id_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_find_by_id_test COMMAND app_bus_find_by_id_test)
+set_tests_properties(app_bus_find_by_id_test PROPERTIES LABELS unit TIMEOUT 120)
+
 # Swap row 3.1: an idle bus writes nothing (store writes counted across 1,000 idle ticks, time an argument).
 add_executable(app_bus_idle_writes_test idle_writes_test.cpp)
 target_link_libraries(app_bus_idle_writes_test PRIVATE nexus_app_bus)
@@ -25,6 +32,20 @@ endif()
 target_compile_options(app_bus_fuzz_corpus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_fuzz_corpus_test COMMAND app_bus_fuzz_corpus_test)
 set_tests_properties(app_bus_fuzz_corpus_test PROPERTIES LABELS check TIMEOUT 30)
+# Fable H17: the linear scan_prefix and scan_pem_keys find exactly what the old quadratic ones did, on seeded
+# adversarial texts (unit: fixed seed, no clock).
+add_executable(app_bus_scanner_diff_test scanner_diff_test.cpp)
+target_link_libraries(app_bus_scanner_diff_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_scanner_diff_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_scanner_diff_test COMMAND app_bus_scanner_diff_test)
+set_tests_properties(app_bus_scanner_diff_test PROPERTIES LABELS unit TIMEOUT 60)
+# Fable H17: the secret scan of a 1 MiB body built to defeat it ends in its length, not its square. The ctest
+# TIMEOUT is the bound (before the fix each flood took minutes), so it is functional.
+add_executable(app_bus_scanner_flood_test scanner_flood_test.cpp)
+target_link_libraries(app_bus_scanner_flood_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_scanner_flood_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_scanner_flood_test COMMAND app_bus_scanner_flood_test)
+set_tests_properties(app_bus_scanner_flood_test PROPERTIES LABELS functional TIMEOUT 60)
 if(MSVC)
     target_compile_definitions(app_bus_test PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_definitions(app_bus_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
