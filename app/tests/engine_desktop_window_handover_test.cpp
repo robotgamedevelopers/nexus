@@ -96,6 +96,9 @@ public:
         enter.kind = ci::InputKind::key_down;
         enter.key_sym = 13;
         window_.route_input(enter);
+        // The window sends a command only once its composer checkpoint holds it, written on its own thread.
+        // Wait for that write (a bounded flush) rather than hoping eight fast pump rounds outlast it.
+        require(window_.flush_composer_checkpoint().ok(), "composer checkpoint holds the submitted command");
         pump();
         require(shell.draft_for_session(t.session_id).text.empty(), "accepted command cleared draft after handover");
     }
