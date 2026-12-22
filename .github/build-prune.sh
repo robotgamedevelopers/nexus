@@ -29,7 +29,9 @@
 # build-prune.sh --selftest: planted directories, pruned in the foreground (only the self-test can ask for that):
 # stale, legacy, read-only, cut-off and spaced names go; the current, fresh, main-style (old directory, fresh marker
 # files) and old cargo targets of fresh builds stay; a symbolic link and what it points to stay; a huge or malformed
-# NEXUS_BUILD_KEEP_DAYS falls back to 2; a longer keep keeps them; a name that is not plain is refused.
+# NEXUS_BUILD_KEEP_DAYS falls back to 2; a longer keep keeps them; a tree that will not go is skipped and the trees after
+# it removed; a pid file naming a live process that is not a remover is ignored, one naming a remover respected; a name
+# that is not plain is refused.
 set -euo pipefail
 FOREGROUND=0
 
@@ -45,23 +47,28 @@ fresh() {
 }
 
 remove_all() {  # removes every <root>/.pruned.* until none is left; a read-only file inside needs chmod first
-  local root=$1 d any
+  local root=$1 d gone
   while :; do
-    any=0
+    gone=0
     for d in "$root"/.pruned.*; do
       [ -d "$d" ] && [ ! -L "$d" ] || continue
-      any=1
       rm -rf "$d" 2>/dev/null || { chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d" 2>/dev/null || true; }
-      # Still there after both: leave it to a later run rather than loop on it.
-      [ ! -e "$d" ] || return 0
+      # A tree that will not go (an immutable file, another login's files) is skipped, never a stop for the rest.
+      [ -e "$d" ] || gone=1
     done
-    [ "$any" = 1 ] || return 0
+    # Another pass only when this one removed something (a job may have renamed more meanwhile).
+    [ "$gone" = 1 ] || return 0
   done
+}
+
+# is_remover <pid>: a live process that is a remover of this script (a stale pid file can name a reused pid).
+is_remover() {
+  kill -0 "$1" 2>/dev/null && grep -q 'build-prune.sh --remove' <<< "$(ps -o command= -p "$1" 2>/dev/null)"
 }
 
 remover() {  # the background remover: one per root
   local root=$1 pidf="$1/.pruned.pid" pid
-  if [ -f "$pidf" ] && read -r pid < "$pidf" 2>/dev/null && [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+  if [ -f "$pidf" ] && read -r pid < "$pidf" 2>/dev/null && [[ "$pid" =~ ^[0-9]+$ ]] && is_remover "$pid"; then
     return 0
   fi
   echo "$$" > "$pidf"
@@ -102,7 +109,7 @@ prune() {
       remove_all "$root"
     else
       local pre=(nice -n 19)
-      command -v ionice >/dev/null 2>&1 && pre+=(ionice -c3)
+      command -v ionice >/dev/null 2>&1 && pre+=(ionice -c3 -t)
       ( trap '' HUP; RUNNER_TRACKING_ID='' nohup "${pre[@]}" bash "$0" --remove "$root" </dev/null >/dev/null 2>&1 & )
     fi
   fi
@@ -149,10 +156,27 @@ selftest() {
   # A longer keep keeps them: nothing here is over 9 days unused.
   plant; run 9 current
   check "NEXUS_BUILD_KEEP_DAYS=9" "cargo-target-current|cargo-target-fresh|cargo-target-mainstyle|cargo-target-orphan|cargo-target-stale|current|fresh|legacy|link|mainstyle|old name|readonly|stale|"
+  # One tree that will not go (rm stubbed to fail on it) never stops the removal of the trees after it.
+  chmod -R u+w "$root"; rm -rf "$root"; mkdir -p "$root/.pruned.a-stuck/x" "$root/.pruned.b-ok/x"
+  ( rm() { case "$*" in *a-stuck*) return 1 ;; *) command rm "$@" ;; esac; }; remove_all "$root" ) 2>> "$scratch/err"
+  left=$(listing); [ "$left" = ".pruned.a-stuck|" ] || { echo "build-prune selftest: with a stuck tree first, left '$left'" >&2; bad=1; }
+  command rm -rf "$root/.pruned.a-stuck"
+  # A pid file naming a live process that is not a remover (a reused pid) does not stop removal; one naming a live
+  # remover does.
+  mkdir -p "$root/.pruned.c/x"; sleep 60 & local other=$!
+  echo "$other" > "$root/.pruned.pid"
+  ( remover "$root" ) 2>> "$scratch/err"
+  left=$(listing); [ "$left" = "" ] || { echo "build-prune selftest: a pid file naming a non-remover left '$left'" >&2; bad=1; }
+  kill "$other" 2>/dev/null || true; wait "$other" 2>/dev/null || true
+  mkdir -p "$root/.pruned.d/x"; bash -c 'exec -a "bash build-prune.sh --remove x" sleep 60' & other=$!
+  sleep 0.3; echo "$other" > "$root/.pruned.pid"
+  ( remover "$root" ) 2>> "$scratch/err"
+  left=$(listing); [ "$left" = ".pruned.d|.pruned.pid|" ] || { echo "build-prune selftest: a live remover's pid file left '$left', want the tree kept for it" >&2; bad=1; }
+  kill "$other" 2>/dev/null || true; wait "$other" 2>/dev/null || true
   # The planted refusal: a name that is not a plain directory name is refused.
   if run 2 ../escape; then echo "build-prune selftest: the name ../escape was accepted" >&2; bad=1; fi
   [ "$bad" = 0 ] || exit 1
-  echo "build-prune: stale, legacy, read-only, spaced, orphan-target and cut-off directories pruned; current, fresh, main-style and fresh builds' old targets kept; a link and its target kept; huge or malformed keeps fall back to 2; a longer keep kept them; ../escape refused"
+  echo "build-prune: stale, legacy, read-only, spaced, orphan-target and cut-off directories pruned; current, fresh, main-style and fresh builds' old targets kept; a link and its target kept; huge or malformed keeps fall back to 2; a longer keep kept them; a stuck tree skipped, not a stop; a reused pid ignored, a live remover respected; ../escape refused"
 }
 
 case "${1:-}" in
