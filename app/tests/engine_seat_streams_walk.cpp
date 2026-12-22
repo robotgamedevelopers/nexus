@@ -210,7 +210,9 @@ int main(int argc, char** argv) {
             const std::size_t i = index_of(c);
             const engine::SeatStream& s = streams.at(i);
             if (!p.shut && p.written < kMaxWrites && p.inq.size() < kKernel) choices.push_back({0, c, 8});
-            if (!p.shut && p.written >= 45) choices.push_back({1, c, 2});
+            // Each peer ends its stream after its own number of bytes; one with calls open is likelier to then.
+            static const int kShutAfter[kConns] = {45, 8, 25};
+            if (!p.shut && p.written >= kShutAfter[c]) choices.push_back({1, c, p.calls > 0 ? 8u : 2u});
             if (p.reads && p.outk > 0) choices.push_back({2, c, 3});
             const bool can_flush = s.err == engine::SeatStream::Closed::no && s.pending_tx() > 0 && p.outk < kKernel;
             if (can_flush) choices.push_back({3, c, 4});
