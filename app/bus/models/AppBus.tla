@@ -24,14 +24,14 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs, FinishFaults
+CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, MaxAsides, Mode, Tabs, FinishFaults
 
-Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop",
+Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop", "skipnotice",
           "finishforget", "postbeforefiles", "uncertainasrefused", "probebyliveness"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
-ASSUME MaxMsgs \in Nat /\ MaxCrashes \in Nat
+ASSUME MaxMsgs \in Nat /\ MaxCrashes \in Nat /\ MaxAsides \in Nat
 \* FinishFaults: a delivery's finish commit may be refused (row 3.8). AppBusFinish.cfg checks it with one tab, which
 \* no finish step touches, so the check keeps inside its time cap; AppBus.cfg checks everything else with two tabs.
 ASSUME FinishFaults \in BOOLEAN
@@ -39,7 +39,7 @@ ASSUME FinishFaults \in BOOLEAN
 ASSUME Tabs \cap Sessions = {}
 
 Duties == {"on", "available", "off"}
-MsgStates == {"unused", "queued", "held", "pending", "delivered", "wake_failed", "unknown", "lost"}
+MsgStates == {"unused", "queued", "held", "pending", "delivered", "wake_failed", "unknown", "lost", "set_aside"}
 
 VARIABLES
     duty,                   \* [AIs -> Duties]
@@ -60,6 +60,12 @@ VARIABLES
     closed,                 \* ghost SUBSET Tabs: closed and not since explicitly restored
     legacyBlob,             \* BOOLEAN: TRUE while legacy single-blob bus_state has not been migrated
     lostOnMigrate,          \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
+    \* Set aside (row 3.5): a message record this build cannot read (damaged, or written by a newer build) is
+    \* moved, bytes untouched, into bus.quarantine by a commit, and the person is told (BusEngine::settle_set_aside,
+    \* the durable owed marks in bus.aside_owed, which Crash keeps; the engine's announce_bus_set_aside).
+    asideFrom,              \* [1..MaxMsgs -> MsgStates]: the stage its stored record holds while set aside
+    asideOwed,              \* SUBSET 1..MaxMsgs: moved by a commit, the person not yet told
+    asideNotice,            \* SUBSET 1..MaxMsgs: set aside, and the person told
     unrecorded,             \* SUBSET 1..MaxMsgs: taken, answered by the driver, finish not committed
                             \* (BusEngine::unrecorded_finishes_, memory only)
     noteFiles,              \* [BoardNotes -> BOOLEAN]: the note's files are stored under its id
@@ -71,7 +77,9 @@ VARIABLES
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed, legacyBlob, lostOnMigrate, unrecorded, noteFiles, driverHas, sendLog, stopped>>
+          archived, closed, legacyBlob, lostOnMigrate, asideFrom, asideOwed, asideNotice, unrecorded, noteFiles,
+          driverHas, sendLog, stopped>>
+asideVars == <<asideFrom, asideOwed, asideNotice>>
 \* sendLog rides in both groups: only the failed sends, MigrateLegacy and Crash name it apart. stopped is Next's.
 tabVars == <<archived, closed, legacyBlob, lostOnMigrate, sendLog>>
 migVars == <<legacyBlob, lostOnMigrate, sendLog>>
@@ -95,6 +103,9 @@ TypeOK ==
     /\ closed \subseteq Tabs
     /\ legacyBlob \in BOOLEAN
     /\ lostOnMigrate \in BOOLEAN
+    /\ asideFrom \in [1..MaxMsgs -> MsgStates]
+    /\ asideOwed \subseteq 1..MaxMsgs
+    /\ asideNotice \subseteq 1..MaxMsgs
     /\ unrecorded \subseteq 1..MaxMsgs
     /\ noteFiles \in [BoardNotes -> BOOLEAN]
     /\ driverHas \subseteq 1..MaxMsgs
@@ -120,6 +131,9 @@ Init ==
     /\ closed = {}
     /\ legacyBlob = TRUE
     /\ lostOnMigrate = FALSE
+    /\ asideFrom = [m \in 1..MaxMsgs |-> "unused"]
+    /\ asideOwed = {}
+    /\ asideNotice = {}
     /\ unrecorded = {}
     /\ noteFiles = [n \in BoardNotes |-> FALSE]
     /\ driverHas = {}
@@ -137,7 +151,7 @@ SendClean(s) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
-                 midTurnDeliveredAvail, deliveredWhileOff>>
+                 midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 SendSecret(s) ==
     /\ Mode = "secretmessage"
@@ -150,7 +164,7 @@ SendSecret(s) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
-                 midTurnDeliveredAvail, deliveredWhileOff>>
+                 midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* A send's commit failed for good (store Failed: the log was cut back, nothing landed): the sender is told refused
 \* (store_failed) and the engine fails stop. Bounded by MaxMsgs failed sends, and only while a restart is left.
@@ -161,7 +175,7 @@ SendRefused(s) ==
     /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* The send's commit reached the store's synced log and its final directory sync failed (store Uncertain): the
 \* message is durable, but the sender is not told Ok. It is told the outcome is uncertain, with the id the message
@@ -183,7 +197,7 @@ SendUncertain(s) ==
     /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgTurns, schedCount, boardOpen, boardChecked, boardTakers,
-                 midTurnDeliveredAvail, deliveredWhileOff>>
+                 midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* The take commit (dispatch_session's first mutate). The code's take guard: nothing new is taken for a session
 \* while a batch of it is taken and not finished ("Keep each session's next batch behind its unconfirmed batch").
@@ -206,7 +220,7 @@ DispatchSet(s, M) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<unrecorded, noteFiles>>
     /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers>>
+                 boardChecked, boardTakers, asideVars>>
 
 \* msgTurns counts every time a driver is given the message (capped at 2 to stay finite): a duplicate turn of one
 \* message is a give after an earlier one, and OneTurnPerMessage refuses it.
@@ -232,7 +246,7 @@ DeliverSet(M) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<unrecorded, noteFiles>>
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* The driver takes the turn and the finish commit is refused: the store still says "pending". The bus keeps the
 \* driver's answer in memory (unrecorded). Mode "finishforget" is the reversed witness, the code before row 3.8: the
@@ -250,7 +264,7 @@ FinishFailsSet(M) ==
     /\ UNCHANGED noteFiles
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* The kept answer is committed (record_unrecorded_finish_locked, before the tab's next take, driver exit or
 \* restart recovery): delivered, and the driver is not given it again.
@@ -263,7 +277,7 @@ RecordFinishSet(M) ==
     /\ UNCHANGED <<noteFiles, driverHas>>
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* The driver could not start (FailedStart): it never took this attempt.
 WakeFailSet(M) ==
@@ -277,7 +291,7 @@ WakeFailSet(M) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* A probe never decides an attempt whose answer the bus keeps (reconcile_state_locked skips it). Negative: the
 \* driver's record does not hold this attempt (EngineBusWakeSink::probe_attempt, ConfirmedNotAccepted).
@@ -291,7 +305,7 @@ ReconcileNegSet(M) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* Positive: the driver's record holds this attempt (ConfirmedAccepted), so it is delivered and never given again.
 \* After a restart this is how a kept answer the restart lost is decided.
@@ -305,7 +319,7 @@ ReconcilePosSet(M) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 MarkUnknownSet(M) ==
     /\ M # {}
@@ -316,7 +330,7 @@ MarkUnknownSet(M) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 Dispatch(m) == DispatchSet(msgTo[m], {m})
 DeliverPending(m) == DeliverSet({m})
@@ -338,7 +352,7 @@ SetDuty(a, d) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 HumanPrompt(s) ==
     /\ ~turn[s]
@@ -346,7 +360,7 @@ HumanPrompt(s) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 EndTurn(s) ==
     /\ turn[s]
@@ -354,7 +368,7 @@ EndTurn(s) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 Schedule(a, k) ==
     /\ IF schedCount[a, k] = 0
@@ -365,7 +379,7 @@ Schedule(a, k) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 CancelScheduled(a, k) ==
     /\ schedCount[a, k] > 0
@@ -373,7 +387,7 @@ CancelScheduled(a, k) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* BusBoardHost::post: the note and its files commit in one store transaction (a refused commit changes nothing).
 \* Mode "postbeforefiles" is the reversed witness, the code before row 3.8: the note commits first and its files
@@ -387,7 +401,7 @@ BoardPost(n) ==
     /\ UNCHANGED <<unrecorded, driverHas>>
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
-                 boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 MoveFiles(n) ==
     /\ Mode = "postbeforefiles"
@@ -397,7 +411,7 @@ MoveFiles(n) ==
     /\ UNCHANGED <<unrecorded, driverHas>>
     /\ UNCHANGED tabVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 BoardCheck(a, n) ==
     /\ Mode = "doubletake"
@@ -407,7 +421,7 @@ BoardCheck(a, n) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
-                 boardOpen, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardOpen, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 BoardTake(a, n) ==
     /\ IF Mode = "doubletake"
@@ -421,7 +435,7 @@ BoardTake(a, n) ==
     /\ UNCHANGED tabVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
-                 boardChecked, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* A restart loses the kept answers (memory, unrecorded); the driver's record (driverHas) is durable. Each message
 \* still taken is then decided by the probe from that record (row 3.8, BUS-1 restart half), so a crash with a kept
@@ -440,7 +454,7 @@ Crash ==
     /\ UNCHANGED <<archived, closed, legacyBlob, lostOnMigrate>>
     /\ UNCHANGED <<noteFiles, driverHas>>
     /\ UNCHANGED <<duty, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* BusEngine::archive_session, what closing a tab does: the closed session is archived (a repeat close is a
 \* no-op) and no other session's archived flag moves. Mode "closerestores" is v1's shape, reversed: the close
@@ -452,7 +466,7 @@ CloseTab(t) ==
     /\ UNCHANGED migVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* The one way back: an explicit, named restore. BusEngine has none (load_session was removed); a restore
 \* added later must be its own call, never reached from a close.
@@ -463,7 +477,7 @@ Restore(t) ==
     /\ UNCHANGED migVars
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 \* One-time atomic migration from legacy single-blob bus_state to per-record keyed storage.
 \* Mode "migratedrop" is the reversed witness: migration drops an existing message.
@@ -478,14 +492,60 @@ MigrateLegacy ==
     /\ UNCHANGED <<archived, closed, sendLog>>
     /\ UNCHANGED afterVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
-                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff, asideVars>>
 
 Stutter == UNCHANGED vars
+
+\* A sent message's record becomes unreadable to this build (disk damage, or a newer build wrote it): the load
+\* sets it aside and the commit after it moves it into bus.quarantine, bytes untouched. It leaves delivery from
+\* whatever stage it was in and keeps that stage in its bytes; the move is owed a notice to the person. Bounded
+\* by MaxAsides, as Crash is by MaxCrashes: at most that many messages set aside at once (a bound with no history,
+\* so a set-aside and its revival bring the state back rather than doubling the state space).
+SetAside(m) ==
+    /\ Cardinality({k \in 1..MaxMsgs : msgState[k] = "set_aside"}) < MaxAsides
+    /\ ~legacyBlob
+    /\ m <= msgCount
+    /\ msgState[m] \notin {"unused", "lost", "set_aside"}
+    /\ msgState' = [msgState EXCEPT ![m] = "set_aside"]
+    /\ asideFrom' = [asideFrom EXCEPT ![m] = msgState[m]]
+    /\ asideOwed' = asideOwed \cup {m}
+    /\ UNCHANGED asideNotice
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount,
+                   boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+\* The engine tells the person, once, of every move owed a notice (announce_bus_set_aside). Mode "skipnotice" is
+\* its reversed witness: the moves are taken and no one is told.
+NoticeAside ==
+    /\ asideOwed # {}
+    /\ asideNotice' = IF Mode = "skipnotice" THEN asideNotice ELSE asideNotice \cup asideOwed
+    /\ asideOwed' = {}
+    /\ UNCHANGED asideFrom
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount,
+                   boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+\* A build that can read the record restores it at load (decode_keyed_snapshot) and the next commit drops its
+\* quarantine copy: it comes back in the stage its stored record holds, the stage it had when it was set aside.
+Revive(m) ==
+    /\ msgState[m] = "set_aside"
+    /\ msgState' = [msgState EXCEPT ![m] = asideFrom[m]]
+    /\ asideFrom' = [asideFrom EXCEPT ![m] = "unused"]
+    /\ asideOwed' = asideOwed \ {m}
+    /\ asideNotice' = asideNotice \ {m}
+    /\ UNCHANGED tabVars
+    /\ UNCHANGED afterVars
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount,
+                   boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 Live ==
     \/ \E s \in Sessions : SendClean(s) \/ SendSecret(s) \/ HumanPrompt(s) \/ EndTurn(s)
     \/ \E m \in 1..MaxMsgs : Dispatch(m) \/ DeliverPending(m) \/ WakeFail(m) \/ ReconcileNegative(m) \/ MarkUnknown(m)
                               \/ FinishFails(m) \/ RecordFinish(m) \/ ReconcilePositive(m)
+    \/ \E m \in 1..MaxMsgs : SetAside(m) \/ Revive(m)
+    \/ NoticeAside
     \/ \E a \in AIs, d \in Duties : SetDuty(a, d)
     \/ \E a \in AIs, k \in Keys : Schedule(a, k) \/ CancelScheduled(a, k)
     \/ \E n \in BoardNotes : BoardPost(n) \/ MoveFiles(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)
@@ -504,6 +564,13 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 NeverSilentlyLost == \A m \in 1..MaxMsgs : (m <= msgCount) => msgState[m] # "lost"
+\* A set-aside message is never lost: it is a sent message, and the stage its kept record holds is one Revive can
+\* bring it back to.
+SetAsideKept == \A m \in 1..MaxMsgs : msgState[m] = "set_aside" =>
+    /\ m <= msgCount
+    /\ asideFrom[m] \notin {"unused", "lost", "set_aside"}
+\* And always noticed: the person has been told of it, or the notice is still owed (never dropped untold).
+SetAsideNoticed == \A m \in 1..MaxMsgs : msgState[m] = "set_aside" => m \in asideOwed \cup asideNotice
 OneTaker == \A n \in BoardNotes : Cardinality(boardTakers[n]) <= 1
 AvailableNoMidTurn == ~midTurnDeliveredAvail
 NoneWhileOff == ~deliveredWhileOff
