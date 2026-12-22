@@ -6,6 +6,9 @@ allVars == <<cursor, vars>>
 
 Step(r) ==
     CASE r.op = "send_clean"    -> SendClean(r.sess)
+      \* Row 3.8 (BUS-9): the walk's uncertain commit, and what the receipt told the sender.
+      [] r.op = "send_uncertain" -> SendUncertain(r.sess) /\ ~refusedTold'[msgCount + 1]
+      [] r.op = "send_uncertain_refused" -> SendUncertain(r.sess) /\ refusedTold'[msgCount + 1]
       [] r.op = "dispatch"      -> DispatchSet(r.sess, r.msgs)
       [] r.op = "deliver"       -> DeliverSet(r.msgs)
       [] r.op = "wake_fail"     -> WakeFailSet(r.msgs)

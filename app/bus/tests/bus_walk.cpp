@@ -32,6 +32,33 @@ public:
     }
 };
 
+// Row 3.8 (BUS-9): a backend over the walk's store whose armed commit lands and then answers store_uncertain, as
+// A2StoreBusBackend does when the store's final directory sync fails (the batch is durable, the outcome unknown).
+class UncertainBackend final : public StoreBackend {
+public:
+    explicit UncertainBackend(MemoryStoreBackend& inner) : inner_(inner) {}
+    bool uncertain_next = false;
+
+    Status load(StoredState& out) override { return inner_.load(out); }
+    Status commit(std::uint64_t expected_version, const StoredState& next) override {
+        return landed(inner_.commit(expected_version, next));
+    }
+    bool supports_keyed() const override { return inner_.supports_keyed(); }
+    bool peek_keyed_version(std::uint64_t& out_version) const override { return inner_.peek_keyed_version(out_version); }
+    Status load_keyed(KeyedSnapshot& out) override { return inner_.load_keyed(out); }
+    Status commit_keyed(std::uint64_t expected_meta_version, const KeyedDelta& delta) override {
+        return landed(inner_.commit_keyed(expected_meta_version, delta));
+    }
+
+private:
+    Status landed(Status st) {
+        if (!st.ok || !uncertain_next) return st;
+        uncertain_next = false;
+        return Status::Refused(kStoreUncertain, "walk: commit landed, outcome reported uncertain");
+    }
+    MemoryStoreBackend& inner_;
+};
+
 const char* stage_str(MessageStage st) {
     switch (st) {
         case MessageStage::Queued: return "queued";
@@ -73,12 +100,13 @@ int main(int argc, char** argv) {
 
     MemoryStoreBackend store;
     store.set_legacy_mode(true);
+    UncertainBackend backend(store);
     ManualClock clock(1'796'000'000'000ull);
     BuiltinSecretScanner scanner;
     WalkWakeSink sink;
 
     auto make_engine = [&](bool reset_fault) {
-        auto eng = std::make_unique<BusEngine>(store, clock, scanner, sink);
+        auto eng = std::make_unique<BusEngine>(backend, clock, scanner, sink);
         if (!reset_fault && args.faulty == "silentlylost") eng->set_fault_for_test(BusFault::SilentlyLost);
         if (!reset_fault && args.faulty == "midturnavailable") eng->set_fault_for_test(BusFault::MidTurnAvailable);
         if (!reset_fault && args.faulty == "deliverwhileoff") eng->set_fault_for_test(BusFault::DeliverWhileOff);
@@ -256,7 +284,21 @@ int main(int argc, char** argv) {
             req.to = (dst == s1) ? "a" : "b";
             req.subject = "step-" + std::to_string(step);
             req.body = "hello from walk";
+            // Every seventh send's commit lands and answers uncertain (off the random stream, so the rest of the walk
+            // is unchanged). The receipt must say so with the message's id: op send_uncertain, or
+            // send_uncertain_refused when it does not, which AppBusTrace refuses.
+            const bool uncertain = msg_ids.size() % 7 == 3;
+            backend.uncertain_next = uncertain;
             const SendReceipt rc = engine->send(req);
+            backend.uncertain_next = false;
+            if (uncertain) {
+                msg_ids.push_back(rc.message_id);
+                const bool told_uncertain = !rc.status.ok && rc.status.code == kStoreUncertain &&
+                                            rc.stage == MessageStage::Unknown && !rc.message_id.empty();
+                snapshot_rec(told_uncertain ? "send_uncertain" : "send_uncertain_refused", true,
+                             static_cast<int>(dst), {static_cast<int>(msg_ids.size())});
+                continue;
+            }
             if (rc.status.ok) {
                 msg_ids.push_back(rc.message_id);
                 snapshot_rec("send_clean", true, static_cast<int>(dst), {static_cast<int>(msg_ids.size())});

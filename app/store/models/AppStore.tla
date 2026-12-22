@@ -7,6 +7,11 @@
    - Crash recovery: torn/partial tail batch truncation vs fail-loud mid-log corruption
    - Additive-only schema version checks across builds & rollbacks
    - Two-phase durable snapshot + log replacement compaction without losing committed state or history
+   - What the caller is told of each commit (ghost told): Ok, Failed (the log was cut back: nothing written), or
+     Uncertain (row 3.8, ENG-4: the batch reached the synced log and the floor's directory sync failed, so it is
+     durable although no Ok was given; the store fails until reopened, and the reopen recovers it)
+   - The engine above it fails stop (FailStop): it answers callers (Serve) only from a store that has not failed,
+     and once the store has failed it exits, so core restarts it and OpenStore recovers the batch
 
    Bug # "none" activates reversed witnesses to confirm TLC catches every invariant breach. *)
 EXTENDS Integers, Sequences, FiniteSets
@@ -21,6 +26,7 @@ CONSTANTS
     ReaderMajor,    \* max major version readable by this build
     RollbackMajor,  \* max major version readable by rollback target
     Bug             \* "none" | "splitwrite" | "watchbefore" | "losesnap" | "badmajor" | "nolock" | "ignoremid"
+                    \*  | "uncertainasfailed" | "servefailed"
 
 VARIABLES
     lockHolder,     \* "none" or p \in Procs
@@ -41,11 +47,14 @@ VARIABLES
     truthTx,        \* sequence of actually committed transactions (index = seq)
     watches,        \* sequence of [seq, ops, durableWhenFired] watch batches delivered
     crashes,        \* 0..MaxCrash
-    compactions     \* 0..MaxCompact
+    compactions,    \* 0..MaxCompact
+    told,           \* ghost [out, seq]: what the last commit attempt told its caller, until the next BeginTx
+    servedStale     \* ghost BOOLEAN: the engine answered a caller from memory lacking a durable batch
 
 vars == <<lockHolder, openProc, failed, refused, diskCorrupted, openedWithMidCorrupt, memState, memSeq, memHistory,
           pendingTx, logMem, logDur, snapTmp, snapDur, acked, truthTx,
-          watches, crashes, compactions>>
+          watches, crashes, compactions, told, servedStale>>
+ghosts == <<told, servedStale>>
 
 EmptyState == [k \in Keys |-> [val |-> 0, ver |-> 0]]
 NoOps == [k \in Keys |-> -1]
@@ -67,6 +76,7 @@ Slot(s, ops, minMaj, minor, intact) ==
 NoSnap == [present |-> FALSE, seq |-> 0, state |-> EmptyState, history |-> <<>>, minMaj |-> 1]
 MakeSnap(s, st, hist, mm) == [present |-> TRUE, seq |-> s, state |-> st, history |-> hist, minMaj |-> mm]
 NoTx == [present |-> FALSE, seq |-> 0, ops |-> NoOps, minMaj |-> 1, minor |-> 0]
+NoTold == [out |-> "none", seq |-> 0]
 MakeTx(s, ops, mm, mn) == [present |-> TRUE, seq |-> s, ops |-> ops, minMaj |-> mm, minor |-> mn]
 
 LogPrefixValidLen(lg) ==
@@ -114,6 +124,8 @@ Init ==
     /\ watches = <<>>
     /\ crashes = 0
     /\ compactions = 0
+    /\ told = NoTold
+    /\ servedStale = FALSE
 
 \* 1. Single-writer OS lock acquisition (must happen before reading/opening).
 AcquireLock(p) ==
@@ -232,6 +244,21 @@ SyncFail(p) ==
     /\ UNCHANGED <<lockHolder, openProc, refused, diskCorrupted, openedWithMidCorrupt, memState, memSeq, memHistory,
                  logDur, snapTmp, snapDur, acked, truthTx, watches, crashes, compactions>>
 
+\* 5b. The batch reached the synced log, then the floor's directory sync failed (journal.cpp publish_floor): the
+\* batch is durable, yet no Ok is given, memory is not updated, no watch fires, and the store fails until it is
+\* reopened; OpenStore then recovers the batch. (A failed trim after a failed write is answered the same way, as
+\* its tail may survive; the model takes the outcome where it does.)
+SyncUncertain(p) ==
+    /\ openProc = p
+    /\ ~failed
+    /\ pendingTx.present
+    /\ logDur' = logMem
+    /\ truthTx' = Append(truthTx, [seq |-> pendingTx.seq, ops |-> pendingTx.ops])
+    /\ pendingTx' = NoTx
+    /\ failed' = TRUE
+    /\ UNCHANGED <<lockHolder, openProc, refused, diskCorrupted, openedWithMidCorrupt, memState, memSeq, memHistory,
+                 logMem, snapTmp, snapDur, acked, watches, crashes, compactions>>
+
 \* 6. Compaction: WriteSnap -> RenameSnap -> SwapLog.
 CompactWriteSnap(p) ==
     /\ openProc = p
@@ -328,20 +355,54 @@ InjectMidCorrupt ==
     /\ UNCHANGED <<lockHolder, openProc, failed, refused, openedWithMidCorrupt, memState, memSeq, memHistory,
                  pendingTx, snapTmp, snapDur, acked, truthTx, watches, compactions>>
 
+\* What each commit outcome tells its caller (Store::commit's Status). Bug "uncertainasfailed" is the reversed
+\* witness: an uncertain commit answered as a definite Failed, so a caller that resends writes it twice.
+Told(o) == told' = [out |-> o, seq |-> pendingTx.seq] /\ UNCHANGED servedStale
+Begin(p) == BeginTx(p) /\ told' = NoTold /\ UNCHANGED servedStale
+CommitOk(p) == SyncLog(p) /\ Told("ok")
+CommitFailed(p) == SyncFail(p) /\ Told("failed")
+CommitUncertain(p) == SyncUncertain(p) /\ Told(IF Bug = "uncertainasfailed" THEN "failed" ELSE "uncertain")
+
+\* The highest sequence the disk holds: what a reopen would serve.
+MaxDurable == LET d == DurableSeqs IN IF d = {} THEN 0 ELSE CHOOSE x \in d : \A y \in d : y <= x
+
+\* The engine answers a caller from its store's memory (a read, or a reply after a write). It does so only while the
+\* store has not failed. Bug "servefailed" is the reversed witness: an engine that keeps serving after its store
+\* failed, the shape before row 3.8, answers from memory that lacks the uncertain batch the disk holds.
+Serve(p) ==
+    /\ openProc = p
+    /\ ~pendingTx.present
+    /\ (~failed \/ Bug = "servefailed")
+    /\ servedStale' = (servedStale \/ memSeq # MaxDurable)
+    /\ UNCHANGED <<lockHolder, openProc, failed, refused, diskCorrupted, openedWithMidCorrupt, memState, memSeq,
+                 memHistory, pendingTx, logMem, logDur, snapTmp, snapDur, acked, truthTx, watches, crashes,
+                 compactions, told>>
+
+\* Fail stop (v1's rule, row 3.8): once its store has failed the engine tells nothing more and exits; the lock and
+\* memory go with the process, and core starts it again (AcquireLock, OpenStore).
+FailStop(p) ==
+    /\ openProc = p
+    /\ failed
+    /\ ReleaseLock(p)
+    /\ UNCHANGED ghosts
+
 Next ==
     \/ \E p \in Procs :
-        \/ AcquireLock(p)
-        \/ ReleaseLock(p)
-        \/ OpenStore(p)
-        \/ BeginTx(p)
-        \/ SyncLog(p)
-        \/ SyncFail(p)
-        \/ CompactWriteSnap(p)
-        \/ CompactRenameSnap(p)
-        \/ CompactSwapLog(p)
-    \/ CrashClean
-    \/ CrashTornTail
-    \/ InjectMidCorrupt
+        \/ AcquireLock(p) /\ UNCHANGED ghosts
+        \/ ReleaseLock(p) /\ UNCHANGED ghosts
+        \/ OpenStore(p) /\ UNCHANGED ghosts
+        \/ Begin(p)
+        \/ CommitOk(p)
+        \/ CommitFailed(p)
+        \/ CommitUncertain(p)
+        \/ Serve(p)
+        \/ FailStop(p)
+        \/ CompactWriteSnap(p) /\ UNCHANGED ghosts
+        \/ CompactRenameSnap(p) /\ UNCHANGED ghosts
+        \/ CompactSwapLog(p) /\ UNCHANGED ghosts
+    \/ CrashClean /\ UNCHANGED ghosts
+    \/ CrashTornTail /\ UNCHANGED ghosts
+    \/ InjectMidCorrupt /\ UNCHANGED ghosts
 
 Spec == Init /\ [][Next]_vars
 
@@ -356,6 +417,8 @@ TypeOK ==
     /\ openedWithMidCorrupt \in BOOLEAN
     /\ crashes \in 0..MaxCrash
     /\ compactions \in 0..MaxCompact
+    /\ told.out \in {"none", "ok", "failed", "uncertain"}
+    /\ servedStale \in BOOLEAN
 
 LockMutex ==
     ~(openProc # "none" /\ lockHolder # openProc)
@@ -382,6 +445,18 @@ SchemaSafe ==
 
 MidCorruptRefused ==
     ~openedWithMidCorrupt
+
+\* A commit told Failed wrote nothing: its batch is not durable (so a resend cannot duplicate it).
+FailedMeansAbsent ==
+    ~diskCorrupted => (told.out = "failed" => told.seq \notin DurableSeqs)
+
+\* While memory lacks a batch whose outcome was uncertain, the store refuses writes (Store::failed()), so nothing is
+\* served as writable from a memory the disk may contradict; the reopen recovers the batch.
+UncertainFailsStore ==
+    (told.out = "uncertain" /\ openProc # "none" /\ memSeq < told.seq) => failed
+
+\* Every answer the engine gave came from memory holding all the disk holds.
+NoStaleAnswer == ~servedStale
 
 HistoryFloor ==
     IF Len(memHistory) = 0 THEN memSeq ELSE memHistory[1].seq
