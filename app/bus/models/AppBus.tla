@@ -15,7 +15,7 @@
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets
 
-CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs
+CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs, FinishFaults
 
 Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop",
           "finishforget", "postbeforefiles"}
@@ -23,6 +23,9 @@ DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
 ASSUME MaxMsgs \in Nat /\ MaxCrashes \in Nat
+\* FinishFaults: a delivery's finish commit may be refused (row 3.8). AppBusFinish.cfg checks it with one tab, which
+\* no finish step touches, so the check keeps inside its time cap; AppBus.cfg checks everything else with two tabs.
+ASSUME FinishFaults \in BOOLEAN
 \* Tabs: further sessions, without mail, that are opened and closed (archived); disjoint from Sessions.
 ASSUME Tabs \cap Sessions = {}
 
@@ -171,6 +174,7 @@ DeliverSet(M) ==
 \* driver's answer in memory (unrecorded). Mode "finishforget" is the reversed witness, the code before row 3.8: the
 \* answer is forgotten, so a probe may requeue a message the driver already has and it is given twice.
 FinishFailsSet(M) ==
+    /\ FinishFaults
     /\ M # {}
     /\ M \subseteq 1..msgCount
     /\ M \cap unrecorded = {}
