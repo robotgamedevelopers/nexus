@@ -390,6 +390,7 @@ void not_json_case(const Fixture& fx) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main() {
     Fixture fx;
     if (!load_fixture(fx)) {
@@ -399,5 +400,6 @@ int main() {
     for (const auto& tc : fx.turns) driver_failure_case(tc, fx.who_why_prefix);
     not_json_case(fx);
     std::printf("row-09 v1 parity: %d passed, %d failed\n", g_passed, g_failed);
+    parity_line("v1_parity_row_09", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

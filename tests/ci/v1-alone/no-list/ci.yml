@@ -1,0 +1,14 @@
+# Planted for .github/v1-alone.sh --selftest: pull_request has no paths-ignore: refused.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  one:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: "true"

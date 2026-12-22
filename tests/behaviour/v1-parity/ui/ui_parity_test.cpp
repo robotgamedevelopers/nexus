@@ -272,6 +272,7 @@ struct Run {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string fixture = argc > 1 ? argv[1] : NEXUS_V1_PARITY_UI_FIXTURE;
     bool exists = false;
@@ -358,5 +359,6 @@ int main(int argc, char** argv) {
 
     const int total = run.pass + run.fail;
     std::printf("v1 parity nexus_ui: %d of %d v1 cases pass\n", run.pass, total);
+    parity_line("v1_parity_ui", run.pass, run.fail);
     return run.fail == 0 && total > 0 ? 0 : 1;
 }

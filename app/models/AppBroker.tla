@@ -6,11 +6,11 @@
 (* scope), floored GitHub write gate (F7: non-admin/child writes refused   *)
 (* unless explicitly granted), owner & access-domain scoped SSH keys,      *)
 (* mandatory post-quantum SSH/TLS (ML-KEM / 256-bit AEAD only), mandatory  *)
-(* output secret redaction (A3, including R241 vault set prompt),          *)
-(* focus-preserving secondary session open (R242), and 100% immutable call *)
-(* auditing (A6).                                                          *)
+(* output secret redaction (A3, including R241 vault set prompt), and 100% *)
+(* immutable call auditing (A6). A legacy nexus_session_open call is an    *)
+(* audited unknown-tool call and never steals focus (NoFocusSteal).        *)
 (*                                                                         *)
-(* Mode "broker" is the code. The 8 reversed witnesses (witnesses/):       *)
+(* Mode "broker" is the code. The 7 reversed witnesses (witnesses/):       *)
 (*   "spoofcaller"      trusts JSON caller identity over server endpoint   *)
 (*   "nonadminexec"     allows non-admin or child AI to run secrets.exec   *)
 (*   "unflooredghwrite" allows non-admin/ungranted AI to run gh writes     *)
@@ -18,7 +18,6 @@
 (*   "classicaltls"     permits classical KEX or <256-bit cipher on SSH/TLS*)
 (*   "unredactedresult" leaves raw secret unredacted in tool/vault output  *)
 (*   "unauditedcall"    executes tool call without recording audit entry   *)
-(*   "stealfocus"       steals user focus/close on nexus_session_open      *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -26,7 +25,7 @@ CONSTANTS MaxCalls, Mode
 
 ASSUME Mode \in {"broker", "spoofcaller", "nonadminexec", "unflooredghwrite",
                  "wrongownerkey", "classicaltls", "unredactedresult",
-                 "unauditedcall", "stealfocus"}
+                 "unauditedcall"}
 
 VARIABLES
     boundAi,             \* {"emma", "muse"}: authenticated endpoint AI
@@ -140,13 +139,11 @@ VaultSetCall(hadSecret) ==
                  wrongKeyLoaded, classicalUsed, focusStolen>>
 
 SessionOpenCall(wantsSteal) ==
+    /\ wantsSteal \in BOOLEAN
     /\ usedCalls < MaxCalls
     /\ usedCalls' = usedCalls + 1
     /\ AuditBump
-    /\ IF ~boundChild /\ wantsSteal /\ Mode = "stealfocus" THEN
-          focusStolen' = TRUE
-       ELSE
-          UNCHANGED focusStolen
+    /\ UNCHANGED focusStolen
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
                  spoofAccepted, nonAdminExecRan, unflooredGhWriteRan,
                  wrongKeyLoaded, classicalUsed, rawSecretLeaked>>

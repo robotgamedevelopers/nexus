@@ -307,6 +307,7 @@ void diagnostic_confirmed_not_accepted() {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : NEXUS_V1_PARITY_ROW26_FIXTURE;
     const auto cases = load_cases(dir);
@@ -317,5 +318,6 @@ int main(int argc, char** argv) {
     for (const auto& c : cases) run(c);
     diagnostic_confirmed_not_accepted();
     std::printf("row 26: %d passed, %d failed of %zu\n", g_pass, g_fail, cases.size());
+    parity_line("v1_parity_row26", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

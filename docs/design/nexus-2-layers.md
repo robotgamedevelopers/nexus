@@ -159,9 +159,8 @@ does it; a roadmap id means it is still to build. Every fix is mapped, one row e
 - Saving a vault value named `API_KEY` or `*_API_KEY` trims surrounding ASCII whitespace; other names keep their bytes
   (v1.0.48, PR #1132; UI R266). Roadmap: `t-v2-api-key-trim`.
 - `nexus_session_open` is retired: no driver lists it, the broker does not serve it, and the server skips the old
-  `session-open` driver message as an unknown kind (v1.0.52, PR #1136; UI R267). v2 still serves it
-  (`app/broker/mcp_server.cpp`, `app/drivers/adapters.cpp` `encode_session_open`, `app/window/chrome.h`). Roadmap:
-  `t-v2-retire-session-open`.
+  `session-open` driver message as an unknown kind (v1.0.52, PR #1136; UI R267). The broker answers the
+  name as an unknown tool. Roadmap: `t-v2-retire-session-open`.
 
 **A5 Wall and A6 Jobs.**
 - The driver launcher raises the inherited soft open-file limit to 262144, bounded by the hard limit and on macOS by

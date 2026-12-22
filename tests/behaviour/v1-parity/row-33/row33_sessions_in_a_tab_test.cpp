@@ -212,6 +212,7 @@ void run_walk(const ViewsHost* host, const std::string& load_error, const std::s
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     std::string root;
     std::string fixtures;
@@ -264,5 +265,6 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "v1 parity row 33: " << total.passed << " passed, " << total.failed << " failed\n";
+    parity_line("v1_parity_row33_sessions_in_a_tab", total.passed, total.failed);
     return total.failed == 0 ? 0 : 1;
 }

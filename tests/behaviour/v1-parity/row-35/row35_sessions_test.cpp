@@ -78,6 +78,7 @@ Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std:
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     std::string root, fixtures;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -174,5 +175,6 @@ int main(int argc, char** argv) {
     mgr.reset();
     fs::remove_all(home, ec);
     std::printf("row-35 sessions: %d passed, %d failed\n", g_pass, g_fail);
+    parity_line("v1_parity_row35_sessions", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

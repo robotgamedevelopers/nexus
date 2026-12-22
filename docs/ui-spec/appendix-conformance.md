@@ -865,6 +865,6 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
 - R264: `drivers/rpc/test_quota_cases.py`, `tests/driver/quota_cases.json` (the sentence alone and after a reply). v2: none yet (`t-v2-provider-notices`).
 - R265: `drivers/rpc/test_preempt.py`, `drivers/rpc/test_codex_goal.py`, `tests/server/supervisor_test.cpp`, `tests/server/drivers_functional.cpp` (stale reply through the store and a reconnected client; delayed reply after a tab switch), `tests/server/take_queue_walk.cpp`, `tests/server/steer_place_walk.cpp`. v2: none yet (`t-v2-turn-boundary-order`).
 - R266: `tests/window/test_frames.cpp` (padded paste into `API_KEY`, `X_API_KEY` and a passphrase). v2: none yet (`t-v2-api-key-trim`).
-- R267: `drivers/claude/test/unit/prefix.test.ts`, `drivers/rpc/test_prefix.py`, `tests/driver/protocol_test.cpp` (legacy `session-open` decodes as unknown). v2: none yet (`t-v2-retire-session-open`).
+- R267: `drivers/claude/test/unit/prefix.test.ts`, `drivers/rpc/test_prefix.py`, `tests/driver/protocol_test.cpp` (legacy `session-open` decodes as unknown). v2: `test_retired_nexus_session_open` (`app/tests/broker_test.cpp:648`).
 - Manual: put an Antigravity account under its low-balance notice; the red account bubble shows and no reply bubble holds the sentence. Send two corrections while a Codex or Muse turn finishes; one delivery notice precedes the late text and the next turn takes both corrections in order. Paste " sk-test " into `/secrets set OPENAI_API_KEY`; the stored value has no spaces.
 
