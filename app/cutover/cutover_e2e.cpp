@@ -523,10 +523,41 @@ std::vector<std::uint8_t> make_deterministic_png_blob() {
     return png;
 }
 
+// The server's protocol work, counted (T1's per-commit count): its ticks, the policy.reload commands it handled (each
+// one Starlark reload), the sync messages it sent, and how many of those left in the very tick that ran the reload.
+struct T1ServerWork {
+    std::uint64_t ticks = 0;
+    std::uint64_t reloads = 0;
+    std::uint64_t sends = 0;
+    std::uint64_t sends_in_last_reload_tick = 0;
+};
+
+// Forwards to the server's real transport and counts what the server's sync sends.
+class CountingChannelTransport final : public nexus::app::sync::ChannelTransport {
+public:
+    explicit CountingChannelTransport(nexus::app::sync::ChannelTransport& inner) : inner_(inner) {}
+    nexus::app::sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
+        ++sends_;
+        return inner_.send(channel, data, size);
+    }
+    nexus::app::sync::Status receive(const std::string& channel, void* data, std::size_t capacity,
+                                     std::size_t& out_got) override {
+        return inner_.receive(channel, data, capacity, out_got);
+    }
+    std::uint64_t connection_id() const override { return inner_.connection_id(); }
+    void drop_link(const std::string& why) override { inner_.drop_link(why); }
+    std::uint64_t sends() const { return sends_; }
+
+private:
+    nexus::app::sync::ChannelTransport& inner_;
+    std::uint64_t sends_ = 0;
+};
+
 class T1ServerEngine {
 public:
     explicit T1ServerEngine(const fs::path& server_dir, nexus::app::cutover::L4ChannelTransport& transport)
         : transport_(transport),
+          counting_(transport),
           fs_(nexus::app::store::make_os_fs()),
           starlark_(cap_host_),
           theme_host_(theme_cap_host_) {
@@ -558,7 +589,7 @@ public:
             return tx.put("ui_layer", "client", str_bytes("{}"));
         }).is_ok());
 
-        sync_ = std::make_unique<nexus::app::sync::ServerSync>(*store_, transport_);
+        sync_ = std::make_unique<nexus::app::sync::ServerSync>(*store_, counting_);
         const auto png = make_deterministic_png_blob();
         CUTOVER_CHECK(sync_->put_blob("img-cutover-01", png).is_ok());
 
@@ -571,8 +602,13 @@ public:
     }
 
     void tick() {
+        ++work_.ticks;
         (void)transport_.pump();
+        const std::uint64_t reloads_before = work_.reloads;
+        const std::uint64_t sends_before = counting_.sends();
         (void)sync_->tick();
+        work_.sends = counting_.sends();
+        if (work_.reloads != reloads_before) work_.sends_in_last_reload_tick = work_.sends - sends_before;
 
         // Echo canonical wire fixture digest once client sends its wire packet on "schema.wire".
         if (!wire_verified_) {
@@ -597,6 +633,11 @@ public:
     }
 
     bool done() const { return client_finished_; }
+    T1ServerWork work() const {
+        T1ServerWork w = work_;
+        w.sends = counting_.sends();
+        return w;
+    }
 
 private:
     static std::vector<nexus::starlark::ModuleSource> load_star_dir(const fs::path& dir) {
@@ -647,6 +688,7 @@ private:
         }
 
         if (cmd.name == "policy.reload") {
+            ++work_.reloads;
             std::vector<nexus::starlark::ModuleSource> mods = prelude_;
             mods.push_back({"live_policy.star", body});
             const auto rl = starlark_.load_modules(mods);
@@ -679,6 +721,8 @@ private:
     }
 
     nexus::app::cutover::L4ChannelTransport& transport_;
+    CountingChannelTransport counting_;
+    T1ServerWork work_;
     std::unique_ptr<nexus::app::store::Fs> fs_;
     std::unique_ptr<nexus::app::store::Store> store_;
     std::vector<nexus::starlark::ModuleSource> prelude_;
@@ -707,7 +751,8 @@ struct T1Receipt {
 T1Receipt run_t1_client_against_transport(
     const fs::path& client_dir,
     nexus::app::cutover::L4ChannelTransport& transport,
-    const std::function<void()>& pump_peer) {
+    const std::function<void()>& pump_peer,
+    const std::function<T1ServerWork()>& server_work = {}) {
     T1Receipt receipt;
 
     // 1. Exchange canonical Nexus.schema + Core.schema wire bytes over L4 UDP SSP channel "schema.wire".
@@ -840,64 +885,95 @@ T1Receipt run_t1_client_against_transport(
     //    attempt must still be seen within 5 s, as the waits beside it. The last edit leaves the banner the rest of
     //    this test expects.
     //
-    //    The count (--no-rtt-budget, the per-commit cutover_t1, where the peer is this process): each edit is seen in
-    //    exactly ONE iteration of the loop below (peer pump, transport pump, window tick). Measured so on idle and on
-    //    loaded runners alike (2026-12-22): the 3-5 ms an edit takes is the server's reload of its Starlark modules and
-    //    their self-tests, and the 107-162 ms seen on CI was CPU contention, not more iterations. A poll, a sleep, a
-    //    deferral or an extra round trip added to the path takes a second iteration (each iteration ends in a 250 us
-    //    sleep), which is what the clock was really guarding; the count catches it on any runner. Reversed first: one
-    //    planted edit whose first iteration skips the peer's pump (an added wait on the path) must take more than one.
-    const bool count_iterations = !g_hold_t1_rtt_budget;
-    auto live_edit = [&](const std::string& banner, bool plant_wait, int& iterations) -> double {
+    //    The count (--no-rtt-budget, the per-commit cutover_t1, where the server is this process): each edit is
+    //    exactly one round of protocol work. The server runs exactly one policy.reload (one Starlark reload), the reply
+    //    leaves in the very server tick that ran it (no deferral to a later tick), and the server sends the same
+    //    number of sync messages for every edit (no extra round trip). The 3-5 ms an edit takes on an idle machine is
+    //    that reload with its self-tests; the 107-162 ms on loaded CI runners was CPU contention, not more work. How
+    //    many client loop iterations an edit takes is not counted: one on Linux, but two on a macOS runner with
+    //    nothing wrong, where the loopback datagram can arrive after the first pump. That is delivery timing, not
+    //    work. Reversed first: a planted edit sent twice (an extra round trip) must show two reloads.
+    const bool count_work = !g_hold_t1_rtt_budget && static_cast<bool>(server_work);
+    struct EditWork {
+        int iterations = 0;
+        std::uint64_t reloads = 0;
+        std::uint64_t sends = 0;
+        std::uint64_t sends_in_reload_tick = 0;
+    };
+    auto live_edit = [&](const std::string& banner, bool plant_duplicate, EditWork& w) -> double {
         const std::string next_policy = "def policy_banner():\n    return \"" + banner + "\"\n";
+        const T1ServerWork before = count_work ? server_work() : T1ServerWork{};
         const double t0 = steady_ms_precise();
         CUTOVER_CHECK(win.send_command("policy.reload", str_bytes(next_policy)).is_ok());
+        if (plant_duplicate) CUTOVER_CHECK(win.send_command("policy.reload", str_bytes(next_policy)).is_ok());
         bool edit_seen = false;
-        iterations = 0;
+        w.iterations = 0;
         while (steady_ms_precise() - t0 < 5000.0) {
-            ++iterations;
-            if (!(plant_wait && iterations == 1)) pump_peer();
+            ++w.iterations;
+            pump_peer();
             (void)transport.pump();
             CUTOVER_CHECK(win.tick().is_ok());
             const auto pol = win.get("policy", "banner");
-            if (pol.has_value() && bytes_str(pol->value).find(banner) != std::string::npos) {
+            const bool all_handled =
+                !plant_duplicate || !count_work || server_work().reloads - before.reloads >= 2;
+            if (pol.has_value() && bytes_str(pol->value).find(banner) != std::string::npos && all_handled) {
                 edit_seen = true;
                 break;
             }
             std::this_thread::sleep_for(std::chrono::microseconds(250));
         }
+        const double rtt_ms = steady_ms_precise() - t0;
         CUTOVER_CHECK_MSG(edit_seen, "live Starlark edit '" + banner + "' was not seen within 5000 ms");
-        return steady_ms_precise() - t0;
+        if (count_work) {
+            const T1ServerWork after = server_work();
+            w.reloads = after.reloads - before.reloads;
+            w.sends = after.sends - before.sends;
+            w.sends_in_reload_tick = after.sends_in_last_reload_tick;
+        }
+        return rtt_ms;
     };
-    if (count_iterations) {
-        int planted_iterations = 0;
-        (void)live_edit("allow:ssh=v2-cutover-planted-wait", true, planted_iterations);
-        std::printf("T1 planted wait: the edit took %d loop iterations (must be more than 1)\n", planted_iterations);
-        CUTOVER_CHECK_MSG(planted_iterations > 1,
-                          std::string("a live edit with a planted wait on its path still took one loop iteration: "
-                                      "the iteration count no longer sees an added wait, so it holds nothing"));
+    if (count_work) {
+        EditWork planted;
+        (void)live_edit("allow:ssh=v2-cutover-planted-duplicate", true, planted);
+        std::printf("T1 planted extra round trip: %llu reloads (must be 2)\n",
+                    static_cast<unsigned long long>(planted.reloads));
+        CUTOVER_CHECK_MSG(planted.reloads == 2,
+                          std::string("an edit sent twice did not show two reloads: the protocol-work count no "
+                                      "longer sees an extra round trip, so it holds nothing"));
     }
     constexpr int kLiveEdits = 5;
     double best_rtt_ms = 0.0;
     std::string all_rtt_ms;
-    std::string all_iterations;
+    std::string all_work;
+    std::uint64_t first_sends = 0;
     for (int edit = 0; edit < kLiveEdits; ++edit) {
         const std::string banner = edit + 1 == kLiveEdits ? std::string("allow:ssh=v2-cutover-live")
                                                           : "allow:ssh=v2-cutover-try" + std::to_string(edit);
-        int iterations = 0;
-        const double rtt_ms = live_edit(banner, false, iterations);
+        EditWork w;
+        const double rtt_ms = live_edit(banner, false, w);
         if (edit == 0 || rtt_ms < best_rtt_ms) best_rtt_ms = rtt_ms;
         all_rtt_ms += (edit == 0 ? "" : ", ") + std::to_string(rtt_ms);
-        all_iterations += (edit == 0 ? "" : ", ") + std::to_string(iterations);
-        if (count_iterations) {
-            CUTOVER_CHECK_MSG(iterations == 1, "live Starlark edit " + std::to_string(edit) + " took " +
-                                                   std::to_string(iterations) +
-                                                   " loop iterations, not one: something on the edit's path now "
-                                                   "polls, sleeps, defers or waits for another round trip. If the "
-                                                   "extra pass is intended, raise this bound here on purpose, with "
-                                                   "cutover_t1_rtt still under 100 ms. If it ever shows 2 with "
-                                                   "nothing wrong, replace it with a count of protocol work (one "
-                                                   "server tick, one reply) rather than loosening it to 2");
+        all_work += std::string(edit == 0 ? "" : "; ") + "reloads=" + std::to_string(w.reloads) +
+                    " sends=" + std::to_string(w.sends) + " in_reload_tick=" + std::to_string(w.sends_in_reload_tick) +
+                    " iterations=" + std::to_string(w.iterations);
+        if (count_work) {
+            if (edit == 0) first_sends = w.sends;
+            const std::string how_to_change =
+                " If the extra work is intended, change this count here on purpose, with cutover_t1_rtt still under "
+                "100 ms; never loosen it to a range.";
+            CUTOVER_CHECK_MSG(w.reloads == 1, "live Starlark edit " + std::to_string(edit) + " ran " +
+                                                  std::to_string(w.reloads) +
+                                                  " reloads on the server, not one: the edit's path now repeats "
+                                                  "work or round trips." + how_to_change);
+            CUTOVER_CHECK_MSG(w.sends_in_reload_tick >= 1,
+                              "live Starlark edit " + std::to_string(edit) +
+                                  ": the server sent nothing in the tick that ran its reload: the reply is now "
+                                  "deferred to a later tick (a poll or a wait on the path)." + how_to_change);
+            CUTOVER_CHECK_MSG(w.sends == first_sends && w.sends == w.sends_in_reload_tick,
+                              "live Starlark edit " + std::to_string(edit) + ": the server sent " +
+                                  std::to_string(w.sends) + " sync messages (" + std::to_string(w.sends_in_reload_tick) +
+                                  " in the reload's tick), where the first edit sent " + std::to_string(first_sends) +
+                                  " all in that tick: an extra round trip or a deferred message." + how_to_change);
         }
     }
     const auto pol_final = win.get("policy", "banner");
@@ -905,9 +981,9 @@ T1Receipt run_t1_client_against_transport(
                   bytes_str(pol_final->value).find("allow:ssh=v2-cutover-live") != std::string::npos);
     receipt.starlark_rtt_ms = best_rtt_ms;
     if (!g_hold_t1_rtt_budget) {
-        std::printf("T1 live Starlark edit: loop iterations per edit %s (each must be 1); RTT not held to the 100 ms "
-                    "budget here (cutover_t1_rtt holds it): best %.2f ms of %d (ms): %s\n",
-                    all_iterations.c_str(), best_rtt_ms, kLiveEdits, all_rtt_ms.c_str());
+        std::printf("T1 live Starlark edit work per edit: %s; RTT not held to the 100 ms budget here (cutover_t1_rtt "
+                    "holds it): best %.2f ms of %d (ms): %s\n",
+                    all_work.c_str(), best_rtt_ms, kLiveEdits, all_rtt_ms.c_str());
     }
     CUTOVER_CHECK_MSG(!g_hold_t1_rtt_budget || receipt.starlark_rtt_ms < 100.0,
                       "Starlark live edit RTT exceeded 100ms in all " + std::to_string(kLiveEdits) +
@@ -961,7 +1037,7 @@ void run_t1_loopback() {
 
     T1ServerEngine server(tmp.path / "server", srv_tp);
     const T1Receipt r = run_t1_client_against_transport(
-        tmp.path / "client", cli_tp, [&]() { server.tick(); });
+        tmp.path / "client", cli_tp, [&]() { server.tick(); }, [&]() { return server.work(); });
 
     std::printf("[PASS] T1 wire_sha256=%s blob_sha256=%s starlark_live_rtt=%.2fms (best of 5, %s)\n",
                 r.wire_sha256.c_str(), r.blob_sha256.c_str(), r.starlark_rtt_ms,
