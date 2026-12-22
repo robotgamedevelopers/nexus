@@ -246,7 +246,7 @@ int main(int argc, char** argv) {
     gpol.wall.profile_id = "walk-git";
     gpol.mirrors.push_back({AccessDomain::robot, walk_dir + "/mirrors/robot", "cache-robot", ""});
     gpol.mirrors.push_back({AccessDomain::mas, walk_dir + "/mirrors/mas", "cache-mas", ""});
-    gpol.push_guard.guarded_author_emails = {"glenn@masbandwidth.com"};
+    gpol.push_guard.guarded_author_emails = {"person@example.com"};
     GitEngine git(jobs, clock, audit, gpol);
 
     WalkForgeHttp http;

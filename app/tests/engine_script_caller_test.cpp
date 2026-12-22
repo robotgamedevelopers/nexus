@@ -742,8 +742,8 @@ int main() {
         // Coordinator "rowan" sets identity and hooks on his server bus session ("live-rowan").
         CHECK(verb_succeeded(rpc_starlark(
             eng, "rowan", kVerbs, "dispatch",
-            R"(["identity",{"name":"Rowan","email":"rowan@mas-bandwidth.com","reason":"init"}])")));
-        CHECK(sprint_val(eng, "sprint/meta").find("rowan@mas-bandwidth.com") != std::string::npos);
+            R"(["identity",{"name":"Rowan","email":"rowan@example.com","reason":"init"}])")));
+        CHECK(sprint_val(eng, "sprint/meta").find("rowan@example.com") != std::string::npos);
         CHECK(verb_succeeded(rpc_starlark(
             eng, "rowan", kVerbs, "dispatch", R"(["hook",{"role":"coordinator"}])")));
         CHECK(sprint_val(eng, "sprint/row/rowan").find(R"("session":"live-rowan")") != std::string::npos);
