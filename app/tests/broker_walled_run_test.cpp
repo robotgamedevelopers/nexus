@@ -1008,7 +1008,9 @@ void test_ssh_run_agent_holds_callers_key_only() {
     CHECK(argv.size() > 6 && argv[0] == "/fake/broker-wall" && argv[1] == "/bin/sh" && argv[2] == "-c");
     CHECK(argv[3] == kRunAgentOuterScript && argv[5] == kRunAgentInnerScript);
     CHECK(contains(argv[3], "/usr/bin/ssh-agent -a agent.sock "));
-    CHECK(argv[6] == "/usr/bin/ssh" && argv.back() == "uptime");
+    // The remote command is the job script (part 6) running `uptime`.
+    CHECK(argv[6] == "/usr/bin/ssh" && contains(argv.back(), " nexus-job run ") &&
+          argv.back().size() > 7 && argv.back().substr(argv.back().size() - 7) == " uptime");
     CHECK(any_holds(argv, "IdentityAgent=SSH_AUTH_SOCK") && any_holds(argv, "IdentitiesOnly=no") &&
           any_holds(argv, "IdentityFile=none"));
     CHECK(!any_holds(argv, "IdentitiesOnly=yes"));
