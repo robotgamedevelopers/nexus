@@ -135,6 +135,30 @@ std::uint32_t current_pid() {
 #endif
 }
 
+// Row 2.3: a Grok, Antigravity or Muse driver boots as Codex does, so no turn opens until its session open answers.
+// A test about turns starts the driver and answers that open (request 2, after initialize's 1) with vendor_sid, as
+// the vendor would, before its first prompt. Any other harness is left as it is.
+void open_vendor_session(DriverSessionManager& mgr, MockProcessHost& host, const std::string& id,
+                         const std::string& vendor_sid, std::uint64_t now_ms = 1) {
+    const auto h = mgr.session(id)->config.harness;
+    if (h != Harness::Grok && h != Harness::Antigravity && h != Harness::Muse) return;
+    CHECK(mgr.start_driver(id).is_ok());
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":")" + vendor_sid + R"("}})");
+    CHECK(mgr.poll_session(id, 0, now_ms).is_ok());
+    CHECK(mgr.session(id)->vendor_session_id == vendor_sid);
+}
+
+// The same over a real process whose script answers the open itself: start it and read until the id has come
+// (bounded: 2000 polls 1 ms apart).
+void wait_posix_session_open(DriverSessionManager& mgr, const std::string& id) {
+    CHECK(mgr.start_driver(id).is_ok());
+    for (int i = 0; i < 2000 && mgr.session(id)->vendor_session_id.empty(); ++i) {
+        CHECK(mgr.poll_session(id, 0, static_cast<std::uint64_t>(1 + i)).is_ok());
+        if (mgr.session(id)->vendor_session_id.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(!mgr.session(id)->vendor_session_id.empty());
+}
+
 struct TempDir {
     fs::path path;
     explicit TempDir(const std::string& tag) {
@@ -641,6 +665,7 @@ void test_session_manager_ignores_unowned_text_and_preserves_background_activity
         cfg.account_home = "/srv/fixture-account";
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+        open_vendor_session(*mgr, host, "idle", "root");
 
         const char* chunk = R"({"method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"reply"}}}})";
         const char* done = R"({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})";
@@ -1694,7 +1719,8 @@ void test_real_os_subprocess_cli() {
     CHECK(mgr->start_driver("1").is_ok());
 
     CHECK(mgr->submit_prompt("1", "real subprocess ping", nullptr, false).is_ok());
-    for (int i = 0; i < 50 && mgr->session("1")->open_turn != 0; ++i) {
+    // Row 2.3: the prompt waits in the queue until the session opens, then runs as a turn.
+    for (int i = 0; i < 50 && (mgr->session("1")->open_turn != 0 || !mgr->session("1")->queue.empty()); ++i) {
         CHECK(mgr->poll_session("1", 50, static_cast<std::uint64_t>(1000 + i)).is_ok());
     }
     CHECK(mgr->session("1")->open_turn == 0);
@@ -3012,6 +3038,7 @@ void test_person_steer_preempts_antigravity_mcp_without_cancel() {
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, "agy-1", "agy-root");
 
     // Open a peer turn on Antigravity (QUEUES) with an active background subagent + blocked BusQuery MCP wait.
     std::uint64_t turn_num = 0;
@@ -3098,6 +3125,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
     CHECK(mgr->apply_antigravity_quota_json("agy-u1", cloud_code_json, 1796500000000ULL).is_ok());
+    open_vendor_session(*mgr, host, "agy-u1", "agy-s1");
     CHECK(mgr->submit_prompt("agy-u1", "report usage", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"usage_update","used":42000,"size":1000000,"cost":{"currency":"USD","amount":0.0},"usage":{"inputTokens":12000,"outputTokens":850,"cachedTokens":9000}}}})");
@@ -3139,6 +3167,7 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, "agy-seal", "agy-seal-root");
     CHECK(mgr->submit_prompt("agy-seal", "write a long reply", nullptr, false).is_ok());
 
     // Stream first partial chunk (held in `growing_text`, unsealed).
@@ -3197,6 +3226,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
+    open_vendor_session(*mgr, host, "agy-silent", "agy-silent-root");
     // 1. Direct human prompt with zero tools and zero text MUST still surface ErrorCode::Harness!
     CHECK(mgr->submit_prompt("agy-silent", "Hello Emma", nullptr, false).is_ok());
     host.enqueue_stdout_all(
@@ -3308,14 +3338,14 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
-    CHECK(mgr->start_driver("agy-fifo").is_ok());
+    // The session opens (session/new, id 2, answers sid-1) before the first prompt is written (row 2.3).
+    open_vendor_session(*mgr, host, "agy-fifo", "sid-1");
 
     // 1. P0 (id: 3) opens, spawns background subagent, replies, and parks waiting on subagent at t=1300ms.
     std::uint64_t turn_id = 0;
     CHECK(mgr->submit_prompt("agy-fifo", "Run sprint workers", &turn_id, false).is_ok());
     CHECK(prompt_writes.size() == 1);
 
-    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-1"}})");
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"tool_call","toolCallId":"inv-1","name":"invoke_subagent","status":"in_progress","rawInput":{"Role":"Worker 1"}}}})");
     host.enqueue_stdout_all(
@@ -4573,6 +4603,7 @@ void test_adapter_exception_closes_only_its_turn() {
     cfg.binary = "/bin/mock";
     cfg.account_home = "/srv/fixture-account";
     CHECK(mgr->create_or_update_session(cfg).is_ok());
+    open_vendor_session(*mgr, host, cfg.session_id, "grok-root");
     CHECK(mgr->submit_prompt(cfg.session_id, "first prompt").is_ok());
     const auto after_first_send = sent.size();
     JsonValue first_request;
@@ -5030,7 +5061,9 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         const fs::path sink_sh = sink_tmp.path / "sink.sh";
         {
             std::ofstream f(sink_sh);
-            f << "#!/bin/sh\ncat >/dev/null\n";
+            // Row 2.3: the sink answers the session open (initialize is 1, session/new 2), then reads everything.
+            f << "#!/bin/sh\nread -r a\nread -r b\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"sink-1\"}}'\n"
+                 "cat >/dev/null\n";
         }
         ::chmod(sink_sh.c_str(), 0755);
 
@@ -5050,6 +5083,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.project_dir = sink_tmp.path.string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+        wait_posix_session_open(*mgr, "h3-large");
 
         const std::string big_prompt(1536u * 1024u, 'A');
         std::uint64_t turn = 0;
@@ -5078,7 +5112,9 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         const fs::path oc_sink = oc_tmp.path / "sink.sh";
         {
             std::ofstream f(oc_sink);
-            f << "#!/bin/sh\ncat >/dev/null\n";
+            // Row 2.3: the sink answers the session open (initialize is 1, session/new 2), then reads everything.
+            f << "#!/bin/sh\nread -r a\nread -r b\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"sink-1\"}}'\n"
+                 "cat >/dev/null\n";
         }
         ::chmod(oc_sink.c_str(), 0755);
         cfg.binary = oc_sink.string();
@@ -5086,6 +5122,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.project_dir = oc_tmp.path.string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+        wait_posix_session_open(*mgr, "h3-overcap");
 
         const std::string huge_prompt(17u * 1024u * 1024u, 'B');
         std::uint64_t turn = 99;
@@ -5263,6 +5300,7 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         public:
             bool fail_turn = true;
             std::vector<std::string> written;
+            std::vector<std::string> stdout_lines;  // what the harness says next (the session open's answer)
             Status write_line(std::string_view line) override {
                 if (fail_turn && line.find("session/prompt") != std::string_view::npos) {
                     return Status::failed("simulated turn EPIPE");
@@ -5272,7 +5310,10 @@ void test_h3_large_prompt_and_write_failure_rollback() {
             }
             Status close_stdin() override { return Status::ok(); }
             Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
-                lines_out.clear(); eof_out = false; return Status::ok();
+                lines_out = std::move(stdout_lines);
+                stdout_lines.clear();
+                eof_out = false;
+                return Status::ok();
             }
             ProcessExit poll_exit() override { return {}; }
             Status terminate(bool) override { return Status::ok(); }
@@ -5308,6 +5349,10 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         CHECK(mgr->start_driver("h3-agy").is_ok());
+        // The session opens before any turn is written (row 2.3).
+        host.last->stdout_lines.push_back(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"h3-agy-root"}})");
+        CHECK(mgr->poll_session("h3-agy", 0, 1).is_ok());
+        CHECK(mgr->session("h3-agy")->vendor_session_id == "h3-agy-root");
 
         const Status bad = mgr->submit_prompt("h3-agy", "will fail write");
         CHECK(!bad.is_ok());
@@ -5931,13 +5976,16 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
             return Status::ok();
         }
         Status close_stdin() override { return Status::ok(); }
-        Status read_lines(int, std::vector<std::string>&, bool& eof) override {
+        Status read_lines(int, std::vector<std::string>& lines, bool& eof) override {
+            lines = std::move(stdout_lines);
+            stdout_lines.clear();
             eof = false;
             return Status::ok();
         }
         ProcessExit poll_exit() override { return ProcessExit{}; }
         Status terminate(bool) override { return Status::ok(); }
         std::int64_t pid() const override { return 4242; }
+        std::vector<std::string> stdout_lines;  // what the harness says next (the session open's answer)
     private:
         int fail_after_ = 0;
         int writes_ = 0;
@@ -5945,9 +5993,12 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
     class DeadPipeHost final : public ProcessHost {
     public:
         explicit DeadPipeHost(int fail_after) : fail_after_(fail_after) {}
+        DeadPipeHandle* last = nullptr;
         Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
                      std::unique_ptr<ProcessHandle>& out) override {
-            out = std::make_unique<DeadPipeHandle>(fail_after_);
+            auto h = std::make_unique<DeadPipeHandle>(fail_after_);
+            last = h.get();
+            out = std::move(h);
             return Status::ok();
         }
     private:
@@ -6015,6 +6066,10 @@ void test_dead_pipe_start_and_preempt_propagate_failed() {
         cfg.project_dir = tmp.path.string();
         cfg.include_project_tools = false;
         CHECK(mgr->create_or_update_session(cfg).is_ok());
+        // The session opens before any turn is written (row 2.3).
+        CHECK(mgr->start_driver("dp-preempt").is_ok());
+        host.last->stdout_lines.push_back(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"dp-root"}})");
+        CHECK(mgr->poll_session("dp-preempt", 0, 1).is_ok());
         CHECK(mgr->submit_prompt("dp-preempt", "start work", nullptr, false).is_ok());
         CHECK(mgr->begin_mcp_wait("dp-preempt", "", "nexus_bus_status").is_ok());
         const Status st_steer = mgr->steer_open_turn("dp-preempt", "stop now", /*person=*/true);
