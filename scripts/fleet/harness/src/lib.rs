@@ -54,6 +54,10 @@ struct HostState {
     runs: BTreeMap<String, PlayRun>,
     traces: Vec<JsonValue>,
     fault_mode: String,
+    // A walk's broken grant check (--faulty-unauthwrite or --faulty-nonadminplay): host_has_grant answers yes to
+    // registry.* or fleet.* grants. It lives here, in the test host, so the scripts' own grant checks have no fault
+    // seam (audit 01 L-5); host_fault_mode() never names it.
+    grant_fault: String,
 }
 
 #[derive(Clone, ProvidesStaticType, Default)]
@@ -109,9 +113,11 @@ fn fleet_builtins(builder: &mut GlobalsBuilder) {
     fn host_store_reset(eval: &mut Evaluator<'_, '_, '_>) -> starlark::Result<NoneType> {
         with_host(eval, |st| {
             let fault = st.fault_mode.clone();
+            let grant_fault = st.grant_fault.clone();
             *st = HostState::default();
             st.now_ms = 1_796_000_000_000;
             st.fault_mode = fault;
+            st.grant_fault = grant_fault;
             Ok(NoneType)
         })
     }
@@ -271,6 +277,11 @@ fn fleet_builtins(builder: &mut GlobalsBuilder) {
         }
         let who = if !tc.is_empty() { tc } else { actor.to_owned() };
         with_host(eval, |st| {
+            if (st.grant_fault == "unauthwrite" && grant.starts_with("registry."))
+                || (st.grant_fault == "nonadminplay" && grant.starts_with("fleet."))
+            {
+                return Ok(true);
+            }
             Ok(st.grants.get(&who).is_some_and(|g| g.contains("admin") || g.contains(grant)))
         })
     }
@@ -454,10 +465,43 @@ fn run_tests(dir: &Path) -> Result<()> {
             }
         }
     }
+    total_tests += check_fault_modes_never_authorize(dir)?;
     let total_ms = start.elapsed().as_secs_f64() * 1000.0;
     ensure!(total_tests > 0, "expected at least one test_*() function across .star files");
     println!("nexus-game-fleet: {total_tests} Starlark test suites passed (load={load_ms:.2}ms total={total_ms:.2}ms)");
     Ok(())
+}
+
+/// Audit 01 L-5: whatever host_fault_mode() answers (as it would if a server were ever started with a fault set), a
+/// caller without the grant can neither write a fleet record nor start a play. Fault injection for the reversed
+/// witnesses lives in this test host (HostState::grant_fault), never in the scripts' grant checks.
+fn check_fault_modes_never_authorize(dir: &Path) -> Result<usize> {
+    let mut checks = 0usize;
+    for fault in ["unauthwrite", "nonadminplay", "unapprovedapply", "duplicaterunid", "unhistoredmutation", "overdueignored"] {
+        let host = HostHandle::default();
+        {
+            let mut st = host.0.lock().unwrap();
+            st.now_ms = 1_796_000_000_000;
+            st.fault_mode = fault.to_owned();
+        }
+        let (_g, modules) = compile_all(dir, &host)?;
+        let records_mod = modules.get("records.star").context("records.star missing")?;
+        let orch_mod = modules.get("orchestrator.star").context("orchestrator.star missing")?;
+        let write = call_star(records_mod, "api_write", &[json!({
+            "actor": "ai_plain", "kind": "machine", "op": "add", "name": "m1", "reason": "fault check",
+            "fields": {"user": "fixture", "address": "10.0.0.9"}
+        })], &host)?;
+        ensure!(write["ok"].as_bool() == Some(false) && write["code"] == "forbidden",
+                "fault mode {fault}: a write without registry.machine.add was not refused: {write}");
+        let apply = call_star(orch_mod, "api_apply", &[json!({
+            "actor": "ai_plain", "profile": "up", "run_id": "r1", "approved_targets": {}
+        })], &host)?;
+        ensure!(apply["ok"].as_bool() == Some(false) && apply["code"] == "forbidden",
+                "fault mode {fault}: a play without fleet.run was not refused: {apply}");
+        println!("PASS fault mode {fault}: grant checks still refuse a caller without the grant");
+        checks += 1;
+    }
+    Ok(checks)
 }
 
 /// Runs of load + self-test in one reload measurement.
@@ -580,6 +624,9 @@ fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) 
         let mut st = host.0.lock().unwrap();
         st.now_ms = 1_796_000_000_000;
         st.fault_mode = faulty.to_owned();
+        if faulty == "unauthwrite" || faulty == "nonadminplay" {
+            st.grant_fault = faulty.to_owned();
+        }
     }
     let (_g, modules) = compile_all(dir, &host)?;
     let records_mod = modules.get("records.star").context("records.star missing")?;
