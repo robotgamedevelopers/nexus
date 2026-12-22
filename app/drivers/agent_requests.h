@@ -84,8 +84,8 @@ bool take_decide_answer(const JsonValue& doc, Answer& out);
 
 // A Claude stream-json control_request (the CLI asks and waits for a control_response with its request_id): answered
 // into out, and true. can_use_tool is allowed with its input when Claude runs with its permission bypass (v1.0.80
-// drivers/claude/src/main.ts: bypassPermissions with canUseTool -> allow), else denied; every other subtype gets an
-// error response. False for any other line.
+// drivers/claude/src/main.ts: bypassPermissions with canUseTool -> allow), else denied; hook_callback is left for the
+// admin guards (false: not taken); every other subtype gets an error response. False for any other line.
 bool answer_claude_control_request(const JsonValue& doc, const Context& ctx, Answer& out);
 
 } // namespace agent_requests

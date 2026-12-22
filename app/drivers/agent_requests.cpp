@@ -301,6 +301,12 @@ bool take_decide_answer(const JsonValue& doc, Answer& out) {
 
 bool answer_claude_control_request(const JsonValue& doc, const Context& ctx, Answer& out) {
     if (!str_eq(doc.get("type"), "control_request")) return false;
+    const JsonValue* req = doc.get("request");
+    const std::string* subtype = (req && req->is_object() && req->get("subtype")) ? req->get("subtype")->as_string()
+                                                                                    : nullptr;
+    // A hook_callback is the admin guards' to answer (their PreToolUse hook, hook_calls.h): Claude sends one only for a
+    // hook nexus registered in its initialize, so it is left, untaken, for them.
+    if (subtype && *subtype == "hook_callback") return false;
     const JsonValue* rid = doc.get("request_id");
     const std::string* request_id = rid ? rid->as_string() : nullptr;
     // With no request_id there is nothing to answer to: the CLI cannot be waiting on it.
@@ -308,9 +314,6 @@ bool answer_claude_control_request(const JsonValue& doc, const Context& ctx, Ans
         out.log.push_back("nexus-driver: claude sent a control_request with no request_id; nothing to answer");
         return true;
     }
-    const JsonValue* req = doc.get("request");
-    const std::string* subtype = (req && req->is_object() && req->get("subtype")) ? req->get("subtype")->as_string()
-                                                                                    : nullptr;
     if (subtype && *subtype == "can_use_tool") {
         const JsonValue* input = req->get("input");
         if (!input || !input->is_object()) {

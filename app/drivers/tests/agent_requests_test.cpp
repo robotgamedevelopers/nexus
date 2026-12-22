@@ -453,8 +453,23 @@ void test_claude_control_requests_and_the_turn_goes_on() {
             CHECK(resp->get("response")->get_str("toolUseID") == std::string("toolu_1"));
         }
         turn.push_back(f);
+        // A hook_callback is left for the admin guards (their PreToolUse hook): not taken, not answered, no event.
+        for (const char* callback : {"nexus_admin_guards", "hook_0"}) {
+            const std::string hook = std::string(R"({"type":"control_request","request_id":"h1","request":)"
+                                                 R"({"subtype":"hook_callback","callback_id":")") + callback +
+                                     R"(","input":{"tool_name":"Bash","tool_input":{"command":"date"}}}})";
+            ar::Answer left;
+            ar::Context cctx;
+            cctx.harness = Harness::Claude;
+            cctx.claude_bypass = bypass;
+            CHECK(!ar::answer_claude_control_request(parse(hook), cctx, left));
+            CHECK(left.replies.empty() && left.log.empty());
+            f = feed(a, hook, 1);
+            CHECK(f.replies.empty() && f.log.empty() && no_turn_event(f));
+            turn.push_back(f);
+        }
         // Any other subtype, one nexus has never heard of included: an error response at once.
-        for (const char* subtype : {"hook_callback", "mcp_message", "elicitation", "some_future_kind"}) {
+        for (const char* subtype : {"mcp_message", "elicitation", "some_future_kind"}) {
             f = feed(a, std::string(R"({"type":"control_request","request_id":"r-)") + subtype +
                             R"(","request":{"subtype":")" + subtype + R"("}})", 1);
             CHECK(f.replies.size() == 1 && no_turn_event(f));
@@ -744,6 +759,8 @@ void test_session_claude() {
         R"({"type":"control_request","request_id":"r2","request":{"subtype":"some_future_kind"}})"
         "\n"
         R"({"type":"control_request","request_id":"r3","request":17})"
+        "\n"
+        R"({"type":"control_request","request_id":"h1","request":{"subtype":"hook_callback","callback_id":"nexus_admin_guards"}})"
         "\n";
     CHECK(r.mgr->feed_raw_chunk("cl", reader, chunk, 1000).is_ok());
     CHECK(r.mgr->session("cl")->open_turn == 1);
@@ -752,7 +769,7 @@ void test_session_claude() {
         JsonValue v;
         if (parse_json(w, v).is_ok() && v.get_str("type") == std::string("control_response")) answers.push_back(v);
     }
-    CHECK(answers.size() == 3);
+    CHECK(answers.size() == 3);  // r1, r2, r3; the hook_callback is the guards' to answer
     CHECK(answers[0].get("response")->get_str("request_id") == std::string("r1"));
     // A walled Claude has its permission bypass (claude_turn_flags engine_wall): v1's allow, with the input as it came.
     CHECK(*answers[0].get("response")->get("response") ==
