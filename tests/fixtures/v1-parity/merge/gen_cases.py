@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes cases.json: v1's /merge behaviour (main 01058c7a) as data, for the v2 parity test.
+"""Writes cases.json: v1's /merge behaviour (release v1.0.80, 6f6b54693) as data, for the v2 parity test.
 
 Every expected value is v1's: copied from v1's own unit-test assertions (tests/sync/merge_test.cpp) or composed
 from v1's source text, line for line (src/sync/merge.cpp, src/sync/hub_merge.cpp, src/sync/hub.cpp,
@@ -11,7 +11,8 @@ Run: python3 -I gen_cases.py > cases.json   (deterministic; no clock, no network
 import json
 import sys
 
-SRC = "01058c7a"
+SRC = "01058c7a"          # where most cases were first written: their line numbers are at v1.0.73 (01058c7a)
+V80 = "6f6b54693"         # release v1.0.80: the revision every answer is from; a case whose answer changed cites it
 T0 = 1796762460000          # 2026-12-08 20:41:00Z, merge_test.cpp:39 (made up)
 MIN = 60000
 
@@ -133,9 +134,10 @@ def note_model(model, lab, h):                           # merge.cpp:388-389
             f"{h}'s default could be")
 
 
-# bus_tool.py:77-91: the refusal of an invalid nexus_bus_status query (isError true, driver.py:1016-1021).
+# v1.0.80 bus_tool.py:77-78,86-91: the refusal of an invalid nexus_bus_status query (isError true, driver.py:1166-1173).
+# v1.0.80 added restart to the actions (86902f63b).
 ACTIONS = ["show sessions", "who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery",
-           "status", "notify", "start", "name", "scheduled", "cancel", "board", "board all", "board post",
+           "status", "notify", "start", "restart", "name", "scheduled", "cancel", "board", "board all", "board post",
            "board read", "board save", "board take"]
 STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
                   "nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; "
@@ -157,8 +159,8 @@ CLAUDE = {"models": ["*haiku*", "*sonnet*", "*opus*", "*fable*"], "efforts": ["l
 CODEX = {"models": ["gpt-5*-mini*", "gpt-5*"], "efforts": ["minimal", "low", "medium", "high", "xhigh"]}
 
 
-def case(cid, kind, source, **body):
-    return {"id": cid, "kind": kind, "source": [f"{SRC}:{s}" for s in source], **body}
+def case(cid, kind, source, rev=SRC, **body):
+    return {"id": cid, "kind": kind, "source": [f"{rev}:{s}" for s in source], **body}
 
 
 cases = []
@@ -564,7 +566,8 @@ refusals = [
     ("name-text-too-long", {"action": "name", "text": "a" * 1025}),
 ]
 for cid, args in refusals:
-    cases.append(case(cid, M, ["drivers/rpc/nexus_rpc/bus_tool.py:86-91,124-129", "drivers/rpc/nexus_rpc/driver.py:1014-1021"],
+    cases.append(case(cid, M, ["drivers/rpc/nexus_rpc/bus_tool.py:77-78,86-91,124-129", "drivers/rpc/nexus_rpc/driver.py:1166-1173"],
+                      rev=V80,
                       request={"method": "tools/call", "name": "nexus_bus_status", "arguments": args},
                       expect={"is_error": True, "text": STATUS_REFUSAL}))
 answers = [
@@ -586,7 +589,7 @@ for cid, text, said, kept in answers:
 
 doc = {
     "feature": "merge",
-    "v1_commit": "01058c7aa",
+    "v1_commit": V80,
     "about": "v1's /merge and /close all as data: the words (format), the model and effort chosen (choice), the state "
              "machine (run), the server's handling of the person's command over sessions (hub), and the AI's MCP "
              "calls (mcp). README.md says what each kind means and how the v2 test drives it.",
