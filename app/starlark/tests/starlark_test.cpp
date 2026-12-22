@@ -24,9 +24,12 @@
 namespace {
 struct ScopedUniqueTempDir {
     std::filesystem::path path;
-    explicit ScopedUniqueTempDir(const char* prefix) {
+    // base empty: the system temp directory; otherwise the directory to make it in.
+    explicit ScopedUniqueTempDir(const char* prefix, std::filesystem::path base = {}) {
         std::error_code ec;
-        const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+        if (base.empty()) {
+            base = std::filesystem::temp_directory_path(ec);
+        }
 #if !defined(_WIN32)
         std::string tmpl = (base / (std::string(prefix) + "-XXXXXX")).string();
         if (char* created = ::mkdtemp(tmpl.data())) {
@@ -754,6 +757,48 @@ def div_zero(ctx):
 }
 
 
+// The modules shipped under <repo_root>/scripts, counted from the files themselves.
+//
+// load_game_tree loads the regular files named *.star directly inside scripts/prelude, policy,
+// tools, fleet, sprint and views (not their subdirectories), test modules (*_test.star)
+// included, and skips any name starting with '.' (editor and AppleDouble litter). This count
+// is deliberately wider: every *.star anywhere under scripts/, skipping only dot-named files
+// and directories. So the two agree exactly when no shipped module sits where the loader does
+// not look; a module put in a new directory, a subdirectory or scripts/ itself makes them differ.
+size_t count_shipped_star_modules(const std::filesystem::path& repo_root) {
+    namespace fs = std::filesystem;
+    size_t n = 0;
+    std::error_code ec;
+    fs::recursive_directory_iterator it(repo_root / "scripts", ec);
+    CHECK(!ec);
+    for (const fs::recursive_directory_iterator end; it != end; it.increment(ec)) {
+        CHECK(!ec);
+        const std::string name = it->path().filename().string();
+        if (!name.empty() && name[0] == '.') {
+            if (it->is_directory(ec)) {
+                it.disable_recursion_pending();
+            }
+            continue;
+        }
+        if (it->is_regular_file(ec) && it->path().extension() == ".star") {
+            ++n;
+        }
+    }
+    CHECK(!ec);
+    return n;
+}
+
+// True when the load succeeded and loaded every shipped module; says the two counts otherwise.
+bool every_shipped_module_loaded(const ReloadResult& rep, const std::filesystem::path& repo_root) {
+    const size_t shipped = count_shipped_star_modules(repo_root);
+    if (rep.ok && shipped > 0 && rep.module_count == shipped) {
+        return true;
+    }
+    std::fprintf(stderr, "module count: loaded %zu, shipped under %s/scripts %zu (load %s)\n",
+                 rep.module_count, repo_root.string().c_str(), shipped, rep.ok ? "ok" : "failed");
+    return false;
+}
+
 void test_full_game_s1_s9_tree_and_ui_surfaces() {
     CapabilityHost caps;
     // Explicit test-only read-only stub for empty sprint store (no silent fallback in live mode).
@@ -783,7 +828,9 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
         std::fprintf(stderr, "load_game_tree error: %s\n", rep.error.c_str());
     }
     CHECK(rep.ok);
-    CHECK(rep.module_count == 39u);  // Includes capacity, placement and their test module.
+    // Every shipped module is loaded: the expected count comes from the tree itself, so a new
+    // module needs no edit here, and a .star the loader does not pick up fails this line.
+    CHECK(every_shipped_module_loaded(rep, repo_root));
     CHECK(rep.test_count >= 48u);
 
     std::vector<uint8_t> arena_bytes;
@@ -811,6 +858,107 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
 
     std::printf("[PASS] test_full_game_s1_s9_tree_and_ui_surfaces (%zu modules, %zu self-tests)\n",
                 rep.module_count, rep.test_count);
+}
+
+// The derived module count, both ways, on a copy of the real tree in this test's own working
+// directory: a module added where the loader looks raises both counts and still passes; a .star
+// planted where the loader does not look must fail the check; a dot-named one is skipped by both.
+void test_module_count_derived_from_tree_and_reversed() {
+    namespace fs = std::filesystem;
+    const fs::path repo_root =
+        fs::path(NEXUS_S1_PRELUDE_DIR).parent_path().parent_path();
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    CHECK(!ec);
+    const ScopedUniqueTempDir copy_guard("a13_module_count_tree", cwd);
+    const fs::path copy = copy_guard.path;
+    CHECK(!copy.empty() && fs::is_directory(copy) && copy.parent_path() == cwd);
+
+    // Copy every .star under scripts/, keeping its path.
+    size_t copied = 0;
+    fs::recursive_directory_iterator it(repo_root / "scripts", ec);
+    CHECK(!ec);
+    for (const fs::recursive_directory_iterator end; it != end; it.increment(ec)) {
+        CHECK(!ec);
+        if (!it->is_regular_file(ec) || it->path().extension() != ".star") {
+            continue;
+        }
+        const fs::path dst = copy / it->path().lexically_relative(repo_root);
+        fs::create_directories(dst.parent_path(), ec);
+        CHECK(!ec);
+        CHECK(fs::copy_file(it->path(), dst, ec) && !ec);
+        ++copied;
+    }
+    CHECK(!ec);
+    const size_t base = count_shipped_star_modules(copy);
+    CHECK(base > 0 && copied >= base);
+
+    const auto load_copy = [&]() {
+        CapabilityHost caps;
+        StarlarkHost host(caps);
+        ReloadResult rep = host.load_game_tree(copy.string());
+        if (!rep.ok) {
+            std::fprintf(stderr, "load_game_tree (copy) error: %s\n", rep.error.c_str());
+        }
+        return rep;
+    };
+    const auto plant = [](const fs::path& p, const char* src) {
+        std::error_code mk;
+        fs::create_directories(p.parent_path(), mk);
+        CHECK(!mk);
+        std::ofstream f(p, std::ios::binary);
+        f << src;
+        f.close();
+        CHECK(f.good() && fs::is_regular_file(p));
+    };
+    const auto unplant = [](const fs::path& p) {
+        std::error_code rm;
+        CHECK(fs::remove(p, rm) && !rm);
+    };
+
+    // The copy is the real tree: all of it loads and the counts agree.
+    const ReloadResult rep0 = load_copy();
+    CHECK(rep0.ok && rep0.module_count == base);
+    CHECK(every_shipped_module_loaded(rep0, copy));
+
+    // A new module where the loader looks: both counts rise by one and the check still passes,
+    // which is what lets a pull request add a module without editing this test.
+    const fs::path added = copy / "scripts" / "views" / "a13_planted_module.star";
+    plant(added, "def planted():\n    return 1\n");
+    const ReloadResult rep_added = load_copy();
+    CHECK(rep_added.ok && rep_added.module_count == base + 1);
+    CHECK(count_shipped_star_modules(copy) == base + 1);
+    CHECK(every_shipped_module_loaded(rep_added, copy));
+    unplant(added);
+
+    // Reversed: a .star the loader skips (a subdirectory, a directory it does not read, scripts/
+    // itself) is counted as shipped but not loaded, so the check must fail.
+    const fs::path skipped[] = {
+        copy / "scripts" / "views" / "nested" / "a13_planted_module.star",
+        copy / "scripts" / "unread_dir" / "a13_planted_module.star",
+        copy / "scripts" / "a13_planted_module.star",
+    };
+    for (const auto& p : skipped) {
+        plant(p, "def planted():\n    return 1\n");
+        CHECK(count_shipped_star_modules(copy) == base + 1);  // the planted file is counted
+        const ReloadResult rep_skip = load_copy();
+        CHECK(rep_skip.ok && rep_skip.module_count == base);  // and the loader skipped it
+        std::fprintf(stderr, "(the next line is the reversed check failing, as it must)\n");
+        CHECK(!every_shipped_module_loaded(rep_skip, copy));
+        unplant(p);
+    }
+
+    // A dot-named file is litter to both: the loader skips it (it would not even compile) and
+    // the count leaves it out, so the check passes.
+    const fs::path dotted = copy / "scripts" / "views" / "._a13_planted_module.star";
+    plant(dotted, "\x80\xFF def broken(:\n");
+    CHECK(count_shipped_star_modules(copy) == base);
+    const ReloadResult rep_dot = load_copy();
+    CHECK(rep_dot.ok && rep_dot.module_count == base);
+    CHECK(every_shipped_module_loaded(rep_dot, copy));
+    unplant(dotted);
+
+    std::printf("[PASS] test_module_count_derived_from_tree_and_reversed (%zu modules)\n", base);
 }
 
 void test_unhandled_capability_fails_closed_no_silent_mock() {
@@ -1776,6 +1924,7 @@ int main() {
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
+    test_module_count_derived_from_tree_and_reversed();
     test_unhandled_capability_fails_closed_no_silent_mock();
 
     test_heap_limit_no_overshoot_or_oom_abort();
