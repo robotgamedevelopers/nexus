@@ -13,7 +13,7 @@ The behaviour is a build input, not an MCP verb, so the fixture is the set of Pr
   describe the macOS fix, lines 136-138 the Java side giving the hardware keyboard.
 - `required-commits.tsv`: the four commits, full SHA, the v1 PR that pinned them, and their subjects (from the fork).
 
-## Sources (main 01058c7a)
+## Sources (main 01058c7a; release v1.0.80, `6f6b54693`, pins the same Prax at the same lines)
 
 - PR #844, commit 7c2ed42f2 ("android: the soft keyboard comes up, a hardware keyboard is the input, ..."): moved the
   pin fd5c91c6 -> c99549fe, bringing 84f3f94d, bcbb0269 (merged into nexus-android as 0b7660f7) and c99549fe.

@@ -1,4 +1,4 @@
-# PORTS row 26 (v1.0.22, PR #1012): a cut turn's message returned, at v1 main 01058c7a. Synthetic AIs ada (sender), bo (recipient), cy (bystander).
+# PORTS row 26 (v1.0.22, PR #1012): a cut turn's message returned, at v1.0.80 (lines at main 01058c7a). Synthetic AIs ada (sender), bo (recipient), cy (bystander).
 # Columns: case<TAB>scenario<TAB>check<TAB>expected. "\n" in expected is a newline. Scenarios are described in README.md.
 # checks: status_exact / status_prefix / status_empty / status_contains: what nexus_bus_status delivery <id> answers the asker;
 #         note_line: one friend-note line the sender gets equals expected (block framing "- " allowed); note_none: no note line names bo;

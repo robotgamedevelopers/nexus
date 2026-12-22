@@ -512,6 +512,8 @@ void DriverSessionManager::shutdown() {
     set_admin_authority(nullptr);
     set_turn_redactor_factory(nullptr);
     sessions_.clear();
+    // Handles SIGKILL and remember. This drain is the close path; poll_exit is not running.
+    host_.reap_at_close();
 }
 
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
@@ -852,7 +854,9 @@ Status DriverSessionManager::recover_from_store(
     }
     for (auto& [id, proc] : rejected) {
         (void)id;
+        if (!proc) continue;
         (void)proc->terminate(true);
+        proc.reset();
     }
     // A successful swap owns the whole handover. Stop any drivers left in the
     // map because their session was missing, quarantined, or could not adopt.
@@ -865,6 +869,7 @@ Status DriverSessionManager::recover_from_store(
             }
         }
     }
+    // No drain here. poll_exit sweeps a child this swap SIGKILLed; close is what drains.
     return Status::ok();
 }
 
@@ -1121,6 +1126,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
     lopts.wall.admin = admin;
+    // Every non-admin seat that reaches here is wrapped by the engine's wall below, or does not start: with no
+    // wrapper it was refused above, and a wrapper that fails returns before the spawn. (A non-admin Mock in a test
+    // build is the one unwalled case; it gets no Claude flags.)
+    lopts.walled_by_engine = !admin && rt.snap.config.harness != Harness::Mock && static_cast<bool>(wall_wrapper_);
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
@@ -1171,8 +1180,16 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     // A non-admin Mock session reaches here only in a test build (refused above otherwise); any other non-admin
     // session has a wall wrapper (refused above otherwise).
     if (!admin && rt.snap.config.harness != Harness::Mock) {
+        const std::vector<std::string> bare = spec.argv;
         Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
+        // Claude's permission bypass is bound to this command having been wrapped, not to a wrapper being set: a
+        // wrapper that returns ok and leaves the command as it was would start an unwalled CLI with prompts off.
+        if (lopts.walled_by_engine && rt.snap.config.harness == Harness::Claude && !wraps_command(bare, spec.argv)) {
+            return Status::refused("driver refused for non-admin session " + session_id +
+                                   ": the wall wrapper returned without wrapping the command, and Claude's permission "
+                                   "bypass is given only inside the wall");
+        }
     }
 
     // EndedWork.tla StartDriver: commit durable_live BEFORE spawning the child process!
@@ -1233,7 +1250,7 @@ bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
 Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     if (rt.proc) (void)rt.proc->terminate(true);
     reset_dead_driver(rt);
-    // The POSIX handle destructor waits if a child has not been reaped. Keep that wait off the poll path.
+    // The POSIX handle destructor does not wait. Close drains a child it SIGKILLed and left unreaped.
     rt.codex_boot_reaping = rt.proc != nullptr;
     (void)reap_failed_codex_boot(rt);
     rt.snap.driver_down = true;

@@ -50,7 +50,7 @@
   },
   {
    "expect": {
-    "optionId": "deny",
+    "optionId": "allow",
     "outcome": "selected"
    },
    "id": "renamed-second-server",
@@ -403,7 +403,7 @@
       "Arguments": {
        "command": "hostname"
       },
-      "ServerName": "nexus_project_49fd85b9",
+      "ServerName": "some_other_server",
       "ToolName": "project_shell"
      },
      "kind": "execute",
@@ -412,7 +412,7 @@
       "Arguments": {
        "command": "hostname"
       },
-      "ServerName": "nexus_project_49fd85b9",
+      "ServerName": "some_other_server",
       "ToolName": "project_shell"
      },
      "sessionUpdate": "tool_call",
@@ -483,5 +483,5 @@
    "target": "https://example.invalid/"
   }
  ],
- "source": "main 01058c7a; PR #1773 (aaaca3caf)"
+ "source": "release v1.0.80 (6f6b54693); PR #1773 (aaaca3caf), the alias 52c3cf58c"
 }
