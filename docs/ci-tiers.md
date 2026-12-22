@@ -109,7 +109,7 @@ Nightly (`nightly.yml`), with `-L '^tier_nightly$'`:
 
 - `mock-first-run` runs the [Mock provider first run](mock.md#nightly-first-run) with a fresh home and saves the two offscreen screenshots on Linux and macOS. Windows is parked.
 - `macos-debug`, `linux-nightly` and `windows-nightly`: the same configurations. They leave out the model checks, the Claude driver's conformance and the tests that time the real clock, which have their own jobs:
-  - the `model*` jobs: `model`, every shard of `.github/model-shards.txt` (label `model`) with no time limit; `model-large`, the largest instances (label `model_nightly`); `model-window`, the tab-label and account-picker traces, whose walks need the window's logic, on macOS; `core-models-v2`, nexus 2 core's checks (core/models), checked out from the v2 branch, since a schedule fires only from main;
+  - the `model*` jobs: `model`, every shard of `.github/model-shards.txt` (label `model`) with no time limit; `model-large`, the largest instances (label `model_nightly`); `model-window`, the tab-label and account-picker traces, whose walks need the window's logic, on macOS; `core-models-v2`, nexus 2 core's checks (core/models), checked out from the v2 branch, since a schedule fires only from main; `v2-carries-main`, checked out from v2 the same way, fails naming each v1 release tag on main (`v1.N.N`) that v2's head has not merged (v2's `.github/v1-releases-merged.sh`, roadmap row 0.9);
   - `claude-driver-macos` and `claude-driver-linux`;
   - `frame-budget`, `macos-release` and `server-lock`;
   - `watch-speech`: the watch's speech test, on the fleet Mac.

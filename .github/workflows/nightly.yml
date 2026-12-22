@@ -212,6 +212,25 @@ jobs:
           NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$RUNNER_TEMP/core-models" -L '^model$' \
             -j "$(( share > 2 ? share / 2 : 1 ))" --output-on-failure
 
+  # v2 carries the v1 in use (roadmap row 0.9): every v1 release tag (v1.N.N) on main is an ancestor of v2's head, and
+  # one that is not fails here by name. The script and its planted cases are v2's (.github/v1-releases-merged.sh, its
+  # self-test in v2's ci.yml runners job); a schedule fires only from the default branch, so the job lives here and
+  # checks out v2, as core-models-v2 does. fetch-depth 0 brings every branch (origin/main) and fetch-tags every tag:
+  # nothing else is fetched and no credential is used.
+  v2-carries-main:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-carries-main '))
+    runs-on: [self-hosted, nexus-nightly, Linux, X64]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: v2
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Every v1 release on main is merged into v2's head
+        run: bash .github/v1-releases-merged.sh --main origin/main --head HEAD
+
   # The tab label's trace checks (TabLabelTrace.tla), whose walk needs the window's logic: on macOS, as the model job
   # ran them before it moved to Linux.
   model-window:
