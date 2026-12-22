@@ -1,0 +1,170 @@
+// Swap row t-sp-window-data, part 3: the window's Starlark reads any synced fact live. A view calls
+// `sync_facts(kind, key = "")` and gets the records of that kind its window's sync holds, each as facts
+// (numbers, flags, names, lists; no words made in C++). A script edited while nexus runs sees new facts on
+// its next call, and a fact that changes on the server is seen with no script change and no restart.
+#include "desktop_test_harness.h"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app;
+namespace fs = std::filesystem;
+using nexus::app::test::Desktop;
+using nexus::app::test::PerSessionMockHost;
+using nexus::app::test::Scratch;
+using nexus::app::test::require;
+using nexus::app::test::write_fixture;
+using nexus::app::test::write_roster_fixtures;
+
+constexpr char kProbe[] = "scripts/views/facts_probe.star";
+
+void put(store::Store& store, const char* kind, std::uint64_t sid, const store::Bytes& value) {
+    auto tx = store.begin();
+    require(tx->put(kind, std::to_string(sid), value).is_ok(), "put record");
+    require(tx->commit().is_ok(), "commit record");
+}
+
+sync::SessionMeter meter(std::uint64_t sid, std::uint64_t input) {
+    sync::SessionMeter m;
+    m.session_id = sid;
+    m.harness = "claude";
+    m.account = "fixture";
+    m.model = "model-a";
+    m.context_used = 41000;
+    m.context_size = 200000;
+    m.input_tokens = input;
+    m.output_tokens = 340;
+    m.has_cost = true;
+    m.cost_ten_thousandths = 125;
+    return m;
+}
+
+void write_probe(const fs::path& file, std::string_view body, int bump_seconds) {
+    const bool existed = fs::exists(file);
+    const auto before = existed ? fs::last_write_time(file) : fs::file_time_type{};
+    write_fixture(file, body);
+    if (existed) fs::last_write_time(file, before + std::chrono::seconds(bump_seconds));
+}
+
+std::string call(Desktop& desktop, const char* fn) {
+    const auto result = desktop.window().call_view(kProbe, fn);
+    if (!result.ok) throw std::runtime_error(std::string(fn) + " failed: " + result.error);
+    return result.result_json;
+}
+
+bool has(const std::string& json, std::string_view needle) {
+    return json.find(needle) != std::string::npos;
+}
+
+void test_sync_facts_live(const char* repo_root) {
+    Scratch state("nexus-sync-facts");
+    write_roster_fixtures(
+        state.path,
+        R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true},{"name":"beta","accounts":["fixture"],"admin":true}]})");
+    const fs::path game = state.path / "game-copy";
+    fs::create_directories(game);
+    fs::copy(fs::path(repo_root) / "scripts", game / "scripts", fs::copy_options::recursive);
+    const fs::path probe = game / kProbe;
+    write_probe(probe,
+                "def meters():\n"
+                "    return sync_facts(\"session_meter\")\n"
+                "def raw_kind():\n"
+                "    return sync_facts(\"session_waits\")\n"
+                "def driver_kind():\n"
+                "    return sync_facts(\"driver_session\")\n",
+                0);
+
+    PerSessionMockHost host([](const std::string&, std::string_view) -> std::vector<std::string> { return {}; });
+    bus::ManualClock clock;
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = game.string();
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b8f3";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+
+    engine::UnifiedServerEngine server(config);
+    const auto opening = server.open();
+    if (!opening.ok()) throw std::runtime_error("fresh server: " + opening.what);
+    Desktop desktop(server, config);
+    const std::uint64_t alpha = desktop.tab("alpha").session_id;
+    const std::uint64_t beta = desktop.tab("beta").session_id;
+    require(alpha != 0 && beta != 0 && alpha != beta, "alpha and beta have distinct sessions");
+    const std::string alpha_key = "\"key\":\"" + std::to_string(alpha) + "\"";
+
+    // 1. Nothing yet: an empty list, not an error.
+    require(call(desktop, "meters") == "[]", "no meter facts before the server has any");
+
+    // 2. The server's meter reaches the window, and the script reads it as numbers.
+    put(server.store(), sync::kKindSessionMeter, alpha, sync::encode_session_meter_record(meter(alpha, 1200)));
+    require(desktop.pump_until([&] { return has(call(desktop, "meters"), "\"input_tokens\":1200"); }),
+            "the script read alpha's meter");
+    const std::string first = call(desktop, "meters");
+    require(has(first, alpha_key) && has(first, "\"cost_ten_thousandths\":125") &&
+                has(first, "\"context_size\":200000") && has(first, "\"harness\":\"claude\""),
+            "every meter field is a fact the script can read");
+
+    // 3. The fact changes on the server: the same script, unchanged, sees it.
+    put(server.store(), sync::kKindSessionMeter, alpha, sync::encode_session_meter_record(meter(alpha, 1300)));
+    require(desktop.pump_until([&] { return has(call(desktop, "meters"), "\"input_tokens\":1300"); }),
+            "a changed fact is seen with no script change");
+
+    // 4. The script is edited while nexus runs: it reads another kind, by key, and computes from facts.
+    sync::SessionAgentsRecord agents;
+    agents.session_id = alpha;
+    agents.harness = "claude";
+    agents.child_count = 2;
+    agents.total_agents = 3;
+    agents.children = {{"survey the store", "", ""}, {"survey the sync", "", ""}};
+    put(server.store(), sync::kKindSessionAgents, alpha, sync::encode_session_agents_record(agents));
+    write_probe(probe,
+                "def meters():\n"
+                "    return [r[\"facts\"][\"child_count\"] for r in sync_facts(\"session_agents\", key = \"" +
+                    std::to_string(alpha) + "\")]\n"
+                "def labels():\n"
+                "    return [c[\"label\"] for r in sync_facts(\"session_agents\") for c in r[\"facts\"][\"children\"]]\n"
+                "def beta_agents():\n"
+                "    return sync_facts(\"session_agents\", key = \"" + std::to_string(beta) + "\")\n"
+                "def raw_kind():\n"
+                "    return sync_facts(\"session_waits\")\n"
+                "def driver_kind():\n"
+                "    return sync_facts(\"driver_session\")\n",
+                2);
+    bool changed = false;
+    const auto reload = desktop.window().reload_starlark_if_changed(&changed);
+    require(changed && reload.ok, "the edited script loaded with no restart");
+    require(desktop.pump_until([&] { return call(desktop, "meters") == "[2]"; }),
+            "the edited script reads the agents by key");
+    require(has(call(desktop, "labels"), "survey the store") && has(call(desktop, "labels"), "survey the sync"),
+            "the children's labels are facts the script reads");
+    require(call(desktop, "beta_agents") == "[]", "a key the window holds nothing for is an empty list");
+
+    // 5. Only facts of the kinds sync_facts decodes: raw records are refused.
+    for (const char* fn : {"raw_kind", "driver_kind"}) {
+        const auto refused = desktop.window().call_view(kProbe, fn);
+        require(!refused.ok && has(refused.error, "no facts for kind"), "a raw record kind is refused");
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "expected the Nexus source root");
+        test_sync_facts_live(argv[1]);
+        std::cout << "desktop sync facts: the window's Starlark reads synced facts live: 5/5 phases passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -446,6 +446,9 @@ public:
                                              bool await_handover = false);
     [[nodiscard]] std::string starlark_last_error() const;
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
+    // Calls a function of the window's game (its loaded Starlark, with the window's capabilities).
+    [[nodiscard]] starlark::CallResult call_view(const std::string& module, const std::string& fn,
+                                                 const std::string& args_json = "[]") const;
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }

@@ -5,6 +5,7 @@
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/ui_layer_store.h"
+#include "app/engine/window_facts.h"
 #include "app/application/surface_bridge.h"
 #include "app/bus/addressing.h"
 #include "app/engine/wall_enforcer.h"
@@ -4662,6 +4663,13 @@ bool UnifiedWindowEngine::dispatch_view_capability(
         return true;
     }
 
+    if (cap == "sync_facts") {
+        handled = true;
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
+        const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
+        return sync_facts_json(*win_sync_, kind, key, out_json);
+    }
+
     if (cap == "host_store_list") {
         handled = true;
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
@@ -4678,6 +4686,17 @@ bool UnifiedWindowEngine::dispatch_view_capability(
 
     handled = false;
     return false;
+}
+
+starlark::CallResult UnifiedWindowEngine::call_view(const std::string& module, const std::string& fn,
+                                                   const std::string& args_json) const {
+    if (!starlark_) {
+        starlark::CallResult none;
+        none.ok = false;
+        none.error = "window Starlark is not loaded";
+        return none;
+    }
+    return starlark_->call(module, fn, args_json);
 }
 
 std::string UnifiedWindowEngine::starlark_last_error() const {

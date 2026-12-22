@@ -163,6 +163,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/ui_layer_store.h
+        engine/window_facts.h
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h

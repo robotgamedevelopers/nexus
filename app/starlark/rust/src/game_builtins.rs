@@ -319,6 +319,20 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
     }
 
+    // The facts the window's sync holds for one record kind (app/sync/sync_facts.h): a list of
+    // {"key", "version", "facts"}, the facts a dict of the record's fields. With `key`, only that record
+    // (an empty list when the window holds none). Outside a window (tests): an empty list.
+    fn sync_facts<'v>(
+        kind: &str,
+        #[starlark(default = "")] key: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
+        let v = try_live_or_local(eval, "sync_facts", json!({"kind": kind, "key": key}), |_st| {
+            Ok(JsonValue::Array(Vec::new()))
+        })?;
+        json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other)
+    }
+
     fn host_store_commit<'v>(
         ops: Value<'v>,
         actor: &str,
