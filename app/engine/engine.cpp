@@ -216,6 +216,21 @@ std::optional<bool> jv_bool(const nexus::starlark::detail::JsonValue& v) {
 // taking the coordinator seat, acting on another seat, and running run_tick / dashboard actions. admin implies it.
 constexpr std::string_view kSprintCoordinateGrant = "sprint.coordinate";
 
+// A sprint reservation claim's entry in the seat's owned ledger (nexus_own list shows it), and how it is found
+// again to be released: by both texts, so an entry the AI declared itself is never taken.
+constexpr std::string_view kSprintClaimWhat = "sprint card ";
+constexpr std::string_view kSprintClaimHowToStop = "sprint release";
+
+// Releases every sprint claim entry the seat holds in the owned ledger. Empty when all went; otherwise the
+// ledger's own words for the first it refused.
+std::string release_sprint_claims(jobs::OwnedLedger& ledger, const std::string& seat) {
+    for (const jobs::OwnedEntry& e : ledger.list(seat)) {
+        if (e.how_to_stop != kSprintClaimHowToStop || e.what.rfind(kSprintClaimWhat, 0) != 0) continue;
+        if (const auto rs = ledger.release(seat, e.id); !rs.ok()) return rs.what;
+    }
+    return {};
+}
+
 struct StarlarkRpcExport {
     std::string_view module;
     std::string_view fn;
@@ -3617,6 +3632,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         std::string conflict_key;
         std::string guard_why;
         std::map<std::string, std::uint64_t> new_versions;
+        std::uint64_t cas_committed_seq = 0;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& kv : *exp_map) {
                 const auto want_opt = jv_int(kv.second);
@@ -3662,7 +3678,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 }
             }
             return store::Status::ok();
-        });
+        }, &cas_committed_seq);
         if (!guard_why.empty()) {
             refuse_cas(guard_why);
             out_json = "REFUSED: forbidden: " + bound_caller + " lacks " +
@@ -3670,8 +3686,19 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             return false;
         }
         if (!st.is_ok()) {
+            // Only a version conflict is a conflict the script may retry. Any other failure (a refused
+            // key, a failed write, a closed store) is the store's own answer, named, never "conflict".
+            if (st.code() != store::Status::Code::Conflict) {
+                out_json = std::string("sprint store commit ") + store::code_name(st.code()) + ": " + st.message();
+                return false;
+            }
             out_json = "{\"ok\":false,\"conflict\":" + jl::json_escape(conflict_key) + "}";
             return true;
+        }
+        // A record's version is the sequence of the transaction that wrote it: report that, as
+        // sprint_store_get will, not a count of this key's writes.
+        for (auto& kv : new_versions) {
+            if (kv.second != 0ULL) kv.second = cas_committed_seq;
         }
         std::string vers = "{";
         bool first = true;
@@ -3750,17 +3777,15 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 return false;
             }
         }
-        if (dry_run) {
-            out_json = "{\"ok\":true,\"dry_run\":true,\"rev\":" + std::to_string(store_->seq()) +
-                       ",\"planned\":" + std::to_string(ops->size()) + "}";
-            return true;
-        }
         const std::string& actor = bound_caller;
         const std::string reason = (obj.count("reason") && obj.at("reason").as_string()) ? *obj.at("reason").as_string() : "";
         const std::uint64_t at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
         const std::uint64_t next_rev = store_->seq() + 1ULL;
         std::uint64_t committed_seq = 0;
         std::size_t op_idx = 0;
+        // A dry run stages exactly what the commit would, so it is refused for whatever the commit would
+        // be refused for, and then leaves the transaction without writing.
+        bool dry_run_staged = false;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& item : *ops) {
                 const auto* io = item.as_object();
@@ -3769,6 +3794,9 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
                 const std::string* name = io->count("name") ? io->at("name").as_string() : nullptr;
                 if (!op || !kind || !name) return store::Status::refused("missing op/kind/name");
+                if (*op != "add" && *op != "set" && *op != "remove") {
+                    return store::Status::refused("invalid store op " + *op);
+                }
                 const auto prev_rec = tx.get("fleet_" + *kind, *name);
                 const std::string before_s = prev_rec ? bytes_to_str(prev_rec->value) : "null";
                 std::string after_s = "null";
@@ -3793,8 +3821,17 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                     ",\"after\":" + after_s + "}";
                 if (auto hs = tx.put("fleet_history", hkey, str_to_bytes(entry_json)); !hs.is_ok()) return hs;
             }
+            if (dry_run) {
+                dry_run_staged = true;
+                return store::Status::refused("dry run");
+            }
             return store::Status::ok();
         }, &committed_seq);
+        if (dry_run_staged) {
+            out_json = "{\"ok\":true,\"dry_run\":true,\"rev\":" + std::to_string(store_->seq()) +
+                       ",\"planned\":" + std::to_string(ops->size()) + "}";
+            return true;
+        }
         if (!st.is_ok()) {
             out_json = st.message();
             return false;
@@ -3883,7 +3920,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "sprint.notice";
         const std::string body = obj.count("body") ? dump_jv(obj.at("body")) : "{}";
         if (bound_caller.empty() || to.empty()) {
-            out_json = "false";
+            out_json = bound_caller.empty() ? "bus send refused: no bound caller" : "bus send refused: missing to_seat";
             return false;
         }
         bus::SendRequest req;
@@ -3892,7 +3929,11 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         req.subject = kind;
         req.body = body;
         const auto rcpt = bus_->send(req);
-        (void)rcpt;
+        if (!rcpt.status.ok) {
+            // The bus refused it: the script is told so, by the bus's own code and words, never "sent".
+            out_json = "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message;
+            return false;
+        }
         out_json = "true";
         return true;
     }
@@ -3900,8 +3941,19 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     if (cap == "bus_who") {
         handled = true;
         const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
-        const auto pres = bus_->presence(seat);
-        out_json = jl::json_escape(pres.duty == bus::Duty::On ? ("live-" + seat) : "");
+        // Live means an AI of this bus, not removed, with an open session, on duty. A name the bus does not
+        // know is not live: presence alone answers On for any name (audit 2026-12-22, 06 M6).
+        bus::BusState bst;
+        bool known = false;
+        if (!seat.empty() && bus_->snapshot_checked(bst).ok) {
+            if (const bus::AiEndpoint* ai = bus::find_ai(bst, seat); ai != nullptr && !ai->removed) {
+                for (const auto& sess : bst.sessions) {
+                    if (sess.ai_uid == ai->ai_uid && !sess.archived) known = true;
+                }
+            }
+        }
+        const bool live = known && bus_->presence(seat).duty == bus::Duty::On;
+        out_json = jl::json_escape(live ? ("live-" + seat) : "");
         return true;
     }
 
@@ -3922,9 +3974,21 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         }
         const std::string card = (obj.count("card_id") && obj.at("card_id").as_string()) ? *obj.at("card_id").as_string() : "";
         std::lock_guard<std::mutex> g(game_mu_);
-        active_reserves_[payload_seat] = card;
+        // One claim per seat, as active_reserves_ keeps it: the seat's earlier claim leaves its ledger first,
+        // and the new one is declared before it is reported. A ledger that refuses is the answer.
+        if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
+            out_json = "reservation claim failed: " + why;
+            return false;
+        }
+        active_reserves_.erase(payload_seat);
         jobs::OwnedEntry oe;
-        (void)owned_ledger_->declare(payload_seat, "sprint card " + card, "", "sprint release", oe);
+        if (const Status ds = owned_ledger_->declare(payload_seat, std::string(kSprintClaimWhat) + card, "",
+                                                     std::string(kSprintClaimHowToStop), oe);
+            !ds.ok()) {
+            out_json = "reservation claim failed: " + ds.what;
+            return false;
+        }
+        active_reserves_[payload_seat] = card;
         out_json = "true";
         return true;
     }
@@ -3945,6 +4009,11 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             return false;
         }
         std::lock_guard<std::mutex> g(game_mu_);
+        // The claim's ledger entry goes with it; one the ledger will not release is reported, not hidden.
+        if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
+            out_json = "reservation release failed: " + why;
+            return false;
+        }
         active_reserves_.erase(payload_seat);
         out_json = "true";
         return true;

@@ -1352,6 +1352,57 @@ def live_trace():
     std::printf("[PASS] test_unbacked_capabilities_refuse_by_name\n");
 }
 
+// Audit 2026-12-22, 06 M6 (roadmap row 3.3). bus_send's builtin answered True whatever the host said. A host
+// that answers false (not sent) must reach the script as False, and a host that refuses must reach it as an error.
+void test_bus_send_returns_the_host_answer() {
+    CapabilityHost caps;
+    std::string answer = "false";
+    bool host_ok = true;
+    int sends = 0;
+    caps.set_custom_dispatcher([&](const std::string& cap, const std::string&, std::string& out, bool& handled) {
+        if (cap != "bus_send") {
+            handled = false;
+            return false;
+        }
+        handled = true;
+        ++sends;
+        out = answer;
+        return host_ok;
+    });
+    StarlarkHost host(caps);
+    const std::string src = R"(
+def deal():
+    return bus_send("emma", "DEAL", {"consumer": "c1.w1"})
+)";
+    const auto rep = host.load_modules(with_user_module("dealer.star", src));
+    if (!rep.ok) {
+        std::fprintf(stderr, "M6 load error: %s\n", rep.error.c_str());
+    }
+    CHECK(rep.ok);
+
+    auto r = host.call("dealer.star", "deal", "[]");
+    if (!r.ok || r.result_json != "false") {
+        std::fprintf(stderr, "M6 FAIL: bus_send reported %s%s when the host answered false\n", r.result_json.c_str(),
+                     r.error.c_str());
+    }
+    CHECK(r.ok);
+    CHECK(r.result_json == "false");
+
+    answer = "true";
+    r = host.call("dealer.star", "deal", "[]");
+    CHECK(r.ok);
+    CHECK(r.result_json == "true");
+
+    answer = "bus send refused: unknown_ai: no AI named emma";
+    host_ok = false;
+    r = host.call("dealer.star", "deal", "[]");
+    CHECK(!r.ok);
+    CHECK(r.error.find("bus send refused: unknown_ai") != std::string::npos);
+    CHECK(sends == 3);
+
+    std::printf("[PASS] test_bus_send_returns_the_host_answer\n");
+}
+
 void test_custom_dispatcher_enforces_capability_policy_h2() {
     CapabilityHost host;
     int custom_calls = 0;
@@ -1998,6 +2049,7 @@ int main() {
     test_heap_limit_no_overshoot_or_oom_abort();
     test_capability_host_bounded_retention_h4();
     test_unbacked_capabilities_refuse_by_name();
+    test_bus_send_returns_the_host_answer();
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
     test_game_tree_reload_after_other_loaders();

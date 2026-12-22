@@ -631,6 +631,22 @@ int main() {
     // 1. Bidirectional export parity, policy non-exports, transport caller & clock binding, and hook/rehook bus rules
     // -------------------------------------------------------------------------
     {
+        // rowan, emma and stella are AIs of this nexus, so the bus knows them: bus_who answers live only for an
+        // AI the bus has with an open session, and bus_send (run_tick's DEAL) gives the bus's real answer.
+        CHECK(platform::durable_make_directory(dir + "/s1").ok());
+        CHECK(platform::durable_make_directory(dir + "/s1/nexus-config").ok());
+        const std::string s1_accounts =
+            "{\"version\":3,\"owner\":\"person\",\"workspace_org\":\"example-org\","
+            "\"accounts\":[{\"name\":\"acc-main\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+        const std::string s1_ais =
+            "{\"version\":2,\"ais\":["
+            "{\"name\":\"rowan\",\"accounts\":[\"acc-main\"],\"admin\":false},"
+            "{\"name\":\"emma\",\"accounts\":[\"acc-main\"],\"admin\":false},"
+            "{\"name\":\"stella\",\"accounts\":[\"acc-main\"],\"admin\":false}]}";
+        CHECK(platform::durable_replace(dir + "/s1/nexus-config/accounts.json", s1_accounts.data(), s1_accounts.size())
+                  .ok());
+        CHECK(platform::durable_replace(dir + "/s1/nexus-config/ais.json", s1_ais.data(), s1_ais.size()).ok());
+
         engine::EngineConfig cfg;
         cfg.state_dir = dir + "/s1";
         cfg.repo_root = NEXUS_REPO_ROOT;
