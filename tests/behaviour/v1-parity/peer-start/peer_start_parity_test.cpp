@@ -40,7 +40,7 @@
 // the test's own. Every wait is a bounded number of engine passes.
 
 #include "../window_prompt.h"
-#include "../common/parity_line.h"
+#include "../common/v1_check.h"
 #include "../common/work_dir.h"
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
@@ -63,23 +63,59 @@ namespace fs = std::filesystem;
 namespace jl = nexus::starlark::detail;
 using namespace nexus::app;
 
-int g_checks = 0;
-int g_failed = 0;
-
-// One check: its case id, what v1 does, and where v1 says so.
+// One check, through the parity helper (common/v1_check.h): its case id, what v1 does and where v1 says so, and what
+// v2 gave. Each check is a case of its own, named by its id, so kExpectedFail below lists exactly the ones v2 fails.
 void check(bool ok, const std::string& id, const std::string& v1, const std::string& detail = {}) {
-    ++g_checks;
-    if (ok) return;
-    ++g_failed;
-    std::fprintf(stderr, "FAIL [%s] %s\n%s", id.c_str(), v1.c_str(), detail.empty() ? "" : ("  v2: " + detail + "\n").c_str());
+    v1p::Case c(id);
+    CHECK_V1(ok, v1 + (detail.empty() ? std::string{} : "\n  v2: " + detail));
 }
 
-// The rig itself: a setup step that fails is no answer about v1's behaviour. It is not counted; the run stops, exit 2.
+// The rig itself: a setup step that fails is no answer about v1's behaviour. SETUP never counts it; it prints one
+// V1-SETUP-FAILED line and ends the run with exit 2.
 void require(bool ok, const std::string& what, const std::string& detail = {}) {
-    if (ok) return;
-    std::fprintf(stderr, "SETUP FAILED: %s%s\n", what.c_str(), detail.empty() ? "" : ("\n  v2: " + detail).c_str());
-    std::exit(2);
+    SETUP(ok, what + (detail.empty() ? std::string{} : "; v2: " + detail));
 }
+
+// The checks v2 fails today, each with why. v1p::finish() fails one that fails and is not listed, an entry that names
+// no check, and a listed check that passes. All of them are row 2.6's (t-sp-peer-start).
+const char* const kNotStarted =
+    "v2 starts a driver only on the person's prompt (app/drivers/sessions.cpp, open_turn_internal); the bus's wake sink "
+    "answers FailedStart for a driver that is not running (app/engine/engine.cpp, EngineBusWakeSink::deliver). Row 2.6.";
+const char* const kNoRetryTime =
+    "the bus's holds are not fed from driver state and it keeps no next-attempt time, so held mail is attempted every "
+    "tick (app/bus/bus.cpp). Row 2.6.";
+const char* const kHoldWords =
+    "compute_hold_reason (app/bus/presence.cpp) is never fed signed out or out of credits, and its words are not v1's. "
+    "Row 2.6.";
+const char* const kNoResetDown =
+    "a usage limit marks the driver down (app/drivers/sessions.cpp), so the wake sink answers FailedStart and another "
+    "AI's message does not start it. Row 2.6.";
+const char* const kNoFailedStarts =
+    "v2 keeps no failed-start count and no hold after 3 in a row (v1 supervisor.cpp:1893-1929). Row 2.6.";
+const std::map<std::string, std::string> kExpectedFail = {
+    {"never-started-starts", kNotStarted},
+    {"never-started-turn", kNotStarted},
+    {"never-started-receipt", kNotStarted},
+    {"never-started-no-wake-failed", kNotStarted},
+    {"exited-idle-starts", kNotStarted},
+    {"exited-idle-turn", kNotStarted},
+    {"exited-idle-receipt", kNotStarted},
+    {"crashed-starts", kNotStarted},
+    {"crashed-given-once", kNotStarted},
+    {"crashed-receipt", kNotStarted},
+    {"signed-out-no-attempts", kNoRetryTime},
+    {"credits-reset-no-attempts", kNoRetryTime},
+    {"signed-out-receipt", kHoldWords},
+    {"credits-reset-receipt", kHoldWords},
+    {"credits-no-reset-starts", kNoResetDown},
+    {"credits-no-reset-receipt", kNoResetDown},
+    {"failed-starts-three", kNoFailedStarts},
+    {"failed-starts-held", kNoFailedStarts},
+    {"failed-starts-receipt", kNoFailedStarts},
+    {"failed-starts-next-prompt", kNoFailedStarts},
+    {"failed-starts-both-once", kNoFailedStarts},
+    {"off-duty-back", kNotStarted},
+};
 
 bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
 // A receipt that answers at all: non-empty and in one of v1's stages (hub.cpp:2264-2349), so no "absent" check passes
@@ -621,6 +657,9 @@ void off_duty() {
 }  // namespace
 
 int main() {
+    v1p::card("v1_parity_peer_start_test");
+    v1p::expected_fail(kExpectedFail);
+    // Each case's Rig is torn down when its function returns, so finish() below runs after every teardown.
     never_started();
     exited_idle();
     crashed();
@@ -630,8 +669,6 @@ int main() {
     credits_no_reset();
     failed_starts();
     off_duty();
-    std::printf("v1_parity_peer_start_test: %d checks, %d failed; 1 v1 case not driven (see the header)\n", g_checks,
-                g_failed);
-    parity_line("v1_parity_peer_start_test", g_checks - g_failed, g_failed);
-    return g_failed == 0 ? 0 : 1;
+    std::printf("v1_parity_peer_start_test: 1 v1 case not driven (see the header)\n");
+    return v1p::finish();
 }
