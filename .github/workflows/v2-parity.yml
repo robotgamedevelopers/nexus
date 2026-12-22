@@ -1,0 +1,123 @@
+# v1-parity on v2: linux-gcc builds with -DNEXUS_V1_PARITY_TESTS=ON and runs ctest -L v1-parity.
+# Same fleet shape as v2-unified.yml (self-hosted nexus-pr Linux runner, fleet-build, linux-gcc only).
+# That workflow's 2-minute cap is for the mock-backed stack. This job has 40 minutes.
+#
+# Suites whose CMakeLists say they are expected to fail until ported stay in the log. They are not
+# deleted and not skipped: ctest.sh fails the job when a test is skipped. The gate is ctest -L v1-parity
+# excluding only those test names. A second step runs just those names, keeps the log, and does not fail
+# the job (continue-on-error).
+#
+# Excluded from the gate. Each suite CMakeLists says "expected to fail" or "expected-fail".
+# A suite that does not say that stays in the gate, including:
+#   row-51: v1_parity_row51_v2 ("fails until ported"; v1_parity_row51_v1 is the passing control)
+#   row-54: v1_parity_row54 ("it fails on v2 until the port lands")
+#   row-65: v1_parity_row65_v2 ("fails on v2 today"; v1_parity_row65_v1 is expected to pass)
+#   row-14: v1_parity_row14 ("Expected red")
+#   row-36: v1_parity_row_36 ("Expected red")
+#   asked: v1_parity_asked
+#   bus-lease: v1parity_bus_lease_test
+#   health: v1_parity_health_test
+#   merge: v1_parity_merge
+#   notices: v1_parity_notices
+#   own: v1_parity_own
+#   registry: v1_parity_registry
+#   reserve: v1_parity_reserve
+#   restart: v1_parity_restart
+#   roadmap: roadmap_v1_parity_test
+#   rough-edge: v1_parity_rough_edge_test
+#   row-05: v1_parity_row05
+#   row-06: v1_parity_row06
+#   row-09: v1_parity_row_09
+#   row-11: v1_parity_row11
+#   row-12: v1_parity_row12
+#   row-13: v1_parity_row13
+#   row-16: v1_parity_row16
+#   row-17: v1_parity_row17
+#   row-18: v1_parity_row18
+#   row-23: v1_parity_row23_test
+#   row-26: v1_parity_row26
+#   row-30: v1_parity_row30
+#   row-32: v1parity_row32_views_test, v1parity_row32_window_test
+#   row-33: v1_parity_row33_sessions_in_a_tab
+#   row-34: v1_parity_row34_load_archive
+#   row-35: v1_parity_row35_views, v1_parity_row35_sessions
+#   row-37: v1_parity_row37_fallback_switch_bubble
+#   row-40: v1_parity_row40_narrow_header
+#   row-43: v1_parity_row_43
+#   row-46: v1parity_row46
+#   row-52: v1_parity_row52_startup_push_deferral
+#   row-55: v1_parity_row55
+#   row-68: v1_parity_row_68
+#   session-name: v1_parity_session_name
+#   source: v1_parity_source_test
+#   stop: v1_parity_stop_test
+#   tab-address: v1_parity_tab_address_test
+
+name: v2-parity
+
+on:
+  push:
+    branches: [v2]
+  pull_request:
+    branches: [v2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One group per workflow and pull request number: a newer push to a pull request cancels that PR's older run.
+# A push run is never cancelled: each commit has a group of its own.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.event_name == 'push' && github.sha || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: v2-parity (linux-gcc)
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 40
+    env:
+      # ctest -E on the gate and ctest -R on the second step.
+      V1_PARITY_EXPECTED_FAIL: '^(v1_parity_asked|v1parity_bus_lease_test|v1_parity_health_test|v1_parity_merge|v1_parity_notices|v1_parity_own|v1_parity_registry|v1_parity_reserve|v1_parity_restart|roadmap_v1_parity_test|v1_parity_rough_edge_test|v1_parity_row05|v1_parity_row06|v1_parity_row_09|v1_parity_row11|v1_parity_row12|v1_parity_row13|v1_parity_row16|v1_parity_row17|v1_parity_row18|v1_parity_row23_test|v1_parity_row26|v1_parity_row30|v1parity_row32_views_test|v1parity_row32_window_test|v1_parity_row33_sessions_in_a_tab|v1_parity_row34_load_archive|v1_parity_row35_views|v1_parity_row35_sessions|v1_parity_row37_fallback_switch_bubble|v1_parity_row40_narrow_header|v1_parity_row_43|v1parity_row46|v1_parity_row52_startup_push_deferral|v1_parity_row55|v1_parity_row_68|v1_parity_session_name|v1_parity_source_test|v1_parity_stop_test|v1_parity_tab_address_test)$'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-parity-linux-gcc
+          rust: "true"
+      - name: Configure and build with NEXUS_V1_PARITY_TESTS
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+            -DNEXUS_V1_PARITY_TESTS=ON \
+            -DNEXUS_ENGINE_MODELS=OFF \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+      - name: ctest -L v1-parity, excluding expected-to-fail suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L v1-parity -E "$V1_PARITY_EXPECTED_FAIL" \
+            -j "$TEST_JOBS" --output-on-failure
+      - name: Expected-to-fail v1-parity suites (log kept, does not fail the job)
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "v1-parity expected-to-fail (visible, not gating)"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L v1-parity -R "$V1_PARITY_EXPECTED_FAIL" \
+            -j "$TEST_JOBS" --output-on-failure
