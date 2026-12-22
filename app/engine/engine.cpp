@@ -5,6 +5,7 @@
 #include "app/engine/channel_lines.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/engine_clock.h"
 #include "app/engine/roster_selection.h"
 #include "app/engine/session_facts.h"
 #include "app/engine/ui_layer_store.h"
@@ -62,11 +63,11 @@ using core::platform::Status;
 
 class EngineJobsClock final : public jobs::Clock {
 public:
-    std::int64_t now_seconds() override {
-        return std::chrono::duration_cast<std::chrono::seconds>(
-                   std::chrono::system_clock::now().time_since_epoch())
-            .count();
-    }
+    explicit EngineJobsClock(const bus::Clock* injected) : injected_(injected) {}
+    std::int64_t now_seconds() override { return engine_wall_seconds(injected_); }
+
+private:
+    const bus::Clock* injected_;
 };
 
 class EngineBusWakeSink final : public bus::WakeSink {
@@ -1793,7 +1794,7 @@ Status UnifiedServerEngine::open_components(
     }
     core::held::Epoch held_ep = 0;
     if (Status bs = held_mgr_->begin_app(held_ep); !bs.ok()) return bs;
-    jobs_clock_ = std::make_unique<EngineJobsClock>();
+    jobs_clock_ = std::make_unique<EngineJobsClock>(cfg_.clock_override);
     jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
     jobs_audit_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
@@ -3278,7 +3279,7 @@ std::size_t UnifiedServerEngine::tick_bus() {
                     (void)bus_->on_driver_exit(bus_sid);
                 }
             },
-            [] { return std::chrono::steady_clock::now(); });
+            [this] { return engine_steady_now(cfg_.clock_override); });
     }
     (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();
@@ -4767,7 +4768,8 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
     }
 
     if (!cfg_.composer_checkpoint_path.empty()) {
-        auto checkpoint = std::make_unique<ComposerCheckpoint>(cfg_.composer_checkpoint_path);
+        auto checkpoint = std::make_unique<ComposerCheckpoint>(
+            cfg_.composer_checkpoint_path, [clock = cfg_.clock_override] { return engine_steady_now(clock); });
         ComposerCheckpoint::Snapshot saved;
         auto status = checkpoint->load(saved);
         if (status.ok() && !await_handover && !saved.command_recovery.empty()) {
@@ -5302,7 +5304,7 @@ sync::Status UnifiedWindowEngine::tick_window_sync() {
 void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     const double now_sec =
-        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        std::chrono::duration<double>(engine_steady_now(cfg_.clock_override).time_since_epoch()).count();
     switch (input.kind) {
     case InputKind::pointer_down:
         if (input.button == 0) {

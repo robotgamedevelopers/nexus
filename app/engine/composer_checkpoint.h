@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -29,7 +30,12 @@ public:
 
     static constexpr std::size_t kMaxBytes = 64u * 1024u * 1024u;
 
-    explicit ComposerCheckpoint(std::string path) : path_(std::move(path)) {}
+    // The retry clock: the window passes its engine's clock (engine_clock.h), so a test's injected time decides
+    // when a failed write is retried. Default: the steady clock.
+    using Now = std::function<std::chrono::steady_clock::time_point()>;
+
+    explicit ComposerCheckpoint(std::string path, Now now = [] { return std::chrono::steady_clock::now(); })
+        : path_(std::move(path)), now_(std::move(now)) {}
     ComposerCheckpoint(const ComposerCheckpoint&) = delete;
     ComposerCheckpoint& operator=(const ComposerCheckpoint&) = delete;
 
@@ -120,7 +126,7 @@ public:
 
     bool retry_due() {
         std::lock_guard<std::mutex> lock(mu_);
-        return !writing_ && !pending_ && !last_write_.ok() && std::chrono::steady_clock::now() >= retry_at_;
+        return !writing_ && !pending_ && !last_write_.ok() && now_() >= retry_at_;
     }
 
 private:
@@ -194,7 +200,7 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mu_);
                 if (status.ok()) persisted_commands_ = snapshot.commands;
-                else retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                else retry_at_ = now_() + std::chrono::seconds(1);
                 last_write_ = std::move(status);
                 writing_ = false;
             }
@@ -203,6 +209,7 @@ private:
     }
 
     std::string path_;
+    Now now_;
     std::mutex mu_;
     std::condition_variable wake_;
     std::optional<Snapshot> pending_;

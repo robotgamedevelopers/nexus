@@ -131,6 +131,10 @@ public:
         return it != handles_.end() && it->second != nullptr && !it->second->exited;
     }
 
+    // Called with the seat each time the engine reads a driver's output: a test can move its injected clock
+    // from inside a driver poll. Empty: nothing is called.
+    void set_on_read(std::function<void(const std::string& seat)> on_read) { on_read_ = std::move(on_read); }
+
     unsigned terminate_count() const { return terminate_count_; }
     const std::vector<drivers::HarnessLaunchSpec>& spawned_specs() const { return spawned_; }
 
@@ -159,6 +163,7 @@ private:
         drivers::Status close_stdin() override { return drivers::Status::ok(); }
 
         drivers::Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+            if (host_.on_read_) host_.on_read_(seat_);
             lines_out.clear();
             while (!stdout_lines.empty()) {
                 lines_out.push_back(std::move(stdout_lines.front()));
@@ -199,6 +204,7 @@ private:
     };
 
     ReplyFn on_write_;
+    std::function<void(const std::string&)> on_read_;
     std::int64_t next_pid_ = 6001;
     unsigned terminate_count_ = 0;
     std::vector<drivers::HarnessLaunchSpec> spawned_;

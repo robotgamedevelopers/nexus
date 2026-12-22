@@ -362,6 +362,20 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME engine_state_dir_unit COMMAND engine_state_dir_unit)
         set_tests_properties(engine_state_dir_unit PROPERTIES LABELS "unit" TIMEOUT 30)
 
+        # The driver-poll budget reads the engine's clock: an injected clock alone decides each slice.
+        add_executable(engine_driver_polling_test engine/driver_polling_test.cpp)
+        target_link_libraries(engine_driver_polling_test PRIVATE nexus_app_engine)
+        target_compile_options(engine_driver_polling_test PRIVATE ${app_warnings})
+        add_test(NAME engine_driver_polling_test COMMAND engine_driver_polling_test)
+        set_tests_properties(engine_driver_polling_test PROPERTIES LABELS "unit" TIMEOUT 15)
+        # The same through the engine: its driver-poll slices follow EngineConfig::clock_override (mock drivers).
+        add_executable(app_engine_desktop_poll_clock_test tests/engine_desktop_poll_clock_test.cpp)
+        target_link_libraries(app_engine_desktop_poll_clock_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_desktop_poll_clock_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_desktop_poll_clock_test COMMAND app_engine_desktop_poll_clock_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(app_engine_desktop_poll_clock_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+
         # Two starts under core's own `core app server` share one durable store; the override and refusals end to end.
         # POSIX only: it hands the children descriptors past 2 (--connection-fd 3), a POSIX PATH and ::getpid, none of
         # which a native Windows build has (and app/ is built only on macOS and Linux today).

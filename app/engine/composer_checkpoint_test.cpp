@@ -1,4 +1,5 @@
 #include "app/engine/composer_checkpoint.h"
+#include "app/engine/engine_clock.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -122,6 +123,26 @@ static int check_command_recovery(const std::string& path) {
     return 0;
 }
 
+// A failed write is retried one second later by the clock the window gives it, never by real time: with the
+// injected clock held still the retry never comes due however long the machine takes, and one second of the
+// injected clock brings it due at once.
+static int check_retry_follows_injected_clock(const std::filesystem::path& dir) {
+    nexus::app::bus::ManualClock clock;
+    const auto missing = (dir / "no-such-directory" / "composers.bin").string();
+    ComposerCheckpoint checkpoint(missing, [&clock] { return nexus::app::engine::engine_steady_now(&clock); });
+    ComposerCheckpoint::Drafts drafts;
+    drafts[5].text = "unsent";
+    checkpoint.save({drafts, {}, {}});
+    CHECK(!checkpoint.flush().ok());  // the fault fired: the write failed
+    CHECK(!checkpoint.retry_due());
+    clock.advance(999);
+    CHECK(!checkpoint.retry_due());
+    clock.advance(1);
+    CHECK(checkpoint.retry_due());
+    std::puts("Composer checkpoint retry follows the injected clock passed");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     const auto dir = std::filesystem::path(argv[1]) /
@@ -136,6 +157,7 @@ int main(int argc, char** argv) {
     } cleanup{dir};
     const auto path = (dir / "composers.bin").string();
     CHECK(check_command_recovery((dir / "pending.bin").string()) == 0);
+    CHECK(check_retry_follows_injected_clock(dir) == 0);
 
     const pid_t child = fork();
     CHECK(child >= 0);
