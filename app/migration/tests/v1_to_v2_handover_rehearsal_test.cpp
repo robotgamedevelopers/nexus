@@ -47,8 +47,9 @@ using namespace nexus::app::migration;
 namespace {
 
 // t-sp-later-vault: the handover stages the vault with every seat key wrapped under the server's wrapping key, kept
-// in wrap_dir (never inside v2_root), and a vault opened without that key reads none of them.
-void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wrap_dir) {
+// in wrap_dir (never inside v2_root), and a vault opened without that key reads none of them. Used only by the
+// test-seam rehearsals: a build without NEXUS_MIGRATION_TEST_SEAM (the --refused case) compiles it unused.
+[[maybe_unused]] void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wrap_dir) {
     namespace fs = std::filesystem;
     std::size_t keys = 0;
     for (const auto& entry : fs::directory_iterator(v2_root + "/vault/keys")) {
