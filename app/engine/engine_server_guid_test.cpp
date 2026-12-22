@@ -11,6 +11,8 @@
 //   after repair the engine opens with the original id
 #include "engine/engine.h"
 
+#include "drivers/json.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -121,6 +123,37 @@ void write_meta(const std::string& dir, const std::string& bytes) {
     check(put.is_ok(), "raw store accepts a meta record");
 }
 
+std::string read_record(const std::string& dir, const char* kind, const char* key) {
+    auto store = open_raw_store(dir);
+    if (!store) return {};
+    nexus::app::store::Record rec;
+    if (!store->get_into(kind, key, rec)) return {};
+    return {reinterpret_cast<const char*>(rec.value.data()), rec.value.size()};
+}
+
+// A driver session record written the way serialize_session writes it: a JSON
+// object whose keys dump in sorted order (global_id is not the first key).
+std::string make_session_record(const std::string& global_id) {
+    nexus::app::drivers::JsonValue::Object o;
+    o["global_id"] = global_id;
+    o["session_id"] = "1";
+    o["ai_name"] = "emma";
+    o["harness"] = "claude";
+    o["account"] = "emma@example";
+    return nexus::app::drivers::JsonValue(std::move(o)).dump();
+}
+
+void seed_session(const std::string& dir, const std::string& global_id) {
+    auto store = open_raw_store(dir);
+    if (!store) return;
+    const std::string session = make_session_record(global_id);
+    const auto put = store->transact([&](nexus::app::store::Transaction& tx) {
+        return tx.put("driver_session", "1",
+                      nexus::app::store::Bytes(session.begin(), session.end()));
+    });
+    check(put.is_ok(), "driver session record seeded");
+}
+
 }  // namespace
 
 int main() {
@@ -147,13 +180,60 @@ int main() {
     // An explicit non-default id seeds a fresh store (in any case) and is kept afterwards;
     // a differing explicit id later does not replace the stored one.
     const std::string dir_c = (tmp / "c").string();
-    const std::string explicit_id = "11111111-2222-4333-8444-555555555555";
-    const std::string c1 = open_and_read_guid(dir_c, "11111111-2222-4333-8444-555555555555", err);
+    const std::string explicit_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const std::string c1 = open_and_read_guid(dir_c, "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", err);
     check(c1 == explicit_id, "explicit config id seeds a fresh store, lower-cased as stored");
     const std::string c2 = open_and_read_guid(dir_c, "", err);
     check(c2 == explicit_id, "explicit id is kept on later starts");
     const std::string c3 = open_and_read_guid(dir_c, "22222222-3333-4444-8555-666666666666", err);
     check(c3 == explicit_id, "stored id wins over a differing explicit id");
+
+    // The built-in default written in upper case, from config or from the store, is
+    // still the built-in default: config mints instead, the store is refused.
+    const std::string dir_c2 = (tmp / "c2").string();
+    const std::string c4 = open_and_read_guid(dir_c2, "0193A2B4-7C8D-7000-8000-000000000001", err);
+    check(!c4.empty() && nexus::app::bus::ascii_lower(c4) != builtin,
+          "upper-case default in config is treated as no id and mints");
+    const std::string dir_c3 = (tmp / "c3").string();
+    {
+        nexus::app::bus::BusState seeded;
+        seeded.server_guid = "0193A2B4-7C8D-7000-8000-000000000001";
+        write_meta(dir_c3, nexus::app::bus::encode_meta(seeded));
+    }
+    const std::string c5 = open_and_read_guid(dir_c3, "", err);
+    check(c5.empty() && err.find("built-in default") != std::string::npos,
+          "upper-case default in the store is refused");
+
+    // A misshapen explicit id is refused before anything is persisted.
+    const std::string dir_i = (tmp / "i").string();
+    const std::string i1 = open_and_read_guid(dir_i, "not-a-guid", err);
+    check(i1.empty() && err.find("is not a GUID") != std::string::npos,
+          "misshapen explicit id is refused");
+    check(read_meta(dir_i).empty(), "misshapen-id refusal persists nothing");
+
+    // Driver sessions already stamped with an id, and no stored id to read: the open
+    // refuses instead of minting over them (which would quarantine every session).
+    const std::string stamped_guid = "12345678-9abc-def0-1234-56789abcdef0";
+    const std::string dir_h = (tmp / "h").string();
+    seed_session(dir_h, stamped_guid + ".1");
+    const std::string h_before = read_record(dir_h, "driver_session", "1");
+    check(!h_before.empty(), "stamped session fixture written");
+    const std::string h1 = open_and_read_guid(dir_h, "", err);
+    check(h1.empty() && err.find("driver sessions stamped") != std::string::npos,
+          "stamped sessions with no stored id refuse the open");
+    check(read_record(dir_h, "driver_session", "1") == h_before,
+          "stamped-session refusal leaves the store bytes unchanged");
+    check(read_meta(dir_h).empty(), "stamped-session refusal persists nothing");
+    {
+        auto store = open_raw_store(dir_h);
+        check(store->list("driver_session_quarantined").empty(),
+              "stamped-session refusal quarantines nothing");
+    }
+    const std::string dir_h2 = (tmp / "h2").string();
+    seed_session(dir_h2, builtin + ".1");
+    const std::string h2 = open_and_read_guid(dir_h2, "", err);
+    check(h2.empty() && err.find("built-in default") != std::string::npos,
+          "sessions stamped with the built-in default refuse by name");
 
     // A store already holding the built-in default is refused at open, by name, and its
     // bytes are unchanged by the refusal.
@@ -189,16 +269,7 @@ int main() {
     const std::string dir_f = (tmp / "f").string();
     const std::string f1 = open_and_read_guid(dir_f, "", err);
     check(!f1.empty(), "session seed engine opens");
-    {
-        auto store = open_raw_store(dir_f);
-        const std::string session = "{\"global_id\":\"" + f1 +
-            ".1\",\"session_id\":\"1\",\"ai_name\":\"emma\",\"harness\":\"claude\"}";
-        const auto put = store->transact([&](nexus::app::store::Transaction& tx) {
-            return tx.put("driver_session", "1",
-                          nexus::app::store::Bytes(session.begin(), session.end()));
-        });
-        check(put.is_ok(), "driver session record seeded");
-    }
+    seed_session(dir_f, f1 + ".1");
     const std::string good_meta = read_meta(dir_f);
     write_meta(dir_f, "bad");
     const std::string f2 = open_and_read_guid(dir_f, "", err);
@@ -218,6 +289,7 @@ int main() {
     const std::string f3 = open_and_read_guid(dir_f, "", err);
     check(f3.empty(), "newer-version bus meta does not open");
     check(err.find("unreadable") != std::string::npos, "newer-version refusal says unreadable");
+    check(read_meta(dir_f) == newer_meta, "newer-version refusal leaves the store bytes unchanged");
     write_meta(dir_f, good_meta);
     const std::string f4 = open_and_read_guid(dir_f, "", err);
     check(f4 == f1, "after repair the engine opens with the original id");
@@ -238,15 +310,56 @@ int main() {
     const std::string dir_g = (tmp / "g").string();
     {
         auto store = open_raw_store(dir_g);
-        const std::string legacy = nexus::app::bus::encode_state(nexus::app::bus::BusState{});
+        nexus::app::bus::BusState seeded;
+        nexus::app::bus::BusMessage msg;
+        msg.seq = 1;
+        msg.id = "m1";
+        msg.from_ai = "emma";
+        msg.to_ai = "aurora";
+        msg.subject = "legacy";
+        msg.body = "keep me";
+        seeded.messages.push_back(msg);
+        nexus::app::bus::ScheduledWake wake;
+        wake.id = "w1";
+        wake.author_ai = "emma";
+        wake.target_ai = "emma";
+        wake.subject = "legacy wake";
+        seeded.wakes.push_back(wake);
+        nexus::app::bus::BoardNote note;
+        note.id = "n1";
+        note.author_ai = "emma";
+        note.text = "legacy note";
+        seeded.board.push_back(note);
+        const std::string legacy = nexus::app::bus::encode_state(seeded);
         const auto put = store->transact([&](nexus::app::store::Transaction& tx) {
             return tx.put("bus_state", "primary",
                           nexus::app::store::Bytes(legacy.begin(), legacy.end()));
         });
         check(put.is_ok(), "legacy seed record written");
     }
-    const std::string g1 = open_and_read_guid(dir_g, "", err);
-    check(!g1.empty(), "legacy-only home opens and mints");
+    std::string g1;
+    {
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = dir_g;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        check(eng.open(false).ok(), "legacy-only home opens and mints");
+        g1 = eng.server_guid();
+        const auto snap = eng.bus().snapshot();
+        check(snap.messages.size() == 1 && snap.wakes.size() == 1 && snap.board.size() == 1,
+              "legacy message, wake and board note survive the open");
+        check(snap.server_guid == g1 && !g1.empty(), "legacy snapshot holds the minted id");
+        nexus::app::store::Record rec;
+        check(!eng.store().get_into("bus_state", "primary", rec),
+              "legacy record was migrated away");
+        check(eng.store().get_into("bus.meta", "state", rec), "bus.meta exists after migration");
+        nexus::app::bus::BusState migrated;
+        check(nexus::app::bus::decode_meta(
+                  std::string(rec.value.begin(), rec.value.end()), migrated)
+                      .ok &&
+                  migrated.server_guid == g1,
+              "bus.meta holds the minted id after migration");
+        eng.close();
+    }
     const std::string g2 = open_and_read_guid(dir_g, "", err);
     check(g2 == g1 && !g1.empty(), "legacy-only home keeps its minted id");
 

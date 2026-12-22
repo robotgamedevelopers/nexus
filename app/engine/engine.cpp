@@ -1488,19 +1488,15 @@ Status generate_server_guid(std::string& out) {
 }
 
 std::string scan_global_id(const store::Bytes& raw) {
+    // Session records are JSON objects whose keys dump in sorted order, so the id is
+    // read with the same parser the driver manager uses, never by text position.
+    // A record that does not parse is skipped: the driver manager quarantines it as
+    // corrupt whatever id it carried.
+    drivers::JsonValue doc;
     const std::string text(raw.begin(), raw.end());
-    const auto key = text.find("\"global_id\"");
-    if (key == std::string::npos) return {};
-    // The real key is the record's first: anything earlier that is not the opening
-    // brace is text inside another field, not the session's id.
-    std::size_t before = key;
-    while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t')) --before;
-    if (before == 0 || text[before - 1] != '{') return {};
-    const auto quote = text.find('"', key + 11);
-    if (quote == std::string::npos) return {};
-    const auto close = text.find('"', quote + 1);
-    if (close == std::string::npos) return {};
-    return text.substr(quote + 1, close - quote - 1);
+    if (!drivers::parse_json(text, doc).is_ok() || !doc.is_object()) return {};
+    const auto gid = doc.get_str("global_id");
+    return gid ? *gid : std::string{};
 }
 
 // Resolves the effective server id for this open, before anything stamps records with it,
@@ -1949,6 +1945,9 @@ Status UnifiedServerEngine::open_components(
     }
     bus::KeyedSnapshot existing_bus;
     (void)bus_backend_->load_keyed(existing_bus);
+    // resolve_server_guid has already persisted the id, so a meta record always exists
+    // by here and this fresh-home branch is unreachable; kept so a future resolver
+    // change cannot leave a fresh home without a stored id.
     if (!existing_bus.has_meta && !existing_bus.has_legacy) {
         if (const auto bs = bus_->init_home(server_guid_); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
