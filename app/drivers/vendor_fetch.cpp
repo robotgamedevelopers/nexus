@@ -92,6 +92,14 @@ bool make_dirs(const std::string& dir, std::string* detail) {
         if (at != dir.size() && dir[at] != '/') continue;
         const std::string part = dir.substr(0, at);
         const mode_t mode = at == dir.size() ? 0700 : 0777;
+        struct stat st {};
+        if (::stat(part.c_str(), &st) == 0) {
+            if (!S_ISDIR(st.st_mode)) {
+                *detail = part + ": " + sys_error(ENOTDIR);
+                return false;
+            }
+            continue;
+        }
         if (::mkdir(part.c_str(), mode) != 0 && errno != EEXIST) {
             *detail = part + ": " + sys_error(errno);
             return false;
