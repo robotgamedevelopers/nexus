@@ -68,6 +68,37 @@ if(TARGET nexus_app_starlark)
 endif()
 add_test(NAME app_ui_tool_test COMMAND app_ui_tool_test)
 set_tests_properties(app_ui_tool_test PROPERTIES LABELS "unit" TIMEOUT 60)
+# Row 1.19: nexus_ssh's remote job script, its cap and its reading (app/broker/ssh_job.h). The unit test runs nothing;
+# the functional test runs the real script under /bin/sh in its own directory; the walk binds it to
+# app/models/SshJob.tla (app/models/CMakeLists.txt). The script is POSIX sh, run on the fleet's machines: the two
+# that run it are not built for Windows.
+add_executable(app_broker_ssh_job_test ssh_job_test.cpp)
+target_compile_definitions(app_broker_ssh_job_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_ssh_job_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_ssh_job_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_ssh_job_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_ssh_job_test COMMAND app_broker_ssh_job_test)
+set_tests_properties(app_broker_ssh_job_test PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_executable(app_broker_ssh_job_functional_test ssh_job_functional_test.cpp)
+    target_compile_definitions(app_broker_ssh_job_functional_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_functional_test PRIVATE nexus_app_broker)
+    target_include_directories(app_broker_ssh_job_functional_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_ssh_job_functional_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_ssh_job_functional_test COMMAND app_broker_ssh_job_functional_test)
+    # Its own directory: the script's homes are made under the working directory.
+    set(ssh_job_functional_dir "${CMAKE_CURRENT_BINARY_DIR}/run/app_broker_ssh_job_functional_test")
+    file(MAKE_DIRECTORY "${ssh_job_functional_dir}")
+    set_tests_properties(app_broker_ssh_job_functional_test PROPERTIES LABELS functional TIMEOUT 120
+        WORKING_DIRECTORY "${ssh_job_functional_dir}")
+
+    add_executable(app_broker_ssh_job_walk ssh_job_walk.cpp)
+    target_compile_definitions(app_broker_ssh_job_walk PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_ssh_job_walk PRIVATE nexus_app_broker)
+    target_include_directories(app_broker_ssh_job_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_ssh_job_walk PRIVATE ${test_warnings})
+endif()
+
 add_executable(app_registry_tool_test registry_tool_test.cpp)
 target_compile_definitions(app_registry_tool_test PRIVATE ${test_definitions})
 target_link_libraries(app_registry_tool_test PRIVATE nexus_app_broker)
