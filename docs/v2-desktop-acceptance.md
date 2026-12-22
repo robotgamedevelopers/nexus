@@ -44,7 +44,7 @@ Require a usable window with both named tabs. A blank frame, Rescue View, wrong 
 | Sleep and recovery | Sleep and wake once while idle with a draft and once while streaming. Separately interrupt and restore the provider network. Require the same draft, session and transcript, with each accepted turn accounted for once. Wi-Fi loss exercises provider connectivity. Local IPC child failure is a separate event and currently leads to Rescue. Record any required relaunch. |
 | Live settings | Ask the admin AI to apply an allowed visible setting through `nexus_ui`, then request an invalid edit. Require live adoption, a refusal to the requesting AI only and retention of the last valid setting. Reopen and undo the change. |
 
-The December 21 ledger reports 188 selected Linux passes and partial v1 parity, including Stop 83/96, Restart 8/14 and UI 46/59. The live Mac checks remain open. [Coverage ledger](v2-v1-coverage.md#december-21-integrated-build) · [Composer contract](ui-configuration.md) · [Engine](../app/engine/engine.cpp) · [Session manager](../app/drivers/sessions.cpp)
+The live Mac checks remain open. How much of v1 v2 matches today is the [parity suites' inventory](v2-v1-coverage.md#the-v1-parity-suites-today), which counts each suite once, at the revision it runs on. [Coverage ledger](v2-v1-coverage.md) · [Composer contract](ui-configuration.md) · [Engine](../app/engine/engine.cpp) · [Session manager](../app/drivers/sessions.cpp)
 
 ## Travel link on #2135
 
