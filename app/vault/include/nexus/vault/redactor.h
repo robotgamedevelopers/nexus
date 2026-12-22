@@ -88,6 +88,8 @@ public:
     std::string finish();
     bool mark_cut() { return cuts_.mark(buffer_.size()); }
     std::vector<std::size_t> take_cuts() { return cuts_.take(); }
+    // Input still buffered, or inside a private key block or a secret token whose rest is swallowed as it comes.
+    bool holds_input() const { return !buffer_.empty() || pem_.active || swallowing_secret_token_; }
 
 private:
     const Redactor& redactor_;
