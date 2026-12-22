@@ -58,6 +58,8 @@ app_bus_tlc(app_bus_tlc_restart_dyingready AppRestart witnesses/WAppRestartDying
             PROPERTY RestartHonest)
 app_bus_tlc(app_bus_tlc_restart_writtensteer AppRestart witnesses/WAppRestartWrittenSteer.cfg invariant
             PROPERTY SeenPlaced)
+# The trace walk links app/drivers, so it exists only in a build that already added drivers.
+if(TARGET app_bus_restart_walk)
 foreach(seed 1 2 3)
     app_bus_tlc(app_bus_tlc_restart_trace_${seed} AppRestartTrace AppRestartTrace.cfg pass
                 WALK app_bus_restart_walk DATA AppRestartTraceData SEED ${seed} STEPS 8)
@@ -68,6 +70,7 @@ app_bus_tlc(app_bus_tlc_restart_trace_faulty_dying AppRestartTrace AppRestartTra
             WALK app_bus_restart_walk DATA AppRestartTraceData SEED 1 STEPS 8 FAULTY dyingready)
 app_bus_tlc(app_bus_tlc_restart_trace_faulty_steer AppRestartTrace AppRestartTrace.cfg invariant PROPERTY Matches
             WALK app_bus_restart_walk DATA AppRestartTraceData SEED 1 STEPS 8 FAULTY writtensteer)
+endif()
 
 # Stop and stay stopped (app/common/stop_rule.h; v1 #1272, #1295): the model, and its negative control.
 app_bus_tlc(app_bus_tlc_stophold AppStopHold AppStopHold.cfg pass)
