@@ -3536,22 +3536,15 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const JsonValue* cr = lim->get("credits");
             const bool has_fb = cr && (cr->get_bool("hasCredits").value_or(false) ||
                                        cr->get_bool("unlimited").value_or(false));
-            // v1's verdict on the whole snapshot (src/sync/hub.cpp:4044-4060): any window used up is out, unless the
-            // account runs on past it (credits); a snapshot that read a window and none used up is available.
-            bool used = false;
-            bool read = false;
+            // The latest reset time of the windows used up: what the turn's usage limit then says (v1 codex_quota).
             std::optional<std::uint64_t> used_resets;
-            const std::size_t first_row = events_out.size();
             for (const char* k : {"primary", "secondary"}) {
                 if (const JsonValue* w = lim->get(k); w && w->is_object()) {
                     const double pct = w->get_double("usedPercent").value_or(-1.0);
                     const auto at = w->get_u64("resetsAt");
-                    if (pct >= 0.0 && pct <= 100.0) read = true;
-                    if (pct >= 100.0) {
-                        used = true;
-                        if (at && *at > 0 && *at <= proto::kMaxInteger && (!used_resets || *at > *used_resets))
-                            used_resets = at;
-                    }
+                    if (pct >= 100.0 && at && *at > 0 && *at <= proto::kMaxInteger &&
+                        (!used_resets || *at > *used_resets))
+                        used_resets = at;
                     proto::Quota q;
                     q.minutes = static_cast<unsigned>(w->get_u64("windowDurationMins").value_or(0));
                     q.used_percent = static_cast<unsigned>(w->get_u64("usedPercent").value_or(0));
@@ -3561,9 +3554,6 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
             codex_used_resets_at_ = used_resets;
-            if (events_out.size() > first_row && (used || read)) {
-                if (auto* last = std::get_if<proto::Quota>(&events_out.back())) last->account_available = !used || has_fb;
-            }
         }
     } else if ((method == "thread/goal/updated" || method == "thread/goal/cleared") && params) {
         Status gs = goal_.on_notification(method, *params);

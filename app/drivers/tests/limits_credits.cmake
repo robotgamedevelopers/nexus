@@ -2,8 +2,9 @@
 # Included from this directory's CMakeLists.txt inside if(APP_DRIVERS_TESTS).
 #
 # A case v2 does not meet yet is marked expected to fail, with its reason: it passes only on the line
-# `LIMITS <case> V1-NOT-MET`, which the test prints when its setup ran and a check of v1's behaviour did not hold.
-# A setup that breaks prints no such line and stays red, and so does a case that now meets v1: take its mark off
+# `LIMITS <case> V1-NOT-MET`, which the test prints only when its setup ran, every check before the one its reason
+# names held, and that one check (V1_EXPECTED) failed. A broken setup or any other failed check prints no such line
+# and stays red; so does a sanitizer report after the line; and so does a case that now meets v1: take its mark off
 # (and its reason) in the pull request that makes it pass.
 
 add_executable(app_drivers_limits_credits_test limits_credits_test.cpp)
@@ -25,7 +26,7 @@ set(app_drivers_limits_credits_cases
     quota_reading_never_lifts_out
     quota_at_100_is_not_out
     codex_snapshot_one_window_out_stays_out
-    codex_credits_beyond_is_available
+    codex_snapshot_with_credits_never_lifts_out
     restart_keeps_the_hold
     throttle_holds_others_not_person
     limit_with_fallback_is_out
@@ -52,5 +53,6 @@ foreach(entry IN LISTS app_drivers_limits_credits_expected_fail)
     endif()
     set_tests_properties(app_drivers_limits_${case} PROPERTIES
         LABELS "unit;expected-fail"
-        PASS_REGULAR_EXPRESSION "LIMITS ${case} V1-NOT-MET")
+        PASS_REGULAR_EXPRESSION "LIMITS ${case} V1-NOT-MET"
+        FAIL_REGULAR_EXPRESSION "Sanitizer|runtime error:")
 endforeach()

@@ -2248,16 +2248,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             rt.snap.config.account_has_fallback = true;
         }
         // A quota row is a reading, recorded and nothing more: it never makes the AI out of credits (only a turn's
-        // usage limit does) and never brings the credits back (v1 supervisor.cpp:1299-1306). A whole snapshot that
-        // reads available, by v1's verdict on all its windows (hub.cpp:4044-4060), does, for the account
-        // (clearAccountCredits); one that reads out holds nothing (v1 sync/credit_checks.h).
-        if (q->account_available.value_or(false)) {
-            if (!rt.snap.config.account.empty()) {
-                (void)clear_account_credits(rt.snap.config.account, now_ms);
-            } else if (rt.snap.credits.out()) {
-                rt.snap.credits.answered();
-            }
-        }
+        // usage limit does) and never brings the credits back (v1 supervisor.cpp:1299-1306), a Codex snapshot read in
+        // the turn included. Only v1's own usage lookup decides on a whole snapshot (Hub::usageLooked,
+        // hub.cpp:4044-4062); v2 has none yet.
         return Status::ok();
     }
     if (const auto* us = std::get_if<proto::Usage>(&msg)) {
