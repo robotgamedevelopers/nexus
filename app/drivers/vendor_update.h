@@ -8,7 +8,8 @@
 // before (the program pinned to its file), never the version being tried. A safe moment, as v1.0.80: no turn open and
 // no background work on any AI of that harness. v2 adds one (2026-12-22: v1 waited from 08:30 on a fleet never idle):
 // a harness whose updater puts the new version beside the old one and switches a link (Updater::beside: Claude Code,
-// Codex, Grok) installs while turns run. A running turn keeps the file it started on (the old version is not
+// Codex, Grok) installs while turns run, where the program resolves through a link it switches (Engine::use's
+// `linked`, as v1's besideInstall). A running turn keeps the file it started on (the old version is not
 // touched), new starts stay on the old version during the trial, and move once the readiness checks pass. A harness
 // updated in place (Antigravity) still waits for no turn, and its starts are held while it installs. After the install it runs every AI's no-provider check (the canary) on the new version; an AI
 // that was ready and is not, or a program that answers no version at all, sends the harness back to the version before
@@ -128,6 +129,8 @@ struct Book {
     // Its updater cannot update this install (Updater::installed_by): the version it was found on. While installed,
     // its version is read, nothing installed; another version (other hands) lifts it.
     std::string foreign;
+    // The program resolves through a link (use()'s `linked`): an updater that installs beside may begin while turns run.
+    bool linked = false;
     Outcome outcome = Outcome::None;
     Note check_note;                    // what the last check or look said
     Note update_note;                   // the last update, refusal or failure
@@ -191,8 +194,11 @@ public:
 
     const Updater* updater(const std::string& harness) const;
     // A harness an AI uses and the program its sessions run: a new one gets a book. A book read back in the middle of
-    // a step for another program is stranded: the note that says so (empty otherwise, and once a change).
-    Note use(const std::string& harness, const std::string& program);
+    // a step for another program is stranded: the note that says so (empty otherwise, and once a change). `linked`:
+    // the program resolves through a symbolic link (Ports::chain is not empty), the link its updater switches; only
+    // then may an updater that installs beside (Updater::beside) begin while turns run, as v1's besideInstall: a
+    // program that is its own file waits for a quiet moment.
+    Note use(const std::string& harness, const std::string& program, bool linked = false);
     // The step the last next() took has begun: where its copy of the version before is kept (kept_paths()).
     void begin_step(const std::string& harness, const std::string& kept_unit, const std::string& kept_program);
     // The next step for `harness` at `now`, if one is due; it takes the step in the book (a check or an update is then

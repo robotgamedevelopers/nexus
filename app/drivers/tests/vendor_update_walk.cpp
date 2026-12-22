@@ -142,8 +142,8 @@ public:
         place(1);
         for (const std::string& a : kAIs) turns_[a] = 0;
         // The server's first step on a harness: its version read, nothing else (FirstLook).
-        engine_.use(harness_, kProgram);
         Ports p = ports();
+        engine_.use(harness_, kProgram, !p.chain(kProgram).empty());   // as the server reads it from the machine
         const auto s = engine_.next(harness_, 0, policy_, true);
         if (!s || s->kind != StepKind::Look) fail("the first step of a harness is not a look");
         engine_.checked(harness_, 0, look(kProgram, p));

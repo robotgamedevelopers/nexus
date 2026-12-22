@@ -349,16 +349,21 @@ void testEngine() {
         CHECK(e.book("claude")->installed == "2.1.333" && e.book("claude")->phase == Phase::Idle);
         CHECK(e.cycle("claude") == Cycle::Applied);
     }
-    // A busy fleet: a harness updated beside its old version begins while turns run (NeverCut holds: no running turn's
-    // file changes); one updated in place waits for no turn.
+    // A busy fleet: a harness updated beside its old version, through the link its updater switches, begins while
+    // turns run (NeverCut holds: no running turn's file changes); one updated in place, or a program that is its own
+    // file (no link to switch, v1's besideInstall), waits for no turn.
     {
         Engine e(table());
         begin(e, "claude", "/home/bin/claude", "2.1.289");
         e.next("claude", 0, daily, false);
         e.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        CHECK(!e.next("claude", 1, daily, false));             // its own file: wait
+        CHECK(e.book("claude")->phase == Phase::Waiting);
+        e.use("claude", "/home/bin/claude", true);              // through a link
         const auto s = e.next("claude", 1, daily, false);
         CHECK(s && s->kind == StepKind::Update && s->target == "2.1.333");
         begin(e, "antigravity", "/opt/agy", "1.4.0");
+        e.use("antigravity", "/opt/agy", true);                 // a link does not make an in-place updater beside
         CHECK(!e.next("antigravity", 0, daily, false));        // straight to waiting (its updater is its check)
         CHECK(e.book("antigravity")->phase == Phase::Waiting);
         CHECK(!e.next("antigravity", 1, daily, false));        // an AI works: wait

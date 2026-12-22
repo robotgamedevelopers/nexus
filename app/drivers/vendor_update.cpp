@@ -292,8 +292,9 @@ const Book* Engine::book(const std::string& harness) const {
     return it == books_.end() ? nullptr : &it->second;
 }
 
-Note Engine::use(const std::string& harness, const std::string& program) {
+Note Engine::use(const std::string& harness, const std::string& program, bool linked) {
     Book& b = books_[harness];
+    b.linked = linked;
     if (b.interrupted) {
         // Read back in the middle of a step: only the program it was on goes back, and only to its own copy.
         const bool other = !b.program.empty() && b.program != program;
@@ -354,8 +355,9 @@ std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, 
         return Step{StepKind::Look, {}};
     }
     if (b->phase == Phase::Waiting) {
-        // NeverCut: no running turn's file changes. One updated beside its old version may begin while turns run.
-        if (!quiet && !u->beside) return std::nullopt;
+        // NeverCut: no running turn's file changes. One updated beside its old version, through the link its updater
+        // switches, may begin while turns run; a program that is its own file waits (v1's besideInstall).
+        if (!quiet && !(u->beside && b->linked)) return std::nullopt;
         b->phase = Phase::Updating;
         b->from = b->installed;
         return Step{StepKind::Update, b->target};
