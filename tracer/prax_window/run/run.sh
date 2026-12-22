@@ -85,6 +85,7 @@ uid=$(id -u)
 # A run of mine left behind (a run that was interrupted) is removed first; nobody else has this label.
 launchctl bootout "gui/$uid/$label" 2>/dev/null || true
 started=$(date +%s)
+perl -MTime::HiRes -e 'printf("launch epoch-ms %d\n", Time::HiRes::time() * 1000)' > "$run/launch.txt"
 launchctl bootstrap "gui/$uid" "$plist"
 echo "run $name: started in gui/$uid; waiting up to ${wait_s}s for $run/out/DONE"
 ended=timeout

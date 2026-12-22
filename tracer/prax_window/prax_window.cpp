@@ -14,6 +14,7 @@
 //                         rendering BGRA8 into the slot directly
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -251,6 +252,9 @@ PraxWindow::PraxWindow(V2Side& side) : side_(side), link_(side) {
     if (const char* r = std::getenv("NEXUS_TRACER_RGBA")) rgba_ = std::strcmp(r, "1") == 0;
     say("tracer: out=%s prompt=%zu bytes size=%ux%u@%.2f path=%s", out_.c_str(), prompt_.size(), forceW_, forceH_,
         double(forceScale_), rgba_ ? "rgba+swizzle" : "bgra-direct");
+    // The wall clock at the child's start, for the time from the launch (run.sh notes its own) to the first frame.
+    say("tracer: child started at epoch-ms %lld", static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
 
     double mark = nowMs();
     const auto lap = [&](const char* what) {
@@ -587,8 +591,10 @@ bool PraxWindow::onFrame(const V2Frame& frame, std::string& error) {
     if (first) {
         double resident = 0, footprint = 0;
         memoryMb(&resident, &footprint);
-        say("first frame: committed %.2f ms after the child started; its work %.2f ms; memory resident=%.1f MB "
-            "footprint=%.1f MB", committedAt - startedAt_, t[kTotal], resident, footprint);
+        say("first frame: committed %.2f ms after the child started (epoch-ms %lld); its work %.2f ms; memory "
+            "resident=%.1f MB footprint=%.1f MB", committedAt - startedAt_, static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()),
+            t[kTotal], resident, footprint);
     }
     for (const std::string& note : link_.takeNotes()) say("link: %s", note.c_str());
     return true;

@@ -38,3 +38,21 @@ measures what that costs. The code is not the product; these notes are. The desi
 - Warnings: 54 `-Wswitch-enum` reports in `core/gen/CoreTable.h`, because the tracer compiles core's generated schema
   code with core's ordinary warnings and v2 compiles it with `-Wno-switch-enum`. Nothing else from v2's or the tracer's
   sources. (The log also has Rust's `rust-objcopy` strip warnings, which are the v1 tree's own.)
+
+### 2026-12-22, the first frame (headless, from an ssh session)
+
+- v2 built as `docs/v2-desktop-acceptance.md` says (`application`, `nexus_unified_client_app`), 228 steps, no warnings.
+- `Nexus --headless --once --state-dir <empty dir> --window-dylib <tracer dylib>`, run from the ssh session, printed
+  `Nexus.app interactive startup ok: bidirectional local sync and child IOSurface 960x600` and exited 0: v2's loader
+  took the 26.0-minimum dylib into its 13.0-target process (settles that UNVERIFIED point: it loads, on macOS 27.3),
+  the handshake and sync hello went through the copied transport, and core imported the IOSurface the tracer drew
+  into. `evidence/ssh-once/01-first-frame.png` is that frame: v1's own "Connecting to nexus", drawn by v1's view code.
+- This also settles the design's Mach-service point for the headless case: the child registered its
+  `com.nexus.nxio.<pid>.<n>` bootstrap service and the parent looked it up, both inside one ssh session. (The window
+  itself still needs the GUI session; that run is next.)
+- Making v1's window before the handshake cost 64 ms in the child: font prefetch 48 ms, shaper warm 5.5 ms, client
+  policy 9.7 ms, everything else under 1 ms. Core allows 5 s.
+- The first frame's own work was 10.6 ms at 960x600 px, 4.9 ms of it the surface bridge making its three IOSurfaces.
+- Not the tracer's, but seen: v2's stock children print five `objc[...]: Class NexusSurfaceView is implemented in both
+  .../Nexus and .../application.dylib` warnings each, because the launcher and `application.dylib` both link
+  core/window. The tracer dylib links no core/window, so a window child that loads it prints none.

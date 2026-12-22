@@ -1,0 +1,42 @@
+      0.36 tracer: out=/Users/glenn/rowan-working/nexus-v2-window-tracer/runs/ssh-once-tracer/out prompt=0 bytes size=0x0@0.00 path=bgra-direct
+      0.40 tracer: child started at epoch-ms 1797927367744
+      0.44 init font system and set              0.03 ms
+     48.85 init font prefetch                   48.40 ms
+     54.39 init shaper warm                      5.54 ms
+     54.56 init memory device and renderer       0.17 ms
+     54.57 init renderer=cpu device=memory glyphs=yes
+     54.68 init frame host connect               0.13 ms
+     64.35 init client policy                    9.67 ms
+     64.37 unset view callbacks: copy=1 copyClip=1 paste=1 dropFiles=1 dropText=1 openLink=1 unlock=1 quit=1 hide=1 restartClient=1 playChirp=1 setQuiet=1 selected=1 moved=1 scaled=1 hideModeChanged=1 restoreTabLayout=1 dismissAI=0
+     64.37 init done in 64.37 ms; memory resident=47.5 MB footprint=18.4 MB
+     64.65 first tick: frame 1, 960x600 px, logical 480.0x300.0, scale 2.00, 64.65 ms after the child started
+     64.68 tree made at ratio 2.00 in 0.02 ms
+     97.64 png wrote /Users/glenn/rowan-working/nexus-v2-window-tracer/runs/ssh-once-tracer/out/01-first-frame.png 960x600 in 22.60 ms (not in any frame's time)
+     97.80 hitch nexus: hitch: frame 1 took 33.11 ms of main-thread work (budget 8.33 ms, 0.00 ms since the frame before): keep 0.01 ms; sync apply 0.09 ms; layout 2.02 ms; draw 0.00 ms; present 3.34 ms;
+     97.83 frame 1 tick=1 960x600@2.00 step=wait-ready interval=0.00 begin=0.14 link=0.01 layout=2.00 play=0.00 acquire=4.88 clear=0.17 render=3.17 swizzle=0.00 commit=0.15 total=10.55 wants=1 tabs=0 entries=0 outgoing=0 open=0
+     97.84 first frame: committed 97.81 ms after the child started (epoch-ms 1797927367841); its work 10.55 ms; memory resident=98.9 MB footprint=64.2 MB
+    125.73 frame 2 tick=3 960x600@2.00 step=wait-ready interval=54.16 begin=0.06 link=0.00 layout=0.77 play=0.01 acquire=0.01 clear=0.18 render=5.69 swizzle=0.00 commit=0.18 total=6.90 wants=0 tabs=0 entries=0 outgoing=0 open=0
+    143.21 SUMMARY (the window child is ending)
+    143.22 SUMMARY frames=2 not-wanted-by-v1=0 over-5s=0 hitch-detector: frames=2 over-8.3ms=1 worst=33.11 ms
+    143.23 SUMMARY all-frames-after-first begin     n=1 mean=0.06 p50=0.06 p95=0.06 max=0.06
+    143.23 SUMMARY all-frames-after-first link      n=1 mean=0.00 p50=0.00 p95=0.00 max=0.00
+    143.24 SUMMARY all-frames-after-first layout    n=1 mean=0.77 p50=0.77 p95=0.77 max=0.77
+    143.24 SUMMARY all-frames-after-first play      n=1 mean=0.01 p50=0.01 p95=0.01 max=0.01
+    143.25 SUMMARY all-frames-after-first acquire   n=1 mean=0.01 p50=0.01 p95=0.01 max=0.01
+    143.25 SUMMARY all-frames-after-first clear     n=1 mean=0.18 p50=0.18 p95=0.18 max=0.18
+    143.25 SUMMARY all-frames-after-first render    n=1 mean=5.69 p50=5.69 p95=5.69 max=5.69
+    143.26 SUMMARY all-frames-after-first swizzle   n=1 mean=0.00 p50=0.00 p95=0.00 max=0.00
+    143.26 SUMMARY all-frames-after-first commit    n=1 mean=0.18 p50=0.18 p95=0.18 max=0.18
+    143.27 SUMMARY all-frames-after-first total     n=1 mean=6.90 p50=6.90 p95=6.90 max=6.90
+    143.27 SUMMARY all-frames-after-first interval  n=1 mean=54.16 p50=54.16 p95=54.16 max=54.16
+    143.28 SUMMARY step=wait-ready begin     n=1 mean=0.06 p50=0.06 p95=0.06 max=0.06
+    143.28 SUMMARY step=wait-ready layout    n=1 mean=0.77 p50=0.77 p95=0.77 max=0.77
+    143.29 SUMMARY step=wait-ready render    n=1 mean=5.69 p50=5.69 p95=5.69 max=5.69
+    143.29 SUMMARY step=wait-ready commit    n=1 mean=0.18 p50=0.18 p95=0.18 max=0.18
+    143.29 SUMMARY step=wait-ready total     n=1 mean=6.90 p50=6.90 p95=6.90 max=6.90
+    143.30 SUMMARY step=wait-ready interval  n=1 mean=54.16 p50=54.16 p95=54.16 max=54.16
+    143.30 SUMMARY sync-change-to-frame-committed ms: n=1 mean=27.85 p50=27.85 p95=27.85 max=27.85 (changes=1)
+    143.31 SUMMARY link: polls=2 builds=2 build-ms mean=0.006 worst=0.010 sends=0 local=0 refused=0
+    143.31 SUMMARY input: events=0 unknown-key-code=0 key-sym-surrogate=0 composition-updates=0 composition-ends=0 pointer=0 scroll=0 dropped(resize,focus)=0
+    143.34 SUMMARY memory resident=101.5 MB footprint=66.7 MB
+    143.34 SUMMARY view: problem='' status='' connecting=0 promptOpen=1
