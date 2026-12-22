@@ -2,12 +2,14 @@
 //
 // One case per v1 case, each named after it and run as its own ctest (app_drivers_sign_in_<case>). Every case says
 // where v1.0.80 does what it checks (file:line at the tag v1.0.80) and the v1 test it comes from. A case v2 fails
-// today is marked WILL_FAIL in CMakeLists.txt with the reason; the others guard what v2 already does as v1 does.
+// today is marked in CMakeLists.txt with the reason, and passes only by printing its CHECK_V1 line; the others guard
+// what v2 already does as v1 does.
 //
 // Two kinds of check, so that a case marked to fail can only fail for the reason it is marked:
 //   REQUIRE: the rig and the steps before the behaviour (a session added, a turn opened). A failure aborts, which
-//            ctest reports as an exception, red even under WILL_FAIL.
-//   CHECK:   v1's behaviour. A failure exits 1, which WILL_FAIL inverts.
+//            ctest reports as an exception, red whether the case is marked or not.
+//   CHECK:   v1's behaviour. A failure exits 1.
+//   CHECK_V1: the check a marked case fails at today; see below.
 //
 // Mock processes only: no real time (now_ms is an argument), no sockets, no network, no files.
 #include "sessions.h"
@@ -48,6 +50,19 @@ int g_checks = 0;
             std::fprintf(stderr, "V1 BEHAVIOUR NOT MET at line %d: %s\n", __LINE__, #x); \
             std::exit(1);                                                           \
         }                                                                           \
+    } while (0)
+
+// The one check a case marked expected-to-fail fails at today. It names the case, and CMakeLists.txt passes that case
+// only on the line "V1 BEHAVIOUR NOT MET [<case>]" (PASS_REGULAR_EXPRESSION): a failure anywhere else, an abort, a
+// sanitizer's exit or a wrapper's exit code never passes it, and a case that starts to pass fails until unmarked.
+const char* g_case = "";
+#define CHECK_V1(x)                                                                                       \
+    do {                                                                                                  \
+        ++g_checks;                                                                                       \
+        if (!(x)) {                                                                                       \
+            std::fprintf(stderr, "V1 BEHAVIOUR NOT MET [%s] at line %d: %s\n", g_case, __LINE__, #x);     \
+            std::exit(1);                                                                                 \
+        }                                                                                                 \
     } while (0)
 
 Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
@@ -261,7 +276,7 @@ void held_driver_is_ended() {
         const std::int64_t pid = r.pid("s1");
         r.error("s1", proto::ErrorCode::NoCredential, 1, 1100);
         r.done("s1", 1, proto::Outcome::Error, 1200);
-        CHECK(r.host.ended.count(pid) == 1);
+        CHECK_V1(r.host.ended.count(pid) == 1);
         CHECK(!r.s("s1").driver_alive);
     }
     {
@@ -275,18 +290,40 @@ void held_driver_is_ended() {
     }
 }
 
-// supervisor.cpp:927-932 (prompt() lifts held_: a prompt that reaches the supervisor starts a driver, which holds
-// again if the login is still missing). v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again") -> Start).
+// v1's two branches for the person's prompt on a session whose account is signed out. First the hub: it refuses the
+// prompt, "Sign in to <email> (<account>) in nexus before sending a prompt." for a Claude account with an email that
+// needs a verified login, and "Sign in to <account> in nexus before sending a prompt." on the AI's primary chat when
+// its account signs in through nexus (hub.cpp:2770-2776; needsVerifiedLogin, hub.cpp:3830-3835). Otherwise the prompt
+// reaches the supervisor, which lifts the session's hold and starts a driver, which holds again if the login is still
+// missing (supervisor.cpp:927-932). The driver layer has no input saying which branch a session is in: this case is
+// the supervisor's branch, for a non-primary session whose account is not Claude-with-email; the next is the hub's.
+// v1 test: supervisor_test.cpp:1667 and :1675-1679 (prompt("again") -> Start).
 void person_prompt_after_hold_starts_again() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1");
     const std::size_t spawns = r.host.spawns;
     std::uint64_t turn = 0;
-    CHECK(r.mgr->submit_prompt("s1", "q-again", &turn, false, 1300).is_ok());
+    CHECK_V1(r.mgr->submit_prompt("s1", "q-again", &turn, false, 1300).is_ok());
     CHECK(!r.s("s1").sign_in_held);
     CHECK(r.host.spawns == spawns + 1);
     CHECK(r.host.wrote("q-again") == 1);
+}
+
+// The hub's branch (hub.cpp:2770-2776, 3830-3835): on the primary chat of an account that signs in through nexus, or
+// on a Claude account with an email that needs a verified login, the person's prompt is refused while signed out:
+// nothing is written, no driver starts, and the hold stands. The window keeps the draft (docs/accounts.md).
+void person_prompt_on_the_held_primary_is_refused() {
+    Rig r;
+    r.add("s1", "ada", "acct-a");
+    r.held("s1");
+    const std::size_t spawns = r.host.spawns;
+    std::uint64_t turn = 0;
+    CHECK(!r.mgr->submit_prompt("s1", "q-refused", &turn, false, 1300).is_ok());
+    CHECK(r.host.wrote("q-refused") == 0);
+    CHECK(r.host.spawns == spawns);
+    CHECK(r.s("s1").open_turn == 0);
+    CHECK(r.s("s1").sign_in_held);
 }
 
 // hub.cpp:2091-2095 (holdReason: "<ai>'s account <a> is signed out; nexus gives it to <ai> when it is signed in"),
@@ -326,6 +363,9 @@ void wake_while_held_waits() {
     CHECK(r.host.spawns == spawns);
     CHECK(r.host.wrote("wake-1") == 0);
     CHECK(r.s("s1").sign_in_held);
+    // The refused wake leaves the session as the hold left it: down, so nothing starts it but the login (v1: held_,
+    // no driver started, supervisor.cpp:1428-1442), and saved that way.
+    CHECK_V1(r.s("s1").driver_down);
     (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
     r.poll("s1", 1400);
     CHECK(r.mgr->send_automated_wake("s1", "wake-1", 1500).is_ok());
@@ -350,7 +390,7 @@ void hold_covers_every_session_on_the_account() {
     Rig r;
     setup_two_ais_one_account(r);
     std::uint64_t turn = 0;
-    CHECK(!r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
+    CHECK_V1(!r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
     CHECK(r.s("s2").open_turn == 0);
     CHECK(r.host.wrote("mail-bo") == 0);
     CHECK(r.s("s2").queue.empty());
@@ -374,7 +414,7 @@ void sign_in_releases_every_session_on_the_account() {
     REQUIRE(r.mgr->submit_prompt("s3", "mail-cy", &turn, true, 1300).is_ok());
     const std::uint64_t cy_turn = r.s("s3").open_turn;
     REQUIRE(cy_turn != 0);
-    CHECK(!r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
+    CHECK_V1(!r.mgr->submit_prompt("s2", "mail-bo", &turn, true, 1300).is_ok());
     CHECK(r.host.wrote("mail-bo") == 0);
     (void)r.mgr->clear_account_sign_in_hold("acct-a", 1400);
     r.poll("s1", 1400);
@@ -444,7 +484,7 @@ void cut_turn_gets_one_go_on_after_sign_in() {
     r.poll("s1", 6099);
     CHECK(r.host.wrote(kGoOn) == 0);
     for (std::uint64_t t : {6100ULL, 10000ULL, 62000ULL}) r.poll("s1", t);
-    CHECK(r.host.wrote(kGoOn) == 1);
+    CHECK_V1(r.host.wrote(kGoOn) == 1);
     CHECK(r.s("s1").open_turn != 0);
 }
 
@@ -481,7 +521,7 @@ void output_never_lifts_the_account_hold() {
     r.done("s2", 1, proto::Outcome::Ok, 1400);
     REQUIRE(r.s("s2").open_turn == 0);
     std::uint64_t turn = 0;
-    CHECK(!r.mgr->submit_prompt("s2", "mail-bo-2", &turn, true, 1500).is_ok());
+    CHECK_V1(!r.mgr->submit_prompt("s2", "mail-bo-2", &turn, true, 1500).is_ok());
     CHECK(r.s("s2").open_turn == 0);
     CHECK(r.host.wrote("mail-bo-2") == 0);
     CHECK(r.s("s1").sign_in_held);
@@ -496,7 +536,7 @@ void restart_forgets_the_hold() {
     r.held("s1", {"q-waits"});
     REQUIRE(r.s("s1").sign_in_held);
     r.reopen();
-    CHECK(!r.s("s1").sign_in_held);
+    CHECK_V1(!r.s("s1").sign_in_held);
     std::uint64_t turn = 0;
     CHECK(r.mgr->submit_prompt("s1", "after-restart", &turn, false, 5000).is_ok());
     r.poll("s1", 5000);
@@ -517,16 +557,23 @@ void admin_start_never_passes_a_sign_in_hold() {
     CHECK(r.host.wrote("q-waits") == 0);
 }
 
-// v1.0.80 has no /signin: the sign-in is a SignInClaim from the card, /account <email> or `nexus-server config
-// sign-in` (hub.cpp:4589-4648, 4243-4279), and the hold lifts only when the login lands (hub.cpp:5103-5115 and
-// 4341-4409, then drivers.cpp:1678-1688). So the command never lifts the hold by itself, and nothing waiting runs.
+// v1.0.80 has no /signin. A "/" line that is no command is a prompt (client/window.star:252-258; the server's
+// command rows, server/conversation.star:157-158, do not name it), so "/signin" on the held session goes as the
+// person's prompt does: on the primary chat it is refused by the hub (person_prompt_on_the_held_primary_is_refused),
+// and the hold stands. v1's sign-in is a SignInClaim from the card, /account <email> or `nexus-server config sign-in`
+// (hub.cpp:4589-4648, 4243-4279), and the hold lifts only when the login lands (hub.cpp:5103-5115 and 4341-4409,
+// then drivers.cpp:1678-1688). So no command lifts the hold either: v2's own /signin command must not.
 void signin_command_does_not_lift_the_hold() {
     Rig r;
     r.add("s1", "ada", "acct-a");
     r.held("s1", {"q-waits"});
+    std::uint64_t turn = 0;
+    CHECK(!r.mgr->submit_prompt("s1", "/signin", &turn, false, 1300).is_ok());
+    CHECK(r.host.wrote("/signin") == 0);
+    CHECK(r.s("s1").sign_in_held);
     std::string notice;
     (void)r.mgr->submit_user_command("s1", "/signin", &notice);
-    CHECK(r.s("s1").sign_in_held);
+    CHECK_V1(r.s("s1").sign_in_held);
     CHECK(r.s("s1").open_turn == 0);
     CHECK(r.host.wrote("q-waits") == 0);
 }
@@ -597,7 +644,7 @@ void claude_turn_fails(Rig& r, std::string_view error, std::string_view said) {
 void claude_authentication_failed() {
     Rig r;
     claude_turn_fails(r, "authentication_failed", "Not logged in");
-    CHECK(r.s("c1").sign_in_held);
+    CHECK_V1(r.s("c1").sign_in_held);
 }
 
 // driver.ts:2725-2730 (oauth_org_not_allowed, account_on_hold, verification_required, billing_error: always
@@ -606,7 +653,7 @@ void claude_account_refusals() {
     for (const char* code : {"oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error"}) {
         Rig r;
         claude_turn_fails(r, code, "This organization cannot use Claude Code.");
-        CHECK(r.s("c1").sign_in_held);
+        CHECK_V1(r.s("c1").sign_in_held);
     }
 }
 
@@ -711,6 +758,22 @@ void rpc_turn(Rig& r, Harness h, Answers answers) {
     if (!submitted.is_ok()) std::fprintf(stderr, "%s: %s\n", harness_label(h), submitted.message().c_str());
     REQUIRE(submitted.is_ok());
     for (std::uint64_t t : {1001ULL, 1002ULL, 1003ULL, 1004ULL}) r.poll("v1", t);
+    // The rig reached the harness: initialize and the session's open request were written, so a case can never pass
+    // on a session that was never opened.
+    REQUIRE(r.host.wrote("\"initialize\"") >= 1);
+    // (Codex opens its thread after initialize; v1 reads its account first, so either counts.)
+    if (h == Harness::Codex) {
+        REQUIRE(r.host.wrote("\"thread/start\"") + r.host.wrote("\"account/read\"") >= 1);
+    } else {
+        REQUIRE(r.host.wrote(h == Harness::Muse ? "\"session/start\"" : "\"session/new\"") >= 1);
+    }
+}
+
+// The prompt's own request reached the harness (session/prompt for Grok and Antigravity, turn/start for Codex and
+// Muse): a positive control whose session opened is a turn that really went. (Where the open itself is refused, v1
+// sends no prompt, so those controls do not ask for one.)
+bool prompt_written(Rig& r, Harness h) {
+    return r.host.wrote(h == Harness::Grok || h == Harness::Antigravity ? "\"session/prompt\"" : "\"turn/start\"") >= 1;
 }
 
 Answers open_answered_by(Harness h, std::string body_of_error_or_result, bool is_error) {
@@ -748,7 +811,7 @@ void rpc_session_refusal(Harness h) {
             if (!r.s("v1").sign_in_held) {
                 std::fprintf(stderr, "%s: %lld %s\n", harness_label(h), static_cast<long long>(code), words);
             }
-            CHECK(r.s("v1").sign_in_held);
+            CHECK_V1(r.s("v1").sign_in_held);
         }
     }
 }
@@ -782,6 +845,7 @@ void rpc_prompt_refusal_is_not_sign_in() {
             a[m] = [](std::uint64_t id) { return rpc_error(id, -32000, "Authentication required"); };
         }
         rpc_turn(r, h, a);
+        CHECK(prompt_written(r, h));
         CHECK(!r.s("v1").sign_in_held);
     }
 }
@@ -813,7 +877,7 @@ void codex_account_read_signed_out() {
     for (const auto& answer : answers) {
         Rig r;
         rpc_turn(r, Harness::Codex, Answers{{"account/read", answer}});
-        CHECK(r.s("v1").sign_in_held);
+        CHECK_V1(r.s("v1").sign_in_held);
         CHECK(r.host.wrote("\"turn/start\"") == 0);
     }
 }
@@ -823,6 +887,7 @@ void codex_account_read_signed_out() {
 void codex_chatgpt_account_is_signed_in() {
     Rig r;
     rpc_turn(r, Harness::Codex, {});
+    CHECK(prompt_written(r, Harness::Codex));
     CHECK(!r.s("v1").sign_in_held);
     CHECK(r.host.wrote("\"turn/start\"") == 1);
 }
@@ -839,7 +904,7 @@ void muse_account_read_signed_out() {
     for (const auto& a : cases) {
         Rig r;
         rpc_turn(r, Harness::Muse, a);
-        CHECK(r.s("v1").sign_in_held);
+        CHECK_V1(r.s("v1").sign_in_held);
     }
 }
 
@@ -849,6 +914,7 @@ void muse_uncertain_subscription_keeps_the_login() {
     Rig r;
     rpc_turn(r, Harness::Muse,
              Answers{{"usage/refresh", [](std::uint64_t id) { return rpc_result(id, R"({"tierName":"old observation"})"); }}});
+    CHECK(prompt_written(r, Harness::Muse));
     CHECK(!r.s("v1").sign_in_held);
 }
 
@@ -860,7 +926,7 @@ void grok_free_tier() {
              Answers{{"_x.ai/billing", [](std::uint64_t id) {
                  return rpc_result(id, R"({"subscription_tier":"free","on_demand_enabled":false})");
              }}});
-    CHECK(r.s("v1").sign_in_held);
+    CHECK_V1(r.s("v1").sign_in_held);
 }
 
 // backends.py:2247-2248 and :380-392 (Antigravity: session/new's _meta.antigravity.tier; free is no-credential).
@@ -869,7 +935,7 @@ void antigravity_free_tier() {
     Rig r;
     rpc_turn(r, Harness::Antigravity,
              open_answered_by(Harness::Antigravity, R"({"sessionId":"vend-1","_meta":{"antigravity":{"tier":{"name":"free"}}}})", false));
-    CHECK(r.s("v1").sign_in_held);
+    CHECK_V1(r.s("v1").sign_in_held);
 }
 
 // backends.py:372-377 (PAID_PLANS): a paid tier is signed in. v1 test: test_driver.py:607 (the good fixture's turn).
@@ -879,11 +945,13 @@ void paid_tiers_are_signed_in() {
         rpc_turn(r, Harness::Antigravity,
                  open_answered_by(Harness::Antigravity,
                                   R"({"sessionId":"vend-1","_meta":{"antigravity":{"tier":{"name":"Google AI Pro"}}}})", false));
+        CHECK(prompt_written(r, Harness::Antigravity));
         CHECK(!r.s("v1").sign_in_held);
     }
     {
         Rig r;
         rpc_turn(r, Harness::Grok, {});
+        CHECK(prompt_written(r, Harness::Grok));
         CHECK(!r.s("v1").sign_in_held);
     }
 }
@@ -896,6 +964,7 @@ void antigravity_verification_is_not_sign_in() {
     Answers a;
     a["session/prompt"] = [](std::uint64_t id) { return rpc_error(id, -32603, "Verify your account to continue."); };
     rpc_turn(r, Harness::Antigravity, a);
+    CHECK(prompt_written(r, Harness::Antigravity));
     CHECK(!r.s("v1").sign_in_held);
 }
 
@@ -908,6 +977,7 @@ const Case kCases[] = {
     {"hold_on_no_credential", hold_on_no_credential},
     {"held_driver_is_ended", held_driver_is_ended},
     {"person_prompt_after_hold_starts_again", person_prompt_after_hold_starts_again},
+    {"person_prompt_on_the_held_primary_is_refused", person_prompt_on_the_held_primary_is_refused},
     {"peer_prompt_while_held_is_kept", peer_prompt_while_held_is_kept},
     {"wake_while_held_waits", wake_while_held_waits},
     {"hold_covers_every_session_on_the_account", hold_covers_every_session_on_the_account},
@@ -963,6 +1033,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& c : kCases) {
         if (std::strcmp(argv[1], c.name) != 0) continue;
+        g_case = c.name;
         c.run();
         std::printf("PASS %s (%d checks)\n", c.name, g_checks);
         return 0;

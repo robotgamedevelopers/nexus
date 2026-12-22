@@ -81,8 +81,9 @@ if(APP_DRIVERS_TESTS)
     set_tests_properties(app_drivers_restart PROPERTIES LABELS unit TIMEOUT 60)
 
     # Sign-in as v1.0.80 does it (roadmap row 2.5, t-sp-sign-in): one ctest per v1 case (sign_in_test.cpp says where
-    # v1 does each). A case v2 fails today is WILL_FAIL, with why; its setup aborts on failure, which WILL_FAIL does
-    # not invert, so a marked case can only pass by failing v1's own check.
+    # v1 does each). A case v2 fails today is marked below, with why, and passes only by printing its own CHECK_V1
+    # line at the check v2 fails today (PASS_REGULAR_EXPRESSION): a failure anywhere else, an abort, a sanitizer's exit
+    # or a wrapper's exit code never passes it, and a marked case that starts to pass fails until it is unmarked.
     add_executable(app_drivers_sign_in_test sign_in_test.cpp)
     target_link_libraries(app_drivers_sign_in_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_sign_in_test PRIVATE ${app_drivers_test_warnings})
@@ -90,6 +91,7 @@ if(APP_DRIVERS_TESTS)
         hold_on_no_credential
         held_driver_is_ended
         person_prompt_after_hold_starts_again
+        person_prompt_on_the_held_primary_is_refused
         peer_prompt_while_held_is_kept
         wake_while_held_waits
         hold_covers_every_session_on_the_account
@@ -126,8 +128,9 @@ if(APP_DRIVERS_TESTS)
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
         # running); ended now, other AIs' mail would be refused for good after the sign-in.
         held_driver_is_ended
-        # A person's prompt is refused while held; v1's supervisor starts a driver again (v1's hub refuses it only on
-        # the AI's primary session, which the driver layer cannot tell: part 4 routes it in the engine).
+        # A person's prompt is refused while held: v1's hub branch, which v2 matches (person_prompt_on_the_held_primary_
+        # is_refused). v1's supervisor branch, for a non-primary session not on a Claude account with an email, starts
+        # a driver again; the driver layer has no input saying which branch applies (row 2.5 part 4, the engine).
         person_prompt_after_hold_starts_again
         # Codex and Muse never send account/read (nor Muse usage/refresh), and Grok never _x.ai/billing: the
         # account checks v1 makes before a turn (backends.py:1736-1745, muse_account.py:444-457, backends.py:2250).
@@ -145,6 +148,8 @@ if(APP_DRIVERS_TESTS)
         if(NOT case IN_LIST app_drivers_sign_in_cases)
             message(FATAL_ERROR "app_drivers_sign_in: ${case} is marked to fail but is no case")
         endif()
-        set_tests_properties(app_drivers_sign_in_${case} PROPERTIES WILL_FAIL TRUE)
+        # Passes only on the case's own CHECK_V1 line: never on an abort, a sanitizer's exit or a wrapper's code.
+        set_tests_properties(app_drivers_sign_in_${case} PROPERTIES
+                             PASS_REGULAR_EXPRESSION "V1 BEHAVIOUR NOT MET \\[${case}\\]")
     endforeach()
 endif()
