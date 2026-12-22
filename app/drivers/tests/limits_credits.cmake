@@ -40,7 +40,8 @@ foreach(case IN LISTS app_drivers_limits_credits_cases)
     set_tests_properties(app_drivers_limits_${case} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()
 
-# case, then why v2 does not meet v1 there today (file and line on v2 at the head these tests were written on).
+# case, then why v2 does not meet v1 there today (file and line on v2 at the head these tests were written on). A
+# reason holds no semicolon: CMake would cut the entry there.
 set(app_drivers_limits_credits_expected_fail
     "held_person_prompt_goes|a usage limit sets driver_down (sessions.cpp:2330) and the person's prompt to a down driver runs the admin start's checks, which refuse while out (sessions.cpp:1605-1626, credits.cpp:186-188)"
     "reset_kept_by_check_without_time|the person's check prompt is refused while out, as in held_person_prompt_goes"
@@ -54,7 +55,7 @@ set(app_drivers_limits_credits_expected_fail
     "codex_snapshot_one_window_out_stays_out|each Codex window is its own quota row (adapters.cpp:3505-3519) and a row under 100% clears the out (sessions.cpp:2265-2277)"
     "limit_with_fallback_is_out|with fallback credits a usage limit marks nothing (sessions.cpp:2321-2331) and the hold reads the fallback (credits.cpp:130-147)"
     "down_out_fallback_person_prompt_goes|the person's prompt to a down driver runs the admin start's checks, which refuse while out with or without fallback (sessions.cpp:1617, credits.cpp:186-188)"
-    "codex_limit_reset_from_snapshot|Codex's usage limit carries no reset time; the rate-limit windows read before it are not kept (adapters.cpp:139-153)"
+    "codex_limit_reset_from_snapshot|Codex's usage limit carries no reset time, and the rate-limit windows read before it are not kept (adapters.cpp:139-153)"
     "claude_rejected_event_alone_is_no_limit|a rejected rate_limit_event is a usage limit at once (adapters.cpp:2463-2474), not only when the turn then fails")
 
 foreach(entry IN LISTS app_drivers_limits_credits_expected_fail)
