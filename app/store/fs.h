@@ -121,6 +121,9 @@ public:
     // Fault & simulation controls
     void crash(const CrashPlan& plan);
     void clean_reboot() { crash(CrashPlan{}); }
+    // The process dies here: every later operation (write, sync, rename, remove, directory sync, truncate, open, mkdir,
+    // read, list) fails until crash() brings the disk back as it was durably.
+    void kill() { dead_ = true; }
     void corrupt_durable(const std::string& path, std::uint64_t offset, std::uint8_t xor_mask = 0x5Au);
     void fail_next_write(int count = 1) { fail_write_ = count; }
     void fail_sync_at(std::uint64_t call_no) { fail_sync_at_ = call_no; }
