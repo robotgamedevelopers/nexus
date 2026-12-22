@@ -170,11 +170,39 @@ LOCKED_KEYS = {
 }
 
 ALLOWED_ROOT_KEYS = [
-    "theme_mode", "tab_style", "ui_colors", "ui_palette", "ui_style", "ui_flags",
-    "ui_fonts", "ui_keys", "window_keys", "tab_labels", "overlay_opacity",
-    "lock_idle_minutes", "client_lock", "rescue_chord", "overlay_hotkey",
-    "hold_on_enter", "model_effort_keys", "hide_mode_keys", "tab_groups",
-    "tab_reorder", "reorder_tabs", "ui_scroll", "transcript_style", "dashboards",
+    "theme_mode", "tab_style", "ui_colors", "ui_palette", "ui_style", "ui_flags", "ui_fonts",
+    "ui_keys", "window_keys", "tab_labels", "overlay_opacity", "lock_idle_minutes",
+    "client_lock", "rescue_chord", "overlay_hotkey", "hold_on_enter", "model_effort_keys",
+    "hide_mode_keys", "tab_groups", "tab_reorder", "reorder_tabs", "ui_scroll",
+    "transcript_style", "dashboards", "account_auto_label", "account_menu",
+    "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
+    "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock",
+    "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys", "help",
+    "hide_when_apps_open", "limit_choice_keys", "message_card", "modals",
+    "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
+    "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
+    "repeating_keys", "session_menu_passes", "show_tabs", "sign_in_on_select", "sounds",
+    "tab_navigation", "tab_navigation_wrap", "tab_types", "terminal_undo_close_kept",
+    "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_text",
+]
+
+# show, unset and undo still read these. Set is refused: the frame does not apply them.
+# The 39 are origin/main's client settings this list added. ui_fonts and ui_keys were already
+# listed; the frame applies the canvas colour and the selected-tab opacity, and nothing from those two.
+# overlay_opacity, ui_flags, ui_style, transcript_style, tab_labels, window_keys,
+# lock_idle_minutes and the other tab_style fields can still be set, though v2's frame
+# applies none of them. Refusing them would break recorded v1 cases C04, C07 and C12.
+# The Prax window (row 4.3) is what makes those settings true.
+UNAPPLIED_ROOTS = [
+    "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts",
+    "account_shortcuts", "account_switch_keys", "centered_account_menu", "clear_draft_keys",
+    "clock", "close_session", "command_help", "copy_message_keys", "find_bar_keys", "find_keys",
+    "help", "hide_when_apps_open", "limit_choice_keys", "message_card", "modals",
+    "notification_quiet_ais", "output_selection_keys", "phone", "prompt_commands",
+    "prompt_selection_shortcuts", "prompt_style", "quote_style", "reload_dashboard_keys",
+    "repeating_keys", "session_menu_passes", "show_tabs", "sign_in_on_select", "sounds",
+    "tab_navigation", "tab_navigation_wrap", "tab_types", "terminal_undo_close_kept",
+    "terminal_undo_close_seconds", "transcript_scroll_keys", "ui_fonts", "ui_keys", "ui_text",
 ]
 
 _HEX_DIGITS = "0123456789abcdefABCDEF"
@@ -212,6 +240,12 @@ def check_locked(key):
         if key == lp or key.startswith(lp + ".") or lp.startswith(key + "."):
             return {"ok": False, "error": "locked setting '{}': {}".format(key, why)}
     return {"ok": True}
+
+def window_applies(root):
+    if type(root) != "string" or root in UNAPPLIED_ROOTS:
+        name = root if type(root) == "string" else ""
+        return {"applies": False, "error": "v2's window does not apply " + name + " yet."}
+    return {"applies": True}
 
 def _is_num(v):
     return type(v) in ["int", "float"]
@@ -280,6 +314,366 @@ def _validate_merged(merged):
             return {"ok": False, "error": "transcript_style.hide_mode.kinds cannot hide " + str(k)}
     return {"ok": True, "palette": pal}
 
+# Defaults for the client settings origin/main's table has and this validator did not.
+# A person's ui-layer.json names these keys. show, unset and undo read them. Set is refused
+# (window_applies): v2's window does not apply the root yet. theme_mode, client_lock and
+# rescue_chord are v2 keys and are not in this table.
+#
+# From origin/main policy/rules/config.json:
+#   account_menu, account_picker_shortcuts, account_switch_keys, centered_account_menu (true),
+#   clock, close_session, copy_message_keys, find_bar_keys, find_keys, hide_when_apps_open,
+#   message_card, notification_quiet_ais, output_selection_keys, prompt_style, quote_style,
+#   sign_in_on_select (true), sounds, ui_text.
+#
+V1_LAYER_DEFAULTS = {
+    "account_menu": {
+        "dialog_text_em": 16,
+        "fill": "#2a2a2a",
+        "gap": 4,
+        "hover_fill": "#86c5ff",
+        "hover_opacity": 0.5,
+        "ink": "#ffffff",
+        "join": True,
+        "join_radius": 10,
+        "mark": "✓",
+        "mark_ink": "#86c5ff",
+        "max_width_em": 22,
+        "padding_x": 14,
+        "radius": 10,
+        "row_height": 44,
+        "tab_move_bias": 1,
+        "tab_move_threshold": 12,
+    },
+    "account_picker_shortcuts": {},
+    "account_switch_keys": {},
+    "centered_account_menu": True,
+    "clock": {
+        "visible": True,
+        "format": "{weekday} {day} {month} {hour12}:{minute} {ampm}",
+        "weekdays": ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+        "months": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+        "am": "AM",
+        "pm": "PM",
+    },
+    "close_session": {
+        "confirm": "/close confirm",
+    },
+    "copy_message_keys": ["Command+Shift+C"],
+    "find_bar_keys": {
+        "Enter": "next",
+        "Shift+Enter": "previous",
+        "Escape": "close",
+    },
+    "find_keys": {
+        "Command+F": "open",
+        "Command+G": "next",
+        "Command+Shift+G": "previous",
+    },
+    "hide_when_apps_open": ["com.blacktree.Quicksilver"],
+    "message_card": {
+        "ask_width_em": 40,
+        "backdrop_opacity": 0.5,
+        "email_ink": "#477fba",
+        "email_weight": 700,
+        "fill": "#303030",
+        "ink": "#ffffff",
+        "radius": 20,
+        "selected_opacity": 0.5,
+        "selected_radius": 8,
+        "selector_width_em": 16,
+        "visible_rows": 10,
+        "side_extension": 20,
+        "text_size": 34,
+        "unselected_weight": 400,
+        "vertical_extension": 10,
+    },
+    "notification_quiet_ais": [],
+    "output_selection_keys": {
+        "Shift+ArrowUp": "previous",
+        "Shift+ArrowDown": "next",
+        "Escape": "dismiss",
+        "Enter": "quote",
+    },
+    "prompt_style": {
+        "bold": False,
+        "border": "#3a3a3a",
+        "caret_aspect": 0.618034,
+        "caret_bottom_hold": 0.1,
+        "caret_fall_ratio": 2,
+        "caret_gap": 2,
+        "caret_height": 28,
+        "caret_hold": 0.1,
+        "caret_ink": "#ff801f",
+        "caret_offset_y": 2,
+        "caret_peak": 3,
+        "caret_radius": 3.36,
+        "caret_seconds": 1.8,
+        "fill": "#272728",
+        "ink": "#f3f3f3",
+        "radius": 20.16,
+        "text_peak": 1.8,
+        "width": 98,
+    },
+    "quote_style": {
+        "show_marks": False,
+        "outline_width": 3,
+    },
+    "sign_in_on_select": True,
+    "sounds": {
+        "cancel": {
+            "attack_ms": 12,
+            "decay_ms": 15,
+            "duration_ms": 30,
+            "from_hz": 285,
+            "gain": 0.05,
+            "to_hz": 285,
+        },
+        "chick": {
+            "attack_ms": 0.2,
+            "decay_ms": 5,
+            "duration_ms": 8,
+            "gain": 0.09,
+            "noise": True,
+        },
+        "close": {
+            "duration_ms": 165,
+            "from_hz": 680,
+            "gain": 0.09,
+            "to_hz": 245,
+        },
+        "modal_open": {
+            "attack_ms": 1,
+            "decay_ms": 45,
+            "duration_ms": 50,
+            "from_hz": 590,
+            "gain": 0.0207,
+            "synth": True,
+            "to_hz": 590,
+        },
+        "session_menu_open": {
+            "duration_ms": 24,
+            "from_hz": 1660,
+            "gain": 0.012,
+            "to_hz": 1440,
+        },
+        "session_close": {
+            "parts": [
+                {
+                    "attack_ms": 1,
+                    "decay_ms": 45,
+                    "duration_ms": 50,
+                    "from_hz": 590,
+                    "gain": 0.0207,
+                    "synth": True,
+                    "to_hz": 590,
+                },
+                {
+                    "attack_ms": 3,
+                    "decay_ms": 70,
+                    "duration_ms": 60,
+                    "from_hz": 300,
+                    "gain": 0.0292,
+                    "to_hz": 270,
+                },
+            ],
+        },
+        "confirm": {
+            "duration_ms": 80,
+            "from_hz": 580,
+            "gain": 0.09,
+            "to_hz": 920,
+        },
+        "dialog": {
+            "duration_ms": 70,
+            "from_hz": 465,
+            "gain": 0.07,
+            "to_hz": 620,
+        },
+        "discard": {
+            "duration_ms": 24,
+            "from_hz": 750,
+            "gain": 0.045,
+            "to_hz": 250,
+        },
+        "hold": {
+            "gain": 0,
+        },
+        "nudge": {
+            "duration_ms": 220,
+            "from_hz": 660,
+            "gain": 0.053,
+            "notes": 2,
+            "synth": False,
+            "to_hz": 990,
+        },
+        "open": {
+            "duration_ms": 145,
+            "from_hz": 310,
+            "gain": 0.11,
+            "to_hz": 820,
+        },
+        "ready": {
+            "duration_ms": 320,
+            "from_hz": 285,
+            "gain": 0.12,
+            "to_hz": 1140,
+        },
+        "send": {
+            "duration_ms": 65,
+            "from_hz": 520,
+            "gain": 0.045,
+            "to_hz": 690,
+        },
+        "session_new": {
+            "attack_ms": 6,
+            "decay_ms": 90,
+            "duration_ms": 60,
+            "from_hz": 500,
+            "gain": 0.08,
+            "to_hz": 650,
+        },
+        "startup": {
+            "duration_ms": 850,
+            "from_hz": 185,
+            "gain": 0.11,
+            "synth": True,
+            "to_hz": 555,
+        },
+        "step": {
+            "duration_ms": 24,
+            "from_hz": 1660,
+            "gain": 0.012,
+            "to_hz": 1440,
+        },
+        "select": {
+            "duration_ms": 42,
+            "from_hz": 710,
+            "gain": 0.07,
+            "to_hz": 510,
+        },
+        "tab": "select",
+    },
+    "ui_text": {
+        "image_clip_text": "[Image: {image}]",
+        "image_copy": "Copy Image",
+        "image_copy_failed": "Could not copy the image {image}: the system refused the clipboard.",
+        "sign_in_action": "Sign in to {account}",
+        "sign_in_hint": "Press Enter or click to sign in.",
+        "dashboard_unavailable": "this build has no dashboard",
+        "dashboard_failed": "Dashboard unavailable",
+        "connecting_label": "Connecting to nexus",
+        "disconnected_label": "Disconnected",
+        "prompt_failure": "Prompt application: {reason}",
+        "prompt_limit": "draft exceeds the prompt limit",
+        "connect_sign_out": "Connect to the nexus server to log out.",
+        "enable_sign_out": "Enable the sign_out operation in the client prompt policy to use /logout.",
+        "combined_message_limit": "The combined message exceeds 32 KB. Shorten the current line before adding it.",
+        "account_switch_pending": "{ai} has no accounts on this server, or a switch is on its way.",
+        "secret_reveal": "Hold to reveal",
+        "account_title": "Account",
+        "sign_in_title": "Sign in",
+        "sign_out_title": "Log out",
+        "cancel": "Cancel",
+        "logout_failed": "Could not log out. Your account is unchanged.",
+        "session_new_prompt": "Let's begin",
+        "session_unnamed": "new session",
+        "load_title": "Load Session",
+        "load_empty": "No archived sessions",
+        "no_linked_accounts": "No accounts are linked to this AI.",
+        "no_signed_in_account": "{ai} has no signed-in account.",
+        "sign_in_another": "Log in to a new account…",
+        "hide_mode_item": "Hide mode",
+        "model_item": "Model: {model}",
+        "model_item_unknown": "Model",
+        "effort_item": "Effort: {effort}",
+        "effort_item_unknown": "Effort",
+        "server_title": "Server",
+        "server_description": "Your login and the server's name, as user@host.",
+        "server_placeholder": "you@your-mac.your-tailnet.ts.net",
+        "service_required": "Connect to a server and configure a service for this tab type.",
+        "renderer_unavailable": "The native renderer for this tab is unavailable. Check its registration.",
+        "change_server": "Change server",
+        "open_ai_account": "Open an AI's tab to choose its account.",
+        "connect_choose_account": "Connect to the nexus server to choose an account.",
+        "cut_prompt": "{omitted} of {given} bytes were left out: the prompt holds 32 KB.",
+        "clipboard_file_failed": "Could not read {file} from the clipboard.",
+        "clipboard_failed": "Could not read the clipboard.",
+        "clipboard_empty": "No files could be read from the clipboard.",
+        "clipboard_size": "Paste individual files up to 32 MiB each.",
+        "clipboard_image_failed": "The clipboard image could not be read within the 32 MiB limit.",
+        "attachment_more": "+{count}",
+        "attachment_failed": "Attachment failed: {reason}",
+        "bus_label": "message from {sender}",
+        "find_count": "{current} of {total}",
+        "find_count_loading": "{current} of {total}, history still loading",
+        "find_none": "No matches",
+        "find_previous": "↑",
+        "find_next": "↓",
+        "show_details": "Details",
+        "hide_details": "Hide details",
+        "notification_question_title": "{ai} has a question",
+        "notification_finished_title": "{ai} finished",
+        "notification_failed_title": "{ai} needs you",
+        "notification_question_body": "{ai} asked you something.",
+        "notification_finished_body": "{ai} finished a long turn.",
+        "notification_failed_body": "{ai} ran into a problem.",
+        "secrets_usage": "Use /secrets, /secrets NAME or /secrets set NAME.",
+        "secrets_needs_account": "Select a connected AI account to open its vault.",
+        "stop_needs_ai": "Select an AI conversation to stop its current turn.",
+        "close_needs_ai": "Select an AI conversation connected to its server to close its session.",
+        "restart_unsupported": "/restart is not supported here yet: quit nexus and start it again. The server and the AIs keep running either way.",
+        "quit_unsupported": "This window cannot quit itself.",
+        "select_usage": "Use {command} followed by one account email.",
+        "help_failed": "/help: {reason}",
+        "help_missing": "the client policy gives no help sheet",
+        "image_more": "[More images not shown: one reply shows at most {count}.]",
+        "image_named": "{alt} ({path})",
+        "image_no_session": "[Image not shown: {image}: this tab has no session yet.]",
+        "image_waiting": "[Image {image}: asking the server for it.]",
+        "image_not_shown": "[Image not shown: {image}: {reason}.]",
+        "image_undecodable": "it did not decode ({status})",
+        "credits_out": "Out of credits",
+        "credits_resets_at": "Resets at {weekday} {day} {month}, {hour12}:{minute} {ampm}",
+        "lock_title": "nexus is locked",
+        "lock_title_prompting": "nexus is waiting for you",
+        "lock_prompting": "Confirm it is you with {method}.",
+        "lock_again_key": "Press Return or click here to unlock with {method}.",
+        "lock_again_tap": "Tap to unlock with {method}.",
+        "lock_sleep": "Locked when this computer went to sleep. {again}",
+        "lock_screen_lock": "Locked when the screen locked. {again}",
+        "lock_session_switch": "Locked when another user session took the screen. {again}",
+        "lock_background": "Locked when nexus went to the background. {again}",
+        "lock_idle": "Locked after a while without use. {again}",
+        "lock_detail": " ({detail})",
+        "lock_failed": "Not unlocked: {method} did not confirm you{detail}. {again}",
+        "lock_cancelled": "Not unlocked: the prompt was cancelled{detail}. {again}",
+        "lock_unavailable": "Not unlocked: {method} is not available{detail}. Set it up in the system's settings, then {retry}",
+        "lock_retry_key": "press Return or click here.",
+        "lock_retry_tap": "tap here.",
+        "lock_method_macos": "Touch ID or your password",
+        "lock_method_windows": "Windows Hello",
+        "lock_method_linux": "your desktop's own screen lock",
+        "lock_method_ios_face_id": "Face ID or your passcode",
+        "lock_method_ios_touch_id": "Touch ID or your passcode",
+        "lock_method_ios_passcode": "your passcode",
+        "sign_in_locked": "Unlock nexus to sign in.",
+        "sign_in_other_tab": "Continue this sign-in in the tab that started it.",
+        "sign_in_other_window": "This sign-in is open in another nexus window.",
+        "sign_in_opening": "Opening the sign-in page…",
+        "sign_in_bad_address": "The sign-in address failed validation.",
+        "sign_in_server_machine": "Open nexus on the server machine to sign in.",
+        "sign_in_callback_gone": "The sign-in callback is no longer waiting. Retry when this attempt ends.",
+        "sign_in_code_name": "sign-in code",
+        "sign_in_code_hint": "Paste the code here",
+        "vault_title": "Secrets",
+        "vault_enter_value": "Enter the value, then press Return to save.",
+        "vault_save_failed": "Could not save. Press Return to retry.",
+        "vault_unavailable": "The vault is unavailable. Close and try again.",
+        "vault_failed": "The vault request failed.",
+        "vault_empty": "No stored secrets. Use /secrets set NAME to add one.",
+    },
+}
+
 def resolve_theme(layer = {}, palette_name = "dark"):
     if type(layer) != "dict":
         return {"ok": False, "error": "layer must be a dict"}
@@ -289,7 +683,7 @@ def resolve_theme(layer = {}, palette_name = "dark"):
     if type(eff_mode) != "string" or eff_mode not in PALETTES:
         return {"ok": False, "error": "theme_mode must be dark or high_contrast"}
     pal_def = PALETTES[eff_mode]
-    base = {
+    base = _merge_dict({
         "theme_mode": eff_mode,
         "tab_style": dict(FIXED_CHROME["tab_style"]),
         "strip_border_height": FIXED_CHROME["strip_border_height"],
@@ -307,7 +701,7 @@ def resolve_theme(layer = {}, palette_name = "dark"):
         "spacing": dict(SPACING),
         "radii": dict(RADII),
         "typography": dict(TYPOGRAPHY),
-    }
+    }, V1_LAYER_DEFAULTS)
     merged = _merge_dict(base, layer)
     v = _validate_merged(merged)
     if not v["ok"]:
@@ -389,10 +783,14 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
     sp = _split_key(key)
     if not sp["ok"]:
         return sp
+    parts = sp["parts"]
+    # The lock first. ui_keys holds a locked field and is also unapplied, so the
+    # permanent refusal wins. An unlocked root the window does not apply is refused after.
     lk = check_locked(key)
     if not lk["ok"]:
         return lk
-    parts = sp["parts"]
+    if op == "set" and parts[0] in UNAPPLIED_ROOTS:
+        return {"ok": False, "error": "v2's window does not apply " + parts[0] + " yet."}
     prev = _get_path(layer, parts)
     if op == "set":
         next_layer = _set_path(layer, parts, value)
@@ -470,3 +868,15 @@ def test_theme_tokens_and_locked_refusals():
         bad = apply_layer_op({}, [], "set", k, v, "emma", "bad")
         if bad["ok"]:
             fail("expected refusal for " + k + "=" + str(v))
+        if k == "ui_keys.dismiss" and "locked" not in bad.get("error", ""):
+            fail("ui_keys.dismiss must be refused as locked: " + bad.get("error", ""))
+
+    refused_sound = apply_layer_op({}, [], "set", "sounds.tab", "ding", "emma", "no")
+    if refused_sound["ok"] or refused_sound["error"] != "v2's window does not apply sounds yet.":
+        fail("set of sounds must be refused")
+    refused_font = apply_layer_op({}, [], "set", "ui_fonts.body", "Serif", "emma", "no")
+    if refused_font["ok"] or refused_font["error"] != "v2's window does not apply ui_fonts yet.":
+        fail("set of ui_fonts must be refused")
+    cleared = apply_layer_op({"sounds": {"tab": "ding"}}, [], "unset", "sounds.tab", None, "emma", "clear")
+    if not cleared["ok"] or cleared["layer"].get("sounds", None) != None:
+        fail("unset of sounds.tab must still clear it")

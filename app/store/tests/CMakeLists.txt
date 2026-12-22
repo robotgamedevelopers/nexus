@@ -56,8 +56,9 @@ string(REPLACE ";" "|" store_nd_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR
 string(REPLACE ";" "|" store_sw_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_store_switch_enum_planted_obj;${store_planted_config_arg}")
 add_test(NAME app_store_nodiscard_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${store_nd_cmd}" "-DEXPECT=nodiscard" -P ${store_expect_script})
 add_test(NAME app_store_switch_enum_planted COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${store_sw_cmd}" "-DEXPECT=${store_expect_switch_msg}" -P ${store_expect_script})
+# One lock for every test that builds inside the build directory: core/tests/CMakeLists.txt says why.
 set_tests_properties(app_store_nodiscard_planted app_store_switch_enum_planted
-    PROPERTIES LABELS check RESOURCE_LOCK app_store_planted_build)
+    PROPERTIES LABELS check RESOURCE_LOCK nexus_build_dir)
 
 add_executable(app_store_dst_torture_test store_dst_torture_test.cpp)
 target_compile_definitions(app_store_dst_torture_test PRIVATE ${test_defs})
