@@ -83,7 +83,6 @@ int run(std::uint32_t seed, int steps, const std::string& out_path, bool faulty_
     if (!store_ns::Store::open(fs, "transcript-walk", opts, store).is_ok()) return 1;
     sync_ns::TranscriptLog log;
 
-    const char* names[] = {"full", "hide"};
     Link links[2];
     for (int w = 0; w < 2; ++w) {
         links[w].srv = std::make_unique<sync_ns::ServerSync>(*store, links[w].pair.server_side());

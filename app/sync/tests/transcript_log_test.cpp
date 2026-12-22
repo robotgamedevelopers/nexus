@@ -2,7 +2,6 @@
 // Unit tests over the real Store (MemFs), publish_session_projection, TranscriptLog, ServerSync and
 // WindowSync on an in-memory channel pair. No real time, no sockets.
 #include "transcript_log.h"
-#include "wire.h"
 
 #include <atomic>
 #include <cstdio>
@@ -142,8 +141,10 @@ void test_append_writes_one_entry_and_the_head() {
     auto store = open_store(fs, "append");
     sync_ns::TranscriptLog log;
     std::vector<Entry> entries;
-    for (int i = 0; i < 10; ++i) entries.push_back(make(static_cast<std::uint64_t>(i / 2 + 1), i % 2 ? Kind::Ai : Kind::Person,
-                                                          "line " + std::to_string(i)));
+    for (int i = 0; i < 10; ++i) {
+        entries.push_back(make(static_cast<std::uint64_t>(i / 2 + 1), i % 2 ? Kind::Ai : Kind::Person,
+                               "line " + std::to_string(i)));
+    }
     auto in = input_of(7, entries);
     CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
     CHECK(store->list(sync_ns::kKindSessionTranscriptEntry, sync_ns::transcript_entry_prefix(7)).size() == 10);
@@ -275,8 +276,10 @@ void test_legacy_whole_record_is_read_and_rewritten() {
 
     // A stray entry record with no head (a store cut mid-way by hand) is erased on the next publish.
     CHECK(store->transact([&](store_ns::Transaction& tx) {
+        Entry stray = make(1, Kind::Ai, "stray");
+        stray.entry_seq = 4;
         return tx.put(sync_ns::kKindSessionTranscriptEntry, sync_ns::transcript_entry_key(6, 4),
-                      sync_ns::encode_transcript_entry(6, [] { Entry e = make(1, Kind::Ai, "stray"); e.entry_seq = 4; return e; }(), false));
+                      sync_ns::encode_transcript_entry(6, stray, false));
     }).is_ok());
     CHECK(sync_ns::publish_session_projection(*store, input_of(6, {make(1, Kind::Person, "fresh")}), nullptr, &log)
               .is_ok());
@@ -365,8 +368,10 @@ void test_window_gets_the_change_and_resumes_from_its_position() {
     auto store = open_store(fs, "wire");
     sync_ns::TranscriptLog log;
     std::vector<Entry> entries;
-    for (int i = 0; i < 1000; ++i) entries.push_back(make(static_cast<std::uint64_t>(i / 2 + 1), i % 2 ? Kind::Ai : Kind::Person,
-                                                            "history line " + std::to_string(i)));
+    for (int i = 0; i < 1000; ++i) {
+        entries.push_back(make(static_cast<std::uint64_t>(i / 2 + 1), i % 2 ? Kind::Ai : Kind::Person,
+                               "history line " + std::to_string(i)));
+    }
     auto in = input_of(2, entries);
     CHECK(sync_ns::publish_session_projection(*store, in, nullptr, &log).is_ok());
     Window w(*store, View::Full);

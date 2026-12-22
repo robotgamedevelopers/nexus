@@ -145,8 +145,8 @@ struct TranscriptWrites {
 // The publisher's memory of what each session's transcript records hold, so a publish compares the
 // driver's transcript with it instead of reading every entry back. It is checked against the
 // head's record version on every publish and read again from the store when they differ (another
-// writer, a failed commit, a reopened store). Not thread-safe by design beyond its own mutex: the
-// engine publishes from its one loop.
+// writer, a failed commit, a reopened store). Its mutex guards its own maps; plan, the transaction
+// and settle for one session are the caller's sequence (the engine's one loop).
 class TranscriptLog {
 public:
     // The writes that make the stored transcript of `session_id` equal `sealed` (entries 1..N, in

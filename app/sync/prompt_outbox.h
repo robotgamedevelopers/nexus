@@ -2,7 +2,7 @@
 // Bridges WindowSync::send_command("session.submit_prompt") -> ServerSync atomic tx ->
 // durable outbox (Queued -> Dispatching -> erased) -> post-commit DriverSessionManager::submit_prompt,
 // and replicates terminal failure / uncertain-dispatch status in kKindSessionStatus ("session_status")
-// while keeping kKindSessionTranscript ("session_transcript") 100% v1-reader compatible.
+// beside the transcript, a head (kKindSessionTranscript) and entry records (transcript_log.h).
 #pragma once
 
 #include "sync.h"
@@ -205,7 +205,7 @@ using PromptUncertainFn = std::function<store::Status(const PromptOutboxRecord&)
                                                 const PromptOutcomeFn& on_outcome = {},
                                                 std::size_t* out_dispatched = nullptr);
 
-// Standalone value input for projecting a driver session into kKindSessionTranscript (v1-compatible)
+// Standalone value input for projecting a driver session into its transcript records
 // and kKindSessionStatus (terminal failure + uncertain dispatch), with zero dependency on app/drivers.
 // The engine supplies the driver snapshot and any pending prompt delivery error.
 struct SessionProjectionInput {
