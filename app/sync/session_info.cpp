@@ -59,6 +59,8 @@ bool decode_session_credits_record(store::ByteSpan data, SessionCreditsRecord& o
     rec.account = r.str();
     if (!r.ok() || !r.done() || rec.session_id == 0 || is_out > 1u) return false;
     rec.out = is_out == 1u;
+    // Not out: no reset time and no account (v1 zeroes them, src/sync/tables_codec.cpp).
+    if (!rec.out && (rec.reset_at != 0 || !rec.account.empty())) return false;
     out = std::move(rec);
     return true;
 }
