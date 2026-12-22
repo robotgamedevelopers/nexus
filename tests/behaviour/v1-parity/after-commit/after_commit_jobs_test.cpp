@@ -71,8 +71,8 @@ struct FailingJobStore final : jobs::MemoryJobStore {
 // exited while the store row says running (after a restart adopt_swap marks the job lost).
 // Right outcome: after the failed terminal write the held exit is still held (not retired) and memory and the store
 // agree on the job's state, so the write can be retried.
-// Model: AppJobs.tla JobExit/RetireJob apply the exit with no durable row; reversed witness: JobExit+RetireJob with
-// the row commit failed, then EngineStopCrash, must violate ExitNeverLost (#1741 adds JobRetirementTrace.tla).
+// Model: AppJobs.tla FailStop("row") changes nothing but the store's health; reversed witness `retireafterfail`
+// (the exit applied and retired after the refused write) is refused by ExitHeldUntilStored.
 void check_jobs2_poll_keeps_exit_until_terminal_write() {
     jobs::ManualClock clock{1700000500};
     jobs::MemoryAuditSink sink;
