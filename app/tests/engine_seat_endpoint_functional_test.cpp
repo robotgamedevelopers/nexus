@@ -619,12 +619,18 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             const std::size_t room = kBudget - held_s;
             CHECK(room > 200u * 1024u && room < SEM::kMaxSeatRpcLineBytes);
 
-            // P1 starts a request it has not finished, 100 bytes short of the budget.
-            const std::string p1_req = padded_request("901", room - 100u + 64u * 1024u);
-            const std::string p1_head = p1_req.substr(0, room - 100u);
+            // P1 starts a request it has not finished: with P5's start below, the endpoint then holds 100 bytes
+            // less than the budget less S's next request line, so that request runs (under the budget) but its
+            // small answer does not fit.
+            const std::size_t s_line = batch_call(903).size() + 1u;
+            const std::string p5_start = R"({"jsonrpc":"2.0",)";
+            const std::size_t target = kBudget - s_line - 100u;
+            const std::size_t p1_len = target - held_s - p5_start.size();
+            const std::string p1_req = padded_request("901", p1_len + 64u * 1024u);
+            const std::string p1_head = p1_req.substr(0, p1_len);
             CHECK(write_raw_nonblocking_all(p1, p1_head, eng));
             for (int p = 0; p < 8; ++p) eng.pump_seat_endpoints();
-            CHECK(seps->endpoint_held_bytes("51", false) == kBudget - 100u);
+            CHECK(seps->endpoint_held_bytes("51", false) == target - p5_start.size());
 
             // P2's unfinished request crosses the budget: passed over (its bytes given back) and refused at its end.
             CHECK(write_raw_nonblocking_all(p2, padded_request("902", 300u * 1024u), eng));
@@ -639,14 +645,13 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
                   p2_lines[0].find("The request was not run: nexus already holds") != std::string::npos);
 
             // P5 begins a request with only its first bytes, before its id.
-            const std::string p5_start = R"({"jsonrpc":"2.0",)";
             CHECK(write_raw_nonblocking_all(p5, p5_start, eng));
             for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
-            CHECK(seps->endpoint_held_bytes("51", false) == kBudget - 100u + p5_start.size());
+            CHECK(seps->endpoint_held_bytes("51", false) == target);
 
             // S asks again for a small answer: there is no room for it, but the call ran, so it is delivered all the
             // same (held for S, who is not reading), which puts the endpoint at its budget.
-            answer_bytes = 200u;
+            answer_bytes = 400u;
             CHECK(write_line_fd(s_fd, batch_call(903)));
             for (int p = 0; p < 4; ++p) eng.pump_seat_endpoints();
             CHECK(seps->endpoint_held_bytes("51", false) >= kBudget);
@@ -678,7 +683,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             // bytes given back) and refused at its end, and with the room that frees, P4's request is read and run;
             // its answer (1 MiB) is larger than the room left, so its error stands in for it.
             answer_bytes = 1024u * 1024u;
-            CHECK(write_raw_nonblocking_all(p1, p1_req.substr(room - 100u) + "\n", eng));
+            CHECK(write_raw_nonblocking_all(p1, p1_req.substr(p1_len) + "\n", eng));
             std::string p1_rx;
             std::vector<std::string> p1_lines;
             pump_until_lines(eng, p1, p1_rx, p1_lines, 1, 400);
@@ -796,7 +801,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
             const int fl = ::fcntl(x, F_GETFL);
             (void)::fcntl(x, F_SETFL, fl | O_NONBLOCK);
             std::size_t off = 0;
-            for (int spins = 0; spins < 20000 && (off < flood.size() || spins < 64); ++spins) {
+            for (int spins = 0; spins < 20000 && (off < flood.size() || spins < 2000); ++spins) {  // 64 a pass
                 if (off < flood.size()) {
                     const ssize_t n = ::write(x, flood.data() + off, flood.size() - off);
                     if (n > 0) off += static_cast<std::size_t>(n);
