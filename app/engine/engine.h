@@ -87,6 +87,10 @@ struct EngineConfig {
     std::string wall_exec_bin;
     // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
     drivers::ProcessHost* driver_process_host_override = nullptr;
+    // TEST-ONLY seam (row 3.8, ENG-8): the filesystem the engine's store opens on, so a test can inject a store
+    // fault (a failing directory sync). Not owned; it must outlive the engine. nullptr (every non-test caller)
+    // uses store::make_os_fs().
+    store::Fs* store_fs_override = nullptr;
     // Optional stand-in for the engine's own environment as drivers see it (row 1.14), for deterministic tests:
     // driver_base_env reads PATH, USER, LOGNAME, SHELL and TERM from it, and nothing else. nullptr reads the process's.
     const std::map<std::string, std::string>* driver_env_override = nullptr;
@@ -215,6 +219,12 @@ public:
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     store::Store& store() noexcept { return *store_; }
+    // Row 3.8 (ENG-4, BUS-9): fail stop, as v1 does. Once a store commit failed for good or with an uncertain outcome,
+    // the store refuses every write until it is reopened and memory may lack a durable batch. This then answers not ok
+    // (Code::os, what "store_failed" or "store_uncertain"): handle_rpc runs nothing more and drops the op's own
+    // answer, and the L6 and SSP hosts send nothing and exit with it, so core restarts the server and its open
+    // recovers the store. ok while the store has not failed.
+    [[nodiscard]] core::platform::Status fail_stop() const;
     vault::VaultStore& vault() noexcept { return *vault_; }
     vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
     const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
