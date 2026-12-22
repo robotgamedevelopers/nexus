@@ -57,8 +57,9 @@ ROOT_FIX = ('put the directory itself at that name, or name the real directory a
 
 
 def open_memory_dir(directory, home=None, *, make=True, keep_out=(), uid=None):
-    """The AI's memory directory, resolved: made (owner only, empty) first when it is nexus's own place and missing
-    (`make`; a check makes nothing and gives it as named), else MemoryRefused. One ais.json names must already be
+    """The AI's memory directory, by the real path its check found (wall_dirs.grant_root): made (owner only, empty)
+    first when it is nexus's own place and missing (`make`; a check makes nothing and gives it as named), else
+    MemoryRefused. One ais.json names must already be
     there: a mistyped name is refused, never made empty in its place. Never in or holding a keep-out.
 
     The wall grants it to write by name at every start (the driver opens it only for an AI inside the wall), so it is
@@ -90,11 +91,12 @@ def open_memory_dir(directory, home=None, *, make=True, keep_out=(), uid=None):
                                 f"make it with `mkdir -p -m 700 {path}`") from None
     if not path.is_dir():
         raise MemoryRefused(f"the AI's memory directory {path} is not a directory")
-    # As it stands now, made or found.
-    why = wall_dirs.root_refusal(str(path), uid)
+    # As it stands now, made or found: resolved this once, and that checked path is the one given (and granted),
+    # never the name resolved again, which could find another directory there by then.
+    real, why = wall_dirs.grant_root(str(path), uid)
     if why:
         raise MemoryRefused(f"the AI's memory directory {path} {why}: {wall_dirs.ROOT_RULE}", ROOT_FIX)
-    real = path.resolve(strict=True)
+    real = Path(real)
     why = refusal(path, Path(home)) or refusal(real, real_home)
     if why:
         raise MemoryRefused(f"the AI's memory directory cannot be used: {why}")

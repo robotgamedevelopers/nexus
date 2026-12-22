@@ -210,5 +210,122 @@ class GrantRootsAtTheDriver(unittest.TestCase):
                 start()
 
 
+class GrantedAsChecked(unittest.TestCase):
+    """Each grant root is resolved once per start, by its check, and the wall grants that checked path: never the name
+    resolved a second time, which a name changed between the check and the grant (another process of the same AI
+    moving the directory and leaving a link) would make another directory. Shown with a fake resolution, no real race:
+    for each k, the k-th resolution of the directory's name alone finds another directory (`elsewhere`), and whichever
+    one that is, the start is refused or grants the directory itself. A layer that checked one resolution and granted
+    another would grant `elsewhere` for some k."""
+
+    def setUp(self):
+        GrantRootsAtTheDriver.setUp(self)
+        self.elsewhere = self.root / "elsewhere"
+        self.elsewhere.mkdir()
+
+    def flipped(self, armed, run):
+        """What `run()` gives (or the exception it raises) with each resolution of `armed` counted, and the k-th found
+        at `elsewhere`; for k = 0 (none flipped) and every k up to the resolutions an unflipped run makes. Returns the
+        unflipped run's count and [(k, outcome)]."""
+        armed = os.path.normpath(str(armed))
+        real = os.path.realpath
+
+        def runs(k):
+            seen = [0]
+
+            def fake(path, *args, **kwargs):
+                if os.path.normpath(os.fspath(path)) == armed:
+                    seen[0] += 1
+                    if seen[0] == k:
+                        return real(str(self.elsewhere), *args, **kwargs)
+                return real(path, *args, **kwargs)
+            with mock.patch("os.path.realpath", fake):
+                try:
+                    outcome = run()
+                except (ValueError, OSError) as e:
+                    outcome = e
+            return seen[0], outcome
+
+        count, outcome = runs(0)
+        self.assertGreaterEqual(count, 1, "the name was resolved at least once, by its check")
+        self.assertNotIsInstance(outcome, Exception, outcome)
+        return count, [(k, runs(k)[1]) for k in range(1, count + 1)]
+
+    def assertOnlyItself(self, armed, run, granted, refused=None):
+        """For every k, refused (an exception, or the outcome `refused`) or granting `armed` itself (`granted(outcome)`:
+        the paths the outcome grants)."""
+        count, outcomes = self.flipped(armed, run)
+        for k, outcome in outcomes:
+            with self.subTest(k=k, of=count):
+                if isinstance(outcome, Exception) or (refused is not None and outcome == refused):
+                    continue
+                paths = [os.path.normpath(str(p)) for p in granted(outcome)]
+                away = [p for p in paths if p == str(self.elsewhere) or p.startswith(str(self.elsewhere) + "/")]
+                self.assertFalse(away,
+                                 f"resolution {k} of {count} found another directory, and it was granted: {paths}")
+                self.assertIn(os.path.normpath(wall_dirs.real_path(str(armed))), paths)
+
+    def test_the_memory_directory_is_given_as_its_check_found_it(self):
+        from nexus_rpc.memory import open_memory_dir
+        self.assertOnlyItself(self.memory, lambda: open_memory_dir(str(self.memory), str(self.home)), lambda r: [r])
+
+    def test_the_project_shells_workspace_and_memory_are_granted_as_their_check_found_them(self):
+        from nexus_rpc.project_tools import with_memory, workspace_root
+        self.assertOnlyItself(self.emma, lambda: workspace_root(str(self.emma), []), lambda r: [r])
+        setup = {"path": "/usr/bin", "reads": [], "env": {}}
+        self.assertOnlyItself(self.memory, lambda: with_memory(setup, self.memory), lambda r: r["writes"])
+
+    def test_a_configured_directory_is_granted_as_its_check_found_it(self):
+        shared = self.root / "work" / "shared"
+        shared.mkdir()
+        for for_write in (True, False):
+            with self.subTest(for_write=for_write):
+                self.assertOnlyItself(shared, lambda: extra_dirs([str(shared)], for_write=for_write), lambda r: r)
+
+    def codex(self, **more):
+        from nexus_rpc.codex_account import permission_settings
+        return permission_settings(self.root / "acct", str(self.emma), limited=True, **more)
+
+    def granted(self, settings):
+        """What Codex's profile grants: its workspace, each path it names written or read (not "none"), its TMPDIR."""
+        import re
+        workspace, profile, env = settings
+        text = next(c for c in profile if c.startswith("permissions.nexus-chat.filesystem="))
+        named = [p for p, mode in re.findall(r'"([^"]+)"="([a-z]+)"', text) if mode in ("write", "read")]
+        return [workspace, *named, *([env["TMPDIR"]] if "TMPDIR" in env else [])]
+
+    def test_codexs_profile_names_each_directory_as_its_check_found_it(self):
+        tmp = self.root / "work" / "tmp"
+        shared = self.root / "work" / "shared"
+        docs = self.root / "work" / "docs"
+        for d in (tmp, shared, docs):
+            d.mkdir()
+        for armed in (self.emma, tmp, self.memory, shared, docs):
+            with self.subTest(armed=armed.name):
+                self.assertOnlyItself(armed, lambda: self.codex(tmp_dir=str(tmp), memory_dir=str(self.memory),
+                                                                write_dirs=[str(shared)], read_dirs=[str(docs)]),
+                                      self.granted)
+
+    def test_codexs_temporary_directory_is_made_in_the_servers_own_one_for_the_ai(self):
+        from nexus_rpc.codex_account import temp_parent, work_temp_parent
+        own = self.root / "server-tmp" / "nexus-ai-emma-0123abcd"
+        own.mkdir(parents=True, mode=0o700)
+        # The test's own tree may itself be in /tmp (a Linux runner): the shared roots here are ones it is not in.
+        with mock.patch("nexus_rpc.codex_account.SHARED_TMP_ROOTS", (str(self.root / "shared-tmp"),)):
+            self.assertEqual(temp_parent(str(self.emma), {"TMPDIR": str(own)}), wall_dirs.real_path(str(own)))
+            # One that is not itself is not used: the work dir, as when none is named.
+            self.assertOnlyItself(own, lambda: temp_parent(str(self.emma), {"TMPDIR": str(own)}), lambda r: [r],
+                                  refused=work_temp_parent(str(self.emma)))
+        # Not the server's own one for an AI (none, or by hand the login's whole one), a link, or in a shared root
+        # (Codex's :minimal writes those): the work dir, as before.
+        for named in ({}, {"TMPDIR": str(self.root / "server-tmp")}):
+            self.assertEqual(temp_parent(str(self.emma), named), work_temp_parent(str(self.emma)), named)
+        with mock.patch("nexus_rpc.codex_account.SHARED_TMP_ROOTS", (str(self.root / "server-tmp"),)):
+            self.assertEqual(temp_parent(str(self.emma), {"TMPDIR": str(own)}), work_temp_parent(str(self.emma)))
+        link = self.root / "server-tmp" / "nexus-ai-link-0123abcd"
+        link.symlink_to(self.person)
+        self.assertEqual(temp_parent(str(self.emma), {"TMPDIR": str(link)}), work_temp_parent(str(self.emma)))
+
+
 if __name__ == "__main__":
     unittest.main()

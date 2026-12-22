@@ -74,27 +74,35 @@ def is_own_real_path(named, real, platform=None):
     return real.lower() in (named.lower(), aliased.lower())
 
 
-def root_refusal(item, uid=None, platform=None):
-    """Why the directory `item` is not granted to write as itself, or "": it is not there, is a symbolic link, is not
-    its own real path, is not a directory, or belongs to a user other than `uid` (the one this runs as)."""
+def grant_root(item, uid=None, platform=None):
+    """`item` as the wall may grant it to write: (real, ""), its real path, resolved once here (the name itself, but for
+    macOS's own aliases and the case of its letters), or (None, why): it is not there, is a symbolic link, is not its
+    own real path, is not a directory, or belongs to a user other than `uid` (the one this runs as). What stands at the
+    name is looked at first, no link followed. A caller grants `real` and never resolves the name again: a second
+    resolution could find another directory there (a name changed between the check and the grant)."""
     if not isinstance(item, (str, os.PathLike)) or not os.path.isabs(item):
-        return "is not an absolute path"
+        return None, "is not an absolute path"
     named = os.path.normpath(os.fspath(item))
     try:
         at = os.lstat(named)
     except OSError:
-        return "is not there"
+        return None, "is not there"
     if stat.S_ISLNK(at.st_mode):
         real = os.path.realpath(named)
-        return f"is a symbolic link (to {real if os.path.exists(real) else 'nothing that is there'})"
+        return None, f"is a symbolic link (to {real if os.path.exists(real) else 'nothing that is there'})"
     real = real_path(named)
     if not is_own_real_path(named, real, platform):
-        return f"is not its own real path (it is {real}: a link stands in its path)"
+        return None, f"is not its own real path (it is {real}: a link stands in its path)"
     if not stat.S_ISDIR(at.st_mode):
-        return "is not a directory"
+        return None, "is not a directory"
     if at.st_uid != (os.getuid() if uid is None else uid):
-        return f"belongs to another user (uid {at.st_uid}), not the person nexus runs as"
-    return ""
+        return None, f"belongs to another user (uid {at.st_uid}), not the person nexus runs as"
+    return real, ""
+
+
+def root_refusal(item, uid=None, platform=None):
+    """Why the directory `item` is not granted to write as itself, or "" (grant_root)."""
+    return grant_root(item, uid, platform)[1]
 
 
 def writers(environ=None):

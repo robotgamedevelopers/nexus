@@ -570,7 +570,7 @@ class Protocol(unittest.TestCase):
                 person.mkdir()
                 Path(root, "workspace").symlink_to(person)
                 with self.driver(h, root=root) as (p, account):
-                    error = self.read(p)
+                    error = self.read_or_fail(p, f"{h}: no refusal for a directory that is a link", guard=20)
                     self.assertEqual(error["code"], "other")
                     self.assertEqual(error["cause"], f"The AI's directory {root}/workspace is a symbolic link (to {person}): the wall "
                                      "grants a directory only as itself, owned by the person nexus runs as, and never what a link "
@@ -586,7 +586,7 @@ class Protocol(unittest.TestCase):
                 memory.parent.mkdir()
                 memory.symlink_to(person)
                 with self.driver(h, "--memory-dir", str(memory), root=root) as (p, account):
-                    error = self.read(p)
+                    error = self.read_or_fail(p, f"{h}: no refusal for a memory directory that is a link", guard=20)
                     self.assertEqual(error["code"], "other")
                     self.assertEqual(error["cause"], f"The AI's memory directory {memory} is a symbolic link (to {person}): the wall "
                                      "grants a directory only as itself, owned by the person nexus runs as, and never what a link "

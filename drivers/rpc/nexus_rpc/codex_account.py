@@ -71,10 +71,37 @@ def shared_glob(root):
 
 
 def work_temp_parent(cwd):
-    """Where the AI's own temporary directory is made: inside its work dir, in its .git when that is a directory (git
-    never shows it, and the profile writes it already), else the work dir itself."""
+    """Where the AI's own temporary directory is made when the server named none of the AI's own (temp_parent): inside
+    its work dir, in its .git when that is a directory (git never shows it, and the profile writes it already), else
+    the work dir itself."""
     git = Path(cwd) / ".git"
     return str(git) if git.is_dir() and not git.is_symlink() else str(cwd)
+
+
+# The name the server gives the temporary directory it makes for each AI that is not the admin (src/policy/host.cpp
+# aiTemp: <its TMPDIR, resolved>/nexus-ai-<directory's name>-<hash>), which it names as the driver's TMPDIR.
+OWN_TEMP_PREFIX = "nexus-ai-"
+
+
+def temp_parent(cwd, environ=None):
+    """Where Codex's temporary directory for this start is made (a fresh one, owner only, removed at the end): inside
+    the temporary directory the server made for this AI alone and named as the driver's TMPDIR. Its parent is the
+    server's own temporary directory, which no AI's wall writes, and Codex's profile writes only the fresh directory,
+    not the one around it: so no command of the AI's moves it or leaves a link at its name, and the check at each start
+    (permission_settings, wall_dirs.grant_root) is of a directory only nexus can rename.
+
+    Only where TMPDIR is that directory, as itself, and in no shared temporary root (/tmp, /var/tmp: Codex's :minimal
+    writes those whatever a plain "none" says, and the glob that denies them would deny a directory inside them too).
+    Else (a driver run by hand, a server whose own TMPDIR is /tmp) inside the AI's work dir, as before
+    (work_temp_parent): the workspace is written by the AI, which could then move that directory while it runs, and the
+    check at each start is all that holds it at its name."""
+    own = (os.environ if environ is None else environ).get("TMPDIR", "")
+    if own and os.path.isabs(own) and Path(own).name.startswith(OWN_TEMP_PREFIX):
+        real, why = wall_dirs.grant_root(own)
+        if not why and not any(Path(real).is_relative_to(Path(root).resolve()) or Path(real).is_relative_to(root)
+                               for root in SHARED_TMP_ROOTS):
+            return real
+    return work_temp_parent(cwd)
 
 
 # The macOS perl runtime /usr/bin/perl links (CORE/libperl.dylib) and its modules (permission_settings).
@@ -143,12 +170,19 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     directory, the memory directory, each write_dirs) is granted only while it is the directory itself
     (wall_dirs.root_refusal): a link at its name or in its path, something that is no directory, or another user's
     directory refuses the start, and is never resolved and granted as what it names. That check, at every start, is the
-    guard for Codex's wall."""
+    guard for Codex's wall. Each is resolved once, by that check (wall_dirs.grant_root), and the profile names the path
+    it checked: the name is never resolved again, which could find another directory there by then."""
+    checked = {}
     for what, root in (("working", cwd), ("temporary", tmp_dir), ("memory", memory_dir)):
-        refused = wall_dirs.root_refusal(str(root)) if root and os.path.lexists(str(root)) else ""
+        if not root:
+            continue
+        if not os.path.lexists(str(root)):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(root))
+        real, refused = wall_dirs.grant_root(str(root))
         if refused:
             raise ValueError(f"Choose another {what} directory: {root} {refused}: {wall_dirs.ROOT_RULE}.")
-    workspace = Path(cwd).resolve(strict=True)
+        checked[what] = Path(real)
+    workspace = checked["working"]
     operator = Path.home()
     protected = [
         Path(home),
@@ -212,31 +246,36 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             if (operator / name).is_file():
                 access[str((operator / name).resolve())] = "read"
     for item in write_dirs:
-        path = Path(item).resolve(strict=True)
-        if not Path(item).is_absolute() or not path.is_dir() or any(c in str(path) for c in "*?[]") or any(
-            path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
-        ):
+        if not Path(item).is_absolute():
             raise ValueError("Choose a writable directory separate from the protected directories.")
-        refused = wall_dirs.refusal(item, home=str(operator)) or wall_dirs.root_refusal(item)
+        # Resolved once, by the check (wall_dirs.grant_root), and granted as that checked path: a link in it would
+        # make the profile grant the link's target, not the directory the launcher checked.
+        real, refused = wall_dirs.grant_root(item)
+        refused = wall_dirs.refusal(item, home=str(operator)) or refused
         if refused:
-            # A link in it would make the profile grant the link's target, not the directory the launcher checked.
             raise ValueError(f"Choose another writable directory: {item} {refused}.")
+        path = Path(real)
+        if any(c in str(path) for c in "*?[]") or any(
+                path.is_relative_to(p) or p.is_relative_to(path) for p in resolved):
+            raise ValueError("Choose a writable directory separate from the protected directories.")
         access[str(path)] = "write"
     # ais.json's readable_dirs: read, never written (a writable directory named again stays writable).
     for item in read_dirs:
-        path = Path(item).resolve(strict=True)
-        if not Path(item).is_absolute() or not path.is_dir() or any(c in str(path) for c in "*?[]") or any(
-            path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
-        ):
+        if not Path(item).is_absolute():
             raise ValueError("Choose a readable directory separate from the protected directories.")
         refused = wall_dirs.refusal(item, home=str(operator))
         if refused:
             # A link in it would make the profile grant the link's target, not the directory the launcher checked.
             raise ValueError(f"Choose another readable directory: {item} {refused}.")
+        # Its own real path, as the check found it (wall_dirs.refusal): granted by that name, never resolved again.
+        path = Path(os.path.normpath(item))
+        if any(c in str(path) for c in "*?[]") or any(
+                path.is_relative_to(p) or p.is_relative_to(path) for p in resolved):
+            raise ValueError("Choose a readable directory separate from the protected directories.")
         access.setdefault(str(path), "read")
     if tmp_dir:
-        tmp = Path(tmp_dir).resolve(strict=True)
-        if not tmp.is_dir() or any(c in str(tmp) for c in "*?[]") or any(
+        tmp = checked["temporary"]
+        if any(c in str(tmp) for c in "*?[]") or any(
             tmp.is_relative_to(p) or p.is_relative_to(tmp) for p in resolved
         ):
             raise ValueError("Choose a temporary directory separate from the protected directories.")
@@ -262,7 +301,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         # The AI's own memory directory (memory.open_memory_dir, which refused it on a floor or a keep-out): written,
         # the more specific entry winning over ~/.nexus's none (Johnny, 2026-12-02: memory notes could not be updated
         # from the AI's shell). That one directory, never another AI's or the rest of ~/.nexus.
-        access[str(Path(memory_dir).resolve(strict=True))] = "write"
+        access[str(checked["memory"])] = "write"
     if git_grant:
         access[str(Path(git_grant.directory).resolve())] = "read"
         if git_grant.helper:
@@ -282,7 +321,8 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     # names them (its macOS platform defaults, codex 0.153.4: a plain "none" there is not enforced; measured on mini-m5
     # and the studio, 2026-12-03). A glob "none" is: Seatbelt denies what it matches, read and write, after every
     # grant; "<root>/**" for everything under the root and shared_glob for the root itself (its listing). So the AI writes its own directory and what ais.json names, never the shared temporary directories (owner,
-    # 2026-12-03: sandboxes write only their own work dir); its TMPDIR is inside its work dir (work_temp_parent). A
+    # 2026-12-03: sandboxes write only their own work dir); its TMPDIR is inside the server's own one for it, or else
+    # inside its work dir (temp_parent). A
     # directory the AI is given inside one of them (a test's tree when TMPDIR is unset) keeps the plain "none" instead,
     # since the glob would deny that grant too.
     granted = [Path(path) for path, mode in access.items() if mode == "write" and not path.startswith(":")]
@@ -301,7 +341,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     if tmp_dir:
         # TMPDIR, zsh's TMPPREFIX (a here-document, /tmp/zsh unless set) and the tools' caches (python3's bytecode,
         # Go's, npm's, XDG_CACHE_HOME): all in the AI's own temporary directory, which the sandbox writes.
-        shell_env.update(cache_env(Path(tmp_dir).resolve()))
+        shell_env.update(cache_env(checked["temporary"]))
     if limited:
         # A limited AI cannot read the person's ~/.gitconfig, and git refuses to run when it cannot: none, so git
         # runs on the checkout's own config.

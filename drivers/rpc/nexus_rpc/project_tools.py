@@ -3,6 +3,7 @@ from . import served, wall_dirs
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 import contextvars
+import errno
 import hashlib
 import json
 import os
@@ -142,14 +143,19 @@ def workspace_root(cwd, keep_out):
     """The project shell's workspace for an AI inside the wall: `cwd`, which the wall writes by name at every start, so
     it is the directory itself (wall_dirs.root_refusal): a link at its name or in its path, something that is no
     directory, or another user's directory is refused, never resolved and granted as what it names. And never the
-    home directory, a protected directory or a keep-out."""
-    refused = wall_dirs.root_refusal(cwd) if os.path.isabs(str(cwd)) and os.path.lexists(str(cwd)) else ""
+    home directory, a protected directory or a keep-out. Resolved once, by that check (wall_dirs.grant_root), and the
+    path it checked is the workspace: the name is never resolved again, which could find another directory there."""
+    if not Path(cwd).is_absolute():
+        raise ValueError("Choose a dedicated project directory")
+    if not os.path.lexists(str(cwd)):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(cwd))
+    real, refused = wall_dirs.grant_root(cwd)
     if refused:
         raise ValueError(f"The workspace {cwd} {refused}: {wall_dirs.ROOT_RULE}")
-    root = Path(cwd).resolve(strict=True)
+    root = Path(real)
     home = Path.home()
     protected = [home / p for p in PROTECTED]
-    if not Path(cwd).is_absolute() or not root.is_dir() or home.is_relative_to(root):
+    if home.is_relative_to(root):
         raise ValueError("Choose a dedicated project directory")
     for path in [*protected, *map(Path, keep_out)]:
         path = path.resolve()
@@ -340,11 +346,15 @@ def with_memory(setup, memory):
     never the rest of ~/.nexus or the harness's own state beside its sign-in. None: nothing added."""
     if not memory:
         return setup
-    # The directory itself, as the driver opened it (memory.open_memory_dir): checked again where it is granted.
-    refused = wall_dirs.root_refusal(str(memory)) if os.path.lexists(str(memory)) else ""
+    # The directory itself, as the driver opened it (memory.open_memory_dir): checked again where it is granted, and
+    # the path that check resolved is the one granted. One gone since is named as it is, resolved by nothing here:
+    # nova-sandbox refuses a --write that is not there or not itself (tools/sandbox/spec.go writeRootRefusal).
+    if not os.path.lexists(str(memory)):
+        return {**setup, "writes": [*setup.get("writes", []), Path(memory)]}
+    real, refused = wall_dirs.grant_root(str(memory))
     if refused:
         raise ValueError(f"The AI's memory directory {memory} {refused}: {wall_dirs.ROOT_RULE}")
-    return {**setup, "writes": [*setup.get("writes", []), Path(memory)]}
+    return {**setup, "writes": [*setup.get("writes", []), Path(real)]}
 
 
 def extra_dirs(dirs, keep_out=(), account=None, for_write=False):
@@ -364,10 +374,14 @@ def extra_dirs(dirs, keep_out=(), account=None, for_write=False):
         # Its own real path, off the floor, inside no directory an AI writes (wall_dirs.refusal): never what a link in
         # it names, since the launcher checked the name and a link put in its place since would make the wall grant
         # the link's target.
-        refused = wall_dirs.refusal(item) or (for_write and wall_dirs.root_refusal(item))
+        refused = wall_dirs.refusal(item)
+        real, why = wall_dirs.grant_root(item) if for_write and not refused else (None, "")
+        refused = refused or why
         if refused:
             raise ValueError(f"The extra directory {item} {refused}.")
-        path = Path(item).resolve(strict=True)
+        # The path the check resolved (written: grant_root's; read: wall_dirs.refusal found the name its own real
+        # path), granted as it is and never resolved again.
+        path = Path(real) if real else Path(os.path.normpath(item))
         if _under(home, path) or any(_under(path, g) or _under(g, path) for g in guarded):
             raise ValueError(f"The extra directory {item} is or overlaps the home or a protected directory; "
                              "name a directory of its own in ais.json.")
