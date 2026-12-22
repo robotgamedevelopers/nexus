@@ -662,8 +662,9 @@ Status V1Source::resolve(std::string_view rel, std::string& out, bool& exists) {
             }
             std::string_view rest(target);
             if (rest.front() == '/') {
-                // An absolute target is taken only when it names a place inside the v1 directory.
-                if (!lexically_within(root_, target) || target == root_) {
+                // An absolute target is taken only when it names a place inside the v1 directory, plainly (no ".",
+                // ".." or empty component).
+                if (!path_within_root(root_, target) || target == root_) {
                     return Status::Refused(what + ": the link " + link_rel + part + " points outside the v1 directory (" +
                                            target + ")");
                 }
