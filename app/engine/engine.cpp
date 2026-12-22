@@ -1903,11 +1903,23 @@ Status UnifiedServerEngine::open_components(
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
     if (live_drivers == nullptr) drivers_->set_admin_authority(admin_authority);
+    const bool synthetic_seat_endpoints =
+        (cfg_.driver_process_host_override != nullptr) && !cfg_.seat_endpoints_live_transport;
+    seat_endpoints_ = std::make_unique<SeatEndpointManager>(
+        *this, cfg_.state_dir, platform_wall_ptr, synthetic_seat_endpoints, cfg_.seat_endpoints_synthetic_dial_fd);
     drivers_->set_wall_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
             return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
         });
+    drivers_->set_seat_mcp_provider({
+        [se = seat_endpoints_.get()](const drivers::SessionConfig& scfg, bool admin, bool is_child,
+                                     drivers::DriverSessionManager::SeatMcpBinding& out) {
+            return se->acquire(scfg, admin, is_child, out);
+        },
+        [se = seat_endpoints_.get()](const std::string& sid, bool is_child) {
+            se->release(sid, is_child);
+        }});
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
             const auto it = env.find(std::string(name));
@@ -2357,6 +2369,7 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
 void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
+    if (seat_endpoints_) seat_endpoints_->shutdown();
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -2380,6 +2393,11 @@ void UnifiedServerEngine::close() {
     // Reap owned children, leaving the manager available to refuse late starts.
     // Detached drivers belong to the handover.
     if (drivers_) drivers_->shutdown();
+    seat_endpoints_.reset();
+    {
+        std::lock_guard<std::mutex> lock(driver_cred_mu_);
+        driver_credentials_.clear();
+    }
     driver_proc_host_ = nullptr;
     bus_clock_ = nullptr;
     owned_clock_.reset();
@@ -3138,7 +3156,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
-    std::size_t progressed = bus_->tick();
+    std::size_t progressed = pump_seat_endpoints();
+    progressed += bus_->tick();
     progressed += bus_->dispatch_all();
     return progressed;
 }
@@ -3186,6 +3205,11 @@ bool UnifiedServerEngine::seat_is_admin(const std::string& ai_name) const {
     }
     for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
         if (roster_ais_[i] == ai_name) return i < roster_is_admin_.size() && roster_is_admin_[i];
+    }
+    if (store_) {
+        if (const auto rec = store_->get("roster", "ai:" + ai_name); rec.has_value()) {
+            return bytes_to_str(rec->value) == "admin";
+        }
     }
     return false;
 }
@@ -3366,9 +3390,20 @@ bool UnifiedServerEngine::authorize_starlark_rpc(const std::string& caller_ai, c
 }
 
 Status UnifiedServerEngine::issue_driver_credential(const std::string& seat, std::string& out_credential) {
+    return issue_seat_credential(seat, "0", /*is_child=*/false, out_credential);
+}
+
+Status UnifiedServerEngine::issue_seat_credential(const std::string& seat,
+                                                  std::string_view session_id,
+                                                  bool is_child,
+                                                  std::string& out_credential) {
     out_credential.clear();
-    if (!open_ || roster_name_unsafe(seat)) {
+    const bool ready = open_ || seat_endpoints_ != nullptr;
+    if (!ready || roster_name_unsafe(seat)) {
         return Status{Code::invalid, 0, "issue_driver_credential: invalid seat"};
+    }
+    if (session_id.empty()) {
+        return Status{Code::invalid, 0, "issue_seat_credential: missing session_id"};
     }
     if (!roster_owner_.empty() && bus::ascii_lower(seat) == bus::ascii_lower(roster_owner_)) {
         return Status{Code::invalid, 0, "issue_driver_credential: owner principal cannot hold a driver credential"};
@@ -3383,6 +3418,9 @@ Status UnifiedServerEngine::issue_driver_credential(const std::string& seat, std
             break;
         }
     }
+    if (!member && store_ != nullptr && store_->get("roster", "ai:" + seat).has_value()) {
+        member = true;
+    }
     if (!member) {
         return Status{Code::invalid, 0, "issue_driver_credential: seat is not on the roster"};
     }
@@ -3390,40 +3428,139 @@ Status UnifiedServerEngine::issue_driver_credential(const std::string& seat, std
     if (token.empty()) {
         return Status{Code::os, 0, "issue_driver_credential: could not mint a credential"};
     }
+    const std::string sid_str(session_id);
     std::lock_guard<std::mutex> lock(driver_cred_mu_);
-    for (auto it = driver_credentials_.begin(); it != driver_credentials_.end(); ) {
-        if (it->second == seat) it = driver_credentials_.erase(it);
-        else ++it;
+    for (auto it = driver_credentials_.begin(); it != driver_credentials_.end();) {
+        if (it->second.ai_name == seat && it->second.session_id == sid_str && it->second.is_child == is_child) {
+            it = driver_credentials_.erase(it);
+        } else {
+            ++it;
+        }
     }
-    driver_credentials_.emplace(token, seat);
+    driver_credentials_.emplace(token, DriverSeatIdentity{seat, sid_str, is_child});
     out_credential = token;
     return Status{};
 }
 
-std::string UnifiedServerEngine::principal_for_driver_credential(std::string_view credential) const {
-    if (credential.empty()) return {};
+void UnifiedServerEngine::revoke_seat_credential(std::string_view credential) {
+    if (credential.empty()) return;
+    std::lock_guard<std::mutex> lock(driver_cred_mu_);
+    driver_credentials_.erase(std::string(credential));
+}
+
+std::optional<DriverSeatIdentity> UnifiedServerEngine::identity_for_driver_credential(std::string_view credential) const {
+    if (credential.empty()) return std::nullopt;
     std::lock_guard<std::mutex> lock(driver_cred_mu_);
     const auto it = driver_credentials_.find(std::string(credential));
-    if (it == driver_credentials_.end()) return {};
+    if (it == driver_credentials_.end()) return std::nullopt;
     return it->second;
 }
 
+std::string UnifiedServerEngine::principal_for_driver_credential(std::string_view credential) const {
+    const auto id = identity_for_driver_credential(credential);
+    return id.has_value() ? id->ai_name : std::string{};
+}
+
+namespace {
+
+std::string attach_starlark_error(std::string reply, const std::string& err) {
+    if (err.empty()) return reply;
+    namespace jl = nexus::starlark::detail;
+    std::size_t end = reply.size();
+    while (end > 0 && (reply[end - 1] == ' ' || reply[end - 1] == '\n' ||
+                       reply[end - 1] == '\r' || reply[end - 1] == '\t')) {
+        --end;
+    }
+    if (end == 0 || reply[end - 1] != '}') return reply;
+    std::size_t prev = end - 1;
+    while (prev > 0 && (reply[prev - 1] == ' ' || reply[prev - 1] == '\n' ||
+                        reply[prev - 1] == '\r' || reply[prev - 1] == '\t')) {
+        --prev;
+    }
+    const bool empty_obj = (prev > 0 && reply[prev - 1] == '{');
+    std::string field = (empty_obj ? "\"starlark_error\":" : ",\"starlark_error\":") + jl::json_escape(err);
+    reply.insert(end - 1, field);
+    return reply;
+}
+
+}  // namespace
+
 std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, std::string_view request_json) {
-    const std::string seat = principal_for_driver_credential(credential);
-    if (seat.empty()) {
+    if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    const auto id = identity_for_driver_credential(credential);
+    if (!id.has_value() || id->ai_name.empty()) {
         return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
     }
-    return handle_rpc(seat, request_json);
+    std::string reply = handle_rpc_inner(id->ai_name, request_json, default_async_conn_, {},
+                                         id->session_id, id->is_child);
+    reply = attach_starlark_error(std::move(reply), starlark_last_error());
+    if (shared_redactor_ && !reply.empty()) {
+        return shared_redactor_->scrub(reply);
+    }
+    return reply;
 }
 
 std::string UnifiedServerEngine::handle_driver_rpc_async(
     std::string_view credential, std::string_view request_json,
     AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
-    const std::string seat = principal_for_driver_credential(credential);
-    if (seat.empty()) {
+    if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    const auto id = identity_for_driver_credential(credential);
+    if (!id.has_value() || id->ai_name.empty()) {
         return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
     }
-    return handle_rpc_async(seat, request_json, conn, std::move(on_reply));
+    const AsyncConnectionTag resolved =
+        (conn.connection_id == 0 && conn.generation == 0) ? default_async_conn_ : conn;
+    broker::McpServer::Reply wrapped;
+    if (on_reply) {
+        wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
+            if (!open_) return;
+            if (shared_redactor_ && !late.empty()) {
+                late = shared_redactor_->scrub(late);
+            }
+            user_reply(std::move(late));
+        };
+    }
+    std::string reply = handle_rpc_inner(id->ai_name, request_json, resolved, std::move(wrapped),
+                                         id->session_id, id->is_child);
+    if (!reply.empty()) {
+        reply = attach_starlark_error(std::move(reply), starlark_last_error());
+        if (shared_redactor_) {
+            reply = shared_redactor_->scrub(reply);
+        }
+    }
+    return reply;
+}
+
+std::size_t UnifiedServerEngine::pump_seat_endpoints() {
+    return seat_endpoints_ ? seat_endpoints_->pump_nonblocking() : 0;
+}
+
+bool UnifiedServerEngine::has_open_seat_endpoints() const noexcept {
+    return seat_endpoints_ != nullptr && seat_endpoints_->has_open_endpoints();
+}
+
+bool UnifiedServerEngine::wait_for_seat_or_async_wakeup(int timeout_ms) {
+    if (timeout_ms <= 0) return false;
+    if (has_pending_async_completions()) return true;
+    const bool has_seats = has_open_seat_endpoints();
+    const bool has_async = has_active_async_work();
+    if (has_seats && has_async) {
+        const int slice = timeout_ms < 1 ? 1 : (timeout_ms > 2 ? 2 : timeout_ms);
+        if (seat_endpoints_->wait_for_io(1)) return true;
+        if (has_pending_async_completions()) return true;
+        if (slice > 1) wait_for_async_wakeup(1);
+        return has_pending_async_completions();
+    }
+    if (has_seats) {
+        const int slice = timeout_ms > 5 ? 5 : timeout_ms;
+        return seat_endpoints_->wait_for_io(slice);
+    }
+    if (has_async) {
+        const int slice = timeout_ms > 2 ? 2 : timeout_ms;
+        wait_for_async_wakeup(slice);
+        return has_pending_async_completions();
+    }
+    return false;
 }
 
 void UnifiedServerEngine::set_async_mcp_tool_planner(AsyncMcpToolPlanner planner) {
@@ -4018,26 +4155,6 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
 
 namespace {
 
-std::string attach_starlark_error(std::string reply, const std::string& err) {
-    if (err.empty()) return reply;
-    namespace jl = nexus::starlark::detail;
-    std::size_t end = reply.size();
-    while (end > 0 && (reply[end - 1] == ' ' || reply[end - 1] == '\n' ||
-                       reply[end - 1] == '\r' || reply[end - 1] == '\t')) {
-        --end;
-    }
-    if (end == 0 || reply[end - 1] != '}') return reply;
-    std::size_t prev = end - 1;
-    while (prev > 0 && (reply[prev - 1] == ' ' || reply[prev - 1] == '\n' ||
-                        reply[prev - 1] == '\r' || reply[prev - 1] == '\t')) {
-        --prev;
-    }
-    const bool empty_obj = (prev > 0 && reply[prev - 1] == '{');
-    std::string field = (empty_obj ? "\"starlark_error\":" : ",\"starlark_error\":") + jl::json_escape(err);
-    reply.insert(end - 1, field);
-    return reply;
-}
-
 std::string first_error_line(const std::string& err) {
     const std::size_t pos = err.find_first_of("\r\n");
     std::string line = (pos == std::string::npos) ? err : err.substr(0, pos);
@@ -4067,7 +4184,6 @@ std::string UnifiedServerEngine::handle_rpc_async(
     if (on_reply) {
         wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_) return;
-            late = attach_starlark_error(std::move(late), starlark_last_error());
             if (shared_redactor_ && !late.empty()) {
                 late = shared_redactor_->scrub(late);
             }
@@ -4086,7 +4202,8 @@ std::string UnifiedServerEngine::handle_rpc_async(
 
 std::string UnifiedServerEngine::handle_rpc_inner(
     const std::string& caller_ai, std::string_view request_json,
-    AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
+    AsyncConnectionTag conn, broker::McpServer::Reply on_reply,
+    std::string_view bound_session_id, bool bound_is_child) {
     namespace jl = nexus::starlark::detail;
     auto scrub_escape = [&](std::string_view raw) -> std::string {
         return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
@@ -4109,6 +4226,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                 }
             }
         }
+        if (!member && store_ != nullptr && store_->get("roster", "ai:" + caller_ai).has_value()) {
+            member = true;
+        }
         if (!member) {
             return R"({"ok":false,"error":"REFUSED: caller is not a configured seat"})";
         }
@@ -4116,6 +4236,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     auto seat_is_admin = [&](const std::string& name) {
         for (std::size_t ai = 0; ai < roster_ais_.size(); ++ai) {
             if (roster_ais_[ai] == name) return ai < roster_is_admin_.size() && roster_is_admin_[ai];
+        }
+        if (store_ != nullptr) {
+            if (const auto rec = store_->get("roster", "ai:" + name); rec.has_value()) {
+                return bytes_to_str(rec->value) == "admin";
+            }
         }
         return false;
     };
@@ -4135,6 +4260,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(
             const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
             const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
             if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
+                if (bound_is_child) {
+                    return R"({"jsonrpc":"2.0","error":{"code":-32000,"message":"REFUSED: child subagents cannot invoke direct Starlark RPCs"}})";
+                }
                 const std::string rpc_id = [&]() -> std::string {
                     if (!obj.count("id")) return "null";
                     const auto& idv = obj.at("id");
@@ -4174,7 +4302,8 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         caller.account = seat_account(caller_ai);
         caller.workspace_org = roster_org_;
         caller.is_admin = seat_is_admin(caller_ai);
-        caller.session_id = "0"; // This RPC authenticates the seat without an originating tab.
+        caller.session_id = bound_session_id.empty() ? "0" : std::string(bound_session_id);
+        caller.is_child = bound_is_child;
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
@@ -4188,6 +4317,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)
+    if (bound_is_child) {
+        return R"({"ok":false,"error":"REFUSED: child subagent endpoints only serve MCP tools"})";
+    }
     const std::string op = (obj.count("op") && obj.at("op").as_string()) ? *obj.at("op").as_string() : "";
     if (op == "nova.cli.bridge") {
         if (!cfg_.day1_bridge_nova_clis) {
@@ -5391,8 +5523,10 @@ public:
     }
 
     Status flush_deferred_replies() {
+        (void)eng_.pump_seat_endpoints();
         (void)eng_.check_async_deadlines();
         (void)eng_.drain_async_completions();
+        (void)eng_.pump_seat_endpoints();
         while (deferred_replies_ && !deferred_replies_->empty()) {
             core::interface::Channel reply = std::move(deferred_replies_->front());
             deferred_replies_->pop_front();
@@ -5752,6 +5886,7 @@ int run_unified_l6_side(
                 return static_cast<int>(fs.code);
             }
             if (!server_eng.has_active_async_work() &&
+                !server_eng.has_open_seat_endpoints() &&
                 !handler.has_deferred_replies()) {
                 Status s = host.recv_once(borrowed.handle, handler);
                 if (!s.ok()) {
@@ -5773,10 +5908,18 @@ int run_unified_l6_side(
                 write_opt_error(options, fs.what);
                 return static_cast<int>(fs.code);
             }
-            if (!got_msg && server_eng.has_active_async_work() &&
+            if (!got_msg &&
+                (server_eng.has_active_async_work() || server_eng.has_open_seat_endpoints()) &&
                 !server_eng.has_pending_async_completions() &&
                 !handler.has_deferred_replies()) {
-                server_eng.wait_for_async_wakeup(2);
+                const int slice_ms = server_eng.has_active_async_work() ? 2 : 5;
+                if (server_eng.wait_for_seat_or_async_wakeup(slice_ms)) {
+                    if (Status wfs = handler.flush_deferred_replies(); !wfs.ok()) {
+                        if (wfs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                        write_opt_error(options, wfs.what);
+                        return static_cast<int>(wfs.code);
+                    }
+                }
             }
         }
         return 0;
@@ -6149,8 +6292,10 @@ int run_ssp_server_loop(
                 ++it;
             }
         }
+        (void)engine.pump_seat_endpoints();
         (void)engine.check_async_deadlines();
         (void)engine.drain_async_completions();
+        (void)engine.pump_seat_endpoints();
         while (!ssp_deferred_outbox->empty()) {
             auto [out_cid, payload] = std::move(ssp_deferred_outbox->front());
             ssp_deferred_outbox->pop_front();

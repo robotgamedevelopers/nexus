@@ -1430,5 +1430,53 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // Row 1.3: macOS Seatbelt allow_unix_sockets ordering (after DENY, before NOSOCK), ancestor metadata, and deny_sockets refusal.
+    {
+        const ScopedUniqueTempDir sroot_guard("nexus_wall_sock_policy");
+        const fs::path sroot = sroot_guard.path;
+        fs::create_directories(sroot / "home" / "proj");
+        fs::create_directories(sroot / "tmp");
+
+        HostCapabilities mac_host;
+        mac_host.os = TargetOS::macos;
+        mac_host.arch = CpuArch::arm64;
+        mac_host.sandbox_exec_available = true;
+
+        WallPolicySpec sp;
+        sp.role = SeatRole::ai;
+        sp.seat_name = "emma";
+        sp.login_home = (sroot / "home").string();
+        sp.ai_home = (sroot / "home" / "proj").string();
+        sp.tmp_dir = (sroot / "tmp").string();
+        sp.cwd = (sroot / "home" / "proj").string();
+        sp.deny_dirs = {"/private/var/tmp/blocked_tree"};
+        sp.deny_sockets = {"/private/var/run/forbidden_socks"};
+        sp.allow_unix_sockets = {"/private/var/tmp/nxm-501/e1234-1.sock"};
+        sp.preflight_command = false;
+        sp.argv = {"/bin/true"};
+
+        const WallPlan ok_plan = build_plan(sp, mac_host, default_secret_detector());
+        CHECK(ok_plan.ok());
+        const auto pos_anc = ok_plan.darwin.profile_text.find("(allow file-read-metadata (literal \"/private/var/tmp/nxm-501\"))");
+        const auto pos_deny = ok_plan.darwin.profile_text.find("(param \"DENY0\")");
+        const auto pos_sock = ok_plan.darwin.profile_text.find("(allow file-read-metadata network-outbound (literal (param \"SOCK0\")))");
+        const auto pos_nosock = ok_plan.darwin.profile_text.find("(param \"NOSOCK0\")");
+        CHECK(pos_anc != std::string::npos);
+        CHECK(pos_deny != std::string::npos);
+        CHECK(pos_sock != std::string::npos);
+        CHECK(pos_nosock != std::string::npos);
+        CHECK(pos_deny < pos_sock && pos_sock < pos_nosock);
+
+        // Allowing a socket inside deny_sockets MUST refuse with allow_socket_inside_deny_sockets!
+        sp.allow_unix_sockets = {"/private/var/run/forbidden_socks/seat.sock"};
+        const WallPlan bad_plan = build_plan(sp, mac_host, default_secret_detector());
+        CHECK(!bad_plan.ok());
+        bool saw_code = false;
+        for (const auto& r : bad_plan.refusals) {
+            if (r.code == "allow_socket_inside_deny_sockets") saw_code = true;
+        }
+        CHECK(saw_code);
+    }
+
     return wall_check::finish("app_wall_test");
 }

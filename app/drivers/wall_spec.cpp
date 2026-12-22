@@ -717,21 +717,57 @@ std::string render_antigravity_worker_agent_md(const AntigravityRoomConfig& cfg)
     return os.str();
 }
 
-std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd) {
-    JsonValue::Array args;
-    std::string command;
+SeatMcpStdioCommand build_mcp_stdio_command(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                            std::string_view mcp_bridge_bin) {
+    SeatMcpStdioCommand out;
     if (dial_fd.has_value()) {
-        command = "nexus-sandbox";
-        args.emplace_back("dial");
-        args.emplace_back("--fd");
-        args.emplace_back(std::to_string(*dial_fd));
+        out.command = mcp_bridge_bin.empty() ? "nexus-sandbox" : std::string(mcp_bridge_bin);
+        out.args = {"dial", "--fd", std::to_string(*dial_fd)};
+    } else if (!mcp_bridge_bin.empty()) {
+        out.command = std::string(mcp_bridge_bin);
+        out.args = {"dial", "--socket", std::string(mcp_socket)};
     } else {
-        command = "/usr/bin/nc";
-        args.emplace_back("-U");
-        args.emplace_back(std::string(mcp_socket));
+        out.command = "/usr/bin/nc";
+        out.args = {"-U", std::string(mcp_socket)};
     }
+    return out;
+}
+
+std::string render_claude_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                          std::string_view mcp_bridge_bin) {
+    const auto cmd = build_mcp_stdio_command(mcp_socket, dial_fd, mcp_bridge_bin);
+    JsonValue::Array args;
+    for (const auto& a : cmd.args) args.emplace_back(a);
+
     JsonValue::Object server;
-    server["command"] = command;
+    server["type"] = "stdio";
+    server["command"] = cmd.command;
+    server["args"] = JsonValue(std::move(args));
+
+    JsonValue::Object servers;
+    servers["nexus"] = JsonValue(std::move(server));
+
+    JsonValue::Object root;
+    root["mcpServers"] = JsonValue(std::move(servers));
+    return JsonValue(std::move(root)).dump() + "\n";
+}
+
+std::vector<std::string> codex_approved_mcp_tools() {
+    return {"nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
+            "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
+            "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
+            "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui",
+            "nexus_version", "nexus_discord", "nexus_bsky", "nexus_mail"};
+}
+
+std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd,
+                                               std::string_view mcp_bridge_bin) {
+    const auto cmd = build_mcp_stdio_command(mcp_socket, dial_fd, mcp_bridge_bin);
+    JsonValue::Array args;
+    for (const auto& a : cmd.args) args.emplace_back(a);
+
+    JsonValue::Object server;
+    server["command"] = cmd.command;
     server["args"] = JsonValue(std::move(args));
     server["eager"] = true;
 
@@ -823,7 +859,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
         st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents"}, agents_dir_fd);
         if (!st.is_ok()) return st;
         st = write_private_file_at(agents_dir_fd, "mcp_config.json",
-                                   render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+                                   render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd, cfg.mcp_bridge_bin));
         ::close(agents_dir_fd);
         if (!st.is_ok()) return st;
     }
@@ -863,7 +899,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
 
     if (cfg.include_project_tools && (!cfg.mcp_socket.empty() || cfg.dial_fd.has_value())) {
         st = write_win32_file(agents_dir, "mcp_config.json",
-                              render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+                              render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd, cfg.mcp_bridge_bin));
         if (!st.is_ok()) return st;
     }
     return Status::ok();
@@ -958,6 +994,23 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
     if (with_project_tools) {
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
+        if (!wall.mcp_socket.empty() || wall.dial_fd.has_value()) {
+            const auto cmd = build_mcp_stdio_command(wall.mcp_socket, wall.dial_fd, wall.mcp_bridge_bin);
+            JsonValue::Array args_arr;
+            for (const auto& a : cmd.args) args_arr.emplace_back(a);
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.command=" + JsonValue(cmd.command).dump());
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.args=" + JsonValue(std::move(args_arr)).dump());
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.startup_timeout_sec=15");
+            out.push_back("-c");
+            out.push_back("mcp_servers.nexus.tool_timeout_sec=" + std::to_string(kCodexToolTimeoutSeconds));
+            for (const auto& tool_name : codex_approved_mcp_tools()) {
+                out.push_back("-c");
+                out.push_back("mcp_servers.nexus.tools." + tool_name + ".approval_mode=\"approve\"");
+            }
+        }
     }
     out.push_back("-c");
     out.push_back("agents.max_concurrent_threads_per_session=" + std::to_string(clamp_max_subagents(max_subagents)));
@@ -1528,6 +1581,10 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                                                     : opts.walled_by_engine ? ClaudePermissionGuard::engine_wall
                                                                             : ClaudePermissionGuard::none);
                 inner.insert(inner.end(), turn.begin(), turn.end());
+                if (opts.include_project_tools && !opts.claude_mcp_config.empty()) {
+                    inner.push_back("--mcp-config");
+                    inner.push_back(opts.claude_mcp_config);
+                }
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }

@@ -2,6 +2,7 @@
 
 #include "../store/store.h"
 #include "adapters.h"
+#include "grok_batch.h"
 #include "credits.h"
 #include "harness_update.h"
 #include "memory_loader.h"
@@ -169,9 +170,30 @@ public:
     static inline constexpr std::uint64_t kEofReapGraceMs = 250;
     static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
 
+    struct SeatMcpBinding {
+        std::string credential;
+        grok_batch::McpCommand mcp_command;
+        std::string mcp_socket;
+        std::optional<int> dial_fd;
+        std::optional<int> owned_child_fd; // closed in parent process immediately after spawn
+        std::string mcp_bridge_bin;
+        std::string claude_mcp_config_path;
+        std::string mcp_config_dir;
+    };
+
+    struct SeatMcpProvider {
+        std::function<Status(const SessionConfig& cfg, bool admin, bool is_child, SeatMcpBinding& out)> acquire;
+        std::function<void(const std::string& session_id, bool is_child)> release;
+    };
+
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
     void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
+    void set_seat_mcp_provider(SeatMcpProvider provider) { seat_mcp_provider_ = std::move(provider); }
+    const SeatMcpBinding* active_seat_mcp(const std::string& session_id) const;
+    const SeatMcpBinding* active_child_seat_mcp(const std::string& session_id) const;
+    Status acquire_child_seat_mcp(const std::string& session_id, SeatMcpBinding& out);
+    void release_child_seat_mcp(const std::string& session_id);
 
     // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
     // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
@@ -370,6 +392,10 @@ private:
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
+        std::optional<SeatMcpBinding> seat_mcp;
+        std::optional<SeatMcpBinding> child_seat_mcp;
+        bool antigravity_mcp_written = false;
+        std::uint64_t antigravity_open_req_id = 0;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -415,6 +441,8 @@ private:
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);
+    void release_runtime_seat_mcp(Runtime& rt);
+    void write_antigravity_seat_mcp_config(Runtime& rt) const;
     void reset_dead_driver(Runtime& rt);
     // Everything the wall decision for a start depends on, admin from the authority included, as one string.
     std::string launch_key(const SessionConfig& cfg) const;
@@ -440,6 +468,7 @@ private:
     std::map<std::string, Runtime> sessions_;
     bool closed_ = false;
     WallWrapper wall_wrapper_;
+    SeatMcpProvider seat_mcp_provider_;
     AdminAuthority admin_authority_;
     EngineEnvLookup engine_env_;
     std::vector<std::string> walled_system_reach_;
