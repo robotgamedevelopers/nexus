@@ -53,10 +53,11 @@ app_bus_tlc(app_bus_tlc_trace_faulty AppBusTrace AppBusTrace.cfg invariant PROPE
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY silentlylost)
 app_bus_tlc(app_bus_tlc_trace_faulty_migratedrop AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY migratedrop)
-# The code taking a session's next batch behind its unconfirmed one: AppBus's DispatchSet has no step for it. Seed 2,
-# as seeds 1 and 3 never dispatch while a batch is unconfirmed (the walk then fails by name: fault never reached).
+# The code taking a session's next batch behind its unconfirmed one: AppBus's DispatchSet has no step for it, and
+# the trace must stop at the record before the walk's fault. Seed 1, as seeds 2 to 5 never dispatch while a batch is
+# unconfirmed (the walk then fails by name: fault never reached).
 app_bus_tlc(app_bus_tlc_trace_faulty_dispatchbehind AppBusTrace AppBusTrace.cfg deadlock
-            WALK app_bus_walk DATA AppBusTraceData SEED 2 STEPS 300 FAULTY dispatchbehind)
+            WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY dispatchbehind)
 app_bus_tlc(app_bus_tlc_trace_faulty_skipnotice AppBusTrace AppBusTrace.cfg invariant PROPERTY Matches
             WALK app_bus_walk DATA AppBusTraceData SEED 1 STEPS 300 FAULTY skipnotice)
 
