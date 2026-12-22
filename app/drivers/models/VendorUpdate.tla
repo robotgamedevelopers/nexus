@@ -121,9 +121,9 @@ Updating == phase \in {"updating", "canary", "interrupted", "recovering"}
 
 \* The version a start runs: during a step (and after a stop in the middle of one), the one before it (pinned);
 \* otherwise the one installed.
-Program == IF \/ phase \in {"updating", "canary"} /\ Fault # "nopin"
-              \/ phase \in {"interrupted", "recovering"} /\ Fault # "crashpin"
-           THEN keep ELSE installed
+Pinned == \/ phase \in {"updating", "canary"} /\ Fault # "nopin"
+          \/ phase \in {"interrupted", "recovering"} /\ Fault # "crashpin"
+Program == IF Pinned THEN keep ELSE installed
 
 Quiet == \A a \in AIs : turns[a] = 0
 

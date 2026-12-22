@@ -104,7 +104,10 @@ foreach(seed 1 2 3 4 5 6 7 8)
                     WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED ${seed} STEPS 200)
 endforeach()
 # Faulty C++ walks: the un-faulted model must reject each (a step it cannot take to the code's state).
-foreach(fault busy keep nopin rate noback crashpin)
+foreach(fault busy keep nopin rate crashpin)
     app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_${fault} VendorUpdateTrace VendorUpdateTrace.cfg deadlock
                     WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 200 FAULTY ${fault})
 endforeach()
+# noback leaves the program answering nothing, after which few steps can happen: a shorter walk.
+app_drivers_tlc(app_drivers_tlc_vendor_update_trace_faulty_noback VendorUpdateTrace VendorUpdateTrace.cfg deadlock
+                WALK app_drivers_vendor_update_walk DATA VendorUpdateTraceData SEED 1 STEPS 40 FAULTY noback)
