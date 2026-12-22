@@ -1,5 +1,5 @@
 {
-  "source": "main 01058c7a policy/rules/client/window.star handle(\"prompt_key\", state, config), lines 1352-1470",
+  "source": "release v1.0.80 (6f6b54693), lines at main 01058c7a: policy/rules/client/window.star handle(\"prompt_key\", state, config), lines 1352-1470",
   "config": {"hold_on_enter": true},
   "state_defaults": {"tab": "ai", "busy": false, "queued": 0, "held": false},
   "cases": [
