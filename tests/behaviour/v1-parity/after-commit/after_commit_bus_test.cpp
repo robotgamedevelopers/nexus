@@ -83,8 +83,9 @@ private:
 // marks TakenPending at :1706) and the finish commit (:1763; on failure :1821-1827).
 // Applied early: the driver is given the prompt before the bus commits the delivery. A refused finish leaves the
 // message TakenPending, and the take guard (:1587-1592) holds every later message to that tab until the driver exits.
-// Right outcome: once the store writes again, the tab's next message (m2) is given to the driver. It is not held behind
-// a delivery the store never recorded.
+// Right outcome: m1, which the driver has, was given exactly once and reads DELIVERED (the delivery is on record), and
+// once the store writes again the tab's next message (m2) is given, once. Dropping the take guard alone does not pass:
+// m1 would not read DELIVERED, or would be given again.
 // Model: AppBus.tla DispatchSet/DeliverSet are separate steps with no FinishFails; a variant with FinishFails and the
 // code's "no batch while one is pending" guard must violate PendingResolves (pending ~> not pending).
 void bus1_failed_finish_holds_the_tab() {
@@ -111,16 +112,25 @@ void bus1_failed_finish_holds_the_tab() {
     after_commit::require(m2.status.ok, "BUS-1", "send m2 after the store writes again");
     const bus::DispatchReport second = b.dispatch_session(to);
 
-    bool m2_given = false;
-    if (driver.delivered.size() >= 2) {
-        const auto& ids = driver.delivered.back().message_ids;
-        m2_given = std::find(ids.begin(), ids.end(), m2.message_id) != ids.end();
-    }
-    after_commit::check("BUS-1 app/bus/bus.cpp:1755", m2_given,
-                        "the next dispatch gives m2 to birch's driver; the tab is not held behind m1",
-                        "next dispatch attempted " + std::to_string(second.attempted_messages) + " message(s), driver calls " +
-                            std::to_string(driver.delivered.size()) + "; m1 reads \"" +
-                            b.delivery_status("alder", m1.message_id) + "\"");
+    // Count the driver calls that carried each message: m1 must have been given exactly once (no second delivery of a
+    // turn the driver already has), and m2 once, after it.
+    auto given = [&driver](const std::string& id) {
+        std::size_t n = 0;
+        for (const auto& req : driver.delivered) {
+            n += static_cast<std::size_t>(std::count(req.message_ids.begin(), req.message_ids.end(), id));
+        }
+        return n;
+    };
+    const std::size_t m1_given = given(m1.message_id);
+    const std::size_t m2_given = given(m2.message_id);
+    const std::string m1_status = b.delivery_status("alder", m1.message_id);
+    const bool m1_delivered = m1_status.rfind("DELIVERED ", 0) == 0;
+    after_commit::check("BUS-1 app/bus/bus.cpp:1755", m1_given == 1 && m1_delivered && m2_given == 1,
+                        "m1 was given exactly once and reads DELIVERED; the next dispatch gives m2 once; the tab is not "
+                        "held behind m1",
+                        "next dispatch attempted " + std::to_string(second.attempted_messages) + " message(s); m1 given " +
+                            std::to_string(m1_given) + "x, m2 given " + std::to_string(m2_given) + "x; m1 reads \"" +
+                            m1_status + "\"");
 }
 
 // BUS-2. Site: app/broker/board_bus_host.cpp:148-150 `(void)bus_.board_take(ai, id); unstage();` after the file move

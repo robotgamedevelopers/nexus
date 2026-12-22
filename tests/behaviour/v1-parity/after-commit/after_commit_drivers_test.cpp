@@ -82,7 +82,8 @@ std::string yes_no(bool b) { return b ? "true" : "false"; }
 // DRV-1, app/drivers/sessions.cpp:1445 (write_line) before 1473-1486 (persist_record, retry, quarantine), in
 // open_turn_internal. Applied early: the turn line reaches the harness before the open turn is stored; on the failed
 // commit the driver is killed and the caller told it failed, so the bus delivers the message again.
-// Right outcome: when the open's commit fails, nothing was written to the harness and its driver still runs.
+// Right outcome: when the open's commit fails, nothing was written to the harness. (Whether the driver then runs on
+// or the engine fails stop, as v1 does, is the fix's choice: the check does not look.)
 // Model: AppDrivers.tla OpenHumanTurn/TakeQueued send and store in one step; witness: an open with commitOk=FALSE that
 // sets sent'[s]=TRUE must violate NoUnrecordedSend (sent => stored).
 void drv1_open_turn_writes_before_commit() {
@@ -95,14 +96,13 @@ void drv1_open_turn_writes_before_commit() {
     rig.mem.fail_next_write(4);
     std::uint64_t turn = 0;
     const Status st = rig.mgr->submit_prompt("drv1", "peer hello from a made-up friend", &turn, /*is_peer=*/true, 1);
-    const SessionSnapshot* snap = rig.mgr->session("drv1");
-    after_commit::require(snap != nullptr, id, "session vanished");
+    after_commit::require(rig.store->failed(), id, "injected write never reached a commit");
 
-    const bool ok = !st.is_ok() && rig.writes.empty() && snap->driver_alive;
+    const bool ok = !st.is_ok() && rig.writes.empty();
     after_commit::check("DRV-1 app/drivers/sessions.cpp:1445", ok,
-                        "open's commit fails -> no line written to the harness, driver still alive",
+                        "open's commit fails -> the prompt fails and no line was written to the harness",
                         "submit ok=" + yes_no(st.is_ok()) + ", lines written=" + std::to_string(rig.writes.size()) +
-                            ", driver_alive=" + yes_no(snap->driver_alive) + " (" + st.message() + ")");
+                            " (" + st.message() + ")");
 }
 
 // DRV-2, app/drivers/sessions.cpp:1745 (write_line) and 1754 (pop_front) in push_pending_steers, committed only at
@@ -122,6 +122,7 @@ void drv2_steer_writes_before_commit() {
 
     rig.mem.fail_next_write(4);
     const Status st = rig.mgr->steer_open_turn("drv2", "made-up peer steer", /*person=*/false, nullptr, 2);
+    after_commit::require(rig.store->failed(), id, "injected write never reached a commit");
 
     const bool ok = !st.is_ok() && rig.writes.size() == 1;
     after_commit::check("DRV-2 app/drivers/sessions.cpp:1745", ok,
@@ -134,7 +135,8 @@ void drv2_steer_writes_before_commit() {
 // 2079 (send_automated_wake) in clear_account_credits, reached from mark_turn_answered on sib1's first reply text.
 // Applied early: the account's hold is lifted in memory and a sibling AI's harness is sent a wake turn whatever the
 // commits said; that wake's own commit then fails and the sibling's driver is killed.
-// Right outcome: with the hold's release not stored, no wake is written to the sibling and its driver still runs.
+// Right outcome: with the hold's release not stored, no wake is written to the sibling. (What then happens to the
+// sibling's driver, or to the engine, is the fix's choice: the check does not look.)
 // Model: not modelled (AppDrivers.tla has no account book; CompleteTurnOk/MeterUpdate are per session); witness: a
 // two-session variant where s1's answer with commitOk=FALSE fires LiftCreditHoldWake(s2) must violate
 // NothingSentUnlessStored.
@@ -175,21 +177,21 @@ void drv3_account_credits_wake_siblings_regardless() {
         rig.feed(text);
     }
     const Status poll = rig.mgr->poll_session("sib1", 0, 2000);
-    sib2 = rig.mgr->session("sib2");
-    after_commit::require(sib2 != nullptr, id, "sib2 vanished");
+    after_commit::require(rig.store->failed(), id, "injected write never reached a commit");
 
     const std::size_t wakes = rig.writes_containing("account credits restored");
-    const bool ok = wakes == 0 && sib2->driver_alive;
+    const bool ok = wakes == 0;
     after_commit::check("DRV-3 app/drivers/sessions.cpp:2064", ok,
-                        "hold release not stored -> no wake written to sib2, sib2's driver still alive",
-                        "wake lines written=" + std::to_string(wakes) + ", sib2 driver_alive=" +
-                            yes_no(sib2->driver_alive) + ", sib1 poll ok=" + yes_no(poll.is_ok()));
+                        "hold release not stored -> no wake written to sib2",
+                        "wake lines written=" + std::to_string(wakes) + ", sib1 poll ok=" + yes_no(poll.is_ok()));
 }
 
 // DRV-4, app/drivers/sessions.cpp:2411-2443 (turn closed, answered, RETURNED confirmed, steers requeued in memory)
 // before 2444-2445 (persist_session; return on failure), in apply_driver_message's Done handler; the engine then shows
 // the closed turn and tells the bus turn_open=false (engine.cpp:3115-3136) although the store still has it open.
-// Right outcome: when the Done's commit fails, memory does not run ahead of the store: the turn is still open.
+// Right outcome, as the harness sees it: when the Done's commit fails, nothing more is written to the harness. A prompt
+// queued behind the turn, and one that arrives after, must not reach it while the store still has the turn open.
+// (Memory ahead of the store shows here: today the turn is closed in memory, so the next prompt opens a turn.)
 // Model: AppDrivers.tla CompleteTurnOk closes in one step; witness: CompleteTurnOk with commitOk=FALSE that sets
 // openTurns'[s]=0 while stored.openTurns[s]=1 must violate MemoryIsStored.
 void drv4_done_closes_turn_before_commit() {
@@ -199,6 +201,11 @@ void drv4_done_closes_turn_before_commit() {
     std::uint64_t turn = 0;
     after_commit::require(rig.mgr->submit_prompt("drv4", "made-up prompt", &turn, false, 1).is_ok() && turn != 0, id,
                           "the turn did not open");
+    std::uint64_t queued_turn = 1;
+    after_commit::require(rig.mgr->submit_prompt("drv4", "made-up queued prompt", &queued_turn, false, 2).is_ok() &&
+                              queued_turn == 0,
+                          id, "the second prompt was not queued behind the open turn");
+    after_commit::require(rig.writes.size() == 1, id, "the open turn did not write exactly one line");
 
     rig.mem.fail_next_write(4);
     {
@@ -208,13 +215,18 @@ void drv4_done_closes_turn_before_commit() {
         rig.feed(done);
     }
     const Status poll = rig.mgr->poll_session("drv4", 0, 1000);
-    const SessionSnapshot* snap = rig.mgr->session("drv4");
-    after_commit::require(snap != nullptr, id, "session vanished");
+    after_commit::require(rig.store->failed(), id, "injected write never reached a commit");
+    // What the engine does next: poll again, and hand over the next peer message.
+    const Status poll2 = rig.mgr->poll_session("drv4", 0, 1100);
+    std::uint64_t third_turn = 0;
+    const Status third = rig.mgr->submit_prompt("drv4", "made-up later prompt", &third_turn, true, 1200);
 
-    const bool ok = !poll.is_ok() && snap->open_turn == turn;
+    const bool ok = rig.writes.size() == 1;
     after_commit::check("DRV-4 app/drivers/sessions.cpp:2444", ok,
-                        "Done's commit fails -> turn " + std::to_string(turn) + " still open in memory, as stored",
-                        "poll ok=" + yes_no(poll.is_ok()) + ", open_turn=" + std::to_string(snap->open_turn));
+                        "Done's commit fails -> neither the queued prompt nor a later one is written (1 line: the turn)",
+                        "poll ok=" + yes_no(poll.is_ok()) + ", second poll ok=" + yes_no(poll2.is_ok()) +
+                            ", later submit ok=" + yes_no(third.is_ok()) + ", lines written=" +
+                            std::to_string(rig.writes.size()));
 }
 
 }  // namespace
