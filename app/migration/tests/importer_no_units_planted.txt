@@ -1,0 +1,2 @@
+// Planted for app_migration_importer_no_units_planted: the check must refuse this line.
+static const char* kPlanted = "launchctl bootout gui/0/com.example.planted";
