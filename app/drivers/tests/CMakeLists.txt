@@ -75,7 +75,7 @@ if(APP_DRIVERS_TESTS)
 
     # Each child agent's label, model and effort, per harness, and the rows `who` reads (child_rows.h).
     add_executable(app_drivers_child_agents_test child_agents_test.cpp)
-    target_link_libraries(app_drivers_child_agents_test PRIVATE nexus_app_drivers_mock_on)
+    target_link_libraries(app_drivers_child_agents_test PRIVATE nexus_app_drivers)
     target_compile_options(app_drivers_child_agents_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_child_agents COMMAND app_drivers_child_agents_test)
     set_tests_properties(app_drivers_child_agents PROPERTIES LABELS unit TIMEOUT 60)

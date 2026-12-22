@@ -248,6 +248,8 @@ void rows_of_a_live_session() {
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(DriverSessionManager::open(*store, host, "guid", "/srv", mgr).is_ok());
     mgr->set_wall_wrapper(pass_through_wall);
+    // Linked against the library as shipped: a Mock driver starts only for the admin seat.
+    mgr->set_admin_authority([](const std::string&) { return true; });
     SessionConfig cfg;
     cfg.session_id = "3";
     cfg.ai_name = "ada";
