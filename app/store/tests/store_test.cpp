@@ -1362,6 +1362,22 @@ void test_watches_only_after_durability() {
     std::printf("  PASS test_watches_only_after_durability\n");
 }
 
+// State M5 (audit 06 L5): disk_kinds() is a copy taken under the store's lock, not a reference into the map a
+// commit on another thread changes. A caller holding the answer sees the kinds as they were when it asked.
+void test_disk_kinds_is_a_copy_taken_under_the_lock() {
+    MemFs mem;
+    OpenOptions opts;
+    std::unique_ptr<Store> s;
+    CHECK(Store::open(mem, "kinds", opts, s).is_ok());
+    CHECK(s->transact([](Transaction& tx) { return tx.put("alpha", "a", bytes_of("1")); }).is_ok());
+    const auto& asked = s->disk_kinds();
+    CHECK(asked.count("alpha") == 1 && asked.count("beta") == 0);
+    CHECK(s->transact([](Transaction& tx) { return tx.put("beta", "b", bytes_of("2")); }).is_ok());
+    CHECK(asked.count("beta") == 0);
+    CHECK(s->disk_kinds().count("beta") == 1);
+    CHECK(s->close().is_ok());
+}
+
 void test_schema_additive_rollback_and_breaking_refusal() {
     MemFs mem;
 
@@ -2121,6 +2137,7 @@ int main(int argc, char** argv) {
         test_watches_only_after_durability();
         test_filtered_watch_after_history_refills();
         test_schema_additive_rollback_and_breaking_refusal();
+        test_disk_kinds_is_a_copy_taken_under_the_lock();
         test_mixed_schema_reader_floor();
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
