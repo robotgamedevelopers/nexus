@@ -31,7 +31,7 @@ namespace rig = committed_rig;
 namespace {
 
 constexpr int kSessions = 2;
-constexpr std::uint64_t kMaxGen = 12;
+constexpr std::uint64_t kMaxGen = 20;
 constexpr std::size_t kMaxRuns = 3;
 const std::array<const char*, kSessions> kIds{{"s1", "s2"}};
 const std::array<const char*, kSessions> kAis{{"nova", "orla"}};
