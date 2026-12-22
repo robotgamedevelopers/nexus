@@ -315,7 +315,7 @@ if(NEXUS_UNIFIED_ENGINE)
             target_sources(app_window_module_load_test PRIVATE "${window_module_sha_header}")
             target_include_directories(app_window_module_load_test PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../core "${window_module_sha_dir}")
-            target_link_libraries(app_window_module_load_test PRIVATE nexus_core_crypto ${CMAKE_DL_LIBS})
+            target_link_libraries(app_window_module_load_test PRIVATE nexus_core_crypto nexus_core_platform ${CMAKE_DL_LIBS})
             target_compile_options(app_window_module_load_test PRIVATE ${app_warnings})
             target_compile_definitions(app_window_module_load_test PRIVATE
                 NEXUS_WINDOW_MODULE_PATH="$<TARGET_FILE:application_window>")
