@@ -114,7 +114,8 @@ public:
             if (nl != std::string::npos) {
                 std::size_t end = nl;
                 if (end > pos_ && in_[end - 1] == '\r') --end;
-                if (end - pos_ > max_line_) return Stop{Outcome::failed, line_too_long_};
+                // As imaplib and smtplib count it: the line with its line ending, over the cap, is refused.
+                if (nl + 1 - pos_ > max_line_) return Stop{Outcome::failed, line_too_long_};
                 out.assign(in_, pos_, end - pos_);
                 consume(nl + 1 - pos_);
                 conn_.scrub(out);
@@ -445,6 +446,7 @@ BeforeTls starttls(const std::string& helo) {
             for (;;) {
                 const std::size_t nl = in.find('\n');
                 if (nl != std::string::npos) {
+                    if (nl + 1 > kSmtpMaxLine) return Stop{Outcome::failed, "SMTP send failed: Line too long."};
                     out.assign(in, 0, nl > 0 && in[nl - 1] == '\r' ? nl - 1 : nl);
                     in.erase(0, nl + 1);
                     return std::nullopt;

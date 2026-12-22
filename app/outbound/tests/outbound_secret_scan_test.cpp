@@ -166,6 +166,8 @@ long run_mail(const char* what, const ob::MailRequest& req, std::uint16_t smtp_p
     const long hits = g_hits.load() - before;
     CHECK_MSG(hits == 0, std::string("mail ") + what + ": " + std::to_string(hits) + " freed block(s) held the credential");
     return hits;
+}
+
 // The fake's script holds the credential when a test makes the server echo it: wiped before it is freed, as any
 // buffer of ours must be (the test is the server here, and the scan watches it too).
 void wipe_script(fake::Script& script) {

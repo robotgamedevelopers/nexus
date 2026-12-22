@@ -510,6 +510,15 @@ void test_send_starttls() {
     Rig longline;
     longline.backend.script.plain_response = "220 " + std::string(9000, 'x') + "\r\n";
     CHECK(has(longline.run(send_req(), 587).error, "Line too long."));
+    // smtplib's count is the line with its CRLF: 8192 bytes in all is read, 8193 is refused, even when the newline
+    // arrives in the same read as the bytes before it.
+    Rig at_cap;
+    at_cap.backend.script.plain_response = "220 " + std::string(8186, 'x') + "\r\n";
+    const ob::MailAnswer cap = at_cap.run(send_req(), 587);
+    CHECK_MSG(cap.outcome == ob::Outcome::failed && !has(cap.error, "Line too long."), cap.error);
+    Rig over_cap;
+    over_cap.backend.script.plain_response = "220 " + std::string(8187, 'x') + "\r\n";
+    CHECK(has(over_cap.run(send_req(), 587).error, "Line too long."));
 
     Rig plain;
     plain.backend.script.plain_response = "220 hi\r\n250 SIZE 1000\r\n";
