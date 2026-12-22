@@ -167,7 +167,7 @@ private:
         }
         const auto& a = sweeper_->asking();
         o << "}, ask |-> [d |-> " << (a.has_value() ? slot_of(a->own_id) : 0) << ", live |-> "
-          << walk::boolean(sweeper_->asking_live()) << "], wait |-> " << sweeper_->wait() / kEvery
+          << walk::boolean(sweeper_->asking_live()) << "], wait |-> " << sweeper_->wait_seconds() / kEvery
           << ", before |-> " << sweeper_->before() << ", quiet |-> " << walk::boolean(sweeper_->quiet())
           << ", turn |-> " << walk::boolean(turn_) << ", turns |-> " << turns_ << ", wrong |-> "
           << walk::boolean(wrong_) << "]";

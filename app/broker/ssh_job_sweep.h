@@ -98,7 +98,7 @@ public:
 
     SweepPhase phase() const { return phase_; }
     std::int64_t due() const { return due_; }  // with waiting
-    std::int64_t wait() const { return wait_; }
+    std::int64_t wait_seconds() const { return wait_; }
     int before() const { return before_; }  // -1: no sweep has ended since the kick
     bool quiet() const { return quiet_; }
     const std::optional<SweepAsk>& asking() const { return asking_; }

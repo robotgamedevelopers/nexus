@@ -121,7 +121,7 @@ void test_a_sweep_releases_exactly_the_jobs_done_with() {
     for (const SweepAsk& a : r.asks) CHECK(a.own_id != mine.id && a.own_id != theirs.id);
     CHECK(r.ledger.list("johnny").size() == 1);
     CHECK(r.sweeper->phase() == SweepPhase::waiting);
-    CHECK(r.sweeper->before() == 2 && r.sweeper->wait() == kSweepEverySeconds);
+    CHECK(r.sweeper->before() == 2 && r.sweeper->wait_seconds() == kSweepEverySeconds);
     CHECK(r.sweeper->due() == 1000 + kSweepEverySeconds);
 }
 
@@ -181,8 +181,8 @@ std::vector<std::int64_t> waits_for(const std::vector<int>& held_at_end, SweepSe
         }
         CHECK(static_cast<int>(r.ledger.list("emma").size()) == want);
         if (r.sweeper->phase() != SweepPhase::waiting) break;
-        waits.push_back(r.sweeper->wait());
-        CHECK(r.sweeper->due() == now + r.sweeper->wait());
+        waits.push_back(r.sweeper->wait_seconds());
+        CHECK(r.sweeper->due() == now + r.sweeper->wait_seconds());
         now = r.sweeper->due();
         CHECK(r.sweeper->tick(now));
     }
@@ -218,10 +218,10 @@ void test_a_kick_replaces_the_sweep_under_way_and_its_answer_is_stale() {
     // A waiting sweeper kicked sweeps at once, as a fresh loop: its wait comes back to Every.
     r.sweeper->tick(r.sweeper->due());
     r.answer_all({{kJ1, kRunning}, {kJ2, kRunning}}, r.sweeper->due());
-    CHECK(r.sweeper->wait() == 2 * kSweepEverySeconds);
+    CHECK(r.sweeper->wait_seconds() == 2 * kSweepEverySeconds);
     r.sweeper->kick(100000);
     r.answer_all({{kJ1, kRunning}, {kJ2, kRunning}}, 100000);
-    CHECK(r.sweeper->wait() == kSweepEverySeconds && !r.sweeper->quiet());
+    CHECK(r.sweeper->wait_seconds() == kSweepEverySeconds && !r.sweeper->quiet());
     // Closed: no sweep until the next kick, and an answer goes nowhere.
     r.sweeper->kick(200000);
     const SweepAsk last = *r.sweeper->asking();
