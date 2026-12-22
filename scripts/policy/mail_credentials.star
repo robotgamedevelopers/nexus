@@ -9,7 +9,7 @@ mailbox, secret or address. v1 also checked the GitHub and ssh parts of each ent
 the GitHub and ssh rows' and are let through here unchecked."""
 
 load(
-    "credentials_services.star",
+    "policy/credentials_services.star",
     "check_ai_services",
     "fields",
     "for_mail",
