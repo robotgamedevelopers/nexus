@@ -378,6 +378,7 @@ int main() {
             long long raw_pid = 0;
             if (in >> raw_pid) gc_pid = static_cast<pid_t>(raw_pid);
         }
+        if (gc_pid <= 1) std::fprintf(stderr, "engine_bridge_test.cpp: no grandchild pid; bridge answered %s\n", gc_resp.c_str());
         CHECK(gc_pid > 1);
         bool gc_dead = false;
         for (int i = 0; i < 40; ++i) {
