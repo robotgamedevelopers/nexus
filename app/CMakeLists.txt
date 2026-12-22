@@ -166,7 +166,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/last_good_bundle.h
+        engine/last_good_bundle.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -379,6 +381,25 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_starlark_reload_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_starlark_reload_test COMMAND app_engine_starlark_reload_test)
         set_tests_properties(app_engine_starlark_reload_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        # Roadmap 3.4: the last good bundle, kept in the store. The unit test runs over MemFs and a game tree in its own
+        # run directory; the boot test opens the whole server engine there.
+        add_executable(app_engine_last_good_test tests/engine_last_good_test.cpp)
+        target_link_libraries(app_engine_last_good_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_last_good_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_last_good_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_last_good_test)
+        add_test(NAME app_engine_last_good_test COMMAND app_engine_last_good_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_last_good_test)
+        set_tests_properties(app_engine_last_good_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_last_good_boot_test engine/engine_last_good_boot_test.cpp)
+        target_link_libraries(app_engine_last_good_boot_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_last_good_boot_test PRIVATE
+            NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_last_good_boot_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_last_good_boot_test)
+        add_test(NAME app_engine_last_good_boot_test COMMAND app_engine_last_good_boot_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_last_good_boot_test)
+        set_tests_properties(app_engine_last_good_boot_test PROPERTIES LABELS functional TIMEOUT 60)
         add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
         target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
         target_compile_definitions(app_engine_bus_delivery_test PRIVATE
@@ -519,6 +540,11 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_grant_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        add_executable(app_engine_last_good_walk tests/engine_last_good_walk.cpp)
+        target_link_libraries(app_engine_last_good_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_last_good_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_last_good_walk PRIVATE ${app_warnings})
+
         add_executable(app_engine_async_jobs_walk tests/engine_async_jobs_walk.cpp)
         target_link_libraries(app_engine_async_jobs_walk PRIVATE nexus_app_async_jobs)
         target_include_directories(app_engine_async_jobs_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -638,6 +664,24 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+
+            engine_tlc(app_engine_tlc_last_good EngineLastGood EngineLastGood.cfg pass)
+            engine_tlc(app_engine_tlc_last_good_no_fallback EngineLastGood witnesses/WEngineLastGoodNoFallback.cfg
+                       invariant PROPERTY StartsOnKept)
+            engine_tlc(app_engine_tlc_last_good_keep_unchecked EngineLastGood witnesses/WEngineLastGoodKeepUnchecked.cfg
+                       invariant PROPERTY KeptIsGood)
+            engine_tlc(app_engine_tlc_last_good_early_keep EngineLastGood witnesses/WEngineLastGoodEarlyKeep.cfg
+                       invariant PROPERTY NoKeepBeforeOpen)
+            engine_tlc(app_engine_tlc_last_good_two_writes EngineLastGood witnesses/WEngineLastGoodTwoWrites.cfg
+                       invariant PROPERTY KeptUsable)
+            foreach(seed IN ITEMS 1 2 3)
+                engine_tlc(app_engine_tlc_last_good_trace_${seed} EngineLastGoodTrace EngineLastGoodTrace.cfg pass
+                           WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED ${seed} STEPS 40)
+            endforeach()
+            engine_tlc(app_engine_tlc_last_good_trace_no_fallback EngineLastGoodTrace EngineLastGoodTrace.cfg deadlock
+                       WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED 1 STEPS 40 FAULTY no-fallback)
+            engine_tlc(app_engine_tlc_last_good_trace_early_keep EngineLastGoodTrace EngineLastGoodTrace.cfg deadlock
+                       WALK app_engine_last_good_walk DATA EngineLastGoodTraceData SEED 1 STEPS 40 FAULTY early-keep)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)

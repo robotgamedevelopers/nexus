@@ -14,6 +14,7 @@
 #include "app/engine/async_jobs.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
+#include "app/engine/last_good_bundle.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -398,6 +399,8 @@ private:
 
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
+    // Roadmap 3.4: the last good bundle, kept in the store; boot falls back to it (app/engine/last_good_bundle.h).
+    LastGoodBundle last_good_;
     std::unique_ptr<broker::BusBoardHost> board_host_;
     std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::TimerPort> broker_timer_port_;

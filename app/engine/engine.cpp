@@ -1645,8 +1645,19 @@ Status UnifiedServerEngine::open(
     owned_driver_proc_host_.reset();
     store_.reset();
     fs_.reset();
+    // A previous open's candidate is never kept by this one.
+    last_good_.forget();
     const Status status = open_components(is_restart_recovery, live_drivers);
-    if (!status.ok()) close();
+    if (!status.ok()) {
+        close();
+        return status;
+    }
+    // Only now is the bundle that went live from disk recorded as the last good one (roadmap 3.4). A failed write
+    // keeps the kept bundle as it was; the server is open either way.
+    last_good_.opened();
+    if (const store::Status kept = last_good_.keep(*store_); !kept.is_ok()) {
+        std::fprintf(stderr, "nexus server: the last good bundle was not kept: %s\n", kept.message().c_str());
+    }
     return status;
 }
 
@@ -2017,7 +2028,8 @@ Status UnifiedServerEngine::open_components(
     starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
-        const auto rep = starlark_->load_game_tree(s_root);
+        // The tree on disk, or when it is refused the last good bundle kept in the store (roadmap 3.4).
+        const auto rep = last_good_.boot(*starlark_, *store_, s_root);
         if (!rep.ok) {
             {
                 std::lock_guard<std::mutex> sl(starlark_state_mu_);
@@ -2028,11 +2040,20 @@ Status UnifiedServerEngine::open_components(
             }
             std::fprintf(stderr, "nexus server: A13 load_game_tree failed (keeping server alive): %s\n",
                          rep.error.c_str());
+            std::fprintf(stderr, "nexus server: no last good bundle to start on: %s\n",
+                         last_good_.kept_error().c_str());
         } else {
             std::lock_guard<std::mutex> sl(starlark_state_mu_);
-            starlark_last_error_.clear();
+            // On the kept bundle, the refusal of the tree on disk stays the error every reply carries.
+            starlark_last_error_ = rep.error;
             starlark_modules_ = rep.module_count;
             starlark_tests_ = rep.test_count;
+        }
+        if (last_good_.source() == BundleSource::Kept) {
+            std::fprintf(stderr, "nexus server: A13 load_game_tree failed: %s\n", rep.error.c_str());
+            const std::string notice = last_good_.notice();
+            std::fprintf(stderr, "nexus server: %s\n",
+                         notice.empty() ? last_good_.status_json().c_str() : notice.c_str());
         }
     }
 
@@ -3999,7 +4020,8 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
         return starlark::ReloadResult{};
     }
     bool changed = false;
-    const auto rep = starlark_->reload_game_tree_if_changed(s_root, &changed);
+    std::vector<starlark::ModuleSource> went_live;
+    const auto rep = starlark_->reload_game_tree_if_changed(s_root, &changed, std::nullopt, &went_live);
     {
         std::lock_guard<std::mutex> sl(starlark_state_mu_);
         if (rep.ok) {
@@ -4010,6 +4032,12 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
             }
         } else if (!rep.error.empty()) {
             starlark_last_error_ = rep.error;
+        }
+    }
+    // A tree that went live on the open server is the last good one now (roadmap 3.4).
+    if (rep.ok && changed && store_ && last_good_.reloaded(std::move(went_live))) {
+        if (const store::Status kept = last_good_.keep(*store_); !kept.is_ok()) {
+            std::fprintf(stderr, "nexus server: the last good bundle was not kept: %s\n", kept.message().c_str());
         }
     }
     if (out_changed) *out_changed = changed;
@@ -4312,6 +4340,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                ",\"starlark_modules\":" + std::to_string(loaded_starlark_modules()) +
                ",\"starlark_tests\":" + std::to_string(passed_starlark_tests()) +
                ",\"starlark_retention\":" + format_starlark_retention() +
+               ",\"last_good\":" + last_good_.status_json() +
                ",\"corrupt_sessions_count\":" + std::to_string(corrupt_n) +
                ",\"corrupt_sessions\":" + corrupt_arr + "}";
     }

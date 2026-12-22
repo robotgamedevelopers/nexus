@@ -253,13 +253,26 @@ public:
         const std::vector<std::string>& prelude_dirs = {},
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
+    // out_sources, when given, receives the sources of the tree that went live (filled only on ok).
     [[nodiscard]] ReloadResult load_game_tree(
         const std::string& repo_root,
-        std::optional<EvalLimits> compile_limits = std::nullopt);
+        std::optional<EvalLimits> compile_limits = std::nullopt,
+        std::vector<ModuleSource>* out_sources = nullptr);
 
+    // out_sources, when given, receives the sources of a new bundle that went live (filled only when the
+    // answer is ok and *out_changed is true).
     [[nodiscard]] ReloadResult reload_game_tree_if_changed(
         const std::string& repo_root,
         bool* out_changed = nullptr,
+        std::optional<EvalLimits> compile_limits = std::nullopt,
+        std::vector<ModuleSource>* out_sources = nullptr);
+
+    // Starts on kept sources after load_game_tree refused the tree on disk (roadmap 3.4): the kept bundle is
+    // compiled and checked under the game tree's limits and goes live. The refusal of the tree on disk stands:
+    // its error stays last_error() (also when the kept bundle is refused), and that same tree is not compiled again
+    // until it changes.
+    [[nodiscard]] ReloadResult load_kept_game_tree(
+        const std::vector<ModuleSource>& modules,
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
     [[nodiscard]] ReloadResult reload_if_changed(
