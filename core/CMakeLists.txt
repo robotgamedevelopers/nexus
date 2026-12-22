@@ -61,7 +61,7 @@ if(WIN32)
 else()
     set(platform_os platform/posix.cpp)
 endif()
-add_library(nexus_core_platform STATIC platform/platform.h platform/internal.h platform/common.cpp ${platform_os})
+add_library(nexus_core_platform STATIC platform/platform.h platform/internal.h platform/handoff.h platform/common.cpp ${platform_os})
 target_include_directories(nexus_core_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nexus_core_platform PRIVATE ${core_warnings})
 if(WIN32)
@@ -193,7 +193,7 @@ target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
 # ---- Layer 8: OS window, input, surface presenter & frame-boundary switch ----
 
-set(window_sources window/window.h window/internal.h window/presenter.cpp window/headless.cpp)
+set(window_sources window/window.h window/internal.h window/shared_scratch.h window/presenter.cpp window/headless.cpp)
 if(APPLE)
     list(APPEND window_sources window/apple.mm)
     if(NOT IOS)
