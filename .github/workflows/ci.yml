@@ -179,6 +179,9 @@ jobs:
         uses: ./.github/actions/fleet-build
         with:
           name: mac-debug
+      # The build directory prune on macOS's find, touch and bash (the Linux run is in the self-tests above): ~3 s.
+      - name: The build directory prune, as planted (macOS)
+        run: bash .github/build-prune.sh --selftest
       # v1 alone: the directories pull_request's paths-ignore names are removed, so this job proves it reads none
       # of them (.github/v1-alone.sh). Every job below that builds, tests or checks the tree has the same step:
       # after "Build directory and caches" where there is one (it sets the time of every tracked file, so each
