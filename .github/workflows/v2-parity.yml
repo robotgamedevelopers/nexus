@@ -7,7 +7,7 @@
 # The inverse step is its own job. It fails a marked test that is Not Run, exits 2, passes outright,
 # or passes a different count than the TSV. gate.txt and not-run.tsv are checked for exact set equality
 # against ctest -N for those labels.
-# Both jobs set TMPDIR to the runner temp. stop and restart keep engine state in the test's own working
+# Both jobs set TMPDIR to the runner temp after checkout (a job env cannot read runner.temp). stop and restart keep engine state in the test's own working
 # directory (a pid suffix). TMPDIR keeps anything else off the shared system temp.
 
 name: v2-parity
@@ -35,12 +35,13 @@ jobs:
     name: v2-parity (linux-gcc)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
-    env:
-      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Keep temp files in the runner temp
+        shell: bash
+        run: echo "TMPDIR=${{ runner.temp }}" >> "$GITHUB_ENV"
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:
@@ -96,12 +97,13 @@ jobs:
     name: v2-parity inverse (linux-gcc)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
-    env:
-      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Keep temp files in the runner temp
+        shell: bash
+        run: echo "TMPDIR=${{ runner.temp }}" >> "$GITHUB_ENV"
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:
