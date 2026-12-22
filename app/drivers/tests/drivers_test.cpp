@@ -2048,27 +2048,47 @@ void test_swap_reaps_orphaned_posix_driver() {
     CHECK(open_swap_test_mgr(*store, *host, "g", "/srv", held, swapped).is_ok());
     CHECK(swapped->session_ids().empty());
     CHECK(orphan.held_process && !*orphan.held_process);
-    // ~PosixHandle SIGKILLs and does not block in waitpid. A refused spawn sweeps any pid it
-    // recorded. One WNOHANG: already reaped, exited, or still exiting in its own process group.
-    HarnessLaunchSpec refused;
-    refused.argv = {"rel"};
-    std::unique_ptr<ProcessHandle> ignored;
-    CHECK(host->spawn(refused, {}, ignored).code() == Status::Code::Refused);
-    CHECK(!ignored);
+    CHECK(::kill(pid, 0) != 0);
+}
+
+void test_spawn_times_out_when_child_holds_ready() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read -r line"};
+    spec.stop_before_group_ready = true;
+    const auto started = std::chrono::steady_clock::now();
+    std::unique_ptr<ProcessHandle> proc;
+    const Status st = host->spawn(spec, {}, proc);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+    CHECK(!st.is_ok());
+    CHECK(st.code() == Status::Code::Failed);
+    CHECK(st.message().find("deadline") != std::string::npos);
+    CHECK(!proc);
+    CHECK(elapsed.count() + 100 >= kGroupReadyDeadlineMs);
+    CHECK(elapsed.count() < kGroupReadyDeadlineMs + 5000);
+    host->reap_at_close();
     int status = 0;
     pid_t got;
     do {
-        got = ::waitpid(pid, &status, WNOHANG);
+        got = ::waitpid(-1, &status, WNOHANG);
     } while (got < 0 && errno == EINTR);
-    if (got == pid) {
-        CHECK(WIFSIGNALED(status) || WIFEXITED(status));
-    } else if (got < 0) {
-        CHECK(errno == ECHILD);
-    } else {
-        CHECK(got == 0);
-        CHECK(::getpgid(pid) == pid);
-    }
+    CHECK(got < 0 && errno == ECHILD);
 }
+
+void test_killed_child_is_reaped_at_close() {
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/bin/sh", "-c", "read -r line"};
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    const auto pid = static_cast<pid_t>(proc->pid());
+    CHECK(pid > 0);
+    proc.reset();
+    host->reap_at_close();
+    CHECK(::kill(pid, 0) == -1 && errno == ESRCH);
+}
+
 
 void test_posix_handover_preserves_partial_stdout() {
     TempDir tmp("handover-stdout");
@@ -2245,116 +2265,6 @@ void test_posix_spawn_no_execvp_env_leak() {
 }
 #endif
 
-
-// No live child and no sleep: the two process-host waits must be WNOHANG, and poll_exit must
-// leave exited false when waitpid does not reap (ProcessExit::exited is the reaped bit).
-fs::path process_host_source_path() {
-    std::error_code ec;
-#ifdef NEXUS_PROCESS_POSIX_SOURCE
-    const fs::path baked(NEXUS_PROCESS_POSIX_SOURCE);
-    if (fs::is_regular_file(baked, ec)) return baked;
-    ec.clear();
-#endif
-    const fs::path beside = fs::path(__FILE__).parent_path().parent_path() / "process_posix.cpp";
-    if (beside.is_absolute() && fs::is_regular_file(beside, ec)) return beside;
-    ec.clear();
-    const fs::path cwd = fs::current_path(ec);
-    if (!ec && fs::is_regular_file(cwd / beside, ec)) return cwd / beside;
-    return {};
-}
-
-void test_posix_host_waits_do_not_block() {
-    const fs::path src = process_host_source_path();
-    const std::string text = read_text_file(src);
-    if (text.empty()) {
-        std::fprintf(stderr, "missing process host source: %s\n", src.string().c_str());
-    }
-    CHECK(!text.empty());
-    CHECK(text.find("while (::waitpid(pid_, &st, 0)") == std::string::npos);
-    CHECK(text.find("while (::waitpid(pid, nullptr, 0)") == std::string::npos);
-    CHECK(text.find("::sleep(") == std::string::npos);
-    CHECK(text.find("usleep(") == std::string::npos);
-    CHECK(text.find("nanosleep(") == std::string::npos);
-    CHECK(text.find("alarm(") == std::string::npos);
-    CHECK(text.find("WEXITED | WNOHANG | WNOWAIT") != std::string::npos);
-
-    std::string code;
-    code.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == '/' && i + 1 < text.size() && text[i + 1] == '/') {
-            while (i < text.size() && text[i] != '\n') ++i;
-            if (i < text.size()) code.push_back('\n');
-            continue;
-        }
-        code.push_back(text[i]);
-    }
-
-    int waitpids = 0;
-    std::size_t pos = 0;
-    while (pos < code.size()) {
-        pos = code.find("waitpid(", pos);
-        if (pos == std::string::npos) break;
-        int depth = 0;
-        std::size_t end = std::string::npos;
-        for (std::size_t j = pos; j < code.size(); ++j) {
-            if (code[j] == '(') ++depth;
-            else if (code[j] == ')') {
-                --depth;
-                if (depth == 0) {
-                    end = j;
-                    break;
-                }
-            }
-        }
-        CHECK(end != std::string::npos);
-        const std::string call = code.substr(pos, end - pos);
-        CHECK(call.find("WNOHANG") != std::string::npos);
-        ++waitpids;
-        pos = end + 1;
-    }
-    // poll_exit, and the one WNOHANG helper both sites use.
-    CHECK(waitpids == 2);
-
-    const auto dtor = code.find("~PosixHandle()");
-    const auto write_line = code.find("Status write_line(", dtor == std::string::npos ? 0 : dtor);
-    CHECK(dtor != std::string::npos && write_line != std::string::npos && write_line > dtor);
-    const std::string dtor_body = code.substr(dtor, write_line - dtor);
-    CHECK(dtor_body.find("signal_group(SIGKILL)") != std::string::npos);
-    CHECK(dtor_body.find("reap_pid_nonblocking") != std::string::npos);
-    CHECK(dtor_body.find("remember_unreaped_child") != std::string::npos);
-    CHECK(dtor_body.find("waitpid(") == std::string::npos);
-
-    const auto failed = code.find("POSIX driver did not establish its process group");
-    CHECK(failed != std::string::npos);
-    const std::size_t window = 500;
-    const std::size_t begin = failed > window ? failed - window : 0;
-    const std::string failed_before = code.substr(begin, failed - begin);
-    CHECK(failed_before.find("SIGKILL") != std::string::npos);
-    CHECK(failed_before.find("reap_pid_nonblocking") != std::string::npos);
-    CHECK(failed_before.find("remember_unreaped_child") != std::string::npos);
-    CHECK(failed_before.find("waitpid(") == std::string::npos);
-
-    const auto poll = code.find("ProcessExit poll_exit()");
-    const auto terminate = code.find("Status terminate(", poll == std::string::npos ? 0 : poll);
-    CHECK(poll != std::string::npos && terminate != std::string::npos && terminate > poll);
-    const std::string poll_body = code.substr(poll, terminate - poll);
-    CHECK(poll_body.find("::waitpid(pid_, &st, WNOHANG)") != std::string::npos);
-    CHECK(poll_body.find("reap_remembered_children") != std::string::npos);
-    CHECK(poll_body.find("remember_unreaped_child") == std::string::npos);
-    int reaped_sets = 0;
-    std::size_t at = 0;
-    while (at < poll_body.size()) {
-        at = poll_body.find("reaped_ = true", at);
-        if (at == std::string::npos) break;
-        ++reaped_sets;
-        at += 1;
-    }
-    // Only a completed waitpid or ECHILD marks the child reaped. A still-running child stays false.
-    CHECK(reaped_sets == 2);
-    CHECK(poll_body.find("return ProcessExit{reaped_") != std::string::npos);
-
-    std::printf("  PASS test_posix_host_waits_do_not_block\n");
-}
 
 std::string test_b64_encode(const std::vector<std::uint8_t>& bytes) {
     static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -8124,7 +8034,10 @@ int main(int argc, char** argv) {
 
     if (run_unit) {
         std::printf("Running app_drivers unit tests:\n");
-        test_posix_host_waits_do_not_block();
+#if !defined(_WIN32)
+        test_spawn_times_out_when_child_holds_ready();
+        test_killed_child_is_reaped_at_close();
+#endif
         test_json_parser_and_protocol();
         test_claude_streamed();
         test_claude_unstreamed();

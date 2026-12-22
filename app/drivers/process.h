@@ -61,12 +61,20 @@ public:
     }
 };
 
+// How long spawn polls for the child's process-group ready byte. Past this, the child is
+// killed and spawn returns a failure the session can see.
+inline constexpr int kGroupReadyDeadlineMs = 2000;
+
 class ProcessHost {
 public:
     virtual ~ProcessHost() = default;
 
     virtual Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                          std::unique_ptr<ProcessHandle>& out) = 0;
+
+    // Reap children a handle destructor SIGKILLed but did not collect. Bounded. Close calls this
+    // after the sessions are gone; the poll path does not.
+    virtual void reap_at_close() {}
     virtual Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) {
         (void)state;
         out.reset();

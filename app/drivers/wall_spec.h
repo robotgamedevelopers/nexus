@@ -46,6 +46,9 @@ struct HarnessLaunchSpec {
     std::vector<std::string> argv;
     std::map<std::string, std::string> env;
     std::string cwd;
+    // Test only. The child calls setpgid and then pauses without writing the ready byte.
+    // Spawn must kill that group and return a failure within kGroupReadyDeadlineMs.
+    bool stop_before_group_ready = false;
 };
 
 struct EagerToolDef {

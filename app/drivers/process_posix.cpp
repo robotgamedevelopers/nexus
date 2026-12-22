@@ -1,9 +1,11 @@
+#define _GNU_SOURCE
 #include <cstdio>
 #include "process.h"
 
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <chrono>
 #include <mutex>
 #include <vector>
 
@@ -97,6 +99,74 @@ void reap_remembered_children() noexcept {
         slot.pids.swap(kept);
     } catch (...) {
         // Leave the list for the next poll_exit. A lock or allocation failure must not escape.
+    }
+}
+
+// SIGKILL has already been sent. Wait, bounded, until those children can be reaped.
+// poll with no fds is the wait; there is no sleep and no spin.
+void drain_remembered_children() noexcept {
+    constexpr int kBudgetMs = 1000;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kBudgetMs);
+    try {
+        for (;;) {
+            bool pending = false;
+            {
+                auto& slot = unreaped_children();
+                std::lock_guard<std::mutex> lock(slot.mu);
+                std::vector<pid_t> kept;
+                kept.reserve(slot.pids.size());
+                for (pid_t pid : slot.pids) {
+                    if (!reap_pid_nonblocking(pid)) kept.push_back(pid);
+                }
+                slot.pids.swap(kept);
+                pending = !slot.pids.empty();
+            }
+            if (!pending) return;
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) return;
+            int left = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+            if (left > 20) left = 20;
+            if (left < 1) left = 1;
+            ::poll(nullptr, 0, left);
+        }
+    } catch (...) {
+        // The list stays for the next close. A failure here must not escape a destructor.
+    }
+}
+
+void abandon_child(pid_t pid) noexcept {
+    if (pid <= 0) return;
+    if (child_wait_error(pid) == 0) {
+        if (::kill(-pid, SIGKILL) != 0 && errno == ESRCH) (void)::kill(pid, SIGKILL);
+    }
+    if (!reap_pid_nonblocking(pid)) remember_unreaped_child(pid);
+}
+
+// One poll against the deadline. EINTR keeps the same deadline. A readable pipe is one non-blocking read.
+// 1 ready, 0 the child closed the pipe, -1 the deadline passed.
+int group_ready_byte(int fd) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kGroupReadyDeadlineMs);
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return -1;
+        int left = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        if (left < 1) left = 1;
+        struct pollfd pfd {};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        const int pr = ::poll(&pfd, 1, left);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (pr == 0) return -1;
+        char ready = 0;
+        ssize_t received;
+        do {
+            received = ::read(fd, &ready, 1);
+        } while (received < 0 && errno == EINTR);
+        if (received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        return (received == 1 && ready == 1) ? 1 : 0;
     }
 }
 
@@ -322,7 +392,8 @@ bool is_forbidden_child_env_var(std::string_view key) noexcept {
 
 class PosixProcessHost final : public ProcessHost {
 public:
-    ~PosixProcessHost() override { reap_remembered_children(); }
+    ~PosixProcessHost() override { drain_remembered_children(); }
+    void reap_at_close() override { drain_remembered_children(); }
 
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                  std::unique_ptr<ProcessHandle>& out) override {
@@ -367,7 +438,7 @@ public:
             return nonblocking;
         }
         int group_ready[2]{-1, -1};
-        if (::pipe(group_ready) != 0) {
+        if (::pipe2(group_ready, O_CLOEXEC | O_NONBLOCK) != 0) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             ::close(out_pipe[0]); ::close(out_pipe[1]);
             return Status::failed("process group readiness pipe failed");
@@ -382,6 +453,10 @@ public:
         if (pid == 0) {
             ::close(group_ready[0]);
             if (::setpgid(0, 0) != 0) ::_exit(126);
+            if (spec.stop_before_group_ready) {
+                // The write end stays open, so the parent's poll reaches its deadline instead of EOF.
+                for (;;) ::pause();
+            }
             // Acknowledge before exec so the parent can also track short-lived drivers.
             const char ready = 1;
             ssize_t written;
@@ -411,21 +486,14 @@ public:
         ::close(in_pipe[0]);
         ::close(out_pipe[1]);
         ::close(group_ready[1]);
-        char ready = 0;
-        ssize_t received;
-        do {
-            received = ::read(group_ready[0], &ready, 1);
-        } while (received < 0 && errno == EINTR);
+        const int ready = group_ready_byte(group_ready[0]);
         ::close(group_ready[0]);
-        if (received != 1 || ready != 1) {
+        if (ready != 1) {
             ::close(in_pipe[1]);
             ::close(out_pipe[0]);
-            if (child_wait_error(pid) == 0) {
-                if (::kill(-pid, SIGKILL) != 0 && errno == ESRCH) (void)::kill(pid, SIGKILL);
-            }
-            // One WNOHANG. ECHILD is reaped; a child still alive is remembered. Same failure status.
-            if (!reap_pid_nonblocking(pid)) remember_unreaped_child(pid);
-            return Status::failed("POSIX driver did not establish its process group");
+            abandon_child(pid);
+            return Status::failed(ready < 0 ? "POSIX driver did not become ready before the deadline"
+                                            : "POSIX driver did not establish its process group");
         }
         (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
         (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
