@@ -1487,19 +1487,15 @@ Status generate_server_guid(std::string& out) {
     return Status{};
 }
 
-// Resolves the effective server id for this open, before anything stamps records with it:
-// the stored id wins (later starts read it back), an explicit non-default EngineConfig id
-// seeds a fresh store, and anything else mints a fresh random id that init_home persists.
-// A store already holding the built-in default is refused: every install that never replaced
-// it shares that id, so opening would keep minting colliding global ids. A non-empty legacy
-// id is kept verbatim; replacing it belongs to the migration that carries the predecessor id.
-// Reads the global_id out of a machine-written driver session record without
-// deserializing it: session records are JSON written by serialize_session with
-// global_id as its first key, and ids contain no escapes. Empty when absent.
 std::string scan_global_id(const store::Bytes& raw) {
     const std::string text(raw.begin(), raw.end());
     const auto key = text.find("\"global_id\"");
     if (key == std::string::npos) return {};
+    // The real key is the record's first: anything earlier that is not the opening
+    // brace is text inside another field, not the session's id.
+    std::size_t before = key;
+    while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t')) --before;
+    if (before == 0 || text[before - 1] != '{') return {};
     const auto quote = text.find('"', key + 11);
     if (quote == std::string::npos) return {};
     const auto close = text.find('"', quote + 1);
@@ -1606,12 +1602,21 @@ Status resolve_server_guid(store::Store& store, const EngineConfig& cfg, std::st
     // failure or kill after that must not leave the next start to mint a different one.
     bus::BusState to_write = existing;
     to_write.server_guid = out;
-    const std::string bytes = bus::encode_meta(to_write);
-    const store::Status st = store.transact([&](store::Transaction& tx) {
-        if (has_meta) return tx.put_if_version("bus.meta", "state", str_to_bytes(bytes),
-                                               meta_rec.version);
-        return tx.put("bus.meta", "state", str_to_bytes(bytes));
-    });
+    // A legacy-only home keeps its single-record format (messages and all) until the
+    // bus's own migration converts it; writing a bus.meta record here would hide them.
+    const store::Status st =
+        has_legacy && !has_meta
+            ? store.transact([&](store::Transaction& tx) {
+                  return tx.put_if_version("bus_state", "primary",
+                                           str_to_bytes(bus::encode_state(to_write)),
+                                           legacy_rec.version);
+              })
+            : store.transact([&](store::Transaction& tx) {
+                  if (has_meta) return tx.put_if_version("bus.meta", "state",
+                                                         str_to_bytes(bus::encode_meta(to_write)),
+                                                         meta_rec.version);
+                  return tx.put("bus.meta", "state", str_to_bytes(bus::encode_meta(to_write)));
+              });
     if (!st.is_ok()) {
         return Status{Code::os, 0, "server guid: could not persist the resolved server id: " + st.message()};
     }
