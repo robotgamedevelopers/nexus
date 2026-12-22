@@ -54,15 +54,41 @@ public:
             error = "Prax gave no window";
             return false;
         }
-        const std::string layer = f.layer_json.empty() ? "{}" : f.layer_json;
+        // The theme, from the layer; a layer that does not resolve is refused by the game, and the last good layer is
+        // drawn with in its place (never the defaults).
+        std::string layer = f.layer_json.empty() ? "{}" : f.layer_json;
         std::string theme;
         if (!f.call_view(kModule, "kit_theme", "[" + layer + "]", theme)) {
-            error = theme;
-            return false;
+            if (last_layer_.empty() || last_layer_ == layer) {
+                error = theme;
+                return false;
+            }
+            layer = last_layer_;
+            if (!f.call_view(kModule, "kit_theme", "[" + layer + "]", theme)) {
+                error = theme;
+                return false;
+            }
         }
+        last_layer_ = layer;
+        // The view; one that fails to run leaves the last good one, with the error, in the game's words.
         std::string view;
-        if (!f.call_view(kModule, "tab_view",
-                         "[" + f.state_json + "," + layer + "," + json_string(f.script_error) + "]", view)) {
+        if (f.call_view(kModule, "tab_view", "[" + f.state_json + "," + layer + "]", view)) {
+            last_view_ = view;
+            if (!f.script_error.empty()) {
+                std::string shown;
+                if (f.call_view(kModule, "with_error", "[" + view + "," + json_string(f.script_error) + "," + layer + "]",
+                                shown)) {
+                    view = shown;
+                }
+            }
+        } else if (!last_view_.empty()) {
+            const std::string why = view;
+            std::string shown;
+            view = f.call_view(kModule, "with_error", "[" + last_view_ + "," + json_string(why) + "," + layer + "]",
+                               shown)
+                ? shown
+                : last_view_;
+        } else {
             error = view;
             return false;
         }
@@ -115,6 +141,8 @@ public:
 
 private:
     std::unique_ptr<PraxWindow> window_;
+    std::string last_layer_;    // the last layer the game's theme resolved
+    std::string last_view_;     // the last tree the game's view returned
     float scale_ = 0.0f;
     float band_h_ = 0.0f;
     bool pressed_ = false;

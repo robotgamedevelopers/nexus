@@ -1,12 +1,14 @@
 """The window's tab strip, for the Prax window (app/window_prax).
 
-The game's half of the window: what the strip shows, in what order, in which words, and every size and colour it is
-drawn with. The engine (app/window_prax/prax_window.cpp) only declares what this returns through Prax's kit, one kit
-call per node, and draws it; it holds no word, colour, size or choice of its own.
+The game's half of the window: what the strip shows, in what order, in which words, and every size, colour and choice it
+is drawn with, down to the kit's control size, the label's wrap and the root's overflow. The engine
+(app/window_prax/prax_window.cpp) only declares what this returns through Prax's kit, one kit call per node; it holds no
+word, colour, size or choice of its own, and refuses a value it does not know.
 
-v1.0.80 is the specification: the strip is src/view.cpp's strip() and its theme is windowTheme() (src/view.cpp). Every
-value comes from the settings layer over theme.star's defaults (resolve_theme), so a change to the layer, or to this
-file or theme.star, is drawn on the next frame with no restart (docs/ui-customization.md).
+v1.0.80 is the specification: the strip is src/view.cpp's strip() and its theme is windowTheme() (src/view.cpp), with
+the values of policy/rules/config.json. Every value comes from the settings layer over the defaults here and in
+theme.star (resolve_theme), so a change to the layer, or to this file or theme.star, is drawn on the next frame with no
+restart (docs/ui-customization.md).
 """
 
 load("scripts/views/theme.star", "resolve_theme")
@@ -19,6 +21,37 @@ load("scripts/views/theme.star", "resolve_theme")
 TAB_ROLE = "mono_num"
 SELECTED_TAB_ROLE = "mono_strong"
 
+# v1.0.80's defaults (policy/rules/config.json and src/window_app.h) for the values the strip and its theme read that
+# theme.star does not carry. A layer's ui_style, transcript_style, ui_colors, ui_fonts and reorder_tabs override them.
+V1_UI_STYLE = {
+    "body_size": 28,
+    "line_pitch": 39.76,
+    "normal_weight": 400,
+    "letter_spacing": 0,
+    "highlight_sdr_pulse": 0.1,
+    "highlight_sdr_flash": 0.19,
+}
+V1_TRANSCRIPT_STYLE = {
+    "highlight_energy": 2.5,
+    "highlight_seconds": 4,
+    "flash_seconds": 0.22,
+    "idle_animations": True,
+    "ink": "#ffffff",
+    "person_ink": "#ffffff",
+    "notice_ink": "#ffffff",
+    "status_ink": "#d8d8d8",
+}
+V1_UI_COLORS = {
+    "control_hover": "#303030",
+    "control_divider": "#373737",
+    "control_muted_ink": "#9e9e9e",
+    "control_faint_ink": "#8c8c8c",
+}
+V1_REORDER_TABS = True
+
+# The family the kit sets text in when a role names none (v1: tests/window and the app, prFontFamilyGeneric(SystemUi)).
+DEFAULT_FAMILY = "system-ui"
+
 # The palette slots of Prax's kit (pr/kit_theme.h PrKitPalette). theme.star's palettes carry more colours than the kit
 # has slots (the cursor's, the credits'); only these go to the kit.
 KIT_PALETTE_SLOTS = [
@@ -27,17 +60,29 @@ KIT_PALETTE_SLOTS = [
     "text1", "text2", "text3", "text4", "textInverse", "hudFill", "hudBorder", "axisX", "axisY", "axisZ", "axisW",
 ]
 
-# The line under a script that failed to compile, over the last good view (the engine's words until now:
-# app/engine/engine.cpp "script error: ... - showing the last good version").
+# What a tab that is not an AI's is called, by kind, unless the layer's tab_labels says otherwise (v1:
+# policy/rules/config.json tab_labels, window.star _titles). The window's dashboard tab is v1's "sprint".
+DEFAULT_TAB_LABELS = {"sprint": "Dashboard"}
+_LABEL_KIND = {"dashboard": "sprint"}
+
+# The line under a script that failed to compile, or whose view failed to run, over the last good view.
 SCRIPT_ERROR_PREFIX = "script error: "
 SCRIPT_ERROR_SUFFIX = " - showing the last good version"
 
 def _theme(layer):
-    """The resolved theme of the settings layer; theme.star's defaults when the layer does not resolve."""
+    """The resolved theme of the settings layer. A layer that does not resolve fails the call, and the window keeps
+    the last good layer it drew with."""
     resolved = resolve_theme(layer if type(layer) == "dict" else {})
     if not resolved["ok"]:
-        resolved = resolve_theme({})
+        fail("the settings layer does not resolve: " + resolved["error"])
     return resolved["theme"]
+
+def _section(layer, name, defaults):
+    out = dict(defaults)
+    value = layer.get(name) if type(layer) == "dict" else None
+    if type(value) == "dict":
+        out.update(value)
+    return out
 
 def _hex_byte(n):
     digits = "0123456789abcdef"
@@ -45,7 +90,7 @@ def _hex_byte(n):
     return digits[n // 16] + digits[n % 16]
 
 def _with_opacity(color, opacity):
-    """#rrggbb at `opacity` as #rrggbbaa, as v1's faded() and highlight() give a colour its alpha."""
+    """#rrggbb at `opacity` as #rrggbbaa, as v1's faded() gives a colour its alpha."""
     if len(color) == 9:
         color = color[:7]
     return color + _hex_byte(opacity * 255 + 0.5)
@@ -54,39 +99,63 @@ def kit_theme(layer = {}):
     """The kit's theme, as v1's windowTheme makes it from the settings: its palette slots and its text roles."""
     theme = _theme(layer)
     tabs = theme["tab_style"]
-    type_scale = theme["typography"]
-    colors = theme["ui_colors"]
+    ui = _section(layer, "ui_style", V1_UI_STYLE)
+    colors = _section(layer, "ui_colors", V1_UI_COLORS)
+    colors.update(theme["ui_colors"])
+    transcript = _section(layer, "transcript_style", V1_TRANSCRIPT_STYLE)
+    prompt = theme.get("prompt_style", {})
+    card = theme.get("message_card", {})
+    fonts = _section(layer, "ui_fonts", {"ui": "", "mono": ""})
     palette = {}
     for slot in KIT_PALETTE_SLOTS:
         value = theme["palette"].get(slot)
         if value != None:
             palette[slot] = value
+
+    # The named surface settings first (v1: src/view.cpp windowTheme, in its order).
     palette["bg0"] = colors.get("background", palette.get("bg0"))
     palette["bg1"] = _with_opacity(tabs["fill"], tabs.get("opacity", 1.0))
-    if "control_hover" in colors:
-        palette["bg2"] = colors["control_hover"]
-    if "control_divider" in colors:
-        palette["line2"] = colors["control_divider"]
+    palette["bg2"] = colors["control_hover"]
+    palette["line2"] = colors["control_divider"]
+    palette["axisX"] = transcript["ink"]
+    palette["axisW"] = transcript["person_ink"]
+    palette["axisY"] = transcript["notice_ink"]
+    palette["axisZ"] = transcript["status_ink"]
+    if "ink" in card:
+        palette["textInverse"] = card["ink"]
     palette["text1"] = colors.get("control_ink", palette.get("text1"))
-    size = type_scale["body_size"]
-    pitch = type_scale["line_pitch"]
-    normal = type_scale.get("normal_weight", 400)
-    return {
+    palette["text3"] = colors["control_muted_ink"]
+    palette["text4"] = colors["control_faint_ink"]
+    if "ink" in prompt:
+        palette["text2"] = prompt["ink"]
+
+    # The person's own palette overrides last, as v1 applies them (src/view.cpp windowTheme, overrideColor).
+    for slot, value in theme.get("ui_palette", {}).items():
+        if slot in KIT_PALETTE_SLOTS:
+            palette[slot] = value
+
+    size = ui["body_size"]
+    pitch = ui["line_pitch"]
+
+    def role(weight, mono = False):
+        return {"size": size, "line_height": pitch, "weight": weight, "mono": mono,
+                "letter_spacing": ui["letter_spacing"]}
+
+    out = {
         "variant": "light" if theme["theme_mode"] == "light" else "dark",
         "palette": palette,
         "types": {
-            "body": {"size": size, "line_height": pitch, "weight": normal},
-            TAB_ROLE: {"size": size, "line_height": pitch, "weight": tabs["weight"], "mono": False},
-            SELECTED_TAB_ROLE: {"size": size, "line_height": pitch, "weight": tabs["selected_weight"], "mono": False},
+            "body": role(ui["normal_weight"]),
+            TAB_ROLE: role(tabs["weight"]),
+            SELECTED_TAB_ROLE: role(tabs["selected_weight"]),
         },
+        "default_family": DEFAULT_FAMILY,
     }
-
-# What a tab that is not an AI's is called, by kind, unless the layer's tab_labels says otherwise (v1:
-# policy/rules/config.json tab_labels, window.star _titles).
-DEFAULT_TAB_LABELS = {"sprint": "Dashboard"}
-
-# The window's tab kinds as v1's labels know them: the dashboard tab is v1's "sprint".
-_LABEL_KIND = {"dashboard": "sprint"}
+    if fonts["ui"]:
+        out["ui_family"] = fonts["ui"]
+    if fonts["mono"]:
+        out["mono_family"] = fonts["mono"]
+    return out
 
 def tab_title(tab, layer = {}):
     """A tab's text: an AI's name alone with its first letter capital, whatever its sessions; another tab's label
@@ -101,6 +170,8 @@ def tab_title(tab, layer = {}):
     return labels.get(kind, tab.get("title", ""))
 
 def _tab(tab, index, selected, tabs, layer):
+    ui = _section(layer, "ui_style", V1_UI_STYLE)
+    transcript = _section(layer, "transcript_style", V1_TRANSCRIPT_STYLE)
     result = {
         "id": tab["id"],
         "selected": selected,
@@ -110,44 +181,82 @@ def _tab(tab, index, selected, tabs, layer):
         "label": {
             "text": tab_title(tab, layer),
             "role": SELECTED_TAB_ROLE if selected else TAB_ROLE,
+            "tone": "primary",
+            "wrap": "auto",
+            "preserve": True,
             "ink": tabs["selected_ink"] if selected else tabs["ink"],
         },
     }
+    if tabs.get("reserve_width", True):
+        # As wide as the title in either weight, so a tab does not move when it is selected (src/view.cpp tabAdvance).
+        result["reserve"] = [TAB_ROLE, SELECTED_TAB_ROLE]
     if selected:
-        # The selected tab is a filled, rounded pill with no accent rule under it (src/view.cpp strip).
-        result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])
+        # The selected tab is a filled, rounded pill with no accent rule under it; it breathes, and flashes when chosen
+        # (src/view.cpp strip and highlight, the SDR branch), unless idle animations are off.
         result["radius"] = tabs["selected_radius"]
         result["bottom_rule"] = False
+        energy = transcript["highlight_energy"] if transcript["idle_animations"] else 0
+        if energy:
+            result["pulse"] = {
+                "color": tabs["selected_fill"],
+                "opacity": tabs["selected_opacity"],
+                "energy": energy,
+                "pulse": ui["highlight_sdr_pulse"],
+                "flash": ui["highlight_sdr_flash"],
+                "period": transcript["highlight_seconds"],
+                "flash_seconds": transcript["flash_seconds"],
+            }
+        else:
+            result["background"] = _with_opacity(tabs["selected_fill"], tabs["selected_opacity"])
     return result
 
-def tab_view(state, layer = {}, error = ""):
+def tab_view(state, layer = {}):
     """The window's header: its tabs (`state`, the window's own: {"tabs": [{"id", "kind", "ai", "title"}],
-    "selected": id}) in the strip's order.
-
-    `error` is a script that did not compile: the last good view is drawn with one line saying so.
-    """
+    "selected": id}) in the strip's order."""
     theme = _theme(layer)
     tabs = theme["tab_style"]
     selected = state.get("selected", "")
     shown = state.get("tabs", [])
+    reorder = layer.get("reorder_tabs", V1_REORDER_TABS) if type(layer) == "dict" else V1_REORDER_TABS
     strip = {
         "kind": "tab_strip",
         "key": "ai_tabs",
+        "size": "lg",
+        "direction": "row",
+        "flex": "fixed",
+        "reorderable": reorder == True,
         "height": tabs["height"] + theme["strip_border_height"],
         "grow": True,
         "tabs": [_tab(tab, i, tab["id"] == selected, tabs, layer) for i, tab in enumerate(shown)],
     }
-    children = [{"kind": "row", "key": "header", "children": [strip]}]
-    if error:
-        first = error.split("\n")[0]
-        children.append({
-            "kind": "label",
-            "key": "script_error",
-            "text": SCRIPT_ERROR_PREFIX + first + SCRIPT_ERROR_SUFFIX,
-            "role": "body",
-            "ink": theme["palette"]["danger"],
-        })
-    return {"kind": "panel", "key": "window", "background": "app", "children": children}
+    return {
+        "kind": "panel",
+        "key": "window",
+        "background": "app",
+        "overflow": "clip",
+        "width_percent": 100,
+        "height_percent": 100,
+        "children": [{"kind": "row", "key": "header", "children": [strip]}],
+    }
+
+def with_error(view, error, layer = {}):
+    """`view`, the last good one, with one line naming a script that failed to compile or to run."""
+    palette = resolve_theme(layer if type(layer) == "dict" else {})
+    if not palette["ok"]:
+        palette = resolve_theme({})
+    first = error.split("\n")[0]
+    out = dict(view)
+    out["children"] = list(view.get("children", [])) + [{
+        "kind": "label",
+        "key": "script_error",
+        "text": SCRIPT_ERROR_PREFIX + first + SCRIPT_ERROR_SUFFIX,
+        "role": "body",
+        "tone": "primary",
+        "wrap": "auto",
+        "preserve": True,
+        "ink": palette["theme"]["palette"]["danger"],
+    }]
+    return out
 
 def test_tab_view_selects_and_orders():
     view = tab_view({"tabs": [{"id": "2", "kind": "ai", "ai": "ada"}, {"id": "3", "kind": "ai", "ai": "bo"},
@@ -157,7 +266,12 @@ def test_tab_view_selects_and_orders():
         fail("tabs out of order")
     if strip["tabs"][0]["selected"] or not strip["tabs"][1]["selected"]:
         fail("wrong tab selected")
-    if "background" in strip["tabs"][0] or "background" not in strip["tabs"][1]:
+    if "pulse" in strip["tabs"][0] or "pulse" not in strip["tabs"][1]:
         fail("only the selected tab is filled")
     if [t["label"]["text"] for t in strip["tabs"]] != ["Ada", "Bo", "Dashboard"]:
         fail("titles are not v1's")
+
+def test_palette_overrides_come_last():
+    theme = kit_theme({"ui_palette": {"bg1": "#123456"}})
+    if theme["palette"]["bg1"] != "#123456":
+        fail("a person's ui_palette is overwritten by the surface settings")

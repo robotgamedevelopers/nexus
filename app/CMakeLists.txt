@@ -144,12 +144,21 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(starlark)
     # The Prax window (row 4.3): v1's window carried into v2, over Prax at v1's pin (app/window_prax/CMakeLists.txt).
     # Prax builds with Clang only (its headers use Clang's builtins, such as __is_trivially_destructible, which GCC 15
-    # does not have), as v1's window always did: built with Clang and AppleClang, and left out of a GCC build.
-    option(NEXUS_WINDOW_PRAX "Build the Prax window layer (app/window_prax), which fetches Prax" ON)
-    if(NEXUS_WINDOW_PRAX AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # does not have), as v1's window always did. On by default with Clang and AppleClang, off by default with GCC; asked
+    # for with GCC, the configure stops. CI says which on every leg (-DNEXUS_PRAX_WINDOW=ON or OFF, v2-unified.yml).
+    set(prax_window_default OFF)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(prax_window_default ON)
+    endif()
+    option(NEXUS_PRAX_WINDOW "Build the Prax window layer (app/window_prax), which fetches Prax" ${prax_window_default})
+    if(NEXUS_PRAX_WINDOW AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "NEXUS_PRAX_WINDOW is ON with ${CMAKE_CXX_COMPILER_ID}: Prax builds with Clang only "
+            "(configure with -DNEXUS_PRAX_WINDOW=OFF, or with clang)")
+    endif()
+    if(NEXUS_PRAX_WINDOW)
         add_subdirectory(window_prax)
-    elseif(NEXUS_WINDOW_PRAX)
-        message(STATUS "nexus: the Prax window layer (app/window_prax) is left out: Prax builds with Clang only")
+    else()
+        message(STATUS "nexus: the Prax window layer (app/window_prax) is off (NEXUS_PRAX_WINDOW=OFF)")
     endif()
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
@@ -253,6 +262,12 @@ if(NEXUS_UNIFIED_ENGINE)
     if(TARGET nexus_app_window_prax)
         target_link_libraries(application PRIVATE nexus_app_window_prax)
         target_compile_definitions(application PRIVATE NEXUS_WINDOW_PRAX=1)
+        # The window child's module holds the Prax painter: a module built without it fails this by name.
+        add_test(NAME app_window_prax_in_application
+            COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DARCHIVE=$<TARGET_FILE:application>
+                    "-DSYMBOLS=make_prax_painter" -DDEFINED_SYMBOLS=ON
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/window_prax/cmake/calls_prax_check.cmake)
+        set_tests_properties(app_window_prax_in_application PROPERTIES LABELS "unit;check" TIMEOUT 30)
     endif()
     set_target_properties(application PROPERTIES
         PREFIX ""
@@ -503,6 +518,15 @@ if(NEXUS_UNIFIED_ENGINE)
             set_tests_properties(${target} PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
         endforeach()
         unset(target)
+        # The window child's header drawn by the Prax window, and a click on it (row 4.3, part 2).
+        if(TARGET nexus_app_window_prax)
+            add_executable(app_engine_desktop_prax_window_test tests/engine_desktop_prax_window_test.cpp)
+            target_link_libraries(app_engine_desktop_prax_window_test PRIVATE nexus_app_engine nexus_app_window_prax)
+            target_compile_options(app_engine_desktop_prax_window_test PRIVATE ${app_warnings})
+            add_test(NAME app_engine_desktop_prax_window_test COMMAND app_engine_desktop_prax_window_test
+                     "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(app_engine_desktop_prax_window_test PROPERTIES LABELS "e2e;functional" TIMEOUT 60)
+        endif()
         if(UNIX)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
             add_executable(app_engine_desktop_dual_provider_test tests/engine_desktop_dual_provider_test.cpp)

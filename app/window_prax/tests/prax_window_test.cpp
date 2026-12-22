@@ -1,7 +1,8 @@
 // The Prax window draws the tab strip the game describes from the window's state, headless, and a change to the game's
-// Starlark or to the settings layer is drawn on the next frame with no restart; a script that fails to compile leaves
-// the last good view drawn, with the error shown. As the window engine's painter it draws the header band over a frame
-// and takes a click on a tab (roadmap row 4.3, parts 1 and 2; docs/ui-customization.md).
+// Starlark or to the settings layer is drawn on the next frame with no restart; a script that fails to compile or to
+// run leaves the last good view drawn, with the error shown; the engine refuses a tree or theme it cannot draw as the
+// game wrote it; as the window engine's painter it draws the header band over a frame, takes a click on a tab, and keeps
+// the last good layer and view (roadmap row 4.3, parts 1 and 2; docs/ui-customization.md).
 //
 // Unit test: no clock, no socket, no network; it works in its own directory (a copy of the two scripts it drives).
 #include "prax_painter.h"
@@ -84,21 +85,24 @@ struct Game {
     nexus::starlark::StarlarkHost host{capabilities};
     std::string root;
 
-    std::string call(const char* fn, const std::string& args) {
-        const auto result = host.call("scripts/views/window_tabs.star", fn, args);
+    nexus::starlark::CallResult call(const char* fn, const std::string& args) {
+        return host.call("scripts/views/window_tabs.star", fn, args);
+    }
+    std::string must(const char* fn, const std::string& args) {
+        const auto result = call(fn, args);
         check(result.ok, std::string("window_tabs.star ") + fn + ": " + result.error);
         return result.result_json;
     }
 };
 
-// One frame of the game's view of `state` over the settings `layer`, with the script error `error` if there is one.
-bool draw(Game& game, PraxWindow& window, const std::string& state, const std::string& layer,
-          const std::string& error_json, Pixels& pixels) {
+// One frame of the game's view of `state` over the settings `layer`, at `time` seconds.
+bool draw(Game& game, PraxWindow& window, const std::string& state, const std::string& layer, double time,
+          Pixels& pixels, std::string* view_out = nullptr) {
     std::string error;
-    const std::string theme = game.call("kit_theme", "[" + layer + "]");
-    check(window.set_theme(theme, error), "the game's kit theme is taken: " + error);
-    const std::string view = game.call("tab_view", "[" + state + "," + layer + "," + error_json + "]");
-    if (!window.frame(view, 1.0, 640.0f, 200.0f, error)) {
+    check(window.set_theme(game.must("kit_theme", "[" + layer + "]"), error), "the game's kit theme is taken: " + error);
+    const std::string view = game.must("tab_view", "[" + state + "," + layer + "]");
+    if (view_out != nullptr) *view_out = view;
+    if (!window.frame(view, time, 640.0f, 200.0f, error)) {
         check(false, "frame: " + error);
         return false;
     }
@@ -122,15 +126,25 @@ std::string json_string(const std::string& s) {
     return out + "\"";
 }
 
+// A tree the engine must refuse, and why it says it did.
+void refused(PraxWindow& window, const std::string& tree, const std::string& why_has, const std::string& what) {
+    std::string error;
+    check(!window.frame(tree, 9.0, 640.0f, 200.0f, error) && error.find(why_has) != std::string::npos,
+          "the engine refuses " + what + " (said: " + error + ")");
+}
+
 }  // namespace
 
 int main() {
     constexpr float kRatio = 2.0f;
 
-    // The window's own state, as the engine gives it (app/engine/window_band.cpp): its tabs in the strip's order.
-    const std::string state =
-        R"({"tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"},{"id":"3","kind":"ai","ai":"bo","title":"bo"}],)"
-        R"("selected":"3"})";
+    // The window's own state, as the engine gives it (app/engine/window_band.cpp in part 2): its tabs in the strip's
+    // order and the selected one. Facts that are synced, the game reads itself (sync_facts).
+    const std::string tabs =
+        R"("tabs":[{"id":"2","kind":"ai","ai":"ada","title":"ada"},{"id":"3","kind":"ai","ai":"bo","title":"bo"}])";
+    const std::string state = "{" + tabs + R"(,"selected":"3"})";
+    const std::string state_first = "{" + tabs + R"(,"selected":"2"})";
+    const std::string state_none = "{" + tabs + R"(,"selected":"99"})";
 
     // The game, copied into this test's own directory so that it can be edited as a person would edit it.
     const fs::path game_dir = fs::current_path() / "game";
@@ -148,57 +162,107 @@ int main() {
     PraxWindow window(kRatio);
     check(window.ready(), "Prax gives a font system, shaper, tree, UI context, kit and CPU renderer");
     if (!window.ready()) return 1;
+    std::string error;
+    check(!window.frame(R"({"kind":"panel"})", 0.5, 640.0f, 200.0f, error) && !error.empty(),
+          "no frame is drawn before the game's theme");
 
     // 1. The tab strip as the game describes it: v1's strip, one tab per AI, the selected one filled.
     Pixels pixels;
-    if (!draw(game, window, state, "{}", "\"\"", pixels)) return 1;
+    if (!draw(game, window, state, "{}", 1.0, pixels)) return 1;
     const auto strip = window.box("ai_tabs");
-    const auto ada = window.box("tab:2");
-    const auto bo = window.box("tab:3");
+    auto ada = window.box("tab:2");
+    auto bo = window.box("tab:3");
     const auto ada_label = window.box("tab:2:label");
     const auto bo_label = window.box("tab:3:label");
     check(strip && ada && bo && ada_label && bo_label, "the strip, both tabs and their labels are laid out");
     if (!(strip && ada && bo && ada_label && bo_label)) return 1;
-    // The strip is placed at tab_style.height plus strip_border_height, as v1 places it (src/view.cpp strip); the
-    // kit draws its rule under that. Its height follows the setting (part 2 below).
-    const float strip_h = strip->h;
-    check(strip_h >= 53.0f, "the strip is at least tab_style.height plus the strip's border: " + std::to_string(strip_h));
-    check(ada->x < bo->x, "the tabs keep the roster's order");
+    // v1 places the strip at tab_style.height plus strip_border_height, 52 + 1 (src/view.cpp strip), and the kit draws
+    // its 1 px rule under that box, which is content-box sized (Prax kit_choice.cpp StripBox): 54 laid out, as in v1,
+    // which makes the same kit call at the same pin.
+    check(strip->h == 54.0f, "the strip is v1's 52 + 1 placed, plus the kit's 1 px rule: " + std::to_string(strip->h));
+    check(ada->x < bo->x, "the tabs keep the state's order");
     check(ada_label->text == "Ada" && bo_label->text == "Bo", "a tab's text is the AI's name, capitalised as v1's");
     check(ada_label->w > 0.0f && bo_label->w > 0.0f, "the labels were shaped with a font");
     check(pixels.width_px == 1280 && pixels.height_px == 400, "the frame is its size times the pixel ratio");
-    // The selected tab: tab_style.selected_fill #86c5ff at selected_opacity 0.5 over the strip's black.
-    const Rgb selected_fill{67, 99, 128};
-    check(count_near(pixels, *bo, kRatio, selected_fill, 14) * 4 > area(*bo, kRatio),
-          "the selected tab is filled with selected_fill at selected_opacity");
-    check(count_near(pixels, *ada, kRatio, selected_fill, 14) == 0, "an unselected tab is not filled");
-    // Ink: the selected title white (selected_ink), the other #999999 (ink), so nothing white in it.
-    check(count_near(pixels, *bo_label, kRatio, Rgb{255, 255, 255}, 30) > 0, "the selected title is drawn white");
-    check(count_near(pixels, *ada_label, kRatio, Rgb{0x99, 0x99, 0x99}, 30) > 0, "the other title is drawn #999999");
-    check(count_near(pixels, *ada_label, kRatio, Rgb{255, 255, 255}, 30) == 0, "the other title is not white");
+    // At the moment of choosing, the selected pill flashes above its resting fill (v1: highlight, flash_seconds).
+    const Rgb resting{67, 99, 128};   // tab_style.selected_fill #86c5ff at selected_opacity 0.5 over the strip's black
+    check(count_near(pixels, *bo, kRatio, resting, 10) * 4 < area(*bo, kRatio),
+          "at the moment of choosing the pill is brighter than its resting fill");
+
+    // At rest (flash spent, the pulse's sine at zero: t = 8 s on a 4 s period), it is the resting fill.
+    if (!draw(game, window, state, "{}", 8.0, pixels)) return 1;
+    bo = window.box("tab:3");
+    ada = window.box("tab:2");
+    check(bo && count_near(pixels, *bo, kRatio, resting, 14) * 4 > area(*bo, kRatio),
+          "at rest the selected tab is filled with selected_fill at selected_opacity");
+    check(ada && count_near(pixels, *ada, kRatio, resting, 14) == 0, "an unselected tab is not filled");
+    const auto bo_label_rest = window.box("tab:3:label");
+    const auto ada_label_rest = window.box("tab:2:label");
+    check(bo_label_rest && count_near(pixels, *bo_label_rest, kRatio, Rgb{255, 255, 255}, 30) > 0,
+          "the selected title is drawn white");
+    check(ada_label_rest && count_near(pixels, *ada_label_rest, kRatio, Rgb{0x99, 0x99, 0x99}, 30) > 0,
+          "the other title is drawn #999999");
+    check(ada_label_rest && count_near(pixels, *ada_label_rest, kRatio, Rgb{255, 255, 255}, 30) == 0,
+          "the other title is not white");
+
+    // reserve_width: a tab is as wide as its title in either weight, so selecting another moves nothing.
+    const float bo_w = bo ? bo->w : 0.0f;
+    const float ada_x = ada ? ada->x : 0.0f;
+    if (!draw(game, window, state_first, "{}", 9.0, pixels)) return 1;
+    const auto bo_after = window.box("tab:3");
+    const auto ada_after = window.box("tab:2");
+    check(bo_after && bo_after->w == bo_w && ada_after && ada_after->x == ada_x,
+          "tabs keep their widths and places when the selection moves (reserve_width)");
+
+    // The kit's selection follows the tree: a tree that selects no tab it holds leaves no tab chosen, and no accent
+    // rule is drawn (Prax keeps its own choice otherwise).
+    if (!draw(game, window, state_none, "{}", 10.0, pixels)) return 1;
+    const Rgb accent{0x86, 0xc5, 0xff};
+    const auto none_strip = window.box("ai_tabs");
+    check(none_strip && count_near(pixels, *none_strip, kRatio, accent, 6) == 0,
+          "with no tab of the tree selected, no tab is drawn chosen");
+    check(!window.chosen_tab("ai_tabs").has_value(), "and the kit reports no choice of its own");
 
     // 2. A setting changed in the layer (config, no code): drawn on the next frame.
-    const std::string green = R"({"tab_style":{"selected_fill":"#00ff00","selected_opacity":1.0,"height":60}})";
-    if (!draw(game, window, state, green, "\"\"", pixels)) return 1;
-    const auto taller = window.box("ai_tabs");
-    check(taller && taller->h == strip_h + 8.0f, "a layer's tab_style.height (52 to 60) is drawn on the next frame");
+    const std::string green =
+        R"({"tab_style":{"selected_fill":"#00ff00","selected_opacity":1.0,"height":60},)"
+        R"("transcript_style":{"idle_animations":false}})";
+    if (!draw(game, window, state, green, 11.0, pixels)) return 1;
     const auto bo_green = window.box("tab:3");
     check(bo_green && count_near(pixels, *bo_green, kRatio, Rgb{0, 255, 0}, 8) * 4 > area(*bo_green, kRatio),
           "a layer's tab_style.selected_fill is drawn on the next frame");
+    const auto taller = window.box("ai_tabs");
+    check(taller && taller->h == 62.0f, "a layer's tab_style.height (52 to 60) is drawn on the next frame");
+    // The person's palette overrides come last, over the strip's own fill (v1: windowTheme).
+    const auto palette_first = game.must("kit_theme", R"([{"ui_palette":{"bg1":"#123456"}}])");
+    check(palette_first.find("\"bg1\":\"#123456\"") != std::string::npos,
+          "a person's ui_palette slot wins over the surface settings: " + palette_first);
+    // A layer that does not resolve fails the call: the window keeps drawing with the last good one.
+    const auto bad_layer = game.call("kit_theme", R"([{"tab_style":{"tab_height":500,"height":52}}])");
+    check(!bad_layer.ok && bad_layer.error.find("does not resolve") != std::string::npos,
+          "a broken settings layer is refused, not replaced by the defaults: " + bad_layer.error);
 
     // 3. The game's Starlark edited while it runs: the next frame shows it, with no restart.
     const fs::path tabs_file = game_dir / "scripts" / "views" / "window_tabs.star";
     std::string source = read_file(tabs_file);
     const std::string title = "        return name[:1].upper() + name[1:]\n";
+    const std::string upper = "        return name.upper()\n";
     const auto at = source.find(title);
     check(at != std::string::npos, "window_tabs.star has tab_title's return");
     if (at == std::string::npos) return 1;
-    source.replace(at, title.size(), "        return name.upper()\n");
+    source.replace(at, title.size(), upper);
+    // The script's own test (run as it compiles) is edited with it, as its author would.
+    const std::string expected = R"(["Ada", "Bo", "Dashboard"])";
+    const auto expected_at = source.find(expected);
+    check(expected_at != std::string::npos, "window_tabs.star's own test names v1's titles");
+    if (expected_at == std::string::npos) return 1;
+    source.replace(expected_at, expected.size(), R"(["ADA", "BO", "Dashboard"])");
     write_file(tabs_file, source);
     bool changed = false;
     const auto edited = game.host.reload_game_tree_if_changed(game.root, &changed);
     check(edited.ok && changed, "the edited script is compiled in: " + edited.error);
-    if (!draw(game, window, state, "{}", "\"\"", pixels)) return 1;
+    std::string last_good;
+    if (!draw(game, window, state, "{}", 12.0, pixels, &last_good)) return 1;
     const auto edited_label = window.box("tab:3:label");
     check(edited_label && edited_label->text == "BO", "the edited tab_title is drawn on the next frame");
 
@@ -206,7 +270,8 @@ int main() {
     write_file(tabs_file, source + "\ndef broken(:\n");
     const auto broken = game.host.reload_game_tree_if_changed(game.root, &changed);
     check(!broken.ok && !changed && !broken.error.empty(), "a script that does not compile is refused");
-    if (!draw(game, window, state, "{}", json_string(broken.error), pixels)) return 1;
+    const std::string shown = game.must("with_error", "[" + last_good + "," + json_string(broken.error) + ",{}]");
+    check(window.frame(shown, 13.0, 640.0f, 200.0f, error), "the last good view with the error is drawn: " + error);
     const auto kept = window.box("tab:3:label");
     const auto banner = window.box("script_error");
     check(kept && kept->text == "BO", "the last good view is still drawn");
@@ -216,18 +281,40 @@ int main() {
           "the error is shown over the last good view");
     check(banner && banner->w > 0.0f, "the error line is laid out");
 
-    // 5. As the window engine's painter: the header band drawn over a frame, the rest of the frame left as it was, and
-    // a click on a tab chooses it.
+    // 5. An edit that compiles (its own test passes) and fails when the view runs on a tab the test does not hold:
+    // the call fails, and the last good view is drawn with its error.
+    const auto upper_at = source.find(upper);
+    check(upper_at != std::string::npos, "the edited return is there");
+    if (upper_at == std::string::npos) return 1;
+    source.replace(upper_at, upper.size(),
+                   "        return name.upper() + (1 if tab.get(\"title\") == \"crash\" else \"\")\n");
+    write_file(tabs_file, source);
+    const auto runs = game.host.reload_game_tree_if_changed(game.root, &changed);
+    check(runs.ok && changed, "the edit that fails only when it runs compiles: " + runs.error);
+    const auto failed =
+        game.call("tab_view", R"([{"tabs":[{"id":"4","kind":"ai","ai":"cy","title":"crash"}],"selected":"4"},{}])");
+    check(!failed.ok && !failed.error.empty(), "the view fails when it runs");
+    const std::string runtime = game.must("with_error", "[" + last_good + "," + json_string(failed.error) + ",{}]");
+    check(window.frame(runtime, 14.0, 640.0f, 200.0f, error), "the last good view with the runtime error is drawn");
+    const auto runtime_banner = window.box("script_error");
+    check(runtime_banner && runtime_banner->text.rfind("script error: ", 0) == 0 && window.box("tab:3:label"),
+          "a view that fails to run leaves the last good view, with its error");
+
+    // 6. As the window engine's painter (part 2): the header band drawn over a frame, the rest of the frame left as it
+    // was, a click on a tab chooses it, and a broken layer or view leaves the last good one drawn.
     {
         auto painter = nexus::app::window_prax::make_prax_painter();
         constexpr std::uint32_t kW = 1280, kH = 400, kBand = 110;   // 640 x 200 logical, a 55 px header, at 2x
         std::vector<std::uint8_t> frame(static_cast<std::size_t>(kW) * kH * 4u);
-        for (std::size_t i = 0; i < frame.size(); i += 4) {
-            frame[i] = 255;
-            frame[i + 1] = 0;
-            frame[i + 2] = 255;
-            frame[i + 3] = 255;
-        }
+        const auto fill_magenta = [&frame] {
+            for (std::size_t i = 0; i < frame.size(); i += 4) {
+                frame[i] = 255;
+                frame[i + 1] = 0;
+                frame[i + 2] = 255;
+                frame[i + 3] = 255;
+            }
+        };
+        fill_magenta();
         nexus::app::engine::WindowPaint paint;
         paint.call_view = [&game](const std::string& module, const std::string& fn, const std::string& args,
                                   std::string& out) {
@@ -237,7 +324,7 @@ int main() {
         };
         paint.state_json = state;
         paint.layer_json = "{}";
-        paint.time_s = 1.0;
+        paint.time_s = 8.0;
         paint.width_px = kW;
         paint.height_px = kH;
         paint.band_px = kBand;
@@ -251,10 +338,11 @@ int main() {
         check(count_near(painted, band_box, kRatio, Rgb{255, 0, 255}, 0) == 0, "the band is all the painter's");
         check(count_near(painted, below_box, kRatio, Rgb{255, 0, 255}, 0) == area(below_box, kRatio),
               "the frame below the band is left as it was");
-        check(count_near(painted, band_box, kRatio, selected_fill, 14) > 0, "the band holds the selected tab's fill");
+        // The pill as it flashes when first drawn: selected_fill at 0.5 * (1 + 2.5 * 0.19) at t = 8 s.
+        check(count_near(painted, band_box, kRatio, Rgb{99, 145, 188}, 8) > 0, "the band holds the selected pill");
 
         // Where the first tab is, as the same game lays it out now.
-        if (!draw(game, window, state, "{}", "\"\"", pixels)) return 1;
+        if (!draw(game, window, state, "{}", 8.0, pixels)) return 1;
         const auto first = window.box("tab:2");
         check(first.has_value(), "the first tab is laid out");
         if (!first) return 1;
@@ -263,21 +351,70 @@ int main() {
         std::optional<std::string> chosen;
         std::optional<std::string> on_down;
         using Kind = nexus::app::engine::WindowPointer::Kind;
-        check(painter->pointer({Kind::Down, cx, cy}, 1.1, on_down), "the painter takes a press in the band");
-        check(painter->pointer({Kind::Up, cx, cy}, 1.2, chosen), "and its release");
+        check(painter->pointer({Kind::Down, cx, cy}, 8.1, on_down), "the painter takes a press in the band");
+        check(painter->pointer({Kind::Up, cx, cy}, 8.2, chosen), "and its release");
         const auto got = chosen ? chosen : on_down;
         check(got && *got == "2", "a click on the first tab chooses it: " + got.value_or("(none)"));
         std::optional<std::string> none;
-        check(!painter->pointer({Kind::Down, 10.0f, 150.0f}, 1.3, none) && !none,
+        check(!painter->pointer({Kind::Down, 10.0f, 150.0f}, 8.3, none) && !none,
               "a press below the band is not the painter's");
+
+        // A layer that does not resolve: the painter draws with the last good layer, not the defaults.
+        fill_magenta();
+        paint.layer_json = R"({"tab_style":{"selected_fill":"#00ff00","selected_opacity":1.0},)"
+                           R"("transcript_style":{"idle_animations":false}})";
+        check(painter->paint(paint, paint_error), "a good green layer is drawn: " + paint_error);
+        fill_magenta();
+        paint.layer_json = R"({"tab_style":{"tab_height":500,"height":52}})";
+        check(painter->paint(paint, paint_error), "a broken layer still draws: " + paint_error);
+        Pixels kept_green{kW, kH, frame};
+        check(count_near(kept_green, band_box, kRatio, Rgb{0, 255, 0}, 8) > 0,
+              "with a broken layer the last good (green) layer is drawn");
+
+        // A view that fails to run: the last good view stays, with the error line.
+        fill_magenta();
+        paint.layer_json = "{}";
+        paint.state_json = R"({"tabs":[{"id":"4","kind":"ai","ai":"cy","title":"crash"}],"selected":"4"})";
+        check(painter->paint(paint, paint_error), "a failing view still draws: " + paint_error);
+        Pixels kept_view{kW, kH, frame};
+        check(count_near(kept_view, band_box, kRatio, Rgb{255, 0, 255}, 0) == 0, "the last good view fills the band");
     }
 
-    // 6. A theme the kit cannot take is refused, and the one in force stays.
-    std::string error;
-    check(!window.set_theme(R"({"palette":{"notASlot":"#ffffff"}})", error) && !error.empty(),
+    // 7. The engine trusts nothing in the game's tree or theme.
+    refused(window, R"({"kind":"panel","children":[{"kind":"sparkle"}]})", "kind", "a kind it does not draw");
+    refused(window, R"({"kind":"panel","background":"plaid"})", "background", "an unknown background");
+    refused(window, R"({"kind":"panel","children":[{"kind":"label","role":"shout"}]})", "role", "an unknown role");
+    refused(window, R"({"kind":"panel","children":[{"kind":"tab_strip","key":"s","tabs":[{"id":"a","align":"up"}]}]})",
+            "align", "an unknown align");
+    refused(window, R"({"kind":"panel","children":[{"kind":"tab_strip","key":"s","tabs":[{"id":"a"},{"id":"a"}]}]})",
+            "twice", "a repeated tab id");
+    refused(window, R"({"kind":"panel","children":[{"kind":"tab_strip","key":"s","tabs":[{"label":{}}]}]})", "no id",
+            "a tab with no id");
+    refused(window, R"({"kind":"panel","children":[{"kind":"tab_strip","key":"s","height":1e30}]})", "range",
+            "a size out of its range");
+    refused(window, R"({"kind":"panel","children":[{"kind":"tab_strip","key":"s","height":"tall"}]})", "number",
+            "a size that is not a number");
+    refused(window, R"({"kind":"row"})", "root", "a root that is not a panel");
+    check(!window.frame("[]", 15.0, 640.0f, 200.0f, error), "a tree that is not an object is refused");
+    check(window.box("tab:3:label").has_value(), "after a refused tree the last good one is still the one drawn");
+    check(!window.set_theme(R"({"variant":"dark","palette":{"notASlot":"#ffffff"}})", error) && !error.empty(),
           "an unknown palette slot is refused with a reason");
-    check(!window.set_theme(R"({"palette":{"bg0":"blue"}})", error), "a colour that is not #rrggbb[aa] is refused");
-    check(!window.frame("[]", 2.0, 640.0f, 200.0f, error), "a kit tree that is not an object is refused");
+    check(!window.set_theme(R"({"variant":"dark","palette":{"bg0":"blue"}})", error),
+          "a colour that is not #rrggbb[aa] is refused");
+    check(!window.set_theme(R"({"palette":{}})", error) && error.find("variant") != std::string::npos,
+          "a theme with no variant is refused");
+    check(!window.set_theme(R"({"variant":"dark","types":{"body":{"size":-3}}})", error),
+          "a text size out of its range is refused");
+
+    // 8. A strip the tree no longer declares is let go.
+    const std::string two_strips =
+        R"({"kind":"panel","children":[{"kind":"tab_strip","key":"a","tabs":[{"id":"x"}]},)"
+        R"({"kind":"tab_strip","key":"b","tabs":[{"id":"y"}]}]})";
+    check(window.frame(two_strips, 16.0, 640.0f, 200.0f, error) && window.strip_count() == 2,
+          "two strips are held while two are declared");
+    check(window.frame(R"({"kind":"panel","children":[{"kind":"tab_strip","key":"a","tabs":[{"id":"x"}]}]})", 17.0,
+                       640.0f, 200.0f, error) && window.strip_count() == 1,
+          "a strip no longer declared is let go: " + std::to_string(window.strip_count()));
 
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";

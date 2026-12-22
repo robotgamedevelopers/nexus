@@ -114,6 +114,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$BUILD_CC" \
             -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
+            -DNEXUS_PRAX_WINDOW="$(if [ "$BUILD_CC" = clang ]; then echo ON; else echo OFF; fi)" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           # Everything the unified build defines (all), and the link allow-list checks and test aggregates, which are
@@ -131,6 +132,9 @@ jobs:
           # memfd at --plan-fd, walled jobs, edges' run_walled_command and a walled driver). The list below is what the
           # build registers, with labels; the next step proves each test not labelled nightly ran.
           python3 -I .github/unified-tests.py list "$NEXUS_BUILD"
+          # The Prax window (row 4.3) builds with Clang only: said on each leg, never left to a default, and on the clang
+          # leg its three tests are registered, by name, so a layer silently left out fails here.
+          if [ "$BUILD_CC" = clang ]; then bash .github/prax-window-tests.sh "$NEXUS_BUILD"; fi
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             --output-junit "$RUNNER_TEMP/unified-tests.xml"
       - name: Every registered test not labelled nightly ran (.github/unified-tests.py)
@@ -168,6 +172,7 @@ jobs:
           cmake -S . -B "$NEXUS_BUILD" -G Ninja -U '*_TESTS' \
             -DCMAKE_BUILD_TYPE=Release \
             "-DCMAKE_OSX_SYSROOT=$sdk_path" \
+            -DNEXUS_PRAX_WINDOW=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
@@ -179,6 +184,7 @@ jobs:
             app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_desktop_non_admin_first_turn_test app_engine_bridge_test engine_composer_checkpoint_test app_engine_roster_selection_test \
             app_migration_importer_test app_migration_importer_walk app_engine_import_gate_test
           python3 -I .github/unified-tests.py list "$NEXUS_BUILD"
+          bash .github/prax-window-tests.sh "$NEXUS_BUILD"
           # What the Mac adds over Linux. The Linux legs run every test of the unified build not labelled nightly; the
           # Mac cannot in its 2 minutes (#2166's run: 87 of its 326 finished in the first 58 s of tests, each desktop
           # end-to-end test taking 20 to 36 s here). So the Mac adds:
@@ -193,7 +199,7 @@ jobs:
           #    /System/Volumes/Data firmlink, F_FULLFSYNC (a few seconds in all).
           #  - the Prax window (row 4.3) with the Mac's fonts: app_window_prax_test and its calls-Prax check and witness.
           mac_only='macos_.*|core_apple_.*|core_macos_.*'
-          mac_shared='app_wall_test|app_engine_wall_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test|app_migration_importer_test|app_migration_importer_walk|app_migration_importer_no_units|app_migration_importer_no_units_planted|app_engine_import_gate_test|nexus_engine_import_cli|app_window_prax_test|app_window_prax_calls_prax|app_window_prax_calls_prax_refuses'
+          mac_shared='app_wall_test|app_engine_wall_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test|app_migration_importer_test|app_migration_importer_walk|app_migration_importer_no_units|app_migration_importer_no_units_planted|app_engine_import_gate_test|nexus_engine_import_cli|app_window_prax_test|app_window_prax_calls_prax|app_window_prax_calls_prax_refuses|app_window_prax_in_application|app_engine_desktop_prax_window_test'
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             -R "^($mac_only|$mac_shared)$"
 
