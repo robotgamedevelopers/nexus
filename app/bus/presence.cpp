@@ -221,9 +221,14 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
     }
     if (const auto ait = avail_map.find(ai_low); ait != avail_map.end()) {
         const RuntimeAvailability& av = ait->second;
-        if (av.signed_out) return sess.ai_name + "'s account is signed out; nexus gives it when signed in.";
+        // v1 Hub::holdReason's words (src/sync/hub.cpp:2091-2095, :2101-2103).
+        if (av.signed_out) {
+            return sess.ai_name + "'s account " + (av.account.empty() ? std::string() : av.account + " ") +
+                   "is signed out; nexus gives it to " + sess.ai_name + " when it is signed in.";
+        }
         if (av.out_of_credits || (av.least_left && *av.least_left == 0)) {
-            return sess.ai_name + "'s account is out of credits (" + back_text(av.reset_at_s) + "); nexus gives it then.";
+            return sess.ai_name + "'s account is out of credits until its reset time, or its provider asked it to wait "
+                   "after a rate limit; nexus gives it to " + sess.ai_name + " then.";
         }
         if (av.blocked) return sess.ai_name + " is waiting on a person prompt; nexus gives it once unblocked.";
         if (!av.driver_down_why.empty()) return sess.ai_name + "'s driver is down (" + av.driver_down_why + "); held until ready.";

@@ -748,6 +748,7 @@ SendReceipt BusEngine::send(const SendRequest& req) {
 
     const std::uint64_t now_ms = clock_.now_ms();
     std::uint64_t auto_dispatch_sid = 0;
+    std::uint64_t new_mail_sid = 0;
     std::string pending_outside_endpoint;
     std::uint64_t pending_outside_seq = 0;
 
@@ -917,9 +918,12 @@ SendReceipt BusEngine::send(const SendRequest& req) {
                 : ("QUEUED " + utc_time(now_ms) + ": waiting in inbox for " + msg.to_address);
 
             if (msg.stage == MessageStage::Queued) auto_dispatch_sid = msg.to_session;
+            new_mail_sid = msg.to_session;
             st.messages.push_back(std::move(msg));
             return Status::Ok();
         });
+        // New mail for a session is tried at once, whatever its driver said of the mail before it.
+        if (mst.ok && new_mail_sid != 0) retry_at_.erase(new_mail_sid);
     }
 
     if (!mst.ok) return fail(mst);
@@ -1036,7 +1040,13 @@ std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_v
                 return line;
             }
             case MessageStage::WakeFailed:
-                return "WAKE FAILED " + utc_time(m.sent_at_ms) + ": " + m.wake_error;
+            {
+                // v1 Hub::busDelivery (src/sync/hub.cpp:2332, 2343-2345): the message is kept for the driver, and its
+                // wake failed. The take that failed is the time of both here.
+                const std::uint64_t at = m.given_at_ms != 0 ? m.given_at_ms : m.sent_at_ms;
+                return "QUEUED " + utc_time(at) + ": given to " + m.to_ai + "'s driver, for its next turn. WAKE FAILED " +
+                       utc_time(at) + ": " + m.wake_error;
+            }
             case MessageStage::Unknown:
                 return "UNKNOWN: may have been accepted by " + m.to_address;
             case MessageStage::Returned:
@@ -1344,6 +1354,39 @@ void BusEngine::set_availability(std::string ai_name, RuntimeAvailability avail)
     });
 }
 
+bool BusEngine::set_driver_holds(std::string ai_name, const DriverHolds& holds) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    const std::string key = ascii_lower(ai_name);
+    const auto known = driver_holds_.find(key);
+    if (known == driver_holds_.end() ? holds == DriverHolds{} : known->second == holds) return false;
+    driver_holds_[key] = holds;
+    RuntimeAvailability& av = avail_[key];
+    av.signed_out = holds.signed_out;
+    av.account = holds.account;
+    av.out_of_credits = holds.out_of_credits;
+    av.reset_at_s = holds.until_s;
+    // What the bus waited for may have changed: every session is tried again at the next pass.
+    retry_at_.clear();
+    (void)mutate([&](BusState& st) {
+        // Mail queued or failed while nothing held it, held now (the oldest blocks the rest, as at dispatch), and held
+        // mail whose reason is gone, queued again.
+        for (auto& m : st.messages) {
+            if (m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed) continue;
+            const auto* sess = find_session(st, m.to_session);
+            if (!sess || sess->archived || ascii_lower(sess->ai_name) != key) continue;
+            if (std::string hr = compute_hold_reason(st, *sess, avail_, now_ms); !hr.empty()) {
+                m.stage = MessageStage::Held;
+                m.hold_reason = std::move(hr);
+                m.attempt = 0;
+            }
+        }
+        release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+    return true;
+}
+
 void BusEngine::on_driver_state(std::uint64_t session_id, DriverSessionState st) {
     std::lock_guard<std::mutex> lock(mu_);
     drivers_[session_id] = st;
@@ -1448,6 +1491,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     scratch.req.peer_talk = true;
     scratch.req.is_turn_open_steer = false;
     scratch.req.expected_attempt = 0;
+    scratch.req.new_mail = false;
+    scratch.req.peer_mail = false;
     std::uint64_t attempt_id = 0;
     // MSVC allocates a sentinel even for an empty set. Keep idle dispatch allocation-free.
     std::optional<std::set<std::uint64_t>> included_unknown;
@@ -1467,6 +1512,14 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
     {
         std::lock_guard<std::mutex> lock(mu_);
         active_redactor = redactor_;
+        // The recipient's driver said when to try again (WakeDeliveryOutcome::retry_at_ms): no take, no commit before.
+        if (const auto ra = retry_at_.find(session_id); ra != retry_at_.end()) {
+            if (now_ms < ra->second) {
+                rep.status = Status::Ok();
+                return rep;
+            }
+            retry_at_.erase(ra);
+        }
         // Zero-alloc fast check on unchanged state when no Held messages require clock-based release.
         if (fault_ == BusFault::None) {
             if (store_.supports_keyed()) {
@@ -1556,6 +1609,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
             // A CAS retry may find that another dispatcher claimed this batch.
             // Never submit a request assembled from a previous, uncommitted snapshot.
             scratch.req.message_ids.clear();
+            scratch.req.new_mail = false;
+            scratch.req.peer_mail = false;
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
             release_held_if_ready_locked(st, now_ms);
             const auto* sess = find_session(st, session_id);
@@ -1703,6 +1758,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
                     append_delivery_prompt(scratch.combined, *m, now_ms, batch.size() == 1);
                 }
+                if (m->turn == 0) scratch.req.new_mail = true;  // never given to the sink before
+                if (!m->from_timer) scratch.req.peer_mail = true;
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;
@@ -1818,6 +1875,11 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         return Status::Ok();
     });
 
+    if (finish_st.ok && outcome.retry_at_ms != 0 &&
+        (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater ||
+         outcome.kind == WakeDeliveryOutcome::Kind::FailedStart)) {
+        retry_at_[session_id] = outcome.retry_at_ms;
+    }
     if (!finish_st.ok) {
         // A failed final write leaves the take pending. Do not promise an immediate retry.
         rep.delivered_messages = 0;

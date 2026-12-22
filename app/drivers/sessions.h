@@ -70,9 +70,15 @@ struct SessionSnapshot {
     bool driver_alive = false;
     bool durable_live = false; // A2 persisted EndedWork mark
     bool driver_down = false;
+    std::int64_t last_driver_pid = 0;
     std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool stopped_by_person = false; // the person's stop (app/common/stop_rule.h): only the person opens a turn
+    // Failed starts (v1 Supervisor::failed_ and held_, supervisor.cpp:1893-1929; app/drivers/peer_start.h): drivers in a
+    // row that ended before they finished a turn, and whether nexus has stopped starting this one after
+    // kMaxFailedStarts of them. Any prompt, the person's or another AI's, tries again from a count of 0.
+    std::uint32_t failed_starts = 0;
+    bool starts_held = false;
     bool wake_pending = false;
     // The driver's own wake (a Wake, or its children ending with wakeRequired) kept through a credits hold, its
     // prompt; sent as that wake once the hold ends, taken by any turn that opens first (v1 Supervisor heldWake_).
@@ -226,6 +232,7 @@ public:
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
     std::int64_t driver_pid(const std::string& session_id) const;
+    std::set<std::string> seats_with_live_processes() const;
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
@@ -375,6 +382,8 @@ private:
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
+        // The running driver has finished a turn (v1 Supervisor::finished_): its end is no failed start.
+        bool finished_since_start = false;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,

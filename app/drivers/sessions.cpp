@@ -1,6 +1,9 @@
+#include <cerrno>
 #include <cstdio>
 #include "sessions.h"
+#include "peer_start.h"
 #if !defined(_WIN32)
+#include <signal.h>
 #include <unistd.h>
 #endif
 #include "common/stop_rule.h"
@@ -43,6 +46,16 @@ Status deserialize_string_list(const JsonValue* value, std::string_view field, s
     return Status::ok();
 }
 
+bool os_pid_is_alive(std::int64_t pid) noexcept {
+#if !defined(_WIN32)
+    if (pid <= 1) return false;
+    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#else
+    (void)pid;
+    return false;
+#endif
+}
+
 std::int64_t handover_pid(const HandoverProcessState& state) {
     if (state.held_process && *state.held_process) return (*state.held_process)->pid();
     return state.pid;
@@ -75,6 +88,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["vendor_session_id"] = s.vendor_session_id;
     o["durable_live"] = s.durable_live;
     o["driver_down"] = s.driver_down;
+    if (s.last_driver_pid > 1) o["last_driver_pid"] = JsonValue(static_cast<std::uint64_t>(s.last_driver_pid));
     if (s.last_turn_errored) {
         o["last_turn_errored"] = true;
         o["last_error_code"] = s.last_error_code;
@@ -202,6 +216,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
     out.durable_live = doc.get_bool("durable_live").value_or(false);
     out.driver_down = doc.get_bool("driver_down").value_or(false);
+    if (const auto lp = doc.get_u64("last_driver_pid")) out.last_driver_pid = static_cast<std::int64_t>(*lp);
     out.last_turn_errored = doc.get_bool("last_turn_errored").value_or(false);
     if (out.last_turn_errored) {
         out.last_error_code = doc.get_str("last_error_code").value_or("");
@@ -769,6 +784,7 @@ Status DriverSessionManager::recover_from_store(
                         s.driver_alive = true;
                         s.durable_live = true;
                         s.driver_down = false;
+                        s.last_driver_pid = adopted_proc->pid();
                         s.last_exit_status.reset();
                     }
                 } else {
@@ -806,6 +822,10 @@ Status DriverSessionManager::recover_from_store(
                 s.return_owed = 0;
             }
             s.return_carried = false;
+            mutated = true;
+        }
+        if (!adopted_proc && s.last_driver_pid != 0 && !os_pid_is_alive(s.last_driver_pid)) {
+            s.last_driver_pid = 0;
             mutated = true;
         }
         if (apply_credits_book_if_idle(s, now_ms)) {
@@ -945,6 +965,19 @@ std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) con
     auto it = sessions_.find(session_id);
     if (it == sessions_.end() || !it->second.proc) return -1;
     return it->second.proc->pid();
+}
+
+std::set<std::string> DriverSessionManager::seats_with_live_processes() const {
+    std::set<std::string> out;
+    for (const auto& [sid, rt] : sessions_) {
+        const std::string seat = !rt.snap.config.ai_name.empty() ? rt.snap.config.ai_name : sid;
+        if (seat.empty()) continue;
+        if ((rt.snap.driver_alive && rt.proc != nullptr) ||
+            (rt.snap.last_driver_pid > 1 && os_pid_is_alive(rt.snap.last_driver_pid))) {
+            out.insert(seat);
+        }
+    }
+    return out;
 }
 
 Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) {
@@ -1199,6 +1232,11 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     rt.closing_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.driver_down = false;
+    rt.finished_since_start = false;
+    rt.snap.last_driver_pid = rt.proc ? rt.proc->pid() : 0;
+    if (rt.snap.last_driver_pid > 1) {
+        (void)persist_session(rt.snap);
+    }
 
     rt.codex_boot = Runtime::CodexBoot::Ready;
     if (rt.snap.config.harness == Harness::Codex) {
@@ -1335,6 +1373,11 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
     if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
+        // After kMaxFailedStarts in a row nothing starts it until a prompt (submit_prompt) tries again.
+        if (rt.snap.starts_held) {
+            return Status::refused("nexus stopped starting this driver after " + std::to_string(rt.snap.failed_starts) +
+                                   " failed starts in a row; the next prompt tries again");
+        }
         Status ss = start_driver(rt.snap.config.session_id);
         if (!ss.is_ok()) return ss;
     }
@@ -1531,7 +1574,8 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         // What waits goes first; then a held wake, when nothing holds it any more (v1 Supervisor::tick).
         if (rt.snap.queue.empty()) return send_held_wake(rt, effective_now);
         if (rt.closing_since_ms || rt.restart_pending || rt.snap.queue.empty() || rt.snap.open_turn != 0 ||
-            rt.snap.driver_down || rt.snap.sign_in_held || !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
+            rt.snap.driver_down || rt.snap.sign_in_held || rt.snap.starts_held ||
+            !stop_rule::opensByItself(rt.snap.stopped_by_person)) {
             return Status::ok();
         }
         const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
@@ -1588,6 +1632,12 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+
+    // Any prompt, the person's or another AI's, tries a held start again from a count of 0 (v1 supervisor.cpp:927-932).
+    if (rt.snap.starts_held) {
+        rt.snap.starts_held = false;
+        rt.snap.failed_starts = 0;
+    }
 
     // Stopped by the person (stop_rule.h): another AI's prompt waits in the queue, held, until the person prompts;
     // the person's prompt ends the stop and goes first, ahead of everything that waited (v1 #1272, #1295).
@@ -1654,6 +1704,16 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
 
         Status cs = can_admin_start(chk);
         if (!cs.is_ok()) return cs;
+        rt.snap.driver_down = false;
+        cleared_down = true;
+    }
+    // Another AI's message starts a driver that is merely not running (v1 Supervisor::startDriver,
+    // supervisor.cpp:2173): one down after a crash, or out of credits with no reset time ahead, is started for it.
+    // A hold (peer_start.h: signed out, out of credits until a time ahead) keeps it down; the bus holds the message.
+    if (is_peer && rt.snap.driver_down) {
+        if (peer_start(rt.snap, effective_now).hold != PeerHold::None) {
+            return Status::refused("held: the driver is down and its account cannot take another AI's message now");
+        }
         rt.snap.driver_down = false;
         cleared_down = true;
     }
@@ -2499,6 +2559,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     }
     if (const auto* dn = std::get_if<proto::Done>(&msg)) {
         if (rt.snap.open_turn == 0 || dn->turn != rt.snap.open_turn) return Status::ok();
+        // A turn finished: this driver's end is no failed start, and the count starts again (v1 supervisor.cpp:2165).
+        rt.finished_since_start = true;
+        rt.snap.failed_starts = 0;
         if (dn->outcome == proto::Outcome::Error) {
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_turn_failed";
@@ -2658,6 +2721,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         const bool had_children = (rt.snap.child_count > 0);
         rt.proc.reset();
         reset_dead_driver(rt);
+        // A driver that ended before it finished a turn is a failed start (v1 supervisor.cpp:1893-1896); after
+        // kMaxFailedStarts in a row nexus starts it no more until the next prompt (:1916-1929; peer_start.h). A missing
+        // login is its own hold, not a failed start.
+        if (!rt.finished_since_start && !rt.snap.sign_in_held) {
+            ++rt.snap.failed_starts;
+            if (rt.snap.failed_starts >= kMaxFailedStarts) rt.snap.starts_held = true;
+        }
         if ((had_open || had_children) && !faults_.drop_turn_return_on_crash) {
             ++rt.snap.return_owed;
             rt.snap.last_return_notice = "RETURNED: driver exited while turn/background work was open.";
@@ -2751,6 +2821,7 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
+    rt.snap.last_driver_pid = 0;
     rt.snap.open_turn = 0;
     rt.snap.open_turn_is_peer = false;
     rt.snap.open_turn_is_wake = false;

@@ -282,13 +282,26 @@ struct WakeDeliveryRequest {
     bool peer_talk = true;
     bool is_turn_open_steer = false;
     std::uint64_t expected_attempt = 0;
+    // The batch holds a message never given to the sink before (BusMessage::turn == 0): a new prompt, which may try a
+    // driver whose starts are held again (v1 supervisor.cpp:927-932). A retry of one tried before is not.
+    bool new_mail = false;
+    // The batch holds a message from another AI, not only timed notes: only that starts a driver that is not running
+    // (row 2.6). What a wake alone may start is row 2.7's (t-sp-wakes).
+    bool peer_mail = false;
 };
+
+// WakeDeliveryOutcome::retry_at_ms: not again until new mail for the session, or a change of its AI's holds.
+inline constexpr std::uint64_t kRetryOnNewMail = ~std::uint64_t{0};
 
 struct WakeDeliveryOutcome {
     enum class Kind { AcceptedInTurn, DispatchedPendingConfirm, BusyRetryLater, FailedStart };
     Kind kind = Kind::DispatchedPendingConfirm;
     std::string vendor_turn_id;
     std::string detail;
+    // BusyRetryLater and FailedStart: the clock millisecond before which the bus tries this session no more (0: at
+    // the next pass, as before; kRetryOnNewMail: on new mail or a change of holds). Kept in memory only: a server
+    // that starts again tries at once, as v1 does (its failed-start count is not durable either).
+    std::uint64_t retry_at_ms = 0;
 };
 
 // A8 boundary: wakes a session driver and probes ambiguous in-flight turns after driver exit.

@@ -763,7 +763,9 @@ void test_reconcile_and_wake_failures() {
     sink.next_kind = WakeDeliveryOutcome::Kind::FailedStart;
     const DispatchReport rep1 = bus.dispatch_session(auth_s);
     check(rep1.wake_failed_messages == 1 &&
-          bus.delivery_status("emma", m1.message_id).rfind("WAKE FAILED", 0) == 0,
+          bus.delivery_status("emma", m1.message_id).rfind("QUEUED ", 0) == 0 &&
+          bus.delivery_status("emma", m1.message_id).find(" WAKE FAILED ") != std::string::npos &&
+          bus.delivery_status("emma", m1.message_id).find("mock driver launch failed") != std::string::npos,
           "wake_failed preserved with detail");
 
     sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;

@@ -1022,6 +1022,55 @@ void test_all_five_harness_wall_and_launch_specs() {
     CHECK(mspec.env.at("TBH_CREDENTIAL_BACKEND") == "file");
     CHECK(muse_subagent_instructions().find("mcp__nexus__project_shell") != std::string::npos);
 
+
+    // wrap_with_wall fails closed when use_linux_wall is requested without a sandbox binary.
+    {
+        WallOptions missing_bin_non_admin;
+        missing_bin_non_admin.admin = false;
+        missing_bin_non_admin.use_linux_wall = true;
+        missing_bin_non_admin.linux_sandbox_bin.clear();
+        std::vector<std::string> wrapped_out;
+        const Status wst = wrap_with_wall(Harness::Claude, missing_bin_non_admin, {"/usr/bin/claude"}, wrapped_out);
+        CHECK(wst.code() == st::Status::Code::Refused);
+        CHECK(wrapped_out.empty());
+    }
+
+    // validate_memory_dir rejects ~/.config/nova-secrets, ~/.config/nova-bus, symlinked cred dirs, and supervisor core roots.
+    {
+        const auto uniq = std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const fs::path mroot = fs::temp_directory_path() / ("nexus_validate_memdir_" + uniq);
+        std::error_code ec;
+        fs::remove_all(mroot, ec);
+        const fs::path mhome = mroot / "home";
+        const fs::path mssh = mhome / ".ssh";
+        const fs::path msecrets = mhome / ".config" / "nova-secrets";
+        const fs::path mbus = mhome / ".config" / "nova-bus";
+        fs::create_directories(mssh, ec);
+        fs::create_directories(msecrets, ec);
+        fs::create_directories(mbus, ec);
+        const fs::path sym_ssh = mroot / "sym_to_ssh";
+        fs::create_directory_symlink(mssh, sym_ssh, ec);
+        const fs::path sym_sec = mroot / "sym_to_secrets";
+        fs::create_directory_symlink(msecrets, sym_sec, ec);
+
+        const fs::path mcore = mhome / ".nexus" / "core";
+        const fs::path ext_core = mroot / "custom_core_home";
+        const fs::path prod_mem = mhome / ".nexus" / "ais" / "ada" / "memory";
+        fs::create_directories(mcore, ec);
+        fs::create_directories(ext_core, ec);
+        fs::create_directories(prod_mem, ec);
+        CHECK(validate_memory_dir(prod_mem.string(), mhome.string(), {}, ext_core.string()).is_ok());
+        CHECK(validate_memory_dir(msecrets.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mbus.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mcore.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_ssh.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(sym_sec.string(), mhome.string(), {}).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(ext_core.string(), mhome.string(), {}, ext_core.string()).code() == st::Status::Code::Refused);
+        CHECK(validate_memory_dir(mroot.string(), mhome.string(), {}, ext_core.string()).code() == st::Status::Code::Refused);
+        fs::remove_all(mroot, ec);
+    }
+
     std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
 }
 
@@ -1601,6 +1650,10 @@ void test_committed_head_instructions_and_memory_md() {
     CHECK(!validate_memory_dir(server_home.string() + "/.ssh", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(server_home.string() + "/.nexus/other", server_home.string(), {}).is_ok());
     CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {mem_dir.string()}).is_ok());
+    CHECK(!validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.ssh/mem", server_home.string(), {}).is_ok());
+    CHECK(validate_memory_dir("/System/Volumes/Data" + server_home.string() + "/.nexus/server/ais/ada/memory", server_home.string(), {}).is_ok());
+    CHECK(!validate_memory_dir(server_home.string() + "/.nexus/core/mem", server_home.string(), {},
+                              "/System/Volumes/Data" + server_home.string() + "/.nexus/core").is_ok());
 
     const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
                                                      "/proj", true, true);
@@ -3987,7 +4040,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         muse_opts.harness = Harness::Muse;
         muse_opts.binary = "/usr/bin/muse";
         muse_opts.account_home = "/srv/muse";
-        HarnessLaunchSpec muse_spec;
+            HarnessLaunchSpec muse_spec;
         CHECK(build_launch_spec(muse_opts, muse_spec).is_ok());
         CHECK(has_arg(muse_spec.argv, "agents.execution_capacity=64"));
         muse_opts.max_subagents = 32;
@@ -4359,10 +4412,6 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
         CHECK(mgr2->session("s-restart")->driver_down);
 
-        // Peer prompt MUST still be refused while driver_down is set.
-        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).code() ==
-              st::Status::Code::Refused);
-
         // Person prompt MUST wake the driver, clear driver_down, and open the turn!
         std::uint64_t turn = 0;
         CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", &turn, /*is_peer=*/false).is_ok());
@@ -4371,6 +4420,47 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(mgr2->session("s-restart")->driver_alive);
         CHECK(mgr2->session("s-restart")->open_turn == turn);
         CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
+    }
+    // 1b. The same restart, then another AI's message first (row 2.6; v1.0.80 Supervisor::startDriver,
+    // src/server/supervisor.cpp:2173): a driver down only because the server restarted under its open turn is merely
+    // not running, so the message starts it and opens its turn. Only a hold (app/drivers/peer_start.h: stopped, signed
+    // out, out of credits until a time ahead) keeps it down.
+    {
+        st::MemFs mem;
+        {
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "h2-restart-peer", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(open_test_mgr(*store, host, "g-h2", "/srv", mgr).is_ok());
+            SessionConfig cfg;
+            cfg.session_id = "s-restart";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt("s-restart", "before-restart", nullptr, false).is_ok());
+            store->abandon_lock_for_test();
+        }
+        mem.clean_reboot();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "h2-restart-peer", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost host2;
+        std::vector<std::string> sent;
+        host2.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr2;
+        CHECK(open_test_mgr(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
+        CHECK(mgr2->session("s-restart")->driver_down);
+        std::uint64_t turn = 0;
+        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", &turn, /*is_peer=*/true).is_ok());
+        CHECK(turn > 0);
+        CHECK(!mgr2->session("s-restart")->driver_down);
+        CHECK(mgr2->session("s-restart")->driver_alive);
+        CHECK(mgr2->session("s-restart")->open_turn == turn && mgr2->session("s-restart")->open_turn_is_peer);
+        CHECK(!sent.empty() && sent.back().find("peer-ping") != std::string::npos);
     }
 
     // 2. UsageLimit with NO resets_at (reset_at == 0) and NO fallback MUST still refuse (matches admin_start & AppDrivers.tla).
