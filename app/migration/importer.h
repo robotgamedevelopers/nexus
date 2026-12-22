@@ -161,6 +161,10 @@ public:
     [[nodiscard]] virtual Status write(V1Source& v1, ImportSink& v2) = 0;
     // Valid after write() succeeds.
     virtual KindTally tally() const = 0;
+    // What a reader of the import must know that the tally does not say, one line each (a v1 line v2's rules refuse,
+    // an id the import minted): never dropped silently, each is in the report, the receipt and the command's output.
+    // Valid after write() succeeds.
+    virtual std::vector<std::string> notices() const { return {}; }
 };
 
 // The roster: <v1>/nexus-config/accounts.json and ais.json, checked with the parser the v2 engine reads them with,
@@ -204,6 +208,8 @@ struct ImportReport {
     std::string to;    // canonical
     std::vector<std::pair<std::string, KindTally>> kinds;
     std::vector<V1ReadRecord> v1_reads;
+    // Each kind's notices (ImportKind::notices), as (kind, line), in the order written.
+    std::vector<std::pair<std::string, std::string>> notices;
 };
 
 // Runs one import. Refused (nothing written): --to non-empty, --to and --from the same directory or one inside the

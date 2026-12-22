@@ -7,7 +7,10 @@
 //                            sessions with v1's ids, the archived one archived, each AI's continuing session, v1's next
 //                            id, and v1's server id (made from its notes epoch) as the predecessor; the receipt holds
 //                            the count and a checksum two imports agree on
-//   server_id                v1's server id is a GUID, the same for the same epoch, different for another
+//   server_id                v1's server id is a GUID, the same for the same epoch, different for another; a minted
+//                            one is a random version 4 GUID
+//   no_epoch_mints           a v1 with sessions and no notes file (no epoch) gets a minted id, different on each
+//                            import, recorded as a notice in the report and the receipt
 //   no_store                 a v1 with no session store: count 0 and no v2 store made
 //   bad_store_refuses        a torn snapshot, or a session whose harness v2 has no driver for, refuses before --to
 //                            exists
@@ -229,7 +232,49 @@ void server_id() {
     check(id[14] == '8' && std::string("89ab").find(id[19]) != std::string::npos, "version 8, RFC 4122 variant");
     check(id == v1_server_id(kFixtureEpoch), "the same epoch gives the same id");
     check(id != v1_server_id("0000000000000001"), "another epoch gives another id");
-    check(bus::is_guid_shape(v1_server_id("")), "a v1 with no epoch still gets a GUID");
+    const std::string a = mint_v1_server_id(), b = mint_v1_server_id();
+    check(bus::is_guid_shape(a) && a[14] == '4' && std::string("89ab").find(a[19]) != std::string::npos,
+          "a minted id is a version 4 GUID: " + a);
+    check(a != b, "two minted ids differ");
+}
+
+// v1 writes its notes file (and the epoch) only with its first note or wake: a v1 with sessions and none gets a
+// minted id, never one shared by every such v1, and the receipt says so.
+void no_epoch_mints() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1_with_sessions(v1);
+    fs::remove(v1 + "/notes/notes");
+    std::string ids[2];
+    for (int i = 0; i < 2; ++i) {
+        const std::string to = t.path + "/v2-" + std::to_string(i);
+        ImportReport rep;
+        const Status st = import(v1, to, rep);
+        check(st.ok(), "a v1 with no notes imports: " + st.message);
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> s2;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        store::Record meta;
+        bus::BusState bs;
+        if (store::Store::open(*os, to + "/store", opts, s2).is_ok() && s2->get_into("bus.meta", "state", meta)) {
+            (void)bus::decode_meta(std::string(meta.value.begin(), meta.value.end()), bs);
+        }
+        check(bs.predecessors.size() == 1, "the predecessor is there");
+        if (bs.predecessors.size() != 1) continue;
+        ids[i] = bs.predecessors[0].guid;
+        check(bus::is_guid_shape(ids[i]) && ids[i][14] == '4', "it is a minted version 4 GUID: " + ids[i]);
+        check(ids[i] != v1_server_id("0"), "not one made from an epoch");
+        bool said = false;
+        for (const auto& [kind, line] : rep.notices) {
+            said = said || (kind == "sessions" && line.find(ids[i]) != std::string::npos);
+        }
+        check(said, "the report's notice names the minted id");
+        check(slurp(to + "/" + kImportReceiptName).find("notice\tsessions\t") != std::string::npos &&
+                  slurp(to + "/" + kImportReceiptName).find(ids[i]) != std::string::npos,
+              "the receipt records the minted id");
+    }
+    check(!ids[0].empty() && ids[0] != ids[1], "two such v1s (or two imports) never share one id");
 }
 
 void no_store() {
@@ -273,6 +318,7 @@ int main() {
     entry_time_codec();
     sessions_end_to_end();
     server_id();
+    no_epoch_mints();
     no_store();
     bad_store_refuses();
     if (failures != 0) {

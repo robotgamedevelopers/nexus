@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <random>
 #include <vector>
 
 namespace nexus::app::migration {
@@ -85,6 +86,22 @@ Status open_v2_store(ImportSink& v2, std::string_view kind, std::unique_ptr<stor
         return Status::IoError("import: " + std::string(kind) + ": the v2 store did not open: " + os.message());
     }
     return Status::Ok();
+}
+
+std::string mint_v1_server_id() {
+    std::random_device random;
+    std::uniform_int_distribution<std::uint32_t> word;
+    std::string hex;
+    for (int i = 0; i < 4; ++i) {
+        const std::uint32_t bits = word(random);
+        for (int shift = 28; shift >= 0; shift -= 4) hex += "0123456789abcdef"[(bits >> shift) & 15u];
+    }
+    hex[12] = '4';
+    const char* digits = "0123456789abcdef";
+    const auto nibble = [](char c) { return static_cast<unsigned>(c <= '9' ? c - '0' : c - 'a' + 10); };
+    hex[16] = digits[(nibble(hex[16]) & 0x3u) | 0x8u];
+    return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" +
+           hex.substr(20, 12);
 }
 
 std::string v2_instance(std::string_view v1_instance) {

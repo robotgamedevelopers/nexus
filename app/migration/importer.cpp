@@ -435,6 +435,11 @@ std::string receipt_text(const ImportReport& rep) {
     for (const auto& [name, tally] : rep.kinds) {
         out += "kind\t" + name + "\t" + std::to_string(tally.count) + "\t" + tally.sha256 + "\n";
     }
+    for (const auto& [name, line] : rep.notices) {
+        std::string one = line;
+        std::replace_if(one.begin(), one.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+        out += "notice\t" + name + "\t" + one + "\n";
+    }
     for (const auto& r : rep.v1_reads) {
         out += "read\t" + r.rel_path + "\t" + std::to_string(r.size) + "\t" + r.sha256 + "\n";
     }
@@ -877,6 +882,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     for (auto& k : *kinds) {
         if (const Status st = k->write(*v1, sink); !st.ok()) return st;
         report.kinds.emplace_back(std::string(k->name()), k->tally());
+        for (const std::string& n : k->notices()) report.notices.emplace_back(std::string(k->name()), n);
         tell(opts.observer, "write_kind", k->name());
     }
     report.v1_reads = v1->reads();

@@ -292,6 +292,7 @@ int main(int argc, char** argv) {
             std::printf("kind %s count=%llu sha256=%s\n", name.c_str(),
                         static_cast<unsigned long long>(tally.count), tally.sha256.c_str());
         }
+        for (const auto& [name, line] : irep.notices) std::printf("notice %s: %s\n", name.c_str(), line.c_str());
         return 0;
     }
 
