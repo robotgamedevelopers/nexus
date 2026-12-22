@@ -145,6 +145,8 @@ std::vector<std::string_view> split_ws(std::string_view s) {
     return out;
 }
 
+}  // namespace
+
 bool valid_key_id(std::string_view id) noexcept {
     if (id.empty() || id.size() > 64 || id == "-") return false;
     for (unsigned char c : id) {
@@ -153,7 +155,28 @@ bool valid_key_id(std::string_view id) noexcept {
     return true;
 }
 
-}  // namespace
+void wipe_bytes(void* data, std::size_t len) noexcept {
+    if (data != nullptr && len > 0) {
+        ::crypto_wipe(data, len);
+    }
+}
+
+std::string trusted_keys_fingerprint_hex(const std::vector<TrustedKey>& keys) {
+    Sha256State st;
+    for (const auto& k : keys) {
+        st.update(reinterpret_cast<const std::uint8_t*>(k.id.data()), k.id.size());
+        const std::uint8_t sep = 0;
+        st.update(&sep, 1);
+        st.update(k.ed25519_pk.data(), k.ed25519_pk.size());
+        if (!k.mldsa65_pk.empty()) {
+            st.update(k.mldsa65_pk.data(), k.mldsa65_pk.size());
+        }
+        const std::uint8_t nl = '\n';
+        st.update(&nl, 1);
+    }
+    const Bytes d = st.finish();
+    return bytes_to_hex(d.data(), d.size());
+}
 
 Bytes sha256(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};
@@ -305,6 +328,48 @@ platform::Status load_trusted_keys(const std::string& root, std::vector<TrustedK
     platform::Status s = platform::read_file(path, kMaxTrustedKeysBytes, text);
     if (!s.ok()) return s.code == Code::not_found ? Status{Code::not_found, s.os_error, "trusted_keys missing at " + path + "; refusing unsigned/unpinned builds"} : s;
     return parse_trusted_keys(text, path, out);
+}
+
+platform::Status format_trusted_key_from_seeds(const std::string& spec, std::string& out_line) {
+    out_line.clear();
+    const std::size_t c1 = spec.find(':');
+    const std::size_t c2 = (c1 == std::string::npos) ? std::string::npos : spec.find(':', c1 + 1);
+    if (c1 == std::string::npos || c2 == std::string::npos || c1 == 0) {
+        return {Code::invalid, 0, "format_trusted_key_from_seeds expects KEY_ID:ED32_HEX:PQ32_HEX"};
+    }
+    const std::string_view key_id(spec.data(), c1);
+    if (!valid_key_id(key_id)) {
+        return {Code::invalid, 0, "format_trusted_key_from_seeds: invalid key_id"};
+    }
+    Bytes ed_b, pq_b;
+    std::array<std::uint8_t, 32> ed_seed{}, pq_seed{};
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> ed_pk{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> ed_sk{};
+    Bytes pq_pk, pq_sk;
+    struct WipeGuard {
+        Bytes &eb, &pb, &psk;
+        std::array<std::uint8_t, 32> &es, &ps;
+        std::array<std::uint8_t, kEd25519SecretKeyBytes> &esk;
+        ~WipeGuard() {
+            wipe_bytes(eb.data(), eb.size());
+            wipe_bytes(pb.data(), pb.size());
+            wipe_bytes(psk.data(), psk.size());
+            wipe_bytes(es.data(), es.size());
+            wipe_bytes(ps.data(), ps.size());
+            wipe_bytes(esk.data(), esk.size());
+        }
+    } wipe{ed_b, pq_b, pq_sk, ed_seed, pq_seed, ed_sk};
+    if (!hex_to_bytes(std::string_view(spec.data() + c1 + 1, c2 - c1 - 1), ed_b) || ed_b.size() != 32 ||
+        !hex_to_bytes(std::string_view(spec.data() + c2 + 1, spec.size() - c2 - 1), pq_b) || pq_b.size() != 32) {
+        return {Code::invalid, 0, "format_trusted_key_from_seeds requires 32-byte hex seeds"};
+    }
+    std::memcpy(ed_seed.data(), ed_b.data(), 32);
+    std::memcpy(pq_seed.data(), pq_b.data(), 32);
+    ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
+    if (platform::Status s = mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk); !s.ok()) return s;
+    out_line = std::string(key_id) + " " + bytes_to_hex(ed_pk.data(), ed_pk.size()) + " " +
+               bytes_to_hex(pq_pk.data(), pq_pk.size()) + "\n";
+    return Status{};
 }
 
 Bytes build_app_signing_payload(std::string_view content_hash, std::uint32_t schema_major, std::uint32_t schema_minor,

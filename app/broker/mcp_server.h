@@ -42,7 +42,6 @@ struct BrokerConfig {
     ProcessRunner* process_runner = nullptr;
     VaultPromptHost* vault_prompt_host = nullptr;
     VaultSecretStore* vault_store = nullptr;
-    SessionManagerHost* session_host = nullptr;
     // Timed messages (nexus_bus_send at/in/every/key; nexus_bus_status scheduled/cancel), answered by the server's
     // bus. Null: those tools are not advertised, and a timed call is refused in words.
     TimerPort* timer_port = nullptr;

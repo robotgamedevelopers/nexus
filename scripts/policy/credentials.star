@@ -1,5 +1,7 @@
 """Scripting Layer S2: per-AI, per-owner, and per-domain credential policy (docs/design/nexus-2-layers.md, §A7/S2)."""
 
+__exports__ = ("classify_domain",)
+
 REFUSED = "CREDENTIALS REFUSED"
 KNOWN_ORGS = ["robotgamedevelopers", "mas-bandwidth"]
 

@@ -1,0 +1,14 @@
+# Planted for .github/v1-alone.sh --selftest: an item that is not a directory: refused.
+name: ci
+
+on:
+  pull_request:
+    paths-ignore:
+      - app/**
+      - docs/*.md
+
+jobs:
+  one:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: "true"
