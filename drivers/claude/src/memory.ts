@@ -11,6 +11,7 @@ import { isAbsolute } from 'node:path';
 import type { Settings } from '@anthropic-ai/claude-agent-sdk';
 
 import { accountsDir, isAccountName } from './account.js';
+import { grantRoot, grantRootFix, kGrantRootRule, realRootFs, type RootFs } from './grant-root.js';
 
 /** Where nexus keeps each AI's own state under HOME: the server's (src/server/home.h kAIsUnderHome). */
 export const kAIsUnderHome = '.nexus/server/ais';
@@ -73,6 +74,7 @@ export interface MemoryFs {
     isDirectory(p: string): boolean | undefined;    // undefined: nothing there
     mkdir(p: string): void;                          // with its parents, mode 0700
     ownedByOther(p: string): boolean;
+    roots?: RootFs;                                  // how grant-root.ts looks at it; none: a made-up machine's check
 }
 
 export const realMemoryFs: MemoryFs = {
@@ -92,20 +94,46 @@ export const realMemoryFs: MemoryFs = {
         const uid = process.getuid?.();
         return uid !== undefined && statSync(p).uid !== uid;
     },
+    roots: realRootFs,
 };
 
 /**
  * The AI's memory directory `dir` (--memory-dir) for HOME `home`, resolved, made first when it is nexus's own place
  * for it and missing (`make`; a check makes nothing and says it would), or why the start is refused. A directory
  * ais.json names must already be there: a mistyped name is refused, never made empty in its place.
+ *
+ * Inside the wall (`walled`: every AI but the admin) the wall grants it to write by name at every start, so it must be
+ * the directory itself (grant-root.ts): a link at its name or in its path, something that is no directory, or another
+ * user's directory refuses the start, and is never resolved and granted as what it names. Claude writes its own
+ * sandbox profile from the directory the driver hands it, which nexus cannot edit, so this check at each start is the
+ * guard for the memory directory.
  */
-export function openMemoryDir(dir: string, home: string, make = true, fs: MemoryFs = realMemoryFs):
+export function openMemoryDir(dir: string, home: string, make = true, fs: MemoryFs = realMemoryFs, walled = true):
     { dir: string } | MemoryRefusal {
     const fix = 'correct the AI\'s "memory" in ais.json, or remove it to use nexus\'s own place for the AI\'s memory '
         + '(docs/accounts.md, "Where an AI\'s memory lives"), and run `nexus-server config reload`';
     if (!isAbsolute(dir) || home === '') {
         return { cause: `the AI's memory directory ${dir} is not an absolute path, or HOME is not set`, fix };
     }
+    // The memory directory as grant-root.ts found it: `real`, the one path the wall then grants (never the name looked
+    // up again, which another process could have changed since), or why it is refused; nothing when the AI is not
+    // walled, or on a made-up machine's check; 'missing' when nothing is at its name.
+    const itself = (): { real: string } | MemoryRefusal | 'missing' | undefined => {
+        if (!walled || fs.roots === undefined) return undefined;
+        let root;
+        try {
+            root = grantRoot(dir, fs.roots);
+        } catch (e) {
+            return { cause: `the AI's memory directory ${dir} cannot be reached (${codeOf(e) || 'error'})`, fix };
+        }
+        if ('why' in root) return { cause: `the AI's memory directory ${dir} ${root.why}: ${kGrantRootRule}`,
+            fix: grantRootFix('memory') };
+        return 'real' in root ? { real: root.real } : 'missing';
+    };
+    // Before anything is made or followed: a link at its name is refused, whatever it names and whether or not that
+    // is there.
+    const linked = itself();
+    if (typeof linked === 'object' && 'cause' in linked) return linked;
     const realHome = (() => { try { return fs.realpath(home); } catch { return home; } })();
     const nexusOwn = isDefaultMemoryDir(dir, home);
     let kind: boolean | undefined;
@@ -130,11 +158,19 @@ export function openMemoryDir(dir: string, home: string, make = true, fs: Memory
     } else if (!kind) {
         return { cause: `the AI's memory directory ${dir} is not a directory`, fix };
     }
+    // And as it stands now, made or found: inside the wall, the path this check found is the one granted.
+    const now = itself();
+    if (typeof now === 'object' && 'cause' in now) return now;
+    if (now === 'missing') return { cause: `the AI's memory directory ${dir} is not there`, fix };
     let real: string;
-    try {
-        real = fs.realpath(dir);
-    } catch (e) {
-        return { cause: `the AI's memory directory ${dir} does not resolve (${codeOf(e) || 'error'})`, fix };
+    if (now !== undefined) {
+        real = now.real;
+    } else {
+        try {
+            real = fs.realpath(dir);
+        } catch (e) {
+            return { cause: `the AI's memory directory ${dir} does not resolve (${codeOf(e) || 'error'})`, fix };
+        }
     }
     // Checked as given and as resolved: a link must not lead the AI's writes into a place it may not write.
     const why = memoryDirRefusal(dir, home) ?? memoryDirRefusal(real, realHome);

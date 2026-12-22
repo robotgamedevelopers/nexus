@@ -178,7 +178,8 @@ std::vector<std::string> withoutRefusedDirs(const std::vector<std::string>& argv
 // wall names it and every layer under it resolves the name, so it must be an existing directory that is its own real
 // path (no link in any component), the home directory or above it never, not on the floor (kWallFloorStores, policy/wall_floor.txt; wallFloor),
 // inside one of `roots` (the server's wall, by name or as it resolves), and not strictly inside one of `writers`, whose
-// writer could rename it and put a link in its place.
+// writer could rename it and put a link in its place. One written (`forWrite`) is also owned by the person nexus runs
+// as, as every directory the wall grants to write is (grantRootRefusal).
 std::string configuredDirRefusal(const std::string& path, const std::vector<std::string>& roots, const std::string& home,
     const std::vector<std::string>& writers, bool forWrite);
 // The wall of a driver that is not the admin's (no `--no-sandbox` in `argv`) never writes the admin AI's directories
@@ -192,7 +193,31 @@ ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>
 // Why a driver that is not the admin's (no `--no-sandbox` in `argv`) may not start, or empty when it may: its `--cwd`
 // is `home` or a folder that holds it (compared as the file system resolves them). Its wall would then hold the
 // rest of the home directory beside its own files, so every AI but the admin works in a directory of its own.
-std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home);// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
+std::string workDirRefusal(const std::vector<std::string>& argv, const std::string& home);
+// A directory the wall grants an AI to write (its own directory, its memory directory, its temporary directory, a
+// configured write directory) is granted by its name at every start, and whoever writes inside a directory could once
+// move it and leave a link at its name. So one is granted only while it is the directory itself: no link at its name
+// or in its path (its own real path), a directory, owned by the person nexus runs as. Never resolved to what a link
+// names and granted as that.
+//
+// Whether the path `named` is its own real path when the file system resolves it to `real`: the same, or on macOS
+// (`mac`) the same but for the system's own links at the root (/tmp, /var and /etc, each in /private) and the case of
+// its letters, which name the same directory there.
+bool isOwnRealPath(const std::string& named, const std::string& real, bool mac);
+// Where `named` resolves to `real` only by macOS's aliases and the case of its letters: whether a component of the name
+// whose case differs from the real path's is a symbolic link (or is not there). A volume that ignores case holds one
+// entry for both spellings, which no link can be; one that tells case apart can hold a link x to X, which the compare
+// alone would take for X. grantRootRefusal refuses such a name.
+bool caseLinkIn(const std::string& named, const std::string& real);
+// Why `path` is not granted as such a directory, or empty: it is a symbolic link, is not a directory, belongs to a user
+// other than `owner`, or is not its own real path (isOwnRealPath). Empty with `missing` set when nothing is there: the
+// layer that makes or refuses a directory that is not there says so itself.
+std::string grantRootRefusal(const std::string& path, unsigned owner, bool* missing = nullptr);
+// Why a driver that is not the admin's (no `--no-sandbox` in `argv`) may not start, or empty when it may: its `--cwd`
+// or its `--memory-dir` is there and is refused by grantRootRefusal for `owner`. The sentence names the directory, the
+// reason and what to do.
+std::string grantRootsRefusal(const std::vector<std::string>& argv, unsigned owner);
+// The variables a started process finds its wall in: each list colon-joined (tools/nova reads them).
 inline constexpr const char* kWallReadVariable = "NEXUS_WALL_READ";
 inline constexpr const char* kWallWriteVariable = "NEXUS_WALL_WRITE";
 inline constexpr const char* kWallDenyVariable = "NEXUS_WALL_DENY";

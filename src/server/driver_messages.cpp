@@ -64,7 +64,10 @@ const std::vector<Rule>& rules() {
     // run, or one older than the version nexus measured. Its fix (install, `claude update`, or --claude) is in the log.
     {"claude_not_usable", {}, {"no claude executable is named", "--claude ", "the claude executable ",
                                "--version printed no version"}},
-    {"working_folder", {}, {"cannot work in ", "memory directory"}},
+    // And a directory the wall grants that is not the directory itself (drivers/claude/src/grant-root.ts,
+    // drivers/rpc/nexus_rpc/wall_dirs.py root_refusal): the AI's own, its memory directory, its temporary directory.
+    {"working_folder", {}, {"cannot work in ", "memory directory", "ai's directory", "ai's temporary directory",
+                            "no temporary directory of its own"}},
     {"workspace_limit", {}, {"workspace limit", "limit to its directory", "limited to its directory",
                              "workspace file tools", "sandbox", "bwrap", "apparmor", "permission profile"}},
     {"account_setup", {}, {"the account ", "home is not set", "account directory", "private chat directory",

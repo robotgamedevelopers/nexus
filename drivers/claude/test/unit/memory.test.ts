@@ -13,7 +13,7 @@ import { checkStart, type CheckSystem } from '../../src/check.js';
 import { kMeasuredClaude, type VersionRun } from '../../src/claude.js';
 import { parseArguments } from '../../src/driver.js';
 import {
-    defaultMemoryDir, isDefaultMemoryDir, kAIsUnderHome, memoryDirRefusal, openMemoryDir, withMemory,
+    defaultMemoryDir, isDefaultMemoryDir, kAIsUnderHome, memoryDirRefusal, openMemoryDir, realMemoryFs, withMemory,
 } from '../../src/memory.js';
 import { prepare } from '../../src/run.js';
 import { carveOut, outsideOf, wallOptions, type WallOptions } from '../../src/wall.js';
@@ -21,7 +21,8 @@ import { carveOut, outsideOf, wallOptions, type WallOptions } from '../../src/wa
 const scratch = realpathSync(mkdtempSync(join(process.cwd(), '.memory-unit-')));
 after(() => { rmSync(scratch, { recursive: true, force: true }); });
 
-const kPath = { PATH: '/usr/bin:/bin' };
+// With the AI's own temporary directory (its TMPDIR, which the server names): the wall starts with no other.
+const kPath = { PATH: '/usr/bin:/bin', TMPDIR: mkdtempSync(join(scratch, 'tmp-')) };
 
 /** A HOME of its own, with ~/.nexus/server made as the server makes it, and a working directory beside it. */
 function machine(): { home: string; cwd: string } {
@@ -171,8 +172,12 @@ void test('a memory directory is never the home, ~/.ssh, a login or the rest of 
     mkdirSync(accounts, { recursive: true });
     const link = join(scratch, 'link-to-a-login');
     symlinkSync(accounts, link);
+    // A link is refused whatever it names, and never followed to it; with no wall (the admin) it is judged where it leads.
     const r = openMemoryDir(link, home);
-    assert.ok('cause' in r && r.cause.includes('logins'), JSON.stringify(r));
+    assert.ok('cause' in r && r.cause === `the AI's memory directory ${link} is a symbolic link (to ${realpathSync(accounts)}): the wall grants `
+        + 'a directory only as itself, owned by the person nexus runs as, and never what a link names', JSON.stringify(r));
+    const unwalled = openMemoryDir(link, home, true, realMemoryFs, false);
+    assert.ok('cause' in unwalled && unwalled.cause.includes('logins'), JSON.stringify(unwalled));
     // The wall refuses one that is, holds or is inside what no AI writes, whatever the driver said before it.
     const cwd = mkdtempSync(join(scratch, 'work-'));
     const a = accountOf(home, 'a');

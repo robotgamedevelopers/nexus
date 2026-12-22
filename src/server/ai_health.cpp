@@ -583,6 +583,12 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
                         "Give " + s.name + " a directory of its own: an instance in ais.json with \"dir\": \"" +
                         defaultHome(home, s.name) + "\" (nexus-server makes it), then `nexus-server config reload`.");
     }
+    // Its directory is the directory itself, as the start requires (policy::grantRootsRefusal; Drivers::carryOut).
+    if (const std::string refused = s.here ? policy::grantRootsRefusal(probeArgv(s), ::getuid()) : std::string(); !refused.empty()) {
+        return notReady("cwd", s.name + " cannot start: " + refused + ".",
+                        "Put the directory itself at that name (no link at it or in its path), owned by the person "
+                        "nexus runs as, or correct it in ais.json, then `nexus-server config reload`.");
+    }
     if (s.limited && (s.cwd == "/" || s.cwd == home || under(home + "/.nexus", s.cwd) || under(s.cwd, home + "/.nexus") ||
                       under(s.cwd, home + "/.ssh"))) {
         return notReady("cwd", s.name + " is limited to its directory, and its directory is " + s.cwd + ", where a "

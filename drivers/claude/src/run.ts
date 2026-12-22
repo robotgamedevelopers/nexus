@@ -6,20 +6,74 @@ import { closeSync, fstatSync, openSync, readdirSync, readSync, realpathSync, st
 import { isAccount, openConfigDir, readAccount, type Account, type AccountRefusal } from './account.js';
 import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, runVersionSync, type VersionRun } from './claude.js';
 import { Driver, newSessionId, parseArguments, type Arguments, type Harness, type HarnessStart, type Host } from './driver.js';
-import { openMemoryDir } from './memory.js';
+import { grantRoot, grantRootFix, kGrantRootRule, realRootFs, type RootFs } from './grant-root.js';
+import { openMemoryDir, realMemoryFs } from './memory.js';
 import { encode, kProtocolVersion, type DriverMessage } from './protocol.js';
 import { SessionTitle, type TitleFiles } from './session-title.js';
 import { verifiedAccess, verifiedAccessWaiting } from './verified.js';
 import { kDataRoots, limitRefusal } from './wall.js';
 
-/** Where the driver runs, for a limited AI's checks: HOME, the platform, and how a path resolves. */
+/** Where the driver runs, for a walled AI's checks: HOME, the platform, and how a path resolves. */
 export interface Place {
     home: string;
     platform: string;
     realpath: (p: string) => string;
+    /** What stands at a path itself and who nexus runs as (grant-root.ts RootFs). A made-up place in a unit test names
+     * none: there every path that resolves is taken as a directory of the person's. */
+    lstat?: RootFs['lstat'];
+    uid?: number;
+    /** The temporary directory the driver was given as its own (TMPDIR; empty: none). A made-up place names none, and
+     * none is then looked at. */
+    tmp?: string;
 }
 
-const kHere: Place = { home: process.env['HOME'] ?? '', platform: process.platform, realpath: (p) => realpathSync(p) };
+// realpath(3) itself (realpathSync.native): on macOS each component in its case on disk.
+const kHere: Place = { home: process.env['HOME'] ?? '', platform: process.platform, realpath: realRootFs.realpath,
+    lstat: realRootFs.lstat, ...(realRootFs.uid === undefined ? {} : { uid: realRootFs.uid }),
+    tmp: process.env['TMPDIR'] ?? '' };
+
+/** How grant-root.ts looks at `place`. */
+export function rootFsOf(place: Place): RootFs {
+    return {
+        realpath: place.realpath,
+        lstat: place.lstat ?? (() => ({ isDirectory: () => true, isSymbolicLink: () => false, uid: place.uid ?? 0 })),
+        uid: place.lstat === undefined ? undefined : place.uid,
+        platform: place.platform,
+    };
+}
+
+/**
+ * Why an AI that runs inside the wall (every AI but the admin) cannot start in `cwd`, or its directory's real path:
+ * the wall grants its directory by name at every start, so it must be the directory itself (grant-root.ts). A link at
+ * its name or in its path, something that is no directory, or another user's directory is never resolved and granted
+ * as what it names.
+ */
+export function ownDirectory(cwd: string, place: Place): { real: string } | { cause: string; fix: string } {
+    const root = grantRoot(cwd, rootFsOf(place));
+    if ('real' in root) return root;
+    if ('missing' in root) {
+        return { cause: `this AI's directory ${cwd} does not resolve`,
+            fix: 'give this instance a working directory that exists, in ais.json (docs/accounts.md)' };
+    }
+    return { cause: `this AI's directory ${cwd} ${root.why}: ${kGrantRootRule}`, fix: grantRootFix('dir') };
+}
+
+/**
+ * Why an AI that runs inside the wall cannot start with the temporary directory `tmp` it was given (TMPDIR), or
+ * undefined. The server makes each such AI a temporary directory of its own and names it; the wall writes that one and
+ * no other. With none named the AI is not started: it is never left to the login's own temporary directory, which
+ * every AI and the person write. And the one named is the directory itself (grant-root.ts), as its other directories.
+ */
+export function ownTmpRefusal(tmp: string, place: Place): { cause: string; fix: string } | undefined {
+    if (tmp === '') {
+        return { cause: 'this AI was given no temporary directory of its own (TMPDIR), and it is not left to the login\'s',
+            fix: 'start it from nexus-server, which makes one for each AI that is not the admin and names it' };
+    }
+    const root = grantRoot(tmp, rootFsOf(place));
+    if ('real' in root) return undefined;
+    return { cause: `this AI's temporary directory ${tmp} ${'why' in root ? root.why : 'is not there'}: ${kGrantRootRule}`,
+        fix: 'remove what stands at that name (nexus-server makes that directory, for the AI alone) and start it again' };
+}
 
 /**
  * Why a limited AI (--limit cwd) cannot start here, or undefined: the limit is enforced or the session does not
@@ -132,13 +186,19 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
         return { refusal: [hello, { kind: 'error', cause: `cannot work in ${args.cwd}: it is not a directory`,
             fix: 'give the AI a working directory that exists, in nexus-server\'s drivers file', code: 'other' }] };
     }
-    if (args.limit !== undefined) {
-        const resolved = resolvedCwd(args.cwd, place);
-        if (resolved === undefined) {
-            return { refusal: [hello, { kind: 'error', cause: `this AI is limited to its directory, and ${args.cwd} `
-                + 'does not resolve', fix: 'give this instance a working directory that exists, in ais.json (docs/accounts.md, "limit")', code: 'other' }] };
+    // Inside the wall (every AI but the admin, limited or not), its directory is the directory itself: resolved once,
+    // here, and refused unless that is its own name (ownDirectory). Claude's sandbox is given the directory by name and
+    // nexus cannot edit the profile Claude writes, so this check at each start is what keeps a link out of the wall.
+    if (args.noSandbox !== true) {
+        const own = ownDirectory(args.cwd, place);
+        if (!('real' in own)) {
+            return { refusal: [hello, { kind: 'error', cause: own.cause, fix: own.fix, code: 'other' }] };
         }
-        args.cwd = resolved;
+        if (args.limit !== undefined) args.cwd = own.real;
+        const tmp = place.tmp === undefined ? undefined : ownTmpRefusal(place.tmp, place);
+        if (tmp !== undefined) {
+            return { refusal: [hello, { kind: 'error', cause: tmp.cause, fix: tmp.fix, code: 'other' }] };
+        }
     }
     const unlimitable = limitedStartRefusal(args, place);
     if (unlimitable !== undefined) {
@@ -152,7 +212,8 @@ export function prepare(argv: readonly string[], isDir: (path: string) => boolea
     }
     // The AI's own memory, the same on every account: made when it is nexus's own place for it (memory.ts).
     if (args.memoryDir !== undefined) {
-        const memory = openMemoryDir(args.memoryDir, place.home);
+        const memory = openMemoryDir(args.memoryDir, place.home, true, { ...realMemoryFs, roots: rootFsOf(place) },
+            args.noSandbox !== true);
         if (!('dir' in memory)) {
             return { refusal: [hello, { kind: 'error', cause: memory.cause, fix: memory.fix, code: 'other' }] };
         }

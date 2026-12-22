@@ -25,7 +25,7 @@ from . import backends
 from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset,
                        quota_notice, rate_limit, turn_quota, turn_throttle, usage_limit)
 from .tool_link import RECONNECT, ToolLink
-from .codex_account import work_temp_parent
+from .codex_account import temp_parent
 from .codex_goal import goal_request
 
 # The words this driver adds to an AI's standing instructions (startup context), named so the prefix measure
@@ -1765,11 +1765,13 @@ class Turn:
                 if getattr(self, "read_dir", []):
                     options["read_dirs"] = self.read_dir
                 if not options.get("admin"):
-                    # The AI's own TMPDIR (a shell here-document and mktemp need one), inside its work dir: the
-                    # shared temporary directories are never written (codex_account.SHARED_TMP_ROOTS). Its GitHub
-                    # repository is reached through the driver (git_grant): its key never enters the sandbox.
+                    # The AI's own TMPDIR (a shell here-document and mktemp need one), fresh for this start inside
+                    # the temporary directory the server made for this AI, whose parent no wall writes; or inside its
+                    # work dir when the server named none (codex_account.temp_parent). The shared temporary
+                    # directories are never written (codex_account.SHARED_TMP_ROOTS). Its GitHub repository is
+                    # reached through the driver (git_grant): its key never enters the sandbox.
                     options["tmp_dir"] = resources.enter_context(tempfile.TemporaryDirectory(
-                        prefix="nexus-codex-tmp-", dir=work_temp_parent(self.cwd)))
+                        prefix="nexus-codex-tmp-", dir=temp_parent(self.cwd)))
                     if getattr(self, "memory_dir", None):
                         options["memory_dir"] = self.memory_dir
             admin = getattr(self, "no_sandbox", False)
@@ -2846,6 +2848,18 @@ def main():
                 raise ValueError("Invalid kept-out directory.")
         if not Path(args.binary).is_absolute() or not Path(args.cwd).is_absolute():
             raise ValueError("Supply absolute harness and workspace paths.")
+        # Inside the wall (every AI but the admin), the AI's own directory is granted by its name at every start, so it
+        # is the directory itself (wall_dirs.root_refusal): a link at its name or in its path, something that is no
+        # directory, or another user's directory refuses the start here, before any harness, and is never resolved and
+        # granted as what it names. A harness that writes its own sandbox profile (Codex) gives nexus no rule that
+        # keeps the directory at its name while the AI runs, so this check at each start is the guard.
+        if not args.no_sandbox and os.path.lexists(args.cwd):
+            from . import wall_dirs
+            refused = wall_dirs.root_refusal(args.cwd)
+            if refused:
+                raise Refused(f"The AI's directory {args.cwd} {refused}: {wall_dirs.ROOT_RULE}.", "Put the directory "
+                              "itself at that name, or name the real directory as its \"dir\" in ais.json "
+                              "(docs/accounts.md), and start it again.", args.cwd)
         if any(v is not None and not IDENTIFIER.fullmatch(v) for v in (args.model, args.effort)):
             raise ValueError("Invalid driver settings.")
         if args.resume and not SESSION_ID.fullmatch(args.resume):

@@ -1621,11 +1621,24 @@ tlc_test(tlc_process_wall_witness_whole_system MCProcessWall witnesses/WProcessW
 tlc_test(tlc_process_wall_witness_above MCProcessWall witnesses/WProcessWallAbove.cfg invariant PROPERTY NoWalkAbove)
 # An AI's configured directories (ConfiguredDirs.tla): granted only while each is its own real path, off the floor and
 # inside no AI's writes (the one list: the server's and the registry's); checked by name (the old rule), by its real path
-# alone, or against the registry's writers alone, a link swapped in is what is granted.
+# alone, or against the registry's writers alone, a link swapped in is what is granted. And the directories an AI is
+# granted to write (OwnRoots), on a wall that lets the AI move one and leave a link at its name: a start grants a root
+# only as its own real path (own_roots); where the wall keeps each root at its name, the name is the directory
+# whatever the layer (wall_holds); resolved and granted, the rule before, at the start or by a wall built while the AI
+# runs, the link's target is what is granted (witness_start_resolves, witness_call_resolves). Another session of the
+# same AI may run while a start is in progress: a start grants what its check found, never a second look at the name
+# (witness_recheck: a running session moves a root between the start's check and its grant). Each AI's memory
+# directory is on the server's list (witness_no_memory: left off it, a directory inside one passes and is swapped).
 tlc_test(tlc_configured_dirs MCConfiguredDirs MCConfiguredDirs.cfg pass)
+tlc_test(tlc_configured_dirs_own_roots MCConfiguredDirs MCConfiguredDirsOwnRoots.cfg pass)
+tlc_test(tlc_configured_dirs_wall_holds MCConfiguredDirs MCConfiguredDirsWallHolds.cfg pass)
+tlc_test(tlc_configured_dirs_witness_start_resolves MCConfiguredDirs witnesses/WConfiguredDirsStartResolves.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_call_resolves MCConfiguredDirs witnesses/WConfiguredDirsCallResolves.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_recheck MCConfiguredDirs witnesses/WConfiguredDirsRecheck.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_by_name MCConfiguredDirs witnesses/WConfiguredDirsByName.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_real_only MCConfiguredDirs witnesses/WConfiguredDirsRealOnly.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_two_lists MCConfiguredDirs witnesses/WConfiguredDirsTwoLists.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_no_memory MCConfiguredDirs witnesses/WConfiguredDirsNoMemory.cfg invariant PROPERTY GrantedIsItsName)
 # A check that reaches the provider (Muse: a real session) runs once per event that could change its answer, never on
 # the clock (ContactsOnEvents), and its reversed witness: every recheck reaches it, as the code before 2026-11-30.
 tlc_test(tlc_ai_readiness_provider MCAIReadiness MCAIReadinessProvider.cfg pass NODEADLOCK NIGHTLY)

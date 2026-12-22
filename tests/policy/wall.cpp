@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 #ifndef _WIN32
 #include <unistd.h>
@@ -158,6 +159,116 @@ void aiWriters() {
         "a writer holding ':' is told by name, with why", text(left));
     check(left.size() == 2 && left[1].rfind("relative is not a plain absolute path", 0) == 0,
         "a writer that is not absolute is told by name", text(left));
+}
+
+// Each directory the wall grants a walled AI to write (its own directory, its memory directory) is the directory itself
+// at every start: a link at its name, a link in its path, something that is no directory, or a directory of another
+// user refuses the start, naming the directory and the reason, and is never resolved and granted as what it names. A
+// directory that was moved away with a link left at its name is refused like any other link. One that is not there is
+// left to the layer that makes or refuses it; the admin (no wall) is not refused. Real directories and real links in a
+// directory of the test's own.
+void grantRoots() {
+    using nexus::policy::grantRootRefusal;
+    using nexus::policy::grantRootsRefusal;
+    using nexus::policy::isOwnRealPath;
+    // The comparison alone: no file is looked at.
+    check(isOwnRealPath("/w/emma", "/w/emma", false) && isOwnRealPath("/w/emma", "/w/emma", true), "a path that resolves to itself");
+    check(!isOwnRealPath("/w/emma", "/w/other", false) && !isOwnRealPath("/w/emma", "/w/other", true), "one that resolves elsewhere");
+    for (const auto& [named, real] : std::vector<std::pair<std::string, std::string>>{
+             {"/tmp/x", "/private/tmp/x"}, {"/var/folders/a/T/x", "/private/var/folders/a/T/x"}, {"/etc/x", "/private/etc/x"},
+             {"/tmp", "/private/tmp"}, {"/Users/u/work", "/Users/u/Work"}}) {
+        check(isOwnRealPath(named, real, true), "on macOS the system's links at the root and the case of a name are the same directory", named);
+        check(!isOwnRealPath(named, real, false), "elsewhere they are another path", named);
+    }
+    check(!isOwnRealPath("/tmpx/a", "/private/tmpx/a", true) && !isOwnRealPath("/Users/u/tmp", "/private/Users/u/tmp", true) &&
+          !isOwnRealPath("/tmp/x", "/private/tmp/y", true), "only the whole first component, and only to its own /private path");
+#ifndef _WIN32
+    namespace fs = std::filesystem;
+    char tmpl[] = "/tmp/nexus-grant-root-test-XXXXXX";
+    if (mkdtemp(tmpl) == nullptr) {
+        check(false, "a temporary directory for the grant-root cases");
+        return;
+    }
+    const std::string base = fs::canonical(tmpl).string();
+    const unsigned me = ::getuid();
+    const std::string work = base + "/work", emma = work + "/emma", elsewhere = base + "/elsewhere";
+    const std::string memory = base + "/ais/emma/memory";
+    for (const std::string& d : {emma, elsewhere + "/emma", memory, base + "/held"}) fs::create_directories(d);
+    fs::create_directory_symlink(elsewhere, work + "/link");            // a link at the name
+    fs::create_directory_symlink(elsewhere, base + "/above");           // a link in the path: above/emma
+    fs::create_symlink(base + "/nowhere", work + "/dangling");          // a link to nothing
+    { std::FILE* f = std::fopen((work + "/file").c_str(), "w"); if (f) std::fclose(f); }
+
+    bool missing = true;
+    check(grantRootRefusal(emma, me, &missing).empty() && !missing, "a directory that is its own real path is granted", grantRootRefusal(emma, me));
+    check(grantRootRefusal(work + "/link", me) == "is a symbolic link (to " + elsewhere + ")", "a link at the name", grantRootRefusal(work + "/link", me));
+    check(grantRootRefusal(work + "/dangling", me) == "is a symbolic link (to nothing that is there)", "a link to nothing", grantRootRefusal(work + "/dangling", me));
+    check(grantRootRefusal(base + "/above/emma", me) == "is not its own real path (it is " + elsewhere + "/emma: a link stands in its path)",
+        "a link in the path", grantRootRefusal(base + "/above/emma", me));
+    check(grantRootRefusal(work + "/file", me) == "is not a directory", "a file", grantRootRefusal(work + "/file", me));
+    check(grantRootRefusal(emma, me + 1) == "belongs to another user (uid " + std::to_string(me) + "), not the person nexus runs as",
+        "a directory of another user", grantRootRefusal(emma, me + 1));
+    check(grantRootRefusal(work + "/gone", me, &missing).empty() && missing, "one that is not there is not this layer's to refuse");
+    check(grantRootRefusal(work + "/file/under", me, &missing).empty() && missing, "nor one under a file");
+    check(grantRootRefusal("relative", me) == "is not a plain absolute path" && grantRootRefusal(emma + "/../emma", me) == "is not a plain absolute path",
+        "a path that is not plain and absolute");
+
+    // A link in the path whose name differs from its target only in case (a volume that tells case apart): on macOS the
+    // compare alone would take it for the directory, so each component that differs is looked at.
+    fs::create_directories(base + "/Case/own");
+    check(!nexus::policy::caseLinkIn(base + "/Case/own", base + "/Case/own"), "the real path itself");
+    if (!fs::exists(base + "/case")) {   // a volume that tells case apart; on one that ignores case no link can stand there
+        fs::create_directory_symlink(base + "/Case", base + "/case");
+        check(nexus::policy::caseLinkIn(base + "/case/own", base + "/Case/own"), "a component in another case that is a link");
+        check(nexus::policy::caseLinkIn(base + "/CASE/own", base + "/Case/own"), "a spelling that is not there is no proof of the same entry");
+    } else {
+        check(!nexus::policy::caseLinkIn(base + "/case/own", base + "/Case/own"), "on a volume that ignores case, the same entry");
+    }
+
+    // The start: --cwd and --memory-dir, each named in the refusal with what to do.
+    auto start = [&](const std::string& cwd, const std::string& mem, bool admin = false) {
+        std::vector<std::string> argv = {"driver", "--account", "a", "--cwd", cwd};
+        if (!mem.empty()) argv.insert(argv.end(), {"--memory-dir", mem});
+        if (admin) argv.push_back("--no-sandbox");
+        return grantRootsRefusal(argv, me);
+    };
+    check(start(emma, memory).empty(), "an AI whose directories are themselves starts", start(emma, memory));
+    check(start(emma, base + "/ais/emma/not-made-yet").empty(), "a memory directory not made yet is the driver's to make");
+    check(start(work + "/link", memory) == "its directory, " + work + "/link, is a symbolic link (to " + elsewhere + "). The wall grants a "
+        "directory only as itself, owned by the person nexus runs as, and never what a link names: put the directory itself at that "
+        "name, or name the real directory as its \"dir\" in ais.json, and start it again", "the work directory's refusal, whole", start(work + "/link", memory));
+    check(start(base + "/above/emma", memory).rfind("its directory, " + base + "/above/emma, is not its own real path", 0) == 0,
+        "a work directory with a link in its path", start(base + "/above/emma", memory));
+    check(start(work + "/file", "").rfind("its directory, " + work + "/file, is not a directory", 0) == 0, "a work directory that is a file");
+    check(start(work + "/link", memory, true).empty() && start(emma, work + "/link", true).empty(), "the admin has no wall and is not refused");
+
+    // The memory directory moved into another directory the AI writes, and a link to the person's files left at its name.
+    fs::rename(memory, emma + "/moved");
+    fs::create_directory_symlink(elsewhere, memory);
+    const std::string swapped = start(emma, memory);
+    check(swapped == "its memory directory, " + memory + ", is a symbolic link (to " + elsewhere + "). The wall grants a directory only as "
+        "itself, owned by the person nexus runs as, and never what a link names: put the directory itself at that name, or name the "
+        "real directory as its \"memory\" in ais.json, and start it again", "the memory directory's refusal, whole", swapped);
+    // The same for the work directory: emptied, removed, and a link at its name.
+    fs::rename(emma, base + "/held/emma");
+    fs::create_directory_symlink(elsewhere, emma);
+    check(start(emma, "").rfind("its directory, " + emma + ", is a symbolic link (to " + elsewhere + ")", 0) == 0,
+        "a work directory replaced by a link", start(emma, ""));
+
+    // limitedWall names the work directory by its name alone: the start's check is what keeps a link out of the wall.
+    nexus::policy::ProcessWall wall;
+    wall.write = {work};
+    wall.read = {work};
+    check(!grantRootsRefusal({"driver", "--cwd", emma}, me).empty() &&
+          covers(nexus::policy::limitedWall(wall, {"driver", "--cwd", emma}, {}, base + "/home", {}).write, emma),
+        "the wall would name the link, so the start is what refuses it");
+
+    // A configured directory written is owned by the person nexus runs as (configuredDirRefusal, forWrite).
+    fs::create_directories(work + "/shared");
+    check(nexus::policy::configuredDirRefusal(work + "/shared", {work}, base + "/home", {}, true).empty(), "the person's own is granted to write",
+        nexus::policy::configuredDirRefusal(work + "/shared", {work}, base + "/home", {}, true));
+    fs::remove_all(base);
+#endif
 }
 
 } // namespace
@@ -366,6 +477,7 @@ int main() {
 
     configuredDirs();
     aiWriters();
+    grantRoots();
 
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

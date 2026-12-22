@@ -704,10 +704,10 @@ class OwnMemoryDirectory(unittest.TestCase):
                         str(home / ".nexus/server/ais/johnny"), "relative/memory"):
                 with self.subTest(bad=bad), self.assertRaises(MemoryRefused):
                     open_memory_dir(bad, str(home))
-            # A link out of the floors is refused by where it leads.
+            # A link is refused whatever it names, and never followed to it.
             link = Path(tmp).resolve() / "link"
             link.symlink_to(home / ".ssh")
-            with self.assertRaisesRegex(MemoryRefused, "~/.ssh"):
+            with self.assertRaisesRegex(MemoryRefused, "is a symbolic link .*: the wall grants a directory only as itself"):
                 open_memory_dir(str(link), str(home))
             with self.assertRaisesRegex(MemoryRefused, "kept-out"):
                 open_memory_dir(str(named), str(home), keep_out=[str(Path(tmp).resolve())])

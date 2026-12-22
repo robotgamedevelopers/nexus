@@ -1741,6 +1741,15 @@ target_compile_options(drivers_input_test PRIVATE ${warnings})
 add_test(NAME drivers_unit_input_bound COMMAND drivers_input_test)
 set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 
+# A walled AI starts only while each directory its wall grants it to write is the directory itself (policy/host.h
+# grantRootsRefusal, drivers.cpp ownTemp): its own, its memory and its temporary directory, each as a link, through
+# Drivers' own start; real directories and links in a directory of the test's own, no process, no clock.
+add_executable(drivers_grant_root_test drivers_grant_root_test.cpp)
+target_link_libraries(drivers_grant_root_test PRIVATE nexus_drivers nexus_durable)
+target_compile_options(drivers_grant_root_test PRIVATE ${warnings})
+add_test(NAME drivers_unit_grant_roots COMMAND drivers_grant_root_test)
+set_tests_properties(drivers_unit_grant_roots PROPERTIES LABELS unit TIMEOUT 30)
+
 # Every admin check gives one answer (server/driver_table.h isAdmin): the driver's --no-sandbox and limit, who's seat,
 # the mail and Bluesky calls' admin, nexus_bus_status start and check-ais agree for an admin primary conversation
 # (primary-admin), a sandboxed one, ais.json's admin and a plain AI; in memory.

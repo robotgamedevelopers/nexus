@@ -5,12 +5,19 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string_view>
 
 #include "pr/json.h"
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 extern "C" {
 NexusPolicyHost* nexus_star_open_v1(const char* side, char** error);
@@ -835,6 +842,11 @@ std::string configuredDirRefusal(const std::string& path, const std::vector<std:
     if (real.string() != path)
         return "is not its own real path (it resolves to " + real.string() + "): a link in it would grant whatever it "
             "names; name the directory itself, by its real path";
+    if (forWrite) {
+        struct stat st {};
+        if (::lstat(path.c_str(), &st) != 0 || st.st_uid != ::getuid())
+            return "belongs to another user, and the wall grants to write only a directory of the person nexus runs as";
+    }
     if (!plain(home)) return "has no home directory to be checked against";
     for (const std::string& h : {home, canonicalOrPlain(home)}) {
         if (under(h, path)) return "is the home directory or holds it";
@@ -952,6 +964,107 @@ std::string workDirRefusal(const std::vector<std::string>& argv, const std::stri
     return "its directory, " + cwd + ", is the home directory or holds it, and an AI that is not the admin works in a "
         "directory of its own: give it one (an instance in ais.json with its own \"dir\", such as " + home +
         "/NexusWorkspaces/<name>) and start it again";
+}
+
+bool isOwnRealPath(const std::string& named, const std::string& real, bool mac) {
+    if (real == named) return true;
+    if (!mac) return false;
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    std::string aliased = named;
+    for (const char* alias : {"/tmp", "/var", "/etc"}) {
+        const std::string a(alias);
+        if (named == a || named.compare(0, a.size() + 1, a + "/") == 0) aliased = "/private" + named;
+    }
+    return lower(real) == lower(named) || lower(real) == lower(aliased);
+}
+
+#ifndef _WIN32
+bool caseLinkIn(const std::string& named, const std::string& real) {
+    std::string aliased = named;
+    for (const char* alias : {"/tmp", "/var", "/etc"}) {
+        const std::string a(alias);
+        if ((named == a || named.compare(0, a.size() + 1, a + "/") == 0) && real.rfind("/private/", 0) == 0)
+            aliased = "/private" + named;
+    }
+    auto parts = [](const std::string& p) {
+        std::vector<std::string> out;
+        std::size_t at = 0;
+        while (at <= p.size()) {
+            const std::size_t end = p.find('/', at);
+            out.push_back(p.substr(at, end == std::string::npos ? std::string::npos : end - at));
+            if (end == std::string::npos) break;
+            at = end + 1;
+        }
+        return out;
+    };
+    const std::vector<std::string> a = parts(aliased), b = parts(real);
+    if (a.size() != b.size()) return true;
+    std::string prefix;
+    for (std::size_t i = 1; i < a.size(); ++i) {
+        prefix += "/" + a[i];
+        if (a[i] == b[i]) continue;
+        struct stat st {};
+        if (::lstat(prefix.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) return true;
+    }
+    return false;
+}
+#endif
+
+std::string grantRootRefusal(const std::string& path, unsigned owner, bool* missing) {
+    if (missing != nullptr) *missing = false;
+    if (!plain(path)) return "is not a plain absolute path";
+#ifdef _WIN32
+    // The server's paths are POSIX ones and the server never runs on Windows (workDirRefusal): nothing is looked at.
+    (void)owner;
+    if (missing != nullptr) *missing = true;
+    return {};
+#else
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) {
+            if (missing != nullptr) *missing = true;
+            return {};
+        }
+        return std::string("cannot be looked at (") + std::strerror(errno) + ")";
+    }
+    std::error_code ec;
+    const std::filesystem::path real = std::filesystem::canonical(path, ec);
+    if (S_ISLNK(st.st_mode))
+        return "is a symbolic link (to " + (ec ? std::string("nothing that is there") : real.string()) + ")";
+    if (!S_ISDIR(st.st_mode)) return "is not a directory";
+    if (st.st_uid != owner)
+        return "belongs to another user (uid " + std::to_string(st.st_uid) + "), not the person nexus runs as";
+    if (ec) return "does not resolve (" + ec.message() + ")";
+#if defined(__APPLE__)
+    const bool mac = true;
+#else
+    const bool mac = false;
+#endif
+    if (!isOwnRealPath(path, real.string(), mac) || (real.string() != path && caseLinkIn(path, real.string())))
+        return "is not its own real path (it is " + real.string() + ": a link stands in its path)";
+    return {};
+#endif
+}
+
+std::string grantRootsRefusal(const std::vector<std::string>& argv, unsigned owner) {
+    std::string cwd, memory;
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        if (argv[i] == "--no-sandbox") return {};
+        if (argv[i] == "--cwd" && i + 1 < argv.size()) cwd = argv[i + 1];
+        if (argv[i] == "--memory-dir" && i + 1 < argv.size()) memory = argv[i + 1];
+    }
+    const std::string rule = ". The wall grants a directory only as itself, owned by the person nexus runs as, and never "
+        "what a link names: put the directory itself at that name, or name the real directory as its ";
+    if (!cwd.empty() && cwd[0] == '/')
+        if (const std::string why = grantRootRefusal(cwd, owner); !why.empty())
+            return "its directory, " + cwd + ", " + why + rule + "\"dir\" in ais.json, and start it again";
+    if (!memory.empty() && memory[0] == '/')
+        if (const std::string why = grantRootRefusal(memory, owner); !why.empty())
+            return "its memory directory, " + memory + ", " + why + rule + "\"memory\" in ais.json, and start it again";
+    return {};
 }
 
 ProcessWall adminKeptOut(const ProcessWall& wall, const std::vector<std::string>& argv,

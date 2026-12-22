@@ -13,6 +13,9 @@ import { configuredDirRefusal, wallOptions } from '../../src/wall.js';
 // Outside the driver's own directory, which the wall protects (its programs).
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'wall-link-unit-')));
 after(() => { rmSync(scratch, { recursive: true, force: true }); });
+// A walled AI's own temporary directory (its TMPDIR, which the server names): the wall starts with no other.
+const kTmp = join(scratch, 'tmp');
+mkdirSync(kTmp);
 
 void test('a configured directory that is a link is refused, whatever it names', () => {
     const home = join(scratch, 'home'), cwd = join(scratch, 'work', 'emma'), other = join(scratch, 'work', 'other');
@@ -28,7 +31,7 @@ void test('a configured directory that is a link is refused, whatever it names',
     const account = { name: 'a', dir: join(home, '.nexus/server/accounts/a'), configDir: join(home, '.nexus/server/harness/claude/a'),
         token: 'not-a-token' };
     const start = (writeDirs: string[], readDirs: string[]) =>
-        wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin' }, { hook: true }, true, [], writeDirs, readDirs);
+        wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', TMPDIR: kTmp }, { hook: true }, true, [], writeDirs, readDirs);
     for (const bad of [join(links, 'docs'), join(links, 'other'), join(links, 'other', 'sub'), join(links, 'above', 'shared')]) {
         assert.throws(() => start([bad], []), /not its own real path/, `--write-dir ${bad}`);
         assert.throws(() => start([], [bad]), /not its own real path/, `--read-dir ${bad}`);
@@ -66,8 +69,8 @@ void test('every floor entry, in any case, and a directory inside one an AI writ
         token: 'not-a-token' };
     const cwd = join(scratch, 'work2', 'review');
     mkdirSync(cwd, { recursive: true });
-    assert.throws(() => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', NEXUS_AI_WRITERS: emma },
+    assert.throws(() => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', TMPDIR: kTmp, NEXUS_AI_WRITERS: emma },
         { hook: true }, true, [], [], [join(emma, 'shared')]), /inside/);
-    assert.throws(() => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin' },
+    assert.throws(() => wallOptions(account, home, cwd, () => undefined, 1, { PATH: '/usr/bin:/bin', TMPDIR: kTmp },
         { hook: true }, true, [], [join(home, '.gnupg')], []), /which no AI's wall reaches/);
 });

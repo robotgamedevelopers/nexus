@@ -148,19 +148,51 @@ std::vector<std::string> wallTemp(const char* tmpdir) {
 }
 
 // The temporary directory of its own for the AI working in `cwd` (policy::aiTemp), inside this server's TMPDIR as the
-// file system resolves it (or /tmp): made private to this login if it is not there, and refused (empty) unless it is
-// a directory of ours, not a link, that no one else can enter.
-std::string ownTemp(const std::string& cwd) {
+// file system resolves it (or /tmp): made private to this login if it is not there, and refused (empty, with `why`
+// naming it and the reason) unless it is a directory of ours, not a link, that no one else can enter. Its name is its
+// own real path by how it is made: the root resolved, and one name under it that is no link.
+std::string ownTemp(const std::string& cwd, std::string* why) {
+    std::string unused;
+    std::string& reason = why != nullptr ? *why : unused;
+    reason.clear();
     const char* given = std::getenv("TMPDIR");
+    const std::string from = given != nullptr && given[0] == '/' ? given : "/tmp";
     std::error_code ec;
-    const auto root = std::filesystem::canonical(given != nullptr && given[0] == '/' ? given : "/tmp", ec);
-    if (ec) return {};
-    const std::string dir = policy::aiTemp(root.string(), cwd);
-    if (dir.empty()) return {};
-    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) return {};
-    struct stat st {};
-    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 077) != 0)
+    const auto root = std::filesystem::canonical(from, ec);
+    if (ec) {
+        reason = "the temporary directory the server would make it in, " + from + ", does not resolve (" + ec.message() + ")";
         return {};
+    }
+    const std::string dir = policy::aiTemp(root.string(), cwd);
+    if (dir.empty()) {
+        reason = "it has no directory of its own to name one after";
+        return {};
+    }
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        reason = dir + " could not be made (" + std::strerror(errno) + ")";
+        return {};
+    }
+    struct stat st {};
+    if (::lstat(dir.c_str(), &st) != 0) reason = dir + " cannot be looked at (" + std::strerror(errno) + ")";
+    else if (S_ISLNK(st.st_mode)) reason = dir + " is a symbolic link";
+    else if (!S_ISDIR(st.st_mode)) reason = dir + " is not a directory";
+    else if (st.st_uid != ::getuid())
+        reason = dir + " belongs to another user (uid " + std::to_string(st.st_uid) + "), not the person nexus runs as";
+    else if ((st.st_mode & 022) != 0)
+        // Others could write in it, so what is in it may not be the AI's: refused, for the person to remove.
+        reason = dir + " can be written by other users";
+    else if ((st.st_mode & 077) != 0) {
+        // Ours and a directory, others only able to read or enter it (a chmod, a copy kept with its mode): made private
+        // again, through the directory itself (opened with no link followed, and the one just looked at), never by its
+        // name. v1.0.80 took such a directory for none and started the AI without one; a start now needs it, so it is
+        // not left refusing every start until a person changes its mode.
+        const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        struct stat at {};
+        if (fd < 0 || ::fstat(fd, &at) != 0 || at.st_dev != st.st_dev || at.st_ino != st.st_ino || ::fchmod(fd, 0700) != 0)
+            reason = dir + " can be entered by other users, and could not be made private again";
+        if (fd >= 0) ::close(fd);
+    }
+    if (!reason.empty()) return {};
     return dir;
 }
 
@@ -811,7 +843,9 @@ std::vector<std::string> Drivers::readsOf(const std::string& aiName, const std::
     return out;
 }
 
-std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, std::vector<std::string>* refusedOut) const {
+std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, std::vector<std::string>* refusedOut,
+    std::string* tempRefused) const {
+    if (tempRefused != nullptr) tempRefused->clear();
     policy::WallContext context;
     context.home = options_.home;
     std::string problem;
@@ -854,20 +888,33 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv, 
         for (std::size_t i = 1; i + 1 < argv.size(); ++i)
             if (argv[i] == "--cwd") cwd = argv[i + 1];
         temp.clear();
-        const std::string own = ownTemp(cwd);
+        std::string why;
+        const std::string own = ownTemp(cwd, &why);
         if (!own.empty()) {
             temp.push_back(own);
             extra = {"TMPDIR=" + own, "TMPPREFIX=" + own + "/zsh"};
         } else {
-            std::fprintf(stderr, "nexus-server: no temporary directory of its own for the AI in %s: it writes none\n",
-                cwd.c_str());
+            // No temporary directory of its own: the caller does not start it (carryOut). It is never left to the
+            // server's own TMPDIR, which its driver would inherit and its wall then write: the login's whole
+            // temporary directory, where other AIs' and the person's files are. Named empty here, so a caller that
+            // went on would hand the driver none.
+            std::fprintf(stderr, "nexus-server: no temporary directory of its own for the AI in %s: %s\n",
+                cwd.c_str(), why.c_str());
+            if (tempRefused != nullptr) *tempRefused = why;
+            extra = {"TMPDIR="};
         }
     }
-    // Every place an AI's tools write: each AI's directory and the temporary directories. A configured directory inside
-    // one is refused (policy::configuredDirRefusal), since that AI could rename it and put a link in its place.
+    // Every place an AI's tools write: each AI's directory, each AI's memory directory and the temporary directories.
+    // A configured directory inside one is refused (policy::configuredDirRefusal), since that AI could rename it and put
+    // a link in its place. The launcher adds the registry's homes and writable_dirs (policy/ai_identity.py write_grants).
     std::vector<std::string> writers = context.aiDirs;
     writers.insert(writers.end(), context.temp.begin(), context.temp.end());
     writers.insert(writers.end(), temp.begin(), temp.end());
+    if (registry != nullptr)
+        for (const auto& ai : registry->ais)
+            if (registry->memoryOn(ai.name))
+                if (const std::string memory = aiMemoryDir(options_.home, registry, ai.name); !memory.empty())
+                    writers.push_back(memory);
     std::vector<std::string> refused;
     wall = policy::limitedWall(wall, argv, temp, context.home, writers, &refused);
     for (const std::string& r : refused)
@@ -2438,12 +2485,31 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 home.here = true;   // a driver this server starts works on this machine
                 if (health::makeDefaultHome(home)) log(id, "made " + home.cwd + ", " + aiOf(id) + "'s home as added");
             }
+            // Each directory the wall grants a walled AI to write is the directory itself at every start: its own
+            // directory and its memory directory (policy::grantRootsRefusal), then its temporary directory (wallEnv,
+            // ownTemp). One that is a link, has a link in its path, is no directory or is another user's is never
+            // resolved and granted as what it names, and nothing stands in for it: the AI is not started, and the
+            // session says which directory and why. After the default home is made, so one not there yet is no refusal.
+            if (const std::string refused = policy::grantRootsRefusal(c.argv, ::getuid()); !refused.empty()) {
+                log(id, "the driver was not started: " + refused);
+                more.push_back(t.sup.exited("could not be started: " + refused, now));
+                return;
+            }
             // A configured directory the wall refuses (policy::configuredDirRefusal: a link, on the floor, inside a
             // directory an AI writes) is never passed to the driver, which would grant it itself: it starts without
             // it, and the session says which and why.
             std::vector<std::string> argv = c.argv;
             std::vector<std::string> refused;
-            const std::vector<std::string> env = wallEnv(argv, &refused);
+            std::string tempRefused;
+            const std::vector<std::string> env = wallEnv(argv, &refused, &tempRefused);
+            if (!tempRefused.empty()) {
+                const std::string why = "it has no temporary directory of its own: " + tempRefused + ". nexus makes that "
+                    "directory for the AI alone, and an AI that is not the admin is given no other: remove what stands "
+                    "at that name, or correct the server's TMPDIR, and start it again";
+                log(id, "the driver was not started: " + why);
+                more.push_back(t.sup.exited("could not be started: " + why, now));
+                return;
+            }
             if (!refused.empty()) {
                 argv = policy::withoutRefusedDirs(argv, refused);
                 std::string text = "The wall did not grant " + std::string(refused.size() == 1 ? "a directory" :
@@ -3876,7 +3942,7 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         ImageScope scope;
         std::string scopeWhy;
         if (!fileScope(id, &scope, &scopeWhy)) return refuse("Your work directory is not known, so no file is attached.");
-        if (const std::string own = ownTemp(scope.roots[0]); !own.empty()) scope.roots.push_back(own);
+        if (const std::string own = ownTemp(scope.roots[0], nullptr); !own.empty()) scope.roots.push_back(own);
         auto staged = std::make_shared<NoteStore::Staged>();
         if (!book->check(q.attach, scope, staged.get(), why)) return std::string();
         // Refused now, before any copying, if the note could not be posted (the caps, the limits); posted for good

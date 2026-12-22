@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -416,4 +417,73 @@ func TestLinuxOnlyFlags(t *testing.T) {
 	assert.Equal(t, []string{"bad_dial"}, reasons(bad))
 	assert.Equal(t, []string{"--read", "/r", "--dial-fd", "3", "--", "x", "--dial-fd", "9"},
 		withDialFd([]string{"--read", "/r", "--dial-fd", "9", "--", "x", "--dial-fd", "9"}, 3), "the command's own words are kept")
+}
+
+// TestWriteRootIsItsOwnRealPath: a --write is granted only as the directory itself. A link at its name, a link in its
+// path, and a name that is no directory are each refused, with the directory and the reason, and never followed to
+// what they name; a --read through a link is granted as it resolves, as before.
+func TestWriteRootIsItsOwnRealPath(t *testing.T) {
+	t.Parallel()
+	a, b := dirs(t)
+	sub := mkdir(t, a, "sub")
+	root := filepath.Dir(a)
+	link := filepath.Join(root, "link")
+	require.NoError(t, os.Symlink(b, link))
+	above := filepath.Join(root, "above")
+	require.NoError(t, os.Symlink(a, above))
+	file := filepath.Join(root, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	for _, goos := range []string{"linux", "darwin"} {
+		w, bad := build(spec{writes: []string{a, sub}, argv: []string{"/bin/sh"}}, goos)
+		require.Empty(t, bad, goos)
+		assert.Equal(t, []string{a, sub}, w.writes, "a directory that is its own real path is granted")
+
+		_, bad = build(spec{writes: []string{link}, argv: []string{"/bin/sh"}}, goos)
+		require.Equal(t, []string{"bad_write"}, reasons(bad), goos)
+		assert.Contains(t, bad[0].text, link+" is a symbolic link (to "+b+")")
+
+		_, bad = build(spec{writes: []string{filepath.Join(above, "sub")}, argv: []string{"/bin/sh"}}, goos)
+		require.Equal(t, []string{"bad_write"}, reasons(bad), goos)
+		assert.Contains(t, bad[0].text, filepath.Join(above, "sub")+" is not its own real path (it is "+sub+";")
+
+		_, bad = build(spec{writes: []string{file}, argv: []string{"/bin/sh"}}, goos)
+		require.Equal(t, []string{"bad_write"}, reasons(bad), goos)
+		assert.Contains(t, bad[0].text, "is not an existing directory")
+
+		_, bad = build(spec{writes: []string{filepath.Join(root, "gone")}, argv: []string{"/bin/sh"}}, goos)
+		require.Equal(t, []string{"bad_write"}, reasons(bad), goos)
+
+		r, bad := build(spec{reads: []string{link, filepath.Join(above, "sub")}, argv: []string{"/bin/sh"}}, goos)
+		require.Empty(t, bad, goos)
+		assert.Equal(t, []string{b, sub}, r.reads, "a --read is granted as it resolves")
+	}
+	// A swapped root: the directory moved into another --write and a link left at its name.
+	moved := filepath.Join(b, "moved")
+	require.NoError(t, os.Rename(sub, moved))
+	require.NoError(t, os.Symlink(root, sub))
+	_, bad := build(spec{writes: []string{sub, b}, argv: []string{"/bin/sh"}}, runtime.GOOS)
+	require.Equal(t, []string{"bad_write"}, reasons(bad))
+	assert.Contains(t, bad[0].text, "is a symbolic link")
+}
+
+// TestDarwinAliases: macOS's own links at the root name the same directory as their real path under /private, so a
+// --write spelled through one is its own real path there; on Linux no first component is waved through.
+func TestDarwinAliases(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ named, real string }{
+		{"/tmp/job", "/private/tmp/job"}, {"/var/folders/x/T/job", "/private/var/folders/x/T/job"}, {"/tmp", "/private/tmp"},
+		{"/etc/x", "/private/etc/x"},
+	} {
+		assert.Equal(t, c.real, darwinAlias("darwin", c.named))
+		assert.True(t, isOwnRealPath("darwin", c.named, c.real), c.named)
+		assert.Equal(t, c.named, darwinAlias("linux", c.named))
+		assert.False(t, isOwnRealPath("linux", c.named, c.real), c.named)
+	}
+	for _, p := range []string{"/tmpx/job", "/Users/u/tmp", "/private/tmp/job", "/variable"} {
+		assert.Equal(t, p, darwinAlias("darwin", p), "only a whole first component")
+		assert.True(t, isOwnRealPath("darwin", p, p))
+	}
+	assert.False(t, isOwnRealPath("darwin", "/tmp/job", "/private/tmp/elsewhere"))
+	assert.False(t, isOwnRealPath("darwin", "/Users/u/job", "/private/Users/u/job"))
+	assert.False(t, isOwnRealPath("darwin", "/Users/u/job", "/Users/u/Job"), "the path as resolved keeps the case it was given: another case is another name")
 }

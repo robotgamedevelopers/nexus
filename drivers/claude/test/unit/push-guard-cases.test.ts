@@ -51,7 +51,7 @@ void test('claude walled and admin: the guard is in the environment of its comma
     for (const limited of [false, true]) {
         const cwd = limited ? mkdtempSync(join(scratch, 'work-')) : home;
         const o = wallOptions(account, home, cwd, () => undefined, 1,
-            { ...env, NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin' }, { hook: true }, limited);
+            { ...env, NEXUS_WALL_READ: '', NEXUS_WALL_WRITE: '', PATH: '/usr/bin:/bin', TMPDIR: mkdtempSync(join(scratch, 'tmp-')) }, { hook: true }, limited);
         const read = o.sandbox.filesystem?.allowRead ?? [];
         if (limited) assert.ok(read.includes(guard), `limited: reads ${guard}: ${JSON.stringify(read)}`);
         // Never written, by the sandbox or the file tools: ~/.nexus is denied whole.
