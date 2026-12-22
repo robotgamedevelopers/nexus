@@ -38,12 +38,16 @@ public:
         return s;
     }
     void say(std::int64_t pid, std::string line) { pending_[pid].push_back(std::move(line)); }
+    std::size_t go_ons = 0;  // v1's go-on written to any driver
 
 private:
     class Handle final : public ProcessHandle {
     public:
         Handle(Router& r, std::unique_ptr<ProcessHandle> h) : r_(r), h_(std::move(h)) {}
-        Status write_line(std::string_view line) override { return h_->write_line(line); }
+        Status write_line(std::string_view line) override {
+            if (line.find("The session was interrupted. Please continue") != std::string_view::npos) ++r_.go_ons;
+            return h_->write_line(line);
+        }
         Status close_stdin() override { return h_->close_stdin(); }
         Status read_lines(int t, std::vector<std::string>& lines, bool& eof) override {
             Status s = h_->read_lines(t, lines, eof);
@@ -233,7 +237,8 @@ int main(int argc, char** argv) {
                 break;
             }
             case 8: {
-                const char* a = (next_rand() % 2) ? "a" : "b";
+                // Mostly the drawn session's own account, so a sign-in often follows its refusal soon.
+                const char* a = (next_rand() % 4) ? account_of(s) : (std::strcmp(account_of(s), "a") ? "a" : "b");
                 if (!mgr->account_signed_out(a)) break;
                 (void)mgr->clear_account_sign_in_hold(a, now());
                 record("signin", "s1", a);
@@ -277,9 +282,9 @@ int main(int argc, char** argv) {
         if (r.op == "goon") ++goons;
         if (r.op.find("_refused") != std::string::npos) ++refused;
     }
-    std::printf("AppDriversSignInTraceData: %zu records (%zu refusals of a login, %zu sign-ins, %zu go-ons, "
-                "%zu refused prompts)\n",
-                trace.size(), holds, signins, goons, refused);
+    std::printf("AppDriversSignInTraceData: %zu records (%zu refusals of a login, %zu sign-ins, %zu go-ons in all, "
+                "%zu of them by the timed check, %zu refused prompts)\n",
+                trace.size(), holds, signins, host.go_ons, goons, refused);
     std::printf("records %zu\n", trace.size());
     return 0;
 }
