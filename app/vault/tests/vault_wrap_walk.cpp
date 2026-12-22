@@ -172,6 +172,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<VaultStore> open;
     walk::Random rnd(args.seed);
     bool s3_made = false;
+    bool ever_opened = false;
     int failures = 0;
 
     auto begin = [&]() {
@@ -179,11 +180,14 @@ int main(int argc, char** argv) {
         w.record("begin");
         w.context = "wrap";
         w.crashed = false;
-        w.crash_countdown = rnd.below(3) == 0 ? static_cast<int>(1 + rnd.below(4)) : 0;
+        // Crashes are most telling in the first wrapped open (the migration): two in three there, one in three after.
+        const bool crash = ever_opened ? rnd.below(3) == 0 : rnd.below(3) != 0;
+        w.crash_countdown = crash ? static_cast<int>(1 + rnd.below(4)) : 0;
         auto v = std::make_unique<VaultStore>(w.root.string(), w.store);
         const Status s = v->load();
         w.crash_countdown = 0;
         if (s.ok()) {
+            ever_opened = true;
             w.phase = "open";
             w.record("opened");
             open = std::move(v);
