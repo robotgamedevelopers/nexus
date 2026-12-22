@@ -116,6 +116,10 @@ void seed_minimal_v1(const std::string& root, HandoverOptions& opts) {
     opts.v1.server_service_unit_path = root + "/svc/nexus-server.service";
     opts.v2_root_dir = root + "/v2";
     opts.allow_dry_run_controller = true;
+    // The walk's dry-run service controller installs no v2 boot tree (as the rehearsal test's fixture): with the
+    // check on, its default since cutover C1, every cutover here aborts before staging and no walk reaches a
+    // commit, a probe or a fault.
+    opts.verify_v2_boot_target = false;
 }
 
 } // namespace
