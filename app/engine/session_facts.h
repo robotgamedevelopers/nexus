@@ -7,6 +7,7 @@
 
 #include "app/drivers/sessions.h"
 #include "app/sync/session_cursor.h"
+#include "app/sync/session_info.h"
 #include "app/store/store.h"
 
 #include <cstdint>
@@ -22,10 +23,16 @@ std::optional<sync::SessionMeter> session_meter_facts(const drivers::SessionSnap
 // child's label, model and effort, in the order the harness started them.
 sync::SessionAgentsRecord session_agents_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid);
 
-// Writes both records through the cursor engine when they differ from what it holds: a tick that changed
+// What the session is: its AI, harness, account, model and effort (v1 SessionInfo).
+sync::SessionInfoRecord session_info_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+
+// Whether the session's AI is out of credits, when they come back and on which account (v1 Credits).
+sync::SessionCreditsRecord session_credits_facts(const drivers::SessionSnapshot& snap, std::uint64_t sid);
+
+// Writes the info and credits records when they differ from the stored one, and the meter and agents records when they differ from what it holds: a tick that changed
 // nothing writes nothing. With no usage known the meter record is erased, and with no agents at work the
 // agents record is.
-store::Status publish_session_facts(sync::SessionCursorEngine& cursor, const drivers::SessionSnapshot& snap,
-                                    std::uint64_t sid);
+store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngine& cursor,
+                                    const drivers::SessionSnapshot& snap, std::uint64_t sid);
 
 }  // namespace nexus::app::engine
