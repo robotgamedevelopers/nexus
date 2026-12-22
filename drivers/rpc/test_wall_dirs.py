@@ -88,5 +88,127 @@ class ConfiguredDirsAtTheDriver(unittest.TestCase):
         self.assertEqual(extra_dirs([str(self.root / "work" / "plain")]), [self.root / "work" / "plain"])
 
 
+class GrantRootsAtTheDriver(unittest.TestCase):
+    """Each directory a wall grants an AI to write (its own directory, its memory directory, its temporary directory, a
+    configured write directory, the project shell's workspace) is the directory itself at every start: a link at its
+    name, a link in its path, something that is no directory, or another user's directory is refused, with the
+    directory and the reason, and never resolved and granted as what it names. Real directories and links in the
+    test's own temporary directory."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(wall_dirs.real_path(tmp.name))
+        self.home = self.root / "home"
+        self.emma = self.root / "work" / "emma"
+        self.memory = self.home / ".nexus/server/ais/emma/memory"
+        self.person = self.root / "person"
+        self.held = self.root / "held"
+        for d in (self.emma, self.memory, self.person / "emma", self.held):
+            d.mkdir(parents=True)
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "NEXUS_AI_WRITERS": str(self.emma)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def swap(self, directory):
+        """`directory` moved away and a link to the person's files left at its name."""
+        directory.rename(self.held / ("moved-" + directory.name))
+        directory.symlink_to(self.person)
+        return f"is a symbolic link \\(to {self.person}\\)"
+
+    def test_a_path_is_its_own_real_path_on_macos_through_the_systems_own_links_and_in_any_case(self):
+        self.assertTrue(wall_dirs.is_own_real_path("/w/emma", "/w/emma", "linux"))
+        self.assertFalse(wall_dirs.is_own_real_path("/w/emma", "/w/other", "linux"))
+        self.assertFalse(wall_dirs.is_own_real_path("/w/emma", "/w/other", "darwin"))
+        for named, real in (("/tmp/x", "/private/tmp/x"), ("/var/folders/a/T/x", "/private/var/folders/a/T/x"),
+                            ("/etc/x", "/private/etc/x"), ("/tmp", "/private/tmp"), ("/Users/u/work", "/Users/u/Work")):
+            self.assertTrue(wall_dirs.is_own_real_path(named, real, "darwin"), named)
+            self.assertFalse(wall_dirs.is_own_real_path(named, real, "linux"), named)
+        for named, real in (("/tmpx/a", "/private/tmpx/a"), ("/Users/u/tmp", "/private/Users/u/tmp"),
+                            ("/tmp/x", "/private/tmp/y")):
+            self.assertFalse(wall_dirs.is_own_real_path(named, real, "darwin"), named)
+
+    def test_a_grant_root_is_the_directory_itself(self):
+        self.assertEqual(wall_dirs.root_refusal(str(self.emma)), "")
+        self.assertEqual(wall_dirs.root_refusal(str(self.emma) + "/"), "")
+        (self.root / "link").symlink_to(self.person)
+        (self.root / "dangling").symlink_to(self.root / "nowhere")
+        (self.root / "file").write_text("x")
+        self.assertEqual(wall_dirs.root_refusal(str(self.root / "link")), f"is a symbolic link (to {self.person})")
+        self.assertEqual(wall_dirs.root_refusal(str(self.root / "dangling")), "is a symbolic link (to nothing that is there)")
+        self.assertEqual(wall_dirs.root_refusal(str(self.root / "link" / "emma")),
+                         f"is not its own real path (it is {self.person}/emma: a link stands in its path)")
+        self.assertEqual(wall_dirs.root_refusal(str(self.root / "file")), "is not a directory")
+        self.assertEqual(wall_dirs.root_refusal(str(self.root / "gone")), "is not there")
+        self.assertEqual(wall_dirs.root_refusal("relative"), "is not an absolute path")
+        self.assertEqual(wall_dirs.root_refusal(str(self.emma), uid=os.getuid() + 1),
+                         f"belongs to another user (uid {os.getuid()}), not the person nexus runs as")
+        # Moved into another directory the AI writes, and a link left at its name.
+        self.swap(self.emma)
+        self.assertEqual(wall_dirs.root_refusal(str(self.emma)), f"is a symbolic link (to {self.person})")
+
+    def test_the_project_shells_workspace_is_the_directory_itself(self):
+        from nexus_rpc.project_tools import with_memory, workspace_root
+        self.assertEqual(workspace_root(str(self.emma), []), self.emma)
+        (self.root / "above").symlink_to(self.root / "work")
+        with self.assertRaisesRegex(ValueError, "The workspace .*/above/emma is not its own real path .*: the wall grants a directory only as itself"):
+            workspace_root(str(self.root / "above" / "emma"), [])
+        setup = {"path": "/usr/bin", "reads": [], "env": {}}
+        self.assertEqual(with_memory(setup, self.memory)["writes"], [self.memory])
+        why = self.swap(self.memory)
+        with self.assertRaisesRegex(ValueError, f"The AI's memory directory {self.memory} {why}: the wall grants"):
+            with_memory(setup, self.memory)
+        why = self.swap(self.emma)
+        with self.assertRaisesRegex(ValueError, f"The workspace {self.emma} {why}: the wall grants a directory only as itself"):
+            workspace_root(str(self.emma), [])
+
+    def test_a_configured_write_directory_is_the_persons_own(self):
+        shared = self.root / "work" / "shared"
+        shared.mkdir()
+        self.assertEqual(extra_dirs([str(shared)], for_write=True), [shared])
+        with mock.patch.object(wall_dirs.os, "getuid", lambda: os.stat(shared).st_uid + 1):
+            with self.assertRaisesRegex(ValueError, "belongs to another user"):
+                extra_dirs([str(shared)], for_write=True)
+            self.assertEqual(extra_dirs([str(shared)]), [shared], "read, another user's directory is as before")
+
+    def test_the_memory_directory_is_the_directory_itself_and_nothing_is_made_through_a_link(self):
+        from nexus_rpc.memory import MemoryRefused, open_memory_dir
+        self.assertEqual(open_memory_dir(str(self.memory), str(self.home)), self.memory)
+        with self.assertRaisesRegex(MemoryRefused, "belongs to another user"):
+            open_memory_dir(str(self.memory), str(self.home), uid=os.getuid() + 1)
+        (self.root / "above").symlink_to(self.home / ".nexus/server/ais/emma")
+        with self.assertRaisesRegex(MemoryRefused, "is not its own real path"):
+            open_memory_dir(str(self.root / "above" / "memory"), str(self.home))
+        why = self.swap(self.memory)
+        with self.assertRaisesRegex(MemoryRefused, f"the AI's memory directory {self.memory} {why}: the wall grants a "
+                                    "directory only as itself, owned by the person nexus runs as, and never what a link names"):
+            open_memory_dir(str(self.memory), str(self.home))
+        # nexus's own place for a fresh AI, with a link to nothing at its name: refused, and nothing made through it.
+        fresh = self.home / ".nexus/server/ais/fresh/memory"
+        fresh.parent.mkdir()
+        fresh.symlink_to(self.person / "not-made")
+        with self.assertRaisesRegex(MemoryRefused, "is a symbolic link \\(to nothing that is there\\)"):
+            open_memory_dir(str(fresh), str(self.home))
+        self.assertFalse((self.person / "not-made").exists())
+
+    def test_codexs_profile_is_built_only_on_directories_that_are_themselves(self):
+        tmp = self.emma / "tmp"
+        tmp.mkdir()
+        start = lambda **more: chat_command("/codex", self.root / "acct", str(self.emma), limited=True, **more)
+        with mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True):
+            start(tmp_dir=str(tmp), memory_dir=str(self.memory))
+            why = self.swap(self.memory)
+            with self.assertRaisesRegex(ValueError, f"Choose another memory directory: {self.memory} {why}: the wall grants"):
+                start(tmp_dir=str(tmp), memory_dir=str(self.memory))
+            tmp.rmdir()
+            tmp.symlink_to(self.person)
+            with self.assertRaisesRegex(ValueError, f"Choose another temporary directory: {tmp} is a symbolic link"):
+                start(tmp_dir=str(tmp))
+            tmp.unlink()
+            why = self.swap(self.emma)
+            with self.assertRaisesRegex(ValueError, f"Choose another working directory: {self.emma} {why}: the wall grants"):
+                start()
+
+
 if __name__ == "__main__":
     unittest.main()

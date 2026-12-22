@@ -136,7 +136,18 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     filesystem: what it reads, writes and never reaches; and its network), and the environment its shell is given.
     tmp_dir: the AI's own temporary directory, writable and its TMPDIR. git_grant: the driver's GitHub grant
     (git_grant.GitGrant) whose sockets the AI's git reaches. memory_dir: the AI's own memory (memory.open_memory_dir),
-    read and write; read_dirs: ais.json's readable_dirs, read and never written."""
+    read and write; read_dirs: ais.json's readable_dirs, read and never written.
+
+    Codex writes its own sandbox profile from the directories named here, and nexus cannot add a rule to it that keeps
+    a directory at its name while the AI runs. So each directory the profile writes (the workspace, the temporary
+    directory, the memory directory, each write_dirs) is granted only while it is the directory itself
+    (wall_dirs.root_refusal): a link at its name or in its path, something that is no directory, or another user's
+    directory refuses the start, and is never resolved and granted as what it names. That check, at every start, is the
+    guard for Codex's wall."""
+    for what, root in (("working", cwd), ("temporary", tmp_dir), ("memory", memory_dir)):
+        refused = wall_dirs.root_refusal(str(root)) if root and os.path.lexists(str(root)) else ""
+        if refused:
+            raise ValueError(f"Choose another {what} directory: {root} {refused}: {wall_dirs.ROOT_RULE}.")
     workspace = Path(cwd).resolve(strict=True)
     operator = Path.home()
     protected = [
@@ -206,7 +217,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
             path.is_relative_to(p) or p.is_relative_to(path) for p in resolved
         ):
             raise ValueError("Choose a writable directory separate from the protected directories.")
-        refused = wall_dirs.refusal(item, home=str(operator))
+        refused = wall_dirs.refusal(item, home=str(operator)) or wall_dirs.root_refusal(item)
         if refused:
             # A link in it would make the profile grant the link's target, not the directory the launcher checked.
             raise ValueError(f"Choose another writable directory: {item} {refused}.")

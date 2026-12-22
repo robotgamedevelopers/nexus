@@ -6,6 +6,7 @@ policy/wall_floor.txt), and strictly inside no directory an AI writes (NEXUS_AI_
 the launcher hand on)."""
 import os
 from pathlib import Path
+import stat
 import sys
 
 from .wall_floor import FLOOR
@@ -41,6 +42,59 @@ def real_path(path):
         finally:
             os.close(fd)
     return real
+
+
+# A directory the wall grants an AI to write (its own directory, its memory directory, its temporary directory, a
+# configured write directory, the project shell's workspace) is granted by its name at every start, and whoever writes
+# inside a directory could once move it away and leave a link at its name. So one is granted only while it is the
+# directory itself: no link at its name or in its path (its own real path), a directory, owned by the person nexus runs
+# as. One that is not is never resolved and granted as what it names: the start is refused, with the directory and the
+# reason (root_refusal). The server and the Claude driver check the same (src/policy/host.h grantRootRefusal,
+# drivers/claude/src/grant-root.ts).
+#
+# Codex builds its own sandbox profile from the directories this driver hands it, and nexus cannot add a rule to it
+# that keeps a directory at its name while the AI runs: this check at each start is the guard for Codex's wall.
+# nova-sandbox's own profile, the project shell's wall, has such a rule (tools/sandbox/profile.go heldNames).
+ROOT_RULE = ("the wall grants a directory only as itself, owned by the person nexus runs as, and never what a link "
+             "names")
+# macOS's own links at the root, which only the system writes: a path through one is its real path under /private.
+DARWIN_ALIASES = ("/tmp", "/var", "/etc")
+
+
+def is_own_real_path(named, real, platform=None):
+    """Whether the path `named` is its own real path when the file system resolves it to `real`: the same, or on macOS
+    the same but for the system's own links at the root (/tmp, /var and /etc, each in /private) and the case of its
+    letters, which name the same directory there."""
+    named, real = str(named), str(real)
+    if real == named:
+        return True
+    if (sys.platform if platform is None else platform) != "darwin":
+        return False
+    aliased = "/private" + named if any(named == a or named.startswith(a + "/") for a in DARWIN_ALIASES) else named
+    return real.lower() in (named.lower(), aliased.lower())
+
+
+def root_refusal(item, uid=None, platform=None):
+    """Why the directory `item` is not granted to write as itself, or "": it is not there, is a symbolic link, is not
+    its own real path, is not a directory, or belongs to a user other than `uid` (the one this runs as)."""
+    if not isinstance(item, (str, os.PathLike)) or not os.path.isabs(item):
+        return "is not an absolute path"
+    named = os.path.normpath(os.fspath(item))
+    try:
+        at = os.lstat(named)
+    except OSError:
+        return "is not there"
+    if stat.S_ISLNK(at.st_mode):
+        real = os.path.realpath(named)
+        return f"is a symbolic link (to {real if os.path.exists(real) else 'nothing that is there'})"
+    real = real_path(named)
+    if not is_own_real_path(named, real, platform):
+        return f"is not its own real path (it is {real}: a link stands in its path)"
+    if not stat.S_ISDIR(at.st_mode):
+        return "is not a directory"
+    if at.st_uid != (os.getuid() if uid is None else uid):
+        return f"belongs to another user (uid {at.st_uid}), not the person nexus runs as"
+    return ""
 
 
 def writers(environ=None):

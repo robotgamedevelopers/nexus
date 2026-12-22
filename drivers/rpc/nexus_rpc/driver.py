@@ -2846,6 +2846,18 @@ def main():
                 raise ValueError("Invalid kept-out directory.")
         if not Path(args.binary).is_absolute() or not Path(args.cwd).is_absolute():
             raise ValueError("Supply absolute harness and workspace paths.")
+        # Inside the wall (every AI but the admin), the AI's own directory is granted by its name at every start, so it
+        # is the directory itself (wall_dirs.root_refusal): a link at its name or in its path, something that is no
+        # directory, or another user's directory refuses the start here, before any harness, and is never resolved and
+        # granted as what it names. A harness that writes its own sandbox profile (Codex) gives nexus no rule that
+        # keeps the directory at its name while the AI runs, so this check at each start is the guard.
+        if not args.no_sandbox and os.path.lexists(args.cwd):
+            from . import wall_dirs
+            refused = wall_dirs.root_refusal(args.cwd)
+            if refused:
+                raise Refused(f"The AI's directory {args.cwd} {refused}: {wall_dirs.ROOT_RULE}.", "Put the directory "
+                              "itself at that name, or name the real directory as its \"dir\" in ais.json "
+                              "(docs/accounts.md), and start it again.", args.cwd)
         if any(v is not None and not IDENTIFIER.fullmatch(v) for v in (args.model, args.effort)):
             raise ValueError("Invalid driver settings.")
         if args.resume and not SESSION_ID.fullmatch(args.resume):

@@ -139,6 +139,13 @@ _REPOSITORY = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
 
 
 def workspace_root(cwd, keep_out):
+    """The project shell's workspace for an AI inside the wall: `cwd`, which the wall writes by name at every start, so
+    it is the directory itself (wall_dirs.root_refusal): a link at its name or in its path, something that is no
+    directory, or another user's directory is refused, never resolved and granted as what it names. And never the
+    home directory, a protected directory or a keep-out."""
+    refused = wall_dirs.root_refusal(cwd) if os.path.isabs(str(cwd)) and os.path.lexists(str(cwd)) else ""
+    if refused:
+        raise ValueError(f"The workspace {cwd} {refused}: {wall_dirs.ROOT_RULE}")
     root = Path(cwd).resolve(strict=True)
     home = Path.home()
     protected = [home / p for p in PROTECTED]
@@ -333,14 +340,19 @@ def with_memory(setup, memory):
     never the rest of ~/.nexus or the harness's own state beside its sign-in. None: nothing added."""
     if not memory:
         return setup
+    # The directory itself, as the driver opened it (memory.open_memory_dir): checked again where it is granted.
+    refused = wall_dirs.root_refusal(str(memory)) if os.path.lexists(str(memory)) else ""
+    if refused:
+        raise ValueError(f"The AI's memory directory {memory} {refused}: {wall_dirs.ROOT_RULE}")
     return {**setup, "writes": [*setup.get("writes", []), Path(memory)]}
 
 
-def extra_dirs(dirs, keep_out=(), account=None):
+def extra_dirs(dirs, keep_out=(), account=None, for_write=False):
     """ais.json's writable_dirs or readable_dirs (the driver's --write-dir or --read-dir), each its own real path, for
     the wall's --write or --read; ValueError naming the first that is not an existing absolute directory, is not its
     own real path (a link in any component), or is or overlaps the home itself, a protected directory of the login
-    (PROTECTED), the account or a kept-out directory."""
+    (PROTECTED), the account or a kept-out directory. One written (`for_write`) is also a directory of the person
+    nexus runs as, as every directory the wall grants to write is (wall_dirs.root_refusal)."""
     home = Path.home().resolve()
     guarded = [(home / p).resolve() for p in PROTECTED] + [Path(p).resolve() for p in keep_out]
     if account:
@@ -352,7 +364,7 @@ def extra_dirs(dirs, keep_out=(), account=None):
         # Its own real path, off the floor, inside no directory an AI writes (wall_dirs.refusal): never what a link in
         # it names, since the launcher checked the name and a link put in its place since would make the wall grant
         # the link's target.
-        refused = wall_dirs.refusal(item)
+        refused = wall_dirs.refusal(item) or (for_write and wall_dirs.root_refusal(item))
         if refused:
             raise ValueError(f"The extra directory {item} {refused}.")
         path = Path(item).resolve(strict=True)
@@ -396,7 +408,7 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
         protected.append(Path(account))
     reads = toolchain_reads(path, protected)
     # ais.json's writable_dirs and readable_dirs, for every harness whose AI works in this shell.
-    writes = extra_dirs(write_dirs, keep_out, account)
+    writes = extra_dirs(write_dirs, keep_out, account, for_write=True)
     reads += [r for r in extra_dirs(read_dirs, keep_out, account) if r not in reads and r not in writes]
     env = {}
     github = github_route(routes)

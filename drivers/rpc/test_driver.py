@@ -559,6 +559,42 @@ class Protocol(unittest.TestCase):
                     self.assertEqual(p.wait(timeout=3), 1)
                     self.assertFalse((account / "subagent-limit.json").exists())
 
+    def test_a_walled_ai_is_not_started_in_a_directory_or_memory_that_is_a_link(self):
+        # Each directory the wall grants to write is the directory itself at every start (wall_dirs.root_refusal): the
+        # AI's own directory or its memory directory, moved away with a link left at its name, refuses the start
+        # before any harness runs, naming the directory and the reason; it is never resolved and granted.
+        for h in HARNESSES:
+            with self.subTest(h=h, what="cwd"), tempfile.TemporaryDirectory() as root:
+                root = os.path.realpath(root)
+                person = Path(root, "person")
+                person.mkdir()
+                Path(root, "workspace").symlink_to(person)
+                with self.driver(h, root=root) as (p, account):
+                    error = self.read(p)
+                    self.assertEqual(error["code"], "other")
+                    self.assertEqual(error["cause"], f"The AI's directory {root}/workspace is a symbolic link (to {person}): the wall "
+                                     "grants a directory only as itself, owned by the person nexus runs as, and never what a link "
+                                     "names.")
+                    self.assertIn('"dir" in ais.json', error["fix"])
+                    self.assertEqual(p.wait(timeout=3), 1)
+                    self.assertFalse((account / "sent").exists())
+                self.assertEqual(os.listdir(person), [], "nothing was made where the link leads")
+            with self.subTest(h=h, what="memory"), tempfile.TemporaryDirectory() as root:
+                root = os.path.realpath(root)
+                person, memory = Path(root, "person"), Path(root, "kept", "memory")
+                person.mkdir()
+                memory.parent.mkdir()
+                memory.symlink_to(person)
+                with self.driver(h, "--memory-dir", str(memory), root=root) as (p, account):
+                    error = self.read(p)
+                    self.assertEqual(error["code"], "other")
+                    self.assertEqual(error["cause"], f"The AI's memory directory {memory} is a symbolic link (to {person}): the wall "
+                                     "grants a directory only as itself, owned by the person nexus runs as, and never what a link "
+                                     "names.")
+                    self.assertIn('"memory" in ais.json', error["fix"])
+                    self.assertEqual(p.wait(timeout=3), 1)
+                    self.assertFalse((account / "sent").exists())
+
     def test_memory_directory_refusals(self):
         with tempfile.TemporaryDirectory() as root:
             for h in ("codex", "grok"):
