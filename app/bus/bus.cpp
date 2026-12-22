@@ -675,9 +675,8 @@ void BusEngine::release_held_if_ready_locked(BusState& st, std::uint64_t now_ms)
     for (auto& m : st.messages) {
         if (m.stage == MessageStage::Held && m.to_session != 0) held.push_back(&m);
     }
-    std::sort(held.begin(), held.end(), [](const BusMessage* a, const BusMessage* b) {
-        return a->sent_at_ms != b->sent_at_ms ? (a->sent_at_ms < b->sent_at_ms) : (a->seq < b->seq);
-    });
+    // Oldest first by the committed sequence alone: a wall clock that steps back must not put newer mail first.
+    std::sort(held.begin(), held.end(), [](const BusMessage* a, const BusMessage* b) { return a->seq < b->seq; });
     std::set<std::uint64_t> blocked_sessions;
     for (BusMessage* m : held) {
         const auto* target = find_session(st, m->to_session);
@@ -1622,9 +1621,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                 batch.push_back(&m);
             }
             if (batch.empty()) return Status::Ok();
-            std::sort(batch.begin(), batch.end(), [](const BusMessage* a, const BusMessage* b) {
-                return a->sent_at_ms != b->sent_at_ms ? (a->sent_at_ms < b->sent_at_ms) : (a->seq < b->seq);
-            });
+            // Send order is the committed sequence; sent_at_ms is a wall-clock reading and may step back.
+            std::sort(batch.begin(), batch.end(), [](const BusMessage* a, const BusMessage* b) { return a->seq < b->seq; });
             // Overdue one-time wakes come first, together, earliest due first (at most 32; the rest the turn after).
             std::vector<std::pair<BusMessage*, const ScheduledWake*>> overdue;
             {
