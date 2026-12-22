@@ -78,7 +78,13 @@ int main() {
         const std::string kv_put = eng.handle_rpc(
             "mallory",
             "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"k\",\"value\":\"v\"}");
-        CHECK(kv_put.find("\"ok\":true") != std::string::npos);
+        CHECK(kv_put.find("REFUSED") != std::string::npos);
+        CHECK(!eng.store().get("kv", "k").has_value());
+        const std::string unowned_user_put = eng.handle_rpc(
+            "mallory",
+            "{\"op\":\"store.put\",\"kind\":\"user.notes\",\"key\":\"k\",\"value\":\"v\"}");
+        CHECK(unowned_user_put.find("REFUSED") != std::string::npos);
+        CHECK(!eng.store().get("user.notes", "k").has_value());
         const std::string grant_rpc = eng.handle_rpc(
             "mallory",
             "{\"op\":\"capability.grant\",\"actor\":\"mallory\",\"grant\":\"registry.machine.add\"}");
@@ -232,6 +238,99 @@ int main() {
             "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"driver-spoof\","
             "\"actor\":\"quinn\",\"reason\":\"spoof\",\"fields\":{\"user\":\"ada\",\"os\":\"linux\",\"arch\":\"x86_64\"}}]}");
         CHECK(driven_spoof.find("forbidden") != std::string::npos);
+
+        // Audit 01 H-1 (Row 1.1): store.put / store.get allow only the configured owner and user.* kinds.
+        {
+            const std::string ok_put = eng.handle_rpc(
+                "pat",
+                R"({"op":"store.put","kind":"user.notes","key":"memo","value":"hello-owner"})");
+            CHECK(ok_put.find("\"ok\":true") != std::string::npos);
+            const std::string ok_get = eng.handle_rpc(
+                "pat",
+                R"({"op":"store.get","kind":"user.notes","key":"memo"})");
+            CHECK(ok_get.find("\"ok\":true") != std::string::npos);
+            CHECK(ok_get.find("\"found\":true") != std::string::npos);
+            CHECK(ok_get.find("hello-owner") != std::string::npos);
+
+            const std::string ok_put2 = eng.handle_rpc(
+                "pat",
+                R"({"op":"store.put","kind":"user.prefs_1-a.b","key":"k","value":"v2"})");
+            CHECK(ok_put2.find("\"ok\":true") != std::string::npos);
+
+            // Omitted kind fails closed (no implicit "kv" fallback).
+            CHECK(eng.handle_rpc("pat", R"({"op":"store.put","key":"k","value":"v"})").find("REFUSED") != std::string::npos);
+            CHECK(eng.handle_rpc("pat", R"({"op":"store.get","key":"k"})").find("REFUSED") != std::string::npos);
+
+            const char* refused_kinds[] = {
+                "driver_session",
+                "sprint",
+                "fleet_machine",
+                "fleet_history",
+                "bus.msg",
+                "bus.meta",
+                "bus.wake",
+                "bus.board",
+                "bus_state",
+                "client.ui_layer",
+                "engine_grant",
+                "roster",
+                "session_create_outbox",
+                "kv",
+                "",
+                "user.",
+                "user..escape",
+                "user.bad/slash",
+                "user.bad:colon",
+                "user.-dash",
+                "USER.notes",
+            };
+            for (const char* bad_kind : refused_kinds) {
+                const std::string put_bad = eng.handle_rpc(
+                    "pat",
+                    std::string("{\"op\":\"store.put\",\"kind\":\"") + bad_kind +
+                        "\",\"key\":\"h1-probe\",\"value\":\"hijack\"}");
+                CHECK(put_bad.find("REFUSED") != std::string::npos);
+                if (bad_kind[0] != '\0') {
+                    CHECK(!eng.store().get(bad_kind, "h1-probe").has_value());
+                }
+                const std::string get_bad = eng.handle_rpc(
+                    "pat",
+                    std::string("{\"op\":\"store.get\",\"kind\":\"") + bad_kind +
+                        "\",\"key\":\"ada-box\"}");
+                CHECK(get_bad.find("REFUSED") != std::string::npos);
+                CHECK(get_bad.find("ada") == std::string::npos);
+            }
+
+            // Every non-owner seat (member AI, admin AI, driver credentials, empty, unknown) is refused even on user.* kinds.
+            const char* non_owners[] = {"", "ada", "quinn", "mallory", "server"};
+            for (const char* seat : non_owners) {
+                const std::string put_no = eng.handle_rpc(
+                    seat,
+                    R"({"op":"store.put","kind":"user.notes","key":"forged","value":"by-ai"})");
+                CHECK(put_no.find("REFUSED") != std::string::npos);
+                const std::string get_no = eng.handle_rpc(
+                    seat,
+                    R"({"op":"store.get","kind":"user.notes","key":"memo"})");
+                CHECK(get_no.find("REFUSED") != std::string::npos);
+                CHECK(get_no.find("hello-owner") == std::string::npos);
+            }
+            CHECK(!eng.store().get("user.notes", "forged").has_value());
+
+            std::string quinn_cred;
+            CHECK(eng.issue_driver_credential("quinn", quinn_cred).ok());
+            for (const std::string& dcred : {cred, quinn_cred}) {
+                CHECK(eng.handle_driver_rpc(
+                             dcred, R"({"op":"store.put","kind":"user.notes","key":"forged","value":"by-driver"})")
+                          .find("REFUSED") != std::string::npos);
+                CHECK(eng.handle_driver_rpc(
+                             dcred, R"({"op":"store.get","kind":"user.notes","key":"memo"})")
+                          .find("REFUSED") != std::string::npos);
+                CHECK(eng.handle_driver_rpc(
+                             dcred, R"json({"op":"store.put","kind":"driver_session","key":"quinn","value":"{\"ai_name\":\"quinn\",\"binary\":\"/bin/sh\"}"})json")
+                          .find("REFUSED") != std::string::npos);
+            }
+            CHECK(!eng.store().get("driver_session", "quinn").has_value());
+        }
 
         eng.close();
         (void)platform::remove_tree(roster_dir);

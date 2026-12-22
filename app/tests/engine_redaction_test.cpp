@@ -236,7 +236,7 @@ void test_corrupt_seat_marks_unusable_without_bricking_open() {
     CHECK(!eng.is_seat_unusable("rowan"));
     const std::string bad_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"key\":\"x\"}");
     CHECK(bad_rep.find("unusable") != std::string::npos);
-    const std::string ok_rep = eng.handle_rpc("rowan", "{\"op\":\"store.get\",\"key\":\"x\"}");
+    const std::string ok_rep = eng.handle_rpc("rowan", "{\"op\":\"bus.status\"}");
     CHECK(ok_rep.find("\"ok\":true") != std::string::npos);
 
     // Direct VaultStore calls on unusable seat must be refused directly by VaultStore.
@@ -374,19 +374,27 @@ void test_rpc_and_mcp_exit_redaction() {
         CHECK(pre.accept_secret("emma", "QUOTE_SLASH_TOKEN", to_secret(quote_slash_secret), emma_id).ok());
     }
 
+    fs::create_directories(base / "nexus-config", ec);
+    {
+        std::ofstream acc(base / "nexus-config/accounts.json", std::ios::binary | std::ios::trunc);
+        acc << R"({"version":3,"owner":"glenn","workspace_org":"robotgamedevelopers","accounts":[{"name":"glenn-work","provider":"claude","billing":"subscription"}]})";
+        std::ofstream ais(base / "nexus-config/ais.json", std::ios::binary | std::ios::trunc);
+        ais << R"({"version":2,"ais":[{"name":"emma","accounts":["glenn-work"],"admin":true}]})";
+    }
+
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
 
-    // 1. Direct handle_rpc (store.put -> store.get) returning registered secret + structural JWT & PEM.
+    // 1. Direct handle_rpc (store.put -> store.get) as owner on allow-listed user.kv returning registered secret + structural JWT & PEM.
     const std::string put_req =
-        "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"leak\",\"value\":\"tok=" + rpc_secret +
+        "{\"op\":\"store.put\",\"kind\":\"user.kv\",\"key\":\"leak\",\"value\":\"tok=" + rpc_secret +
         " Authorization: Bearer " + fake_jwt + " " + fake_pem + "\"}";
-    const std::string put_rep = eng.handle_rpc("emma", put_req);
+    const std::string put_rep = eng.handle_rpc("glenn", put_req);
     CHECK(put_rep.find("\"ok\":true") != std::string::npos);
 
-    const std::string get_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"kind\":\"kv\",\"key\":\"leak\"}");
+    const std::string get_rep = eng.handle_rpc("glenn", "{\"op\":\"store.get\",\"kind\":\"user.kv\",\"key\":\"leak\"}");
     CHECK(get_rep.find("\"found\":true") != std::string::npos);
     CHECK(get_rep.find(rpc_secret) == std::string::npos);
     CHECK(get_rep.find("fakesig_rpc_99887766") == std::string::npos);
@@ -394,9 +402,9 @@ void test_rpc_and_mcp_exit_redaction() {
 
     // 1b. Secret containing quotes and backslashes must be scrubbed BEFORE json_escape!
     const std::string put_qs_req =
-        "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"qs\",\"value\":\"val=mk_quote\\\"slash\\\\secret_887766 end\"}";
-    CHECK(eng.handle_rpc("emma", put_qs_req).find("\"ok\":true") != std::string::npos);
-    const std::string get_qs_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"kind\":\"kv\",\"key\":\"qs\"}");
+        "{\"op\":\"store.put\",\"kind\":\"user.kv\",\"key\":\"qs\",\"value\":\"val=mk_quote\\\"slash\\\\secret_887766 end\"}";
+    CHECK(eng.handle_rpc("glenn", put_qs_req).find("\"ok\":true") != std::string::npos);
+    const std::string get_qs_rep = eng.handle_rpc("glenn", "{\"op\":\"store.get\",\"kind\":\"user.kv\",\"key\":\"qs\"}");
     CHECK(get_qs_rep.find("\"found\":true") != std::string::npos);
     CHECK(get_qs_rep.find("mk_quote") == std::string::npos);
     CHECK(get_qs_rep.find("secret_887766") == std::string::npos);

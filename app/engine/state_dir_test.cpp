@@ -146,11 +146,11 @@ void two_starts_share_one_store(const std::string& base) {
     const std::string id = place_app(home, root);
 
     const std::string put = start_once(home, root, id,
-        "{\"op\":\"store.put\",\"kind\":\"state-dir-test\",\"key\":\"k\",\"value\":\"written-by-start-1\"}");
+        "{\"op\":\"store.put\",\"kind\":\"user.state-dir-test\",\"key\":\"k\",\"value\":\"written-by-start-1\"}");
     std::printf("start 1 put: %s\n", put.c_str());
     SD_CHECK(put.find("\"ok\":true") != std::string::npos);
 
-    const std::string get = start_once(home, root, id, "{\"op\":\"store.get\",\"kind\":\"state-dir-test\",\"key\":\"k\"}");
+    const std::string get = start_once(home, root, id, "{\"op\":\"store.get\",\"kind\":\"user.state-dir-test\",\"key\":\"k\"}");
     std::printf("start 2 get: %s\n", get.c_str());
     SD_CHECK(get.find("\"found\":true") != std::string::npos);
     SD_CHECK(get.find("written-by-start-1") != std::string::npos);
@@ -167,7 +167,7 @@ void override_beats_app_root(const std::string& base) {
     write_pat_roster(over);
     const std::string id = place_app(home, root);
     const std::string put = start_once(home, root, id,
-        "{\"op\":\"store.put\",\"kind\":\"state-dir-test\",\"key\":\"k\",\"value\":\"v\"}",
+        "{\"op\":\"store.put\",\"kind\":\"user.state-dir-test\",\"key\":\"k\",\"value\":\"v\"}",
         "NEXUS_ENGINE_STATE_DIR=" + over);
     SD_CHECK(put.find("\"ok\":true") != std::string::npos);
     SD_CHECK(fs::is_directory(over + "/store"));

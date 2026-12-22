@@ -319,7 +319,7 @@ void run_whole_stack_3tier_e2e(
 
     E2E_CHECK(l6_rpc(
         eng1, 11,
-        "{\"op\":\"store.put\",\"kind\":\"cutover\",\"key\":\"milestone\",\"value\":\"macos-client-linux-server-v2\"}")
+        "{\"op\":\"store.put\",\"kind\":\"user.cutover\",\"key\":\"milestone\",\"value\":\"macos-client-linux-server-v2\"}")
                   .find("\"ok\":true") != std::string::npos);
     const std::string bus_rcpt = l6_rpc(
         eng1, 12,
@@ -468,7 +468,7 @@ void run_whole_stack_3tier_e2e(
         engine_exe, app_module_path, base_dir + "/engine-state", repo_root, true, {}, true);
 
     const std::string after_store = l6_rpc(
-        eng2, 20, "{\"op\":\"store.get\",\"kind\":\"cutover\",\"key\":\"milestone\"}");
+        eng2, 20, "{\"op\":\"store.get\",\"kind\":\"user.cutover\",\"key\":\"milestone\"}");
     E2E_CHECK(after_store.find("\"found\":true") != std::string::npos);
     E2E_CHECK(after_store.find("macos-client-linux-server-v2") != std::string::npos);
 

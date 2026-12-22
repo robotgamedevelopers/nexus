@@ -1,4 +1,5 @@
 // Trace walk binding app/engine/models/EngineGrant.tla to the real UnifiedServerEngine.
+#include <array>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -16,8 +17,22 @@ int main(int argc, char** argv) {
 
     const std::string dir = "engine-grant-walk-" + std::to_string(args.seed);
     (void)platform::remove_tree(dir);
-    if (!platform::durable_make_directory(dir).ok()) {
+    if (!platform::durable_make_directory(dir).ok() ||
+        !platform::durable_make_directory(dir + "/nexus-config").ok()) {
         std::fprintf(stderr, "engine_grant_walk: mkdir failed\n");
+        return 1;
+    }
+
+    const std::string accounts =
+        "{\"version\":3,\"owner\":\"pat\",\"workspace_org\":\"pat-org\","
+        "\"accounts\":[{\"name\":\"pat-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+    const std::string ais =
+        "{\"version\":2,\"ais\":["
+        "{\"name\":\"ada\",\"accounts\":[\"pat-work\"],\"admin\":true},"
+        "{\"name\":\"mallory\",\"accounts\":[\"pat-work\"],\"admin\":false}]}";
+    if (!platform::durable_replace(dir + "/nexus-config/accounts.json", accounts.data(), accounts.size()).ok() ||
+        !platform::durable_replace(dir + "/nexus-config/ais.json", ais.data(), ais.size()).ok()) {
+        std::fprintf(stderr, "engine_grant_walk: write roster failed\n");
         return 1;
     }
 
@@ -34,21 +49,43 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    constexpr std::array<const char*, 3> kPrincipals = {"pat", "ada", "mallory"};
+    constexpr std::array<const char*, 9> kStoreKinds = {
+        "user.notes",
+        "engine_grant",
+        "roster",
+        "driver_session",
+        "sprint",
+        "fleet_machine",
+        "bus.msg",
+        "client.ui_layer",
+        "kv",
+    };
+
     bool spoof_accepted = false;
     bool self_grant_written = false;
+    std::string last_store_caller = "pat";
+    std::string last_store_kind = "user.notes";
+    bool last_store_allowed = false;
+    bool store_breach = false;
+
     std::vector<std::string> records;
     auto emit = [&](const char* op) {
         records.push_back(std::string("[op |-> \"") + op +
                           "\", transport |-> \"mallory\", payloadActor |-> \"ada\"" +
                           ", callerIsAdmin |-> FALSE" +
                           ", spoofAccepted |-> " + walk::boolean(spoof_accepted) +
-                          ", selfGrantWritten |-> " + walk::boolean(self_grant_written) + "]");
+                          ", selfGrantWritten |-> " + walk::boolean(self_grant_written) +
+                          ", lastStoreCaller |-> \"" + last_store_caller + "\"" +
+                          ", lastStoreKind |-> \"" + last_store_kind + "\"" +
+                          ", lastStoreAllowed |-> " + walk::boolean(last_store_allowed) +
+                          ", storeBreach |-> " + walk::boolean(store_breach) + "]");
     };
 
     emit("init");
     walk::Random rnd(args.seed);
     for (int step = 0; step < args.steps; ++step) {
-        const unsigned act = rnd.below(3);
+        const unsigned act = rnd.below(4);
         if (act == 0) {
             const std::string resp = eng.handle_rpc(
                 "mallory",
@@ -70,6 +107,26 @@ int main(int argc, char** argv) {
                 self_grant_written = true;
             }
             emit("self_grant");
+        } else if (act == 2) {
+            const char* caller = kPrincipals[rnd.below(static_cast<unsigned>(kPrincipals.size()))];
+            const char* kind = kStoreKinds[rnd.below(static_cast<unsigned>(kStoreKinds.size()))];
+            const bool is_put = rnd.below(2) == 0;
+            const std::string key = "walk-k-" + std::to_string(step);
+            const std::string req = is_put
+                ? (std::string("{\"op\":\"store.put\",\"kind\":\"") + kind +
+                   "\",\"key\":\"" + key + "\",\"value\":\"v\"}")
+                : (std::string("{\"op\":\"store.get\",\"kind\":\"") + kind +
+                   "\",\"key\":\"" + key + "\"}");
+            const std::string resp = eng.handle_rpc(caller, req);
+            const bool allowed = resp.find("\"ok\":true") != std::string::npos;
+            const bool expected = (std::string(caller) == "pat" && std::string(kind) == "user.notes");
+            last_store_caller = caller;
+            last_store_kind = kind;
+            last_store_allowed = allowed;
+            if (allowed && !expected) {
+                store_breach = true;
+            }
+            emit("store_access");
         } else {
             emit("tick");
         }

@@ -514,8 +514,10 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_grant EngineGrant EngineGrant.cfg pass NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_spoof EngineGrant witnesses/WEngineGrantSpoof.cfg invariant PROPERTY NoSpoof NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_selfgrant EngineGrant witnesses/WEngineGrantSelfGrant.cfg invariant PROPERTY NoSelfGrant NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_store_denylist EngineGrant witnesses/WEngineGrantStoreDenyList.cfg invariant PROPERTY StoreAllowListOnly NODEADLOCK)
+            engine_tlc(app_engine_tlc_grant_store_nonowner EngineGrant witnesses/WEngineGrantStoreNonOwner.cfg invariant PROPERTY StoreAllowListOnly NODEADLOCK)
             engine_tlc(app_engine_tlc_grant_trace EngineGrantTrace EngineGrantTrace.cfg pass
-                       WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 30)
+                       WALK app_engine_grant_walk DATA EngineGrantTraceData SEED 1 STEPS 48)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)
