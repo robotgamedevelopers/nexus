@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <shared_mutex>
 #include <sstream>
 
 #if !defined(_WIN32)
@@ -1065,15 +1066,27 @@ struct WalledProcessRunner::StreamHub {
     }
 };
 
+struct WalledProcessRunner::Link {
+    std::shared_mutex mu;
+    const WalledProcessRunner* runner = nullptr;
+};
+
 WalledProcessRunner::WalledProcessRunner(AsyncJobCoordinator& coordinator, WalledRunnerConfig config)
     : coordinator_(coordinator),
       cfg_(std::move(config)),
       backend_(cfg_.backend ? cfg_.backend : make_os_walled_process_backend()),
-      stream_hub_(std::make_shared<StreamHub>()) {
+      stream_hub_(std::make_shared<StreamHub>()),
+      link_(std::make_shared<Link>()) {
     helper_dir_status_ = resolve_pinned_helper_dir(cfg_.pinned_helper_dir, resolved_helper_dir_);
+    link_->runner = this;
 }
 
 WalledProcessRunner::~WalledProcessRunner() {
+    {
+        // A job that starts after this builds no plan: it ends with an error, never touches a dead runner.
+        std::unique_lock<std::shared_mutex> lk(link_->mu);
+        link_->runner = nullptr;
+    }
     if (stream_hub_) {
         std::lock_guard<std::mutex> lk(stream_hub_->mu);
         stream_hub_->closed = true;
@@ -1104,22 +1117,16 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
     const WalledSeatConfig& seat = *seat_opt;
     out_prepared.resolved_session_id = seat.session_id.empty() ? std::string("0") : seat.session_id;
 
-    for (const auto& [sec_name, sec_val] : req.injected_secrets) {
+    for (const std::string& sec_name : req.secret_names) {
         if (!is_valid_env_identifier(sec_name)) {
             return Status{Code::invalid, 0, "walled runner refused: invalid injected secret variable name"};
         }
         if (is_forbidden_secret_env_name(sec_name)) {
             return Status{Code::invalid, 0, "walled runner refused: forbidden injected secret variable name: " + sec_name};
         }
-        if (has_nul(sec_val.view_utf8())) {
-            return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
-        }
-        const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
-        if (sec_val.size() < min_secret_len) {
-            return Status{Code::invalid, 0,
-                          "walled runner refused: injected secret shorter than redactor minimum length (" +
-                              std::to_string(min_secret_len) + " bytes)"};
-        }
+    }
+    if (!req.secret_names.empty() && !req.fetch_secrets) {
+        return Status{Code::invalid, 0, "walled runner refused: secrets named with no way to fetch them"};
     }
 
     // Item 2: untrusted_env is completely refused for PinnedHelper, AdminUnwalled, and admin SeatWorkspace;
@@ -1399,6 +1406,30 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
     return Status{Code::invalid, 0, "wall refused: unknown WalledRunMode"};
 }
 
+// Checks the secrets `fetch_secrets` gave at the run's start: exactly the names submit checked, no NUL, and each at
+// least the redactor's minimum length (a shorter one could not be scrubbed from the output).
+static Status check_fetched_secrets(const std::vector<std::string>& names,
+                                    const std::vector<std::pair<std::string, vault::SecretBytes>>& secrets) {
+    if (secrets.size() != names.size()) {
+        return Status{Code::invalid, 0, "walled runner refused: fetched secrets do not match the names submitted"};
+    }
+    for (const auto& [sec_name, sec_val] : secrets) {
+        if (std::count(names.begin(), names.end(), sec_name) != 1) {
+            return Status{Code::invalid, 0, "walled runner refused: fetched secrets do not match the names submitted"};
+        }
+        if (has_nul(sec_val.view_utf8())) {
+            return Status{Code::invalid, 0, "walled runner refused: injected secret contains NUL byte"};
+        }
+        const std::size_t min_secret_len = vault::RedactorConfig{}.min_secret_len;
+        if (sec_val.size() < min_secret_len) {
+            return Status{Code::invalid, 0,
+                          "walled runner refused: injected secret shorter than redactor minimum length (" +
+                              std::to_string(min_secret_len) + " bytes)"};
+        }
+    }
+    return Status{};
+}
+
 Status WalledProcessRunner::submit(WalledRunRequest req,
                                    WalledRunCallback on_complete,
                                    std::uint64_t* out_job_id) {
@@ -1408,33 +1439,21 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     const vault::Redactor* effective_shared_redactor =
         cfg_.shared_redactor != nullptr ? cfg_.shared_redactor : &kDefaultStructuralRedactor;
 
-    std::shared_ptr<vault::Redactor> per_run_redactor;
-    if (!req.injected_secrets.empty()) {
-        vault::RedactorConfig rcfg;
-        rcfg.scrub_structural_keys = false;
-        per_run_redactor = std::make_shared<vault::Redactor>(rcfg);
-        for (const auto& [name, val] : req.injected_secrets) {
-            if (!val.empty()) {
-                per_run_redactor->add_secret(name, val);
-            }
+    // The whole request is checked now, so a refusal is this call's answer; the plan this builds is released at once.
+    // A run may wait for a worker (it is queued past 1,024 busy workers) for as long as others run: it must hold
+    // no descriptor and no secret meanwhile, so its plan is built again, and its secrets fetched, when it starts.
+    std::string resolved_session_id;
+    {
+        WalledPreparedSpawn checked;
+        if (Status ps = prepare_request(req, checked); !ps.ok()) {
+            ps.what = scrub_one_shot(ps.what, nullptr, effective_shared_redactor);
+            return ps;
         }
+        resolved_session_id = checked.resolved_session_id;
+        PreparedFdCloser release_now(std::move(checked.preserve_fds));
     }
 
-    WalledPreparedSpawn prepared;
-    if (Status ps = prepare_request(req, prepared); !ps.ok()) {
-        ps.what = scrub_one_shot(ps.what, per_run_redactor.get(), effective_shared_redactor);
-        return ps;
-    }
-    const std::string resolved_session_id = prepared.resolved_session_id;
-    auto fd_owner = std::make_shared<PreparedFdCloser>(std::move(prepared.preserve_fds));
-    prepared.preserve_fds = fd_owner->fds;
-
-    const std::uint64_t started_ms = now_ms();
-    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
-    const std::uint64_t deadline_ms =
-        (req.timeout_ms > 0)
-            ? ((started_ms <= kMaxU64 - req.timeout_ms) ? (started_ms + req.timeout_ms) : kMaxU64)
-            : 0ULL;
+    const std::uint64_t submitted_ms = now_ms();
     const OutputCapSpec cap_spec =
         req.output_cap_override.has_value() ? *req.output_cap_override : OutputCapSpec::for_tool(req.tool_name);
     const std::string cmd_hint = !req.command_hint.empty()
@@ -1449,10 +1468,15 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     auto cancel_slot = std::make_shared<LiveCancelSlot>();
 
     struct RunState {
+        // What the run's start needs: the request (its secrets' fetch moved out below) and the runner, via link.
+        WalledRunRequest request;
+        std::function<Status(std::vector<std::pair<std::string, vault::SecretBytes>>&)> fetch_secrets;
+        std::shared_ptr<Link> link;
+        // Set at the start, inside the work.
         WalledPreparedSpawn prepared;
         std::shared_ptr<PreparedFdCloser> fd_owner;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
-        std::shared_ptr<vault::Redactor> per_run_redactor;
+        std::shared_ptr<vault::Redactor> per_run_redactor;  // guarded by out_mu
         const vault::Redactor* shared_redactor = nullptr;
         std::shared_ptr<WalledProcessBackend> backend;
         std::function<std::uint64_t()> clock_ms;
@@ -1461,7 +1485,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         AsyncConnectionTag conn;
         std::string ai_key;
         std::uint64_t timeout_ms = 0;
-        std::uint64_t deadline_ms = 0;
+        std::uint64_t deadline_ms = 0;  // set at the start: clock_ms() + timeout_ms
         std::function<void(WalledStreamKind, std::string_view)> on_output;
 
         std::mutex out_mu;
@@ -1482,10 +1506,6 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
 
     const std::uint64_t run_seq = stream_hub_->next_run_seq.fetch_add(1, std::memory_order_relaxed) + 1;
     auto state = std::make_shared<RunState>(cap_spec, cmd_hint);
-    state->prepared = std::move(prepared);
-    state->fd_owner = std::move(fd_owner);
-    state->injected_secrets = std::move(req.injected_secrets);
-    state->per_run_redactor = per_run_redactor;
     state->shared_redactor = effective_shared_redactor;
     state->backend = backend_;
     state->clock_ms = cfg_.clock_ms;
@@ -1494,8 +1514,10 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->conn = req.conn;
     state->ai_key = ascii_lower_copy(req.caller_ai);
     state->timeout_ms = req.timeout_ms;
-    state->deadline_ms = deadline_ms;
     state->on_output = std::move(req.on_output);
+    state->fetch_secrets = std::move(req.fetch_secrets);
+    state->link = link_;
+    state->request = req;
 
     AsyncJobSpec spec;
     spec.ai_name = std::move(req.caller_ai);
@@ -1508,8 +1530,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     } else {
         spec.tool_name = walled_run_mode_name(req.mode);
     }
-    spec.started_at_ms = started_ms;
-    spec.deadline_ms = deadline_ms;
+    // The coordinator's deadline is the same timeout: it counts from the start for a job that waited (async_jobs.h).
+    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+    spec.started_at_ms = submitted_ms;
+    spec.deadline_ms = (state->timeout_ms > 0)
+        ? ((submitted_ms <= kMaxU64 - state->timeout_ms) ? (submitted_ms + state->timeout_ms) : kMaxU64)
+        : 0ULL;
 
     std::shared_ptr<StreamHub> hub = stream_hub_;
     spec.on_cancel = [cancel_slot, hub, run_seq]() {
@@ -1527,6 +1553,58 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     };
 
     spec.work = [state, cancel_slot](const std::atomic<bool>& cancel_requested) -> std::string {
+        // The run starts now: its deadline, its plan and its secrets are all taken here, never at submit.
+        constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+        const std::uint64_t start_ms = state->clock_ms ? state->clock_ms() : 0ULL;
+        state->deadline_ms = (state->timeout_ms > 0)
+            ? ((start_ms <= kMax - state->timeout_ms) ? (start_ms + state->timeout_ms) : kMax)
+            : 0ULL;
+        auto refuse_at_start = [&](const std::string& what) -> std::string {
+            WalledRunResult res;
+            res.ok = false;
+            std::shared_ptr<vault::Redactor> red;
+            {
+                std::lock_guard<std::mutex> lk(state->out_mu);
+                red = state->per_run_redactor;
+            }
+            res.error = scrub_one_shot(what, red.get(), state->shared_redactor);
+            for (auto& [k, v] : state->injected_secrets) {
+                (void)k;
+                v.clear();
+            }
+            state->injected_secrets.clear();
+            std::lock_guard<std::mutex> lk(state->out_mu);
+            state->worker_result = std::move(res);
+            return "work";
+        };
+        {
+            std::shared_lock<std::shared_mutex> lk(state->link->mu);
+            if (state->link->runner == nullptr) return refuse_at_start("walled runner closed before the run started");
+            WalledPreparedSpawn prepared;
+            if (Status ps = state->link->runner->prepare_request(state->request, prepared); !ps.ok()) {
+                return refuse_at_start(ps.what);
+            }
+            state->fd_owner = std::make_shared<PreparedFdCloser>(std::move(prepared.preserve_fds));
+            prepared.preserve_fds = state->fd_owner->fds;
+            state->prepared = std::move(prepared);
+        }
+        if (!state->request.secret_names.empty()) {
+            Status fs = state->fetch_secrets(state->injected_secrets);
+            if (fs.ok()) fs = check_fetched_secrets(state->request.secret_names, state->injected_secrets);
+            if (!fs.ok()) {
+                state->fd_owner->close_all();
+                return refuse_at_start(fs.what);
+            }
+            vault::RedactorConfig rcfg;
+            rcfg.scrub_structural_keys = false;
+            auto red = std::make_shared<vault::Redactor>(rcfg);
+            for (const auto& [name, val] : state->injected_secrets) {
+                if (!val.empty()) red->add_secret(name, val);
+            }
+            std::lock_guard<std::mutex> lk(state->out_mu);
+            state->per_run_redactor = std::move(red);
+        }
+
         ChainedStreamScrubber out_scrubber(state->per_run_redactor.get(), state->shared_redactor);
         ChainedStreamScrubber err_scrubber(state->per_run_redactor.get(), state->shared_redactor);
 
@@ -1696,8 +1774,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             final_res.error = "STOPPED: AI seat was stopped";
         } else if (starts_with(tag, "error:")) {
             final_res.ok = false;
-            final_res.error = scrub_one_shot(
-                std::string_view(tag).substr(6), state->per_run_redactor.get(), state->shared_redactor);
+            std::shared_ptr<vault::Redactor> red;
+            {
+                std::lock_guard<std::mutex> lk(state->out_mu);
+                red = state->per_run_redactor;
+            }
+            final_res.error = scrub_one_shot(std::string_view(tag).substr(6), red.get(), state->shared_redactor);
         }
 
         cb(std::move(final_res));

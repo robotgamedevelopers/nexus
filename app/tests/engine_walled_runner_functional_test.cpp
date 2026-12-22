@@ -286,7 +286,11 @@ void run_functional_suite() {
         hreq.tool_name = "nexus_github";
         hreq.mode = engine::WalledRunMode::PinnedHelper;
         hreq.helper_name = "nova-echo-secret";
-        hreq.injected_secrets.push_back({"GH_TOKEN", vault::SecretBytes(live_tok)});
+        hreq.secret_names = {"GH_TOKEN"};
+        hreq.fetch_secrets = [live_tok](std::vector<std::pair<std::string, vault::SecretBytes>>& out) {
+            out.push_back({"GH_TOKEN", vault::SecretBytes(live_tok)});
+            return nexus::core::platform::Status{};
+        };
         hreq.timeout_ms = 10000;
         hreq.on_output = [&](engine::WalledStreamKind kind, std::string_view chunk) {
             if (std::this_thread::get_id() != loop_tid) all_on_loop_thread = false;

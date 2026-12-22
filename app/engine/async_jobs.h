@@ -28,8 +28,6 @@ namespace nexus::app::engine {
 // worker is busy is queued, in submission order, and starts when a worker frees: the only limit in nexus is 1,024
 // children, and jobs are not children, so no job is refused for capacity (row 3.9).
 inline constexpr std::size_t kMaxAsyncWorkers = 1024;
-// The former name of kMaxAsyncWorkers: it bounds worker threads; jobs past it wait instead of being refused.
-inline constexpr std::size_t kMaxRunningAsyncJobs = kMaxAsyncWorkers;
 
 struct AsyncConnectionTag {
     std::uint64_t connection_id = 0;
