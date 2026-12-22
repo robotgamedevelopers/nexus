@@ -10,16 +10,17 @@
 # and others none (amd-3-2 took four of six, run 46542756324), and on 2026-12-03 linux-window ran cold on vision-1 (2 min
 # 0 s) and on #816's runner (cut at 2 minutes). The lists name the Linux runners of nova-config's machine records that
 # take or are to take nexus-pr jobs: two each on amd-1 through amd-3, intel and hetzner-1 through hetzner-3, and
-# vision's eight (vision-1..8). On 2026-12-22, 11 of them take pull-request jobs (amd-1..3, hetzner-2 and hetzner-3,
-# intel-1): vision's eight carry nexus-build alone (the window's jobs, linux-window below) until nexus-pr is added to
-# them, intel-2's registration lacks nexus-pr, and hetzner-1's runners are stopped. A listed runner is warmed by its
-# name whether or not it takes pull requests yet, so its directories are warm before its first one. This workflow warms
-# ci.yml's linux, linux-window and android directories and core's cross toolchains, not the app layers' or
-# v2-unified's build directories. A runner added to or taken from nexus is added to or taken from these lists in the
+# vision's eight (vision-1..8). On 2026-12-22, 19 of them take pull-request jobs (amd-1..3, hetzner-2 and hetzner-3,
+# intel-1, and vision's eight, which carry nexus-pr beside nexus-build, the window's jobs, linux-window below, since
+# that evening): intel-2's registration lacks nexus-pr, and hetzner-1's runners are stopped. A listed runner is warmed
+# by its name whether or not it takes pull requests yet, so its directories are warm before its first one. This
+# workflow warms ci.yml's linux, linux-window and android directories and core's cross toolchains, not the app layers'
+# or v2-unified's build directories; v2-unified's Linux legs warm a named runner themselves, with no time limit
+# (docs/ci-tiers.md, "The large runners"). A runner added to or taken from nexus is added to or taken from these lists in the
 # same change, or its job queues with no runner to take it. Each job checks that it ran on the runner it names. macOS
 # is warmed the same way, on each of the three mini-m5 runners by name. Windows (captain, 2) still takes slots by label.
 # The Tailscale shim's key directory is per machine (tailscale.yml, prime); its Linux slots (22) are one per Linux
-# pull-request runner once every listed runner is in, against 11 that take jobs today.
+# pull-request runner once every listed runner is in, against 19 that take jobs today.
 #
 # The build directories are main's own ($RUNNER_WORKSPACE/v1-build, .github/actions/fleet-build says why): the branch
 # v2 keeps fleet-build/ on the same runners, so a v2 job never leaves main's directory cold.
