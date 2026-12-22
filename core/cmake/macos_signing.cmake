@@ -401,6 +401,10 @@ endfunction()
 # Checked once the whole tree is read, so a source added after the signing call is checked as well. A deferred call's
 # arguments are read when it runs, where ${target} is gone: EVAL writes the name in now.
 function(_nexus_core_check_signed_bundle target)
+    if(NOT TARGET ${target})
+        # Script mode (tests/behaviour/v1-parity/row-70 drives these functions with no targets): nothing to check.
+        return()
+    endif()
     get_target_property(bundle ${target} MACOSX_BUNDLE)
     if(bundle)
         cmake_language(EVAL CODE
