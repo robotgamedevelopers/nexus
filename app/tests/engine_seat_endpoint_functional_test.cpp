@@ -284,7 +284,33 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         r.capability = "nexus_child_batch";
         return r;
     };
+    std::uint64_t wait_job = 0;  // the nexus_child_batch wait the test answers by hand
+    bhooks.wait = [&](const broker::CallerContext&, const broker::JsonValue&, std::uint64_t job_id,
+                      engine::AsyncJobSpec::CancelFn&) {
+        wait_job = job_id;
+        return true;
+    };
     eng.set_child_batch_hooks(std::move(bhooks));
+    // nexus_fleet here is a call with no deadline (timeout_ms 0) that runs until it is cancelled.
+    std::atomic<int> endless_started{0};
+    std::atomic<int> endless_cancelled{0};
+    eng.set_async_mcp_tool_planner(
+        [&](const broker::CallerContext&, const std::string& tool_name,
+            const broker::JsonValue&) -> std::optional<engine::UnifiedServerEngine::AsyncMcpToolPlan> {
+            if (tool_name != "nexus_fleet") return std::nullopt;
+            engine::UnifiedServerEngine::AsyncMcpToolPlan plan;
+            plan.timeout_ms = 0;
+            plan.work = [&endless_started](const std::atomic<bool>& cancelled) {
+                endless_started.fetch_add(1);
+                while (!cancelled.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                broker::BrokerInfraResult r;
+                r.ok = false;
+                r.text = "cancelled";
+                return r;
+            };
+            plan.on_cancel = [&endless_cancelled]() { endless_cancelled.fetch_add(1); };
+            return plan;
+        });
 
     drivers::SessionConfig sa;
     sa.session_id = "51";
@@ -841,6 +867,88 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         }
         for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
         seps->set_endpoint_memory_budget_for_test(SEM::kEndpointMemoryBudgetBytes);
+    }
+
+    // ---- (m) The open-call count at the end of a stream: a notification leaves none (the connection closes at once,
+    //          unanswered); a request answered later holds the connection until its answer is sent; a call with no
+    //          deadline is waited for kEndOfStreamWaitMs of loop time, then the connection closes and it is cancelled ----
+    {
+        // A notification, then the end of the stream: nothing is open, so the connection closes at once.
+        const int n_fd = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(n_fd >= 0);
+        eng.pump_seat_endpoints();
+        CHECK(write_line_fd(n_fd, R"({"jsonrpc":"2.0","method":"notifications/initialized"})"));
+        (void)::shutdown(n_fd, SHUT_WR);
+        for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
+        CHECK(clients_a() == 0u);
+        {
+            char c = 0;
+            CHECK(::recv(n_fd, &c, 1, MSG_DONTWAIT) == 0);  // closed, and nothing was sent
+        }
+        ::close(n_fd);
+
+        // A request answered later (a child batch wait), then the end of the stream: the connection waits for it.
+        const int w_fd = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(w_fd >= 0);
+        eng.pump_seat_endpoints();
+        wait_job = 0;
+        CHECK(write_line_fd(w_fd, R"({"jsonrpc":"2.0","id":1201,"method":"tools/call","params":{"name":"nexus_child_batch","arguments":{"action":"wait"}}})"));
+        for (int p = 0; p < 8 && wait_job == 0; ++p) eng.pump_seat_endpoints();
+        CHECK(wait_job != 0);
+        (void)::shutdown(w_fd, SHUT_WR);
+        for (int p = 0; p < 16; ++p) {
+            clock.advance_ms(1000);
+            eng.pump_seat_endpoints();
+        }
+        CHECK(clients_a() == 1u);  // the call is open
+        broker::BrokerInfraResult done;
+        done.ok = true;
+        done.text = "waited-1201";
+        done.capability = "nexus_child_batch.wait";
+        CHECK(eng.complete_child_batch_wait(wait_job, done));
+        std::string w_rx;
+        std::vector<std::string> w_lines;
+        for (int i = 0; i < 400 && w_lines.empty(); ++i) {
+            (void)eng.drain_async_completions();
+            eng.pump_seat_endpoints();
+            read_available_lines(w_fd, w_rx, w_lines);
+            if (w_lines.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(w_lines.size() == 1u && w_lines[0].find("\"id\":1201") != std::string::npos &&
+              w_lines[0].find("waited-1201") != std::string::npos);
+        for (int p = 0; p < 8 && clients_a() > 0u; ++p) eng.pump_seat_endpoints();
+        CHECK(clients_a() == 0u);  // answered, then closed
+        ::close(w_fd);
+
+        // A call with no deadline, then the end of the stream: waited for, but not forever.
+        const int e_fd = connect_unix_stream(mcp_a->mcp_socket);
+        CHECK(e_fd >= 0);
+        eng.pump_seat_endpoints();
+        CHECK(write_line_fd(e_fd, R"({"jsonrpc":"2.0","id":1202,"method":"tools/call","params":{"name":"nexus_fleet","arguments":{"action":"status"}}})"));
+        for (int i = 0; i < 400 && endless_started.load() == 0; ++i) {
+            eng.pump_seat_endpoints();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(endless_started.load() == 1);
+        (void)::shutdown(e_fd, SHUT_WR);
+        eng.pump_seat_endpoints();
+        for (int s = 0; s < 118; ++s) {
+            clock.advance_ms(1000);
+            eng.pump_seat_endpoints();
+        }
+        CHECK(clients_a() == 1u);  // 118 s: still waited for
+        CHECK(endless_cancelled.load() == 0);
+        for (int s = 0; s < 4; ++s) {
+            clock.advance_ms(1000);
+            eng.pump_seat_endpoints();
+        }
+        CHECK(clients_a() == 0u);  // past 120 s: closed
+        for (int i = 0; i < 400 && endless_cancelled.load() == 0; ++i) {
+            (void)eng.drain_async_completions();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(endless_cancelled.load() == 1);  // and its call cancelled
+        ::close(e_fd);
     }
 
     // ---- (e) Live Antigravity room/.agents/mcp_config.json points to is_child=true Unix socket ----
