@@ -113,6 +113,24 @@ void test_bind_address() {
     for (const char* wild : {"0.0.0.0", "::", "[::]", "", "*", "0"}) CHECK(!engine::check_link_bind_address(wild).ok());
     for (const char* ok : {"127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1"}) CHECK(engine::check_link_bind_address(ok).ok());
     CHECK(!engine::check_link_bind_address("example.com").ok());
+    // Every spelling of the unspecified address is a wildcard too, not just the literal strings.
+    for (const char* wild : {"::0", "0::0", "0:0:0:0:0:0:0:0", "0000::", "::0.0.0.0", "::ffff:0.0.0.0",
+                             "::FFFF:0.0.0.0", "0:0:0:0:0:ffff:0.0.0.0", "0000:0000:0000:0000:0000:0000:0000:0000"}) {
+        const auto st = engine::check_link_bind_address(wild);
+        CHECK(!st.ok() && st.what.find("never a wildcard") != std::string::npos);
+    }
+    // Loopback and the tailnet's ranges, at their edges and in other spellings.
+    for (const char* ok : {"127.255.255.254", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "100.64.0.0", "100.127.255.255",
+                           "::ffff:100.100.1.2", "FD7A:115C:A1E0:ab12::1", "fd7a:115c:a1e0:ffff:ffff:ffff:ffff:ffff"}) {
+        CHECK(engine::check_link_bind_address(ok).ok());
+    }
+    // A public or other network's address is refused: just outside each range, LAN, link-local and public ones.
+    for (const char* other : {"100.63.255.255", "100.128.0.0", "128.0.0.1", "10.0.0.5", "192.168.1.20", "172.16.0.1",
+                              "169.254.1.1", "8.8.8.8", "0.0.0.1", "::2", "fd7a:115c:a1e1::1", "fd7a:115c:a0e0::1",
+                              "fe80::1", "2606:4700::1111", "::ffff:8.8.8.8", "::ffff:100.128.0.1"}) {
+        const auto st = engine::check_link_bind_address(other);
+        CHECK(!st.ok() && st.what.find("never another network") != std::string::npos);
+    }
 }
 
 }  // namespace
