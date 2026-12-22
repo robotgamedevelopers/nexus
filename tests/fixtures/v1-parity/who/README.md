@@ -4,7 +4,10 @@ What v1 (release v1.0.80, `6f6b54693`) answers for these `nexus_bus_status` acti
 expected answer in `expected/` was written by v1's own code, not typed by hand: `gen_v1_who_fixture.cpp`
 runs `sync::Hub::busStatus` (src/sync/hub.cpp) and the notes functions `sync::scheduledText` and
 `sync::cancelWake` (src/sync/notes.cpp) on invented data with a fixed clock. It was built from
-e7a726da4, whose v1 tree is main 01058c7a.
+e7a726da4, whose v1 tree is main 01058c7a. It has not been built again at v1.0.80 (that needs a v1 build,
+`-DNEXUS_V1_LEGACY=ON`, which the v2 benches do not configure). Read against v1.0.80 on 2026-12-22, every call it
+makes gives the same answer there: no case is stalled and no message is held in a running turn, the two states v1.0.80
+added to these actions (below).
 
 All data is synthetic. Nexus AIs: ada, bo, cy, dee, eli (roster), fay, gus (credits). Outside nexus:
 ember, bo-code. Accounts: acct-*. Session ids are small integers. The clock starts at

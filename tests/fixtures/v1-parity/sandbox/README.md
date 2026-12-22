@@ -50,6 +50,8 @@ stand-in runner and the driver's formatting. On amd-2, 2026-12-15, in a `mr31-bu
     cd <main>/tools/nova && V1_PARITY_CASES=<abs>/cases.json go test -tags v1parity -run TestV1ParityFixture -v .
     --- PASS: TestV1ParityFixture   (52 of 55 cases checked against v1)
 
+Again at v1.0.80 (`6f6b54693`), 2026-12-22 on hulk, go 1.26.12: PASS, 52 of 55 cases checked against v1.
+
 The first run caught one wrong expectation, kept as v1's truth: nova-sandbox's malformed line ends
 `run: nova-sandbox -h`, and v1's hint filter turns that into `run: nexus_sandbox {"action":"-h"}` (an action the tool
 refuses). A v2 port may fix that quirk; if it does, change that one case and say so.
