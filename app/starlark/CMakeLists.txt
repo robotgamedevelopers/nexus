@@ -98,6 +98,27 @@ if(NOT a13_built_lib STREQUAL NEXUS_STARLARK_RUST_LIB)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${a13_built_lib}" "${NEXUS_STARLARK_RUST_LIB}")
 endif()
 
+# The default build is --locked --offline. A fresh cargo home has no index and
+# no crates, and cargo stops on the first locked dependency (allocative). Fail
+# here, before the build, and name the one explicit fetch. Never fetch silently.
+if(NEXUS_STARLARK_CARGO_OFFLINE)
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E env CARGO_NET_OFFLINE=true
+                "${NEXUS_STARLARK_CARGO}" metadata --locked --offline --format-version 1
+                --manifest-path "${NEXUS_STARLARK_RUST_DIR}/Cargo.toml"
+        WORKING_DIRECTORY "${NEXUS_STARLARK_RUST_DIR}"
+        RESULT_VARIABLE a13_offline_meta_rc
+        OUTPUT_VARIABLE a13_offline_meta_out
+        ERROR_VARIABLE a13_offline_meta_err
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_STRIP_TRAILING_WHITESPACE)
+    if(NOT a13_offline_meta_rc EQUAL 0)
+        message(FATAL_ERROR
+            "nexus_app_starlark: the locked crates are not in this cargo cache, so the default offline build cannot see them (cargo metadata --locked --offline failed: ${a13_offline_meta_err}). "
+            "Fetch them once, then configure again: cargo fetch --locked --manifest-path app/starlark/rust/Cargo.toml")
+    endif()
+endif()
+
 add_custom_command(
     OUTPUT "${NEXUS_STARLARK_RUST_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E env ${a13_env_cmd} "${NEXUS_STARLARK_CARGO}" ${a13_cargo_args}

@@ -4,7 +4,7 @@ Use the exact candidate revision, a logged-in macOS GUI session, approved test a
 
 ## Offline checks
 
-Use Xcode and the macOS SDK, CMake 3.28 or later, Ninja, Cargo, rustc and cached locked Rust dependencies. From the candidate checkout:
+Use Xcode and the macOS SDK, CMake 3.28 or later, Ninja, Cargo, rustc and cached locked Rust dependencies. If `cargo metadata --locked --offline` cannot see them, fetch them once with `cargo fetch --locked --manifest-path app/starlark/rust/Cargo.toml`, then configure again. From the candidate checkout:
 
 ```sh
 git rev-parse HEAD
