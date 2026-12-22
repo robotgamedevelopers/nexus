@@ -550,6 +550,32 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         reply = std::move(*shared_reply);
     }
 
+    if ((tool_name == "nexus_ssh" || tool_name == "nexus_github") && config_.broker_run && reply) {
+        // Row 1.12: planned here, run by the host's walled runner off the loop, finished here when it ends.
+        auto plan = std::make_shared<BrokerRunPlan>(
+            tool_name == "nexus_ssh"
+                ? plan_ssh(caller, tool_args, policy, config_.directory, config_.inherited_env,
+                           config_.directory.supported_ssh_key_algorithms)
+                : plan_github(caller, tool_args, policy, config_.directory, config_.inherited_env));
+        if (!plan->ready) return make_tool_response(id, tool_name, plan->refusal, caller, start_ms);
+        auto shared_reply = std::make_shared<Reply>(std::move(reply));
+        BrokerRunDone done = [this, caller, tool_name, request_id = *id, start_ms, shared_reply,
+                              plan](const CommandOutput& out) {
+            const BrokerInfraResult result =
+                tool_name == "nexus_ssh" ? finish_ssh(caller, *plan, out, ledger_) : finish_github(*plan, out);
+            if (*shared_reply) {
+                auto fn = std::move(*shared_reply);
+                *shared_reply = {};
+                fn(make_tool_response(&request_id, tool_name, result, caller, start_ms));
+            }
+        };
+        std::string why;
+        if (config_.broker_run(caller, *plan, std::move(done), why)) return {};
+        const BrokerInfraResult refused{false, true, "REFUSED: " + why, plan->capability, plan->target, plan->action,
+                                        plan->domain, plan->key_names};
+        return make_tool_response(id, tool_name, refused, caller, start_ms);
+    }
+
     BrokerInfraResult result;
     if (tool_name == "nexus_health") {
         result = handle_health(caller);

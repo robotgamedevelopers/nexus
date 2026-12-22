@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
+#include "app/engine/broker_walled_run.h"
 #include "app/engine/composer_caret_channel.h"
 #include "app/engine/composer_checkpoint.h"
 #include "app/engine/roster_selection.h"
@@ -2228,6 +2229,22 @@ Status UnifiedServerEngine::open_components(
         return true;
     };
 
+    // Row 1.12: nexus_ssh and nexus_github run through the walled runner, as the caller's seat, off the loop. The
+    // GitHub token comes from the server seat's vault and reaches gh only through the runner (broker_walled_run.h).
+    bcfg.broker_run = [this](const broker::CallerContext& caller, const broker::BrokerRunPlan& plan,
+                             broker::BrokerRunDone done, std::string& why) -> bool {
+        if (!walled_runner_) {
+            why = "walled runner not open";
+            return false;
+        }
+        const BrokerSecretLookup lookup = [this](std::string_view name, vault::SecretBytes& out, std::string& lwhy) {
+            if (!vault_) return false;
+            const auto st = vault_->unwrap_secret("server", "server", name, server_pq_id_, out);
+            if (!st.ok()) lwhy = st.message;
+            return st.ok();
+        };
+        return submit_broker_run(*walled_runner_, active_async_conn_, caller, plan, lookup, std::move(done), why);
+    };
     bcfg.async_tool_call = [this](const broker::CallerContext& caller,
                                   const std::string& tool_name,
                                   const broker::JsonValue& args,
