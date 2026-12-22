@@ -64,6 +64,7 @@ struct AccountUsage {
     std::string account;
     std::vector<UsageWindow> windows; // ordered by (minutes, model), as v1's std::map
     bool fallback_credits = false;    // the account runs on past its included usage (Codex credits, Claude extra)
+    std::string login;                // the login the readings were made under (UsageBook::login_key), "" unknown
 };
 
 // One session's own usage (v1 sync::SessionUsage).
@@ -128,9 +129,12 @@ public:
     Status set_fallback(const std::string& account, bool subscription, bool fallback_credits);
     // The account's login went: everything known of its usage goes with it.
     Status forget(const std::string& account);
-    // The accounts accounts.json names: any other's readings go, and none is kept for it (v1 hub.cpp:3775-3778,
-    // 3852-3853). Until called, every account is taken.
-    Status set_known_accounts(const std::set<std::string>& accounts);
+    // The accounts accounts.json names, each with its login (login_key): any other's readings go, and none is kept
+    // for it; an account whose login changed loses what was known under the old one (v1 Hub::take,
+    // hub.cpp:3757-3760 sameLogin, 3771-3778, 3852-3853). Until called, every account is taken.
+    Status set_known_accounts(const std::map<std::string, std::string>& accounts);
+    // v1 sameLogin: the same login is the same provider and, for Claude, the same email.
+    static std::string login_key(std::string_view provider, std::string_view email);
 
     std::optional<AccountUsage> account(const std::string& account) const;
     std::vector<AccountUsage> accounts() const;
@@ -167,6 +171,7 @@ private:
     SessionUsageRecord& session_for(const std::string& session, const std::string& account);
     void settle_session(const std::string& session, bool existed, const SessionUsageRecord& before);
     bool known(const std::string& account) const { return !known_ || known_->count(account) > 0; }
+    AccountUsage& account_for(const std::string& account);
     void index_session(const SessionUsageRecord& r, const std::string& old_account);
 
     store::Store& st_;
@@ -180,7 +185,7 @@ private:
     std::set<std::string> stored_accounts_; // keys present in the store
     std::set<std::string> stored_sessions_;
     std::uint64_t commits_ = 0;
-    std::optional<std::set<std::string>> known_;
+    std::optional<std::map<std::string, std::string>> known_; // account -> login_key
 };
 
 // One driver event into the book, as v1 counted it for each harness (drivers/rpc/nexus_rpc/health.py Meter and

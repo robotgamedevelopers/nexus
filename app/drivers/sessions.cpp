@@ -2177,7 +2177,7 @@ void DriverSessionManager::update_meter_from_usage(Runtime& rt, const proto::Usa
     if (cost) m.cost_usd = cost;
 }
 
-Status DriverSessionManager::set_known_accounts(const std::set<std::string>& accounts) {
+Status DriverSessionManager::set_known_accounts(const std::map<std::string, std::string>& accounts) {
     (void)usage_book_.set_known_accounts(accounts);
     return usage_book_.flush();
 }

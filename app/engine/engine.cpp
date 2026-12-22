@@ -1031,8 +1031,11 @@ Status provision_primary_drivers(const ConfiguredRoster& roster, const DriverBin
     }
     // v1 Hub::useAccounts (hub.cpp:3775-3778): an account accounts.json no longer names keeps no usage.
     if (roster.files_present) {
-        (void)manager.set_known_accounts(
-            std::set<std::string>(roster.registry_accounts.begin(), roster.registry_accounts.end()));
+        std::map<std::string, std::string> known;
+        for (std::size_t i = 0; i < roster.registry_accounts.size(); ++i) {
+            known[roster.registry_accounts[i]] = i < roster.registry_logins.size() ? roster.registry_logins[i] : "";
+        }
+        (void)manager.set_known_accounts(known);
     }
     return Status{};
 }
@@ -1157,7 +1160,10 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
     out.accounts.reserve(reg.ais.size());
     out.account_providers.reserve(reg.ais.size());
     out.account_api_billed.reserve(reg.ais.size());
-    for (const auto& account : reg.accounts) out.registry_accounts.push_back(account.name);
+    for (const auto& account : reg.accounts) {
+        out.registry_accounts.push_back(account.name);
+        out.registry_logins.push_back(drivers::UsageBook::login_key(account.provider, account.email));
+    }
     for (std::size_t i = 0; i < reg.ais.size(); ++i) {
         const bool admin = explicit_admin[i] == 1;
         out.ais.push_back(reg.ais[i].name);

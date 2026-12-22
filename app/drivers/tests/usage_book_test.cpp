@@ -473,7 +473,7 @@ void only_named_accounts_and_nothing_from_nothing() {
     CHECK(b->report_quota("kept", kSub, 10080, 10, "", 1).is_ok());
     CHECK(b->report_quota("gone", kSub, 10080, 20, "", 1).is_ok());
     CHECK(b->flush().is_ok());
-    CHECK(b->set_known_accounts({"kept"}).is_ok() && b->flush().is_ok());
+    CHECK(b->set_known_accounts({{"kept", "codex"}}).is_ok() && b->flush().is_ok());
     CHECK(!b->account("gone").has_value() && !open_book(*s)->account("gone").has_value());
     CHECK(b->report_quota("gone", kSub, 10080, 30, "", 2).is_ok());
     CHECK(b->limit_reached("stranger", kSub, 2).is_ok());
@@ -485,6 +485,42 @@ void only_named_accounts_and_nothing_from_nothing() {
     CHECK(b->turn_done("g.1", "kept", proto::Usage{}, std::nullopt).is_ok());
     CHECK(b->flush().is_ok() && b->commits() == commits);
     CHECK(!b->session("g.1").has_value() && b->account_tokens("kept").sessions == 0);
+}
+
+// v1 Hub::take (hub.cpp:3757-3760 sameLogin, 3771-3778): an account whose login changed (another provider, or for
+// Claude another email) loses its readings and credits; the same login keeps them, across a restart too.
+void a_changed_login_forgets_the_account() {
+    st::MemFs fs;
+    auto s = open_store(fs, "usage");
+    const std::string first = UsageBook::login_key("claude", "one@example.test");
+    const std::string second = UsageBook::login_key("claude", "two@example.test");
+    CHECK(first != second && UsageBook::login_key("codex", "a@example.test") == UsageBook::login_key("codex", ""));
+    auto b = open_book(*s);
+    CHECK(b->set_known_accounts({{"main", first}, {"other", "codex"}}).is_ok());
+    CHECK(b->report_quota("main", kSub, 10080, 40, "", 1).is_ok());
+    CHECK(b->set_fallback("main", kSub, true).is_ok());
+    CHECK(b->report_quota("other", kSub, 300, 5, "", 1).is_ok());
+    CHECK(b->flush().is_ok());
+    // The same logins again: nothing goes and nothing is written.
+    const auto commits = b->commits();
+    CHECK(b->set_known_accounts({{"main", first}, {"other", "codex"}}).is_ok() && b->flush().is_ok());
+    CHECK(b->commits() == commits && b->account("main").has_value());
+    // After a restart the kept login is read back: still the same login.
+    auto r = open_book(*s);
+    CHECK(r->account("main").has_value() && r->account("main")->login == first);
+    CHECK(r->set_known_accounts({{"main", first}, {"other", "codex"}}).is_ok() && r->flush().is_ok());
+    CHECK(r->commits() == 0 && r->account("main")->fallback_credits);
+    // Claude signed in as another email: main's windows and credits go, in the store too; other keeps its own.
+    CHECK(r->set_known_accounts({{"main", second}, {"other", "codex"}}).is_ok() && r->flush().is_ok());
+    CHECK(!r->account("main").has_value() && !open_book(*s)->account("main").has_value());
+    CHECK(r->account("other").has_value());
+    // Another provider under the same name is another login too.
+    CHECK(r->set_known_accounts({{"main", second}, {"other", "grok"}}).is_ok() && r->flush().is_ok());
+    CHECK(!r->account("other").has_value() && !open_book(*s)->account("other").has_value());
+    // A reading under the new login is kept, under it.
+    CHECK(r->report_quota("main", kSub, 10080, 7, "", 3).is_ok() && r->flush().is_ok());
+    const auto reopened = open_book(*s)->account("main");
+    CHECK(reopened.has_value() && reopened->login == second && reopened->windows.size() == 1);
 }
 
 Status pass_through_wall(const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
@@ -598,6 +634,7 @@ int main() {
     tokens_harness_by_harness();
     adapters_count_cached_input_once();
     only_named_accounts_and_nothing_from_nothing();
+    a_changed_login_forgets_the_account();
     the_session_manager_keeps_the_book();
     std::printf("usage_book_test: %d checks passed\n", g_checks);
     return 0;

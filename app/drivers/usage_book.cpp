@@ -78,6 +78,7 @@ AccountUsage decode_account(const std::string& account, const JsonValue& doc, st
     AccountUsage out;
     out.account = account;
     out.fallback_credits = doc.get_bool("fallback").value_or(false);
+    out.login = doc.get_str("login").value_or("");
     if (const JsonValue* ws = doc.get("windows"); ws && ws->is_array()) {
         for (const auto& w : *ws->as_array()) {
             if (!w.is_object()) continue;
@@ -109,6 +110,7 @@ std::string encode_account(const AccountUsage& u) {
     JsonValue::Object root;
     root["windows"] = JsonValue(std::move(ws));
     root["fallback"] = u.fallback_credits;
+    if (!u.login.empty()) root["login"] = u.login;
     return JsonValue(std::move(root)).dump();
 }
 
@@ -309,8 +311,7 @@ Status UsageBook::report_quota(const std::string& account, bool subscription, un
         return Status::refused("invalid quota window");
     }
     if (!subscription || !known(account)) return Status::ok(); // v1 hub.cpp:3852-3853
-    AccountUsage& u = accounts_[account];
-    u.account = account;
+    AccountUsage& u = account_for(account);
     if (put_window(u, minutes, used_percent, model, now_ms, max_windows_)) dirty_accounts_.insert(account);
     return Status::ok();
 }
@@ -330,8 +331,7 @@ Status UsageBook::set_verified(const std::string& account, bool subscription, in
                                int short_window, bool fallback_credits, std::uint64_t now_ms) {
     if (!valid_account(account)) return Status::refused("invalid account name");
     if (!subscription || !known(account)) return Status::ok(); // v1 looks up only a subscription's (Hub::lookable)
-    AccountUsage& u = accounts_[account];
-    u.account = account;
+    AccountUsage& u = account_for(account);
     bool changed = u.fallback_credits != fallback_credits;
     u.fallback_credits = fallback_credits;
     const auto window = [&](unsigned minutes, const std::string& model, int value) {
@@ -351,8 +351,7 @@ Status UsageBook::set_verified(const std::string& account, bool subscription, in
 Status UsageBook::set_fallback(const std::string& account, bool subscription, bool fallback_credits) {
     if (!valid_account(account)) return Status::refused("invalid account name");
     if (!subscription || !known(account)) return Status::ok();
-    AccountUsage& u = accounts_[account];
-    u.account = account;
+    AccountUsage& u = account_for(account);
     if (u.fallback_credits == fallback_credits) return Status::ok();
     u.fallback_credits = fallback_credits;
     dirty_accounts_.insert(account);
@@ -365,11 +364,43 @@ Status UsageBook::forget(const std::string& account) {
     return Status::ok();
 }
 
-Status UsageBook::set_known_accounts(const std::set<std::string>& accounts) {
+std::string UsageBook::login_key(std::string_view provider, std::string_view email) {
+    std::string key(provider);
+    if (provider == "claude") {
+        key += ' ';
+        key += email;
+    }
+    return key;
+}
+
+// The account's record, made under its current login.
+AccountUsage& UsageBook::account_for(const std::string& account) {
+    AccountUsage& u = accounts_[account];
+    u.account = account;
+    if (known_) {
+        auto k = known_->find(account);
+        if (k != known_->end() && u.login != k->second) {
+            u.login = k->second;
+            dirty_accounts_.insert(account);
+        }
+    }
+    return u;
+}
+
+Status UsageBook::set_known_accounts(const std::map<std::string, std::string>& accounts) {
     known_ = accounts;
     std::vector<std::string> gone;
-    for (const auto& [name, _] : accounts_) {
-        if (accounts.count(name) == 0) gone.push_back(name);
+    for (auto& [name, u] : accounts_) {
+        auto k = accounts.find(name);
+        if (k == accounts.end()) {
+            gone.push_back(name);
+        } else if (u.login.empty()) {
+            // A record kept before its login was known takes the current one.
+            u.login = k->second;
+            dirty_accounts_.insert(name);
+        } else if (u.login != k->second) {
+            gone.push_back(name); // v1 sameLogin: another login's readings are not this one's
+        }
     }
     for (const auto& name : stored_accounts_) {
         if (accounts.count(name) == 0) gone.push_back(name);
