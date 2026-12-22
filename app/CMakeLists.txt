@@ -174,7 +174,11 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/jobs_store.cpp
         engine/reply_image.h
         engine/reply_image.cpp
-        engine/reply_image_engine.cpp)
+        engine/reply_image_engine.cpp
+        engine/attachment_receive.h
+        engine/attachment_receive.cpp
+        engine/attachment_engine.cpp
+        engine/attachment_send.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -402,6 +406,15 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_reply_image_test COMMAND app_engine_reply_image_test
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_reply_image_test)
             set_tests_properties(app_engine_reply_image_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+            # Attachments placed in a working directory of the test's own: names, sizes, symlinks on the way,
+            # what is synced, and what is cleaned up after a failure.
+            add_executable(app_engine_attachment_test tests/engine_attachment_test.cpp)
+            target_link_libraries(app_engine_attachment_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_attachment_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_attachment_test)
+            add_test(NAME app_engine_attachment_test COMMAND app_engine_attachment_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_attachment_test)
+            set_tests_properties(app_engine_attachment_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         endif()
         add_executable(app_engine_bridge_test engine/engine_bridge_test.cpp)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
@@ -454,7 +467,7 @@ if(NEXUS_UNIFIED_ENGINE)
                 model_effort_switch scheduled_wake slash_commands board_roundtrip
                 repeating_wake_cancel turn_interrupt
                 child_agents tool_call_lifecycle starlark_reload image_sync usage_meter session_facts sync_facts dashboards
-                session_name reply_image
+                session_name reply_image attachment
                 three_ai_concurrent window_handover resize_keyboard session_waits
                 secret_dialog multiline_composer transcript_scroll client_lock
                 prompt_validation reconnect_churn outbox_crash_recovery tab_focus_return
