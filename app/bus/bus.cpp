@@ -442,9 +442,11 @@ KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after,
 }
 
 // True when committing the delta would leave every bus record exactly as the snapshot holds it.
+// Quarantine copies and owed notices count: a commit that only moves, revives or drops one of them is a change.
 bool keyed_delta_unchanged(const KeyedSnapshot& before, const KeyedDelta& d) {
     return !d.delete_legacy && d.msg_puts.empty() && d.msg_dels.empty() && d.wake_puts.empty() &&
-           d.wake_dels.empty() && d.board_puts.empty() && d.board_dels.empty() &&
+           d.wake_dels.empty() && d.board_puts.empty() && d.board_dels.empty() && d.quarantine_puts.empty() &&
+           d.quarantine_dels.empty() && d.aside_owed_puts.empty() && d.aside_owed_dels.empty() &&
            d.meta_bytes == before.meta_bytes;
 }
 
