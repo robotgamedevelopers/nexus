@@ -13,14 +13,14 @@
  "start": "a fresh {DIR}: no ui-layer.json, no ui-layer-history.jsonl, no policy.bundle.json (the shipped config)",
  "tools_list": {
   "id": "T01-tools-list",
-  "why": "nexus_ui is offered with v1's description and input schema",
+  "why": "v2 tells the person to use unset or undo, because the layer is kept in the store and deleting ui-layer.json is not how defaults come back.",
   "source": [
    "drivers/rpc/nexus_rpc/tools.json:1120-1153",
    "drivers/claude/src/house.ts:509-523"
   ],
   "tool": {
    "name": "nexus_ui",
-   "description": "Change how the person's nexus window looks and behaves, live, only when they asked in this session in their own words. Edits their own layer of the window on the server's machine, checked by the window's validator (a refusal says why; locked rules are refused): show [key], set key value who, unset key who, undo who, history. key is a dotted path (ui_colors.clock_ink); value is JSON or a bare word. undo, or deleting ~/.nexus/client/ui-layer.json, restores the defaults.",
+   "description": "Change how the person's nexus window looks and behaves, live, only when they asked in this session in their own words. Edits their own layer of the window on the server's machine, checked by the window's validator (a refusal says why; locked rules are refused): show [key], set key value who, unset key who, undo who, history. key is a dotted path (ui_colors.clock_ink); value is JSON or a bare word. Use unset to restore a setting to its default, or undo to revert the last change.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -451,7 +451,7 @@
   },
   {
    "id": "C03-show-key-not-in-config",
-   "why": "a real setting the shipped config leaves to the rules",
+   "why": "a field the shipped theme leaves unset still notes that the rules give its default, and those rules are scripts/views/theme.star.",
    "source": [
     "src/server/ui_call.cpp:45-103",
     "policy/native/src/lib.rs:864-906",
@@ -465,7 +465,7 @@
    "expect": {
     "isError": false,
     "match": "exact",
-    "text": "The window on {HOST} ({DIR}): {\"ok\":true,\"show\":{\"key\":\"transcript_style.scanner_motion\",\"locked\":null,\"note\":\"not in the config: the client rules (client/window.star) give its default\"}}"
+    "text": "The window on {HOST} ({DIR}): {\"ok\":true,\"show\":{\"key\":\"transcript_style.scanner_motion\",\"locked\":null,\"note\":\"not in the config: the window's rules (scripts/views/theme.star) give its default\"}}"
    },
    "after": {
     "layer": null,
@@ -706,7 +706,7 @@
    "expect": {
     "isError": true,
     "match": "exact",
-    "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: \"take_queue\" is not a setting of the window. The window's settings are: account_auto_label, account_menu, account_picker_keys, account_picker_shortcuts, account_shortcuts, account_switch_keys, centered_account_menu, clear_draft_keys, clock, close_session, command_help, copy_message_keys, dashboards, find_bar_keys, find_keys, help, hide_mode_keys, hide_when_apps_open, hold_on_enter, limit_choice_keys, lock_idle_minutes, message_card, modals, model_effort_keys, notification_quiet_ais, output_selection_keys, overlay_hotkey, overlay_opacity, phone, prompt_commands, prompt_selection_shortcuts, prompt_style, quote_style, reload_dashboard_keys, reorder_tabs, repeating_keys, session_menu_passes, show_tabs, sign_in_on_select, sounds, tab_groups, tab_labels, tab_navigation, tab_navigation_wrap, tab_reorder, tab_style, tab_types, terminal_undo_close_kept, terminal_undo_close_seconds, transcript_scroll_keys, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, ui_scroll, ui_style, ui_text, window_keys"
+    "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: \"take_queue\" is not a setting of the window. The window's settings are: account_auto_label, account_menu, account_picker_keys, account_picker_shortcuts, account_shortcuts, account_switch_keys, centered_account_menu, clear_draft_keys, client_lock, clock, close_session, command_help, copy_message_keys, dashboards, find_bar_keys, find_keys, help, hide_mode_keys, hide_when_apps_open, hold_on_enter, limit_choice_keys, lock_idle_minutes, message_card, modals, model_effort_keys, notification_quiet_ais, output_selection_keys, overlay_hotkey, overlay_opacity, phone, prompt_commands, prompt_selection_shortcuts, prompt_style, quote_style, reload_dashboard_keys, reorder_tabs, repeating_keys, rescue_chord, session_menu_passes, show_tabs, sign_in_on_select, sounds, tab_groups, tab_labels, tab_navigation, tab_navigation_wrap, tab_reorder, tab_style, tab_types, terminal_undo_close_kept, terminal_undo_close_seconds, theme_mode, transcript_scroll_keys, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, ui_scroll, ui_style, ui_text, window_keys"
    },
    "after": {
     "layer": "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
@@ -859,7 +859,7 @@
   },
   {
    "id": "C20-show-unknown-field",
-   "why": "a field the config does not hold: the note, no shipped value",
+   "why": "an unknown field uses that same theme.star note; origin/main still says client/window.star.",
    "source": [
     "src/server/ui_call.cpp:45-103",
     "policy/native/src/lib.rs:864-906",
@@ -872,7 +872,7 @@
    "expect": {
     "isError": false,
     "match": "exact",
-    "text": "The window on {HOST} ({DIR}): {\"ok\":true,\"show\":{\"key\":\"ui_colors.no_such_ink\",\"locked\":null,\"note\":\"not in the config: the client rules (client/window.star) give its default\"}}"
+    "text": "The window on {HOST} ({DIR}): {\"ok\":true,\"show\":{\"key\":\"ui_colors.no_such_ink\",\"locked\":null,\"note\":\"not in the config: the window's rules (scripts/views/theme.star) give its default\"}}"
    },
    "after": {
     "layer": "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
@@ -894,7 +894,7 @@
    "expect": {
     "isError": true,
     "match": "exact",
-    "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: \"take_queue\" is not a setting of the window. The window's settings are: account_auto_label, account_menu, account_picker_keys, account_picker_shortcuts, account_shortcuts, account_switch_keys, centered_account_menu, clear_draft_keys, clock, close_session, command_help, copy_message_keys, dashboards, find_bar_keys, find_keys, help, hide_mode_keys, hide_when_apps_open, hold_on_enter, limit_choice_keys, lock_idle_minutes, message_card, modals, model_effort_keys, notification_quiet_ais, output_selection_keys, overlay_hotkey, overlay_opacity, phone, prompt_commands, prompt_selection_shortcuts, prompt_style, quote_style, reload_dashboard_keys, reorder_tabs, repeating_keys, session_menu_passes, show_tabs, sign_in_on_select, sounds, tab_groups, tab_labels, tab_navigation, tab_navigation_wrap, tab_reorder, tab_style, tab_types, terminal_undo_close_kept, terminal_undo_close_seconds, transcript_scroll_keys, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, ui_scroll, ui_style, ui_text, window_keys"
+    "text": "nexus_ui refused on {HOST}; the window keeps the last good settings: \"take_queue\" is not a setting of the window. The window's settings are: account_auto_label, account_menu, account_picker_keys, account_picker_shortcuts, account_shortcuts, account_switch_keys, centered_account_menu, clear_draft_keys, client_lock, clock, close_session, command_help, copy_message_keys, dashboards, find_bar_keys, find_keys, help, hide_mode_keys, hide_when_apps_open, hold_on_enter, limit_choice_keys, lock_idle_minutes, message_card, modals, model_effort_keys, notification_quiet_ais, output_selection_keys, overlay_hotkey, overlay_opacity, phone, prompt_commands, prompt_selection_shortcuts, prompt_style, quote_style, reload_dashboard_keys, reorder_tabs, repeating_keys, rescue_chord, session_menu_passes, show_tabs, sign_in_on_select, sounds, tab_groups, tab_labels, tab_navigation, tab_navigation_wrap, tab_reorder, tab_style, tab_types, terminal_undo_close_kept, terminal_undo_close_seconds, theme_mode, transcript_scroll_keys, transcript_style, ui_colors, ui_flags, ui_fonts, ui_keys, ui_palette, ui_scroll, ui_style, ui_text, window_keys"
    },
    "after": {
     "layer": "{\n  \"settings\": {\n    \"overlay_opacity\": 0.8,\n    \"transcript_style\": {\n      \"scanner_motion\": \"linear\"\n    },\n    \"ui_colors\": {\n      \"clock_ink\": \"#00ff00\"\n    },\n    \"ui_flags\": {\n      \"mac_mode\": false\n    }\n  },\n  \"version\": 1\n}\n",
@@ -1202,7 +1202,7 @@
   },
   {
    "id": "D02-show-all",
-   "why": "every client setting's effective value, the person's layer and the locked list",
+   "why": "show's effective theme includes theme_mode, tab_style, and transcript_style from theme.star, and the locked list adds the eleven v2 rules after the fifteen shared ones.",
    "source": [
     "src/server/ui_call.cpp:45-103",
     "policy/native/src/lib.rs:864-906",
@@ -1227,6 +1227,17 @@
        "overlay_opacity": 1,
        "ui_colors": {
         "clock_ink": "#123456"
+       },
+       "theme_mode": "dark",
+       "tab_style": {
+        "height": 52,
+        "tab_height": 42
+       },
+       "transcript_style": {
+        "hide_mode": {
+         "enabled": true,
+         "peer_talk": "show"
+        }
        }
       },
       "yours": {
@@ -1294,6 +1305,50 @@
        {
         "key": "ui_scroll",
         "why": "scrolling is like Safari on macOS, with the owner's tuning (AGENTS.md, \"Scrolling\")"
+       },
+       {
+        "key": "rescue_chord",
+        "why": "rescue chord cannot be rebound"
+       },
+       {
+        "key": "ui_keys.rescue",
+        "why": "rescue chord cannot be rebound"
+       },
+       {
+        "key": "window_keys.rescue",
+        "why": "rescue chord cannot be rebound"
+       },
+       {
+        "key": "client_lock",
+        "why": "client_lock cannot be disabled or bypassed"
+       },
+       {
+        "key": "client_lock.enabled",
+        "why": "client_lock cannot be disabled"
+       },
+       {
+        "key": "ui_flags.protect_overlay_focus",
+        "why": "overlay focus protection is locked"
+       },
+       {
+        "key": "ui_flags.show_security_banner",
+        "why": "security banners cannot be hidden"
+       },
+       {
+        "key": "ui_flags.show_permission_banner",
+        "why": "permission banners cannot be hidden"
+       },
+       {
+        "key": "ui_flags.hide_security_banners",
+        "why": "security banners cannot be hidden"
+       },
+       {
+        "key": "ui_style.scanner_share_percent",
+        "why": "R246: knight_rider max width share is locked at 2/3 (66.666667%)"
+       },
+       {
+        "key": "ui_style.knight_rider_max_width_fraction",
+        "why": "R246: knight_rider max_width_fraction is locked at 2/3"
        }
       ]
      }
