@@ -1149,6 +1149,7 @@ bool DriverSessionManager::reap_failed_codex_boot(Runtime& rt) {
     return true;
 }
 
+// AppRestart.tla BootFail.
 Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     if (rt.proc) (void)rt.proc->terminate(true);
     reset_dead_driver(rt);
@@ -1163,6 +1164,7 @@ Status DriverSessionManager::fail_codex_boot(Runtime& rt, std::string reason) {
     return ps.is_ok() ? Status::failed(std::move(reason)) : ps;
 }
 
+// AppRestart.tla DoBootOk and DoBootErr.
 Status DriverSessionManager::advance_codex_boot(Runtime& rt, std::string_view line, std::uint64_t now_ms) {
     if (rt.closing_since_ms) return Status::ok();
     JsonValue doc;
@@ -1236,6 +1238,7 @@ bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_vie
     return line.size() <= max_write_line_bytes(rt.snap.config.harness);
 }
 
+// AppRestart.tla OpenTurn.
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
                                                 std::uint64_t now_ms, std::uint64_t* turn_out,
                                                 bool is_peer) {
@@ -1427,6 +1430,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     return Status::ok();
 }
 
+// AppRestart.tla Drain.
 Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now_ms,
                                                   std::uint64_t* turn_out) {
     if (now_ms > 0) last_now_ms_ = now_ms;
@@ -1488,6 +1492,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
     }
 }
 
+// AppRestart.tla SubmitPerson (the person's prompt) and, for another AI's, the last branches of BusDispatch.
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
                                            std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms) {
     if (!is_peer && prompt.empty()) return Status::refused("prompt is empty");
@@ -1841,6 +1846,7 @@ Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id)
     return stop_open_turn(session_id);
 }
 
+// AppRestart.tla BlankSlate.
 Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBlankSlate* out) {
     if (out) *out = DriverBlankSlate{};
     auto it = sessions_.find(session_id);
@@ -1907,6 +1913,7 @@ Status DriverSessionManager::blank_slate(const std::string& session_id, DriverBl
     return ws;
 }
 
+// AppRestart.tla EndStop.
 Status DriverSessionManager::end_stop_by_person(const std::string& session_id, std::uint64_t now_ms) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
@@ -2412,6 +2419,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     return Status::ok();
 }
 
+// AppRestart.tla: with a line read, DoOut, DoDone, DoBootOk or DoBootErr; with the driver's exit, DoExit; with the
+// boot budget spent, DoTimeout; with nothing to read, PollTab.
 Status DriverSessionManager::poll_session(const std::string& session_id, int timeout_ms, std::uint64_t now_ms) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);

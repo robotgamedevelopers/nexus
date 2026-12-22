@@ -69,6 +69,7 @@ public:
     EngineBusWakeSink(drivers::DriverSessionManager& drivers, bus::Clock& clock)
         : drivers_(drivers), clock_(clock) {}
 
+    // AppRestart.tla BusDispatch (app/bus/models), from "the tab's driver" on: what becomes of a taken batch.
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
         bus::WakeDeliveryOutcome out;
         const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
@@ -1830,6 +1831,7 @@ std::optional<SlashRoute> route_slash_command(starlark::StarlarkHost* host, std:
     return route;
 }
 
+// AppRestart.tla DoStop and DoRestart (app/bus/models): the bus's stop, then every tab's blank slate, or the restart.
 drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus::BusEngine& message_bus,
                                    const std::string& sid, const std::optional<SlashRoute>& route,
                                    std::uint64_t now_ms) {
@@ -2243,6 +2245,8 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
     return sync::write_session_status_record(*store_, status);
 }
 
+// AppRestart.tla DoPrompt, DoStop and DoRestart (app/bus/models), the engine's part: the cursor's and the bus's stop
+// and hold around the driver manager's. The trace walk app/tests/restart_walk.cpp enters here.
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
     if (recover_prompts_) {
         auto recovered = sync::recover_prompt_outbox(*store_, [this](const auto& row) {
@@ -2513,6 +2517,8 @@ void UnifiedServerEngine::stop_sync_channel() {
     }
 }
 
+// AppRestart.tla Round (Settle): each tab polled (PollTab), a tab that awaits the person moved to the bus's hold
+// (TickHold), then the bus's dispatch (BusDispatch).
 std::size_t UnifiedServerEngine::tick_bus() {
     if (!bus_) return 0;
     if (drivers_) {

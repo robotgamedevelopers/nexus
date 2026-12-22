@@ -1254,6 +1254,7 @@ Presence BusEngine::presence(std::string_view ai_name) const {
     return it != st.presences.end() ? it->second : Presence{};
 }
 
+// AppRestart.tla BusStopAi.
 Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
     if (out) *out = BusBlankSlate{};
     const std::uint64_t now_ms = clock_.now_ms();
@@ -1311,6 +1312,7 @@ Status BusEngine::stop_by_person(std::string_view ai_name, BusBlankSlate* out) {
     return ms;
 }
 
+// AppRestart.tla BusPrompted.
 Status BusEngine::prompted_by_person(std::string_view ai_name) {
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
@@ -1330,6 +1332,7 @@ Status BusEngine::prompted_by_person(std::string_view ai_name) {
     });
 }
 
+// AppRestart.tla HoldForPerson.
 Status BusEngine::hold_for_person(std::string_view ai_name) {
     std::lock_guard<std::mutex> lock(mu_);
     return mutate_writable([&](BusState& st) {
@@ -1472,6 +1475,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
     return dispatch_session(session_id, scratch);
 }
 
+// AppRestart.tla BusDispatch, up to the wake sink (app/engine/engine.cpp EngineBusWakeSink::deliver).
 DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScratch& scratch) {
     DispatchReport rep;
     const std::uint64_t now_ms = clock_.now_ms();

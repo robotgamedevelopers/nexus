@@ -44,14 +44,19 @@
 (*                    Ready it sets await_person whatever the person did since. *)
 (*   "ReadyAtFork"    restart.cpp classify_fresh: a driver of a harness that    *)
 (*                    does not boot is ready the instant it is spawned.         *)
+(*   "PendingHidesExit" sessions.cpp poll_session: it returns while             *)
+(*                    restart_pending is set, so the exit of a fresh driver    *)
+(*                    that had been seen alive is not taken in: the session    *)
+(*                    stays as it was, closing, on a dead driver.              *)
 (*   "SiblingKeepsHold" engine.cpp dispatch_window_prompts: after the person's  *)
 (*                    prompt was accepted, a failure to write what another tab  *)
 (*                    of the AI held leaves the bus and the cursor stopped.     *)
 (*                                                                              *)
 (* Fault is a reversed witness: one wrong thing, in the model. "EarlyMail": a   *)
-(* ready /restart ends the hold as a prompt does. "DeadReady": the fresh driver *)
-(* is dead and the restart is called ready. "OldLive": the old driver outlives  *)
-(* the restart. The walk has the same three faults in code (--faulty-KIND).     *)
+(* restart that becomes ready ends the hold as a prompt does. "DeadReady": the  *)
+(* fresh driver is dead and the restart is called ready. "OldLive": the old     *)
+(* driver outlives the restart. The walk has the same three faults in code      *)
+(* (--faulty-KIND), which AppRestartTrace must reject.                          *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS CodexAIs, Actors, QMax, MailMax, Defects, Fault
@@ -92,6 +97,9 @@ vars == <<tab, busStop, busAwait, curStop, out, last, ghost>>
 (*   down     SessionSnapshot::driver_down.                                    *)
 (*   wr       "ok", "closed", "full": whether a line can be written to the     *)
 (*            driver (the outside world's: its stdin closed, its queue full).  *)
+(*   closing  the driver has exited and the session is not yet reset           *)
+(*            (Runtime::closing_since_ms). After the engine's ticks this is    *)
+(*            only ever left set by PendingHidesExit.                          *)
 (*   stale    drivers of the tab still running that were started before its    *)
 (*            AI's latest /restart (the host's count).                         *)
 (*   said     the driver has written a line that was read (the host's word).   *)
@@ -101,21 +109,23 @@ TabState == [proc : {"live", "none"}, boot : {"ready", "init", "thread"},
              turn : {"none", "person", "peer"}, intr : {"no", "sent", "unsent"},
              q : Seq(0..MailMax), stopped : BOOLEAN, awaitP : BOOLEAN,
              pending : BOOLEAN, seen : BOOLEAN, down : BOOLEAN,
-             wr : {"ok", "closed", "full"}, stale : 0..1, said : BOOLEAN,
+             wr : {"ok", "closed", "full"}, closing : BOOLEAN, stale : 0..1, said : BOOLEAN,
              bh : 0..MailMax, bq : 0..MailMax]
 
 (* What one step did. spawned: drivers started, per tab. gave: messages of     *)
 (* other AIs written to a driver of the tab for the first time. again: written *)
-(* a second time. pre: of gave, written before the person's prompt of this     *)
-(* step was. took: the person's prompt of this step was accepted. answer: what *)
-(* a /restart told the person.                                                 *)
+(* a second time. took: the person's prompt of this step was accepted. wrote:  *)
+(* it was written to the tab's driver. pre: of gave, written to the prompt's   *)
+(* tab before the prompt was. answer: what a /restart told the person.         *)
 StepOut == [spawned : [Tabs -> 0..2], gave : [Tabs -> 0..(2 * MailMax)], again : [Tabs -> 0..1],
-            pre : 0..1, took : BOOLEAN, answer : {"none", "ready", "starting", "failed"}]
+            pre : 0..(2 * MailMax), took : BOOLEAN, wrote : BOOLEAN,
+            answer : {"none", "ready", "starting", "failed"}]
 
 \* (Functions over the tabs and the AIs are written out as records here, never as [t \in Tabs |-> ...] inside an
 \* operator: TLC 1.7.4 keeps such a constructor lazy and evaluates it later in the wrong context.)
 Zero == [a1 |-> 0, a2 |-> 0, b1 |-> 0]
-NoOut == [spawned |-> Zero, gave |-> Zero, again |-> Zero, pre |-> 0, took |-> FALSE, answer |-> "none"]
+NoOut == [spawned |-> Zero, gave |-> Zero, again |-> Zero, pre |-> 0, took |-> FALSE, wrote |-> FALSE,
+          answer |-> "none"]
 
 RECURSIVE Sum(_)
 Sum(q) == IF q = <<>> THEN 0 ELSE Head(q) + Sum(Tail(q))
@@ -147,14 +157,14 @@ Spawn(C, t) ==
 \* The process ends and the session is reset (park_stopped_driver or the handle's end, then reset_dead_driver).
 Kill(C, t) ==
     [C EXCEPT !.s[t].proc = "none", !.s[t].boot = "ready", !.s[t].turn = "none", !.s[t].intr = "no",
-              !.s[t].wr = "ok", !.s[t].said = FALSE,
+              !.s[t].wr = "ok", !.s[t].said = FALSE, !.s[t].closing = FALSE,
               !.s[t].stale = IF Fault = "OldLive" THEN @ ELSE 0]
 
 \* open_turn_internal with a prompt of the person's (n = 0) or one carrying n messages. "open": written to the
 \* driver. "queued": a Codex driver still boots, so the prompt waits in the queue. "fail": the write failed and
-\* nothing changed. "refused": the driver is down.
+\* nothing changed. "refused": the driver is down, or closing.
 OpenTurn(C, t, n) ==
-    IF C.s[t].down THEN [c |-> C, r |-> "refused"]
+    IF C.s[t].down \/ C.s[t].closing THEN [c |-> C, r |-> "refused"]
     ELSE LET C1 == IF C.s[t].proc = "live" THEN C ELSE Spawn(C, t) IN
          IF C1.s[t].boot # "ready"
            THEN [c |-> [C1 EXCEPT !.s[t].q = Append(@, n)], r |-> "queued"]
@@ -167,7 +177,7 @@ OpenTurn(C, t, n) ==
 \* or waits for the person with another AI's prompt at the front.
 Drain(C, t) ==
     LET x == C.s[t] IN
-    IF x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.stopped THEN [c |-> C, ok |-> TRUE]
+    IF x.closing \/ x.q = <<>> \/ x.turn # "none" \/ x.down \/ x.stopped THEN [c |-> C, ok |-> TRUE]
     ELSE IF x.awaitP /\ Head(x.q) > 0 THEN [c |-> C, ok |-> TRUE]
     ELSE LET C1 == IF Codex(t) /\ x.proc # "live" THEN Spawn(C, t) ELSE C IN
          IF C1.s[t].boot # "ready" THEN [c |-> C1, ok |-> TRUE]
@@ -176,28 +186,31 @@ Drain(C, t) ==
               IN IF R.r = "open" THEN [c |-> R.c, ok |-> TRUE]
                  ELSE [c |-> [R.c EXCEPT !.s[t].q = <<n>> \o @], ok |-> FALSE]
 
-\* submit_prompt, the person's: it ends the stop and goes first, ahead of everything that waited.
+\* submit_prompt, the person's: it ends the stop and goes first, ahead of everything that waited. wrote: the
+\* prompt was written to the driver (else it waits in the queue, or was not accepted).
 SubmitPerson(C, t) ==
     LET x == C.s[t]
         first == x.stopped \/ x.awaitP
         Clear(D) == [D EXCEPT !.s[t].stopped = FALSE, !.s[t].awaitP = FALSE]
     IN
-    IF x.turn # "none" THEN
-        IF first THEN [c |-> [Clear(C) EXCEPT !.s[t].q = <<0>> \o @], ok |-> TRUE]
-        ELSE [c |-> [C EXCEPT !.s[t].q = Append(@, 0)], ok |-> TRUE]
+    IF x.turn # "none" \/ x.closing THEN
+        IF first THEN [c |-> [Clear(C) EXCEPT !.s[t].q = <<0>> \o @], ok |-> TRUE, wrote |-> FALSE]
+        ELSE [c |-> [C EXCEPT !.s[t].q = Append(@, 0)], ok |-> TRUE, wrote |-> FALSE]
     ELSE
         LET C1 == [C EXCEPT !.s[t].down = FALSE] IN
         IF x.q # <<>> /\ (~first \/ Codex(t)) THEN
             LET C2 == IF first THEN [Clear(C1) EXCEPT !.s[t].q = <<0>> \o @]
                       ELSE [C1 EXCEPT !.s[t].q = Append(@, 0)]
                 D == Drain(C2, t)
-            IN [c |-> IF ~D.ok /\ x.down THEN [D.c EXCEPT !.s[t].down = TRUE] ELSE D.c, ok |-> TRUE]
+            IN [c |-> IF ~D.ok /\ x.down THEN [D.c EXCEPT !.s[t].down = TRUE] ELSE D.c, ok |-> TRUE,
+                \* Written now only if it went to the front and the drain opened its turn.
+                wrote |-> first /\ D.c.s[t].turn = "person" /\ Len(D.c.s[t].q) = Len(C2.s[t].q) - 1]
         ELSE
             LET R == OpenTurn(IF first THEN Clear(C1) ELSE C1, t, 0) IN
-            IF R.r \in {"open", "queued"} THEN [c |-> R.c, ok |-> TRUE]
+            IF R.r \in {"open", "queued"} THEN [c |-> R.c, ok |-> TRUE, wrote |-> R.r = "open"]
             ELSE [c |-> [R.c EXCEPT !.s[t].stopped = x.stopped, !.s[t].awaitP = x.awaitP,
                                     !.s[t].down = x.down],
-                  ok |-> FALSE]
+                  ok |-> FALSE, wrote |-> FALSE]
 
 \* end_stop_by_person: the person prompted the AI in another tab; what this tab held goes now.
 EndStop(C, t) ==
@@ -210,14 +223,15 @@ EndStopC(C, t) == EndStop(C, t).c
 StopWriteFails(C, t) == C.s[t].turn # "none" /\ C.s[t].proc = "live" /\ C.s[t].wr # "ok"
 
 \* blank_slate: stopped first; the person's queued prompts dropped, other AIs' kept; the open turn stopped at the
-\* harness by its stop line.
+\* harness by its stop line (none is written to a driver that has exited).
 BlankSlate(C, t) ==
     LET x == C.s[t]
-        open == x.turn # "none" /\ x.proc = "live"
+        sent == x.proc = "live" /\ x.wr = "ok"
     IN [C EXCEPT !.s[t].stopped = TRUE, !.s[t].awaitP = FALSE, !.s[t].q = PeersOf(@),
-                 !.s[t].intr = IF ~open THEN @ ELSE IF x.wr = "ok" \/ @ = "sent" THEN "sent" ELSE "unsent"]
+                 !.s[t].intr = IF x.turn = "none" THEN @ ELSE IF sent \/ @ = "sent" THEN "sent" ELSE "unsent"]
 
-UnPend(x) == [x EXCEPT !.pending = FALSE, !.seen = FALSE]
+\* (seen says something only of a pending tab; the code leaves it set after a restart is ready, and so does this.)
+UnPend(x) == IF x.pending THEN [x EXCEPT !.pending = FALSE, !.seen = FALSE] ELSE x
 ClearPending(C, a) == EachTab(UnPend, C, a)
 
 \* fail_pending_restart_group: the restart failed; every tab of the AI stays stopped.
@@ -226,9 +240,13 @@ FailGroup(C, a) == EachTab(FailedTab, C, a)
 
 \* release_held_for_person: the stop ends, and the tab waits for the person.
 ReadyTab(x) == [x EXCEPT !.pending = FALSE, !.seen = TRUE, !.stopped = FALSE, !.awaitP = TRUE]
-\* For every pending tab of the AI.
+\* For every pending tab of the AI. (Fault EarlyMail: and the hold ends there and then, as a prompt would end it.)
 ReleasedTab(x) == IF x.pending THEN ReadyTab(x) ELSE x
-Release(C, a) == EachTab(ReleasedTab, C, a)
+Release(C, a) ==
+    LET R == EachTab(ReleasedTab, C, a) IN
+    IF Fault = "EarlyMail"
+      THEN [OverTabs(EndStopC, R, a) EXCEPT !.busStop[a] = FALSE, !.busAwait[a] = FALSE, !.curStop[a] = FALSE]
+      ELSE R
 
 \* A restart whose fresh drivers are not yet seen alive: every tab stopped and pending.
 StartingTab(x) == [x EXCEPT !.pending = TRUE, !.seen = FALSE, !.stopped = TRUE, !.awaitP = FALSE]
@@ -276,10 +294,11 @@ BusDispatch(C, t) ==
              C1 == [C EXCEPT !.s[t].bh = 0, !.s[t].bq = n]
          IN IF n = 0 THEN C1
             ELSE IF x.stopped \/ x.awaitP \/ (x.turn = "none" /\ x.q # <<>> /\ Head(x.q) = 0) THEN C1
-            ELSE IF x.proc # "live" \/ x.down THEN C1
+            ELSE IF (x.proc # "live" /\ ~x.closing) \/ x.down THEN C1
             ELSE IF x.turn # "none" THEN
-                 IF x.intr # "no" \/ x.wr # "ok" THEN C1
+                 IF x.intr # "no" \/ x.wr # "ok" \/ x.closing THEN C1
                  ELSE [C1 EXCEPT !.s[t].bq = 0, !.o.gave[t] = @ + n]
+            ELSE IF x.closing THEN [C1 EXCEPT !.s[t].bq = 0, !.s[t].q = Append(@, n)]
             ELSE IF x.q # <<>> THEN Drain([C1 EXCEPT !.s[t].bq = 0, !.s[t].q = Append(@, n)], t).c
             ELSE LET R == OpenTurn(C1, t, n) IN
                  IF R.r \in {"open", "queued"} THEN [R.c EXCEPT !.s[t].bq = 0] ELSE R.c
@@ -288,13 +307,21 @@ BusDispatch(C, t) ==
 (* The engine's tick (engine.cpp tick_bus): each tab's driver is polled, then *)
 (* the bus dispatches; again until nothing changes.                           *)
 
+\* The session of a driver that has exited is reset; a turn it had open leaves it down; what waits in its queue is
+\* tried on a fresh driver (poll_session's closing branch).
+ExitReset(C, t) ==
+    Drain([Kill(C, t) EXCEPT !.s[t].down = C.s[t].down \/ C.s[t].turn # "none"], t).c
+
 \* poll_session with nothing to read: a Codex restart's fresh driver whose boot is done is seen alive; a waiting
 \* queue is tried again. A session with no process, or one a restart still waits on, is left alone.
 PollTab(C, t) ==
     LET C1 == IF Codex(t) /\ C.s[t].pending /\ C.s[t].proc = "live" /\ C.s[t].boot = "ready"
                 THEN Seen(C, t) ELSE C
         x == C1.s[t]
-    IN IF x.proc = "live" /\ ~x.pending /\ x.turn = "none" /\ x.q # <<>> THEN Drain(C1, t).c ELSE C1
+    IN IF x.pending THEN C1
+       ELSE IF x.closing THEN ExitReset(C1, t)
+       ELSE IF x.proc = "live" /\ x.turn = "none" /\ x.q # <<>> THEN Drain(C1, t).c
+       ELSE C1
 
 \* tick_bus: a tab that waits for the person while the bus still says stopped moves the bus to the hold.
 TickHold(C, t) ==
@@ -317,7 +344,7 @@ DoPrompt(C, t) ==
     LET a == AiOf[t]
         S == SubmitPerson(C, t)
     IN IF ~S.ok THEN S.c
-       ELSE LET C1 == [S.c EXCEPT !.o.took = TRUE]
+       ELSE LET C1 == [S.c EXCEPT !.o.took = TRUE, !.o.wrote = S.wrote]
                 \* The rule: the person's prompt is the end of a restart that was still starting.
                 C2 == IF Is("LatchOverrides") THEN C1 ELSE ClearPending(C1, a)
             IN IF ~(C.busStop[a] \/ C.busAwait[a]) THEN C2
@@ -341,10 +368,8 @@ DoRestart(C, t) ==
     LET a == AiOf[t]
         \* KillWithheld: a tab whose stop line cannot be written is neither ended nor started, and the restart fails.
         kept == IF Is("KillWithheld") THEN {u \in TabsOf(a) : StopWriteFails(C, u)} ELSE {}
-        Fresh(D, u) ==
-            IF Fault = "DeadReady" /\ ~Codex(u)
-              THEN [D EXCEPT !.o.spawned[u] = @ + 1]
-              ELSE Spawn(D, u)
+        \* Fault DeadReady: the fresh driver is dead.
+        Fresh(D, u) == IF Fault = "DeadReady" THEN [D EXCEPT !.o.spawned[u] = @ + 1] ELSE Spawn(D, u)
         One(D, u) ==
             LET B == BlankSlate(D, u) IN
             IF u \in kept THEN [B EXCEPT !.s[u].stale = IF B.s[u].proc = "live" THEN 1 ELSE @]
@@ -355,15 +380,14 @@ DoRestart(C, t) ==
         C1 == OverTabs(One, BusStopAi(C, a), a)
         \* A fresh Codex driver boots. One of any other harness is, by the rule, starting until its first line is
         \* read (ReadyAtFork: the code calls it ready at once).
-        starting == \E u \in TabsOf(a) : Codex(u) \/ ~Is("ReadyAtFork")
+        \* (Fault DeadReady: and the restart is called ready all the same.)
+        starting == Fault # "DeadReady" /\ \E u \in TabsOf(a) : Codex(u) \/ ~Is("ReadyAtFork")
     IN
     IF kept # {} THEN [FailGroup(C1, a) EXCEPT !.o.answer = "failed"]
     ELSE IF starting THEN [EachTab(StartingTab, C1, a) EXCEPT !.o.answer = "starting"]
     ELSE LET C2 == [EachTab(ReadyTab, C1, a) EXCEPT !.o.answer = "ready"]
              C3 == HoldForPerson(C2, a)
-         IN IF Fault = "EarlyMail"
-              THEN BusPrompted(OverTabs(EndStopC, C3, a), a)
-              ELSE C3
+         IN IF Fault = "EarlyMail" THEN BusPrompted(OverTabs(EndStopC, C3, a), a) ELSE C3
 
 \* Another AI's message for the tab (bus.cpp send): held if its AI is stopped or awaits the person, or behind an
 \* older held one; else waiting, and dispatched.
@@ -379,8 +403,8 @@ DoMail(C, t) ==
 \* A line of output from the tab's driver (sessions.cpp poll_session).
 DoOut(C, t) == Seen([C EXCEPT !.s[t].said = TRUE], t)
 
-\* The driver ends the open turn (Done).
-DoDone(C, t) == [C EXCEPT !.s[t].turn = "none", !.s[t].intr = "no", !.s[t].said = TRUE]
+\* The driver ends the open turn (Done): the queue's oldest prompt opens the next (apply_driver_message).
+DoDone(C, t) == Drain([C EXCEPT !.s[t].turn = "none", !.s[t].intr = "no", !.s[t].said = TRUE], t).c
 
 \* A Codex boot step answered: initialize, then the thread. The step after initialize is written to the driver;
 \* if that write fails the boot has failed.
@@ -393,12 +417,17 @@ DoBootOk(C, t) ==
 DoBootErr(C, t) == BootFail(C, t)
 
 \* The driver process exits on its own (poll_session's closing branch; observe_pending_restart when a restart
-\* waits on it: by the rule, and in the code unless the driver had been seen alive, that restart has failed).
+\* waits on it). By the rule a restart that waits on this driver has failed. PendingHidesExit: the code says so only
+\* of a driver not yet seen alive; one that was seen is left as it is, dead, until the restart is no longer pending.
 DoExit(C, t) ==
     LET x == C.s[t] IN
-    IF x.pending THEN FailGroup(Kill(C, t), AiOf[t])
+    IF x.pending THEN
+        IF Is("PendingHidesExit") /\ x.seen /\ x.boot = "ready"
+          THEN [C EXCEPT !.s[t].proc = "none", !.s[t].closing = TRUE, !.s[t].wr = "ok", !.s[t].said = FALSE,
+                         !.s[t].stale = 0]
+          ELSE FailGroup(Kill(C, t), AiOf[t])
     ELSE IF x.boot # "ready" THEN BootFail(C, t)
-    ELSE Drain([Kill(C, t) EXCEPT !.s[t].down = x.down \/ x.turn # "none"], t).c
+    ELSE ExitReset(C, t)
 
 \* The boot budget passes (kCodexBootStepTimeoutMs): every boot still running has failed; by the rule so has every
 \* fresh driver of a restart that has not been seen alive.
@@ -447,7 +476,12 @@ Do(C, op, t) ==
       [] op = "queuefull"  -> DoWr(C, t, "full")
       [] op = "queuedrain" -> DoWr(C, t, "ok")
 
-After(C, op, t) == Settle(Do([C EXCEPT !.o = NoOut], op, t))
+\* pre: what the step gave the prompt's tab before the person's prompt was written to it. A prompt written at all
+\* is written by submit_prompt, before anything else of the step; one that waits, or was not accepted, is behind
+\* everything the step gave.
+After(C, op, t) ==
+    LET N == Settle(Do([C EXCEPT !.o = NoOut], op, t)) IN
+    IF op = "prompt" /\ ~N.o.wrote THEN [N EXCEPT !.o.pre = N.o.gave[t]] ELSE N
 
 -----------------------------------------------------------------------------
 (* What the rules need remembered. It is computed from the operation and the  *)
@@ -524,7 +558,7 @@ GhostNext(g, op, t, C, N) ==
 \* Every tab starts with a driver just started (a Codex one booting), nothing open, nothing held.
 Tab0(t) == [proc |-> "live", boot |-> IF Codex(t) THEN "init" ELSE "ready", turn |-> "none",
             intr |-> "no", q |-> <<>>, stopped |-> FALSE, awaitP |-> FALSE, pending |-> FALSE,
-            seen |-> FALSE, down |-> FALSE, wr |-> "ok", stale |-> 0, said |-> FALSE, bh |-> 0, bq |-> 0]
+            seen |-> FALSE, down |-> FALSE, wr |-> "ok", closing |-> FALSE, stale |-> 0, said |-> FALSE, bh |-> 0, bq |-> 0]
 
 Init ==
     /\ tab = [a1 |-> Tab0("a1"), a2 |-> Tab0("a2"), b1 |-> Tab0("b1")]

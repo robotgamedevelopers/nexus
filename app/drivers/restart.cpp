@@ -93,6 +93,7 @@ void DriverSessionManager::poll_reaps(std::uint64_t now_ms) {
     reaping_ = std::move(keep);
 }
 
+// AppRestart.tla ReadyTab (Release): the stop ends and the tab waits for the person.
 void DriverSessionManager::release_held_for_person(Runtime& rt) {
     rt.snap.stopped_by_person = false;
     rt.snap.await_person = true;
@@ -100,6 +101,7 @@ void DriverSessionManager::release_held_for_person(Runtime& rt) {
     rt.seen_restart_alive = true;
 }
 
+// AppRestart.tla FailGroup.
 void DriverSessionManager::fail_pending_restart_group(const std::string& ai_name, const std::string& why) {
     for (auto& [sid, rt] : sessions_) {
         if (rt.snap.config.ai_name != ai_name) continue;
@@ -115,6 +117,7 @@ void DriverSessionManager::fail_pending_restart_group(const std::string& ai_name
     }
 }
 
+// AppRestart.tla Seen (the fresh driver seen alive) and, for a fresh driver that exited, DoExit's pending branch.
 void DriverSessionManager::observe_pending_restart(Runtime& rt, std::uint64_t now_ms, bool saw_output) {
     if (!rt.restart_pending) return;
     const bool exited = !rt.proc || rt.proc->poll_exit().exited;
@@ -164,6 +167,7 @@ void DriverSessionManager::observe_pending_restart(Runtime& rt, std::uint64_t no
     }
 }
 
+// AppRestart.tla DoRestart, "starting": whether the fresh driver counts as ready the moment it is started.
 DriverSessionManager::FreshSeen DriverSessionManager::classify_fresh(Runtime& rt, std::string* why) {
     if (!rt.proc) {
         if (why) *why = "the fresh driver did not start";
@@ -209,6 +213,8 @@ DriverSessionManager::FreshSeen DriverSessionManager::classify_fresh(Runtime& rt
     return FreshSeen::Starting;
 }
 
+// AppRestart.tla DoRestart (app/bus/models): the model's action for /restart, bound to this code by the trace walk
+// app/tests/restart_walk.cpp through AppRestartTrace.tla. The engine's part is dispatch_window_prompts.
 Status DriverSessionManager::restart_driver(const std::string& session_id, std::uint64_t now_ms,
                                             std::string* answer_out) {
     if (answer_out) answer_out->clear();

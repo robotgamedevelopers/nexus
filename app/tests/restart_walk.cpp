@@ -10,8 +10,9 @@
 //   * the manual clock the unit tests use. No real time, no socket, no network, nothing outside the working directory.
 //
 // Two AIs, three tabs: AI a has tabs a1 and a2, AI b has b1. A seed gives one AI the Codex harness (it boots:
-// initialize, then thread open) and the other the Mock harness (a driver that needs no boot, as every harness but
-// Codex is to the session manager). Each step picks one operation or outside event with the seeded generator,
+// initialize, then thread open) and the other a harness that does not boot: Mock (the nexus driver protocol itself)
+// or Claude (the vendor CLI's stream-json; the host here answers as that CLI does and takes every steer it is sent).
+// restart.cpp asks of a harness only whether it is Codex, so the two are one to it. Each step picks one operation or outside event with the seeded generator,
 // applies it, lets the engine tick until nothing changes, then records the state the code holds, read through
 // DriverSessionManager::session, DriverSessionManager::restart_view, BusEngine::snapshot, BusEngine::stopped,
 // BusEngine::awaiting_person and SessionCursorEngine::stopped, and what the host saw happen to its processes.
@@ -78,6 +79,7 @@ struct Proc {
     // What it was sent.
     std::uint64_t boot_id = 0;      // Codex: the id of the boot request it has not answered
     int boot_kind = 0;              // 1 initialize, 2 thread open
+    std::vector<std::string> steer_uuids;  // Claude: the steers written into the open turn, to be taken at its end
     std::uint64_t turn = 0;         // Mock: the turn of the last Send line
     std::uint64_t turns = 0;        // turn lines written
     bool turn_open = false;         // a turn line was written and no end was sent for it
@@ -119,10 +121,26 @@ std::string hello_line() {
     return proto::encode_driver_message(hello);
 }
 
+// The first line the Claude CLI writes: its session.
+std::string claude_init_line(int tab) {
+    return std::string(R"({"type":"system","subtype":"init","session_id":"vend-)") + kTabLabel[tab] + R"("})";
+}
+
+// The value of a string field in a line of JSON the adapters wrote (no escapes in what the walk looks for).
+std::string json_str(std::string_view line, std::string_view key) {
+    const std::string marker = "\"" + std::string(key) + "\":\"";
+    const auto at = line.find(marker);
+    if (at == std::string_view::npos) return {};
+    const auto end = line.find('"', at + marker.size());
+    if (end == std::string_view::npos) return {};
+    return std::string(line.substr(at + marker.size(), end - at - marker.size()));
+}
+
 class WalkHost final : public dr::ProcessHost {
 public:
     std::array<std::string, kTabs> tab_dir;       // a spawn is of the tab whose project directory it runs in
     std::array<bool, kTabs> codex{};
+    std::array<bool, kTabs> claude{};
     std::array<std::uint64_t, 2> epoch{};         // per AI: /restart commands the person has given
     std::vector<std::unique_ptr<Proc>> procs;     // every process ever spawned; never erased
     std::map<int, int> mail_writes;               // message number -> times its body was written to a driver
@@ -157,7 +175,7 @@ public:
             p->status = 1;
             // A line it wrote before it died: whatever "seen alive" asks of a fresh driver, this one gave it.
             p->out.push_back(codex[tab] ? std::string(R"({"method":"walk/started","params":{}})")
-                                        : hello_line());
+                             : claude[tab] ? claude_init_line(tab) : hello_line());
         }
         ++spawned[tab];
         out = std::make_unique<Handle>(*this, *p);
@@ -218,6 +236,23 @@ private:
                 p.stop_written = false;
             } else if (line.find("\"method\":\"turn/interrupt\"") != std::string_view::npos) {
                 p.stop_written = true;
+            }
+            return;
+        }
+        if (claude[tab]) {
+            if (line.find("\"subtype\":\"interrupt\"") != std::string_view::npos) {
+                p.stop_written = true;
+            } else if (line.find("\"type\":\"user\"") != std::string_view::npos) {
+                // A steer carries a uuid; the turn's own prompt does not (adapters.cpp encode_steer, encode_turn_start).
+                const std::string uuid = json_str(line, "uuid");
+                if (!uuid.empty()) {
+                    p.steer_uuids.push_back(uuid);
+                } else {
+                    ++p.turns;
+                    p.turn_open = true;
+                    p.stop_written = false;
+                    p.steer_uuids.clear();
+                }
             }
             return;
         }
@@ -323,6 +358,7 @@ struct TabState {
     bool seen = false;
     bool down = false;
     std::string wr = "ok";
+    bool closing = false;    // its exit has been observed and the session is not yet reset
     int stale = 0;
     int strays = 0;
     bool said = false;
@@ -354,7 +390,8 @@ std::string State::text() const {
                tla_str(x.turn) + ", intr |-> " + tla_str(x.intr) + ", q |-> " + q + ", stopped |-> " +
                walk::boolean(x.stopped) + ", awaitP |-> " + walk::boolean(x.await_person) + ", pending |-> " +
                walk::boolean(x.pending) + ", seen |-> " + walk::boolean(x.seen) + ", down |-> " +
-               walk::boolean(x.down) + ", wr |-> " + tla_str(x.wr) + ", stale |-> " + std::to_string(x.stale) +
+               walk::boolean(x.down) + ", wr |-> " + tla_str(x.wr) + ", closing |-> " + walk::boolean(x.closing) +
+               ", stale |-> " + std::to_string(x.stale) +
                ", strays |-> " + std::to_string(x.strays) + ", said |-> " + walk::boolean(x.said) + ", bh |-> " +
                std::to_string(x.held) + ", bq |-> " + std::to_string(x.waiting) + ", steers |-> " +
                std::to_string(x.steers) + "]";
@@ -368,6 +405,11 @@ std::string State::text() const {
     out += "]";
     return out;
 }
+
+// An odd seed: the AI with two tabs has the Codex harness. An even one: the AI with one tab has it.
+int codex_ai_of(std::uint32_t seed) { return (seed % 2 == 1) ? 0 : 1; }
+// The other AI's harness: Mock for seeds 0, 1, 4, 5, ... and Claude for 2, 3, 6, 7, ...
+bool plain_is_claude_of(std::uint32_t seed) { return (seed / 2) % 2 == 1; }
 
 struct Walk {
     std::filesystem::path dir;
@@ -399,8 +441,8 @@ struct Walk {
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
         if (ec) return false;
-        // An odd seed: the AI with two tabs has the Codex harness. An even one: the AI with one tab has it.
-        const int codex_ai = (seed % 2 == 1) ? 0 : 1;
+        const int codex_ai = codex_ai_of(seed);
+        const bool plain_is_claude = plain_is_claude_of(seed);
         engine::EngineConfig cfg;
         cfg.state_dir = dir.string();
         cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-0000000a11e5";
@@ -432,10 +474,13 @@ struct Walk {
             std::filesystem::create_directories(c.project_dir, ec);
             host.tab_dir[t] = c.project_dir;
             host.codex[t] = a == codex_ai;
+            host.claude[t] = !host.codex[t] && plain_is_claude;
             if (host.codex[t]) {
                 c.harness = dr::Harness::Codex;
                 c.account_home = c.project_dir;
                 c.include_project_tools = false;
+            } else if (host.claude[t]) {
+                c.harness = dr::Harness::Claude;
             } else {
                 c.harness = dr::Harness::Mock;
             }
@@ -475,6 +520,7 @@ struct Walk {
             x.seen = view.seen_restart_alive;
             x.down = snap->driver_down;
             x.wr = (p == nullptr || p->dead) ? "ok" : p->wr == Wr::Ok ? "ok" : p->wr == Wr::Closed ? "closed" : "full";
+            x.closing = view.closing;
             x.stale = host.stale(t);
             x.strays = host.strays(t, p != nullptr ? p->pid : -1);
             x.said = p != nullptr && !p->dead && p->said;
@@ -647,6 +693,13 @@ struct Walk {
                 } else {
                     emit(*p, R"({"method":"walk/idle","params":{}})");
                 }
+            } else if (host.claude[t]) {
+                if (p->turn_open) {
+                    emit(*p, R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,)"
+                             R"("delta":{"type":"text_delta","text":"x"}}})");
+                } else {
+                    emit(*p, claude_init_line(t));
+                }
             } else if (p->turn_open) {
                 emit(*p, proto::encode_driver_message(proto::Text{p->turn, "x"}));
             } else {
@@ -662,6 +715,12 @@ struct Walk {
                 emit(*p, R"({"method":"turn/completed","params":{"threadId":")" + thread_id(t) +
                              R"(","turn":{"id":"vt-)" + std::to_string(p->turns) + R"(","status":")" +
                              (p->stop_written ? "interrupted" : "completed") + R"("}}})");
+            } else if (host.claude[t]) {
+                // The turn's result, naming every steer written into the turn as taken.
+                std::string uuids;
+                for (const auto& u : p->steer_uuids) uuids += std::string(uuids.empty() ? "" : ",") + "\"" + u + "\"";
+                emit(*p, R"({"type":"result","is_error":false,"result":"x","user_message_uuids":[)" + uuids + "]}");
+                p->steer_uuids.clear();
             } else {
                 proto::Done done;
                 done.turn = p->turn;
@@ -711,7 +770,8 @@ struct Walk {
         }
         std::string step = std::string("op |-> ") + tla_str(op_name(op)) + ", tab |-> " + tla_str(kTabLabel[t]) +
                            ", answer |-> " + tla_str(answer) + ", pre |-> " + std::to_string(host.pre) +
-                           ", took |-> " + walk::boolean(took) + ", spawned |-> [";
+                           ", took |-> " + walk::boolean(took) + ", wrote |-> " + walk::boolean(host.person_written) +
+                           ", spawned |-> [";
         for (int u = 0; u < kTabs; ++u)
             step += std::string(u ? ", " : "") + kTabLabel[u] + " |-> " + std::to_string(host.spawned[u]);
         step += "], gave |-> [";
@@ -731,9 +791,11 @@ struct Choice {
     bool per_tab;
 };
 
+// By weight; an operation that is not possible in the state is drawn again. Done and BootOk are the heaviest, so that
+// turns end and boots finish often enough for mail to flow between the stops and restarts.
 constexpr std::array<Choice, 13> kChoices = {{
-    {Op::Prompt, 8, true},   {Op::Stop, 4, true},      {Op::Restart, 6, true},   {Op::Mail, 8, true},
-    {Op::Out, 4, true},      {Op::Done, 10, true},     {Op::Exit, 2, true},      {Op::BootOk, 14, true},
+    {Op::Prompt, 8, true},   {Op::Stop, 3, true},      {Op::Restart, 5, true},    {Op::Mail, 8, true},
+    {Op::Out, 3, true},      {Op::Done, 20, true},     {Op::Exit, 2, true},       {Op::BootOk, 16, true},
     {Op::BootErr, 1, true},  {Op::Timeout, 1, false},  {Op::StdinClose, 1, true}, {Op::QueueFull, 2, true},
     {Op::QueueDrain, 4, true},
 }};
@@ -787,7 +849,7 @@ int main(int argc, char** argv) {
     walk::Random rng(args.seed);
     std::vector<std::string> records;
     State st = w.observe();
-    records.push_back(std::string("[op |-> \"init\", tab |-> \"a1\", answer |-> \"none\", pre |-> 0, took |-> FALSE, ") +
+    records.push_back(std::string("[op |-> \"init\", tab |-> \"a1\", answer |-> \"none\", pre |-> 0, took |-> FALSE, wrote |-> FALSE, ") +
                       "spawned |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], gave |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], " +
                       "again |-> [a1 |-> 0, a2 |-> 0, b1 |-> 0], " + st.text() + "]");
     unsigned total = 0;
@@ -825,9 +887,11 @@ int main(int argc, char** argv) {
         st = w.observe();
         records.push_back("[" + step + ", " + st.text() + "]");
     }
-    const int codex_ai = (args.seed % 2 == 1) ? 0 : 1;
+    const int codex_ai = codex_ai_of(args.seed);
     const std::string defs = "(* app/tests/restart_walk.cpp, seed " + std::to_string(args.seed) +
-                             (args.faulty.empty() ? "" : ", faulty " + args.faulty) + " *)\nCodexAI == \"" +
+                             (args.faulty.empty() ? "" : ", faulty " + args.faulty) + ": AI " + kAiLabel[codex_ai] +
+                             " has the Codex harness, AI " + kAiLabel[1 - codex_ai] + " has " +
+                             (plain_is_claude_of(args.seed) ? "Claude" : "Mock") + " *)\nCodexAI == \"" +
                              kAiLabel[codex_ai] + "\"";
     if (!walk::write(args.out, "AppRestartTraceData", records, defs)) return 1;
     return 0;

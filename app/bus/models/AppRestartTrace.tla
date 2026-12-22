@@ -28,13 +28,14 @@ TraceCodexAIs == {CodexAI}
 \* A record's state as AppRestart's state record.
 RecTab(x) ==
     [proc |-> x.proc, boot |-> x.boot, turn |-> x.turn, intr |-> x.intr, q |-> x.q, stopped |-> x.stopped,
-     awaitP |-> x.awaitP, pending |-> x.pending, seen |-> x.seen, down |-> x.down, wr |-> x.wr, stale |-> x.stale,
+     awaitP |-> x.awaitP, pending |-> x.pending, seen |-> x.seen, down |-> x.down, wr |-> x.wr,
+     closing |-> x.closing, stale |-> x.stale,
      said |-> x.said, bh |-> x.bh, bq |-> x.bq]
 RecState(r) ==
     [s |-> [a1 |-> RecTab(r.s.a1), a2 |-> RecTab(r.s.a2), b1 |-> RecTab(r.s.b1)],
      busStop |-> r.busStop, busAwait |-> r.busAwait, curStop |-> r.curStop,
      o |-> [spawned |-> r.spawned, gave |-> r.gave, again |-> r.again, pre |-> r.pre, took |-> r.took,
-            answer |-> r.answer]]
+            wrote |-> r.wrote, answer |-> r.answer]]
 
 RecLast(r) == [op |-> r.op, tab |-> r.tab]
 
@@ -53,10 +54,10 @@ TraceNext ==
 TraceSpec == TraceInit /\ [][TraceNext]_traceVars
 
 \* The fields of the model's state and of the record that differ, in a fixed order, as text.
-TabFields == <<"proc", "boot", "turn", "intr", "q", "stopped", "awaitP", "pending", "seen", "down", "wr", "stale",
-               "said", "bh", "bq">>
+TabFields == <<"proc", "boot", "turn", "intr", "q", "stopped", "awaitP", "pending", "seen", "down", "wr", "closing",
+               "stale", "said", "bh", "bq">>
 AiList == <<"a", "b">>
-OutFields == <<"spawned", "gave", "again", "pre", "took", "answer">>
+OutFields == <<"spawned", "gave", "again", "pre", "took", "wrote", "answer">>
 
 RECURSIVE FieldDiffs(_, _, _)
 FieldDiffs(x, y, fs) ==
@@ -67,10 +68,11 @@ FieldDiffs(x, y, fs) ==
 
 Named(name, diffs) == IF diffs = <<>> THEN <<>> ELSE <<<<name, diffs>>>>
 
-\* What the model has no word for must not be there: a driver the manager believes alive that is not (or the reverse),
-\* a driver running beside the one it holds, a steer of another AI's accepted and not written.
+\* What the model has no word for must not be there: a driver the manager believes alive that is not (unless the
+\* session is closing) or the reverse, a driver running beside the one it holds, a steer of another AI's accepted and
+\* not written.
 Extra(x) ==
-    (IF x.alive # (x.proc = "live") THEN <<<<"alive", "code", ToString(x.alive), "proc", x.proc>>>> ELSE <<>>)
+    (IF x.alive # (x.proc = "live" \/ x.closing) THEN <<<<"alive", "code", ToString(x.alive), "proc", x.proc>>>> ELSE <<>>)
     \o (IF x.strays # 0 THEN <<<<"strays", "code", ToString(x.strays)>>>> ELSE <<>>)
     \o (IF x.steers # 0 THEN <<<<"steers", "code", ToString(x.steers)>>>> ELSE <<>>)
 
@@ -122,5 +124,21 @@ ObsHeldMailOnce == HeldMailOnceOf(Obs, og, ObsLast)
 ObsMailNeverLost == MailNeverLostOf(Obs, og, ObsLast)
 ObsStopStays == StopStaysOf(Obs, og, ObsLast)
 ObsNothingStartsStopped == NothingStartsStoppedOf(Obs, og, ObsLast)
+
+RECURSIVE FalseNames(_)
+FalseNames(ps) == IF ps = <<>> THEN <<>> ELSE (IF Head(ps)[2] THEN <<>> ELSE <<Head(ps)[1]>>) \o FalseNames(Tail(ps))
+
+\* Every rule the recorded state breaks, printed record by record, and never failing: the whole trace is read, so
+\* a run says which rules the code breaks and where, not only the first (AppRestartObservedSurvey.cfg).
+ObsBroken ==
+    LET all == << <<"RestartAnswerTrue", ObsRestartAnswerTrue>>, <<"RestartPendingIsReal", ObsRestartPendingIsReal>>,
+                  <<"ReadyIsSeenAlive", ObsReadyIsSeenAlive>>, <<"NoOldDriver", ObsNoOldDriver>>,
+                  <<"BlankSlateHolds", ObsBlankSlateHolds>>, <<"OnlyThatAi", ObsOnlyThatAi>>,
+                  <<"HeldMailAfterPerson", ObsHeldMailAfterPerson>>, <<"HoldOnlyWhileOwed", ObsHoldOnlyWhileOwed>>,
+                  <<"HeldMailOnce", ObsHeldMailOnce>>, <<"MailNeverLost", ObsMailNeverLost>>,
+                  <<"StopStays", ObsStopStays>>, <<"NothingStartsStopped", ObsNothingStartsStopped>> >>
+    IN FalseNames(all)
+ObsSurvey ==
+    ObsBroken = <<>> \/ PrintT(<<"BROKEN at record", cursor, Trace[cursor].op, Trace[cursor].tab, ObsBroken>>)
 
 =============================================================================
