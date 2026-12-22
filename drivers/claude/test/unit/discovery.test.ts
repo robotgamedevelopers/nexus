@@ -174,3 +174,59 @@ void test('Claude discovery refuses a model value that could break out of its na
     assert.equal(written.values, undefined);
     assert.deepEqual(written.models['opus2'], ['high']);
 });
+
+// Claude Code updated to a version that knows a new model (Opus 5.6, 2026-12-22): the catalog the old version wrote,
+// minutes old and of the current generation, is rediscovered at the next start on the new version, not a day later;
+// a start on the version that wrote it, or on one that does not say its version, keeps it for the day.
+void test('Claude discovery runs again at a start on another Claude Code version, and only then', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-discovery-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const folder = catalogAccount(root, 'one');
+    let now = 1;
+    let calls = 0;
+    let lists = [{ value: 'opus', resolvedModel: 'claude-opus-5-5' }];
+    const start = (version: string | undefined) => sessionModel(root, 'one', refreshGeneration(root), () => {
+        calls++;
+        return Promise.resolve(lists);
+    }, () => now, () => Promise.resolve(version));
+    const stamp = () => JSON.parse(readAccountCatalog(folder) ?? '{}') as {claude?: string; resolved: Record<string, string>};
+    assert.equal(await start('2.1.322'), 'opus');
+    assert.equal(calls, 1);
+    assert.equal(stamp().claude, '2.1.322');
+    now += 60_000;
+    assert.equal(await start('2.1.322'), 'opus');
+    assert.equal(await start(undefined), 'opus');
+    assert.equal(calls, 1);
+    // A /update typed before the install landed: the generation moves, the old Claude Code writes the old list.
+    await writeFile(join(root, 'refresh-generation'), 'updated\n');
+    assert.equal(await start('2.1.322'), 'opus');
+    assert.equal(calls, 2);
+    // The install lands: the next start, on the new version, lists the new model at once.
+    lists = [{ value: 'opus', resolvedModel: 'claude-opus-5-6' }];
+    now += 60_000;
+    assert.equal(await start('2.1.330'), 'opus');
+    assert.equal(calls, 3);
+    assert.deepEqual(stamp(), { ...stamp(), claude: '2.1.330', resolved: { opus: 'claude-opus-5-6' } });
+    assert.equal(await start('2.1.330'), 'opus');
+    assert.equal(calls, 3);
+    // A version that cannot be read (initializationResult failed) is not a change.
+    assert.equal(await sessionModel(root, 'one', refreshGeneration(root), () => { calls++; return Promise.resolve(lists); },
+        () => now, () => Promise.reject(new Error('no initialize'))), 'opus');
+    assert.equal(calls, 3);
+});
+
+void test('a catalog written before catalogs were stamped with the Claude Code version is rediscovered once', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-discovery-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    let calls = 0;
+    const start = (version?: string) => sessionModel(root, 'one', refreshGeneration(root), () => {
+        calls++;
+        return Promise.resolve([{ value: 'opus' }]);
+    }, () => 1, () => Promise.resolve(version));
+    await start();
+    assert.equal(calls, 1);
+    assert.equal((JSON.parse(readAccountCatalog(catalogAccount(root, 'one')) ?? '{}') as {claude?: string}).claude, undefined);
+    await start('2.1.330');
+    await start('2.1.330');
+    assert.equal(calls, 2);
+});
