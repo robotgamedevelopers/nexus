@@ -124,15 +124,16 @@ void checks(Desktop& desktop, engine::UnifiedServerEngine& server, const fs::pat
     // 5. Missing.
     require_refused(ask(desktop, server, id(alpha, alpha_work / "none.png"), "", true, frame++), "missing",
                     "a file that is not there");
-#else
-    // This server cannot yet read a reply image on Windows (v1's server never ran there): it says so.
-    require_refused(ask(desktop, server, id(alpha, plot), plot.string(), true, frame++), "unsupported-here",
-                    "a reply image on a Windows server");
-#endif
     // 6. Traversal: refused by its shape, before any job or any read of the disk.
     require_refused(ask(desktop, server, sync::reply_image_blob_id(alpha, (alpha_work / ".." / "bravo" / "secret.png").string()),
                         "", false, frame++),
                     "path-dot-part", "a path that climbs out with ..");
+#else
+    // A reply image is named by a POSIX path, as in v1, whose server never ran on Windows: a Windows path is
+    // refused by its shape, and this server reads no reply image from its disk yet (unsupported-here).
+    require_refused(ask(desktop, server, id(alpha, plot), plot.string(), false, frame++), "path-not-absolute",
+                    "a Windows path");
+#endif
     require_refused(ask(desktop, server, sync::reply_image_blob_id(alpha, "out/plot.png"), "", false, frame++),
                     "path-not-absolute", "a relative path");
     // 7. A session this window does not show, and an id that is not a reply image's.
