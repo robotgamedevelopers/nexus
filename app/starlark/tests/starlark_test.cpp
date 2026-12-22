@@ -809,6 +809,35 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
     CHECK(s3_mail.ok);
     CHECK(arena_bytes.size() >= 60u);
 
+    // The shipped tree compiles with headroom, the same on every compile (v1.0.80 f9d705315, #1965: v1's policy
+    // compiles stay below a quarter of their heap limit, 512 KiB of 2 MiB, over 20 repeated compiles). The engine and
+    // the window compile it with load_game_tree's default limits (32 MiB of heap): here with a quarter of that, on
+    // the same host and its eval thread, after the evaluations above, so heap left by earlier work on the thread is
+    // counted as it would be in the server. A load order or a module that eats the margin fails here by name, not
+    // in a server that then runs with no scripts. The smallest of 1, 2, 4 and 8 MiB that compiles is printed, as v1
+    // prints its peak, for whoever changes the tree.
+    {
+        const auto limits_with_heap = [](size_t heap) { return EvalLimits{2000000, 0, 5000, heap, 96}; };
+        size_t smallest = 0;
+        for (size_t mib : {1u, 2u, 4u, 8u}) {
+            if (host.load_game_tree(repo_root.string(), limits_with_heap(mib * 1024u * 1024u)).ok) {
+                smallest = mib;
+                break;
+            }
+        }
+        std::printf("shipped game tree: the smallest heap limit that compiles it is %zu MiB (0: none up to 8)\n",
+                    smallest);
+        for (int round = 0; round < 20; ++round) {
+            const ReloadResult again = host.load_game_tree(repo_root.string(), limits_with_heap(8u * 1024u * 1024u));
+            if (!again.ok) {
+                std::fprintf(stderr, "round %d: the shipped tree does not compile in 8 MiB: %s\n", round,
+                             again.error.c_str());
+            }
+            CHECK(again.ok);
+            CHECK(again.module_count == rep.module_count);
+        }
+    }
+
     std::printf("[PASS] test_full_game_s1_s9_tree_and_ui_surfaces (%zu modules, %zu self-tests)\n",
                 rep.module_count, rep.test_count);
 }
