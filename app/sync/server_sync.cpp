@@ -938,7 +938,10 @@ Status ServerSync::handle_command(store::ByteSpan body, bool* stalled) {
             // ack, even across a restart, gets this same answer and never runs the command.
             res.accepted = false;
             res.code = static_cast<std::uint32_t>(Code::Failed);
-            if (res.payload.empty() && !tx_st.message().empty()) {
+            // The handler filled res inside the transaction; its answer belongs to a command that did not commit
+            // (row 3.8, SYNC-5). The Failed ack, and the record a resend reads, carry the store's reason instead.
+            res.payload.clear();
+            if (!tx_st.message().empty()) {
                 const auto& msg = tx_st.message();
                 res.payload.assign(msg.begin(), msg.end());
             }

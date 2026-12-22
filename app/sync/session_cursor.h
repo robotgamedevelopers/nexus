@@ -10,6 +10,7 @@
 #include "sync.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -315,6 +316,17 @@ private:
     store::Status flush_session_unlocked(store::Transaction& tx, const SessionActivityInputs& in);
     Status flush_all_cursors_unlocked();
     store::Status flush_ai_cursors_unlocked(store::Transaction& tx, const std::string& ai);
+    // Commit first (row 3.8): an edit is made on a copy of the ledger (and of the sessions), the cursors are staged
+    // from the copy, and the copy becomes memory only when the transaction commits. A refused or failed commit leaves
+    // memory as the store has it.
+    store::Status flush_session_unlocked(store::Transaction& tx, const SessionActivityInputs& in,
+                                         const PendingWaitLedger& ledger) const;
+    store::Status flush_ai_cursors_unlocked(store::Transaction& tx, const std::string& ai,
+                                            const std::map<std::uint64_t, SessionActivityInputs>& sessions,
+                                            const PendingWaitLedger& ledger) const;
+    Status commit_ledger_unlocked(
+        PendingWaitLedger next,
+        const std::function<store::Status(store::Transaction&, const PendingWaitLedger&)>& stage);
     void upsert_wake_unlocked(const WakeRecord& w);
     void upsert_own_unlocked(const OwnershipRecord& o);
     void upsert_ssh_unlocked(const SshJobRecord& j);

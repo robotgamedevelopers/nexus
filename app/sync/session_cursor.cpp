@@ -577,8 +577,37 @@ void SessionCursorEngine::upsert_ssh_unlocked(const SshJobRecord& j) {
     ledger_.ssh_jobs.push_back(j);
 }
 
+namespace {
+
+// Insert or replace the record with the same id (the ledger's lists are keyed by id).
+template <class Rec>
+void upsert_by_id(std::vector<Rec>& list, const Rec& rec) {
+    for (auto& existing : list) {
+        if (existing.id == rec.id) {
+            existing = rec;
+            return;
+        }
+    }
+    list.push_back(rec);
+}
+
+template <class Rec>
+Rec* find_by_id(std::vector<Rec>& list, const std::string& id) {
+    for (auto& existing : list) {
+        if (existing.id == id) return &existing;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 store::Status SessionCursorEngine::flush_session_unlocked(store::Transaction& tx, const SessionActivityInputs& in) {
-    const Activity act = compute_activity(in, ledger_);
+    return flush_session_unlocked(tx, in, ledger_);
+}
+
+store::Status SessionCursorEngine::flush_session_unlocked(store::Transaction& tx, const SessionActivityInputs& in,
+                                                          const PendingWaitLedger& ledger) const {
+    const Activity act = compute_activity(in, ledger);
     SessionCursorRecord rec;
     rec.session_id = in.session_id;
     rec.ai = in.ai;
@@ -597,10 +626,16 @@ store::Status SessionCursorEngine::flush_session_unlocked(store::Transaction& tx
 }
 
 store::Status SessionCursorEngine::flush_ai_cursors_unlocked(store::Transaction& tx, const std::string& ai) {
-    for (const auto& [sid, sess] : sessions_) {
+    return flush_ai_cursors_unlocked(tx, ai, sessions_, ledger_);
+}
+
+store::Status SessionCursorEngine::flush_ai_cursors_unlocked(store::Transaction& tx, const std::string& ai,
+                                                             const std::map<std::uint64_t, SessionActivityInputs>& sessions,
+                                                             const PendingWaitLedger& ledger) const {
+    for (const auto& [sid, sess] : sessions) {
         (void)sid;
         if (sess.ai == ai) {
-            store::Status s = flush_session_unlocked(tx, sess);
+            store::Status s = flush_session_unlocked(tx, sess, ledger);
             if (!s.is_ok()) return s;
         }
     }
@@ -617,6 +652,14 @@ Status SessionCursorEngine::flush_all_cursors_unlocked() {
         return store::Status::ok();
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+Status SessionCursorEngine::commit_ledger_unlocked(
+    PendingWaitLedger next, const std::function<store::Status(store::Transaction&, const PendingWaitLedger&)>& stage) {
+    auto st = store_.transact([&](store::Transaction& tx) { return stage(tx, next); });
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    ledger_ = std::move(next);
+    return Status::ok();
 }
 
 void SessionCursorEngine::apply_credits_book_unlocked(SessionActivityInputs& sess) const {
@@ -760,10 +803,14 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
 Status SessionCursorEngine::register_session(const std::string& ai, std::uint64_t session_id, bool is_primary) {
     if (ai.empty() || session_id == 0) return Status::make(Code::Refused, "invalid ai or session_id");
     std::lock_guard<std::mutex> g(mu_);
-    ledger_.open_sessions.insert(session_id);
+    // Commit first (row 3.8, SYNC-2): the registration is made on copies and becomes memory only when it commits. A
+    // refused one leaves the session not open, so the engine's is_open gate registers it again, and the primary as stored.
+    PendingWaitLedger next_ledger = ledger_;
+    auto next_sessions = sessions_;
+    next_ledger.open_sessions.insert(session_id);
     bool write_primary = is_primary;
-    if (is_primary || ledger_.primary_sessions.find(ai) == ledger_.primary_sessions.end()) {
-        ledger_.primary_sessions[ai] = session_id;
+    if (is_primary || next_ledger.primary_sessions.find(ai) == next_ledger.primary_sessions.end()) {
+        next_ledger.primary_sessions[ai] = session_id;
         write_primary = true;
     }
     // A new session of an AI the person stopped is stopped too: the stop is the AI's (v1 Hub::stopped), not a tab's.
@@ -771,7 +818,7 @@ Status SessionCursorEngine::register_session(const std::string& ai, std::uint64_
     for (const auto& [sid, other] : sessions_) {
         if (sid != session_id && other.ai == ai && ledger_.open_sessions.count(sid) > 0 && other.stopped) ai_stopped = true;
     }
-    SessionActivityInputs& sess = sessions_[session_id];
+    SessionActivityInputs& sess = next_sessions[session_id];
     sess.session_id = session_id;
     sess.ai = ai;
     if (ai_stopped) sess.stopped = true;
@@ -779,15 +826,18 @@ Status SessionCursorEngine::register_session(const std::string& ai, std::uint64_
     auto st = store_.transact([&](store::Transaction& tx) {
         if (write_primary) {
             store::Writer pw;
-            pw.u64(ledger_.primary_sessions[ai]);
+            pw.u64(next_ledger.primary_sessions.at(ai));
             auto ps = tx.put(kKindSessionWaits, primary_key(ai), pw.take());
             if (!ps.is_ok()) return ps;
         }
         auto ss = tx.put(kKindSessionWaits, session_key(session_id), encode_session_inputs(sess));
         if (!ss.is_ok()) return ss;
-        return flush_ai_cursors_unlocked(tx, ai);
+        return flush_ai_cursors_unlocked(tx, ai, next_sessions, next_ledger);
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    ledger_ = std::move(next_ledger);
+    sessions_ = std::move(next_sessions);
+    return Status::ok();
 }
 
 std::uint64_t SessionCursorEngine::primary_of(const std::string& ai) const {
@@ -891,14 +941,17 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
     // The stop has one writer here (blank_slate, prompted_by_person): a state update never sets or clears it.
     clamped.stopped = sessions_.at(in.session_id).stopped;
     apply_credits_book_unlocked(clamped);
-    sessions_[clamped.session_id] = clamped;
 
+    // Commit first (row 3.8, SYNC-3): the new state becomes memory only when it commits, so a refused one is never
+    // published by a later commit for a sibling tab, read by inputs_for or carried in a handover.
     auto st = store_.transact([&](store::Transaction& tx) {
         auto ss = tx.put(kKindSessionWaits, session_key(clamped.session_id), encode_session_inputs(clamped));
         if (!ss.is_ok()) return ss;
         return flush_session_unlocked(tx, clamped);
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    sessions_[clamped.session_id] = std::move(clamped);
+    return Status::ok();
 }
 
 Status SessionCursorEngine::blank_slate(const std::string& ai) {
@@ -906,9 +959,12 @@ Status SessionCursorEngine::blank_slate(const std::string& ai) {
     std::lock_guard<std::mutex> g(mu_);
     // The cursor's half of the person's stop (v1 Hub::blankSlate): every open session of the AI stopped, every wake it
     // set for itself gone, every declaration of its released; a running nexus_ssh job is left (nexus_ssh has no verb
-    // that stops one) and shows at work while it runs.
+    // that stops one) and shows at work while it runs. Commit first (row 3.8, SYNC-7): made on copies, memory only
+    // when it commits.
+    PendingWaitLedger next_ledger = ledger_;
+    auto next_sessions = sessions_;
     std::vector<WakeRecord> wakes_put;
-    for (auto& wk : ledger_.wakes) {
+    for (auto& wk : next_ledger.wakes) {
         if (!wk.delivered && wk.author == ai && wk.to == ai) {
             wk.delivered = true;
             wk.retry_pending = false;
@@ -916,15 +972,15 @@ Status SessionCursorEngine::blank_slate(const std::string& ai) {
         }
     }
     std::vector<OwnershipRecord> owns_put;
-    for (auto& o : ledger_.ownerships) {
+    for (auto& o : next_ledger.ownerships) {
         if (!o.released && o.ai == ai) {
             o.released = true;
             owns_put.push_back(o);
         }
     }
     std::vector<std::uint64_t> dirty;
-    for (auto& [sid, sess] : sessions_) {
-        if (sess.ai == ai && ledger_.open_sessions.count(sid) > 0) {
+    for (auto& [sid, sess] : next_sessions) {
+        if (sess.ai == ai && next_ledger.open_sessions.count(sid) > 0) {
             sess.stopped = true;
             dirty.push_back(sid);
         }
@@ -939,19 +995,24 @@ Status SessionCursorEngine::blank_slate(const std::string& ai) {
             if (!ps.is_ok()) return ps;
         }
         for (std::uint64_t sid : dirty) {
-            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sessions_.at(sid)));
+            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(next_sessions.at(sid)));
             if (!ss.is_ok()) return ss;
         }
-        return flush_ai_cursors_unlocked(tx, ai);
+        return flush_ai_cursors_unlocked(tx, ai, next_sessions, next_ledger);
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    ledger_ = std::move(next_ledger);
+    sessions_ = std::move(next_sessions);
+    return Status::ok();
 }
 
 Status SessionCursorEngine::prompted_by_person(const std::string& ai) {
     if (ai.empty()) return Status::make(Code::Refused, "empty ai");
     std::lock_guard<std::mutex> g(mu_);
+    // Commit first (row 3.8, SYNC-7): the stop ends in memory only when its end commits.
+    auto next_sessions = sessions_;
     std::vector<std::uint64_t> dirty;
-    for (auto& [sid, sess] : sessions_) {
+    for (auto& [sid, sess] : next_sessions) {
         if (sess.ai == ai && sess.stopped) {
             sess.stopped = false;
             dirty.push_back(sid);
@@ -960,12 +1021,14 @@ Status SessionCursorEngine::prompted_by_person(const std::string& ai) {
     if (dirty.empty()) return Status::ok();
     auto st = store_.transact([&](store::Transaction& tx) {
         for (std::uint64_t sid : dirty) {
-            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sessions_.at(sid)));
+            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(next_sessions.at(sid)));
             if (!ss.is_ok()) return ss;
         }
-        return flush_ai_cursors_unlocked(tx, ai);
+        return flush_ai_cursors_unlocked(tx, ai, next_sessions, ledger_);
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    sessions_ = std::move(next_sessions);
+    return Status::ok();
 }
 
 bool SessionCursorEngine::stopped(const std::string& ai) const {
@@ -979,9 +1042,12 @@ bool SessionCursorEngine::stopped(const std::string& ai) const {
 Status SessionCursorEngine::set_account_credits_out(const std::string& account, std::uint64_t reset_at) {
     if (account.empty()) return Status::make(Code::Refused, "empty account");
     std::lock_guard<std::mutex> g(mu_);
-    ledger_.credits_book[account] = reset_at;
+    // Commit first (row 3.8, SYNC-8): the book and the sessions change in memory only when the commit succeeds.
+    PendingWaitLedger next_ledger = ledger_;
+    auto next_sessions = sessions_;
+    next_ledger.credits_book[account] = reset_at;
     std::vector<std::uint64_t> dirty;
-    for (auto& [sid, sess] : sessions_) {
+    for (auto& [sid, sess] : next_sessions) {
         if (sess.account == account && !sess.credits_out) {
             sess.credits_out = true;
             dirty.push_back(sid);
@@ -993,15 +1059,18 @@ Status SessionCursorEngine::set_account_credits_out(const std::string& account, 
         auto cs = tx.put(kKindSessionWaits, credits_key(account), cw.take());
         if (!cs.is_ok()) return cs;
         for (std::uint64_t sid : dirty) {
-            const SessionActivityInputs& sess = sessions_.at(sid);
+            const SessionActivityInputs& sess = next_sessions.at(sid);
             auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sess));
             if (!ss.is_ok()) return ss;
-            auto fs = flush_session_unlocked(tx, sess);
+            auto fs = flush_session_unlocked(tx, sess, next_ledger);
             if (!fs.is_ok()) return fs;
         }
         return store::Status::ok();
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    ledger_ = std::move(next_ledger);
+    sessions_ = std::move(next_sessions);
+    return Status::ok();
 }
 
 std::optional<std::uint64_t> SessionCursorEngine::account_credits_until(const std::string& account) const {
@@ -1015,9 +1084,12 @@ std::optional<std::uint64_t> SessionCursorEngine::account_credits_until(const st
 Status SessionCursorEngine::clear_account_credits_out(const std::string& account) {
     if (account.empty()) return Status::ok();
     std::lock_guard<std::mutex> g(mu_);
-    const bool in_book = ledger_.credits_book.erase(account) != 0;
+    // Commit first (row 3.8, SYNC-8), as set_account_credits_out.
+    PendingWaitLedger next_ledger = ledger_;
+    auto next_sessions = sessions_;
+    const bool in_book = next_ledger.credits_book.erase(account) != 0;
     std::vector<std::uint64_t> dirty;
-    for (auto& [sid, sess] : sessions_) {
+    for (auto& [sid, sess] : next_sessions) {
         if (sess.account == account && sess.credits_out) {
             sess.credits_out = false;
             dirty.push_back(sid);
@@ -1030,25 +1102,29 @@ Status SessionCursorEngine::clear_account_credits_out(const std::string& account
             if (!ds.is_ok()) return ds;
         }
         for (std::uint64_t sid : dirty) {
-            const SessionActivityInputs& sess = sessions_.at(sid);
+            const SessionActivityInputs& sess = next_sessions.at(sid);
             auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sess));
             if (!ss.is_ok()) return ss;
-            auto fs = flush_session_unlocked(tx, sess);
+            auto fs = flush_session_unlocked(tx, sess, next_ledger);
             if (!fs.is_ok()) return fs;
         }
         return store::Status::ok();
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    ledger_ = std::move(next_ledger);
+    sessions_ = std::move(next_sessions);
+    return Status::ok();
 }
 
 Status SessionCursorEngine::set_session_meter(const SessionMeter& meter) {
     if (meter.session_id == 0) return Status::make(Code::Refused, "invalid session_id for meter");
     std::lock_guard<std::mutex> g(mu_);
-    meters_[meter.session_id] = meter;
     auto st = store_.transact([&](store::Transaction& tx) {
         return tx.put(kKindSessionMeter, std::to_string(meter.session_id), encode_session_meter_record(meter));
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    meters_[meter.session_id] = meter;  // commit first (row 3.8, SYNC-8)
+    return Status::ok();
 }
 
 std::optional<SessionMeter> SessionCursorEngine::meter_for(std::uint64_t session_id) const {
@@ -1067,11 +1143,12 @@ Status SessionCursorEngine::set_session_agents(const SessionAgentsRecord& rec) {
     if (norm.children.size() > kMaxChildLabels) {
         norm.children.resize(kMaxChildLabels);
     }
-    agents_[norm.session_id] = norm;
     auto st = store_.transact([&](store::Transaction& tx) {
         return tx.put(kKindSessionAgents, std::to_string(norm.session_id), encode_session_agents_record(norm));
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+    if (!st.is_ok()) return Status::make(Code::Failed, st.message());
+    agents_[norm.session_id] = std::move(norm);  // commit first (row 3.8, SYNC-8)
+    return Status::ok();
 }
 
 std::optional<SessionAgentsRecord> SessionCursorEngine::agents_for(std::uint64_t session_id) const {
@@ -1097,125 +1174,118 @@ bool SessionCursorEngine::friend_raw_credits_out(const std::string& ai) const {
 Status SessionCursorEngine::schedule_wake(const WakeRecord& wake) {
     if (wake.id.empty() || wake.to.empty()) return Status::make(Code::Refused, "invalid wake");
     std::lock_guard<std::mutex> g(mu_);
-    upsert_wake_unlocked(wake);
-    auto st = store_.transact([&](store::Transaction& tx) {
+    // Commit first (row 3.8, SYNC-8): the wait setters stage the cursor from a copy of the ledger with the edit, and
+    // the copy becomes memory only when the commit succeeds.
+    PendingWaitLedger next = ledger_;
+    upsert_by_id(next.wakes, wake);
+    return commit_ledger_unlocked(std::move(next), [&](store::Transaction& tx, const PendingWaitLedger& l) {
         auto ps = tx.put(kKindSessionWaits, wake_key(wake.id), encode_wake(wake));
         if (!ps.is_ok()) return ps;
-        return flush_ai_cursors_unlocked(tx, wake.to);
+        return flush_ai_cursors_unlocked(tx, wake.to, sessions_, l);
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
 Status SessionCursorEngine::set_wake_retry(const std::string& wake_id, bool retry_pending) {
     std::lock_guard<std::mutex> g(mu_);
-    for (auto& wk : ledger_.wakes) {
-        if (wk.id == wake_id) {
-            wk.retry_pending = retry_pending;
-            auto st = store_.transact([&](store::Transaction& tx) {
-                auto ps = tx.put(kKindSessionWaits, wake_key(wk.id), encode_wake(wk));
-                if (!ps.is_ok()) return ps;
-                return flush_ai_cursors_unlocked(tx, wk.to);
-            });
-            return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
-        }
-    }
-    return Status::make(Code::NotFound, "unknown wake_id");
+    PendingWaitLedger next = ledger_;
+    WakeRecord* wk = find_by_id(next.wakes, wake_id);
+    if (wk == nullptr) return Status::make(Code::NotFound, "unknown wake_id");
+    wk->retry_pending = retry_pending;
+    const WakeRecord rec = *wk;
+    return commit_ledger_unlocked(std::move(next), [&](store::Transaction& tx, const PendingWaitLedger& l) {
+        auto ps = tx.put(kKindSessionWaits, wake_key(rec.id), encode_wake(rec));
+        if (!ps.is_ok()) return ps;
+        return flush_ai_cursors_unlocked(tx, rec.to, sessions_, l);
+    });
 }
 
 Status SessionCursorEngine::mark_wake_delivered(const std::string& wake_id) {
     std::lock_guard<std::mutex> g(mu_);
-    for (auto& wk : ledger_.wakes) {
-        if (wk.id == wake_id) {
-            wk.delivered = true;
-            wk.retry_pending = false;
-            auto st = store_.transact([&](store::Transaction& tx) {
-                auto ps = tx.put(kKindSessionWaits, wake_key(wk.id), encode_wake(wk));
-                if (!ps.is_ok()) return ps;
-                return flush_ai_cursors_unlocked(tx, wk.to);
-            });
-            return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
-        }
-    }
-    return Status::make(Code::NotFound, "unknown wake_id");
+    PendingWaitLedger next = ledger_;
+    WakeRecord* wk = find_by_id(next.wakes, wake_id);
+    if (wk == nullptr) return Status::make(Code::NotFound, "unknown wake_id");
+    wk->delivered = true;
+    wk->retry_pending = false;
+    const WakeRecord rec = *wk;
+    return commit_ledger_unlocked(std::move(next), [&](store::Transaction& tx, const PendingWaitLedger& l) {
+        auto ps = tx.put(kKindSessionWaits, wake_key(rec.id), encode_wake(rec));
+        if (!ps.is_ok()) return ps;
+        return flush_ai_cursors_unlocked(tx, rec.to, sessions_, l);
+    });
 }
 
 Status SessionCursorEngine::declare_ownership(const OwnershipRecord& own) {
     if (own.id.empty() || own.ai.empty()) return Status::make(Code::Refused, "invalid ownership");
     std::lock_guard<std::mutex> g(mu_);
-    upsert_own_unlocked(own);
-    auto st = store_.transact([&](store::Transaction& tx) {
+    PendingWaitLedger next = ledger_;
+    upsert_by_id(next.ownerships, own);
+    return commit_ledger_unlocked(std::move(next), [&](store::Transaction& tx, const PendingWaitLedger& l) {
         auto ps = tx.put(kKindSessionWaits, own_key(own.id), encode_own(own));
         if (!ps.is_ok()) return ps;
-        return flush_ai_cursors_unlocked(tx, own.ai);
+        return flush_ai_cursors_unlocked(tx, own.ai, sessions_, l);
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
 Status SessionCursorEngine::release_ownership(const std::string& own_id) {
     std::lock_guard<std::mutex> g(mu_);
-    for (auto& o : ledger_.ownerships) {
-        if (o.id == own_id) {
-            o.released = true;
-            auto st = store_.transact([&](store::Transaction& tx) {
-                auto ps = tx.put(kKindSessionWaits, own_key(o.id), encode_own(o));
-                if (!ps.is_ok()) return ps;
-                return flush_ai_cursors_unlocked(tx, o.ai);
-            });
-            return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
-        }
-    }
-    return Status::make(Code::NotFound, "unknown own_id");
+    PendingWaitLedger next = ledger_;
+    OwnershipRecord* o = find_by_id(next.ownerships, own_id);
+    if (o == nullptr) return Status::make(Code::NotFound, "unknown own_id");
+    o->released = true;
+    const OwnershipRecord rec = *o;
+    return commit_ledger_unlocked(std::move(next), [&](store::Transaction& tx, const PendingWaitLedger& l) {
+        auto ps = tx.put(kKindSessionWaits, own_key(rec.id), encode_own(rec));
+        if (!ps.is_ok()) return ps;
+        return flush_ai_cursors_unlocked(tx, rec.ai, sessions_, l);
+    });
 }
 
 Status SessionCursorEngine::start_ssh_job(const SshJobRecord& job) {
     if (job.id.empty() || job.session == 0) return Status::make(Code::Refused, "invalid ssh job");
     std::lock_guard<std::mutex> g(mu_);
-    upsert_ssh_unlocked(job);
-    auto st = store_.transact([&](store::Transaction& tx) {
-        auto ps = tx.put(kKindSessionWaits, ssh_key(job.id), encode_ssh(job));
+    PendingWaitLedger next = ledger_;
+    upsert_by_id(next.ssh_jobs, job);
+    const SshJobRecord& rec = job;
+    return commit_ledger_unlocked(std::move(next), [&](store::Transaction& tx, const PendingWaitLedger& l) {
+        auto ps = tx.put(kKindSessionWaits, ssh_key(rec.id), encode_ssh(rec));
         if (!ps.is_ok()) return ps;
-        auto it = sessions_.find(job.session);
-        if (it != sessions_.end()) return flush_session_unlocked(tx, it->second);
+        auto it = sessions_.find(rec.session);
+        if (it != sessions_.end()) return flush_session_unlocked(tx, it->second, l);
         return store::Status::ok();
     });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
 Status SessionCursorEngine::finish_ssh_job(const std::string& job_id) {
     std::lock_guard<std::mutex> g(mu_);
-    for (auto& j : ledger_.ssh_jobs) {
-        if (j.id == job_id) {
-            j.finished = true;
-            auto st = store_.transact([&](store::Transaction& tx) {
-                auto ps = tx.put(kKindSessionWaits, ssh_key(j.id), encode_ssh(j));
-                if (!ps.is_ok()) return ps;
-                auto it = sessions_.find(j.session);
-                if (it != sessions_.end()) return flush_session_unlocked(tx, it->second);
-                return store::Status::ok();
-            });
-            return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
-        }
-    }
-    return Status::make(Code::NotFound, "unknown job_id");
+    PendingWaitLedger next = ledger_;
+    SshJobRecord* j = find_by_id(next.ssh_jobs, job_id);
+    if (j == nullptr) return Status::make(Code::NotFound, "unknown job_id");
+    j->finished = true;
+    const SshJobRecord rec = *j;
+    return commit_ledger_unlocked(std::move(next), [&](store::Transaction& tx, const PendingWaitLedger& l) {
+        auto ps = tx.put(kKindSessionWaits, ssh_key(rec.id), encode_ssh(rec));
+        if (!ps.is_ok()) return ps;
+        auto it = sessions_.find(rec.session);
+        if (it != sessions_.end()) return flush_session_unlocked(tx, it->second, l);
+        return store::Status::ok();
+    });
 }
 
 Status SessionCursorEngine::collect_ssh_job(const std::string& job_id) {
     std::lock_guard<std::mutex> g(mu_);
-    for (auto& j : ledger_.ssh_jobs) {
-        if (j.id == job_id) {
-            j.finished = true;
-            j.collected = true;
-            auto st = store_.transact([&](store::Transaction& tx) {
-                auto ps = tx.put(kKindSessionWaits, ssh_key(j.id), encode_ssh(j));
-                if (!ps.is_ok()) return ps;
-                auto it = sessions_.find(j.session);
-                if (it != sessions_.end()) return flush_session_unlocked(tx, it->second);
-                return store::Status::ok();
-            });
-            return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
-        }
-    }
-    return Status::make(Code::NotFound, "unknown job_id");
+    PendingWaitLedger next = ledger_;
+    SshJobRecord* j = find_by_id(next.ssh_jobs, job_id);
+    if (j == nullptr) return Status::make(Code::NotFound, "unknown job_id");
+    j->finished = true;
+    j->collected = true;
+    const SshJobRecord rec = *j;
+    return commit_ledger_unlocked(std::move(next), [&](store::Transaction& tx, const PendingWaitLedger& l) {
+        auto ps = tx.put(kKindSessionWaits, ssh_key(rec.id), encode_ssh(rec));
+        if (!ps.is_ok()) return ps;
+        auto it = sessions_.find(rec.session);
+        if (it != sessions_.end()) return flush_session_unlocked(tx, it->second, l);
+        return store::Status::ok();
+    });
 }
 
 Activity SessionCursorEngine::activity_for(std::uint64_t session_id) const {
@@ -1362,18 +1432,12 @@ Status SessionCursorEngine::restore_handover(store::ByteSpan data) {
     }
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt cursor handover");
 
-    for (auto& [sid, in] : next_sessions) {
-        (void)sid;
-        if (!in.account.empty() && next_ledger.credits_book.find(in.account) != next_ledger.credits_book.end()) {
-            in.credits_out = true;
-        }
-    }
-
-    std::lock_guard<std::mutex> g(mu_);
-    ledger_ = std::move(next_ledger);
-    sessions_ = std::move(next_sessions);
-    agents_ = std::move(next_agents);
-    return flush_all_cursors_unlocked();
+    // The store is what the new engine serves (row 3.8, SYNC-4). The handover is the old process's memory: it is
+    // checked above (a short, corrupt or foreign one is still refused), but the state is read from the store, as
+    // open() reads it, so an edit the store refused, or memory older than the store, never comes back through a swap.
+    // Every edit commits before it reaches memory, so in a healthy swap the two are the same; an engine whose store
+    // failed stops rather than hand over.
+    return open(false);
 }
 
 
