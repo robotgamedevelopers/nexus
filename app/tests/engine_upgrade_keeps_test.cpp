@@ -602,6 +602,7 @@ void case_queued_mail(const char* repo_root) {
     Desktop desktop(*next, cfg2);
     const auto alpha = desktop.tab("alpha");
     const auto beta = desktop.tab("beta");
+    desktop.pump(8);
     require(transcript_has(desktop, alpha, "Alpha one.") && transcript_has(desktop, alpha, "One end.") &&
                 transcript_has(desktop, alpha, "Alpha two queued.") && transcript_has(desktop, alpha, "Two end."),
             "both of alpha's prompts and replies are in the next build");
