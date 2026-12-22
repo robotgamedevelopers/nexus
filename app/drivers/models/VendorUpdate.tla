@@ -24,7 +24,8 @@
 (*   updater deleted the version before and left a broken link): the       *)
 (*   canary sends it back like a version that stops an AI, and it is never *)
 (*   a refused version (installed = 0 here is "no version");               *)
-(* - the server may stop in the middle of a step (Crash): the book read    *)
+(* - the server may stop in the middle of a step (Crash: keeping the copy, *)
+(*   installing, or on the way back): the book read                        *)
 (*   back says "interrupted", and at the next safe moment the version      *)
 (*   before goes back (ResumeBegin, Recover). Meanwhile a start runs the   *)
 (*   version before (the copy kept of it). v1 lifts the pin at a restart,  *)
@@ -168,15 +169,18 @@ End(a) == /\ turns[a] # 0
           /\ UNCHANGED <<now, latest, installed, known, phase, target, lastCheck, never, refused, held, tooOld,
                          tooOldSeen, keep, outcome, crashes, installs, cut, early>>
 
-\* The server stops in the middle of a step. What it read back: the book says the step was interrupted, with the
-\* version before; the target and a too-old start are not kept (they are found again).
+\* The server stops in the middle of a step: while the copy is kept or the updater runs ("updating": nothing changed
+\* yet, or the updater changed it, which is "canary"), or on the way back (phase "canary": the link may already be
+\* flipped back, so either version is installed). What it read back: the book says the step was interrupted, with
+\* the version before; the target and a too-old start are not kept (they are found again).
 Crash == /\ crashes < MaxCrashes
          /\ phase \in {"updating", "canary"}
          /\ phase' = "interrupted"
+         /\ installed' \in IF phase = "canary" THEN {installed, keep} ELSE {installed}
          /\ target' = 0
          /\ tooOld' = FALSE
          /\ crashes' = crashes + 1
-         /\ UNCHANGED <<now, latest, installed, known, lastCheck, never, refused, held, tooOldSeen, keep, outcome,
+         /\ UNCHANGED <<now, latest, known, lastCheck, never, refused, held, tooOldSeen, keep, outcome,
                         turns, installs, cut, early>>
 
 \* ---- the book (Engine::next, checked, updated) and the steps (look, check, update, recover) ----

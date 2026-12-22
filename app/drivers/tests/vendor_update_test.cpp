@@ -10,6 +10,7 @@
 
 #include "vendor_update.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <iterator>
@@ -47,12 +48,49 @@ std::vector<Updater> table(const std::string& claudeCeiling = {}) {
 
 // ---- the fake machine ----------------------------------------------------------------------------------------------
 
-// Links (whole paths only), files holding a version, the copies kept, the newest a vendor offers, and which versions
-// keep each AI ready. Its updater is a function of the fake: it changes links and files as the real ones do.
+// Each link met resolving `path`, component by component, as realpath meets them (a link in the middle of a path, as
+// Codex's `current`, included); and the path it ends at. Targets are absolute here.
+std::vector<Link> chainIn(const std::map<std::string, std::string>& links, const std::string& path, std::string* end) {
+    std::vector<Link> out;
+    std::string cur = path;
+    for (std::size_t hop = 0; hop <= links.size(); ++hop) {
+        bool met = false;
+        for (std::size_t at = 1; at <= cur.size();) {
+            const std::size_t slash = cur.find('/', at);
+            const std::string prefix = cur.substr(0, slash);
+            if (const auto l = links.find(prefix); l != links.end()) {
+                out.push_back(Link{prefix, l->second});
+                cur = l->second + (slash == std::string::npos ? std::string() : cur.substr(slash));
+                met = true;
+                break;
+            }
+            if (slash == std::string::npos) break;
+            at = slash + 1;
+        }
+        if (!met) break;
+    }
+    if (end != nullptr) *end = cur;
+    return out;
+}
+
+// Files under `at` (it, or inside it as a directory), as paths relative to it ("" for `at` itself).
+std::vector<std::string> under(const std::map<std::string, std::string>& files, const std::string& at) {
+    std::vector<std::string> out;
+    for (const auto& [path, v] : files) {
+        (void)v;
+        if (path == at) out.push_back("");
+        else if (starts(path, at + "/")) out.push_back(path.substr(at.size()));
+    }
+    return out;
+}
+
+// Links (absolute targets), files holding a version, the copies kept (files too), the newest a vendor offers, and
+// which versions keep each AI ready. Its updater is a function of the fake: it changes links and files as the real
+// ones do.
 struct Machine {
     std::map<std::string, std::string> links;   // path: what it names (absolute)
     std::map<std::string, std::string> files;   // path: the version the file is
-    std::map<std::string, std::string> kept;    // kept path: the version
+    std::map<std::string, std::string> kept;    // kept file path: the version
     std::string latest;
     bool checkFails = false;
     bool installFails = false;
@@ -64,18 +102,15 @@ struct Machine {
     std::vector<std::string> installArgs;
     std::function<void(Machine&, const std::vector<std::string>&)> updater;
 
-    std::string end(std::string p) const {
-        for (std::size_t i = 0; i <= links.size(); ++i) {
-            const auto l = links.find(p);
-            if (l == links.end()) break;
-            p = l->second;
-        }
-        return p;
+    std::string end(const std::string& p) const {
+        std::string out;
+        chainIn(links, p, &out);
+        return out;
     }
     std::string version(const std::string& program) const {
-        const auto f = files.find(end(program));
-        if (f != files.end()) return f->second;
-        const auto k = kept.find(program);   // a start pinned to a kept copy runs it
+        const std::string e = end(program);
+        if (const auto f = files.find(e); f != files.end()) return f->second;
+        const auto k = kept.find(e);   // a start pinned to a kept copy runs it
         return k == kept.end() ? std::string() : k->second;
     }
 
@@ -109,18 +144,14 @@ struct Machine {
             if (updater) updater(*this, installArgs);
             return r;
         };
-        p.chain = [this](const std::string& path) {
-            std::vector<Link> out;
-            std::string at = path;
-            for (std::size_t i = 0; i <= links.size(); ++i) {
-                const auto l = links.find(at);
-                if (l == links.end()) break;
-                out.push_back(Link{at, l->second});
-                at = l->second;
-            }
-            return out;
+        p.chain = [this](const std::string& path) { return chainIn(links, path, nullptr); };
+        p.real = [this](const std::string& path) {
+            const std::string e = end(path);
+            return under(files, e).empty() ? std::string() : e;
         };
-        p.exists = [this](const std::string& path) { return files.count(path) != 0 || links.count(path) != 0; };
+        p.exists = [this](const std::string& path) {
+            return !under(files, path).empty() || !under(kept, path).empty() || links.count(path) != 0;
+        };
         p.relink = [this](const std::string& link, const std::string& target, std::string* detail) {
             if (relinkFails) {
                 *detail = "read-only";
@@ -131,36 +162,39 @@ struct Machine {
         };
         p.keep = [this](const std::string& what, const std::string& dir, const std::string& name, std::string* k,
                         std::string* detail) {
-            if (keepFails || files.count(what) == 0) {
+            const std::vector<std::string> inside = under(files, what);
+            if (keepFails || inside.empty()) {
                 *detail = "no space";
                 return false;
             }
             *k = dir + "/" + name;
-            kept[*k] = files[what];
+            for (const std::string& rel : inside) kept[*k + rel] = files[what + rel];
             return true;
         };
         p.restore = [this](const std::string& k, const std::string& at, std::string* detail) {
-            const auto it = kept.find(k);
-            if (it == kept.end()) {
+            const std::vector<std::string> inside = under(kept, k);
+            if (inside.empty()) {
                 *detail = "no kept copy";
                 return false;
             }
-            files[at] = it->second;
+            for (const std::string& rel : inside) files[at + rel] = kept[k + rel];   // copied: the kept copy stays
             return true;
         };
         p.prune = [this](const std::string& dir, const std::string& name) {
             for (auto it = kept.begin(); it != kept.end();) {
-                const bool under = starts(it->first, dir + "/");
+                const bool under_dir = starts(it->first, dir + "/");
                 const bool spared = starts(it->first, dir + "/" + name + "/");
-                it = under && !spared ? kept.erase(it) : std::next(it);
+                it = under_dir && !spared ? kept.erase(it) : std::next(it);
             }
         };
         p.entries = [this](const std::string& dir) {
             std::vector<std::string> out;
             for (const auto& [path, v] : kept) {
                 (void)v;
-                if (starts(path, dir + "/") && path.find('/', dir.size() + 1) == std::string::npos)
-                    out.push_back(path.substr(dir.size() + 1));
+                if (!starts(path, dir + "/")) continue;
+                const std::string rest = path.substr(dir.size() + 1);
+                const std::string name = rest.substr(0, rest.find('/'));
+                if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
             }
             return out;
         };
@@ -605,24 +639,138 @@ void testSteps() {
         CHECK(r.end == Result::End::RolledBack && r.back_failed && r.back_why.kind == "back-detail" &&
               r.back_why.get("detail") == "read-only");
     }
-    // After a stop in the middle: back to the version before from the kept copy; already there, nothing. Meanwhile a
-    // start runs the kept copy (VendorUpdate.tla fault crashpin: v1.0.80 ran the version under trial).
+    // After a stop in the middle: back to the version before from the copy the book names; already there, nothing.
+    // Meanwhile a start runs that copy (VendorUpdate.tla fault crashpin: v1.0.80 ran the version under trial).
     {
         Machine m = claudeMachine("2.1.333");
         m.kept["/keep/2.1.289/2.1.289"] = "2.1.289";
         Ports p = m.ports();
-        const std::string pin = kept_copy("2.1.289", "/keep", p);
+        Book b;
+        b.from = "2.1.289";
+        b.interrupted = true;
+        b.kept_unit = b.kept_program = "/keep/2.1.289/2.1.289";
+        const std::string pin = pin_for(b, "/keep", p);
         CHECK(pin == "/keep/2.1.289/2.1.289" && m.version(pin) == "2.1.289");
-        Result r = recover("/home/bin/claude", "2.1.289", "/keep", p);
+        Result r = recover("/home/bin/claude", "2.1.289", b.kept_unit, "/keep", p);
         CHECK(r.end == Result::End::RolledBack && !r.back_failed);
         CHECK(m.version("/home/bin/claude") == "2.1.289");
-        r = recover("/home/bin/claude", "2.1.289", "/keep", p);
+        CHECK(m.kept.count("/keep/2.1.289/2.1.289") == 1);   // restore copies: the kept copy stays until prune
+        r = recover("/home/bin/claude", "2.1.289", b.kept_unit, "/keep", p);
         CHECK(r.end == Result::End::Nothing);
         Machine none = claudeMachine("2.1.333");
         Ports q = none.ports();
-        CHECK(kept_copy("2.1.289", "/keep", q).empty());
-        r = recover("/home/bin/claude", "2.1.289", "/keep", q);
+        CHECK(pin_for(b, "/keep", q).empty());
+        r = recover("/home/bin/claude", "2.1.289", b.kept_unit, "/keep", q);
         CHECK(r.back_failed && r.back_why.kind == "no-copy" && r.back_why.get("version") == "2.1.289");
+        // A v1.0.80 book names no copy: the one whole copy in keep/<from> is it.
+        Machine v1 = claudeMachine("2.1.333");
+        v1.kept["/keep/2.1.289/2.1.289"] = "2.1.289";
+        Ports v1p = v1.ports();
+        r = recover("/home/bin/claude", "2.1.289", "", "/keep", v1p);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && v1.version("/home/bin/claude") == "2.1.289");
+    }
+    // A copy half written when the server stopped (its temporary name) is never a copy: no pin, no going back from it.
+    {
+        Machine m = claudeMachine("2.1.333");
+        m.kept["/keep/2.1.289/2.1.289.nexus-keep"] = "2.1.289";
+        Ports p = m.ports();
+        Book b;
+        b.from = "2.1.289";
+        b.interrupted = true;
+        b.kept_unit = b.kept_program = "/keep/2.1.289/2.1.289.nexus-keep";
+        CHECK(pin_for(b, "/keep", p).empty());
+        Result r = recover("/home/bin/claude", "2.1.289", b.kept_unit, "/keep", p);
+        CHECK(r.back_failed && r.back_why.kind == "no-copy");
+        r = recover("/home/bin/claude", "2.1.289", "", "/keep", p);              // a v1 book: the temp is skipped
+        CHECK(r.back_failed && r.back_why.kind == "no-copy");
+        b.kept_unit = b.kept_program = "/keep/2.1.289/2.1.289";                  // named, but never made whole
+        CHECK(pin_for(b, "/keep", p).empty());
+        CHECK(m.version("/home/bin/claude") == "2.1.333");
+    }
+    // A book that names a copy outside keep/<from> is not followed: no pin, nothing put back over the program.
+    {
+        Machine m = claudeMachine("2.1.333");
+        m.files["/etc/other"] = "9.9.9";
+        Ports p = m.ports();
+        Book b;
+        b.from = "2.1.289";
+        b.interrupted = true;
+        b.kept_unit = b.kept_program = "/etc/other";
+        CHECK(pin_for(b, "/keep", p).empty());
+        const Result r = recover("/home/bin/claude", "2.1.289", b.kept_unit, "/keep", p);
+        CHECK(r.back_failed && r.back_why.kind == "no-copy" && m.version("/home/bin/claude") == "2.1.333");
+        b.kept_unit = b.kept_program = "/keep/2.1.289/../../etc/other";
+        CHECK(pin_for(b, "/keep", p).empty());
+    }
+    // Codex's shape: the program links to current/bin/codex, and current links to a release directory. What is kept is
+    // the whole directory; starts are pinned to the program inside the copy; going back flips current back.
+    {
+        Machine m;
+        const std::string program = "/home/.local/bin/codex";
+        m.links[program] = "/home/.codex/current/bin/codex";
+        m.links["/home/.codex/current"] = "/home/.codex/releases/0.153.4-x";
+        m.files["/home/.codex/releases/0.153.4-x/bin/codex"] = "0.153.4";
+        m.files["/home/.codex/releases/0.153.4-x/lib/helper"] = "0.153.4";
+        m.latest = "0.154.0";
+        m.updater = [](Machine& self, const std::vector<std::string>&) {
+            const std::string dir = "/home/.codex/releases/" + self.latest + "-x";
+            self.files[dir + "/bin/codex"] = self.latest;
+            self.files[dir + "/lib/helper"] = self.latest;
+            self.links["/home/.codex/current"] = dir;
+        };
+        const Updater codex{"codex", "codex", {"fake-check"}, "", {"{program}", "update"}, ""};
+        Ports p = m.ports();
+        const Kept k = kept_paths(program, "0.153.4", "/keep", p);
+        CHECK(k.unit == "/keep/0.153.4/0.153.4-x" && k.program == "/keep/0.153.4/0.153.4-x/bin/codex");
+        p.canary = [&](const std::string&, std::vector<Ready>* ais, Note*) {
+            const bool ok = m.version(program) != "0.154.0";
+            *ais = {Ready{"ai1", ok, ok ? "" : "it does not start"}};
+            return true;
+        };
+        const Result r = update(codex, program, "", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && !r.back_failed && r.to == "0.154.0");
+        CHECK(m.links["/home/.codex/current"] == "/home/.codex/releases/0.153.4-x" && m.version(program) == "0.153.4");
+        CHECK(m.kept.count(k.program) == 1 && m.kept.count(k.unit + "/lib/helper") == 1);
+        // The server stopped after the install: the release before is gone, the book names the copy.
+        m.updater(m, {});
+        m.files.erase("/home/.codex/releases/0.153.4-x/bin/codex");
+        m.files.erase("/home/.codex/releases/0.153.4-x/lib/helper");
+        Book b;
+        b.from = "0.153.4";
+        b.interrupted = true;
+        b.kept_unit = k.unit;
+        b.kept_program = k.program;
+        const std::string pin = pin_for(b, "/keep", p);
+        CHECK(pin == k.program && m.version(pin) == "0.153.4");
+        const Result back = recover(program, "0.153.4", b.kept_unit, "/keep", p);
+        CHECK(back.end == Result::End::RolledBack && !back.back_failed && m.version(program) == "0.153.4");
+        CHECK(m.files.count("/home/.codex/releases/0.153.4-x/lib/helper") == 1);
+    }
+    // No AI ready before the install: nothing is installed (the check after could catch nothing), unless each was
+    // refused only for a version too old, which is what the update is for.
+    {
+        Machine m = claudeMachine("2.1.289");
+        Ports p = m.ports();
+        p.canary = [](const std::string&, std::vector<Ready>* ais, Note*) {
+            *ais = {Ready{"ai1", false, "not signed in"}, Ready{"ai2", false, "not signed in"}};
+            return true;
+        };
+        Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "none-ready" && r.why.get("ai") == "ai1" && m.installs == 0);
+        p.canary = [](const std::string&, std::vector<Ready>* ais, Note*) {
+            ais->clear();
+            return true;
+        };
+        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::Failed && r.why.kind == "none-ready" && r.why.get("ai").empty() &&
+              m.installs == 0);
+        p.canary = [&](const std::string&, std::vector<Ready>* ais, Note*) {
+            const bool old = m.version("/home/bin/claude") == "2.1.289";
+            *ais = {Ready{"ai1", !old, old ? "ai1: /x/claude is Claude Code 2.1.289, older than 2.1.322" : ""}};
+            return true;
+        };
+        r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
+        CHECK(r.end == Result::End::Kept && m.version("/home/bin/claude") == "2.1.333");
     }
 }
 
@@ -656,8 +804,10 @@ void testText() {
     CHECK(g->outcome == Outcome::Back && g->update_note.get("why.text") == "tab here=x");
     CHECK(g->update_note.kind == "refused" && g->update_note.get("to") == "1.0.93");
     // Read back mid-step: the next safe moment goes back, and only then; the program is not changed meanwhile.
-    back.use("claude", "/other/claude");
+    CHECK(back.use("claude", "/other/claude").kind == "stranded");
     CHECK(back.book("claude")->program == "/home/bin/claude");
+    CHECK(!back.next("claude", 7, daily, true));
+    CHECK(back.use("claude", "/home/bin/claude").empty());
     CHECK(!back.next("claude", 7, daily, false));
     const auto s = back.next("claude", 7, daily, true);
     CHECK(s && s->kind == StepKind::Recover && s->target == "2.1.289");
@@ -674,6 +824,58 @@ void testText() {
     CHECK(old.book("claude")->installed == "2.1.289" && old.book("claude")->last_check == 5u &&
           old.book("claude")->refused.count("2.1.300") == 1 && old.book("claude")->updated_at == 4u &&
           old.book("claude")->check_note.empty());
+    // The file is not trusted: a value that is not a version, a path that is not clean, a harness the table does not
+    // know, are left out; a step whose version is not one is no step.
+    const std::string hostile = "nexus-harness-updates 1\nharness claude\nprogram /home/bin/claude\n"
+                                "installed 2.1.289; rm\nrefused ../x\nheld x\ntoo-old 1.2\nupdating ../../x\n"
+                                "kept-unit /keep/../etc\nkept-program relative/path\n"
+                                "harness evil\nprogram /bin/sh\nupdating 1.0.0\n"
+                                "harness grok\nprogram ../grok\nupdating 1.0.92\nend\n";
+    Engine strict(table());
+    CHECK(strict.read(hostile, &why));
+    const Book* hc = strict.book("claude");
+    CHECK(hc != nullptr && hc->installed.empty() && hc->refused.empty() && hc->held.empty() &&
+          hc->too_old_seen.empty() && !hc->interrupted && hc->from.empty() && hc->kept_unit.empty() &&
+          hc->kept_program.empty());
+    CHECK(strict.book("evil") == nullptr);
+    CHECK(strict.book("grok") != nullptr && strict.book("grok")->program.empty() && strict.book("grok")->interrupted);
+    // Read back mid-step for another program than its sessions now run: stranded, said loudly; nothing goes back and
+    // no start is pinned, until its sessions run the book's program again.
+    {
+        Engine mid(table());
+        CHECK(mid.read(t, &why));
+        const Note loud = mid.use("claude", "/other/claude");
+        CHECK(loud.kind == "stranded" && loud.get("book_program") == "/home/bin/claude" &&
+              loud.get("program") == "/other/claude" && loud.get("from") == "2.1.289");
+        CHECK(mid.use("claude", "/other/claude").empty());              // once a change
+        CHECK(mid.book("claude")->stranded && mid.book("claude")->program == "/home/bin/claude");
+        CHECK(!mid.next("claude", 7, daily, true));
+        CHECK(mid.cycle("claude") == Cycle::Failed && mid.rows(daily)[0].state.kind == "stranded");
+        Machine m = claudeMachine("2.1.333");
+        m.kept["/keep/2.1.289/2.1.289"] = "2.1.289";
+        Ports p = m.ports();
+        mid.book("claude")->kept_unit = mid.book("claude")->kept_program = "/keep/2.1.289/2.1.289";
+        CHECK(pin_for(*mid.book("claude"), "/keep", p).empty());
+        CHECK(mid.use("claude", "/home/bin/claude").empty());
+        CHECK(!mid.book("claude")->stranded && pin_for(*mid.book("claude"), "/keep", p) == "/keep/2.1.289/2.1.289");
+        const auto s2 = mid.next("claude", 7, daily, true);
+        CHECK(s2 && s2->kind == StepKind::Recover);
+    }
+    // The step's copy is named when it begins, and kept across a stop.
+    {
+        Engine e2(table());
+        begin(e2, "claude", "/home/bin/claude", "2.1.289");
+        e2.next("claude", 0, daily, true);
+        e2.checked("claude", 0, answer("2.1.289", "2.1.333"));
+        e2.next("claude", 0, daily, true);
+        e2.begin_step("claude", "/keep/2.1.289/2.1.289", "/keep/2.1.289/2.1.289");
+        Engine again(table());
+        CHECK(again.read(e2.text(), &why));
+        CHECK(again.book("claude")->kept_program == "/keep/2.1.289/2.1.289" && again.book("claude")->interrupted);
+        again.next("claude", 1, daily, true);
+        again.updated("claude", 2, Result{Result::End::Nothing, "2.1.289", "", {}, false, {}});
+        CHECK(again.book("claude")->kept_unit.empty() && again.book("claude")->kept_program.empty());
+    }
     // Refusals.
     CHECK(!back.read("something else\n", &why) && why.kind == "book-header");
     CHECK(!back.read("nexus-harness-updates 1\nharness claude\n", &why) && why.kind == "book-unended");

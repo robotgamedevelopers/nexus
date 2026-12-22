@@ -6,10 +6,13 @@
 //
 // The world: the vendor publishes versions 1.0.1 to 1.0.<MaxVersion> in order; the harness's program links to its
 // versions/ file, flipped by a fake updater (`install <version>` for a harness that can check, `update` for its newest
-// for one that cannot), which may fail or leave a broken link (no version at all); the clock ticks; two AIs start and
-// end turns, on the version their start ran; an AI's start is refused as too old; the fake canary says the AIs are
-// not ready on the versions in Breaks; the server may stop in the middle of a step (the canary's call is where: the
-// walk drops the book there and reads its text back). Each record names the step and the state after it.
+// for one that cannot), which may fail or leave a broken link (no version at all); on some seeds the install has
+// Codex's shape (the program links to current/bin/h, and current to a release directory, kept whole); the clock
+// ticks; two AIs start and end turns, on the version their start ran; an AI's start is refused as too old; the fake
+// canary says the AIs are not ready on the versions in Breaks; the server may stop in the middle of a step: while
+// the copy is kept (a half-written copy is left under its temporary name), in the install (before or after it flips
+// the link), at the canary, or on the way back (before or after a link is flipped back). The walk drops the book
+// there and reads its text back, the machine as it is. Each record names the step and the state after it.
 //
 //   app_drivers_vendor_update_walk <seed> <steps> <out.tla> [--faulty-<fault>]
 //
@@ -22,6 +25,7 @@
 
 #include "vendor_update.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -71,6 +75,41 @@ int num(const std::string& v) {
 
 bool starts(const std::string& s, const std::string& p) { return s.compare(0, p.size(), p) == 0; }
 
+// Each link met resolving `path`, component by component (as Ports::chain), and the path it ends at.
+std::vector<Link> chainIn(const std::map<std::string, std::string>& links, const std::string& path, std::string* end) {
+    std::vector<Link> out;
+    std::string cur = path;
+    for (std::size_t hop = 0; hop <= links.size(); ++hop) {
+        bool met = false;
+        for (std::size_t at = 1; at <= cur.size();) {
+            const std::size_t slash = cur.find('/', at);
+            const std::string prefix = cur.substr(0, slash);
+            if (const auto l = links.find(prefix); l != links.end()) {
+                out.push_back(Link{prefix, l->second});
+                cur = l->second + (slash == std::string::npos ? std::string() : cur.substr(slash));
+                met = true;
+                break;
+            }
+            if (slash == std::string::npos) break;
+            at = slash + 1;
+        }
+        if (!met) break;
+    }
+    if (end != nullptr) *end = cur;
+    return out;
+}
+
+// Paths under `at` (it, or inside it), relative to it ("" for `at` itself).
+std::vector<std::string> under(const std::map<std::string, int>& files, const std::string& at) {
+    std::vector<std::string> out;
+    for (const auto& [path, v] : files) {
+        (void)v;
+        if (path == at) out.push_back("");
+        else if (starts(path, at + "/")) out.push_back(path.substr(at.size()));
+    }
+    return out;
+}
+
 class Walk {
 public:
     Walk(std::uint64_t seed, Fault fault) : rng_(seed), fault_(fault) {
@@ -80,6 +119,7 @@ public:
         wantBack_ = seed % 4 == 3;
         wantStop_ = seed % 5 == 2 || fault_ == Fault::CrashPin;
         wantDead_ = seed % 7 == 4 || fault_ == Fault::NoBack;
+        codex_ = (seed / 2) % 2 == 1;
         harness_ = canCheck_ ? "claude" : "grok";
         Updater u;
         u.harness = harness_;
@@ -95,8 +135,7 @@ public:
         engine_ = Engine(table_);
         policy_.every_ms = fault_ == Fault::Rate ? 1 : kInterval * kTick;
         if (personPin_) policy_.pins[harness_] = ver(1);
-        files_[file(1)] = 1;
-        link_ = file(1);
+        place(1);
         for (const std::string& a : kAIs) turns_[a] = 0;
         // The server's first step on a harness: its version read, nothing else (FirstLook).
         engine_.use(harness_, kProgram);
@@ -145,7 +184,33 @@ public:
     }
 
 private:
-    static std::string file(int v) { return "/h/versions/" + ver(v); }
+    // Where version v's program file is, and the link the updater flips to it.
+    std::string unitOf(int v) const { return codex_ ? "/h/releases/" + ver(v) : "/h/versions/" + ver(v); }
+    std::string flipped() const { return codex_ ? "/h/current" : kProgram; }
+    void place(int v) {
+        if (codex_) {
+            links_[kProgram] = "/h/current/bin/h";
+            files_[unitOf(v) + "/bin/h"] = v;
+            files_[unitOf(v) + "/lib/h.so"] = v;
+        } else {
+            files_[unitOf(v)] = v;
+        }
+        links_[flipped()] = unitOf(v);
+    }
+    void breakLink() { links_[flipped()] = codex_ ? "/h/releases/broken" : "/h/versions/broken"; }
+    std::string end(const std::string& path) const {
+        std::string out;
+        chainIn(links_, path, &out);
+        return out;
+    }
+    int installed() const { return versionAt(kProgram); }
+    // The server may stop here (once a walk, where this seed wants it).
+    void maybeStop() {
+        if (wantStop_ && !stopped_ && chance(4)) {
+            stopped_ = true;
+            throw Stop{};
+        }
+    }
 
     static std::string setText(const std::set<int>& s) {
         std::string out = "{";
@@ -155,9 +220,9 @@ private:
 
     bool chance(int in) { return std::uniform_int_distribution<int>(0, in - 1)(rng_) == 0; }
 
-    // The version a path runs: the program through its link, a versions/ file named directly, or a kept copy (a pin).
+    // The version a path runs: through its links, a program file, or a kept copy's (a pin).
     int versionAt(const std::string& path) const {
-        const std::string real = path == kProgram ? link_ : path;
+        const std::string real = end(path);
         if (const auto f = files_.find(real); f != files_.end()) return f->second;
         if (const auto k = kept_.find(real); k != kept_.end()) return k->second;
         return 0;
@@ -188,85 +253,92 @@ private:
                 r.err = "download failed";
                 return r;
             }
+            maybeStop();   // before the updater changed anything
             if (breakNow_) {
-                link_ = "/h/versions/broken";
-                installed_ = 0;
+                breakLink();
                 installedNow_ = true;
                 record("install");
+                maybeStop();   // after it flipped the link
                 return r;
             }
             const int v = argv.size() >= 3 && argv[1] == "install" ? num(argv[2]) : latest_;
-            if (v > installed_) {
-                files_[file(v)] = v;
-                link_ = file(v);
-                installed_ = v;
+            if (v > installed()) {
+                place(v);
                 installedNow_ = true;
                 record("install");
+                maybeStop();
             }
             return r;
         };
-        p.chain = [this](const std::string& path) -> std::vector<Link> {
-            std::vector<Link> out;
-            if (path == kProgram) out.push_back(Link{kProgram, link_});
-            return out;
+        p.chain = [this](const std::string& path) { return chainIn(links_, path, nullptr); };
+        p.real = [this](const std::string& path) {
+            const std::string e = end(path);
+            return under(files_, e).empty() ? std::string() : e;
         };
-        p.exists = [this](const std::string& path) { return files_.count(path) != 0 || path == kProgram; };
+        p.exists = [this](const std::string& path) {
+            return !under(files_, path).empty() || !under(kept_, path).empty() || links_.count(path) != 0;
+        };
         p.relink = [this](const std::string& link, const std::string& target, std::string* detail) {
-            if (link != kProgram) {
-                *detail = "not the program";
+            if (links_.count(link) == 0) {
+                *detail = "not a link";
                 return false;
             }
-            if (fault_ == Fault::NoBack && installed_ == 0) return true;   // the lie: nothing was flipped back
-            link_ = target;
-            installed_ = versionAt(kProgram);
+            if (fault_ == Fault::NoBack && installed() == 0) return true;   // the lie: nothing was flipped back
+            maybeStop();   // on the way back, before this link is flipped
+            links_[link] = target;
+            maybeStop();   // after it
             return true;
         };
         p.keep = [this](const std::string& what, const std::string& dir, const std::string& name, std::string* k,
                         std::string* detail) {
-            const auto f = files_.find(what);
-            if (f == files_.end()) {
+            const std::vector<std::string> inside = under(files_, what);
+            if (inside.empty()) {
                 *detail = "no such file";
                 return false;
             }
+            const std::string temp = dir + "/" + name + std::string(kKeepTemp);
+            for (const std::string& rel : inside) kept_[temp + rel] = files_[what + rel];
+            maybeStop();   // a half-written copy, under its temporary name
             *k = dir + "/" + name;
-            kept_[*k] = f->second;
+            for (const std::string& rel : inside) {
+                kept_[*k + rel] = kept_[temp + rel];
+                kept_.erase(temp + rel);
+            }
             return true;
         };
         p.restore = [this](const std::string& k, const std::string& at, std::string* detail) {
-            const auto it = kept_.find(k);
-            if (it == kept_.end()) {
+            const std::vector<std::string> inside = under(kept_, k);
+            if (inside.empty()) {
                 *detail = "no kept copy";
                 return false;
             }
-            files_[at] = it->second;
+            for (const std::string& rel : inside) files_[at + rel] = kept_[k + rel];   // copied: the kept copy stays
             return true;
         };
         p.prune = [this](const std::string& dir, const std::string& name) {
             for (auto it = kept_.begin(); it != kept_.end();) {
-                const bool under = starts(it->first, dir + "/");
+                const bool in = starts(it->first, dir + "/");
                 const bool spared = starts(it->first, dir + "/" + name + "/");
-                it = under && !spared ? kept_.erase(it) : std::next(it);
+                it = in && !spared ? kept_.erase(it) : std::next(it);
             }
         };
         p.entries = [this](const std::string& dir) {
             std::vector<std::string> out;
             for (const auto& [path, v] : kept_) {
                 (void)v;
-                if (starts(path, dir + "/") && path.find('/', dir.size() + 1) == std::string::npos)
-                    out.push_back(path.substr(dir.size() + 1));
+                if (!starts(path, dir + "/")) continue;
+                const std::string rest = path.substr(dir.size() + 1);
+                const std::string name = rest.substr(0, rest.find('/'));
+                if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
             }
             return out;
         };
         p.canary = [this](const std::string&, std::vector<Ready>* ais, Note*) {
-            // The server may stop here (once a walk, where this seed wants it).
-            if (wantStop_ && !stopped_ && chance(3)) {
-                stopped_ = true;
-                throw Stop{};
-            }
+            maybeStop();
             // While the step runs, the AIs go on starting and ending turns.
             for (int n = std::uniform_int_distribution<int>(0, 2)(rng_); n > 0; --n) startOrEnd();
             ais->clear();
-            const bool broken = kBreaks.count(installed_) != 0 && fault_ != Fault::Keep;
+            const bool broken = kBreaks.count(installed()) != 0 && fault_ != Fault::Keep;
             for (const std::string& a : kAIs) ais->push_back(Ready{a, !broken, broken ? "its tools step failed" : ""});
             return true;
         };
@@ -371,7 +443,12 @@ private:
             case StepKind::Update:
             case StepKind::Recover:
                 if (!quiet()) cut_ = true;
-                if (s->kind == StepKind::Update && fault_ != Fault::NoPin) pins_[kProgram] = link_;
+                if (s->kind == StepKind::Update) {
+                    Ports q = ports();
+                    const Kept k = kept_paths(kProgram, b.from, kKeep, q);
+                    engine_.begin_step(harness_, k.unit, k.program);
+                    if (fault_ != Fault::NoPin) pins_[kProgram] = end(kProgram);   // its real file, as now
+                }
                 pending_ = true;
                 target_ = s->target;
                 record(recovering ? "resume" : "begin");
@@ -385,7 +462,7 @@ private:
         Ports p = ports();
         Book& b = *engine_.book(harness_);
         if (b.interrupted) {
-            const Result r = recover(kProgram, b.from, kKeep, p);
+            const Result r = recover(kProgram, b.from, b.kept_unit, kKeep, p);
             if (r.end == Result::End::RolledBack || r.end == Result::End::Nothing) recovered_ = !r.back_failed;
             engine_.updated(harness_, now_ * kTick, r);
             pins_.clear();
@@ -407,9 +484,10 @@ private:
             if (!again.interrupted) fail("a book read back in the middle of a step is not interrupted");
             pins_.clear();
             if (fault_ != Fault::CrashPin) {
+                // The copy the book names; none whole: no copy was kept, so the program was never changed.
                 Ports q = ports();
-                const std::string kept = kept_copy(again.from, kKeep, q);
-                pins_[kProgram] = kept.empty() ? link_ : kept;
+                const std::string kept = pin_for(again, kKeep, q);
+                pins_[kProgram] = kept.empty() ? end(kProgram) : kept;
             }
             record("crash");
             return;
@@ -417,7 +495,7 @@ private:
         if (r.end == Result::End::Kept && kBreaks.count(num(r.to)) != 0) keptBreaker_ = true;
         if (r.end == Result::End::RolledBack) rolledBack_ = true;
         if (breakNow_ && installedNow_) dead_ = !r.back_failed;
-        if (breakNow_ && installedNow_ && installed_ == 0) deadKept_ = true;
+        if (breakNow_ && installedNow_ && installed() == 0) deadKept_ = true;
         engine_.updated(harness_, now_ * kTick, r);
         pins_.clear();
         if (installedNow_) {
@@ -432,11 +510,11 @@ private:
         const Book& b = *engine_.book(harness_);
         std::string phase(phase_name(b.phase));
         if (b.interrupted) phase = b.phase == Phase::Updating ? "recovering" : "interrupted";
-        else if (b.phase == Phase::Updating) phase = installed_ != num(b.from) ? "canary" : "updating";
+        else if (b.phase == Phase::Updating) phase = installed() != num(b.from) ? "canary" : "updating";
         const bool stepping = b.phase == Phase::Updating || b.interrupted;
         std::ostringstream r;
         r << "[op |-> \"" << op << "\", ai |-> \"" << ai << "\", now |-> " << now_ << ", latest |-> " << latest_
-          << ", installed |-> " << installed_ << ", known |-> " << (b.installed.empty() ? "FALSE" : "TRUE")
+          << ", installed |-> " << installed() << ", known |-> " << (b.installed.empty() ? "FALSE" : "TRUE")
           << ", phase |-> \"" << phase << "\", target |-> " << num(b.target)
           << ", lastCheck |-> " << (b.last_check ? *b.last_check / kTick : 0) << ", never |-> "
           << (b.last_check ? "FALSE" : "TRUE") << ", refused |-> {";
@@ -472,10 +550,10 @@ private:
     Policy policy_;
     int now_ = 0;
     int latest_ = 1;
-    int installed_ = 1;
+    bool codex_ = false;             // the install has Codex's shape
+    std::map<std::string, std::string> links_;
     std::map<std::string, int> files_;
     std::map<std::string, int> kept_;
-    std::string link_;
     std::map<std::string, std::string> pins_;
     std::map<std::string, int> turns_;
     bool pending_ = false;

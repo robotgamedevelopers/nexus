@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <iterator>
 #include <sstream>
 #include <system_error>
 
@@ -91,6 +92,35 @@ std::string resolved(const Link& l) {
 }
 
 bool starts_with(const std::string& s, std::string_view p) { return s.compare(0, p.size(), p) == 0; }
+
+bool ends_with(const std::string& s, std::string_view p) {
+    return s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0;
+}
+
+// A version and nothing else (a book's value is taken only as one).
+bool is_version(const std::string& v) { return !v.empty() && version_in(v) == v; }
+
+// An absolute path with no empty, `.` or `..` part.
+bool clean_path(const std::string& p) {
+    if (p.size() < 2 || p[0] != '/' || p.back() == '/') return false;
+    std::size_t at = 1;
+    while (at <= p.size()) {
+        const std::size_t slash = p.find('/', at);
+        const std::string part = p.substr(at, slash == std::string::npos ? std::string::npos : slash - at);
+        if (part.empty() || part == "." || part == "..") return false;
+        if (slash == std::string::npos) break;
+        at = slash + 1;
+    }
+    return true;
+}
+
+// `path` is `dir`/<one name, never a temporary copy's>/... (a kept copy of version `from` under the keep directory).
+bool kept_under(const std::string& path, const std::string& dir) {
+    if (!clean_path(path) || !starts_with(path, dir + "/")) return false;
+    const std::string rest = path.substr(dir.size() + 1);
+    const std::string name = rest.substr(0, rest.find('/'));
+    return !name.empty() && !ends_with(name, kKeepTemp);
+}
 
 // A note as one line of the book's text: its kind, then each field as key=value, tab-separated.
 std::string note_text(const Note& n) {
@@ -261,14 +291,33 @@ const Book* Engine::book(const std::string& harness) const {
     return it == books_.end() ? nullptr : &it->second;
 }
 
-void Engine::use(const std::string& harness, const std::string& program) {
+Note Engine::use(const std::string& harness, const std::string& program) {
     Book& b = books_[harness];
-    if (b.phase == Phase::Idle && !b.interrupted && b.program != program) {
+    if (b.interrupted) {
+        // Read back in the middle of a step: only the program it was on goes back, and only to its own copy.
+        const bool other = !b.program.empty() && b.program != program;
+        const bool was = b.stranded;
+        b.stranded = other;
+        if (other && !was) {
+            return note("stranded", {{"harness", harness}, {"from", b.from}, {"book_program", b.program},
+                                     {"program", program}});
+        }
+        return {};
+    }
+    if (b.phase == Phase::Idle && b.program != program) {
         // Another program is another install: what was read of the one before says nothing of it.
         if (!b.program.empty()) b.installed.clear();
         b.program = program;
         b.read = false;
     }
+    return {};
+}
+
+void Engine::begin_step(const std::string& harness, const std::string& kept_unit, const std::string& kept_program) {
+    Book* b = book(harness);
+    if (b == nullptr || b->phase != Phase::Updating || b->interrupted) return;
+    b->kept_unit = kept_unit;
+    b->kept_program = kept_program;
 }
 
 bool Engine::installable(const Book& b, const Updater& u, const std::string& v) const {
@@ -284,8 +333,9 @@ std::optional<Step> Engine::next(const std::string& harness, std::uint64_t now, 
     if (b == nullptr || u == nullptr || b->program.empty()) return std::nullopt;
     if (b->phase == Phase::Checking || b->phase == Phase::Updating) return std::nullopt;
     if (b->interrupted) {
-        // Read back in the middle of a step (a stop or a crash): back to the version before, at a safe moment.
-        if (!quiet) return std::nullopt;
+        // Read back in the middle of a step (a stop or a crash): back to the version before, at a safe moment; never
+        // for a program the book was not on (stranded: said by use()).
+        if (!quiet || b->stranded) return std::nullopt;
         b->phase = Phase::Updating;
         return Step{StepKind::Recover, b->from};
     }
@@ -374,7 +424,10 @@ Note Engine::updated(const std::string& harness, std::uint64_t now, const Result
     b->phase = Phase::Idle;
     b->target.clear();
     b->interrupted = false;
+    b->stranded = false;
     b->from.clear();
+    b->kept_unit.clear();
+    b->kept_program.clear();
     Note line;
     const std::map<std::string, std::string> fromTo = {{"from", r.from}, {"to", r.to}};
     switch (r.end) {
@@ -422,6 +475,7 @@ Cycle Engine::cycle(const std::string& harness) const {
     if (b == nullptr || b->installed.empty()) return Cycle::Unknown;
     if (b->phase == Phase::Checking) return Cycle::Checking;
     if (b->phase == Phase::Waiting) return Cycle::Available;
+    if (b->stranded) return Cycle::Failed;
     if (b->phase == Phase::Updating || b->interrupted) return Cycle::Applying;
     if (b->outcome == Outcome::Applied) return Cycle::Applied;
     if (b->outcome == Outcome::Back || b->outcome == Outcome::Failed) return Cycle::Failed;
@@ -441,6 +495,8 @@ std::string Engine::text() const {
         if (b.phase == Phase::Updating || b.interrupted) out += "updating " + one_line(b.from) + "\n";
         if (b.updated_at) out += "updated " + std::to_string(*b.updated_at) + "\n";
         // v2's keys (v1.0.80 skips them).
+        if (!b.kept_unit.empty()) out += "kept-unit " + one_line(b.kept_unit) + "\n";
+        if (!b.kept_program.empty()) out += "kept-program " + one_line(b.kept_program) + "\n";
         if (b.outcome != Outcome::None) out += "outcome " + std::string(outcome_name(b.outcome)) + "\n";
         if (!b.check_note.empty()) out += "check-note " + note_text(b.check_note) + "\n";
         if (!b.update_note.empty()) out += "update-note " + note_text(b.update_note) + "\n";
@@ -475,13 +531,17 @@ bool Engine::read(const std::string& text, Note* why) {
             return false;
         }
         std::uint64_t ms = 0;
-        if (key == "program") b->program = value;
-        else if (key == "installed") b->installed = value;
+        // A version only when it is one; a path only when it is clean (the file is not trusted).
+        const bool version = is_version(value);
+        if (key == "program" && clean_path(value)) b->program = value;
+        else if (key == "installed" && version) b->installed = value;
         else if (key == "checked" && read_ms(value, &ms)) b->last_check = ms;
-        else if (key == "refused") b->refused.insert(value);
-        else if (key == "held") b->held = value;
-        else if (key == "too-old") b->too_old_seen = value;
-        else if (key == "updating") { b->from = value; b->interrupted = true; }
+        else if (key == "refused" && version) b->refused.insert(value);
+        else if (key == "held" && version) b->held = value;
+        else if (key == "too-old" && version) b->too_old_seen = value;
+        else if (key == "updating" && version) { b->from = value; b->interrupted = true; }
+        else if (key == "kept-unit" && clean_path(value)) b->kept_unit = value;
+        else if (key == "kept-program" && clean_path(value)) b->kept_program = value;
         else if (key == "updated" && read_ms(value, &ms)) b->updated_at = ms;
         else if (key == "outcome") {
             for (Outcome o : {Outcome::Applied, Outcome::Back, Outcome::Failed, Outcome::Same}) {
@@ -496,6 +556,8 @@ bool Engine::read(const std::string& text, Note* why) {
         *why = note("book-unended");
         return false;
     }
+    // A harness the table does not know is left out.
+    for (auto it = books.begin(); it != books.end();) it = updater(it->first) == nullptr ? books.erase(it) : std::next(it);
     books_ = std::move(books);
     return true;
 }
@@ -517,6 +579,8 @@ std::vector<Row> Engine::rows(const Policy& policy) const {
             row.state = note("held", {{"version", b.held}});
         } else if (policy.every_ms == 0) {
             row.state = note("off");
+        } else if (b.stranded) {
+            row.state = note("stranded", {{"harness", name}, {"from", b.from}, {"book_program", b.program}});
         } else if (b.interrupted) {
             row.state = note("going-back", {{"from", b.from}});
         } else {
@@ -626,6 +690,23 @@ Result update(const Updater& u, const std::string& program, const std::string& t
         r.why = note("canary-before", {{"harness", u.harness}}).with_why(canary_why);
         return r;
     }
+    // An AI that was not ready before is no reason to go back after (lost()); so with none ready, the check after
+    // could catch nothing, and nothing is installed. Unless each is refused only for a version too old, which the
+    // update is for (Claude 2.1.353 was kept on 2026-12-21 through this gap).
+    if (std::none_of(before.begin(), before.end(), [](const Ready& a) { return a.ready; })) {
+        const bool tooOld = !before.empty() && std::all_of(before.begin(), before.end(), [](const Ready& a) {
+            return says_too_old(a.reason);
+        });
+        if (!tooOld) {
+            r.end = Result::End::Failed;
+            r.why = note("none-ready", {{"harness", u.harness}});
+            if (!before.empty()) {
+                r.why.fields["ai"] = before.front().ai;
+                r.why.fields["reason"] = before.front().reason;
+            }
+            return r;
+        }
+    }
     std::string kept, detail;
     if (!ports.keep(unit, keep_dir + "/" + r.from, base_name(unit), &kept, &detail)) {
         r.end = Result::End::Failed;
@@ -688,13 +769,31 @@ Result update(const Updater& u, const std::string& program, const std::string& t
     return r;
 }
 
-std::string kept_copy(const std::string& from, const std::string& keep_dir, Ports& ports) {
-    if (from.empty()) return {};
-    const std::vector<std::string> here = ports.entries(keep_dir + "/" + from);
-    return here.empty() ? std::string() : keep_dir + "/" + from + "/" + here.front();
+Kept kept_paths(const std::string& program, const std::string& from, const std::string& keep_dir, Ports& ports) {
+    Kept k;
+    if (from.empty()) return k;
+    const std::vector<Link> chain = ports.chain(program);
+    const std::string unit = kept_unit(program, chain);
+    const std::string real = ports.real(program);
+    k.unit = keep_dir + "/" + from + "/" + base_name(unit);
+    if (real == unit) k.program = k.unit;
+    else if (!real.empty() && starts_with(real, unit + "/")) k.program = k.unit + real.substr(unit.size());
+    else k = Kept{};   // the program is not inside what would be kept: nothing to pin to
+    return k;
 }
 
-Result recover(const std::string& program, const std::string& from, const std::string& keep_dir, Ports& ports) {
+std::string pin_for(const Book& b, const std::string& keep_dir, Ports& ports) {
+    if (b.stranded || b.from.empty() || b.kept_program.empty()) return {};
+    const std::string dir = keep_dir + "/" + b.from;
+    if (!kept_under(b.kept_program, dir) || !kept_under(b.kept_unit, dir)) return {};
+    if (!starts_with(b.kept_program, b.kept_unit) ||
+        (b.kept_program.size() > b.kept_unit.size() && b.kept_program[b.kept_unit.size()] != '/'))
+        return {};
+    return ports.exists(b.kept_program) ? b.kept_program : std::string();
+}
+
+Result recover(const std::string& program, const std::string& from, const std::string& kept_unit_path,
+               const std::string& keep_dir, Ports& ports) {
     Result r;
     r.from = from;
     Note why;
@@ -705,7 +804,20 @@ Result recover(const std::string& program, const std::string& from, const std::s
     }
     r.to = now.empty() ? std::string(kNoVersion) : now;
     r.end = Result::End::RolledBack;
-    const std::string kept = kept_copy(from, keep_dir, ports);
+    // The copy the book names, when it is under keep_dir/from and whole; a v1.0.80 book names none: the one whole copy
+    // there (a temporary name is never one).
+    const std::string dir = keep_dir + "/" + from;
+    std::string kept;
+    if (!from.empty() && kept_under(kept_unit_path, dir) && ports.exists(kept_unit_path)) {
+        kept = kept_unit_path;
+    } else if (!from.empty() && kept_unit_path.empty()) {
+        for (const std::string& name : ports.entries(dir)) {
+            if (!name.empty() && name.find('/') == std::string::npos && !ends_with(name, kKeepTemp)) {
+                kept = dir + "/" + name;
+                break;
+            }
+        }
+    }
     if (kept.empty()) {
         r.back_failed = true;
         r.back_why = note("no-copy", {{"version", from}});

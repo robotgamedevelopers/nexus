@@ -61,6 +61,11 @@ def _one(f, inner, back):
         else:
             what = "did not finish within " + g("seconds") + " s"
         return "`" + g("command") + "` " + what + (": " + g("said") if g("said") else "")
+    if k == "none-ready":
+        if not g("ai"):
+            return "no AI on " + g("harness") + " was reported before the update, so nothing was installed"
+        return ("no AI on " + g("harness") + " was ready before the update, so nothing was installed: " + g("ai") +
+                ": " + g("reason"))
     if k == "printed-no-version":
         return "`" + g("program") + " --version` printed no version"
     if k == "check-printed-no-version":
@@ -144,6 +149,13 @@ def _one(f, inner, back):
         return "held on " + g("version") + " after a refusal; update by hand"
     if k == "off":
         return "automatic updates off in the policy"
+    if k == "stranded":
+        said = ("stopped in the middle of an update from " + g("from") + " on " + g("book_program") +
+                "; nothing goes back and no start is pinned to its copy")
+        if g("program"):
+            return ("harness " + g("harness") + " " + said + ", for its sessions now run " + g("program") +
+                    ": check " + g("harness") + " by hand (" + vendor_update_manual(g("harness")) + ")")
+        return said + "; check it by hand"
     if k == "going-back":
         return "going back to " + g("from") + " after a stop in the middle of an update"
     if k == "phase":
@@ -235,6 +247,10 @@ def test_vendor_updates_policy():
         ("grok", {"kind": "failed", "why": "command", "why.command": "/h/bin/grok update", "why.end": "timed-out",
                   "why.seconds": "600"},
          "harness grok: the update failed, nothing changed: `/h/bin/grok update` did not finish within 600 s"),
+        ("claude", {"kind": "failed", "why": "none-ready", "why.harness": "claude", "why.ai": "ai1",
+                    "why.reason": "not signed in"},
+         "harness claude: the update failed, nothing changed: no AI on claude was ready before the update, so " +
+         "nothing was installed: ai1: not signed in"),
         ("muse", {"kind": "look-failed", "why": "printed-no-version", "why.program": "/h/bin/muse"},
          "harness muse: looked: its version could not be read: `/h/bin/muse --version` printed no version"),
     ]
@@ -251,7 +267,16 @@ def test_vendor_updates_policy():
         ({"kind": "going-back", "from": "1.0.92"}, "going back to 1.0.92 after a stop in the middle of an update"),
         ({"kind": "phase", "phase": "waiting", "target": "2.1.333"}, "waiting to install 2.1.333"),
         ({"kind": "phase", "phase": "idle"}, "idle"),
+        ({"kind": "stranded", "harness": "codex", "from": "0.153.4", "book_program": "/h/a/codex"},
+         "stopped in the middle of an update from 0.153.4 on /h/a/codex; nothing goes back and no start is pinned " +
+         "to its copy; check it by hand"),
     ]
+    stranded = {"kind": "stranded", "harness": "codex", "from": "0.153.4", "book_program": "/h/a/codex",
+                "program": "/h/b/codex"}
+    want = ("harness codex stopped in the middle of an update from 0.153.4 on /h/a/codex; nothing goes back and no " +
+            "start is pinned to its copy, for its sessions now run /h/b/codex: check codex by hand (`codex update`)")
+    if vendor_update_text(stranded) != want:
+        fail("stranded: " + vendor_update_text(stranded))
     for note, want in states:
         if vendor_update_text(note) != want:
             fail("vendor_update_text(%s): %s" % (note["kind"], vendor_update_text(note)))

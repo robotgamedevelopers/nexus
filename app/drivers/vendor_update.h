@@ -40,6 +40,8 @@ inline constexpr std::uint64_t kDayMs = 86'400'000;
 inline constexpr int kVersionSeconds = 15;
 inline constexpr int kCheckSeconds = 60;
 inline constexpr int kInstallSeconds = 600;
+// The name a copy being kept has until it is whole (Ports::keep renames it then): never a copy to go back to.
+inline constexpr std::string_view kKeepTemp = ".nexus-keep";
 
 // What a step or the book says, for scripts/policy/vendor_updates.star to put in words: a kind (one of the kinds that
 // file knows) and its fields. A reason inside a note is a note of its own, kept under `why` (see with_why).
@@ -105,6 +107,14 @@ struct Book {
     bool read = false;                  // its version was looked for once since its program was named (not kept)
     std::string from;                   // during a step: the version before it (kept in the book across a stop)
     bool interrupted = false;           // read back in the middle of a step: the next step goes back to `from`
+    // During a step (from its start, kept across a stop): where the copy of `from` is kept (the file or directory the
+    // program's last link names, or the program's own file) and the program file inside that copy, which starts run
+    // while the step runs and after a stop in the middle of it. v2's keys; empty for a v1.0.80 book.
+    std::string kept_unit;
+    std::string kept_program;
+    // Read back mid-step for another program than its sessions now run: nothing goes back and no start is pinned to
+    // the copy (said loudly by use()), until its sessions run the book's program again.
+    bool stranded = false;
     Outcome outcome = Outcome::None;
     Note check_note;                    // what the last check or look said
     Note update_note;                   // the last update, refusal or failure
@@ -167,8 +177,11 @@ public:
     explicit Engine(std::vector<Updater> table = updaters());
 
     const Updater* updater(const std::string& harness) const;
-    // A harness an AI uses and the program its sessions run: a new one gets a book.
-    void use(const std::string& harness, const std::string& program);
+    // A harness an AI uses and the program its sessions run: a new one gets a book. A book read back in the middle of
+    // a step for another program is stranded: the note that says so (empty otherwise, and once a change).
+    Note use(const std::string& harness, const std::string& program);
+    // The step the last next() took has begun: where its copy of the version before is kept (kept_paths()).
+    void begin_step(const std::string& harness, const std::string& kept_unit, const std::string& kept_program);
     // The next step for `harness` at `now`, if one is due; it takes the step in the book (a check or an update is then
     // running until checked() or updated()). `quiet`: no turn open and no background work on any AI of the harness.
     // `requested`: the person asked for a check now (/update).
@@ -188,7 +201,9 @@ public:
 
     // The book as the server keeps it, and its reading. A book read in the middle of a step is marked interrupted. The
     // text is v1.0.80's `harness-updates` file with its keys (a v1 book reads, its English lines skipped), and v2's
-    // own keys after them (v1 skips a key it does not know).
+    // own keys after them (v1 skips a key it does not know). The file is not trusted: a version is taken only when it
+    // is one (version_in(v) == v), a path only when it is absolute with no `.` or `..` part, and a harness only when
+    // the table has it; anything else is left out.
     std::string text() const;
     bool read(const std::string& text, Note* why);
     std::vector<Row> rows(const Policy& policy) const;
@@ -217,24 +232,41 @@ struct Link {
 };
 
 // What the steps do to the machine. `detail` strings are the system's own text (strerror and the like), passed on.
+// Each port is safe to stop at any point (a crash, a stop): what it leaves is either as before or as after.
 struct Ports {
     std::function<Run(const std::vector<std::string>& argv, int seconds)> run;
+    // Each symbolic link met resolving `path`, in order, as realpath meets them (a link in the middle of the path, such
+    // as Codex's `current`, included).
     std::function<std::vector<Link>(const std::string& path)> chain;
+    // realpath; "" when it resolves to nothing.
+    std::function<std::string(const std::string& path)> real;
     std::function<bool(const std::string& path)> exists;
     // `link` made a symbolic link naming `target`, in one rename.
     std::function<bool(const std::string& link, const std::string& target, std::string* detail)> relink;
-    // A copy of `what` (a file or a directory) kept in `dir` as `name`, to go back to; its path in `kept`.
+    // A copy of `what` (a file or a directory) kept in `dir` as `name`, to go back to; its path in `kept`. The copy is
+    // written as `name` + kKeepTemp and renamed to `name` once whole: a stop part way leaves no `name`.
     std::function<bool(const std::string& what, const std::string& dir, const std::string& name, std::string* kept,
                        std::string* detail)> keep;
-    // The kept copy put back at `at`, in one rename.
+    // The kept copy put back at `at`: copied beside `at`, then renamed over it. The kept copy stays (until prune), so a
+    // stop part way back can go back again.
     std::function<bool(const std::string& kept, const std::string& at, std::string* detail)> restore;
     // Every kept copy in `dir` but `name` removed.
     std::function<void(const std::string& dir, const std::string& name)> prune;
     // The names in a directory (none for none or no directory).
     std::function<std::vector<std::string>(const std::string& dir)> entries;
-    // The no-provider check of every AI on `harness`, as their sessions would start now.
+    // The no-provider check of every AI on `harness`, as their sessions would start now on the program as it is
+    // installed: never the copy starts are pinned to while a step runs.
     std::function<bool(const std::string& harness, std::vector<Ready>* ais, Note* why)> canary;
 };
+
+// Where a step on `program` keeps its copy of version `from` in `keep_dir`: the unit (keep_dir/from/<the name of the
+// file or directory the program's last link names, or of the program>) and the program file inside it. Empty when
+// the program does not resolve to a file inside the unit. The step's keep() writes exactly there.
+struct Kept {
+    std::string unit;
+    std::string program;
+};
+Kept kept_paths(const std::string& program, const std::string& from, const std::string& keep_dir, Ports& ports);
 
 // The version `<program> --version` prints; "" with why.
 std::string installed_version(const std::string& program, Ports& ports, Note* why);
@@ -248,10 +280,14 @@ CheckResult check(const Updater& u, const std::string& program, Ports& ports);
 Result update(const Updater& u, const std::string& program, const std::string& target, const std::string& keep_dir,
               const std::set<std::string>& refused, Ports& ports);
 // After a stop in the middle of an update: back to `from` if another version is installed (the version tried was
-// never judged, and the one before was).
-Result recover(const std::string& program, const std::string& from, const std::string& keep_dir, Ports& ports);
-// The file a start runs while the book of a harness read back mid-step waits to go back: the copy kept of `from`, or
-// "" when none was kept (the step stopped before its install, so the program is still `from`).
-std::string kept_copy(const std::string& from, const std::string& keep_dir, Ports& ports);
+// never judged, and the one before was), from the copy the book names (`kept_unit`; for a v1.0.80 book, which names
+// none, the one copy in keep_dir/from that is whole).
+Result recover(const std::string& program, const std::string& from, const std::string& kept_unit,
+               const std::string& keep_dir, Ports& ports);
+// The program file a start of the harness runs while its book is in a step or read back in the middle of one: the
+// copy the book names, when it is under keep_dir/from and whole. "" when there is none: no copy was kept yet, so the
+// program was never changed and runs as it is; or the book is stranded or names a copy elsewhere, and no start may
+// be pinned to it (part 2's server holds starts then).
+std::string pin_for(const Book& b, const std::string& keep_dir, Ports& ports);
 
 } // namespace nexus::app::drivers::vendor_update
