@@ -24,8 +24,8 @@ inline constexpr std::string_view kReadyKind = "ready";
 inline constexpr std::size_t kMaxLineBytes = 1u << 20;
 // The longest line read from a vendor CLI's stdout (the process readers, posix and win32): a tool result or a
 // notification carrying a whole turn's items can be many megabytes. v1 read the same, RPC_LINE_LIMIT
-// (drivers/rpc/nexus_rpc/driver.py:109, the StreamReader limit at :1969). A line that passes it is reported the
-// moment it does (LineReader::take_oversized) and is never held whole; as in v1 (driver.py:432-434) it ends the open
+// (drivers/rpc/nexus_rpc/driver.py:109, the StreamReader limit at :1835). A line that passes it is reported the
+// moment it does (LineReader::take_oversized) and is never held whole; as in v1 (driver.py:383-384) it ends the open
 // turn and stops the driver (DriverSessionManager::handle_oversized_lines).
 inline constexpr std::size_t kMaxVendorLineBytes = 64u << 20;
 // How many of an over-limit line's first bytes are kept for its log line.

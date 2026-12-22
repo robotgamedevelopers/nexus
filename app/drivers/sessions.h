@@ -360,6 +360,9 @@ private:
         // or the bounded grace expires. No outbound work while the handle is closing.
         std::optional<std::uint64_t> closing_since_ms;
         std::uint32_t closing_polls = 0;
+        // Set when the manager stopped this driver for a line over the reader's limit (handle_oversized_lines): no
+        // line it wrote after is applied, as v1 reads nothing after that line. Cleared when the driver is reaped.
+        bool stopped_for_oversized_line = false;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
         // The restart's stop is out and the stopped turn has not ended yet (restart.cpp restart_step); since is the
@@ -399,13 +402,16 @@ private:
     std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
     std::string scrub_text(std::string_view in) const;
     void log_line(std::string_view line) const;
-    // Row 1.15, as v1 (drivers/rpc/nexus_rpc/driver.py:432-434): a stdout line that passed the reader's limit is
-    // logged (the harness, the bytes read of it, its first bytes). With a turn open, and the driver not already
-    // stopping, it ends that turn with v1's sentence (code harness) and stops the driver: terminate(true), and the
-    // exit path in poll_session reaps it and closes the turn as for any driver that dies mid-turn (AppDrivers.tla
-    // CrashOrCutDriver). With no turn open it is only logged.
+    // Row 1.15, as v1 (drivers/rpc/nexus_rpc/driver.py:383-384): a stdout line that passed the reader's limit is
+    // logged (the harness, the bytes read of it, its first bytes). If `turn_at_read`, the turn open when that read
+    // began, is still the open turn and the driver is not already stopping or restarting, it ends that turn with
+    // v1's sentence (code harness) and stops the driver: terminate(true), stopped_for_oversized_line set so no later
+    // line of it is applied, and the exit path in poll_session reaps it and closes the turn as for any driver that
+    // dies mid-turn (AppDrivers.tla CrashOrCutDriver). Otherwise (no turn then, or that turn already ended by a line
+    // of the same read, or the driver already stopping) it is only logged: a turn opened since never pays for it.
     Status handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
-                                  const std::vector<proto::OversizedLine>& over, std::uint64_t now_ms);
+                                  const std::vector<proto::OversizedLine>& over, std::uint64_t turn_at_read,
+                                  std::uint64_t now_ms);
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);

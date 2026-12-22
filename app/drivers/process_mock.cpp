@@ -78,6 +78,7 @@ public:
         });
     }
     void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { reader_.take_oversized(out); }
+    std::size_t stdout_line_limit() const override { return reader_.max_line_bytes(); }
     void close_stdout() { stdout_closed_ = true; }
     void exit_with(int code) {
         if (!exited_) {

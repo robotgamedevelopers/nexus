@@ -53,6 +53,8 @@ public:
     // limit, appended to out oldest first (LineReader::take_oversized). The reader drops the rest of such a line and
     // reads the next; the driver manager decides what the line means (handle_oversized_lines).
     virtual void take_oversized_lines(std::vector<proto::OversizedLine>& out) { (void)out; }
+    // The longest stdout line this handle's reader takes (the limit take_oversized_lines reports against).
+    virtual std::size_t stdout_line_limit() const { return proto::kMaxVendorLineBytes; }
     virtual Status detach_for_handover(HandoverProcessState& out) {
         (void)out;
         return Status::refused("detach_for_handover unsupported on this ProcessHandle");

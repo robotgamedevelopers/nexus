@@ -799,7 +799,8 @@ void test_json_parser_and_protocol() {
     std::vector<std::string> lines;
     CHECK(lr.feed("{\"kind\":", lines).is_ok() && lines.empty());
     CHECK(lr.feed("\"ready\"}\r\n{\"a\":1}\n", lines).is_ok() && lines.size() == 2);
-    // A line past the limit is skipped, not an error: nothing is delivered, and the line after it is.
+    // A line past the limit is recorded, not returned as a reader error (the driver manager decides what it means):
+    // nothing of it is delivered, and the line after it is.
     CHECK(lr.feed(std::string(40, 'z'), lines).is_ok() && lines.empty());
     CHECK(lr.feed("\n{\"b\":2}\n", lines).is_ok() && lines.size() == 1 && lines[0] == "{\"b\":2}");
     CHECK(lr.dropped_oversized_lines() == 1);
@@ -3495,7 +3496,8 @@ void test_zero_alloc_steady_state_line_scanner_and_adversarial() {
     CHECK(g_alloc_count == 0);
 #endif
 
-    // Adversarial oversized frame exceeding max_line_bytes is skipped (not an error) and the buffer is cleared.
+    // Adversarial oversized frame exceeding max_line_bytes is recorded (no reader error; the driver manager decides
+    // what it means), its bytes are not held, and the buffer is cleared.
     proto::LineReader tight(32);
     const std::string too_big(40, 'x');
     CHECK(tight.scan(too_big, [&](std::string_view) { return Status::ok(); }).is_ok());
@@ -6209,7 +6211,7 @@ void test_vendor_line_cap_split_reads_and_skips() {
     std::printf("  PASS test_vendor_line_cap_split_reads_and_skips\n");
 }
 
-// Row 1.15 through the mock process seam (poll_session, the path a real driver takes), as v1 (driver.py:432-434): a
+// Row 1.15 through the mock process seam (poll_session, the path a real driver takes), as v1 (driver.py:383-384): a
 // Claude stdout line that passes 64 MiB, written in 1 MiB pieces with no newline ever, is logged on the poll whose
 // read passes the limit, with the harness, the bytes read of it and its first bytes; the open turn gets v1's
 // sentence and the driver is stopped; the next poll reaps it and closes the turn as for a driver that dies mid-turn
@@ -6322,6 +6324,156 @@ void test_vendor_line_over_cap_ends_turn_and_stops_driver() {
     CHECK(mgr->submit_prompt("s-cap-mock", "turn after the logged line", nullptr, false).is_ok());
     CHECK(mgr->session("s-cap-mock")->open_turn != 0);
     std::printf("  PASS test_vendor_line_over_cap_ends_turn_and_stops_driver\n");
+}
+
+// Row 1.15, the cases around the turn rule, through poll_session with the mock drivers' line limit at 64 bytes:
+//  - B1: an over-limit line, then turn 1's Done, in one read, with a prompt queued. The Done closes turn 1 and the
+//    queue opens turn 2 in the same poll; the over-limit line was written before turn 2's prompt, so it is only
+//    logged: turn 2 stays open, its driver alive, and it gets no failure notice.
+//  - F1: once the manager has stopped a driver for an over-limit line, nothing it wrote after is applied: the text
+//    and the Done already in the pipe when the kill lands are dropped, and the reap closes the turn as failed with
+//    its return owed, as v1 reads nothing after that line.
+//  - No turn open: logged only, the driver goes on.
+//  - The driver already stopping (its stdout closed) or restarting (a /restart waiting for the open turn): logged
+//    only; the stop or restart already under way ends the turn its own way, not with v1's sentence.
+void test_vendor_line_over_cap_turn_rule_edges() {
+    std::printf("  [drivers] test_vendor_line_over_cap_turn_rule_edges\n");
+    const std::string sentence64 = "The harness sent an RPC line longer than the 64 bytes nexus reads.";
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/line-cap-edges", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    host.set_stdout_line_limit(64);
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-line-cap-edges", "/mem/home", mgr).is_ok());
+    std::vector<std::string> log;
+    mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+    auto mock_cfg = [](const char* sid) {
+        SessionConfig c;
+        c.session_id = sid;
+        c.ai_name = "emma";
+        c.harness = Harness::Mock;
+        c.binary = "/bin/mock";
+        return c;
+    };
+    auto done = [](std::uint64_t turn) {
+        proto::Done d;
+        d.turn = turn;
+        d.outcome = proto::Outcome::Ok;
+        return proto::encode_driver_message(d);
+    };
+    auto noticed = [&](const char* sid, const std::string& text) {
+        for (const auto& item : mgr->session(sid)->transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::Notice && item.text.find(text) != std::string::npos)
+                return true;
+        }
+        return false;
+    };
+    std::uint64_t now = 1000;
+
+    // B1.
+    CHECK(mgr->create_or_update_session(mock_cfg("s-b1")).is_ok());
+    CHECK(mgr->submit_prompt("s-b1", "turn 1", nullptr, false).is_ok());
+    CHECK(mgr->submit_prompt("s-b1", "queued behind turn 1", nullptr, false).is_ok());
+    CHECK(mgr->session("s-b1")->open_turn == 1 && mgr->session("s-b1")->queue.size() == 1);
+    const std::size_t spawned_b1 = host.spawned_specs().size();
+    host.enqueue_stdout_bytes_all(std::string(65, 'x') + "\n" + done(1) + "\n");
+    CHECK(mgr->poll_session("s-b1", 0, ++now).is_ok());
+    {
+        const auto* snap = mgr->session("s-b1");
+        CHECK(snap->open_turn == 2);
+        CHECK(snap->queue.empty());
+        CHECK(snap->driver_alive);
+        CHECK(!noticed("s-b1", "nexus reads"));
+        CHECK(snap->last_error_message != sentence64);
+    }
+    CHECK(host.spawned_specs().size() == spawned_b1);
+    CHECK(log.size() == 1);
+    if (log.size() == 1) {
+        CHECK(log[0].find("a mock stdout line passed the 64-byte limit (65 bytes of it read); turn 1, open when it "
+                          "was read, has already ended, so nothing else is done.") != std::string::npos);
+    }
+    CHECK(mgr->poll_session("s-b1", 0, ++now).is_ok());
+    CHECK(mgr->session("s-b1")->open_turn == 2 && mgr->session("s-b1")->driver_alive);
+    host.enqueue_stdout_all(done(2));
+    CHECK(mgr->poll_session("s-b1", 0, ++now).is_ok());
+    CHECK(mgr->session("s-b1")->open_turn == 0);
+
+    // F1.
+    log.clear();
+    CHECK(mgr->create_or_update_session(mock_cfg("s-f1")).is_ok());
+    CHECK(mgr->submit_prompt("s-f1", "turn 1", nullptr, false).is_ok());
+    CHECK(mgr->session("s-f1")->open_turn == 1);
+    host.enqueue_stdout_bytes_all(std::string(65, 'y'));  // passes the limit; no newline yet
+    CHECK(mgr->poll_session("s-f1", 0, ++now).is_ok());
+    CHECK(log.size() == 1);
+    CHECK(noticed("s-f1", sentence64));
+    CHECK(mgr->session("s-f1")->open_turn == 1);  // closed by the reap
+    {
+        proto::Text late;
+        late.turn = 1;
+        late.delta = "written after the long line";
+        host.enqueue_stdout_bytes_all("yyy\n" + proto::encode_driver_message(late) + "\n" + done(1) + "\n");
+    }
+    CHECK(mgr->poll_session("s-f1", 0, ++now).is_ok());
+    {
+        const auto* snap = mgr->session("s-f1");
+        CHECK(snap->open_turn == 0);
+        CHECK(!snap->driver_alive);
+        CHECK(snap->return_owed == 1);
+        CHECK(snap->last_error_code == "driver_turn_failed");
+        CHECK(snap->last_error_message == sentence64);
+        for (const auto& item : snap->transcript) {
+            CHECK(item.text.find("written after the long line") == std::string::npos);
+        }
+    }
+    CHECK(log.size() == 1);
+
+    // No turn open.
+    log.clear();
+    CHECK(mgr->create_or_update_session(mock_cfg("s-idle")).is_ok());
+    CHECK(mgr->start_driver("s-idle").is_ok());
+    host.enqueue_stdout_bytes_all(std::string(100, 'z') + "\n");
+    CHECK(mgr->poll_session("s-idle", 0, ++now).is_ok());
+    CHECK(log.size() == 1);
+    if (log.size() == 1) {
+        CHECK(log[0].find("a mock stdout line passed the 64-byte limit (100 bytes of it read); no turn is open, so "
+                          "nothing else is done.") != std::string::npos);
+    }
+    CHECK(mgr->session("s-idle")->driver_alive);
+    CHECK(mgr->submit_prompt("s-idle", "turn after the logged line", nullptr, false).is_ok());
+    CHECK(mgr->session("s-idle")->open_turn == 1);
+
+    // Already stopping: its stdout closed, the exit not seen yet.
+    log.clear();
+    CHECK(mgr->create_or_update_session(mock_cfg("s-closing")).is_ok());
+    CHECK(mgr->submit_prompt("s-closing", "turn 1", nullptr, false).is_ok());
+    host.close_stdout_all();
+    CHECK(mgr->poll_session("s-closing", 0, ++now).is_ok());
+    host.enqueue_stdout_bytes_all(std::string(70, 'c') + "\n");
+    CHECK(mgr->poll_session("s-closing", 0, ++now).is_ok());
+    CHECK(log.size() == 1);
+    if (log.size() == 1) CHECK(log[0].find("the driver is already stopping") != std::string::npos);
+    CHECK(!noticed("s-closing", "nexus reads"));
+
+    // Restarting: the person's /restart waits for the open turn.
+    log.clear();
+    {
+        SessionConfig rc = mock_cfg("s-restart");
+        rc.ai_name = "ada";  // /restart acts on every session of its AI: this one alone
+        CHECK(mgr->create_or_update_session(rc).is_ok());
+    }
+    CHECK(mgr->submit_prompt("s-restart", "turn 1", nullptr, false).is_ok());
+    CHECK(mgr->session("s-restart")->open_turn == 1);
+    std::string answer;
+    CHECK(mgr->restart_driver("s-restart", true, ++now, &answer).is_ok());
+    CHECK(answer.find("waiting for open turns") != std::string::npos);
+    host.enqueue_stdout_bytes_all(std::string(70, 'r') + "\n");
+    CHECK(mgr->poll_session("s-restart", 0, ++now).is_ok());
+    CHECK(log.size() == 1);
+    if (log.size() == 1) CHECK(log[0].find("the driver is already stopping") != std::string::npos);
+    CHECK(!noticed("s-restart", "nexus reads"));
+    std::printf("  PASS test_vendor_line_over_cap_turn_rule_edges\n");
 }
 
 // Row 1.15 on the real POSIX reader (a functional test: a real /bin/sh child and real pipe reads): a 1.1 MiB line,
@@ -7891,6 +8043,7 @@ int main(int argc, char** argv) {
         test_vendor_line_cap_64mib_reader();
         test_vendor_line_cap_split_reads_and_skips();
         test_vendor_line_over_cap_ends_turn_and_stops_driver();
+        test_vendor_line_over_cap_turn_rule_edges();
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
