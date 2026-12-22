@@ -17,6 +17,20 @@
 (*   "drainfirst3"    Drain reads lent indices 1..2 by position (the       *)
 (*                    drain_end = 3 cap): a plan lent before stdout is     *)
 (*                    eaten, and an output after it is never drained       *)
+(*   "retireafterfail" The terminal job row's commit is refused, yet the   *)
+(*                    exit is applied and the held exit retired (poll,     *)
+(*                    cancel and adopt_swap before row 3.8: JOBS-2/11/13)  *)
+(*   "lineafterfail"  The ended-work line's commit is refused, yet the     *)
+(*                    tracker's memory keeps the line (JOBS-10)            *)
+(*                                                                         *)
+(* Commit failures (row 3.8): every step that commits is, when its commit  *)
+(* succeeds, the commit and then its effects (Track: the store and memory  *)
+(* move together). FailStop is the one failed commit: the store is failed  *)
+(* from then on and no action follows (the engine exits; the next engine   *)
+(* reads the store). At "row" nothing but storeOk changes. At "line" the   *)
+(* job's terminal row committed (with its report owed) and the line's      *)
+(* write was refused: memory shows the job ended, the line is not in       *)
+(* memory or the store, and the held exit may be kept or retired.          *)
 (*                                                                         *)
 (* Channel layout: a walled job lends stdin, stdout, stderr and the wall   *)
 (* plan (the memfd nexus-wall-exec reads with --plan-fd, one open file     *)
@@ -29,7 +43,7 @@ EXTENDS Integers, FiniteSets, Sequences
 CONSTANTS Owners, Capacity, Timers, Keys, Mode, MaxRestarts, MaxNow, MaxJobs
 
 ASSUME Mode \in {"ok", "overcapacity", "stacktimer", "dropendedwork", "autostart", "symlinkescape", "unwalledjob",
-                 "loseonrestart", "drainplan", "drainfirst3"}
+                 "loseonrestart", "drainplan", "drainfirst3", "retireafterfail", "lineafterfail"}
 ASSUME Capacity >= 2 /\ MaxNow >= 1 /\ MaxJobs >= 1
 
 VARIABLES
@@ -60,7 +74,13 @@ VARIABLES
     faultTimerBurst,
     jobChans,         \* the lent channel names, in lend order (<<>> before a spawn)
     planLeft,         \* the wall plan's bytes are still unread in the description the child shares
-    faultPlanDrained  \* the engine read the wall plan (the child then finds EOF: exit 126)
+    faultPlanDrained, \* the engine read the wall plan (the child then finds EOF: exit 126)
+    storeOk,          \* the store has not failed (FailStop sets it FALSE; nothing follows)
+    durEnded,         \* the store's job row is terminal (exited, cancelled or lost)
+    exitRetired,      \* the job's held exit has been retired
+    endedMem          \* ended-work lines owed in the tracker's memory (endedOwed: the store's)
+
+commitVars == <<storeOk, durEnded, exitRetired, endedMem>>
 
 chanVars == <<jobChans, planLeft, faultPlanDrained>>
 
@@ -121,6 +141,10 @@ Init ==
     /\ jobChans = <<>>
     /\ planLeft = FALSE
     /\ faultPlanDrained = FALSE
+    /\ storeOk = TRUE
+    /\ durEnded = FALSE
+    /\ exitRetired = FALSE
+    /\ endedMem = 0
 
 ----------------------------------------------------------------------------
 \* Walled held-process jobs & EndedWork durable notices
@@ -392,7 +416,39 @@ HelperReadsPlan ==
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
                    faultLedgerDropped, faultTimerBurst>>
 
-Next ==
+----------------------------------------------------------------------------
+\* Commits and the failed commit (row 3.8)
+
+\* A step whose commit succeeded: the store and memory move together, and the held exit is retired only with (after)
+\* the terminal row. Conjoined with every step but FailStop.
+Track ==
+    /\ UNCHANGED storeOk
+    /\ durEnded' = (jobState' = "ended")
+    /\ exitRetired' = (jobState' = "ended")
+    /\ endedMem' = endedOwed'
+
+FailStop(at) ==
+    /\ up /\ storeOk
+    /\ storeOk' = FALSE
+    /\ at \in {"row", "line"}
+    /\ (at = "line" => jobState = "running")
+    /\ IF at = "line" /\ Mode # "retireafterfail"
+       THEN /\ durEnded' = TRUE
+            /\ jobState' = "ended"
+            /\ endedMem' = IF Mode = "lineafterfail" THEN endedMem + 1 ELSE endedMem
+            /\ exitRetired' \in BOOLEAN
+       ELSE IF Mode = "retireafterfail" /\ jobState = "running"
+       THEN /\ jobState' = "ended"
+            /\ exitRetired' = TRUE
+            /\ UNCHANGED <<durEnded, endedMem>>
+       ELSE UNCHANGED <<jobState, durEnded, exitRetired, endedMem>>
+    /\ UNCHANGED <<up, restarts, now, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
+                   faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
+                   faultLedgerDropped, faultTimerBurst>>
+    /\ UNCHANGED chanVars
+
+StepNext ==
     \/ BeginSpawn(TRUE) \/ BeginSpawn(FALSE) \/ FinishSpawn \/ SpawnJob(TRUE) \/ SpawnJob(FALSE) \/ JobExit \/ RetireJob \/ AutoRestartEnded
     \/ NoticeWrite \/ NoticePipe \/ NoticeConfirm
     \/ EngineStopCrash \/ EngineStart
@@ -403,7 +459,11 @@ Next ==
     \/ \E i \in 1..5 : EngineDrain(i)
     \/ HelperReadsPlan
 
-Spec == Init /\ [][Next]_vars
+Next ==
+    \/ \E at \in {"row", "line"} : FailStop(at)
+    \/ storeOk /\ StepNext /\ Track
+
+Spec == Init /\ [][Next]_<<vars, commitVars>>
 
 ----------------------------------------------------------------------------
 \* Safety invariants
@@ -419,6 +479,7 @@ TypeOK ==
     /\ auditKinds \subseteq {"job", "timer", "reserve", "own", "hk", "restart"}
     /\ jobChans \in WalledLayouts \cup {UnwalledLayout, <<>>}
     /\ planLeft \in BOOLEAN /\ faultPlanDrained \in BOOLEAN
+    /\ storeOk \in BOOLEAN /\ durEnded \in BOOLEAN /\ exitRetired \in BOOLEAN /\ endedMem \in 0..(MaxJobs + 1)
 
 ReserveWithinCapacity == SumOver(resHeld, Owners) <= Capacity
 ReserveExclusiveAlone == \A o \in Owners : resExcl[o] => \A p \in Owners \ {o} : resHeld[p] = 0
@@ -439,4 +500,10 @@ CommittedJobSurvivesRestart == (jobCommitted /\ up) => jobState # "none"
 PlanNeverDrained == ~faultPlanDrained
 \* Every stdout and stderr the job lends is drained, wherever it sits in the layout.
 OutputsAllDrained == \A i \in 1..Len(jobChans) : jobChans[i] \in Outputs => i \in DrainIdx(jobChans)
+\* Row 3.8: the held exit is retired only once the store's job row is terminal (it carries the exit code).
+ExitHeldUntilStored == exitRetired => durEnded
+\* Memory shows a job ended only when the store does.
+EndedIsStored == jobState = "ended" => durEnded
+\* The tracker's memory holds no ended-work line its store lacks.
+LinesAreStored == endedMem = endedOwed
 =============================================================================
