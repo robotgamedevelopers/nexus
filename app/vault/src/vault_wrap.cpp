@@ -358,18 +358,21 @@ Status write_wrap_marker(const std::string& vault_root, const WrapMarker& marker
 // ---------------------------------------------------------------------------------------------------------------
 // VaultStore's open pass and its seat key files (models/VaultWrap.tla names each step)
 
-std::vector<std::string> VaultStore::seat_key_files() const {
+Status VaultStore::seat_key_files(std::vector<std::string>& seats) const {
     namespace fs_std = std::filesystem;
+    seats.clear();
+    const std::string dir = root_dir_ + "/keys";
     std::error_code ec;
-    std::vector<std::string> seats;
-    for (const auto& entry : fs_std::directory_iterator(root_dir_ + "/keys", ec)) {
-        const fs_std::path p = entry.path();
+    if (!fs_std::exists(fs_std::symlink_status(dir, ec))) return Status::success();
+    for (fs_std::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs_std::path p = it->path();
         if (p.extension() != ".nxkey") continue;
         const std::string seat = p.stem().string();
         if (is_valid_seat_name(seat)) seats.push_back(seat);
     }
+    if (ec) return Status::fail(ErrorCode::io_error, "cannot list " + dir + ": " + ec.message());
     std::sort(seats.begin(), seats.end());
-    return seats;
+    return Status::success();
 }
 
 Status VaultStore::open_wrap() {
@@ -382,7 +385,9 @@ Status VaultStore::open_wrap() {
     if (marker.state != WrapMarker::State::active) {
         // Refuse: wrapped seat keys with no active marker means the marker was lost (a partial restore, a deleted
         // file). A new id and key would leave those seat keys under a key the vault no longer names.
-        for (const std::string& seat : seat_key_files()) {
+        std::vector<std::string> seats;
+        if (Status ls = seat_key_files(seats); !ls.ok()) return ls;
+        for (const std::string& seat : seats) {
             SecretBytes raw;
             if (!fs::secure_read_file(key_file_path(seat), 16384, raw, true).ok() || !is_wrapped_seat_key(raw)) continue;
             return Status::fail(ErrorCode::tampered_or_corrupt,
@@ -452,7 +457,9 @@ Status VaultStore::open_wrap() {
     wrap_id_ = marker.id;
 
     // WrapOne, for each seat key still in plaintext: the migration of a vault made before keys were wrapped.
-    for (const std::string& seat : seat_key_files()) {
+    std::vector<std::string> seats;
+    if (Status ls = seat_key_files(seats); !ls.ok()) return ls;
+    for (const std::string& seat : seats) {
         const std::string path = key_file_path(seat);
         SecretBytes raw;
         if (Status rs = fs::secure_read_file(path, 16384, raw, true); !rs.ok()) {
