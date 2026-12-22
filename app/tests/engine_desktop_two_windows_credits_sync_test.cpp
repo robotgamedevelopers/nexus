@@ -340,8 +340,9 @@ void run_two_windows_credits_sync_test(const char* repo_root) {
 
         host.enqueue_stdout(
             "alpha",
-            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":)") +
+            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":)") +
                 std::to_string(kResetSec) + R"(,"message":"Usage limit reached until reset"}})");
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"error_during_execution","is_error":true})");
         test::require(pump_until([&] {
                           const auto* drv = server.drivers().session(alpha_sid);
                           const auto* sa = win_a.session_status(alpha_id);

@@ -382,10 +382,12 @@ void run_two_windows_shared_account_credits_test(const char* repo_root) {
 
         // Inject rate_limit_event (status=rejected, resetsAt=now+300) on alpha and beta.
         const std::string rate_limit_json =
-            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":)") +
+            std::string(R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":)") +
             std::to_string(kResetSec) + R"(,"message":"acct-shared usage limit reached"}})";
         host.enqueue_stdout("alpha", rate_limit_json);
+        host.enqueue_stdout("alpha", R"({"type":"result","subtype":"error_during_execution","is_error":true})");
         host.enqueue_stdout("beta", rate_limit_json);
+        host.enqueue_stdout("beta", R"({"type":"result","subtype":"error_during_execution","is_error":true})");
 
         test::require(pump_until([&] {
                           const auto* adrv = server.drivers().session(alpha_sid);

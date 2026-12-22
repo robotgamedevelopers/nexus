@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <utility>
 
 #if !defined(_WIN32)
 #include <dirent.h>
@@ -2461,14 +2462,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
         if (type == "rate_limit_event") {
-            if (const JsonValue* info = doc.get("rate_limit_info")) {
-                if (info->get_str("status").value_or("") == "rejected") {
-                    proto::Error err;
-                    err.code = proto::ErrorCode::UsageLimit;
-                    err.turn = active_turn;
-                    err.cause = info->get_str("message").value_or("Out of credits");
-                    err.resets_at = info->get_u64("resetsAt");
-                    events_out.push_back(std::move(err));
+            // Only a turn's failure takes this observation (v1 driver.ts:2271-2283): the window says which limit it
+            // is (Fable's own week a model limit, the five-hour or the week a usage limit, any other a rate limit)
+            // and when it resets. A turn that ends well after it had no limit at all.
+            const JsonValue* info = doc.get("rate_limit_info");
+            if (info && active_turn && info->get_str("status").value_or("") == "rejected") {
+                const std::string window = info->get_str("rateLimitType").value_or("");
+                if (!window.empty()) {
+                    ClaudeRejected r;
+                    r.turn = active_turn;
+                    r.code = window == "seven_day_fable" ? proto::ErrorCode::ModelLimit
+                             : (window == "five_hour" || window == "seven_day") ? proto::ErrorCode::UsageLimit
+                                                                                : proto::ErrorCode::RateLimit;
+                    if (const auto at = info->get_u64("resetsAt"); at && *at > 0 && *at <= proto::kMaxInteger)
+                        r.resets_at = at;
+                    claude_rejected_ = r;
                 }
             }
             return Status::ok();
@@ -2554,6 +2562,19 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             done.turn = active_turn;
             const bool is_err = doc.get_bool("is_error").value_or(false);
             done.outcome = is_err ? proto::Outcome::Error : proto::Outcome::Ok;
+            // The turn failed after Claude rejected a window of it: that is the turn's limit (v1 driver.ts:2508-2529),
+            // with the window's reset time for a usage or a rate limit.
+            if (const auto rejected = std::exchange(claude_rejected_, std::nullopt);
+                rejected && is_err && rejected->turn == active_turn) {
+                proto::Error err;
+                err.turn = active_turn;
+                err.code = rejected->code;
+                err.cause = rejected->code == proto::ErrorCode::ModelLimit   ? "Claude reported its model's limit"
+                            : rejected->code == proto::ErrorCode::UsageLimit ? "Claude reported a usage limit"
+                                                                             : "Claude reported a rate limit";
+                if (rejected->code != proto::ErrorCode::ModelLimit) err.resets_at = rejected->resets_at;
+                events_out.push_back(std::move(err));
+            }
             done.session_cost_usd = doc.get_double("total_cost_usd");
             if (const JsonValue* u = doc.get("usage")) {
                 proto::Usage pu;

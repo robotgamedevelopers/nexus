@@ -1032,15 +1032,32 @@ void test_harness_adapters_and_catalog_sweep() {
         1, evs).is_ok());
     CHECK(claude.active_child_count() == 1);
     CHECK(claude.active_child_labels()[0] == "Run audit");
+    // A rejected window is only noted: the turn that then ends well had no limit (v1 drivers/claude/src/driver.ts:
+    // 2271-2283, "Only turn failures consume this observation").
     CHECK(claude.feed_vendor_line(
-        R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h limit","resetsAt":1900000000}})",
+        R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","message":"5h limit","resetsAt":1900000000}})",
         1, evs).is_ok());
-    CHECK(std::get<proto::Error>(evs[0]).code == proto::ErrorCode::UsageLimit);
-    CHECK(std::get<proto::Error>(evs[0]).resets_at == 1900000000ULL);
+    CHECK(evs.empty());
     CHECK(claude.feed_vendor_line(
         R"({"type":"result","is_error":false,"total_cost_usd":0.42,"usage":{"input_tokens":15400,"output_tokens":310},"context_used":40000,"context_window":200000})",
         1, evs).is_ok());
+    CHECK(evs.size() == 1);
     CHECK(std::get<proto::Done>(evs[0]).session_cost_usd.value_or(0.0) > 0.41);
+    // The turn that fails after it has that window's limit, with its reset time (v1 driver.ts:2508-2529).
+    {
+        HarnessAdapter failing(Harness::Claude);
+        std::vector<proto::DriverMessage> fev;
+        CHECK(failing.feed_vendor_line(
+            R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1900000000}})",
+            2, fev).is_ok());
+        CHECK(fev.empty());
+        CHECK(failing.feed_vendor_line(R"({"type":"result","subtype":"error_during_execution","is_error":true})", 2, fev)
+                  .is_ok());
+        CHECK(!fev.empty() && std::holds_alternative<proto::Error>(fev[0]));
+        CHECK(std::get<proto::Error>(fev[0]).code == proto::ErrorCode::UsageLimit);
+        CHECK(std::get<proto::Error>(fev[0]).resets_at == 1900000000ULL);
+        CHECK(std::get<proto::Error>(fev[0]).turn == 2ULL);
+    }
 
     // 2. Grok permission refusal + background subagent Wake.
     JsonValue g_params, g_outcome;

@@ -257,6 +257,14 @@ private:
     // The latest reset time of the windows used up in Codex's last rate-limit snapshot (v1 drivers/rpc/nexus_rpc/
     // backends.py:698-711 codex_quota): what a usage limit then says of when the credits come back.
     std::optional<std::uint64_t> codex_used_resets_at_;
+    // A window Claude rejected in the open turn (v1 drivers/claude/src/driver.ts:2263-2286): a limit only if the turn
+    // then fails, which it then names (2508-2529); a turn that ends well after it had none.
+    struct ClaudeRejected {
+        std::uint64_t turn = 0;
+        proto::ErrorCode code = proto::ErrorCode::UsageLimit;
+        std::optional<std::uint64_t> resets_at;
+    };
+    std::optional<ClaudeRejected> claude_rejected_;
     std::map<std::string, std::string> codex_text_;
     bool in_text_block_ = false;
     bool turn_active_ = false;
