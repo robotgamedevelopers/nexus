@@ -7,7 +7,12 @@ Usage: python3 -I generate_v1.py <main checkout>/drivers/rpc <out>/cases.json
 Synthetic data only (invented task ids, labels, prompts, paths). No process, socket or network: the workers are
 scripted (Scripted below, as the v1 tests' injected executors), the clock is a fake one, and the ledger is written in a
 temporary home that is removed at the end.
-"""
+
+
+A full run of this script still stamps the header commit 01058c7a5 (v1.0.73) and still emits MAX_BATCH_TASKS.
+The checked-in cases.json also holds a later re-record at ce84b33be (v1.0.80): the tool object and the 257-task
+steps of invalid-and-malformed-calls. Each of those objects, and every case that still matches 01058c7a5, has its
+own commit field. Do not regenerate cases.json with this script over that re-record."""
 
 import asyncio
 import json

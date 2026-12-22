@@ -7,4 +7,6 @@ if(TARGET nexus_app_drivers)
     add_test(NAME v1_parity_row18 COMMAND v1_parity_row18_test
              ${CMAKE_SOURCE_DIR}/tests/fixtures/v1-parity/row-18)
     set_tests_properties(v1_parity_row18 PROPERTIES LABELS "v1_parity;v1-parity-expected-fail" TIMEOUT 60)
+else()
+    message(FATAL_ERROR "v1-parity row-18: nexus_app_drivers is required")
 endif()

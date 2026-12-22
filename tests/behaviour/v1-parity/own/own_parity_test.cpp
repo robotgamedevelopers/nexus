@@ -351,6 +351,7 @@ void run_notice(const JsonValue& n) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_OWN_FIXTURE;
     std::ifstream in(path, std::ios::binary);
@@ -371,5 +372,6 @@ int main(int argc, char** argv) {
     if (const JsonValue* notices = doc.find("notices"))
         for (const auto& n : notices->array_val) run_notice(n);
     std::printf("v1 parity own: %d passed, %d failed\n", g_passed, g_failed);
+    parity_line("v1_parity_own", g_passed, g_failed);
     return g_failed > 125 ? 125 : g_failed;
 }

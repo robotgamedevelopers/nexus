@@ -1,8 +1,10 @@
 # v1-parity on pull requests against v2.
-# Each suite sets v1-parity-expected-fail in its own CMakeLists.txt. There is no name list here.
-# -L is a regex, so the gate anchors both labels. An unanchored v1-parity would also match
-# v1-parity-expected-fail.
-# The inverse step fails when a marked test passes, naming the CMakeLists.txt that still carries the label.
+# Each suite sets v1-parity-expected-fail in its own CMakeLists.txt. The inventory is
+# tests/behaviour/v1-parity/expected-fail.tsv (suite, checks that pass, why it is marked, the roadmap row).
+# -L is a regex, so the gate anchors v1-parity. An unanchored v1-parity would also match
+# v1-parity-expected-fail and v1-parity-not-run.
+# v1_parity_ui and v1_parity_row67 carry v1-parity-not-run. They are not a pass and not an expected failure.
+# The inverse step fails a marked test that is Not Run, exits 2, passes outright, or passes a different count than the TSV.
 
 name: v2-parity
 
@@ -58,44 +60,55 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^v1-parity$' -LE '^v1-parity-expected-fail$' \
+          # Anchored label, then both excludes. ctest matches each label on its own.
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
+            -LE '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' \
             -j "$TEST_JOBS" --output-on-failure
-      - name: Marked v1-parity tests must still fail
+      - name: Marked v1-parity tests must still fail at the recorded count
+        id: inverse
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -uo pipefail
-          failed_log="$NEXUS_BUILD/Testing/Temporary/LastTestsFailed.log"
-          rm -f "$failed_log"
+          parity_dir="$NEXUS_BUILD/parity-lines"
+          rm -rf "$parity_dir"
+          mkdir -p "$parity_dir"
+          export NEXUS_PARITY_DIR="$parity_dir"
+          junit="$NEXUS_BUILD/parity-inverse-junit.xml"
+          names="$NEXUS_BUILD/parity-inverse-names.txt"
+          # ctest's own non-zero exit is the marked failures. Not Run, exit 2, and the pass floor are checked next.
           set +e
-          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' --output-on-failure -j "$TEST_JOBS"
+          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' \
+            --output-on-failure --output-junit "$junit" \
+            --test-output-size-passed 1048576 --test-output-size-failed 1048576 \
+            -j "$TEST_JOBS"
           set -e
-          mapfile -t selected < <(ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -N \
-            | sed -n 's/^ *Test *#[0-9]*: //p')
-          declare -A failed=()
-          if [ -f "$failed_log" ]; then
-            while IFS= read -r line || [ -n "$line" ]; do
-              name="${line#*:}"
-              [ -n "$name" ] && failed["$name"]=1
-            done < "$failed_log"
-          fi
-          rc=0
-          for name in "${selected[@]+"${selected[@]}"}"; do
-            [ -n "$name" ] || continue
-            if [ -z "${failed[$name]:-}" ]; then
-              file=$(grep -RIl --include=CMakeLists.txt -F "NAME ${name}" tests/behaviour/v1-parity | head -1 || true)
-              where="tests/behaviour/v1-parity/${name}/CMakeLists.txt"
-              if [ -n "$file" ]; then
-                rel="${file#tests/behaviour/v1-parity/}"
-                rel="${rel%/CMakeLists.txt}"
-                if [ -z "$rel" ]; then
-                  where="tests/behaviour/v1-parity/CMakeLists.txt"
-                else
-                  where="tests/behaviour/v1-parity/${rel}/CMakeLists.txt"
-                fi
-              fi
-              echo "::error::${name} now passes: remove v1-parity-expected-fail in ${where}"
-              rc=1
-            fi
-          done
-          exit "$rc"
+          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' -N \
+            | sed -n 's/^ *Test *#[0-9]*: //p' > "$names"
+          python3 tests/behaviour/v1-parity/inverse_step.py \
+            --names "$names" \
+            --tsv tests/behaviour/v1-parity/expected-fail.tsv \
+            --junit "$junit" \
+            --build "$NEXUS_BUILD" \
+            --parity-dir "$parity_dir"
+      - name: Job summary
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## v2-parity"
+            echo
+            echo "Gate (\`-L '^v1-parity$' -LE '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$'\`):"
+            echo
+            ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
+              -LE '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' -N \
+              | sed -n 's/^ *Test *#[0-9]*: /- /p'
+            echo
+            echo "\`v1parity_row41_fixture_self_check\` checks only the fixture."
+            echo "\`v1_parity_row51_v1\` and \`v1_parity_row65_v1\` run v1's code."
+            echo "\`timers_current_v1\` and \`v1_parity_timers\` are the same binary \`v1_parity_timers_test\` on the same fixture (\`--current-v1\`)."
+            echo "\`v1_parity_child_batch\` is marked expected-fail. The effort field v1.0.80 put on each task is a real failure, not an override. maxItems stays an override."
+            echo "\`v1_parity_ui\` is \`v1-parity-not-run\`. Its binary stays out of \`v1_parity_tests\` because a cold starlark staticlib does not finish inside this job's 2 minutes. It runs in a job that does not build starlark inside those 2 minutes, or in this job once that build is kept warm. Before this exclusion it ran, 54 of 60."
+            echo "\`v1_parity_row67\` is \`v1-parity-not-run\`. This job has no Prax clone, so the pin check is a CMake error and can never pass here."
+          } >> "$GITHUB_STEP_SUMMARY"

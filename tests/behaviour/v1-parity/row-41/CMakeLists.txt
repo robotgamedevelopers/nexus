@@ -12,4 +12,6 @@ if(Python3_FOUND)
   add_test(NAME v1parity_row41_fixture_self_check
            COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/check_fixture.py
                    ${CMAKE_SOURCE_DIR}/tests/fixtures/v1-parity/row-41/cases.tsv)
+else()
+  message(FATAL_ERROR "v1-parity row-41: Python 3 is required for v1parity_row41_fixture_self_check")
 endif()

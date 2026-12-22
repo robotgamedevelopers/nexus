@@ -300,6 +300,7 @@ void check_purchase(const Fixture& fx, const std::string& command) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main() {
     Fixture fx;
     if (!load(fx)) {
@@ -310,5 +311,6 @@ int main() {
     for (const auto& cmd : fx.purchase_commands) check_purchase(fx, cmd);
     const std::size_t total = fx.usage.size() + fx.purchase_commands.size();
     std::printf("v1 parity /usage: %d of %zu cases pass, %d failed checks\n", g_passes, total, g_failures);
+    parity_line("behaviour_v1_parity_usage", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -8,10 +8,10 @@
 // so there is no MCP path to this feature to drive. Sizes are the durable bus bytes in A9's store (MemoryStoreBackend,
 // the keyed records A2 holds: meta plus each message, wake and board record). No real time, sockets or network.
 //
-// Expected on v2 at e7a726da4: FAIL. Delivered messages and delivered wakes keep their full record, body and prompt
-// included (app/bus/bus.cpp:1355-1360), so every growth-max with deliveries in it is exceeded; the refusal wording at
-// the 50-per-author bounds differs from v1's. Exit 0 only when every expectation holds. Run on amd-2 (one build,
-// 2026-12-15): M3 PASS; M1 M2 W1 W2 B1 FAIL (M1 grew 4 783 138 bytes for 1000 messages against a 256 000 bound).
+// W1 was re-recorded from 984a1acd4 ("Remove three invented count limits on AI work"): the 51st timed
+// message is accepted, the same basis as the timers fixture. Tag v1.0.80 is 6f6b54693 and still refuses that wake
+// (kMaxOpenPerAuthor = 50, src/sync/notes.cpp:284). This suite has no generator. M1 and M2 stay the honest failures:
+// delivered records keep their body (app/bus/bus.cpp:1355-1360). B1 still asserts the board bound.
 //
 // Usage: bus_blob_parity_test [cases.txt]   (default: the path compiled in as BUS_BLOB_CASES)
 
@@ -349,6 +349,7 @@ void Run::op(const std::string& line, int line_no) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : BUS_BLOB_CASES;
     std::ifstream in(path);
@@ -385,5 +386,6 @@ int main(int argc, char** argv) {
     }
     std::printf("bus-blob v1 parity: %zu cases, %d checks, %d failed\n", run.case_order.size(), run.checks, run.failed);
     for (const auto& id : run.case_order) std::printf("  %s %s\n", run.case_ok[id] ? "PASS" : "FAIL", id.c_str());
+    parity_line("v1_parity_bus_blob", run.checks - run.failed, run.failed);
     return run.failed == 0 ? 0 : 1;
 }

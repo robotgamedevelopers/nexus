@@ -227,6 +227,7 @@ void check_tools_list(const JsonValue& want_tools, const fs::path& fixture) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const fs::path fixture = argc > 1 ? fs::path(argv[1]) : fs::path(NEXUS_V1_PARITY_REGISTRY_DIR);
     JsonValue doc;
@@ -333,5 +334,7 @@ int main(int argc, char** argv) {
         fs::remove_all(w.base, ec);
     }
     std::printf("v1_parity_registry: %d cases, %d named differences, %d failed\n", n, differ_n, g_failed_cases);
-    return check::finish("v1_parity_registry_test");
+    const int parity_rc = check::finish("v1_parity_registry_test");
+    parity_line("v1_parity_registry", check::passes(), check::failures());
+    return parity_rc;
 }

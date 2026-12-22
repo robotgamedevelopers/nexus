@@ -454,6 +454,7 @@ void run_scenario(const JsonValue& sc, const std::vector<std::string>& ais, std:
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     current_v1 = argc > 1 && std::string(argv[1]) == "--current-v1";
     const int file_arg = current_v1 ? 2 : 1;
@@ -480,5 +481,6 @@ int main(int argc, char** argv) {
     if (const JsonValue* scs = doc.find("scenarios"))
         for (const auto& sc : scs->array_val) run_scenario(sc, ais, *start_ms);
     std::printf("v1 parity, timers: %d of %d checks passed\n", g_checks - g_failed, g_checks);
+    parity_line(current_v1 ? "timers_current_v1" : "v1_parity_timers", g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

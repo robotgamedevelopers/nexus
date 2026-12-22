@@ -15,4 +15,6 @@ if(TARGET nexus_game_views)
     add_test(NAME v1_parity_row33_sessions_in_a_tab
              COMMAND $<TARGET_FILE:v1_parity_row33_test> --root "${row33_root}")
     set_tests_properties(v1_parity_row33_sessions_in_a_tab PROPERTIES TIMEOUT 60 LABELS "v1-parity;v1-parity-expected-fail")
+else()
+    message(FATAL_ERROR "v1-parity row-33: nexus_game_views is required")
 endif()

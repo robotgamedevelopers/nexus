@@ -4,8 +4,9 @@
 # on purpose until the matching v1 feature is ported to v2, so per-commit CI never builds them. Run them with
 #   cmake -S . -B build -DNEXUS_V1_PARITY_TESTS=ON && cmake --build build && ctest --test-dir build -L v1-parity
 #
-# Each directory is added only if it exists and every library target it links exists in this configuration;
-# otherwise it is skipped with a status line naming the missing target. Every test a directory registers gets the
+# Each directory must exist and every library target it links must exist in this configuration.
+# A missing directory or target is a configure error: a suite that silently drops out of both the gate
+# and the inverse step would leave that gap untested. Every test a directory registers gets the
 # v1-parity label, whatever labels its own CMakeLists.txt gives it.
 
 set(NEXUS_V1_PARITY_ROOT "${CMAKE_SOURCE_DIR}")
@@ -15,7 +16,7 @@ set(NEXUS_V1_PARITY_SKIPPED "")
 function(nexus_v1_parity_dir id)
     set(dir "${CMAKE_CURRENT_SOURCE_DIR}/${id}")
     if(NOT EXISTS "${dir}/CMakeLists.txt")
-        return()
+        message(FATAL_ERROR "v1-parity: ${id} has no CMakeLists.txt")
     endif()
     set(missing "")
     foreach(target IN LISTS ARGN)
@@ -24,9 +25,7 @@ function(nexus_v1_parity_dir id)
         endif()
     endforeach()
     if(missing)
-        message(STATUS "v1-parity: ${id} skipped, missing target(s): ${missing}")
-        set(NEXUS_V1_PARITY_SKIPPED "${NEXUS_V1_PARITY_SKIPPED};${id}" PARENT_SCOPE)
-        return()
+        message(FATAL_ERROR "v1-parity: ${id} missing target(s): ${missing}")
     endif()
     add_subdirectory("${dir}" "${CMAKE_CURRENT_BINARY_DIR}/${id}")
     get_property(tests DIRECTORY "${dir}" PROPERTY TESTS)
@@ -134,7 +133,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cairn/test_cairn_v1_parity.py" AND TARGET
                      --nova-bin-dir "${CMAKE_CURRENT_SOURCE_DIR}/cairn")
     set_tests_properties(v1_parity_cairn PROPERTIES LABELS "behaviour;v1-parity;v1-parity-expected-fail" TIMEOUT 300)
 else()
-    message(STATUS "v1-parity: cairn skipped (needs nexus_broker_host and Python 3)")
+    message(FATAL_ERROR "v1-parity: cairn needs nexus_broker_host and Python 3")
 endif()
 
 # The parity job builds this target, not the whole tree, so it stays inside its time cap.
@@ -149,10 +148,11 @@ foreach(id IN LISTS NEXUS_V1_PARITY_ADDED)
             continue()
         endif()
         get_target_property(_v1p_type ${_v1p_t} TYPE)
-        # v1_parity_ui_test links nexus_app_starlark. A cold release staticlib took 71s
-        # (amd-3) and ui_kit was still compiling when the 2-minute job was cancelled.
-        # The test stays registered and marked. A missing binary is Not Run, so
-        # LastTestsFailed still holds the mark for the inverse.
+        # v1_parity_ui_test links nexus_app_starlark. A cold release staticlib does not
+        # finish inside this job's 2 minutes, so the binary stays out of v1_parity_tests.
+        # The test is labelled v1-parity-not-run: the gate and the inverse both leave it
+        # out. It runs in a job that does not build starlark inside those 2 minutes, or
+        # in this job once that build is kept warm. Before this exclusion it ran, 54 of 60.
         if(_v1p_type STREQUAL "EXECUTABLE" AND NOT _v1p_t STREQUAL "v1_parity_ui_test")
             add_dependencies(v1_parity_tests ${_v1p_t})
         endif()

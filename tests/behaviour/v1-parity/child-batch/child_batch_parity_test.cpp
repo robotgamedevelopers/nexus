@@ -349,6 +349,7 @@ void check_scenarios(const JsonValue& fixture) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string path = argc > 1 ? argv[1] : NEXUS_V1_PARITY_CHILD_BATCH_CASES;
     std::ifstream in(path, std::ios::binary);
@@ -401,5 +402,6 @@ int main(int argc, char** argv) {
     }
     std::cout << "v1-parity child-batch: " << g_outcomes.size() << " cases, " << named
               << " named differences, " << failed << " failed\n";
+    parity_line("v1_parity_child_batch", static_cast<long long>(g_outcomes.size()) - failed, failed);
     return failed == 0 ? 0 : 1;
 }

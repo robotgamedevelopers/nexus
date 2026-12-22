@@ -6,6 +6,5 @@ does not spawn one from ~/.local/bin. It is not v1's helper.
 """
 import sys
 
-sys.stderr.write("nova-cairn stub: v1-parity does not use ~/.local/bin
-")
+sys.stderr.write("nova-cairn stub: v1-parity does not use ~/.local/bin\n")
 sys.exit(1)

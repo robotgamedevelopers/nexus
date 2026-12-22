@@ -4,8 +4,7 @@
 # Expected to fail on v2 until nexus_source is ported (label v1-parity, so per-commit CI can leave it out with
 # -LE v1-parity until then).
 if(NOT TARGET nexus_app_broker)
-    message(STATUS "v1-parity source: nexus_app_broker not built here; skipped")
-    return()
+    message(FATAL_ERROR "v1-parity source: nexus_app_broker is required")
 endif()
 
 if(MSVC)
