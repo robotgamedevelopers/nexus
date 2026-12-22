@@ -263,7 +263,14 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
     target_compile_options(app_duty_bus_test PRIVATE ${test_warnings})
     add_test(NAME app_duty_bus_test COMMAND app_duty_bus_test)
     set_tests_properties(app_duty_bus_test PROPERTIES LABELS unit TIMEOUT 60)
-    add_dependencies(app_test_suite app_broker_timer_test app_duty_bus_test)
+    add_executable(app_broker_bus_tools_test broker_bus_tools_test.cpp)
+    target_compile_definitions(app_broker_bus_tools_test PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_bus_tools_test PRIVATE nexus_app_broker nexus_app_bus)
+    target_include_directories(app_broker_bus_tools_test PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_bus_tools_test PRIVATE ${test_warnings})
+    add_test(NAME app_broker_bus_tools_test COMMAND app_broker_bus_tools_test)
+    set_tests_properties(app_broker_bus_tools_test PROPERTIES LABELS unit TIMEOUT 60)
+    add_dependencies(app_test_suite app_broker_timer_test app_duty_bus_test app_broker_bus_tools_test)
 
 endif()
 

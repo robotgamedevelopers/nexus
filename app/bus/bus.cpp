@@ -1103,6 +1103,14 @@ std::string BusEngine::who(std::string_view name,
             });
             out += "\n" + ai.name + "\tgoal\t" +
                    (f == friends.end() || f->goal.empty() ? "none" : clean_field(f->goal));
+            const auto said = said_.find(ai_key);
+            if (said != said_.end() && (!said->second.text.empty() || !said->second.taking.empty())) {
+                const std::string words = said->second.text.empty() ? "nothing" : clean_field(said->second.text);
+                const std::string taking = said->second.taking.empty()
+                                               ? "not said if taking new work"
+                                               : said->second.taking + " for new work";
+                out += "\n" + ai.name + "\tsays\t" + words + "\t" + taking;
+            }
         }
         for (const auto& ep : ai.outside_endpoints) {
             out += "\noutside\t" + ep + "\tof=" + ai.name;
@@ -1331,6 +1339,62 @@ bool BusEngine::stopped(std::string_view ai_name) const {
     // A store that cannot be read answers stopped: never open a turn on a guess (fail closed).
     if (const Status ls = load_checked_unlocked(st); !ls.ok) return true;
     return st.stopped.count(ascii_lower(ai_name)) != 0;
+}
+
+void BusEngine::set_said(std::string ai_name, SaidStatus said) {
+    std::lock_guard<std::mutex> lock(mu_);
+    said_[ascii_lower(ai_name)] = std::move(said);
+}
+
+BusEngine::SaidStatus BusEngine::said_status(std::string_view ai_name) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = said_.find(ascii_lower(ai_name));
+    return it == said_.end() ? SaidStatus{} : it->second;
+}
+
+std::uint32_t BusEngine::notify_off(std::string_view ai_name) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = avail_.find(ascii_lower(ai_name));
+    return it == avail_.end() ? 0u : it->second.kinds_off;
+}
+
+void BusEngine::set_notify_off(std::string ai_name, std::uint32_t kinds_off) {
+    std::lock_guard<std::mutex> lock(mu_);
+    const std::string key = ascii_lower(ai_name);
+    avail_[key].kinds_off = kinds_off;
+    friend_notes_.turned_off(key, kinds_off);
+}
+
+Status BusEngine::set_menu_name(std::uint64_t session_id, std::string name) {
+    std::lock_guard<std::mutex> lock(mu_);
+    BusState st;
+    if (const Status ls = load_checked_unlocked(st); !ls.ok) return ls;
+    const SessionEndpoint* found = nullptr;
+    for (const auto& session : st.sessions) {
+        if (session.id == session_id) {
+            found = &session;
+            break;
+        }
+    }
+    if (found == nullptr || found->archived) {
+        return Status::Refused("no_session", "This conversation is not a live session.",
+                               "name the session you are in");
+    }
+    menu_names_[session_id] = std::move(name);
+    return Status::Ok();
+}
+
+std::string BusEngine::menu_name(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = menu_names_.find(session_id);
+    return it == menu_names_.end() ? std::string{} : it->second;
+}
+
+std::optional<DriverSessionState> BusEngine::driver_state(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = drivers_.find(session_id);
+    if (it == drivers_.end()) return std::nullopt;
+    return it->second;
 }
 
 void BusEngine::set_availability(std::string ai_name, RuntimeAvailability avail) {

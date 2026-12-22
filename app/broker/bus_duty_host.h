@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <charconv>
 #include <cstdint>
 #include <map>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/broker/bus_mcp.h"
 #include "app/broker/duty_tool.h"
 #include "app/bus/bus.h"
 #include "app/bus/presence.h"
@@ -36,6 +38,57 @@ inline bool v1_one_line(std::string_view text, std::size_t bytes) {
         if (c != ' ') blank = false;
     }
     return !blank;
+}
+
+inline std::string v1_time_of(std::uint64_t ms) {
+    if (ms == 0) return "at a time not known (before the server last started)";
+    return "at " + bus::utc_time(ms);
+}
+
+inline std::string v1_stage_line(const bus::BusState& st, const bus::BusMessage& m) {
+    const bool person_stopped = st.stopped.count(bus::ascii_lower(m.to_ai)) != 0;
+    std::string stopped_suffix;
+    if (person_stopped) {
+        stopped_suffix = " STOPPED: the person stopped " + m.to_ai +
+                        ", so that turn opens only once the person prompts " + m.to_ai +
+                        ". There is no need to send it again.";
+    }
+    switch (m.stage) {
+        case bus::MessageStage::Held:
+            return "QUEUED since " + bus::utc_time(m.sent_at_ms) + ": nexus holds it. " +
+                   m.hold_reason;
+        case bus::MessageStage::Queued:
+        case bus::MessageStage::TakenPending: {
+            const std::uint64_t when = m.stage == bus::MessageStage::Queued
+                                           ? m.sent_at_ms
+                                           : (m.given_at_ms != 0 ? m.given_at_ms : m.sent_at_ms);
+            return "QUEUED " + v1_time_of(when) + ": given to " + m.to_ai +
+                   "'s driver, for its next turn." + stopped_suffix;
+        }
+        case bus::MessageStage::Delivered:
+            return "DELIVERED " + v1_time_of(m.delivered_at_ms) + ": " + m.to_ai +
+                   " was given it in a turn.";
+        case bus::MessageStage::WakeFailed: {
+            const std::string why =
+                m.wake_error.empty()
+                    ? m.to_ai + "'s driver could not be started for it; nexus starts it again for what waits."
+                    : m.wake_error;
+            return "WAKE FAILED " + v1_time_of(m.sent_at_ms) + ": " + why;
+        }
+        case bus::MessageStage::Returned:
+            if (!m.hold_reason.empty()) {
+                if (m.hold_reason.rfind("RETURNED", 0) == 0) return m.hold_reason;
+                return "RETURNED: " + m.hold_reason;
+            }
+            return "RETURNED: " + m.to_ai +
+                   " is no longer an AI of this nexus, and a restart of nexus cut the turn this message was given in, so it may never have been read. It will not be given again; send it to another AI if it is still wanted.";
+        case bus::MessageStage::Unknown:
+            return "UNKNOWN: may have been accepted by " +
+                   (m.to_address.empty() ? m.to_ai : m.to_address);
+        case bus::MessageStage::Refused:
+            return "REFUSED";
+    }
+    return "UNKNOWN";
 }
 
 class BusDutyHost final : public DutyHost, public PeerBusHost {
@@ -91,7 +144,18 @@ public:
         ask.reply_to = reply_to;
         const auto receipt = bus_.send(ask);
         if (!receipt.status.ok) return {false, receipt.status.message};
-        return {true, receipt.message_id + "\n" + receipt.status_line};
+        bus::BusState sent_state;
+        if (const auto loaded = bus_.snapshot_checked(sent_state); !loaded.ok) {
+            return {true, receipt.message_id + "\n" + receipt.status_line};
+        }
+        const bus::BusMessage* sent_msg = nullptr;
+        for (const auto& item : sent_state.messages) {
+            if (item.id == receipt.message_id) sent_msg = &item;
+        }
+        if (sent_msg == nullptr) {
+            return {true, receipt.message_id + "\n" + receipt.status_line};
+        }
+        return {true, receipt.message_id + "\n" + v1_stage_line(sent_state, *sent_msg)};
     }
 
     DutyAnswer peer_status(const CallerContext& caller, const std::string& action, const std::string& id) override {
@@ -130,6 +194,7 @@ public:
         return {true, std::move(text)};
     }
 
+    DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) override;
     DutyAnswer peer_ledger(const CallerContext& caller) override {
         if (caller.is_child) return {false, kDutyCallerRefusal};
         bus::BusState state;
@@ -249,5 +314,7 @@ private:
     bus::BusEngine& bus_;
     const bus::Clock& clock_;
 };
+
+#include "app/broker/bus_query_impl.inl"
 
 }  // namespace nexus::app::broker

@@ -83,6 +83,7 @@ add_library(nexus_app_broker STATIC
     broker/ui_tool.cpp
     broker/duty_tool.h
     broker/duty_tool.cpp
+    broker/bus_mcp.cpp
     broker/bus_duty_host.h
     broker/board_tools.h
     broker/board_tools.cpp

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "app/broker/duty_tool.h"
+#include "app/broker/bus_mcp.h"
 #include "app/broker/board_tools.h"
 #include "app/broker/json.h"
 #include "app/broker/policy.h"
@@ -51,8 +52,11 @@ struct BrokerConfig {
     std::function<std::string()> utc_now;
     // The optional presence backend equips this broker to serve nexus_duty.
     DutyHost* duty_host = nullptr;
-    // Native immediate peer mail. Used only when the host nova bridge is disabled.
+    // Native immediate peer mail. When set, a non-timed nexus_bus_send and the native
+    // nexus_bus_status actions are answered here even if the host nova bridge is also on.
     PeerBusHost* peer_bus_host = nullptr;
+    // name, show sessions, start and restart. Null names the missing session manager.
+    SessionToolsHost* session_tools = nullptr;
     // The board (nexus_bus_status board verbs); null: the server keeps no board and says so.
     BoardHost* board_host = nullptr;
     // The host must bind the caller to its own live Grok parent session. An absent result means the binding is unavailable.

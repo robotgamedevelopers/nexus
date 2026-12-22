@@ -33,6 +33,21 @@ public:
     virtual DutyAnswer duty(const DutyAsk& ask) = 0;
 };
 
+// A checked nexus_bus_status read or presence write. The caller is the connection, not a field of this.
+struct PeerBusQuery {
+    std::string action;
+    std::string id;
+    std::string name;
+    std::string text;
+    std::string taking;
+    bool has_text = false;
+    bool has_taking = false;
+    bool has_on = false;
+    bool has_off = false;
+    std::string on;
+    std::string off;
+};
+
 class PeerBusHost {
 public:
     virtual ~PeerBusHost() = default;
@@ -40,6 +55,8 @@ public:
                                  const std::string& subject, const std::string& body, const std::string& reply_to) = 0;
     virtual DutyAnswer peer_status(const CallerContext& caller, const std::string& action, const std::string& id) = 0;
     virtual DutyAnswer peer_ledger(const CallerContext& caller) = 0;
+    // delivery, who, pending, show agents, show codex-agents, show codex-wake, status, notify.
+    virtual DutyAnswer peer_query(const CallerContext& caller, const PeerBusQuery& query) = 0;
 };
 
 inline constexpr std::size_t kMaxDutyNoteBytes = 200;

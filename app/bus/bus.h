@@ -9,6 +9,7 @@
 #include "types.h"
 
 #include <functional>
+#include <optional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -84,6 +85,22 @@ public:
     };
     std::string who(std::string_view name = {},
                     const std::map<std::uint64_t, TabSettings>& settings = {}) const;
+
+    // What an AI says of itself (nexus_bus_status status). In memory, beside presence; who(name) prints it.
+    struct SaidStatus {
+        std::string text;
+        std::string taking;
+    };
+    void set_said(std::string ai_name, SaidStatus said);
+    SaidStatus said_status(std::string_view ai_name) const;
+    // Friend-note kinds this AI has turned off (bitmask of NoteKind). In memory, on RuntimeAvailability.
+    std::uint32_t notify_off(std::string_view ai_name) const;
+    void set_notify_off(std::string ai_name, std::uint32_t kinds_off);
+    // The session menu's name. Not the address slug, and not written into the SESS record.
+    Status set_menu_name(std::uint64_t session_id, std::string name);
+    std::string menu_name(std::uint64_t session_id) const;
+    // Empty when this session's driver has never been reported.
+    std::optional<DriverSessionState> driver_state(std::uint64_t session_id) const;
 
     // Duty, availability & FriendNotes (v1.0.35 parity)
     Status set_duty(std::string_view ai_name, Duty duty, std::string_view until_text = {},
@@ -166,6 +183,8 @@ private:
 
     mutable std::mutex mu_;
     std::map<std::string, RuntimeAvailability> avail_;
+    std::map<std::string, SaidStatus> said_;
+    std::map<std::uint64_t, std::string> menu_names_;
     std::map<std::uint64_t, DriverSessionState> drivers_;
     // #1919: per-session pip (colour, since it last changed, why), observed in who().
     struct PipState {

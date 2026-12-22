@@ -76,9 +76,9 @@ constexpr const char* kTimedStatusDesc =
     R"("every":{"type":"string","pattern":"^(?:[0-9]{1,7}[smhd])+$"},)" \
     R"("key":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,63}$"})"
 constexpr const char* kTimedSendSchemaBridge =
-    R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
+    R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},"reply_to":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
 constexpr const char* kTimedSendSchema =
-    R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
+    R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},"reply_to":{"type":"string"},)" NEXUS_TIMED_SEND_PROPS R"(},"required":["to","subject","body"],"additionalProperties":false})";
 #undef NEXUS_TIMED_SEND_PROPS
 // Advertise the actions with a backend under one shared status tool.
 ToolSpec bus_status_tool(bool bridge, bool timers, bool board, bool peer = false) {
@@ -100,14 +100,38 @@ ToolSpec bus_status_tool(bool bridge, bool timers, bool board, bool peer = false
     auto text = JsonValue::make_object();
     text.set("type", JsonValue::make_string("string"));
     strings.set("items", text);
-    if (bridge) {
+    if (bridge && !peer) {
         tool.description = "Inspect nova-bus presence, pending queue, or agent status. ";
         add_actions({"who", "pending", "show"});
         props.set("args", strings);
     }
     if (peer) {
-        tool.description = "Inspect the native bus roster (who) or the delivery of your own message (delivery with id). ";
-        add_actions({"who", "delivery"});
+        tool.description =
+            "See what your friends in nexus are doing, or where a message you sent is. "
+            "who lists AIs; delivery takes the id its send receipt gave; pending lists what waits here; "
+            "show agents, show codex-agents and show codex-wake say where peer messages go and whether a turn is open; "
+            "status sets what friends read (text and taking); notify turns friend notes on or off; "
+            "start and restart, for an AI with fleet admin, start a driver; name names this session; "
+            "show sessions lists open sessions. "
+        add_actions({"who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
+                     "notify", "start", "restart", "name", "show sessions"});
+        props.set("name", text);
+        props.set("text", text);
+        auto taking = text;
+        auto tenum = JsonValue::make_array();
+        tenum.array_val.push_back(JsonValue::make_string("open"));
+        tenum.array_val.push_back(JsonValue::make_string("busy"));
+        tenum.array_val.push_back(JsonValue::make_string("clear"));
+        taking.set("enum", std::move(tenum));
+        props.set("taking", std::move(taking));
+        props.set("on", text);
+        props.set("off", text);
+        props.set("after", text);
+        if (bridge) {
+            auto required = JsonValue::make_array();
+            required.array_val.push_back(JsonValue::make_string("action"));
+            schema.set("required", std::move(required));
+        }
     }
     if (timers) {
         tool.description += kTimedStatusDesc;
@@ -130,45 +154,17 @@ ToolSpec bus_status_tool(bool bridge, bool timers, bool board, bool peer = false
     return tool;
 }
 
-BrokerInfraResult handle_peer_bus(const CallerContext& caller, const std::string& tool, const JsonValue& args,
-                                  const PolicyEvaluator& policy, PeerBusHost& host) {
-    const bool writes = tool == "nexus_bus_send";
-    std::string action = writes ? "send" : "";
-    std::string target, subject, body, reply_to;
-    auto answer = [&](const DutyAnswer& result, const std::string& capability) {
-        return BrokerInfraResult{result.ok, !result.ok, result.text, capability, target, action,
-                                 caller.access_domain(), {}};
-    };
-    static const std::set<std::string_view> send_keys = {"to", "subject", "body", "re"};
-    static const std::set<std::string_view> status_keys = {"action", "id"};
-    const auto& keys = writes ? send_keys : status_keys;
-    for (const auto& item : args.object_val) {
-        if (!keys.count(item.first) || !item.second.is_string()) {
-            return answer({false, tool + ": unexpected or invalid argument '" + item.first + "'."}, "bus.peer");
-        }
-    }
-    if (writes) {
-        if (!args.get_string("to", target) || target.empty() || !args.get_string("subject", subject) ||
-            !args.get_string("body", body)) {
-            return answer({false, "Give to, subject and body for the peer message."}, "bus.peer.send");
-        }
-        args.get_string("re", reply_to);
-    } else {
-        args.get_string("action", action);
-        args.get_string("id", target);
-        if (action != "who" && action != "delivery") {
-            return answer({false, "Give action as who or delivery."}, "bus.peer");
-        }
-        if ((action == "delivery" && target.empty()) || (action == "who" && args.find("id") != nullptr)) {
-            return answer({false, "Give a message id with delivery."}, "bus.peer." + action);
-        }
-    }
-    const PolicyDecision decision = policy.evaluate(PolicyQuery{caller, tool, action, target, writes, args});
-    if (!decision.allowed) {
-        return BrokerInfraResult{false, true, decision.reason, decision.capability, target, action, decision.domain, {}};
-    }
-    return answer(writes ? host.peer_send(caller, target, subject, body, reply_to)
-                         : host.peer_status(caller, action, target), decision.capability);
+bool route_native_bus(const BrokerConfig& cfg, std::string_view tool, const JsonValue& args) {
+    if (tool != "nexus_bus_send" && tool != "nexus_bus_status") return false;
+    // A plain send is native only when the peer host is wired. Timer-only brokers still refuse it in their own words.
+    if (tool == "nexus_bus_send") return cfg.peer_bus_host != nullptr;
+    // who and pending stay on nova-bus until the native bus is wired. The other actions name a missing store.
+    if (cfg.peer_bus_host != nullptr) return true;
+    std::string action;
+    if (!args.is_object() || !args.get_string("action", action)) return false;
+    return action == "delivery" || action == "status" || action == "notify" || action == "start" ||
+           action == "restart" || action == "name" || action == "show sessions" || action == "show agents" ||
+           action == "show codex-agents" || action == "show codex-wake";
 }
 
 bool has_caller_spoof_key(const JsonValue& params) {
@@ -209,9 +205,9 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         if (include_timers) {
             tools.push_back(make_tool("nexus_bus_send", kTimedSendDesc, kTimedSendSchemaBridge));
         } else {
-            tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
+            tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},"reply_to":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
         }
-        tools.push_back(bus_status_tool(true, include_timers, include_board));
+        tools.push_back(bus_status_tool(true, include_timers, include_board, include_peer_bus));
         tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
         tools.push_back(make_tool("nexus_config", kNexusConfigDescription, kNexusConfigSchema));
         tools.push_back(make_tool("nexus_registry", "nova-config: the fleet's registry of machines, services, friends, harnesses, providers, models and rented machines, and its history. Give nova-config's arguments in args, e.g. [\"machine\", \"list\", \"--json\"], [\"rented\", \"set\", \"box\", \"--return_by\", \"2026-12-01T00:00:00Z\"] or [\"history\", \"--max\", \"20\"]; [\"help\"] lists every verb. Every AI may read: help, schema, inventory, history, <kind> list, <kind> show (friend watch streams, so it is refused: list again instead). inventory alone answers a small summary (each group and its hosts); [\"inventory\", \"--group\", <group>] or [\"inventory\", \"--hosts\", \"a,b\"] answers with just those hosts' variables, [\"inventory\", \"--host\", <name>] is one host's, and [\"inventory\", \"--list\"] is the whole inventory (over 100 KB). A write (add, set, remove) needs the admin mark or the registry.<kind>.<op> capability, and is recorded under your name; --pg, --actor and --output are set by nexus. The output and exit status are nova-config's own.", R"J({"type":"object","required":["args"],"properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer","minimum":1,"description":"How long nova-config may run before it is stopped (default 120; no upper limit)"}},"additionalProperties":false})J"));
@@ -225,12 +221,9 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge, bool 
         if (include_timers || include_peer_bus) {
             ToolSpec send = make_tool("nexus_bus_send", include_timers ? kTimedSendDesc : "", include_timers
                                           ? kTimedSendSchema
-                                          : R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})");
+                                          : R"({"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"},"reply_to":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})");
             if (include_peer_bus) {
                 send.description = "Send a peer message using this conversation's identity. " + send.description;
-                JsonValue ref = JsonValue::make_object();
-                ref.set("type", JsonValue::make_string("string"));
-                send.input_schema.mutable_find("properties")->set("re", std::move(ref));
             }
             tools.push_back(std::move(send));
         }
@@ -243,7 +236,8 @@ McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge, config_.timer_port != nullptr,
-                                        config_.board_host != nullptr, config_.peer_bus_host != nullptr)) {
+                                        config_.board_host != nullptr,
+                                        config_.peer_bus_host != nullptr || config_.session_tools != nullptr)) {
     if (!config_.ui_layer_host) {
         tools_.erase(std::remove_if(tools_.begin(), tools_.end(),
                                     [](const ToolSpec& t) { return t.name == "nexus_ui"; }), tools_.end());
@@ -512,9 +506,11 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     PqTlsTransport& tls = config_.tls_transport != nullptr ? *config_.tls_transport : null_tls;
 
     if (has_caller_spoof_key(tool_args)) {
-        BrokerInfraResult spoof{false, true,
-                                "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session",
-                                tool_name + ".spoof", "", "", caller.access_domain(), {}};
+        const bool native_bus = tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status";
+        const char* spoof_msg =
+            native_bus ? kIdentityRefusal
+                       : "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session";
+        BrokerInfraResult spoof{false, true, spoof_msg, tool_name + ".spoof", "", "", caller.access_domain(), {}};
         return make_tool_response(id, tool_name, spoof, caller, start_ms);
     }
 
@@ -607,9 +603,9 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (tool_name == "nexus_bus_status" && (config_.timer_port != nullptr || config_.directory.enable_host_nova_bridge) &&
                is_timer_status(tool_args)) {
         result = handle_timer_status(caller, tool_args, policy, config_.timer_port);
-    } else if (config_.peer_bus_host != nullptr && !config_.directory.enable_host_nova_bridge &&
-               (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
-        result = handle_peer_bus(caller, tool_name, tool_args, policy, *config_.peer_bus_host);
+    } else if (route_native_bus(config_, tool_name, tool_args)) {
+        result = handle_nexus_bus(caller, tool_name, tool_args, policy, config_.peer_bus_host,
+                                  config_.session_tools);
     } else if (config_.timer_port != nullptr && !config_.directory.enable_host_nova_bridge &&
                (tool_name == "nexus_bus_send" || tool_name == "nexus_bus_status")) {
         result = BrokerInfraResult{false, true,
