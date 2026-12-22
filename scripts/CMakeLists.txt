@@ -59,6 +59,14 @@ if(APPLE)
     list(APPEND game_cargo_env "CARGO_PROFILE_RELEASE_STRIP=false")
 endif()
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/cargo_offline_check.cmake")
+nexus_cargo_require_offline_cache(
+    CARGO "${CARGO_BIN}"
+    RUSTC "${RUSTC_BIN}"
+    MANIFEST "${GAME_RUNNER_DIR}/Cargo.toml"
+    LABEL "nexus_game"
+    ENV ${game_cargo_env})
+
 add_custom_command(
     OUTPUT "${GAME_RUNNER_BIN}" "${GAME_FFI_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E env ${game_cargo_env}

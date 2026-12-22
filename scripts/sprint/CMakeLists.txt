@@ -67,6 +67,14 @@ elseif(DEFINED ENV{NEXUS_CARGO_TARGET_DIR} AND NOT "$ENV{NEXUS_CARGO_TARGET_DIR}
     set(sprint_cargo_target "$ENV{NEXUS_CARGO_TARGET_DIR}")
 endif()
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/cargo_offline_check.cmake")
+nexus_cargo_require_offline_cache(
+    CARGO "${NEXUS_CARGO}"
+    RUSTC "${NEXUS_RUSTC}"
+    MANIFEST "${sprint_runner_manifest}"
+    LABEL "nexus_game_sprint"
+    ENV ${sprint_cargo_env})
+
 add_custom_command(
     OUTPUT "${sprint_runner_bin}" "${sprint_ffi_lib}"
     COMMAND "${CMAKE_COMMAND}" -E env ${sprint_cargo_env}

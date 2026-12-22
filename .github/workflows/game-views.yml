@@ -138,6 +138,7 @@ jobs:
           sparse-checkout: |
             scripts/views
             scripts/sprint
+            cmake
             .github
       - name: Configure and build scripts/views
         env:
