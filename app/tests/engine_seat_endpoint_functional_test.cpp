@@ -1199,7 +1199,10 @@ int walled_claude_dial_probe_main(int argc, char** argv) {
 
 void test_walled_driver_end_to_end_linux_and_macos() {
     const unsigned long pid = static_cast<unsigned long>(::getpid());
-    const fs::path root = scratch_dir("nx_seat_ep_wall_" + std::to_string(pid));
+    // The one exception to scratch in the working directory: this test's wall grants the test program's own build
+    // directory, and a wall refuses a state dir under a granted directory (it cannot be granted as an ancestor), so
+    // the walled seat's state lives in the system's temporary directory, as a real server's lives outside its build.
+    const fs::path root = fs::temp_directory_path() / ("nx_seat_ep_wall_" + std::to_string(pid));
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root, ec);
