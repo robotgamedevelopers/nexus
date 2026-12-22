@@ -13,6 +13,8 @@ add_library(nexus_app_outbound STATIC
     connection.h
     connection.cpp
     https_client.cpp
+    cram_md5.h
+    cram_md5.cpp
     mail.h
     mail_session.cpp
     mime.h

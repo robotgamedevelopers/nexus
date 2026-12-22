@@ -5,11 +5,12 @@
 //   - each session is one post-quantum TLS connection (connection.h): IMAP on its implicit-TLS port, SMTP on 465
 //     with implicit TLS or on any other port with STARTTLS (the plain words before the handshake run in the
 //     backend's before_tls hook, and carry nothing secret);
-//   - there is no plaintext mode (v1 allowed tls=false toward 127.0.0.1);
-//   - the password is leased from the vault when the session has passed its post-quantum check, written only into
-//     wiped buffers (the LOGIN line, the AUTH PLAIN line), and wiped when the session ends;
-//   - each session has a deadline (v1: 25 s per socket operation) and a bound on what it keeps of the server's
-//     answers (kMaxMailSessionBytes; v1 had none).
+//   - as v1's tls=false, an account may go without TLS, and then only to the loopback (127.0.0.1 or ::1): local
+//     bridges; to any other host the session is refused before it dials;
+//   - the password is leased from the vault when the session has passed its check, written only into wiped buffers
+//     (the LOGIN line; SMTP's CRAM-MD5, PLAIN or LOGIN answers, tried in smtplib's order), and wiped when the session
+//     ends;
+//   - each session has a deadline (v1: 25 s per socket operation); like v1, no bound on what it reads.
 // Every answer's words are v1's.
 #pragma once
 
@@ -31,9 +32,6 @@ inline constexpr std::size_t kMaxMailBodyBytes = 64000;
 inline constexpr std::size_t kMaxMailRecipients = 20;
 inline constexpr std::size_t kMaxMailReplyBytes = 65536;
 inline constexpr std::uint64_t kMailTimeoutMs = 25000;
-// The most of the server's answers one session keeps: a message fetched whole for read is the largest. v1 read with
-// no bound; 64 MiB is above Mox's default largest message.
-inline constexpr std::size_t kMaxMailSessionBytes = std::size_t(64) << 20;
 
 // v1: kMailCrossAiRefusal.
 inline constexpr const char* kMailCrossAiRefusal =
@@ -48,8 +46,9 @@ struct MailAccount {
     std::string address;      // its Mox address
     std::string host;
     std::uint16_t imap_port = 993;
-    std::uint16_t smtp_port = 465;
+    std::uint16_t smtp_port = 587;  // v1's default (credentials_services.star for_mail)
     std::string secret_name;  // MOX_...
+    bool tls = true;          // false: no TLS, allowed only when host is 127.0.0.1 or ::1 (v1: tls=false)
 };
 
 struct MailRequest {
@@ -69,7 +68,7 @@ bool validate_mail_request(const MailRequest& req, std::string& why);
 struct MailEnv {
     std::function<std::int64_t()> unix_seconds;
     std::function<std::string()> unique_token;
-    std::size_t session_bytes = kMaxMailSessionBytes;  // the bound on what one session keeps
+    std::size_t session_bytes = 0;  // a bound on what one session keeps; 0: none, as v1 (the walk sets one)
     std::uint64_t timeout_ms = kMailTimeoutMs;         // each session's deadline, from its dial
 };
 

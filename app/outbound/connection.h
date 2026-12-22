@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "app/outbound/outbound.h"
@@ -33,8 +34,10 @@ public:
 
     // Dial, handshake, the post-quantum check, and the credential's lease if the call has one. The deadline starts here
     // (the clock now plus the timeout). `host_label` names the peer in errors.
+    // `plaintext`: no TLS, allowed only toward 127.0.0.1 or ::1 (refused at once otherwise, before any dial). A
+    // plaintext connection to the loopback passes the connection's check in place of the post-quantum one.
     std::optional<Stop> open(const std::string& host, std::uint16_t port, const std::string& host_label,
-                             BeforeTls before_tls = {});
+                             BeforeTls before_tls = {}, bool plaintext = false);
 
     // The leased credential (empty without one); valid until finish.
     const vault::SecretBytes& secret() const noexcept { return secret_; }
@@ -48,6 +51,7 @@ public:
     // Reports what is kept of the answer so far after a read (the model's ReadTo).
     void kept(std::size_t bytes);
 
+    // The bound on what is kept of the answers; 0: none (nexus_mail, as v1).
     std::size_t max_bytes() const noexcept { return max_bytes_; }
     const PqTlsSessionInfo& tls() const noexcept { return tls_; }
     std::optional<Stop> stopped() const;
@@ -81,6 +85,9 @@ private:
     std::vector<vault::SecretBytes> forms_;
     CallState state_;
 };
+
+// The loopback addresses a plaintext connection may go to.
+bool is_loopback(std::string_view host);
 
 // Helpers that write a secret only into wiped buffers.
 std::size_t json_escaped_size(const std::uint8_t* s, std::size_t n);

@@ -222,6 +222,11 @@ int main() {
     run_mail("send 465", send, 465, {"220 hi\r\n" + smtp});
     run_mail("send 587", send, 587, {smtp}, "220 hi\r\n250 STARTTLS\r\n220 go\r\n");
     run_mail("auth refused", send, 465, {"220 hi\r\n250 AUTH PLAIN\r\n535 no\r\n"});
+    run_mail("cram-md5", send, 465,
+             {"220 hi\r\n250 AUTH CRAM-MD5\r\n334 PDQyLjFAbWFpbC5leGFtcGxlPg==\r\n235 ok\r\n250 ok\r\n250 ok\r\n"
+              "354 go\r\n250 ok\r\n"});
+    run_mail("login", send, 465,
+             {"220 hi\r\n250 AUTH LOGIN\r\n334 UGFzc3dvcmQ6\r\n235 ok\r\n250 ok\r\n250 ok\r\n354 go\r\n250 ok\r\n"});
     CHECK(g_scanned.load() > 0);
     return check::finish("outbound_secret_scan_test");
 #endif

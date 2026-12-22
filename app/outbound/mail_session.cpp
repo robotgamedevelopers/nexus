@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "app/outbound/connection.h"
+#include "app/outbound/cram_md5.h"
 #include "app/outbound/mail.h"
 #include "app/outbound/mime.h"
 
@@ -50,6 +51,7 @@ bool valid_recipient(std::string_view s) {
 }
 
 bool valid_host(std::string_view s) {
+    if (s == "::1") return true;
     if (s.empty() || s.size() > 253) return false;
     for (const unsigned char c : s) {
         if (!std::isalnum(c) && c != '-' && c != '.') return false;
@@ -122,17 +124,17 @@ public:
 
 private:
     std::optional<Stop> fill() {
-        const std::size_t cap = conn_.max_bytes() + 1;
-        const std::size_t want = std::min(buf_.size(), cap > total_ ? cap - total_ : std::size_t(1));
+        const std::size_t max = conn_.max_bytes();  // 0: no bound, as v1
+        std::size_t want = buf_.size();
+        if (max != 0) want = std::min(want, max + 1 > total_ ? max + 1 - total_ : std::size_t(1));
         IoResult r;
         if (auto stop = conn_.read(buf_.data(), want, r)) return stop;
         if (r.io == Io::closed) return Stop{Outcome::failed, "the server closed the connection"};
         in_.append(reinterpret_cast<const char*>(buf_.data()), r.bytes);
         total_ += r.bytes;
         conn_.kept(total_);
-        if (total_ > conn_.max_bytes()) {
-            return Stop{Outcome::too_large,
-                        "the server's answers are larger than " + std::to_string(conn_.max_bytes()) + " bytes"};
+        if (max != 0 && total_ > max) {
+            return Stop{Outcome::too_large, "the server's answers are larger than " + std::to_string(max) + " bytes"};
         }
         return std::nullopt;
     }
@@ -278,7 +280,9 @@ public:
 
     // Opens, reads the greeting, logs in and examines `folder` (read-only, as v1's select(readonly=True)).
     std::optional<Stop> begin(const std::string& folder) {
-        if (auto stop = conn_.open(account_.host, account_.imap_port, account_.host)) return login_failed(*stop);
+        if (auto stop = conn_.open(account_.host, account_.imap_port, account_.host, {}, !account_.tls)) {
+            return login_failed(*stop);
+        }
         std::string greeting;
         if (auto stop = wire_.line(greeting)) return login_failed(*stop);
         if (greeting.rfind("* OK", 0) != 0 && greeting.rfind("* PREAUTH", 0) != 0) {
@@ -452,9 +456,10 @@ public:
     // The whole submission: greeting (implicit TLS) or STARTTLS, EHLO, AUTH PLAIN, MAIL, RCPT, DATA, QUIT.
     std::optional<Stop> submit(const std::vector<std::string>& to, const std::string& message) {
         const std::string helo = account_.address.substr(account_.address.find('@') + 1);
-        const bool implicit = account_.smtp_port == 465;
+        // v1 send_smtp: SMTP_SSL on 465, else STARTTLS; without TLS (loopback only) plain SMTP, greeting first.
+        const bool implicit = account_.smtp_port == 465 || !account_.tls;
         if (auto stop = conn_.open(account_.host, account_.smtp_port, account_.host,
-                                   implicit ? BeforeTls{} : starttls(helo))) {
+                                   implicit ? BeforeTls{} : starttls(helo), !account_.tls)) {
             return failed(*stop);
         }
         auto read_line = [this](std::string& out) { return wire_.line(out); };
@@ -464,10 +469,7 @@ public:
             if (reply.code != 220) return Stop{Outcome::failed, "SMTP send failed: " + reply_words(reply)};
         }
         if (auto stop = exchange("EHLO " + helo, 250, reply)) return stop;
-        if (!offers(reply, "AUTH", "PLAIN")) {
-            return Stop{Outcome::failed, "SMTP send failed: the server offers no AUTH PLAIN"};
-        }
-        if (auto stop = auth()) return stop;
+        if (auto stop = login(reply)) return stop;
         if (auto stop = exchange("MAIL FROM:<" + account_.address + ">", 250, reply)) return stop;
         for (const std::string& r : to) {
             if (auto stop = exchange("RCPT TO:<" + r + ">", 250, reply, 251)) return stop;
@@ -501,8 +503,57 @@ private:
         return std::nullopt;
     }
 
-    // AUTH PLAIN with base64("\0address\0password"), built and sent from wiped buffers.
-    std::optional<Stop> auth() {
+    // smtplib's login: of CRAM-MD5, PLAIN and LOGIN, in that order, each the server offers, until one is accepted
+    // (235, or 503: already authenticated); else the last refusal.
+    std::optional<Stop> login(const Reply& ehlo) {
+        if (!offers(ehlo, "AUTH")) return Stop{Outcome::failed, "SMTP send failed: SMTP AUTH extension not supported by server."};
+        std::optional<Stop> last;
+        bool tried = false;
+        for (const char* mechanism : {"CRAM-MD5", "PLAIN", "LOGIN"}) {
+            if (!offers(ehlo, "AUTH", mechanism)) continue;
+            tried = true;
+            Reply reply;
+            std::optional<Stop> stop = std::string(mechanism) == "CRAM-MD5" ? cram_md5(reply)
+                                       : std::string(mechanism) == "PLAIN" ? plain(reply)
+                                                                           : login_mechanism(reply);
+            if (stop) {
+                if (stop->outcome != Outcome::failed || stop->why.rfind("SMTP send failed: AUTH ", 0) != 0) return stop;
+                last = std::move(stop);
+                continue;
+            }
+            return std::nullopt;
+        }
+        if (!tried) return Stop{Outcome::failed, "SMTP send failed: No suitable authentication method found."};
+        return last;
+    }
+
+    // Sends a line built in a wiped buffer, then reads the reply.
+    std::optional<Stop> say_secret(const vault::SecretBytes& line, Reply& reply) {
+        if (auto stop = conn_.send(line.data(), line.size(), true)) return failed(*stop);
+        auto read_line = [this](std::string& out) { return wire_.line(out); };
+        if (auto stop = read_reply(read_line, reply)) return failed(*stop);
+        return std::nullopt;
+    }
+
+    // "<head><base64 of secret>\r\n" in one wiped buffer.
+    static vault::SecretBytes line_of(std::string_view head, const vault::SecretBytes& b64) {
+        vault::SecretBytes line(head.size() + b64.size() + 2);
+        std::memcpy(line.data(), head.data(), head.size());
+        std::memcpy(line.data() + head.size(), b64.data(), b64.size());
+        std::memcpy(line.data() + head.size() + b64.size(), "\r\n", 2);
+        return line;
+    }
+
+    // An AUTH exchange's end: 235 or 503 accepted, any other code a refusal of this mechanism.
+    std::optional<Stop> accepted(const char* mechanism, const Reply& reply) {
+        if (reply.code == 235 || reply.code == 503) return std::nullopt;
+        std::string why = std::string("SMTP send failed: AUTH ") + mechanism + ": " + reply_words(reply);
+        conn_.scrub(why);
+        return Stop{Outcome::failed, why};
+    }
+
+    // PLAIN: base64("\0address\0password") as the initial response.
+    std::optional<Stop> plain(Reply& reply) {
         const vault::SecretBytes& password = conn_.secret();
         vault::SecretBytes raw(account_.address.size() + password.size() + 2);
         raw.data()[0] = 0;
@@ -511,23 +562,75 @@ private:
         std::memcpy(raw.data() + 2 + account_.address.size(), password.data(), password.size());
         vault::SecretBytes b64 = base64_secret(raw.data(), raw.size());
         raw.clear();
-        static constexpr char kHead[] = "AUTH PLAIN ";
-        vault::SecretBytes line(sizeof(kHead) - 1 + b64.size() + 2);
-        std::memcpy(line.data(), kHead, sizeof(kHead) - 1);
-        std::memcpy(line.data() + sizeof(kHead) - 1, b64.data(), b64.size());
-        std::memcpy(line.data() + sizeof(kHead) - 1 + b64.size(), "\r\n", 2);
+        vault::SecretBytes line = line_of("AUTH PLAIN ", b64);
         conn_.also_scrub(std::move(b64));
-        if (auto stop = conn_.send(line.data(), line.size(), true)) return failed(*stop);
-        line.clear();
-        Reply reply;
+        if (auto stop = say_secret(line, reply)) return stop;
+        return accepted("PLAIN", reply);
+    }
+
+    // LOGIN: base64(address) as the initial response, base64(password) to each 334 (smtplib's auth_login).
+    std::optional<Stop> login_mechanism(Reply& reply) {
+        const std::string user = mime_b64(account_.address);
+        if (auto stop = exchange_raw("AUTH LOGIN " + user, reply)) return stop;
+        const vault::SecretBytes& password = conn_.secret();
+        for (int round = 0; reply.code == 334 && round < 5; ++round) {
+            vault::SecretBytes b64 = base64_secret(password.data(), password.size());
+            const vault::SecretBytes line = line_of("", b64);
+            if (auto stop = say_secret(line, reply)) return stop;
+        }
+        return accepted("LOGIN", reply);
+    }
+
+    // CRAM-MD5: no initial response; to each 334 challenge, base64(address + " " + hex(HMAC-MD5(password, challenge))).
+    std::optional<Stop> cram_md5(Reply& reply) {
+        if (auto stop = exchange_raw("AUTH CRAM-MD5", reply)) return stop;
+        const vault::SecretBytes& password = conn_.secret();
+        for (std::size_t i = 0; i < password.size(); ++i) {
+            if (password.data()[i] >= 0x80u) {  // smtplib encodes the password as ASCII, or fails this mechanism
+                return Stop{Outcome::failed, "SMTP send failed: AUTH CRAM-MD5: the credential is not ASCII"};
+            }
+        }
+        for (int round = 0; reply.code == 334 && round < 5; ++round) {
+            const std::string challenge = mime_unb64(reply.lines.empty() ? std::string() : reply.lines.back());
+            const std::string answer = mime_b64(account_.address + " " + hmac_md5_hex(password, challenge));
+            if (auto stop = exchange_raw(answer, reply)) return stop;
+        }
+        return accepted("CRAM-MD5", reply);
+    }
+
+    // A line with nothing secret in it, and its reply, whatever its code.
+    std::optional<Stop> exchange_raw(const std::string& line, Reply& reply) {
+        if (auto stop = send_text(conn_, line + "\r\n")) return failed(*stop);
         auto read_line = [this](std::string& out) { return wire_.line(out); };
         if (auto stop = read_reply(read_line, reply)) return failed(*stop);
-        if (reply.code != 235) {
-            std::string why = "SMTP send failed: AUTH: " + reply_words(reply);
-            conn_.scrub(why);
-            return Stop{Outcome::failed, why};
-        }
         return std::nullopt;
+    }
+
+    static std::string mime_b64(std::string_view s) {
+        const vault::SecretBytes b = base64_secret(reinterpret_cast<const std::uint8_t*>(s.data()), s.size());
+        return std::string(b.view_utf8());
+    }
+
+    static std::string mime_unb64(std::string_view s) {
+        std::string out;
+        std::uint32_t acc = 0;
+        int bits = 0;
+        for (const char c : s) {
+            int v = -1;
+            if (c >= 'A' && c <= 'Z') v = c - 'A';
+            else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+            else if (c >= '0' && c <= '9') v = c - '0' + 52;
+            else if (c == '+') v = 62;
+            else if (c == '/') v = 63;
+            if (v < 0) continue;
+            acc = (acc << 6) | static_cast<std::uint32_t>(v);
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.push_back(static_cast<char>((acc >> bits) & 0xFFu));
+            }
+        }
+        return out;
     }
 
     const MailAccount& account_;
@@ -561,7 +664,8 @@ MailAnswer end(Session& s, const std::optional<Stop>& stop, std::string text) {
 
 bool valid_account(const MailAccount& a) {
     return !a.seat.empty() && valid_recipient(a.address) && valid_host(a.host) && a.imap_port != 0 &&
-           a.smtp_port != 0 && a.secret_name.rfind("MOX_", 0) == 0 && a.secret_name.size() > 4;
+           a.smtp_port != 0 && a.secret_name.rfind("MOX_", 0) == 0 && a.secret_name.size() > 4 &&
+           (a.tls || is_loopback(a.host));
 }
 
 std::string join(const std::vector<std::string>& v, std::string_view sep) {

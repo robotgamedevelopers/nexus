@@ -200,8 +200,10 @@ std::vector<std::string_view> split_parts(std::string_view body, std::string_vie
 }
 
 std::string part_text(const Message& part) {
+    // Line endings stay as they came (CRLF from IMAP), as Python's get_content() left them in v1; sanitize then makes
+    // each CR a space, as v1's did.
     const std::string decoded = decode_transfer(part.body, get(part, "Content-Transfer-Encoding"));
-    return crlf_to_lf(to_utf8(decoded, param(get(part, "Content-Type"), "charset")));
+    return to_utf8(decoded, param(get(part, "Content-Type"), "charset"));
 }
 
 void walk(const Message& m, int depth, std::vector<std::string>& plain, std::vector<std::string>& html,

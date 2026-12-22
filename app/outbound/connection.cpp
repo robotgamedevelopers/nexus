@@ -98,8 +98,14 @@ void Connection::step(const char* name, Phase phase) {
     if (observer_) observer_(state_);
 }
 
+bool is_loopback(std::string_view host) { return host == "127.0.0.1" || host == "::1"; }
+
 std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port, const std::string& host_label,
-                                     BeforeTls before_tls) {
+                                     BeforeTls before_tls, bool plaintext) {
+    if (plaintext && !is_loopback(host)) {
+        return Stop{Outcome::refused, "refused: a connection without TLS may go only to 127.0.0.1 or ::1, not " +
+                                          host_label};
+    }
     deadline_ = (clock_ ? clock_() : 0) + timeout_ms_;
     step("dial", Phase::dialing);
 
@@ -112,14 +118,19 @@ std::optional<Stop> Connection::open(const std::string& host, std::uint16_t port
     dial.cancel = &cancel_;
     dial.before_tls = std::move(before_tls);
     std::string why;
-    stream_ = backend_.connect(dial, why);
+    stream_ = plaintext ? backend_.connect_plain(dial, why) : backend_.connect(dial, why);
     if (auto late = stopped()) return late;
     if (!stream_) return Stop{Outcome::failed, "connect to " + host_label + " failed: " + why};
 
-    tls_ = stream_->negotiated();
-    state_.handshook = true;
     std::string pq_why;
-    state_.pq_ok = broker::verify_pq_tls(tls_, pq_why);
+    if (plaintext) {
+        tls_ = PqTlsSessionInfo{"none", "none", "none", false};
+        state_.pq_ok = true;  // the loopback, checked above
+    } else {
+        tls_ = stream_->negotiated();
+        state_.pq_ok = broker::verify_pq_tls(tls_, pq_why);
+    }
+    state_.handshook = true;
     if (!state_.pq_ok) {
         step("handshake", Phase::dialing);
         return Stop{Outcome::refused, pq_why + " (" + host_label + ")"};

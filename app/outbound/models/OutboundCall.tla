@@ -3,6 +3,10 @@
 \* action per step the code reports to its observer: Dial, Handshake, Lease, Send, ReadTo, Finish; beside them the clock
 \* (Tick) and a cancel request. A conversation reads before it sends (a server's greeting) and sends again after reading.
 \*
+\* pqOk is the connection's check passed: a hybrid post-quantum TLS 1.3 handshake with a verified peer, or (nexus_mail's
+\* tls=false, as v1) a connection without TLS to 127.0.0.1 or ::1, which the code allows to no other host and refuses
+\* before it dials (Connection::open; outbound_mail_test test_loopback_plaintext).
+\*
 \* What it holds the code to:
 \*   - the credential is leased, and a request byte is sent, only after the handshake passed the post-quantum check;
 \*   - a classical (or unverified) handshake ends refused;

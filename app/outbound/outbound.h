@@ -123,6 +123,9 @@ public:
     virtual const char* name() const = 0;
     // Null, with why, when it cannot connect or the handshake fails.
     virtual std::unique_ptr<TlsStream> connect(const TlsDial& dial, std::string& why) = 0;
+    // A connection without TLS, as v1's mail client made toward a local bridge (tls=false). The client asks for one
+    // only toward the loopback address (127.0.0.1 or ::1) and refuses every other host itself.
+    virtual std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) = 0;
 };
 
 // The TLS library this build links, or null (with why) when it links none.

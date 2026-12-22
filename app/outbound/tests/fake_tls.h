@@ -147,6 +147,25 @@ public:
             Plain plain(script.plain_response, plain_sent);
             if (!dial.before_tls(plain, dial.deadline_ms, *dial.cancel, why)) return nullptr;
         }
+        return stream(false);
+    }
+
+    std::unique_ptr<TlsStream> connect_plain(const TlsDial& dial, std::string& why) override {
+        if (script.on_op) script.on_op("connect");
+        ++connects;
+        ++plain_connects;
+        last_dial = dial;
+        if (!script.connect_ok) {
+            why = script.connect_error;
+            return nullptr;
+        }
+        return stream(true);
+    }
+
+    int plain_connects = 0;
+
+private:
+    std::unique_ptr<TlsStream> stream(bool) {
         const std::size_t index = static_cast<std::size_t>(connects - 1);
         const std::string& response = index < script.responses.size() ? script.responses[index] : script.response;
         return std::make_unique<Stream>(script, response, sent, reads);

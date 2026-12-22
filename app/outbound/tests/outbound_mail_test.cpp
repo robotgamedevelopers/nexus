@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "app/engine/async_jobs.h"
+#include "app/outbound/cram_md5.h"
 #include "app/outbound/mail.h"
 #include "app/outbound/mime.h"
 #include "check.h"
@@ -108,6 +109,9 @@ void test_mime_bodies() {
     const mime::Body b64 = mime::extract_body(
         mime::parse("Content-Transfer-Encoding: base64\r\n\r\naGVsbG8gd29ybGQ=\r\n"));
     CHECK(b64.text == "hello world");
+
+    // CRLF inside a text part: each CR becomes a space, as v1's sanitize made it (Python kept the CRLF).
+    CHECK(mime::extract_body(mime::parse("\r\nline one\r\nline two\r\n")).text == "line one \nline two");
 
     const mime::Body latin = mime::extract_body(mime::parse("Content-Type: text/plain; charset=iso-8859-1\r\n\r\nJ\xF6rg"));
     CHECK(latin.text == "J\xC3\xB6rg");
@@ -365,12 +369,82 @@ void test_send_implicit() {
     Rig no;
     no.backend.script.response = std::string("220 hi\r\n250-x\r\n250 AUTH PLAIN\r\n535 5.7.8 bad ") + kSasl + "\r\n";
     const ob::MailAnswer n = no.run(send_req());
-    CHECK_MSG(n.outcome == ob::Outcome::failed && n.error == "SMTP send failed: AUTH: 535 5.7.8 bad <MOX_EMMA>", n.error);
+    CHECK_MSG(n.outcome == ob::Outcome::failed && n.error == "SMTP send failed: AUTH PLAIN: 535 5.7.8 bad <MOX_EMMA>",
+              n.error);
 
-    Rig noplain;
-    noplain.backend.script.response = "220 hi\r\n250-x\r\n250 AUTH CRAM-MD5\r\n";
-    CHECK(noplain.run(send_req()).error == "SMTP send failed: the server offers no AUTH PLAIN");
-    CHECK(!has(noplain.backend.sent.str(), "AUTH"));
+    Rig noauth;
+    noauth.backend.script.response = "220 hi\r\n250-x\r\n250 SIZE 10\r\n";
+    CHECK(noauth.run(send_req()).error == "SMTP send failed: SMTP AUTH extension not supported by server.");
+    CHECK(!has(noauth.backend.sent.str(), "AUTH"));
+    Rig other;
+    other.backend.script.response = "220 hi\r\n250-x\r\n250 AUTH XOAUTH2\r\n";
+    CHECK(other.run(send_req()).error == "SMTP send failed: No suitable authentication method found.");
+}
+
+// The AUTH mechanisms v1's smtplib tried, in its order: CRAM-MD5, PLAIN, LOGIN; a refused one falls to the next.
+// Catches a wrong HMAC, a wrong LOGIN dialogue, or no fallback.
+void test_smtp_auth_mechanisms() {
+    // RFC 2195's example, and a key longer than the block (hashed first): values from Python's hmac.
+    static constexpr char kTim[] = "tanstaaftanstaaf";
+    CHECK(ob::hmac_md5_hex(nexus::app::vault::SecretBytes(std::string_view(kTim)),
+                           "<1896.697170952@postoffice.reston.mci.net>") == "b913a602c7eda7a495b4e6e7334d3890");
+    CHECK(ob::hmac_md5_hex(nexus::app::vault::SecretBytes(std::string_view(std::string(80, 'k'))), "x") ==
+          "60ed424c45100759e87ce1addd1c6e78");
+
+    const std::string tail = "250 2.1.0 ok\r\n250 2.1.5 ok\r\n354 go ahead\r\n250 2.0.0 queued\r\n";
+    Rig cram;
+    cram.backend.script.response =
+        "220 hi\r\n250-x\r\n250 AUTH CRAM-MD5 PLAIN\r\n334 PDQyLjFAbWFpbC5leGFtcGxlPg==\r\n235 ok\r\n" + tail;
+    const ob::MailAnswer c = cram.run(send_req());
+    CHECK_MSG(c.outcome == ob::Outcome::ok, c.error);
+    CHECK(has(cram.backend.sent.str(), "EHLO mail.example\r\nAUTH CRAM-MD5\r\n"
+                                       "ZW1tYUBtYWlsLmV4YW1wbGUgMDBjOGNjYTMxMWYzNzBjYjRiYTMwNWIwMWNjMzIzYTg=\r\n"
+                                       "MAIL FROM:"));
+    CHECK(!has(cram.backend.sent.str(), kPassword));
+
+    Rig fallback;
+    fallback.backend.script.response = "220 hi\r\n250-x\r\n250 AUTH=CRAM-MD5 PLAIN\r\n535 no cram\r\n235 ok\r\n" + tail;
+    const ob::MailAnswer f = fallback.run(send_req());
+    CHECK_MSG(f.outcome == ob::Outcome::ok, f.error);
+    CHECK(has(fallback.backend.sent.str(), std::string("AUTH CRAM-MD5\r\nAUTH PLAIN ") + kSasl + "\r\n"));
+
+    Rig login;
+    login.backend.script.response =
+        "220 hi\r\n250-x\r\n250 AUTH LOGIN\r\n334 UGFzc3dvcmQ6\r\n235 ok\r\n" + tail;
+    const ob::MailAnswer l = login.run(send_req());
+    CHECK_MSG(l.outcome == ob::Outcome::ok, l.error);
+    CHECK(has(login.backend.sent.str(), "AUTH LOGIN ZW1tYUBtYWlsLmV4YW1wbGU=\r\n"
+                                        "bW94LXBhc3N3b3JkLTAxMjM0NTY3ODktYWJjZGVmZ2hpag==\r\nMAIL FROM:"));
+
+    Rig all_refused;
+    all_refused.backend.script.response = "220 hi\r\n250-x\r\n250 AUTH PLAIN LOGIN\r\n535 no\r\n535 still no\r\n";
+    CHECK(all_refused.run(send_req()).error == "SMTP send failed: AUTH LOGIN: 535 still no");
+}
+
+// v1's tls=false: plain IMAP and SMTP, only toward the loopback; any other host refused before anything is dialled.
+void test_loopback_plaintext() {
+    Rig r;
+    r.backend.script.response = imap_login_examine() + "* SEARCH\r\nA3 OK\r\n";
+    ob::MailAccount local = account();
+    local.host = "127.0.0.1";
+    local.tls = false;
+    const ob::MailAnswer a = r.client.run("emma", local, list(), r.cancel);
+    CHECK_MSG(a.outcome == ob::Outcome::ok, a.error);
+    CHECK(r.backend.plain_connects == 1 && r.backend.last_dial.host == "127.0.0.1");
+
+    Rig smtp;
+    smtp.backend.script.response = "220 local\r\n" + kSmtpAfterGreeting;
+    local.host = "::1";
+    local.smtp_port = 25;
+    const ob::MailAnswer s2 = smtp.client.run("emma", local, send_req(), smtp.cancel);
+    CHECK_MSG(s2.outcome == ob::Outcome::ok, s2.error);
+    CHECK(smtp.backend.plain_connects == 1 && smtp.backend.plain_sent.empty());  // no STARTTLS without TLS
+
+    Rig remote;
+    ob::MailAccount far = account();
+    far.tls = false;
+    CHECK(remote.client.run("emma", far, list(), remote.cancel).error == "Invalid Mox mailbox credential resolution.");
+    CHECK(remote.backend.connects == 0);
 }
 
 // send on 587: STARTTLS in the plain, nothing secret before the handshake; a server without STARTTLS refused.
@@ -458,6 +532,8 @@ int main() {
     test_imap_failures();
     test_session_limits();
     test_send_implicit();
+    test_smtp_auth_mechanisms();
+    test_loopback_plaintext();
     test_send_starttls();
     test_reply();
     test_mail_job();
