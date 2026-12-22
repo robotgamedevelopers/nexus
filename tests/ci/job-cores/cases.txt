@@ -22,6 +22,8 @@ nexus    -    8x   64  64
 nexus    -    1    2   1
 nexus-tests  -  -   32  32
 nexus-tests  2  -   32  32
-nexus-tests  -  8   64  16
-nexus-tests  -  40  64  64
+nexus-tests  -  8   64  32
+nexus-tests  -  1   64  4
+nexus-tests  4  2   64  8
+nexus-tests  -  20  64  64
 nexus-tests  -  1   1   1

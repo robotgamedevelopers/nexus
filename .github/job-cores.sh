@@ -14,8 +14,10 @@
 # the core count. Unset, empty or not a positive integer: the core count, as before (amd, hetzner).
 #
 # job-cores.sh nexus-tests: the test parallelism to go with it (TEST_JOBS). ctest's tests are light and many wait on I/O
-# and timers, so a compile share is too small for them: with NEXUS_JOB_CORES set, TEST_JOBS is twice it, capped at the
-# core count (docs/ci-tiers.md, "Each job's share of a machine", gives the measurement); unset, the core count.
+# and timers, so a compile share is too small for them: with NEXUS_JOB_CORES set, TEST_JOBS is four times it, capped at
+# the core count; unset, the core count. Measured on vision (64 threads) on 2026-12-22, v2-unified's 345 tests, warm,
+# with ctest's cost data: -j8 116 s, -j16 65-67 s, -j32 39 s, -j64 32 s (the longest test, app_wall_dst, takes about
+# 30 s alone); at -j32 the machine's load rose by about 6 (docs/ci-tiers.md, "Each job's share of a machine").
 #
 # Prints the number, and says on stderr (the step's log) which it used. JOB_CORES_NPROC stands in for the machine's
 # core count in the self-test alone (.github/job-cores-selftest.sh, tests/ci/job-cores/cases.txt).
@@ -49,7 +51,7 @@ case "$mode" in
         echo "NEXUS_JOB_CORES on $host is '${NEXUS_JOB_CORES-unset}', not a positive integer: nexus's $mode uses the core count, $cores" >&2
         ;;
       *)
-        if [ "$mode" = nexus-tests ]; then cores=$((share * 2)); else cores=$share; fi
+        if [ "$mode" = nexus-tests ]; then cores=$((share * 4)); else cores=$share; fi
         if [ "$cores" -gt "$ncpu" ]; then cores=$ncpu; fi
         echo "NEXUS_JOB_CORES on $host is $share: nexus's $mode uses $cores (of $ncpu cores)" >&2
         ;;
