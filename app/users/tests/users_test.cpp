@@ -269,7 +269,7 @@ void test_roster_and_shared_machine_isolation() {
         {"rowan", "", "glenn", 501, "staff", "/Users/person", "/Users/Shared/rowan", "/tmp/rowan", {}, 0, {}, true, wall::TargetOS::macos},
         {"emma", "emma", "glenn", 501, "staff", "/Users/person", "/Users/Shared/emma", "/tmp/emma", {}, 0, {}, false, wall::TargetOS::macos},
         {"stella", "stella", "glenn", 501, "staff", "/Users/person", "/Users/Shared/stella", "/tmp/stella", {}, 0, {}, false, wall::TargetOS::macos},
-        {"pat-worker", "patbot", "patrick", 502, "staff", "/home/patrick", "/srv/nexus/patbot", "/tmp/patbot", {}, 0, {}, false, wall::TargetOS::linux_os},
+        {"pat-worker", "patbot", "patrick", 502, "staff", "/home/person2", "/srv/nexus/patbot", "/tmp/patbot", {}, 0, {}, false, wall::TargetOS::linux_os},
     };
     RosterPlan rp = plan_roster(specs);
     CHECK(rp.ok());

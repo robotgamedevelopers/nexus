@@ -103,7 +103,7 @@ public:
         out_tls = next_tls;
         if (proto == "IMAP") {
             if (!cmds.empty() && cmds[2].find("BODY.PEEK[HEADER]") != std::string::npos) {
-                out_resps = {"From: glenn@mas-bandwidth.com", "Subject: Kernel Review", "Message-ID: <orig-1@mas>"};
+                out_resps = {"From: person@example.com", "Subject: Kernel Review", "Message-ID: <orig-1@mas>"};
             } else {
                 out_resps = {"UID 101 Subject: Hello from mail-secret-pass"};
             }
@@ -484,7 +484,7 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
 
     const std::string mail_send = extract_text(
         call_tool_json(srv, emma_mas, 9, "nexus_mail",
-                       R"({"action":"send","to":["glenn@mas-bandwidth.com"],"subject":"Hi","body":"Done"})"),
+                       R"({"action":"send","to":["person@example.com"],"subject":"Hi","body":"Done"})"),
         is_err);
     CHECK(!is_err);
     CHECK(tls.mail_protos.back() == "SMTP");
@@ -1223,14 +1223,14 @@ void test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing() {
     // SMTP header CR/LF injection rejected.
     (void)extract_text(
         call_tool_json(srv, emma, id++, "nexus_mail",
-                       R"({"action":"send","to":["glenn@mas-bandwidth.com"],"subject":"Hi\r\nBcc: evil@x.com","body":"x"})"),
+                       R"({"action":"send","to":["person@example.com"],"subject":"Hi\r\nBcc: evil@x.com","body":"x"})"),
         is_err);
     CHECK(is_err && tls.mail_cmds.size() == 1);
 
     // SMTP DATA body starting a line with '.' is RFC 5321 dot-stuffed (".." instead of premature "\r\n.\r\n").
     (void)extract_text(
         call_tool_json(srv, emma, id++, "nexus_mail",
-                       R"({"action":"send","to":["glenn@mas-bandwidth.com"],"subject":"DotTest","body":"Line1\n.\nMAIL FROM:<evil@x.com>\n.leading"})"),
+                       R"({"action":"send","to":["person@example.com"],"subject":"DotTest","body":"Line1\n.\nMAIL FROM:<evil@x.com>\n.leading"})"),
         is_err);
     CHECK(!is_err && tls.mail_cmds.size() == 2);
     const std::string& mime = tls.mail_cmds.back()[5];

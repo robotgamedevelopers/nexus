@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
     stella.unix_slug = "stella";
     stella.owner_user = "patrick";
     stella.owner_uid = 502;
-    stella.owner_home = "/Users/patrick";
+    stella.owner_home = "/Users/person2";
     stella.home_dir = "/Volumes/nova/ai/stella";
     stella.tmp_dir = "/Volumes/nova/tmp/stella";
 

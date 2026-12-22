@@ -139,7 +139,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     write_file_mode(srv + "/nexus-config/accounts.json", R"({
   "version": 3,
   "accounts": [
-    { "name": "glenn-claude", "provider": "claude", "billing": "subscription", "label": "Glenn Max", "email": "glenn@mas-bandwidth.com" },
+    { "name": "person-claude", "provider": "claude", "billing": "subscription", "label": "Person Max", "email": "person@example.com" },
     { "name": "emma-agy", "provider": "antigravity", "billing": "subscription", "sign_in_on_use": true },
     { "name": "johnny-codex", "provider": "codex", "billing": "subscription" },
     { "name": "stella-api", "provider": "claude", "billing": "api" }
@@ -159,15 +159,15 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
         "      \"name\": \"rowan\",\n"
         "      \"admin\": true,\n"
         "      \"limit\": false,\n"
-        "      \"accounts\": [\"glenn-claude\"],\n"
-        "      \"default\": \"glenn-claude\",\n"
+        "      \"accounts\": [\"person-claude\"],\n"
+        "      \"default\": \"person-claude\",\n"
         "      \"cairns\": \"" + ai_root + "/rowan/cairns\",\n"
         "      \"instances\": [{ \"name\": \"studio\", \"machine\": \"studio\", \"dir\": \"" + ai_root + "/rowan\" }]\n"
         "    },\n"
         "    {\n"
         "      \"name\": \"emma\",\n"
         "      \"limit\": true,\n"
-        "      \"accounts\": [\"emma-agy\", \"glenn-claude\"],\n"
+        "      \"accounts\": [\"emma-agy\", \"person-claude\"],\n"
         "      \"default\": \"emma-agy\",\n"
         "      \"max_subagents\": 3,\n"
         "      \"old_homes\": [\"" + home + "/emma-old-1\", \"" + home + "/emma-old-2\"],\n"
@@ -222,10 +222,10 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
 
     // 3. Legacy 0600 account secrets (accounts/<acct>/<what>)
     set_dir_0700(srv + "/accounts");
-    set_dir_0700(srv + "/accounts/glenn-claude");
+    set_dir_0700(srv + "/accounts/person-claude");
     set_dir_0700(srv + "/accounts/emma-agy");
     set_dir_0700(srv + "/accounts/stella-api");
-    write_file_mode(srv + "/accounts/glenn-claude/oauth_token", "sk-ant-oat01-rehearsal-claude-secret-998877\n", 0600);
+    write_file_mode(srv + "/accounts/person-claude/oauth_token", "sk-ant-oat01-rehearsal-claude-secret-998877\n", 0600);
     write_file_mode(srv + "/accounts/emma-agy/refresh_token", "ya29.rehearsal-antigravity-secret-112233\n", 0600);
     write_file_mode(srv + "/accounts/stella-api/api_key", "sk-ant-api03-rehearsal-stella-445566\n", 0600);
 
@@ -299,7 +299,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     s2.id = 2;
     s2.info.ai_name = "rowan";
     s2.info.harness = "claude";
-    s2.info.account = "glenn-claude";
+    s2.info.account = "person-claude";
     s2.info.model = "claude-opus";
     s2.info.effort = "high";
     s2.info.closed = true;
@@ -817,7 +817,7 @@ void run_unit_tests() {
     }
     {
         // Symlink inside accounts/ -> Refused!
-        const std::string sym = fx.opts.v1.v1_server_dir + "/accounts/glenn-claude/evil_link";
+        const std::string sym = fx.opts.v1.v1_server_dir + "/accounts/person-claude/evil_link";
         CHECK(::symlink("/etc/passwd", sym.c_str()) == 0);
         V1World sym_world;
         CHECK(load_v1_world(fx.opts.v1, sym_world).code == StatusCode::Refused);
