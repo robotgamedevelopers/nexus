@@ -92,6 +92,18 @@ bool is_forbidden_secret_env_name(std::string_view name) noexcept {
     return false;
 }
 
+bool is_allowed_walled_untrusted_env_name(std::string_view name) noexcept {
+    static constexpr std::array<std::string_view, 11> kAllowed = {
+        "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ",
+        "NO_COLOR", "CLICOLOR", "FORCE_COLOR",
+        "ASAN_OPTIONS", "UBSAN_OPTIONS", "TSAN_OPTIONS",
+    };
+    for (std::string_view a : kAllowed) {
+        if (name == a) return true;
+    }
+    return false;
+}
+
 std::string normalize_clean_path(const fs::path& p) {
     std::string s = p.lexically_normal().generic_string();
     while (s.size() > 1 && s.back() == '/') s.pop_back();
@@ -400,8 +412,7 @@ struct PreparedFdCloser {
     }
 };
 
-std::vector<std::string> build_scrubbed_unwalled_env(const std::vector<std::string>& server_env,
-                                                     const std::vector<std::string>& untrusted_env) {
+std::vector<std::string> build_scrubbed_unwalled_env(const std::vector<std::string>& server_env) {
     std::vector<std::string> out;
     auto copy_safe_from_process = [&](const char* key, const char* fallback) {
         std::string val;
@@ -425,15 +436,6 @@ std::vector<std::string> build_scrubbed_unwalled_env(const std::vector<std::stri
     copy_safe_from_process("LANG", "C.UTF-8");
 #endif
     for (const std::string& kv : server_env) {
-        const std::size_t eq = kv.find('=');
-        if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
-            const std::string_view name = std::string_view(kv).substr(0, eq);
-            if (!is_forbidden_untrusted_env_name(name)) {
-                set_or_replace_env(out, name, std::string_view(kv).substr(eq + 1));
-            }
-        }
-    }
-    for (const std::string& kv : untrusted_env) {
         const std::size_t eq = kv.find('=');
         if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
             const std::string_view name = std::string_view(kv).substr(0, eq);
@@ -1025,7 +1027,6 @@ struct WalledProcessRunner::StreamHub {
     std::mutex mu;
     bool closed = false;
     std::atomic<std::uint64_t> next_run_seq{0};
-    std::function<void()> wake_fn;
     std::deque<ChunkItem> queue;
     std::set<std::uint64_t> retired_runs;
     std::deque<std::uint64_t> retired_order;
@@ -1039,6 +1040,17 @@ struct WalledProcessRunner::StreamHub {
             }
         }
     }
+
+    void retire_and_purge_locked(std::uint64_t run_seq) {
+        retire_locked(run_seq);
+        for (auto it = queue.begin(); it != queue.end();) {
+            if (it->run_seq == run_seq) {
+                it = queue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 };
 
 WalledProcessRunner::WalledProcessRunner(AsyncJobCoordinator& coordinator, WalledRunnerConfig config)
@@ -1047,15 +1059,12 @@ WalledProcessRunner::WalledProcessRunner(AsyncJobCoordinator& coordinator, Walle
       backend_(cfg_.backend ? cfg_.backend : make_os_walled_process_backend()),
       stream_hub_(std::make_shared<StreamHub>()) {
     helper_dir_status_ = resolve_pinned_helper_dir(cfg_.pinned_helper_dir, resolved_helper_dir_);
-    AsyncJobCoordinator* coord_ptr = &coordinator_;
-    stream_hub_->wake_fn = [coord_ptr]() { coord_ptr->notify_wakeup(); };
 }
 
 WalledProcessRunner::~WalledProcessRunner() {
     if (stream_hub_) {
         std::lock_guard<std::mutex> lk(stream_hub_->mu);
         stream_hub_->closed = true;
-        stream_hub_->wake_fn = {};
         stream_hub_->queue.clear();
     }
 }
@@ -1069,9 +1078,19 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
     out_prepared = WalledPreparedSpawn{};
     out_prepared.mode = req.mode;
 
-    if (req.caller_ai.empty() || has_nul(req.caller_ai)) {
-        return Status{Code::invalid, 0, "walled runner refused: missing caller_ai"};
+    if (req.caller_ai.empty() || has_nul(req.caller_ai) ||
+        req.caller_ai == "server" || !is_valid_single_segment(req.caller_ai)) {
+        return Status{Code::invalid, 0, "walled runner refused: missing or invalid caller_ai"};
     }
+    if (!cfg_.seat_lookup) {
+        return Status{Code::invalid, 0, "wall refused: no server seat lookup installed"};
+    }
+    const std::optional<WalledSeatConfig> seat_opt = cfg_.seat_lookup(req.caller_ai, req.conn);
+    if (!seat_opt.has_value() || seat_opt->seat_name != req.caller_ai) {
+        return Status{Code::invalid, 0, "wall refused: unknown or unbound caller seat/session"};
+    }
+    const WalledSeatConfig& seat = *seat_opt;
+    out_prepared.resolved_session_id = seat.session_id.empty() ? std::string("0") : seat.session_id;
 
     for (const auto& [sec_name, sec_val] : req.injected_secrets) {
         if (!is_valid_env_identifier(sec_name)) {
@@ -1085,6 +1104,12 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         }
     }
 
+    // Item 2: untrusted_env is completely refused for PinnedHelper, AdminUnwalled, and admin SeatWorkspace;
+    // for walled non-admin SeatWorkspace, only the explicit positive allow-list of safe variables is permitted.
+    if ((req.mode != WalledRunMode::SeatWorkspace || seat.is_admin) && !req.untrusted_env.empty()) {
+        return Status{Code::invalid, 0,
+                      "walled runner refused: untrusted_env is forbidden in unwalled or pinned-helper runs"};
+    }
     for (const std::string& kv : req.untrusted_env) {
         if (has_nul(kv)) {
             return Status{Code::invalid, 0, "walled runner refused: untrusted environment entry contains NUL"};
@@ -1094,15 +1119,161 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
             return Status{Code::invalid, 0, "walled runner refused: untrusted environment entry missing NAME=value"};
         }
         const std::string_view name = std::string_view(kv).substr(0, eq);
-        if (!is_valid_env_identifier(name) || is_forbidden_untrusted_env_name(name)) {
+        if (!is_valid_env_identifier(name) || is_forbidden_untrusted_env_name(name) ||
+            !is_allowed_walled_untrusted_env_name(name)) {
             return Status{Code::invalid, 0,
-                          "walled runner refused: forbidden untrusted environment variable: " + std::string(name)};
+                          "walled runner refused: untrusted environment variable not on allow-list: " + std::string(name)};
         }
     }
 
     const wall::SecretDetector& detector =
         cfg_.secret_detector != nullptr ? *cfg_.secret_detector : wall::default_secret_detector();
     const std::string state_clean = canonical_or_weak(cfg_.state_dir);
+
+    auto build_walled_seat_spawn = [&](std::vector<std::string> full_argv,
+                                       const std::vector<std::string>& extra_ro_dirs,
+                                       const std::vector<std::string>& env_for_wall) -> Status {
+        if (cfg_.wall_builder == nullptr) {
+#if defined(_WIN32)
+            return Status{Code::invalid, 0, "wall refused: no walled process runner on this platform"};
+#else
+            return Status{Code::invalid, 0, "wall refused: no seat wall builder installed"};
+#endif
+        }
+        if (seat.rw_roots.empty()) {
+            return Status{Code::invalid, 0, "wall refused: seat has no configured writable workspace root"};
+        }
+
+        const std::vector<std::string> login_homes = detect_login_homes(seat.account_home);
+        std::vector<std::string> keep_out_clean;
+        keep_out_clean.reserve(seat.keep_out.size());
+        for (const std::string& ko : seat.keep_out) {
+            const std::string c = canonical_or_weak(ko);
+            if (!c.empty()) keep_out_clean.push_back(c);
+        }
+        std::vector<std::string> deny_write_clean;
+        deny_write_clean.reserve(seat.deny_write.size());
+        for (const std::string& dw : seat.deny_write) {
+            const std::string c = canonical_or_weak(dw);
+            if (!c.empty()) deny_write_clean.push_back(c);
+        }
+
+        std::vector<VerifiedRoot> rw_verified;
+        for (const std::string& raw_rw : seat.rw_roots) {
+            if (raw_rw.empty() || has_nul(raw_rw) || !fs::path(raw_rw).is_absolute()) {
+                return Status{Code::invalid, 0, "wall refused: seat rw_root must be absolute"};
+            }
+            if (path_is_leaf_symlink(fs::path(raw_rw))) {
+                return Status{Code::invalid, 0, "wall refused: seat rw_root cannot be a symlink"};
+            }
+            const std::string canon_rw = canonical_or_weak(raw_rw);
+            if (Status st = check_personal_and_core_floor(
+                    canon_rw, /*is_write=*/true, state_clean, seat.seat_name, login_homes, keep_out_clean);
+                !st.ok()) {
+                return st;
+            }
+            rw_verified.push_back(VerifiedRoot{fs::path(raw_rw).lexically_normal(), canon_rw});
+        }
+
+        std::vector<VerifiedRoot> rw_and_ro_verified = rw_verified;
+        std::vector<std::string> effective_ro;
+        for (const std::string& raw_ro : seat.ro_roots) {
+            if (raw_ro.empty() || has_nul(raw_ro) || !fs::path(raw_ro).is_absolute()) {
+                return Status{Code::invalid, 0, "wall refused: seat ro_root must be absolute"};
+            }
+            if (path_is_leaf_symlink(fs::path(raw_ro))) {
+                return Status{Code::invalid, 0, "wall refused: seat ro_root cannot be a symlink"};
+            }
+            const std::string canon_ro = canonical_or_weak(raw_ro);
+            if (Status st = check_personal_and_core_floor(
+                    canon_ro, /*is_write=*/false, state_clean, seat.seat_name, login_homes, keep_out_clean);
+                !st.ok()) {
+                return st;
+            }
+            rw_and_ro_verified.push_back(VerifiedRoot{fs::path(raw_ro).lexically_normal(), canon_ro});
+            effective_ro.push_back(canon_ro);
+        }
+
+        std::vector<std::string> effective_rw;
+        if (req.narrow_rw_paths.empty()) {
+            for (const VerifiedRoot& r : rw_verified) effective_rw.push_back(r.canonical);
+        } else {
+            for (const std::string& requested_rw : req.narrow_rw_paths) {
+                std::string confined;
+                if (Status cs = confine_requested_path(requested_rw, rw_verified, /*is_write=*/true,
+                                                       state_clean, seat.seat_name, login_homes,
+                                                       keep_out_clean, confined);
+                    !cs.ok()) {
+                    return cs;
+                }
+                for (const std::string& dw : deny_write_clean) {
+                    if (is_same_or_under(confined, dw)) {
+                        return Status{Code::invalid, 0, "wall refused: writable path lies inside seat deny_write"};
+                    }
+                }
+                effective_rw.push_back(std::move(confined));
+            }
+        }
+
+        if (!req.narrow_ro_paths.empty()) {
+            effective_ro.clear();
+            for (const std::string& requested_ro : req.narrow_ro_paths) {
+                std::string confined;
+                if (Status cs = confine_requested_path(requested_ro, rw_and_ro_verified, /*is_write=*/false,
+                                                       state_clean, seat.seat_name, login_homes,
+                                                       keep_out_clean, confined);
+                    !cs.ok()) {
+                    return cs;
+                }
+                effective_ro.push_back(std::move(confined));
+            }
+        }
+        for (const std::string& extra_ro : extra_ro_dirs) {
+            if (!extra_ro.empty() &&
+                std::find(effective_ro.begin(), effective_ro.end(), extra_ro) == effective_ro.end()) {
+                effective_ro.push_back(extra_ro);
+            }
+        }
+
+        std::string confined_cwd = effective_rw.front();
+        if (!req.working_directory.empty()) {
+            if (Status cs = confine_requested_path(req.working_directory, rw_and_ro_verified, /*is_write=*/false,
+                                                   state_clean, seat.seat_name, login_homes,
+                                                   keep_out_clean, confined_cwd);
+                !cs.ok()) {
+                return cs;
+            }
+        }
+
+        SeatWallRequest wreq;
+        wreq.seat_name = seat.seat_name;
+        wreq.account_home = seat.account_home;
+        wreq.working_directory = confined_cwd;
+        wreq.rw_paths = std::move(effective_rw);
+        wreq.ro_paths = std::move(effective_ro);
+        wreq.keep_out = seat.keep_out;
+        wreq.deny_write = seat.deny_write;
+        if (req.inherit_session_net_tcp) {
+            wreq.net_tcp = seat.net_tcp;
+        }
+
+        std::vector<std::string> plan_env = env_for_wall;
+        std::vector<int> preserve_fds;
+        PreparedFdCloser fd_guard;
+        Status ws = cfg_.wall_builder->wrap_seat_argv(wreq, full_argv, plan_env, preserve_fds);
+        fd_guard.fds = std::move(preserve_fds);
+        if (!ws.ok()) {
+            return ws;
+        }
+
+        out_prepared.unwalled = false;
+        out_prepared.argv = std::move(full_argv);
+        out_prepared.base_environment = std::move(plan_env);
+        out_prepared.working_directory = std::move(confined_cwd);
+        out_prepared.preserve_fds = std::move(fd_guard.fds);
+        fd_guard.fds.clear();
+        return Status{};
+    };
 
     switch (req.mode) {
         case WalledRunMode::PinnedHelper: {
@@ -1122,38 +1293,42 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
             for (const std::string& a : req.argv) full_argv.push_back(a);
 
             std::vector<wall::SecretFinding> findings;
-            if (!wall::EnvArgvGuard::check(full_argv, req.untrusted_env, detector, findings)) {
+            if (!wall::EnvArgvGuard::check(full_argv, {}, detector, findings)) {
                 const std::string detail =
                     findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
                 return Status{Code::invalid, 0, "pinned helper refused: EnvArgvGuard rejected " + detail};
             }
 
-            if (!req.working_directory.empty()) {
-                if (has_nul(req.working_directory) || !fs::path(req.working_directory).is_absolute()) {
-                    return Status{Code::invalid, 0, "pinned helper refused: working_directory must be absolute"};
+            if (seat.is_admin) {
+                std::string cwd = req.working_directory;
+                if (cwd.empty() && !seat.rw_roots.empty()) cwd = seat.rw_roots[0];
+                if (!cwd.empty()) {
+                    if (has_nul(cwd) || !fs::path(cwd).is_absolute()) {
+                        return Status{Code::invalid, 0, "pinned helper refused: working_directory must be absolute"};
+                    }
+                    out_prepared.working_directory = canonical_or_weak(cwd);
                 }
-                out_prepared.working_directory = canonical_or_weak(req.working_directory);
+                out_prepared.unwalled = true;
+                out_prepared.argv = std::move(full_argv);
+                out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env);
+                return Status{};
             }
-            out_prepared.unwalled = true;
-            out_prepared.argv = std::move(full_argv);
-            out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env, req.untrusted_env);
-            return Status{};
+
+            std::vector<std::string> wall_env;
+            for (const std::string& kv : req.server_env) {
+                const std::size_t eq = kv.find('=');
+                if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
+                    const std::string_view name = std::string_view(kv).substr(0, eq);
+                    if (!is_forbidden_untrusted_env_name(name)) {
+                        set_or_replace_env(wall_env, name, std::string_view(kv).substr(eq + 1));
+                    }
+                }
+            }
+            return build_walled_seat_spawn(std::move(full_argv), {resolved_helper_dir_}, wall_env);
         }
 
         case WalledRunMode::AdminUnwalled:
         case WalledRunMode::SeatWorkspace: {
-            if (!cfg_.seat_lookup) {
-                return Status{Code::invalid, 0, "wall refused: no server seat lookup installed"};
-            }
-            if (req.caller_ai == "server" || !is_valid_single_segment(req.caller_ai)) {
-                return Status{Code::invalid, 0, "wall refused: invalid or non-AI caller seat"};
-            }
-            const std::optional<WalledSeatConfig> seat_opt = cfg_.seat_lookup(req.caller_ai, req.session_id);
-            if (!seat_opt.has_value() || seat_opt->seat_name != req.caller_ai) {
-                return Status{Code::invalid, 0, "wall refused: unknown caller seat"};
-            }
-            const WalledSeatConfig& seat = *seat_opt;
-
             if (req.argv.empty() || req.argv[0].empty()) {
                 return Status{Code::invalid, 0, "wall refused: empty command argv"};
             }
@@ -1186,130 +1361,21 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
                 }
                 out_prepared.unwalled = true;
                 out_prepared.argv = req.argv;
-                out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env, req.untrusted_env);
+                out_prepared.base_environment = build_scrubbed_unwalled_env(req.server_env);
                 return Status{};
             }
 
-            // Non-admin SeatWorkspace: strictly confined to server-configured seat roots and wrapped via SeatWallBuilder.
-            if (cfg_.wall_builder == nullptr) {
-#if defined(_WIN32)
-                return Status{Code::invalid, 0, "wall refused: no walled process runner on this platform"};
-#else
-                return Status{Code::invalid, 0, "wall refused: no seat wall builder installed"};
-#endif
-            }
-            if (seat.rw_roots.empty()) {
-                return Status{Code::invalid, 0, "wall refused: seat has no configured writable workspace root"};
-            }
-
-            const std::vector<std::string> login_homes = detect_login_homes(seat.account_home);
-            std::vector<std::string> keep_out_clean;
-            keep_out_clean.reserve(seat.keep_out.size());
-            for (const std::string& ko : seat.keep_out) {
-                const std::string c = canonical_or_weak(ko);
-                if (!c.empty()) keep_out_clean.push_back(c);
-            }
-
-            std::vector<VerifiedRoot> rw_verified;
-            for (const std::string& raw_rw : seat.rw_roots) {
-                if (raw_rw.empty() || has_nul(raw_rw) || !fs::path(raw_rw).is_absolute()) {
-                    return Status{Code::invalid, 0, "wall refused: seat rw_root must be absolute"};
-                }
-                if (path_is_leaf_symlink(fs::path(raw_rw))) {
-                    return Status{Code::invalid, 0, "wall refused: seat rw_root cannot be a symlink"};
-                }
-                const std::string canon_rw = canonical_or_weak(raw_rw);
-                if (Status st = check_personal_and_core_floor(
-                        canon_rw, /*is_write=*/true, state_clean, seat.seat_name, login_homes, keep_out_clean);
-                    !st.ok()) {
-                    return st;
-                }
-                rw_verified.push_back(VerifiedRoot{fs::path(raw_rw).lexically_normal(), canon_rw});
-            }
-
-            std::vector<VerifiedRoot> rw_and_ro_verified = rw_verified;
-            std::vector<std::string> effective_ro;
-            for (const std::string& raw_ro : seat.ro_roots) {
-                if (raw_ro.empty() || has_nul(raw_ro) || !fs::path(raw_ro).is_absolute()) {
-                    return Status{Code::invalid, 0, "wall refused: seat ro_root must be absolute"};
-                }
-                if (path_is_leaf_symlink(fs::path(raw_ro))) {
-                    return Status{Code::invalid, 0, "wall refused: seat ro_root cannot be a symlink"};
-                }
-                const std::string canon_ro = canonical_or_weak(raw_ro);
-                if (Status st = check_personal_and_core_floor(
-                        canon_ro, /*is_write=*/false, state_clean, seat.seat_name, login_homes, keep_out_clean);
-                    !st.ok()) {
-                    return st;
-                }
-                rw_and_ro_verified.push_back(VerifiedRoot{fs::path(raw_ro).lexically_normal(), canon_ro});
-                effective_ro.push_back(canon_ro);
-            }
-
-            std::vector<std::string> effective_rw;
-            if (req.narrow_rw_paths.empty()) {
-                for (const VerifiedRoot& r : rw_verified) effective_rw.push_back(r.canonical);
-            } else {
-                for (const std::string& requested_rw : req.narrow_rw_paths) {
-                    std::string confined;
-                    if (Status cs = confine_requested_path(requested_rw, rw_verified, /*is_write=*/true,
-                                                           state_clean, seat.seat_name, login_homes,
-                                                           keep_out_clean, confined);
-                        !cs.ok()) {
-                        return cs;
+            std::vector<std::string> wall_env = req.untrusted_env;
+            for (const std::string& kv : req.server_env) {
+                const std::size_t eq = kv.find('=');
+                if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
+                    const std::string_view name = std::string_view(kv).substr(0, eq);
+                    if (!is_forbidden_untrusted_env_name(name)) {
+                        set_or_replace_env(wall_env, name, std::string_view(kv).substr(eq + 1));
                     }
-                    effective_rw.push_back(std::move(confined));
                 }
             }
-
-            if (!req.narrow_ro_paths.empty()) {
-                effective_ro.clear();
-                for (const std::string& requested_ro : req.narrow_ro_paths) {
-                    std::string confined;
-                    if (Status cs = confine_requested_path(requested_ro, rw_and_ro_verified, /*is_write=*/false,
-                                                           state_clean, seat.seat_name, login_homes,
-                                                           keep_out_clean, confined);
-                        !cs.ok()) {
-                        return cs;
-                    }
-                    effective_ro.push_back(std::move(confined));
-                }
-            }
-
-            std::string confined_cwd = effective_rw.front();
-            if (!req.working_directory.empty()) {
-                if (Status cs = confine_requested_path(req.working_directory, rw_and_ro_verified, /*is_write=*/false,
-                                                       state_clean, seat.seat_name, login_homes,
-                                                       keep_out_clean, confined_cwd);
-                    !cs.ok()) {
-                    return cs;
-                }
-            }
-
-            SeatWallRequest wreq;
-            wreq.seat_name = seat.seat_name;
-            wreq.working_directory = confined_cwd;
-            wreq.rw_paths = std::move(effective_rw);
-            wreq.ro_paths = std::move(effective_ro);
-            wreq.allow_network = req.allow_network;
-
-            std::vector<std::string> wrapped_argv = req.argv;
-            std::vector<std::string> plan_env = req.untrusted_env;
-            std::vector<int> preserve_fds;
-            PreparedFdCloser fd_guard;
-            Status ws = cfg_.wall_builder->wrap_seat_argv(wreq, wrapped_argv, plan_env, preserve_fds);
-            fd_guard.fds = std::move(preserve_fds);
-            if (!ws.ok()) {
-                return ws;
-            }
-
-            out_prepared.unwalled = false;
-            out_prepared.argv = std::move(wrapped_argv);
-            out_prepared.base_environment = std::move(plan_env);
-            out_prepared.working_directory = std::move(confined_cwd);
-            out_prepared.preserve_fds = std::move(fd_guard.fds);
-            fd_guard.fds.clear();
-            return Status{};
+            return build_walled_seat_spawn(req.argv, {}, wall_env);
         }
     }
     return Status{Code::invalid, 0, "wall refused: unknown WalledRunMode"};
@@ -1323,12 +1389,10 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     static const vault::Redactor kDefaultStructuralRedactor{};
     const vault::Redactor* effective_shared_redactor =
         cfg_.shared_redactor != nullptr ? cfg_.shared_redactor : &kDefaultStructuralRedactor;
+
     std::shared_ptr<vault::Redactor> per_run_redactor;
     if (!req.injected_secrets.empty()) {
         vault::RedactorConfig rcfg;
-        rcfg.min_secret_len = 4;
-        // Leave structural key scrubbing to `effective_shared_redactor` (step 2 of the chain) so
-        // vault-registered named secrets like `ANTHROPIC_API_KEY` keep their exact `<NAME>` tag.
         rcfg.scrub_structural_keys = false;
         per_run_redactor = std::make_shared<vault::Redactor>(rcfg);
         for (const auto& [name, val] : req.injected_secrets) {
@@ -1343,6 +1407,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         ps.what = scrub_one_shot(ps.what, per_run_redactor.get(), effective_shared_redactor);
         return ps;
     }
+    const std::string resolved_session_id = prepared.resolved_session_id;
     auto fd_owner = std::make_shared<PreparedFdCloser>(std::move(prepared.preserve_fds));
     prepared.preserve_fds = fd_owner->fds;
 
@@ -1416,7 +1481,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
 
     AsyncJobSpec spec;
     spec.ai_name = std::move(req.caller_ai);
-    spec.session_id = std::move(req.session_id);
+    spec.session_id = resolved_session_id;
     spec.conn = req.conn;
     if (!req.tool_name.empty()) {
         spec.tool_name = std::move(req.tool_name);
@@ -1428,7 +1493,12 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.started_at_ms = started_ms;
     spec.deadline_ms = deadline_ms;
 
-    spec.on_cancel = [cancel_slot]() {
+    std::shared_ptr<StreamHub> hub = stream_hub_;
+    spec.on_cancel = [cancel_slot, hub, run_seq]() {
+        if (hub) {
+            std::lock_guard<std::mutex> hlk(hub->mu);
+            hub->retire_and_purge_locked(run_seq);
+        }
         AsyncJobSpec::CancelFn fn;
         {
             std::lock_guard<std::mutex> lk(cancel_slot->mu);
@@ -1453,23 +1523,18 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
                 }
             }
             if (state->on_output && state->stream_hub) {
-                std::function<void()> wake;
-                {
-                    std::lock_guard<std::mutex> hlk(state->stream_hub->mu);
-                    if (!state->stream_hub->closed &&
-                        state->stream_hub->retired_runs.count(state->run_seq) == 0) {
-                        StreamHub::ChunkItem item;
-                        item.run_seq = state->run_seq;
-                        item.conn = state->conn;
-                        item.ai_key = state->ai_key;
-                        item.stream = kind;
-                        item.text = std::move(scrubbed);
-                        item.callback = state->on_output;
-                        state->stream_hub->queue.push_back(std::move(item));
-                        wake = state->stream_hub->wake_fn;
-                    }
+                std::lock_guard<std::mutex> hlk(state->stream_hub->mu);
+                if (!state->stream_hub->closed &&
+                    state->stream_hub->retired_runs.count(state->run_seq) == 0) {
+                    StreamHub::ChunkItem item;
+                    item.run_seq = state->run_seq;
+                    item.conn = state->conn;
+                    item.ai_key = state->ai_key;
+                    item.stream = kind;
+                    item.text = std::move(scrubbed);
+                    item.callback = state->on_output;
+                    state->stream_hub->queue.push_back(std::move(item));
                 }
-                if (wake) wake();
             }
         };
 
@@ -1554,16 +1619,13 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     spec.make_stop_reply = []() -> std::string { return "stop"; };
     spec.make_error_reply = [](const std::string& err) -> std::string { return "error:" + err; };
 
-    std::shared_ptr<StreamHub> hub = stream_hub_;
     AsyncJobCoordinator* coord_ptr = &coordinator_;
     spec.on_reply = [state, hub, coord_ptr, cb = std::move(on_complete)](std::string tag) mutable {
-        // Flush any remaining queued streaming chunks for this run in strict FIFO order first,
-        // then mark the run retired so no late chunk can ever fire after `on_complete`.
         if (hub) {
             std::vector<StreamHub::ChunkItem> pending;
             {
                 std::lock_guard<std::mutex> hlk(hub->mu);
-                if (!hub->closed) {
+                if (!hub->closed && hub->retired_runs.count(state->run_seq) == 0) {
                     for (auto it = hub->queue.begin(); it != hub->queue.end();) {
                         if (it->run_seq == state->run_seq) {
                             pending.push_back(std::move(*it));
@@ -1573,9 +1635,9 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
                         }
                     }
                 }
-                hub->retire_locked(state->run_seq);
+                hub->retire_and_purge_locked(state->run_seq);
             }
-            if (tag == "work" || tag == "timeout") {
+            if (tag == "work") {
                 for (auto& item : pending) {
                     if (item.callback && coord_ptr->is_connection_active(item.conn) &&
                         !coord_ptr->is_ai_stopped(item.ai_key)) {
@@ -1636,18 +1698,16 @@ std::size_t WalledProcessRunner::drain_stream_chunks_internal(std::optional<std:
     {
         std::lock_guard<std::mutex> lk(stream_hub_->mu);
         if (stream_hub_->closed || stream_hub_->queue.empty()) return 0;
-        if (!only_run_seq.has_value()) {
-            ready.assign(std::make_move_iterator(stream_hub_->queue.begin()),
-                         std::make_move_iterator(stream_hub_->queue.end()));
-            stream_hub_->queue.clear();
-        } else {
-            for (auto it = stream_hub_->queue.begin(); it != stream_hub_->queue.end();) {
-                if (it->run_seq == *only_run_seq) {
-                    ready.push_back(std::move(*it));
-                    it = stream_hub_->queue.erase(it);
-                } else {
-                    ++it;
-                }
+        for (auto it = stream_hub_->queue.begin(); it != stream_hub_->queue.end();) {
+            if (stream_hub_->retired_runs.count(it->run_seq) != 0) {
+                it = stream_hub_->queue.erase(it);
+                continue;
+            }
+            if (!only_run_seq.has_value() || it->run_seq == *only_run_seq) {
+                ready.push_back(std::move(*it));
+                it = stream_hub_->queue.erase(it);
+            } else {
+                ++it;
             }
         }
     }

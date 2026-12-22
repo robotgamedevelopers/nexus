@@ -280,6 +280,9 @@ public:
     const WalledProcessRunner* walled_runner() const noexcept { return walled_runner_.get(); }
     AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
+    bool bind_async_connection_session(AsyncConnectionTag conn,
+                                       std::string ai_name,
+                                       std::string session_id);
     void on_async_connection_closed(std::uint64_t connection_id);
     void stop_ai_async_jobs(std::string_view ai_name);
     void resume_ai_async_jobs(std::string_view ai_name);
@@ -418,6 +421,13 @@ private:
     ChildBatchHooks child_batch_hooks_;
     mutable std::mutex pending_batch_mu_;
     std::map<std::uint64_t, std::shared_ptr<broker::BrokerInfraResult>> pending_batch_results_;
+    struct BoundConnectionSession {
+        std::uint64_t generation = 0;
+        std::string ai_name;
+        std::string session_id;
+    };
+    mutable std::mutex async_conn_sessions_mu_;
+    std::map<std::uint64_t, BoundConnectionSession> async_conn_sessions_;
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;

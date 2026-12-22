@@ -30,6 +30,11 @@ public:
                                               std::vector<int>& preserve_fds) const;
 
 private:
+    [[nodiscard]] core::platform::Status ensure_seat_tmp_dir(const std::string& seat_name,
+                                                             std::string& out_tmp_dir) const;
+    [[nodiscard]] core::platform::Status build_driver_policy(const drivers::SessionConfig& scfg,
+                                                             const drivers::WallOptions& wopts,
+                                                             wall::WallPolicySpec& out_pspec) const;
     [[nodiscard]] core::platform::Status validate_policy_paths(const wall::WallPolicySpec& pspec,
                                                                const std::string& account_home) const;
     [[nodiscard]] core::platform::Status wrap_with_plan(const wall::WallPolicySpec& pspec,

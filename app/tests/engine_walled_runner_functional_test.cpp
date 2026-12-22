@@ -138,6 +138,10 @@ void run_functional_suite() {
                     "printf 'out:%s\\n' \"$GH_TOKEN\"\n"
                     "printf 'err:%s\\n' \"$GH_TOKEN\" >&2\n",
                     0755);
+    write_text_file(bin_dir / "nova-wall-probe",
+                    "#!/bin/sh\n"
+                    "cat \"$1\"\n",
+                    0755);
 
     engine::EngineConfig cfg;
     cfg.state_dir = state_dir.string();
@@ -371,6 +375,106 @@ void run_functional_suite() {
         CHECK_F(wait_pid_dead_esrch(gpid, 1500));
         CHECK_F(pump_engine_until(eng, [&]() { return !eng.has_active_async_work(); }, 3000));
         CHECK_F(closed_replies == 0);
+    }
+
+    // 7. Item 2: Real `PinnedHelper` runs INSIDE non-admin emma's OS wall (denied reading outside_dir/host_secret.txt),
+    //    while admin rowan runs unwalled and CAN read outside_dir/host_secret.txt!
+    {
+        engine::WalledRunRequest non_admin_probe;
+        non_admin_probe.caller_ai = "emma";
+        non_admin_probe.conn = conn;
+        non_admin_probe.mode = engine::WalledRunMode::PinnedHelper;
+        non_admin_probe.helper_name = "nova-wall-probe";
+        non_admin_probe.argv = {(outside_dir / "host_secret.txt").string()};
+        non_admin_probe.timeout_ms = 10000;
+
+        std::optional<engine::WalledRunResult> na_res;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(non_admin_probe), [&](engine::WalledRunResult r) { na_res = std::move(r); }).ok());
+        CHECK_F(pump_engine_until(eng, [&]() { return na_res.has_value(); }, 10000));
+        CHECK_F(!na_res->ok && na_res->exit_code != 0);
+        CHECK_F(na_res->stdout_text.find("OUTSIDE_WALL_SECRET_DATA") == std::string::npos);
+
+        engine::WalledRunRequest admin_probe;
+        admin_probe.caller_ai = "rowan";
+        admin_probe.conn = conn;
+        admin_probe.mode = engine::WalledRunMode::PinnedHelper;
+        admin_probe.helper_name = "nova-wall-probe";
+        admin_probe.argv = {(outside_dir / "host_secret.txt").string()};
+        admin_probe.timeout_ms = 10000;
+
+        std::optional<engine::WalledRunResult> adm_res;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(admin_probe), [&](engine::WalledRunResult r) { adm_res = std::move(r); }).ok());
+        CHECK_F(pump_engine_until(eng, [&]() { return adm_res.has_value(); }, 10000));
+        CHECK_F(adm_res->ok && adm_res->stdout_text == "OUTSIDE_WALL_SECRET_DATA\n");
+    }
+
+    // 8. Item 1: Multi-tab session binding on connections (`bind_async_connection_session`):
+    //    when emma has two sessions (`tab-a` with `proj_a`, `tab-b` with `proj_b`), an unbound
+    //    connection is REFUSED, and `conn_a` bound to `tab-a` is confined strictly to `proj_a` (cannot read `proj_b`)!
+    {
+        const fs::path proj_a = base / "proj_tab_a";
+        const fs::path proj_b = base / "proj_tab_b";
+        fs::create_directories(proj_a, ec);
+        fs::create_directories(proj_b, ec);
+        CHECK_F(::chmod(proj_a.c_str(), 0700) == 0);
+        CHECK_F(::chmod(proj_b.c_str(), 0700) == 0);
+        write_text_file(proj_a / "a.txt", "TAB_A_DATA\n", 0600);
+        write_text_file(proj_b / "b.txt", "TAB_B_SECRET\n", 0600);
+
+        nexus::app::drivers::SessionConfig sa;
+        sa.session_id = "tab-a";
+        sa.ai_name = "emma";
+        sa.project_dir = proj_a.string();
+        CHECK_F(eng.drivers().create_or_update_session(sa).is_ok());
+
+        nexus::app::drivers::SessionConfig sb;
+        sb.session_id = "tab-b";
+        sb.ai_name = "emma";
+        sb.project_dir = proj_b.string();
+        CHECK_F(eng.drivers().create_or_update_session(sb).is_ok());
+
+        // Unbound connection `conn` for multi-session `emma` MUST fail closed!
+        engine::WalledRunRequest unbound_req;
+        unbound_req.caller_ai = "emma";
+        unbound_req.conn = conn;
+        unbound_req.mode = engine::WalledRunMode::SeatWorkspace;
+        unbound_req.argv = {"/bin/echo", "x"};
+        CHECK_F(!eng.walled_runner()->submit(std::move(unbound_req), [](engine::WalledRunResult) {}).ok());
+
+        const engine::AsyncConnectionTag conn_a = eng.open_async_connection(301);
+        CHECK_F(eng.bind_async_connection_session(conn_a, "emma", "tab-a"));
+
+        // `conn_a` can read `proj_a/a.txt`, CANNOT read `proj_b/b.txt`!
+        engine::WalledRunRequest ok_a;
+        ok_a.caller_ai = "emma";
+        ok_a.conn = conn_a;
+        ok_a.mode = engine::WalledRunMode::SeatWorkspace;
+        ok_a.argv = {"/bin/cat", (proj_a / "a.txt").string()};
+        ok_a.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+        ok_a.timeout_ms = 10000;
+        std::optional<engine::WalledRunResult> res_a;
+        std::uint64_t jid_a = 0;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(ok_a), [&](engine::WalledRunResult r) { res_a = std::move(r); }, &jid_a).ok());
+        const auto snap_a = eng.async_jobs().snapshot_job(jid_a);
+        CHECK_F(snap_a.has_value() && snap_a->session_id == "tab-a");
+        CHECK_F(pump_engine_until(eng, [&]() { return res_a.has_value(); }, 10000));
+        CHECK_F(res_a->ok && res_a->stdout_text == "TAB_A_DATA\n");
+
+        engine::WalledRunRequest deny_b;
+        deny_b.caller_ai = "emma";
+        deny_b.conn = conn_a;
+        deny_b.mode = engine::WalledRunMode::SeatWorkspace;
+        deny_b.argv = {"/bin/sh", "-c", "cat \"$1\"", "_", (proj_b / "b.txt").string()};
+        deny_b.untrusted_env = {"ASAN_OPTIONS=detect_leaks=0"};
+        deny_b.timeout_ms = 10000;
+        std::optional<engine::WalledRunResult> res_b;
+        CHECK_F(eng.walled_runner()->submit(
+            std::move(deny_b), [&](engine::WalledRunResult r) { res_b = std::move(r); }).ok());
+        CHECK_F(pump_engine_until(eng, [&]() { return res_b.has_value(); }, 10000));
+        CHECK_F(!res_b->ok && res_b->stdout_text.find("TAB_B_SECRET") == std::string::npos);
     }
 
     eng.close();

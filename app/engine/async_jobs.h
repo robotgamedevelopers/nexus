@@ -143,8 +143,6 @@ public:
 
     // Waits up to `timeout_ms` on the local_pair wakeup handle (loop thread only).
     void wait_for_wakeup(int timeout_ms);
-    // Signals the wakeup handle so the engine loop drains auxiliary off-loop queues (e.g. streaming output).
-    void notify_wakeup() { signal_wakeup(); }
 
     // Deterministic manual executor hooks for unit tests and trace walks (zero real threads or sleeps).
     bool run_next_manual_work();

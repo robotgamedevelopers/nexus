@@ -200,20 +200,30 @@ void test_seat_workspace_confinement_and_modes() {
     cfg.wall_builder = &wall_builder;
     cfg.backend = backend;
     cfg.clock_ms = [&]() { return fake_now; };
-    cfg.seat_lookup = [&](std::string_view caller, std::string_view) -> std::optional<WalledSeatConfig> {
+    const fs::path work_emma_deny_write = work_emma / "readonly_sub";
+    {
+        std::error_code ec;
+        fs::create_directories(work_emma_deny_write, ec);
+    }
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag tag) -> std::optional<WalledSeatConfig> {
         if (caller == "emma") {
+            if (tag.connection_id == 999) return std::nullopt; // unbound multi-session simulation
             WalledSeatConfig sc;
             sc.seat_name = "emma";
+            sc.session_id = "sess-conn-" + std::to_string(tag.connection_id);
             sc.is_admin = false;
             sc.account_home = home_emma.string();
             sc.rw_roots = {work_emma.string(), mem_emma.string()};
             sc.ro_roots = {shared_ro.string()};
             sc.keep_out = {work_emma_keepout.string()};
+            sc.deny_write = {work_emma_deny_write.string()};
+            sc.net_tcp = {"443", "8443"};
             return sc;
         }
         if (caller == "rowan") {
             WalledSeatConfig sc;
             sc.seat_name = "rowan";
+            sc.session_id = "sess-rowan";
             sc.is_admin = true;
             sc.rw_roots = {work_rowan.string()};
             return sc;
@@ -288,9 +298,59 @@ void test_seat_workspace_confinement_and_modes() {
         Status st = runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); });
         CHECK_TRUE(st.ok());
         CHECK_TRUE(wall_builder.last_req.rw_paths.size() == 1);
+        // Item 1: keep_out, deny_write, and account_home are preserved even when rw_paths narrowed; default net_tcp is empty!
+        CHECK_TRUE(wall_builder.last_req.keep_out == std::vector<std::string>{work_emma_keepout.string()});
+        CHECK_TRUE(wall_builder.last_req.deny_write == std::vector<std::string>{work_emma_deny_write.string()});
+        CHECK_TRUE(wall_builder.last_req.account_home == home_emma.string());
+        CHECK_TRUE(wall_builder.last_req.net_tcp.empty());
         CHECK_TRUE(coord.run_next_manual_work());
         CHECK_TRUE(coord.drain_completions() == 1);
         CHECK_TRUE(got.has_value() && got->ok);
+
+        // Narrowing rw_paths into deny_write is REFUSED; inherit_session_net_tcp=true inherits session net_tcp ports only;
+        // session_id on AsyncJobCoordinator comes strictly from server-side connection lookup!
+        WalledRunRequest dw_req;
+        dw_req.caller_ai = "emma";
+        dw_req.conn = conn;
+        dw_req.mode = WalledRunMode::SeatWorkspace;
+        dw_req.argv = {"/bin/echo", "bad-dw"};
+        dw_req.narrow_rw_paths = {work_emma_deny_write.string()};
+        CHECK_TRUE(!runner.submit(std::move(dw_req), [](WalledRunResult) {}).ok());
+
+        WalledRunRequest net_req;
+        net_req.caller_ai = "emma";
+        net_req.conn = conn;
+        net_req.mode = WalledRunMode::SeatWorkspace;
+        net_req.argv = {"/bin/echo", "net"};
+        net_req.inherit_session_net_tcp = true;
+        net_req.untrusted_env = {"TERM=xterm-256color"};
+        std::uint64_t net_jid = 0;
+        CHECK_TRUE(runner.submit(std::move(net_req), [](WalledRunResult) {}, &net_jid).ok());
+        CHECK_TRUE((wall_builder.last_req.net_tcp == std::vector<std::string>{"443", "8443"}));
+        const auto net_snap = coord.snapshot_job(net_jid);
+        CHECK_TRUE(net_snap.has_value() && net_snap->session_id == "sess-conn-1");
+        CHECK_TRUE(coord.run_next_manual_work());
+        (void)coord.drain_completions();
+
+        // Unbound multi-tab connection (id 999) is REFUSED!
+        const AsyncConnectionTag unbound_conn = coord.open_connection(999);
+        WalledRunRequest unbound_req;
+        unbound_req.caller_ai = "emma";
+        unbound_req.conn = unbound_conn;
+        unbound_req.mode = WalledRunMode::SeatWorkspace;
+        unbound_req.argv = {"/bin/echo", "x"};
+        CHECK_TRUE(!runner.submit(std::move(unbound_req), [](WalledRunResult) {}).ok());
+
+        // Disallowed untrusted_env keys (PATH, PYTHONPATH, GIT_CONFIG_GLOBAL, NODE_OPTIONS) are REFUSED even in SeatWorkspace!
+        for (const char* bad_env : {"PATH=/evil", "HOME=/evil", "PYTHONPATH=/evil", "GIT_CONFIG_GLOBAL=/evil", "NODE_OPTIONS=--require=/evil"}) {
+            WalledRunRequest ereq;
+            ereq.caller_ai = "emma";
+            ereq.conn = conn;
+            ereq.mode = WalledRunMode::SeatWorkspace;
+            ereq.argv = {"/bin/echo", "x"};
+            ereq.untrusted_env = {bad_env};
+            CHECK_TRUE(!runner.submit(std::move(ereq), [](WalledRunResult) {}).ok());
+        }
     }
 
     // 3. Widening attempts (~/Documents, sibling seat work dir, ~/.ssh, ~/.nexus/core, keep_out) are ALL REFUSED!
@@ -405,13 +465,40 @@ void test_pinned_helper_trust() {
     const AsyncConnectionTag conn = coord.open_connection(2);
     auto backend = std::make_shared<FakeProcessBackend>();
 
+    const fs::path work_emma = tmp.path / "state" / "work" / "emma";
+    const fs::path work_rowan = tmp.path / "state" / "work" / "rowan";
+    fs::create_directories(work_emma, ec);
+    fs::create_directories(work_rowan, ec);
+    FakeSeatWallBuilder wall_builder;
+
     WalledRunnerConfig cfg;
     cfg.state_dir = (tmp.path / "state").string();
     cfg.pinned_helper_dir = bin_dir.string();
+    cfg.wall_builder = &wall_builder;
     cfg.backend = backend;
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        if (caller == "emma") {
+            WalledSeatConfig sc;
+            sc.seat_name = "emma";
+            sc.session_id = "sess-pht-emma";
+            sc.is_admin = false;
+            sc.rw_roots = {work_emma.string()};
+            return sc;
+        }
+        if (caller == "rowan") {
+            WalledSeatConfig sc;
+            sc.seat_name = "rowan";
+            sc.session_id = "sess-pht-rowan";
+            sc.is_admin = true;
+            sc.rw_roots = {work_rowan.string()};
+            return sc;
+        }
+        return std::nullopt;
+    };
     WalledProcessRunner runner(coord, cfg);
 
-    // 1. Trusted single-segment helper succeeds.
+    // 1. Non-admin PinnedHelper runs INSIDE caller seat wall with resolved_helper_dir added to ro_paths;
+    //    admin PinnedHelper runs unwalled; unknown seat & untrusted_env are REFUSED!
     {
         WalledRunRequest req;
         req.caller_ai = "emma";
@@ -422,11 +509,45 @@ void test_pinned_helper_trust() {
         req.argv = {"index", "--json"};
         std::optional<WalledRunResult> got;
         CHECK_TRUE(runner.submit(std::move(req), [&](WalledRunResult r) { got = std::move(r); }).ok());
+        CHECK_TRUE(wall_builder.calls == 1);
+        CHECK_TRUE(!wall_builder.last_req.ro_paths.empty());
         CHECK_TRUE(coord.run_next_manual_work());
         CHECK_TRUE(coord.drain_completions() == 1);
         CHECK_TRUE(got.has_value() && got->ok);
+        CHECK_TRUE(!backend->last_prepared.unwalled);
+        CHECK_TRUE(backend->last_prepared.argv[0] == "/usr/bin/fake-wall");
+
+        WalledRunRequest admin_req;
+        admin_req.caller_ai = "rowan";
+        admin_req.conn = conn;
+        admin_req.tool_name = "nexus_cairn";
+        admin_req.mode = WalledRunMode::PinnedHelper;
+        admin_req.helper_name = "nova-cairn";
+        admin_req.argv = {"index", "--json"};
+        std::optional<WalledRunResult> admin_got;
+        CHECK_TRUE(runner.submit(std::move(admin_req), [&](WalledRunResult r) { admin_got = std::move(r); }).ok());
+        CHECK_TRUE(wall_builder.calls == 1);
+        CHECK_TRUE(coord.run_next_manual_work());
+        CHECK_TRUE(coord.drain_completions() == 1);
+        CHECK_TRUE(admin_got.has_value() && admin_got->ok);
+        CHECK_TRUE(backend->last_prepared.unwalled);
         CHECK_TRUE(backend->last_prepared.argv.size() == 3);
         CHECK_TRUE(backend->last_prepared.argv[1] == "index");
+
+        WalledRunRequest ghost_req;
+        ghost_req.caller_ai = "ghost";
+        ghost_req.conn = conn;
+        ghost_req.mode = WalledRunMode::PinnedHelper;
+        ghost_req.helper_name = "nova-cairn";
+        CHECK_TRUE(!runner.submit(std::move(ghost_req), [](WalledRunResult) {}).ok());
+
+        WalledRunRequest env_req;
+        env_req.caller_ai = "emma";
+        env_req.conn = conn;
+        env_req.mode = WalledRunMode::PinnedHelper;
+        env_req.helper_name = "nova-cairn";
+        env_req.untrusted_env = {"TERM=xterm"};
+        CHECK_TRUE(!runner.submit(std::move(env_req), [](WalledRunResult) {}).ok());
     }
 
     // 2. Traversal, slashes, and bare PATH names absent from pinned_dir are REFUSED.
@@ -545,23 +666,51 @@ void test_secrets_env_guard_and_split_chunk_redaction() {
     const AsyncConnectionTag conn = coord.open_connection(3);
     auto backend = std::make_shared<FakeProcessBackend>();
 
+    const fs::path work_emma = tmp.path / "state" / "work" / "emma";
+    {
+        std::error_code ec;
+        fs::create_directories(work_emma, ec);
+    }
+    FakeSeatWallBuilder wall_builder;
     WalledRunnerConfig cfg;
     cfg.state_dir = (tmp.path / "state").string();
     cfg.pinned_helper_dir = bin_dir.string();
+    cfg.wall_builder = &wall_builder;
     cfg.shared_redactor = &shared_redactor;
     cfg.backend = backend;
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        if (caller == "emma") {
+            WalledSeatConfig sc;
+            sc.seat_name = "emma";
+            sc.is_admin = false;
+            sc.rw_roots = {work_emma.string()};
+            return sc;
+        }
+        return std::nullopt;
+    };
     WalledProcessRunner runner(coord, cfg);
 
     const std::string gh_tok = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";
 
-    // 1. Untrusted env carrying a token-shaped value is REFUSED by EnvArgvGuard without leaking the token.
+    // 1. Allow-listed untrusted env carrying a token-shaped value in SeatWorkspace is REFUSED by EnvArgvGuard without leaking the token,
+    //    and any untrusted_env on PinnedHelper is REFUSED without leaking the token.
     {
+        WalledRunRequest bad_ws;
+        bad_ws.caller_ai = "emma";
+        bad_ws.conn = conn;
+        bad_ws.mode = WalledRunMode::SeatWorkspace;
+        bad_ws.argv = {"/bin/echo", "hi"};
+        bad_ws.untrusted_env = {"TERM=" + gh_tok};
+        Status st_ws = runner.submit(std::move(bad_ws), [](WalledRunResult) {});
+        CHECK_TRUE(!st_ws.ok());
+        CHECK_TRUE(st_ws.what.find(gh_tok) == std::string::npos);
+
         WalledRunRequest bad;
         bad.caller_ai = "emma";
         bad.conn = conn;
         bad.mode = WalledRunMode::PinnedHelper;
         bad.helper_name = "gh";
-        bad.untrusted_env = {"MY_VAR=" + gh_tok};
+        bad.untrusted_env = {"TERM=" + gh_tok};
         Status st = runner.submit(std::move(bad), [](WalledRunResult) {});
         CHECK_TRUE(!st.ok());
         CHECK_TRUE(st.what.find(gh_tok) == std::string::npos);
@@ -642,11 +791,28 @@ void test_timeouts_cancel_conn_close_stop_and_1024_cap() {
     auto backend = std::make_shared<FakeProcessBackend>();
     std::uint64_t now = 10000;
 
+    const fs::path work_emma = tmp.path / "state" / "work" / "emma";
+    {
+        std::error_code ec;
+        fs::create_directories(work_emma, ec);
+    }
+    FakeSeatWallBuilder wall_builder;
     WalledRunnerConfig cfg;
     cfg.state_dir = (tmp.path / "state").string();
     cfg.pinned_helper_dir = bin_dir.string();
+    cfg.wall_builder = &wall_builder;
     cfg.backend = backend;
     cfg.clock_ms = [&]() { return now; };
+    cfg.seat_lookup = [&](std::string_view caller, AsyncConnectionTag) -> std::optional<WalledSeatConfig> {
+        if (caller == "emma") {
+            WalledSeatConfig sc;
+            sc.seat_name = "emma";
+            sc.is_admin = false;
+            sc.rw_roots = {work_emma.string()};
+            return sc;
+        }
+        return std::nullopt;
+    };
     WalledProcessRunner runner(coord, cfg);
 
     // 1. timeout_ms == 0 is unbounded (deadline_ms == 0, never expires).

@@ -2018,7 +2018,7 @@ Status UnifiedServerEngine::open_components(
         wrcfg.clock_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
         wrcfg.backend = cfg_.walled_process_backend_override;
         wrcfg.seat_lookup = [this](std::string_view caller_ai_sv,
-                                   std::string_view session_id_sv) -> std::optional<WalledSeatConfig> {
+                                   AsyncConnectionTag conn) -> std::optional<WalledSeatConfig> {
             const std::string caller_ai(caller_ai_sv);
             if (caller_ai.empty() || caller_ai == "server") return std::nullopt;
 
@@ -2034,30 +2034,51 @@ Status UnifiedServerEngine::open_components(
                 }
             }
 
+            std::optional<BoundConnectionSession> bound;
+            {
+                std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+                const auto bit = async_conn_sessions_.find(conn.connection_id);
+                if (bit != async_conn_sessions_.end()) bound = bit->second;
+            }
+
             const drivers::SessionConfig* matched_scfg = nullptr;
-            if (drivers_ != nullptr) {
-                if (!session_id_sv.empty()) {
-                    const auto* snap = drivers_->session(std::string(session_id_sv));
+            std::string resolved_session_id = "0";
+
+            if (bound.has_value()) {
+                if (bound->generation != conn.generation || bound->ai_name != caller_ai) {
+                    return std::nullopt;
+                }
+                if (drivers_ == nullptr) return std::nullopt;
+                const auto* snap = drivers_->session(bound->session_id);
+                if (snap == nullptr || snap->config.ai_name != caller_ai) {
+                    return std::nullopt;
+                }
+                matched_scfg = &snap->config;
+                resolved_session_id = bound->session_id;
+                known = true;
+            } else if (drivers_ != nullptr) {
+                std::vector<const drivers::SessionConfig*> ai_sessions;
+                for (const std::string& sid : drivers_->session_ids()) {
+                    const auto* snap = drivers_->session(sid);
                     if (snap != nullptr && snap->config.ai_name == caller_ai) {
-                        matched_scfg = &snap->config;
-                        known = true;
+                        ai_sessions.push_back(&snap->config);
                     }
                 }
-                if (matched_scfg == nullptr) {
-                    for (const std::string& sid : drivers_->session_ids()) {
-                        const auto* snap = drivers_->session(sid);
-                        if (snap != nullptr && snap->config.ai_name == caller_ai) {
-                            matched_scfg = &snap->config;
-                            known = true;
-                            break;
-                        }
-                    }
+                if (ai_sessions.size() > 1) {
+                    // Multi-session AI on an unbound connection: fail closed rather than picking another tab's roots.
+                    return std::nullopt;
+                }
+                if (ai_sessions.size() == 1) {
+                    matched_scfg = ai_sessions.front();
+                    resolved_session_id = matched_scfg->session_id;
+                    known = true;
                 }
             }
             if (!known) return std::nullopt;
 
             WalledSeatConfig out;
             out.seat_name = caller_ai;
+            out.session_id = resolved_session_id;
             out.is_admin = seat_is_admin(caller_ai);
             if (matched_scfg != nullptr) {
                 out.account_home = matched_scfg->account_home;
@@ -2069,8 +2090,9 @@ Status UnifiedServerEngine::open_components(
                 }
                 out.ro_roots = matched_scfg->read_dirs;
                 out.keep_out = matched_scfg->keep_out;
-                for (const std::string& dw : matched_scfg->deny_write) {
-                    out.keep_out.push_back(dw);
+                out.deny_write = matched_scfg->deny_write;
+                if (matched_scfg->net_tcp.has_value()) {
+                    out.net_tcp = *matched_scfg->net_tcp;
                 }
             }
             if (out.rw_roots.empty()) {
@@ -2339,6 +2361,10 @@ void UnifiedServerEngine::close() {
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
         pending_batch_results_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(async_conn_sessions_mu_);
+        async_conn_sessions_.clear();
     }
     stop_sync_channel();
     broker_.reset();
@@ -3438,6 +3464,10 @@ std::size_t UnifiedServerEngine::pending_batch_wait_count() const {
 }
 
 AsyncConnectionTag UnifiedServerEngine::open_async_connection(std::uint64_t connection_id) {
+    {
+        std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+        async_conn_sessions_.erase(connection_id);
+    }
     const auto jobs = shared_async_jobs();
     return jobs ? jobs->open_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
 }
@@ -3447,7 +3477,23 @@ AsyncConnectionTag UnifiedServerEngine::ensure_async_connection(std::uint64_t co
     return jobs ? jobs->ensure_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
 }
 
+bool UnifiedServerEngine::bind_async_connection_session(AsyncConnectionTag conn,
+                                                        std::string ai_name,
+                                                        std::string session_id) {
+    if (ai_name.empty() || session_id.empty()) return false;
+    const auto jobs = shared_async_jobs();
+    if (!jobs || !jobs->is_connection_active(conn)) return false;
+    std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+    async_conn_sessions_[conn.connection_id] =
+        BoundConnectionSession{conn.generation, std::move(ai_name), std::move(session_id)};
+    return true;
+}
+
 void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id) {
+    {
+        std::lock_guard<std::mutex> lk(async_conn_sessions_mu_);
+        async_conn_sessions_.erase(connection_id);
+    }
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
 }
 
@@ -4210,56 +4256,22 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         bcap.tail_bytes = 0;
         wreq.output_cap_override = bcap;
 
-        if (on_reply) {
-            Status bst = walled_runner_->submit(
-                std::move(wreq),
-                [reply = std::move(on_reply), tool](WalledRunResult r) mutable {
-                    reply(format_day1_nova_bridge_reply(tool, r));
-                });
-            if (!bst.ok()) {
-                const std::string msg = (bst.code == Code::not_found)
-                    ? "nova tool not found in configured bin dirs"
-                    : bst.what;
-                return "{\"ok\":false,\"error\":" + jl::json_escape(msg) + "}";
-            }
-            return {};
+        if (!on_reply) {
+            return R"({"ok":false,"error":"REFUSED: nova.cli.bridge requires async transport"})";
         }
 
-        auto sync_out = std::make_shared<std::optional<std::string>>();
-        std::uint64_t job_id = 0;
         Status bst = walled_runner_->submit(
             std::move(wreq),
-            [sync_out, tool](WalledRunResult r) {
-                *sync_out = format_day1_nova_bridge_reply(tool, r);
-            },
-            &job_id);
+            [reply = std::move(on_reply), tool](WalledRunResult r) mutable {
+                reply(format_day1_nova_bridge_reply(tool, r));
+            });
         if (!bst.ok()) {
             const std::string msg = (bst.code == Code::not_found)
                 ? "nova tool not found in configured bin dirs"
                 : bst.what;
             return "{\"ok\":false,\"error\":" + jl::json_escape(msg) + "}";
         }
-        while (!sync_out->has_value()) {
-            if (cfg_.async_jobs_manual_executor) {
-                if (const auto jobs = shared_async_jobs()) (void)jobs->run_next_manual_work();
-            } else {
-                wait_for_async_wakeup(5);
-            }
-            (void)check_async_deadlines();
-            (void)drain_async_completions();
-            if (sync_out->has_value()) break;
-            const auto jobs = shared_async_jobs();
-            if (!open_ || !jobs) break;
-            const auto snap = jobs->snapshot_job(job_id);
-            if (!snap.has_value() || (snap->state != AsyncJobState::running && !jobs->has_pending_completions())) {
-                (void)drain_async_completions();
-                break;
-            }
-        }
-        if (!sync_out->has_value()) {
-            return R"({"ok":false,"error":"bridge connection closed or engine shut down"})";
-        }
-        return std::move(**sync_out);
+        return {};
     }
     if (op == "starlark.call") {
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";

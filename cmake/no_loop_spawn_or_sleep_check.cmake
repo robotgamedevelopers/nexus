@@ -30,16 +30,20 @@ get_filename_component(REPO_ROOT "${REPO_ROOT}" REALPATH)
 
 # Format: "<relative_path>=<exact_hit_count>"
 set(PINNED_ALLOW_ENTRIES
-    # Legacy synchronous SSH/gh subprocess runner (Process::spawn, ::poll, .wait, ::Sleep); moves off-loop in PR A2/A3.
+    # Legacy synchronous SSH/gh subprocess runner (Process::spawn, ::poll, .wait, ::Sleep); moves off-loop in PR A3.
     "app/broker/ssh_github.cpp=4"
-    # Off-loop AsyncJobCoordinator wakeup pair (write_all_timeout 0ms, read_some_timeout 0ms/bounded) & worker_cv_.wait.
-    "app/engine/async_jobs.cpp=4"
+    # AsyncJobCoordinator::wait_for_wakeup header declaration (x1).
+    "app/engine/async_jobs.h=1"
+    # Off-loop AsyncJobCoordinator wakeup pair (write_all_timeout 0ms, read_some_timeout 0ms/bounded), wait_for_wakeup def (x1), & worker_cv_.wait.
+    "app/engine/async_jobs.cpp=5"
     # Off-loop DefaultOsWalledProcessBackend worker execution (Process::spawn, waitid WNOWAIT, bounded pipe ::poll x3, proc.poll, fallback proc.wait).
     "app/engine/walled_runner.cpp=6"
     # Dedicated background composer-checkpoint flusher thread (cv.wait x2 + debounce sleep_for; off the serving loop).
     "app/engine/composer_checkpoint.h=3"
-    # Non-blocking child_batch_hooks_.wait member (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
-    "app/engine/engine.cpp=8"
+    # UnifiedServerEngine::wait_for_async_wakeup header declaration (x1).
+    "app/engine/engine.h=1"
+    # Non-blocking child_batch_hooks_.wait member (x1), wait_for_async_wakeup wrapper + wait_for_wakeup delegation (x2), run_unified_l6_side outer loop wait_for_async_wakeup (x1), run_ssp_server_loop sleep_for polls (x3, Row 3.6), and standalone CLI/SSP probe sleep_for loops (x4).
+    "app/engine/engine.cpp=11"
     # Client-side macOS app launcher (Process::spawn, ::poll, sleep_for x2), not the server RPC loop.
     "app/engine/macos_client_main.mm=4"
 )
@@ -234,7 +238,7 @@ endfunction()
 # `::poll(`, `::Sleep(`, `std::system(`, `std::this_thread::sleep_for(`, and `core::platform::read_some_timeout(`
 # all match. Member `.wait(` and `->wait(` / `wait_for(` / `wait_until(` are matched explicitly as well.
 set(FORBIDDEN_REGEX
-    "[^A-Za-z0-9_.>](fork|vfork|posix_spawn|posix_spawnp|execve|execv|execvp|execl|execlp|execle|system|popen|waitpid|wait4|waitid|wait|sleep|usleep|nanosleep|Sleep|select|poll|ppoll|epoll_wait|kevent|CreateProcess|CreateProcessA|CreateProcessW|sleep_for|sleep_until|wait_for|wait_until|read_some_timeout|write_all_timeout)[ \t]*\\(|Process::(spawn|wait)[ \t]*\\(|(\\.|->)(wait|wait_for|wait_until)[ \t]*\\("
+    "[^A-Za-z0-9_.>](fork|vfork|posix_spawn|posix_spawnp|execve|execv|execvp|execl|execlp|execle|system|popen|waitpid|wait4|waitid|wait|sleep|usleep|nanosleep|Sleep|select|poll|ppoll|epoll_wait|kevent|CreateProcess|CreateProcessA|CreateProcessW|sleep_for|sleep_until|wait_for|wait_until|wait_for_async_wakeup|wait_for_wakeup|read_some_timeout|write_all_timeout)[ \t]*\\(|Process::(spawn|wait)[ \t]*\\(|(\\.|->)(wait|wait_for|wait_until|wait_for_async_wakeup|wait_for_wakeup)[ \t]*\\("
 )
 
 set(pinned_paths "")

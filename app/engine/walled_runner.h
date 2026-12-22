@@ -94,14 +94,17 @@ private:
 
 struct SeatWallRequest {
     std::string seat_name;
+    std::string account_home;
     std::string working_directory;
     std::vector<std::string> rw_paths;
     std::vector<std::string> ro_paths;
-    bool allow_network = false;
+    std::vector<std::string> keep_out;
+    std::vector<std::string> deny_write;
+    std::vector<std::string> net_tcp;
 };
 
 // Bridge interface implemented by `PlatformWallEnforcer` so `WalledProcessRunner` reuses the
-// single OS wall definition without duplicating Seatbelt or Landlock/seccomp policy generation.
+// single driver OS wall builder (`build_driver_policy`) without a second wall definition.
 class SeatWallBuilder {
 public:
     virtual ~SeatWallBuilder() = default;
@@ -114,19 +117,24 @@ public:
 
 struct WalledSeatConfig {
     std::string seat_name;
+    std::string session_id = "0";
     bool is_admin = false;
     std::string account_home;
     std::vector<std::string> rw_roots;
     std::vector<std::string> ro_roots;
     std::vector<std::string> keep_out;
+    std::vector<std::string> deny_write;
+    std::vector<std::string> net_tcp{"443"};
 };
 
+// Resolves the seat and session strictly from the server-side connection tag (never caller arguments).
 using SeatConfigLookup =
-    std::function<std::optional<WalledSeatConfig>(std::string_view caller_ai, std::string_view session_id)>;
+    std::function<std::optional<WalledSeatConfig>(std::string_view caller_ai, AsyncConnectionTag conn)>;
 
 struct WalledPreparedSpawn {
     WalledRunMode mode = WalledRunMode::SeatWorkspace;
     bool unwalled = false;
+    std::string resolved_session_id = "0";
     std::vector<std::string> argv;
     std::vector<std::string> base_environment;
     std::string working_directory;
@@ -174,9 +182,8 @@ public:
 [[nodiscard]] std::shared_ptr<WalledProcessBackend> make_os_walled_process_backend();
 
 struct WalledRunRequest {
-    // Connection-authenticated caller identity (never taken from untrusted tool arguments).
+    // Connection-authenticated caller identity (session is resolved server-side from `conn`).
     std::string caller_ai;
-    std::string session_id = "0";
     AsyncConnectionTag conn;
     std::string tool_name;
 
@@ -189,12 +196,14 @@ struct WalledRunRequest {
     std::vector<std::string> argv;
 
     // Optional tool-requested working directory and narrower read-write / read-only roots.
-    // In non-admin SeatWorkspace mode, every requested path must canonicalize without symlinks
-    // strictly inside the seat's pre-configured roots (narrowing only, never widening).
+    // For non-admin seats, every requested path must canonicalize without symlinks strictly inside
+    // the seat's pre-configured roots (narrowing only, never widening or dropping keep_out/deny_write).
     std::string working_directory;
     std::vector<std::string> narrow_rw_paths;
     std::vector<std::string> narrow_ro_paths;
-    bool allow_network = false;
+    // Default false denies all outbound TCP (`net_tcp = {}`); true inherits at most the session's
+    // configured `net_tcp` egress ports and never opens unrestricted network access.
+    bool inherit_session_net_tcp = false;
 
     // Untrusted/caller environment (`NAME=VALUE`), scanned by `wall::EnvArgvGuard` before plan build.
     std::vector<std::string> untrusted_env;

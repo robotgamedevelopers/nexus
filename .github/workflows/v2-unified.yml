@@ -164,7 +164,7 @@ jobs:
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
             v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test app_engine_first_turn_desktop_test \
-            app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_desktop_non_admin_first_turn_test app_engine_bridge_test engine_composer_checkpoint_test app_engine_roster_selection_test
+            app_engine_desktop_two_session_switch_test app_engine_desktop_dual_provider_test app_engine_desktop_non_admin_first_turn_test app_engine_bridge_test engine_composer_checkpoint_test app_engine_roster_selection_test app_engine_walled_runner_functional_test
           python3 -I .github/unified-tests.py list "$NEXUS_BUILD"
           # What the Mac adds over Linux. The Linux legs run every test of the unified build not labelled nightly; the
           # Mac cannot in its 2 minutes (#2166's run: 87 of its 326 finished in the first 58 s of tests, each desktop
@@ -177,7 +177,7 @@ jobs:
           #    app_engine_desktop_non_admin_first_turn_test is among them so the Mac, where the Seatbelt wrapper runs,
           #    checks that a non-admin Claude launch is wrapped and carries its permission bypass only then (row 1.13).
           mac_only='macos_.*|core_apple_.*|core_macos_.*'
-          mac_shared='app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test'
+          mac_shared='app_engine_walled_runner_functional_test|app_engine_first_turn_desktop_test|app_engine_desktop_two_session_switch_test|app_engine_desktop_dual_provider_test|app_engine_desktop_non_admin_first_turn_test|app_engine_bridge_test|engine_composer_checkpoint_test|app_engine_roster_selection_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|starlark_offline_cache_test'
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             -R "^($mac_only|$mac_shared)$"
 
@@ -322,17 +322,22 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk
-          n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_async_' | sed -n 's/^Total Tests: //p')
-          if [ -z "$n" ] || [ "$n" -lt 7 ]; then
-            echo "::error::expected >= 7 EngineAsyncJobs TLC checks, ctest lists ${n:-none}"
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target app_engine_async_jobs_walk app_walled_runner_walk
+          n=$(ctest --test-dir "$NEXUS_BUILD" -N -R '^app_engine_tlc_(async_|walled_runner)' | sed -n 's/^Total Tests: //p')
+          if [ -z "$n" ] || [ "$n" -lt 14 ]; then
+            echo "::error::expected >= 14 EngineAsyncJobs + WalledRunner TLC checks, ctest lists ${n:-none}"
             exit 1
           fi
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -V -R '^(app_engine_tlc_async_|app_engine_no_loop_spawn_or_sleep)' -j 2 --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -V -R '^(app_engine_tlc_(async_|walled_runner)|app_engine_no_loop_spawn_or_sleep)' -j 2 --output-on-failure
           trace_data="$NEXUS_BUILD/app/models/work/app_engine_tlc_async_trace/EngineAsyncJobsTraceData.tla"
           echo "=== Verified cancel_req & conn_closed trace steps in EngineAsyncJobsTraceData.tla ==="
           grep -n 'op |-> "cancel_req"' "$trace_data"
           grep -n '"conn_closed"' "$trace_data"
+          wrun_trace="$NEXUS_BUILD/app/models/work/app_engine_tlc_walled_runner_trace/WalledRunnerTraceData.tla"
+          echo "=== Verified spawn-window cancel, group sweep before reap, and close_conn in WalledRunnerTraceData.tla ==="
+          grep -n 'op |-> "sweep_group"' "$wrun_trace"
+          grep -n 'op |-> "cancel_or_timeout"' "$wrun_trace"
+          grep -n 'op |-> "close_conn"' "$wrun_trace"
 
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A

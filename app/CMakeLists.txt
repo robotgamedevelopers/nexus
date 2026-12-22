@@ -559,6 +559,17 @@ if(NEXUS_UNIFIED_ENGINE)
             target_compile_definitions(app_engine_async_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
 
+        add_executable(app_walled_runner_walk tests/walled_runner_walk.cpp)
+        target_link_libraries(app_walled_runner_walk PRIVATE nexus_app_walled_runner)
+        target_include_directories(app_walled_runner_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_walled_runner_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_walled_runner_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
         target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_async_jobs_test PRIVATE
@@ -623,7 +634,7 @@ if(NEXUS_UNIFIED_ENGINE)
 
         add_test(NAME app_engine_no_loop_spawn_or_sleep_exceeds
             COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
-                -DEXTRA_ALLOW_FILE=app/engine/async_jobs.cpp=3
+                -DEXTRA_ALLOW_FILE=app/engine/async_jobs.cpp=4
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/no_loop_spawn_or_sleep_check.cmake)
         set_tests_properties(app_engine_no_loop_spawn_or_sleep_exceeds PROPERTIES LABELS unit TIMEOUT 30
             PASS_REGULAR_EXPRESSION "no_loop_spawn_or_sleep:FOUND")
@@ -685,6 +696,22 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_async_trace_deadlock EngineAsyncJobsTrace EngineAsyncJobsTrace.cfg
                        deadlock
                        WALK app_engine_async_jobs_walk DATA EngineAsyncJobsTraceData SEED 1 STEPS 48 FAULTY disabled-step)
+
+            engine_tlc(app_engine_tlc_walled_runner WalledRunner WalledRunner.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_reap WalledRunner witnesses/WWalledRunnerReapBeforeSweep.cfg
+                       invariant PROPERTY NoReapWhileGroupAlive NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_stream WalledRunner witnesses/WWalledRunnerRetiredStreamLeak.cfg
+                       invariant PROPERTY NoStreamAfterRetire NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_window WalledRunner witnesses/WWalledRunnerSpawnWindowLeak.cfg
+                       invariant PROPERTY NoCompletionWithLiveGroup NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_trace WalledRunnerTrace WalledRunnerTrace.cfg pass
+                       WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32)
+            engine_tlc(app_engine_tlc_walled_runner_trace_bad WalledRunnerTrace WalledRunnerTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY double-reply)
+            engine_tlc(app_engine_tlc_walled_runner_trace_deadlock WalledRunnerTrace WalledRunnerTrace.cfg
+                       deadlock
+                       WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY disabled-step)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)
