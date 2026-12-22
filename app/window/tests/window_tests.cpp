@@ -6,6 +6,7 @@
 #include "session_cursor.h"
 #include "store.h"
 #include "sync.h"
+#include "reply_image_id.h"
 
 #include <algorithm>
 #include <atomic>
@@ -636,19 +637,88 @@ void test_reply_image_poster_viewport_geometry() {
     CHECK(ineligible.viewport_poster_size(1).second == 0);
 }
 
+// A reply image's blob id names its session (reply-image:<session>:<path>), from the transcript the
+// shell keeps for that session; and the server's refusal (a code) reaches the image's slot, so the
+// window can say why the image is missing instead of waiting on it for ever.
+void test_reply_image_blob_names_session_and_refusal_reaches_slot() {
+    WindowShell shell;
+    SessionTranscript& tx = shell.transcript_for_session(9);
+    CHECK(tx.session_id() == 9);
+    tx.begin_ai_turn(1);
+    tx.append_streaming_ai(1, "Here:\n![plot](/work/a/plot.png)\n![gone](/work/a/gone.png)\n");
+    tx.finish_ai_turn(1);
+    std::vector<TranscriptBlock> images;
+    for (auto& b : tx.rendered_blocks()) {
+        if (b.kind == TranscriptBlockKind::ImagePoster) images.push_back(std::move(b));
+    }
+    CHECK(images.size() == 2);
+    CHECK(images[0].image_blob_id == "reply-image:9:/work/a/plot.png");
+    CHECK(images[1].image_blob_id == "reply-image:9:/work/a/gone.png");
+    // The same path in another session is another blob, and another slot.
+    SessionTranscript& other = shell.transcript_for_session(10);
+    other.begin_ai_turn(1);
+    other.append_streaming_ai(1, "![plot](/work/a/plot.png)\n");
+    other.finish_ai_turn(1);
+    const auto other_blocks = other.rendered_blocks();
+    CHECK(other_blocks.size() == 1 && other_blocks[0].image_blob_id == "reply-image:10:/work/a/plot.png");
+    CHECK(other_blocks[0].image_key != images[0].image_key);
+
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "img-refuse", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    std::vector<std::string> asked;
+    srv.set_blob_resolver([&](const std::string& id) {
+        asked.push_back(id);
+        sync_ns::ServerSync::BlobResolution r;
+        if (id == images[1].image_blob_id) r.refusal = "outside-project";
+        else r.later = true;
+        return r;
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    ReplyImageCache cache;
+    for (const auto& b : images) (void)cache.want(b.image_key, b.image_path, b.image_blob_id, b.image_alt, 1);
+    cache.sync_with_window(win, 1);
+    pump(srv, win);
+    cache.sync_with_window(win, 2);
+    CHECK(asked.size() == 2);
+    const ReplyImageSlot* refused = cache.find(images[1].image_key);
+    CHECK(refused != nullptr && refused->state == ReplyImageState::Refused);
+    CHECK(refused->refusal_reason == "outside-project");
+    const ReplyImageSlot* waiting = cache.find(images[0].image_key);
+    CHECK(waiting != nullptr && waiting->state == ReplyImageState::Fetching);
+    // The resolver's later answer: the bytes reach the slot that waited.
+    const auto png = make_valid_png(4, 3, 64);
+    CHECK(srv.put_blob(images[0].image_blob_id, store_ns::ByteSpan(png)).is_ok());
+    pump(srv, win);
+    cache.sync_with_window(win, 3);
+    waiting = cache.find(images[0].image_key);
+    CHECK(waiting != nullptr && waiting->state == ReplyImageState::Shown && waiting->original_bytes == png);
+    CHECK(srv.blobs_awaited() == 0);
+}
+
 void test_issue_1098_image_quote_rich_copy_and_math() {
     const std::string md =
         "# Findings\n"
         "Cost check $5 vs $10 and bound $x \\le 12\\text{k} \\to \\infty$.\n"
         "![Architecture Diagram](/tmp/arch_diagram.png)\n"
         "After the picture paragraph.\n";
-    auto blocks = parse_transcript_markdown(77, md, false, false);
+    auto blocks = parse_transcript_markdown(77, md, false, false, 41);
     CHECK(blocks.size() == 4);
     CHECK(blocks[0].kind == TranscriptBlockKind::Heading && blocks[0].rendered_text == "Findings");
     CHECK(blocks[1].rendered_text.find("≤") != std::string::npos);
     CHECK(blocks[1].rendered_text.find("→ ∞") != std::string::npos);
     CHECK(blocks[1].rendered_text.find("$5") != std::string::npos);  // currency left intact!
     CHECK(blocks[2].kind == TranscriptBlockKind::ImagePoster);
+    // The blob id names the session the reply is from, so the server knows whose project to read it from.
+    CHECK(blocks[2].image_blob_id == "reply-image:41:/tmp/arch_diagram.png");
+    // Without a session, an image names no blob (the server could not tell whose it is).
+    CHECK(parse_transcript_markdown(77, md, false, false)[2].image_blob_id.empty());
 
     // Deliver original high-res PNG bytes over A10 WindowSync blob channel!
     store_ns::MemFs fs;
@@ -660,7 +730,7 @@ void test_issue_1098_image_quote_rich_copy_and_math() {
     sync_ns::WindowSync win(ch.window_side());
 
     const auto orig_png = make_valid_png(1920, 1080, 128);
-    CHECK(srv.put_blob("/tmp/arch_diagram.png", store_ns::ByteSpan(orig_png)).is_ok());
+    CHECK(srv.put_blob(sync_ns::reply_image_blob_id(41, "/tmp/arch_diagram.png"), store_ns::ByteSpan(orig_png)).is_ok());
     CHECK(win.send_hello().is_ok());
     pump(srv, win);
 
@@ -3598,6 +3668,7 @@ int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
     test_issue_1098_image_quote_rich_copy_and_math();
+    test_reply_image_blob_names_session_and_refusal_reaches_slot();
     test_workspace_relative_image_fallback();
     test_reply_image_poster_viewport_geometry();
     test_inline_math_symbol_anywhere_1206();

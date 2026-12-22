@@ -317,6 +317,9 @@ public:
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
+    // A blob the window asks for that the server does not hold: a reply image, judged and read off the loop
+    // (app/engine/reply_image_engine.cpp).
+    sync::ServerSync::BlobResolution resolve_window_blob(const std::string& blob_id);
     bool window_session_allowed(const std::string& sid, const bus::BusState& local_routes) const;
     bus::BusState window_prompt_routes(const store::Transaction* tx = nullptr) const;
     store::Status record_prompt_result(const sync::PromptOutboxRecord& row,

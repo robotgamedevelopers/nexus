@@ -381,8 +381,8 @@ void test_wire_frame_and_handover_decoders_adversarial() {
         CHECK(!got && frame.empty());
     }
 
-    // Invalid MsgType with valid CRC (0, 14, 255)
-    for (std::uint8_t bad_type : {static_cast<std::uint8_t>(0u), static_cast<std::uint8_t>(14u), static_cast<std::uint8_t>(255u)}) {
+    // Invalid MsgType with valid CRC (0, 15: the first past BlobRefused, 255)
+    for (std::uint8_t bad_type : {static_cast<std::uint8_t>(0u), static_cast<std::uint8_t>(15u), static_cast<std::uint8_t>(255u)}) {
         store_ns::Bytes frame =
             wire_ns::encode_frame(ver, static_cast<wire_ns::MsgType>(bad_type), store_ns::ByteSpan{});
         wire_ns::FrameHeader hdr{};

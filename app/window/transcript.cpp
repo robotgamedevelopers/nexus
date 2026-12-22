@@ -1,5 +1,6 @@
 #include "../common/peer_question.h"
 #include "transcript.h"
+#include "reply_image_id.h"
 
 #include <algorithm>
 #include <cctype>
@@ -448,7 +449,7 @@ void ReplyImageCache::deliver_blob(const std::string& key, std::vector<std::uint
     const ImageHeader hdr = inspect_image_header(bytes);
     if (hdr.format == ImageFormat::Unknown || hdr.width_px == 0 || hdr.height_px == 0) {
         it->second.state = ReplyImageState::Refused;
-        it->second.refusal_reason = "image payload did not decode cleanly";
+        it->second.refusal_reason = "not-image";  // a code: scripts/views/reply_images.star words it
         it->second.original_bytes.clear();
         return;
     }
@@ -462,7 +463,7 @@ void ReplyImageCache::deliver_refusal(const std::string& key, std::string reason
     auto it = slots_.find(key);
     if (it == slots_.end() || it->second.state != ReplyImageState::Fetching) return;
     it->second.state = ReplyImageState::Refused;
-    it->second.refusal_reason = reason.empty() ? std::string("refused by server") : std::move(reason);
+    it->second.refusal_reason = reason.empty() ? std::string("refused") : std::move(reason);
 }
 
 void ReplyImageCache::deliver_unreachable(const std::string& key, std::string reason) {
@@ -471,7 +472,7 @@ void ReplyImageCache::deliver_unreachable(const std::string& key, std::string re
     ++it->second.tries;
     if (it->second.tries >= kMaxTries) {
         it->second.state = ReplyImageState::Refused;
-        it->second.refusal_reason = reason.empty() ? std::string("server unreachable") : std::move(reason);
+        it->second.refusal_reason = reason.empty() ? std::string("unreachable") : std::move(reason);
     } else {
         it->second.state = ReplyImageState::Wanted;
     }
@@ -505,6 +506,9 @@ void ReplyImageCache::sync_with_window(sync::WindowSync& win, std::uint64_t curr
             auto blob = win.get_blob(slot.blob_id);
             if (blob.has_value()) {
                 deliver_blob(slot.key, *blob);
+            } else if (auto refusal = win.blob_refusal(slot.blob_id)) {
+                // The server's reason is a code; the window words it (scripts/views/reply_images.star).
+                deliver_refusal(slot.key, std::move(*refusal));
             }
         }
     }
@@ -655,7 +659,8 @@ TranscriptBlock parse_transcript_line(std::string_view trimmed, bool from_person
 std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                                                        std::string_view markdown,
                                                        bool from_person,
-                                                       bool queued_or_held) {
+                                                       bool queued_or_held,
+                                                       std::uint64_t session_id) {
     std::vector<TranscriptBlock> blocks;
     std::size_t start = 0;
     MarkdownFence fence;
@@ -701,8 +706,12 @@ std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                                  block.kind == TranscriptBlockKind::MathDisplay ? trimmed : std::string(line);
             if (block.kind == TranscriptBlockKind::ImagePoster) {
                 ++image_count;
-                block.image_key = std::to_string(entry_id) + ":" + block.image_path;
-                block.image_blob_id = block.image_path;
+                if (session_id != 0) {
+                    block.image_blob_id = sync::reply_image_blob_id(session_id, block.image_path);
+                    block.image_key = std::to_string(entry_id) + ":" + block.image_blob_id;
+                } else {
+                    block.image_key = std::to_string(entry_id) + ":" + block.image_path;
+                }
             }
             const bool joinable = !from_person && (block.kind == TranscriptBlockKind::Paragraph ||
                                                   block.kind == TranscriptBlockKind::Quote);
@@ -2077,7 +2086,8 @@ std::vector<TranscriptBlock> SessionTranscript::rendered_blocks() const {
     std::vector<TranscriptBlock> out;
     std::size_t idx = 0;
     for (const TranscriptEntry& e : list) {
-        std::vector<TranscriptBlock> parsed = parse_transcript_markdown(e.entry_id, e.text, e.from_person, !e.closed);
+        std::vector<TranscriptBlock> parsed =
+            parse_transcript_markdown(e.entry_id, e.text, e.from_person, !e.closed, session_id_);
         if (parsed.empty() && e.kind == TranscriptEntryKind::Notice) {
             TranscriptBlock nb;
             nb.entry_id = e.entry_id;

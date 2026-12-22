@@ -27,6 +27,10 @@ enum class MsgType : std::uint8_t {
     // window -> server: client_id, client_epoch, acked watermark. Lets the server mark a dedup
     // record drained without waiting for a reconnect.
     CommandWatermark = 13,
+    // server -> window (wire 2.1): blob_id, reason. The server will not send that blob: the reason
+    // is a code the window words (scripts/views/reply_images.star). Sent only to a window whose
+    // hello says wire minor 1 or later; an older window gets the SyncError it always got.
+    BlobRefused = 14,
 };
 
 struct FrameHeader {

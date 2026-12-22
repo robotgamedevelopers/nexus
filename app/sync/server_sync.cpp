@@ -86,6 +86,16 @@ void ServerSync::set_command_handler(CommandHandler handler) {
     cmd_handler_ = std::move(handler);
 }
 
+void ServerSync::set_blob_resolver(BlobResolver resolver) {
+    std::lock_guard<std::mutex> g(mu_);
+    blob_resolver_ = std::move(resolver);
+}
+
+std::size_t ServerSync::blobs_awaited() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return blobs_awaited_.size();
+}
+
 Status ServerSync::bind_connection(std::uint64_t conn_id, const std::string& client_id) {
     if (conn_id == 0 || client_id.empty()) {
         return Status::make(Code::Refused, "invalid connection binding");
@@ -419,6 +429,7 @@ Status ServerSync::put_blob(const std::string& blob_id, store::ByteSpan data) {
     store::Bytes copy(data.begin(), data.end());
     std::lock_guard<std::mutex> g(mu_);  // the outbox is the server's, under mu_
     blobs_[blob_id] = copy;
+    blobs_awaited_.erase(blob_id);
     bool any_peer = false;
     for (const auto& [id, cs] : clients_) {
         (void)id;
@@ -426,6 +437,36 @@ Status ServerSync::put_blob(const std::string& blob_id, store::ByteSpan data) {
     }
     if (any_peer) return send_blob_payload(blob_id, copy);
     return Status::ok();
+}
+
+Status ServerSync::refuse_blob(const std::string& blob_id, const std::string& reason) {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto awaited = blobs_awaited_.find(blob_id);
+    if (awaited == blobs_awaited_.end()) return Status::ok();
+    const bool reads_refusal = awaited->second;
+    blobs_awaited_.erase(awaited);
+    bool any_peer = false;
+    for (const auto& [id, cs] : clients_) {
+        (void)id;
+        any_peer = any_peer || cs.initialized;
+    }
+    if (!any_peer) return Status::ok();
+    return send_blob_refusal_unlocked(blob_id, reason, reads_refusal);
+}
+
+Status ServerSync::send_blob_refusal_unlocked(const std::string& blob_id, const std::string& reason,
+                                              bool reads_refusal) {
+    const std::string code = reason.empty() ? std::string("not-found") : reason;
+    // A window of wire 2.0 cannot read BlobRefused: it gets the SyncError it always got.
+    if (!reads_refusal) {
+        emit_sync_error(Code::NotFound, "blob not found: " + blob_id);
+        return Status::ok();
+    }
+    store::Writer w;
+    w.str(blob_id);
+    w.str(code);
+    store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::BlobRefused, w.out());
+    return send_frame_unlocked(kChannelBlob, std::move(frame));
 }
 
 void ServerSync::emit_sync_error(Code code, const std::string& msg) {
@@ -988,16 +1029,23 @@ Status ServerSync::send_blob_payload(const std::string& blob_id, const store::By
     return Status::ok();
 }
 
-Status ServerSync::handle_blob_request(store::ByteSpan body) {
+Status ServerSync::handle_blob_request(store::ByteSpan body, const SyncVersion& asker) {
     store::Reader r(body);
     std::string blob_id = r.str();
     if (!r.ok() || !r.done() || blob_id.empty()) return Status::make(Code::Refused, "malformed BlobRequest");
     auto it = blobs_.find(blob_id);
-    if (it == blobs_.end()) {
-        emit_sync_error(Code::NotFound, "blob not found: " + blob_id);
+    if (it != blobs_.end()) return send_blob_payload(blob_id, it->second);
+    // Already awaited: the one answer coming serves this request too.
+    if (blobs_awaited_.count(blob_id) != 0) return Status::ok();
+    const bool reads_refusal =
+        asker.wire_major > kWireMajor || (asker.wire_major == kWireMajor && asker.wire_minor >= kWireMinorBlobRefused);
+    BlobResolution resolution;
+    if (blob_resolver_) resolution = blob_resolver_(blob_id);
+    if (resolution.later) {
+        blobs_awaited_.emplace(blob_id, reads_refusal);
         return Status::ok();
     }
-    return send_blob_payload(blob_id, it->second);
+    return send_blob_refusal_unlocked(blob_id, resolution.refusal, reads_refusal);
 }
 
 Status ServerSync::pump_channel(const std::string& ch) {
@@ -1064,7 +1112,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
                 break;
             }
             case wire::MsgType::ResyncRequest: hs = handle_resync(body); break;
-            case wire::MsgType::BlobRequest: hs = handle_blob_request(body); break;
+            case wire::MsgType::BlobRequest: hs = handle_blob_request(body, hdr.version); break;
             case wire::MsgType::CommandWatermark: hs = handle_watermark(body); break;
             case wire::MsgType::ServerHello:
             case wire::MsgType::SnapshotBegin:
@@ -1074,6 +1122,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
             case wire::MsgType::CommandAck:
             case wire::MsgType::BlobChunk:
             case wire::MsgType::SyncError:
+            case wire::MsgType::BlobRefused:
                 hs = Status::make(Code::Refused, "unexpected client message type");
                 break;
         }

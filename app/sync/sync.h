@@ -36,7 +36,9 @@ inline constexpr const char* kSyncDedupKind = "__sync_cmd_dedup";
 // window says, in one line, that the server is too old. min_reader_major is the oldest peer
 // major an end works with; SyncVersion::compatible applies it both ways.
 inline constexpr std::uint16_t kWireMajor = 2;
-inline constexpr std::uint16_t kWireMinor = 0;
+// Wire minor 1 adds BlobRefused (14): a blob request the server will not answer with bytes.
+inline constexpr std::uint16_t kWireMinor = 1;
+inline constexpr std::uint16_t kWireMinorBlobRefused = 1;
 inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads windows of wire 1 and up
 inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
@@ -244,12 +246,26 @@ public:
     // calls out) happens twice, so a handler must keep such effects idempotent or inside the tx.
     using CommandHandler = std::function<store::Status(const SyncCommand&, store::Transaction&, CommandResult&)>;
 
+    // What a resolver says of a blob the window asked for and the server does not hold.
+    struct BlobResolution {
+        // True: the resolver has started the work and answers later with put_blob or refuse_blob.
+        bool later = false;
+        // With later false: why the blob is refused, a code the window words. Empty means "not-found".
+        std::string refusal;
+    };
+    // Called on the tick that reads the request, under the server's lock: it must not call back into
+    // this ServerSync. It answers at once (a refusal) or starts the work and answers later. While a
+    // blob's answer is awaited, a repeated request for it waits for the same answer (the resolver is
+    // not called again). Without a resolver an unknown blob is refused at once as "not-found".
+    using BlobResolver = std::function<BlobResolution(const std::string& blob_id)>;
+
     ServerSync(store::Store& store, ChannelTransport& transport, ServerOptions opts = {});
     ~ServerSync();
     ServerSync(const ServerSync&) = delete;
     ServerSync& operator=(const ServerSync&) = delete;
 
     void set_command_handler(CommandHandler handler);
+    void set_blob_resolver(BlobResolver resolver);
     [[nodiscard]] Status bind_connection(std::uint64_t conn_id, const std::string& client_id);
     void unbind_connection(std::uint64_t conn_id);
     void set_active_connection(std::uint64_t conn_id);
@@ -257,7 +273,13 @@ public:
     void stop();
     [[nodiscard]] Status tick();
 
+    // Holds the blob and sends it to the window (and answers a request awaiting it).
     [[nodiscard]] Status put_blob(const std::string& blob_id, store::ByteSpan data);
+    // Answers a request awaiting a resolver with a refusal: the window learns the reason (a code).
+    // Does nothing for a blob no request awaits (no answer is sent twice, or unasked).
+    [[nodiscard]] Status refuse_blob(const std::string& blob_id, const std::string& reason);
+    // Blob ids whose answer the resolver still owes.
+    std::size_t blobs_awaited() const;
     [[nodiscard]] Status save_handover(store::Bytes& out) const;
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
 
@@ -316,11 +338,12 @@ private:
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
     void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
-    Status handle_blob_request(store::ByteSpan body);
+    Status handle_blob_request(store::ByteSpan body, const SyncVersion& asker);
     bool visible_kind(std::string_view kind) const;
     Status send_snapshot(ClientSession& client);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
+    Status send_blob_refusal_unlocked(const std::string& blob_id, const std::string& reason, bool reads_refusal);
     void emit_sync_error(Code code, const std::string& msg);
     std::uint64_t current_link_unlocked() const;
     void clear_link_buffers_unlocked();
@@ -369,6 +392,11 @@ private:
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
     std::map<std::string, store::Bytes> blobs_;
+    BlobResolver blob_resolver_;
+    // Blob ids the resolver owes an answer (put_blob or refuse_blob). Not part of a handover: a
+    // window asks again on its new link.
+    // Each with whether its asker reads BlobRefused (its request frame's wire version).
+    std::map<std::string, bool> blobs_awaited_;
     std::map<std::string, FrameBuf> rx_frames_;
     std::uint64_t executed_cmds_ = 0;
     std::uint64_t deduped_cmds_ = 0;
@@ -417,6 +445,9 @@ public:
     std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
     std::map<std::string, store::SchemaVersion> kinds() const;
     std::optional<store::Bytes> get_blob(const std::string& blob_id) const;
+    // The server's reason (a code) for not sending a blob this window asked for; cleared when the
+    // window asks for it again or its bytes arrive.
+    std::optional<std::string> blob_refusal(const std::string& blob_id) const;
 
     store::WatcherId watch(store::WatchFilter filter, store::WatchCallback cb);
     void unwatch(store::WatcherId id);
@@ -479,6 +510,7 @@ private:
     Status handle_delta_batch(store::ByteSpan body);
     Status handle_command_ack(store::ByteSpan body);
     Status handle_blob_chunk(store::ByteSpan body);
+    Status handle_blob_refused(store::ByteSpan body);
     Status handle_sync_error(store::ByteSpan body);
     struct PendingWatch { std::uint64_t tx_seq = 0; std::vector<store::WatchEvent> events; };
     std::vector<PendingWatch> queued_watches_;
@@ -505,6 +537,7 @@ private:
     std::vector<CommandResult> completed_cmds_;
     std::map<std::string, store::Bytes> blobs_;
     std::map<std::string, StagingBlob> staging_blobs_;
+    std::map<std::string, std::string> blob_refusals_;
     StagingSnapshot staging_;
     std::vector<Watcher> watchers_;
     std::map<std::string, std::vector<std::uint8_t>> rx_frames_;

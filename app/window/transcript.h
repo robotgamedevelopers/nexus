@@ -76,7 +76,7 @@ struct ReplyImageSlot {
     std::string blob_id;
     std::string alt;
     ReplyImageState state = ReplyImageState::Wanted;
-    std::string refusal_reason;
+    std::string refusal_reason;  // a code, never words: scripts/views/reply_images.star words it
     std::vector<std::uint8_t> original_bytes;
     ImageHeader header;
     std::uint64_t last_drawn_frame = 0;
@@ -194,10 +194,14 @@ struct TranscriptSelection {
 };
 
 std::string render_math_unicode(std::string_view latex_source);
+// session_id: the conversation the text is from. An image the text names by its path gets the blob id
+// sync::reply_image_blob_id(session_id, path), which the server reads only from that session's project;
+// with session_id 0 (no conversation) an image block names no blob.
 std::vector<TranscriptBlock> parse_transcript_markdown(std::uint64_t entry_id,
                                                        std::string_view markdown,
                                                        bool from_person = false,
-                                                       bool queued_or_held = false);
+                                                       bool queued_or_held = false,
+                                                       std::uint64_t session_id = 0);
 
 // Issue #1098 operations:
 [[nodiscard]] Status quote_image_into_draft(DraftState& draft, const TranscriptBlock& image_block);
@@ -429,6 +433,9 @@ public:
                                                  bool growing_peer = false,
                                                  bool* out_growing_visible = nullptr) const;
     std::vector<TranscriptBlock> rendered_blocks() const;
+    // The conversation this transcript is of: its reply images' blob ids name it (rendered_blocks).
+    void set_session_id(std::uint64_t session_id) noexcept { session_id_ = session_id; }
+    std::uint64_t session_id() const noexcept { return session_id_; }
 
     TranscriptModeLayout layout_visible_items(const HideModeConfig& cfg,
                                               float column_width,
@@ -500,6 +507,7 @@ private:
         double bottom;
     };
     std::map<std::string, ImageHeader> preloaded_reply_images_;
+    std::uint64_t session_id_ = 0;
     float reply_image_column_fraction_ = 1.0f;
     mutable float poster_layout_width_ = 0.0f;
     mutable bool poster_layout_dirty_ = true;

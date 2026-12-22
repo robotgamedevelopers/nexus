@@ -998,6 +998,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                             dst.begin_ai_turn(open_turn);
                         }
                         transcripts_[t.session_id].adopt_synced_content(std::move(dst));
+                        transcripts_[t.session_id].set_session_id(t.session_id);
                         last_synced_transcript_raw_[t.session_id] = tx_rec->value;
                     }
                 }
@@ -1927,6 +1928,7 @@ void WindowShell::restore_handover_state(WindowHandoverState st) {
     for (const auto& kv : st.session_transcripts) {
         SessionTranscript tx;
         tx.restore_handover(kv.second);
+        tx.set_session_id(kv.first);
         transcripts_.emplace(kv.first, std::move(tx));
     }
     session_credits_ = std::move(st.session_credits);
@@ -1984,7 +1986,11 @@ void WindowShell::show_session_name_answer(std::uint64_t session_id, const sync:
     append_session_command_notice(session_id, std::move(answer));
 }
 
-SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) { return transcripts_[session_id]; }
+SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) {
+    SessionTranscript& tx = transcripts_[session_id];
+    tx.set_session_id(session_id);
+    return tx;
+}
 
 const SessionTranscript* WindowShell::find_transcript_for_session(std::uint64_t session_id) const noexcept {
     const auto it = transcripts_.find(session_id);
