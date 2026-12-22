@@ -7,17 +7,6 @@ set_tests_properties(app_bus_test PROPERTIES LABELS unit)
 add_executable(app_bus_walk bus_walk.cpp walk.h)
 target_link_libraries(app_bus_walk PRIVATE nexus_app_bus)
 
-# restart_driver lives in app/drivers. The standalone app/bus configure (app-bus.yml)
-# has no nexus_app_drivers target, so this walk is built only when the parent already
-# added drivers (app/CMakeLists.txt adds drivers before bus).
-if(TARGET nexus_app_drivers)
-    add_executable(app_bus_restart_walk restart_walk.cpp walk.h)
-    target_link_libraries(app_bus_restart_walk PRIVATE nexus_app_drivers)
-    target_compile_options(app_bus_restart_walk PRIVATE ${app_bus_warnings})
-    if(MSVC)
-        target_compile_definitions(app_bus_restart_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
-endif()
 target_compile_options(app_bus_walk PRIVATE ${app_bus_warnings})
 
 add_executable(app_bus_fuzz_corpus_test fuzz_corpus_test.cpp)

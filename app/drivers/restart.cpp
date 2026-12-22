@@ -52,6 +52,22 @@ bool DriverSessionManager::session_is_live(const std::string& session_id) const 
     return live_session_(session_id);
 }
 
+DriverSessionManager::RestartView DriverSessionManager::restart_view(const std::string& session_id) const {
+    RestartView view;
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return view;
+    const Runtime& rt = it->second;
+    view.has_process = rt.proc != nullptr;
+    view.restart_pending = rt.restart_pending;
+    view.seen_restart_alive = rt.seen_restart_alive;
+    view.boot_step = rt.codex_boot == Runtime::CodexBoot::Ready ? 0
+                     : rt.codex_boot == Runtime::CodexBoot::Initialize ? 1 : 2;
+    view.stop_discards_steers = rt.snap.open_turn != 0 && rt.discard_steers_for_turn == rt.snap.open_turn;
+    view.closing = rt.closing_since_ms.has_value();
+    view.boot_reaping = rt.codex_boot_reaping;
+    return view;
+}
+
 void DriverSessionManager::park_stopped_driver(Runtime& rt, std::uint64_t now_ms) {
     if (!rt.proc) return;
     std::vector<std::string> discard;

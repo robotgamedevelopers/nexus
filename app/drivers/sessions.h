@@ -287,6 +287,20 @@ public:
     Status restart_driver(const std::string& session_id, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
+    // What a test or a trace walk reads of one session's restart state: the part of AppRestart.tla's state
+    // (app/bus/models) that the snapshot does not carry. Read-only: it changes nothing, and no product code calls it.
+    // The walk is app/tests/restart_walk.cpp.
+    struct RestartView {
+        bool has_process = false;          // a driver process handle is held (AppRestart proc)
+        bool restart_pending = false;      // AppRestart pending
+        bool seen_restart_alive = false;   // AppRestart seen
+        int boot_step = 0;                 // AppRestart boot: 0 ready, 1 Codex initialize, 2 Codex thread open
+        bool stop_discards_steers = false; // the open turn is one the person stopped (AppRestart intr)
+        bool closing = false;              // stdout EOF or exit observed, the driver not yet reset
+        bool boot_reaping = false;         // a failed Codex boot's process is not yet reaped
+    };
+    RestartView restart_view(const std::string& session_id) const;
+
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.

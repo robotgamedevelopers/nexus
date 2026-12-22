@@ -640,6 +640,17 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_restart_stop_test COMMAND app_engine_restart_stop_test)
         set_tests_properties(app_engine_restart_stop_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        # The walk of the person's /stop and /restart (tests/restart_walk.cpp): a seeded trace of the engine's own
+        # drivers, bus and cursor for bus/models/AppRestart.tla, checked by AppRestartTrace and AppRestartObserved.
+        add_executable(app_engine_restart_walk tests/restart_walk.cpp)
+        target_link_libraries(app_engine_restart_walk PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_restart_walk PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_restart_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_restart_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
         # so v2-unified.yml builds them all with one target and a new one cannot go unbuilt in CI.
         get_property(app_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
