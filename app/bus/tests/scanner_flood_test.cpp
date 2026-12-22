@@ -1,8 +1,9 @@
 // The bus's secret scan takes time in the length of the text, not its square (fable H17, re-read 2026-12-22).
 // Each text below is about 1 MiB, the most a bus body may be (the nexus_bus_send schema's maxLength, as in v1),
 // built so that every prefix the scanner looks for fails its check and the scan goes on from one character later.
-// Before the fix each of the first four took minutes on the engine's one event loop; the ctest TIMEOUT is the
-// bound, so this is labelled functional. No clock is read and nothing sleeps.
+// Before the fix each of the first three (AWS, sk-, ghp_) took minutes on the engine's one event loop; the ctest
+// TIMEOUT is the bound, so this is labelled functional. No clock is read and nothing sleeps. The PEM and
+// short-key cases were never slow: they check findings, not time.
 //
 // Each case also ends with one real-looking key after the flood, which must still be found: the fix changes how
 // often text is read, never what is found.

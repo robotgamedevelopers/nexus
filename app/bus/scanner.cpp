@@ -1,3 +1,4 @@
+#include "scanner_detail.h"
 #include "traits.h"
 
 #include <algorithm>
@@ -284,5 +285,18 @@ void BuiltinSecretScanner::scan_into(std::string_view text, SecretPolicy policy,
         res.redacted_text.append(text.substr(cursor));
     }
 }
+
+namespace detail {
+
+void scan_prefix(std::string_view text, std::string_view prefix, std::string_view rule, std::size_t min_tail,
+                 bool (*pred)(char), std::vector<ScanFinding>& out) {
+    ::nexus::app::bus::scan_prefix(text, prefix, rule, min_tail, pred, out);
+}
+
+void scan_pem_keys(std::string_view text, std::vector<ScanFinding>& out) {
+    ::nexus::app::bus::scan_pem_keys(text, out);
+}
+
+} // namespace detail
 
 } // namespace nexus::app::bus

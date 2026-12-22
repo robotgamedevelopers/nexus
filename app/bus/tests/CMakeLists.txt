@@ -18,6 +18,13 @@ endif()
 target_compile_options(app_bus_fuzz_corpus_test PRIVATE ${app_bus_warnings})
 add_test(NAME app_bus_fuzz_corpus_test COMMAND app_bus_fuzz_corpus_test)
 set_tests_properties(app_bus_fuzz_corpus_test PROPERTIES LABELS check TIMEOUT 30)
+# Fable H17: the linear scan_prefix and scan_pem_keys find exactly what the old quadratic ones did, on seeded
+# adversarial texts (unit: fixed seed, no clock).
+add_executable(app_bus_scanner_diff_test scanner_diff_test.cpp)
+target_link_libraries(app_bus_scanner_diff_test PRIVATE nexus_app_bus)
+target_compile_options(app_bus_scanner_diff_test PRIVATE ${app_bus_warnings})
+add_test(NAME app_bus_scanner_diff_test COMMAND app_bus_scanner_diff_test)
+set_tests_properties(app_bus_scanner_diff_test PROPERTIES LABELS unit TIMEOUT 60)
 # Fable H17: the secret scan of a 1 MiB body built to defeat it ends in its length, not its square. The ctest
 # TIMEOUT is the bound (before the fix each flood took minutes), so it is functional.
 add_executable(app_bus_scanner_flood_test scanner_flood_test.cpp)
