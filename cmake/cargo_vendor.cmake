@@ -243,8 +243,6 @@ function(nexus_cargo_vendor_setup)
     set(config_dir "${CMAKE_BINARY_DIR}/.cargo")
     set(config "${config_dir}/config.toml")
     set(marker "# Written by nexus's configure (cmake/cargo_vendor.cmake): crates.io is vendor/crates/crates.tar.xz.")
-    set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${NEXUS_CARGO_VENDOR_ARCHIVE}" "${manifest}" ${locks})
 
     set(ours FALSE)
     if(EXISTS "${config}")
@@ -267,6 +265,11 @@ function(nexus_cargo_vendor_setup)
         return()
     endif()
 
+    # Only a build that uses the archive depends on it, the manifest and every lock file (configure checks them
+    # against each other). A build from the cargo cache reads none of them, so its inputs (.github/areas.txt) are
+    # as they were.
+    set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${NEXUS_CARGO_VENDOR_ARCHIVE}" "${manifest}" ${locks})
     nexus_cargo_vendor_compare("${manifest}" compare_error ${locks})
     if(NOT compare_error STREQUAL "")
         message(FATAL_ERROR "nexus: ${NEXUS_CARGO_VENDOR_REL} does not hold the crates the Cargo.lock files lock:\n"
