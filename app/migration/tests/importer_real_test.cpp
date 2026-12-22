@@ -36,8 +36,8 @@
 //   friends_json                a server directory not started since the AIs file's rename keeps friends.json: it is
 //                               read in ais.json's place and written as ais.json
 //   running_v1 (functional)     a thread plays v1 replacing its roster again and again while imports run: each import
-//                               is either complete with one whole version of the roster, or refused with nothing
-//                               written; never a mix
+//                               is either complete with a roster v1 held at one moment, or refused with nothing
+//                               written; never a pair torn across a change
 //   real_shaped_v1              a whole v1.0.80-shaped tree, with a FIFO where server.sock is and a dangling `.current-`
 //                               link a switch left: it imports complete, reads none of them, and v1 is unchanged
 //
@@ -944,21 +944,34 @@ void friends_json() {
     check(kind_of(rep, "roster") != nullptr && kind_of(rep, "roster")->count == 1, "with its AI counted");
 }
 
-// Functional: a thread plays v1, replacing its roster (both files, each by rename) between two versions again and
-// again while imports run. Each import must be either complete with one whole version, or refused with nothing written.
-// Bounded by counts, not time: the writer makes a fixed number of changes, and the imports a fixed number of runs.
+// Functional: a thread plays v1, replacing its roster again and again while imports run, as v1 does: accounts.json
+// first, then ais.json, each by rename. Three versions a -> b -> c -> a, every one valid with every other (each
+// accounts.json lists all three accounts, in its own order; each ais.json links its own), so the roster never refuses.
+// What v1 holds at any moment is then (x, x) or (next(x), x): accounts.json already moved on, ais.json not yet. A read
+// torn across a change, accounts.json taken before it and ais.json after, would be (x, next(x)), which v1 never held;
+// so would a read with ais.json from one change and accounts.json from two later. Each import must carry a pair v1 held,
+// or be refused (v1 kept changing) with nothing written. Bounded by counts, not time.
+std::string accounts_cycle(int v) {
+    static const char* const orders[] = {"abc", "bca", "cab"};
+    std::string out = "{\"version\":3,\"owner\":\"casey\",\"accounts\":[";
+    for (int i = 0; i < 3; ++i) {
+        out += std::string(i == 0 ? "" : ",") + "{\"name\":\"acct-" + orders[v][i] + "\",\"provider\":\"claude\"}";
+    }
+    return out + "]}\n";
+}
+std::string ais_cycle(int v) { return ais_v("abc"[v]); }
+
 void running_v1() {
     TempDir t;
     const std::string v1 = t.path + "/v1";
-    put(v1 + "/nexus-config/accounts.json", accounts_v('a'));
-    put(v1 + "/nexus-config/ais.json", ais_v('a'));
+    put(v1 + "/nexus-config/accounts.json", accounts_cycle(0));
+    put(v1 + "/nexus-config/ais.json", ais_cycle(0));
     make_house(v1);
     std::atomic<bool> stop{false};
     std::thread writer([&] {
-        for (int i = 0; i < 20000 && !stop.load(); ++i) {
-            const char v = (i % 2 == 0) ? 'b' : 'a';
-            replace(v1 + "/nexus-config/accounts.json", accounts_v(v));
-            replace(v1 + "/nexus-config/ais.json", ais_v(v));
+        for (int i = 1; i <= 20000 && !stop.load(); ++i) {
+            replace(v1 + "/nexus-config/accounts.json", accounts_cycle(i % 3));
+            replace(v1 + "/nexus-config/ais.json", ais_cycle(i % 3));
             append(v1 + "/house/turns", "kind=ok\tai=alder\tbuild=x\tat=" + std::to_string(i) + "\n");
             // Room between changes, as a real v1 leaves (counted, never timed): some reads then see none.
             for (int y = 0; y < 500 && !stop.load(); ++y) std::this_thread::yield();
@@ -974,8 +987,12 @@ void running_v1() {
             ++complete;
             const std::string accounts = slurp(to + "/nexus-config/accounts.json");
             const std::string ais = slurp(to + "/nexus-config/ais.json");
-            check((accounts == accounts_v('a') && ais == ais_v('a')) || (accounts == accounts_v('b') && ais == ais_v('b')),
-                  "run " + std::to_string(run) + " carries one whole version of the roster");
+            bool held = false;
+            for (int x = 0; x < 3; ++x) {
+                const bool moved_on = accounts == accounts_cycle((x + 1) % 3);
+                held = held || (ais == ais_cycle(x) && (accounts == accounts_cycle(x) || moved_on));
+            }
+            check(held, "run " + std::to_string(run) + " carries a roster v1 held at one moment");
             const std::string turns = slurp(to + "/house/turns");
             check(!turns.empty() && turns.back() == '\n', "run " + std::to_string(run) + " carries whole turns only");
         } else {
