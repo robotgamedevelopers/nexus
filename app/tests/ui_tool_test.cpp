@@ -237,7 +237,9 @@ void test_missing_lock_decision_refuses_changes() {
     ThemeStarUiLayer layer(
         {"studio", "test"},
         [](const std::string& fn, const std::string&, std::string& result, std::string&) {
-            result = fn == "check_locked" ? "{}" : R"({"ok":true,"theme":{}})";
+            if (fn == "check_locked") result = "{}";
+            else if (fn == "window_applies") result = R"({"applies":true})";
+            else result = R"({"ok":true,"theme":{}})";
             return true;
         },
         [](std::string&, bool& le, std::string&, bool& he, std::string&) {
@@ -338,8 +340,8 @@ void test_theme_star_is_the_validator() {
     CHECK(err);
     CHECK(has(t, "keeps the last good settings: overlay_hotkey is locked: the hotkey is Command-backtick (AGENTS.md, \"Launch and the overlay\"). Only the "
                  "owner changes a locked rule."));
-    t = text_of(call_tool(srv, emma(), 81, R"({"action":"set","key":"ui_keys","value":"{}","who":"Glenn"})"), err);
-    CHECK(err && has(t, "ui_keys holds ui_keys.dismiss, which is locked"));
+    t = text_of(call_tool(srv, emma(), 81, R"({"action":"set","key":"ui_flags","value":"{}","who":"Glenn"})"), err);
+    CHECK(err && has(t, "ui_flags holds ui_flags.overlay_accessory, which is locked"));
     t = text_of(call_tool(srv, emma(), 181, R"({"action":"set","key":"dashboards","value":"[]","who":"Glenn"})"), err);
     CHECK(err && has(t, "dashboards is locked: dashboard scripts and styles belong to the trusted client profile "
                         "(docs/ui-configuration.md)"));
@@ -485,7 +487,7 @@ void test_theme_star_is_the_validator() {
     int unapplied_id = 1000;
     for (const char* root : kUnappliedRoots) {
         const std::string args = std::string("{\"action\":\"set\",\"key\":\"") + root +
-                                 "\",\"value\":0,\"who\":\"Glenn\"}";
+                                 "\",\"value\":\"0\",\"who\":\"Glenn\"}";
         t = text_of(call_tool(srv, emma(), unapplied_id++, args), err);
         CHECK(err && t == refusal + "v2's window does not apply " + root + " yet.");
     }
@@ -589,7 +591,7 @@ void test_theme_star_is_the_validator() {
     mem.history.clear();
     mem.history_exists = false;
     t = text_of(call_tool(srv, emma(), 311, R"({"action":"unset","key":"sounds.tab","who":"Glenn"})"), err);
-    CHECK(!err && has(t, "sounds.tab: \"ding\" -> the shipped default."));
+    CHECK(!err && has(t, R"(sounds.tab: \"ding\" -> the shipped default.)"));
     CHECK(mem.layer == "{\n  \"settings\": {},\n  \"version\": 1\n}\n");
 
     mem.layer = "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"ding\"\n    }\n  },\n  \"version\": 1\n}\n";
@@ -607,7 +609,7 @@ void test_theme_star_is_the_validator() {
     mem.history = "{\"after\":\"ding\",\"ai\":\"emma\",\"before\":\"beep\",\"key\":\"sounds.tab\",\"n\":0,\"time\":\"2026-12-15T09:30:00Z\",\"verb\":\"set\",\"who\":\"Glenn\"}\n";
     mem.history_exists = true;
     t = text_of(call_tool(srv, emma(), 313, "{\"action\":\"undo\",\"who\":\"Glenn\"}"), err);
-    CHECK(!err && has(t, "Undid change 0: sounds.tab is \"beep\" again."));
+    CHECK(!err && has(t, R"(Undid change 0: sounds.tab is \"beep\" again.)"));
     CHECK(mem.layer == "{\n  \"settings\": {\n    \"sounds\": {\n      \"tab\": \"beep\"\n    }\n  },\n  \"version\": 1\n}\n");
 }
 

@@ -874,12 +874,13 @@ def apply_layer_op(layer, history, op, key = "", value = None, actor = "ai", rea
     sp = _split_key(key)
     if not sp["ok"]:
         return sp
+    parts = sp["parts"]
+    # Before the lock. ui_keys holds a locked field and is also unapplied.
+    if op == "set" and parts[0] in UNAPPLIED_ROOTS:
+        return {"ok": False, "error": "v2's window does not apply " + parts[0] + " yet."}
     lk = check_locked(key)
     if not lk["ok"]:
         return lk
-    parts = sp["parts"]
-    if op == "set" and parts[0] in UNAPPLIED_ROOTS:
-        return {"ok": False, "error": "v2's window does not apply " + parts[0] + " yet."}
     prev = _get_path(layer, parts)
     if op == "set":
         next_layer = _set_path(layer, parts, value)
