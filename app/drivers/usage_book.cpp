@@ -532,8 +532,12 @@ Status UsageBook::turn_done(const std::string& session, const std::string& accou
     std::optional<proto::Usage> counts = u;
     if (auto lit = live_.find(session); lit != live_.end()) {
         // v1 commit_live_tokens / finalize_live_tokens: the turn's summary replaces its live counts, or they stand.
-        if (!counts.has_value() && lit->second.any) {
-            proto::Usage l;
+        // A summary with no token in it (Grok's _meta with totalTokens and no usage: v1 acp_usage(None,
+        // replace_live=True)) is no summary: the live counts stand, with its context.
+        const bool summary = counts.has_value() && (counts->input || counts->output || counts->cache_read ||
+                                                    counts->cache_write);
+        if (!summary && lit->second.any) {
+            proto::Usage l = counts.value_or(proto::Usage{});
             l.input = lit->second.input;
             l.output = lit->second.output;
             l.cache_read = lit->second.cache_read;

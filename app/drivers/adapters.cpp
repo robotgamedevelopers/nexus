@@ -147,7 +147,8 @@ bool parse_acp_usage_fields(const JsonValue& u, proto::Usage& out) {
     pick_u64({"outputTokens", "output_tokens", "completionTokens", "completion_tokens"}, out.output);
     pick_u64({"cachedReadTokens", "cacheReadTokens", "cachedTokens", "cached_tokens",
               "cached_read_tokens", "cache_read_input_tokens"}, out.cache_read);
-    pick_u64({"cacheCreationTokens", "cachedWriteTokens", "cache_creation_input_tokens"}, out.cache_write);
+    // v1 acp_usage: usage.get("cachedWriteTokens", usage.get("cacheCreationTokens")).
+    pick_u64({"cachedWriteTokens", "cacheCreationTokens", "cache_creation_input_tokens"}, out.cache_write);
     pick_u64({"contextUsed", "context_used", "used", "usedTokens", "totalTokens", "total_tokens"}, out.context_used);
     pick_u64({"contextWindow", "context_window", "size", "sizeTokens"}, out.context_window);
     return any;
@@ -2649,9 +2650,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                        (tools_used_ || person_steers_.count(*steer_id) == 0);
                 in_flight_steers_.erase(*steer_id);
                 if (silent_ok) {
+                    // v1 driver.py:472-493: a steer's answer only marks it answered; its usage is never counted
+                    // (only the prompt's own result is, backends.py:2730).
                     delivered_steers_.push_back(*steer_id);
-                    proto::Usage u;
-                    const bool got_u = extract_error_usage(*error_obj, u);
                     if (!in_flight_steers_.empty()) {
                         prompt_generating_ = true;
                     } else {
@@ -2665,10 +2666,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         proto::Done dn;
                         dn.turn = active_turn;
                         dn.outcome = proto::Outcome::Ok;
-                        if (got_u) dn.usage = u;
                         events_out.push_back(std::move(dn));
-                    } else if (got_u) {
-                        events_out.push_back(std::move(u));
                     }
                 } else {
                     person_steers_.erase(*steer_id);
@@ -2800,7 +2798,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 parsed_usage.context_used = total;
                 has_usage = true;
             }
-        } else if (const JsonValue* u = result->get("usage"); u && u->is_object()) {
+        } else if (const JsonValue* u = result->get("usage"); harness_ != Harness::Grok && u && u->is_object()) {
+            // Grok with no _meta keeps its live counts (v1 finalize_live_tokens): its result.usage is not read.
             has_usage = parse_acp_usage_fields(*u, parsed_usage);
         } else if (meta_agy) {
             if (const JsonValue* mu = meta_agy->get("usage"); mu && mu->is_object()) {
@@ -2829,6 +2828,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 const auto steer_id = extract_steer_id_from_doc(doc);
                 const auto num_id = doc.get_u64("id");
                 if (steer_id.has_value()) {
+                    // v1 driver.py:472-493: a steer's answer is never counted; only the prompt's result is.
+                    has_usage = false;
+                    parsed_usage = proto::Usage{};
+                    result_cost.reset();
                     in_flight_steers_.erase(*steer_id);
                     delivered_steers_.push_back(*steer_id);
                     if (!in_flight_steers_.empty()) {

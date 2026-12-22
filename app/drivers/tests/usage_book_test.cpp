@@ -464,6 +464,119 @@ void adapters_count_cached_input_once() {
     }
 }
 
+// Grok's turn end as v1 reads it (backends.py:2718-2726): _meta.usage replaces the live counts; _meta with only
+// totalTokens, or no _meta at all, leaves them standing (acp_usage(None, replace_live=True), finalize_live_tokens),
+// and a result's own usage is never read for Grok. An ACP usage's cache writes are cachedWriteTokens first.
+void grok_turn_ends_keep_live_counts_without_a_summary() {
+    const std::string live_line =
+        R"({"method":"_x.ai/session_notification","params":{"sessionId":"root","update":{"sessionUpdate":"response_completed","usage":{"input_tokens":40,"output_tokens":4}}}})";
+    {
+        // _meta with totalTokens and no usage: the context, and the live 40/4.
+        HarnessAdapter grok(Harness::Grok);
+        (void)events_of<proto::Done>(grok, R"({"id":1,"result":{"sessionId":"root"}})", 0);
+        st::MemFs fs;
+        auto s = open_store(fs, "usage");
+        UsageBook b(*s);
+        feed_lines(grok, {live_line, R"({"id":2,"result":{"stopReason":"end_turn","_meta":{"totalTokens":5300}}})"}, b,
+                   Harness::Grok);
+        auto r = b.session("s");
+        CHECK(r.has_value() && r->input_tokens == 40 && r->output_tokens == 4);
+        CHECK(r->context_used == std::optional<std::uint64_t>(5300));
+    }
+    {
+        // No _meta: the result's usage is not Grok's summary; the live counts stand.
+        HarnessAdapter grok(Harness::Grok);
+        (void)events_of<proto::Done>(grok, R"({"id":1,"result":{"sessionId":"root"}})", 0);
+        const auto done = events_of<proto::Done>(
+            grok, R"({"id":2,"result":{"stopReason":"end_turn","usage":{"inputTokens":900,"outputTokens":90}}})", 1);
+        CHECK(done.size() == 1 && !done[0].usage.has_value());
+        st::MemFs fs;
+        auto s = open_store(fs, "usage");
+        UsageBook b(*s);
+        feed_lines(grok, {live_line}, b, Harness::Grok);
+        feed_usage(b, Harness::Grok, "s", "acct", kSub, done[0], 2);
+        CHECK(b.session("s")->input_tokens == 40 && b.session("s")->output_tokens == 4);
+    }
+    {
+        // Both cache-write keys: cachedWriteTokens is the one taken, as v1's acp_usage.
+        HarnessAdapter agy(Harness::Antigravity);
+        const auto done = events_of<proto::Done>(
+            agy,
+            R"({"id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"cachedReadTokens":10,"cachedWriteTokens":20,"cacheCreationTokens":70,"outputTokens":5}}})",
+            1);
+        CHECK(done.size() == 1 && done[0].usage.has_value());
+        CHECK(done[0].usage->cache_write == std::optional<std::uint64_t>(20) &&
+              done[0].usage->input == std::optional<std::uint64_t>(70));
+    }
+}
+
+// Antigravity's answers to steers are never counted (v1 driver.py:472-493 marks a steer answered or refused; only
+// the prompt's own result counts, backends.py:2730). Real lines of drivers/rpc/fixtures/
+// antigravity-1.5.16-subagent-prompt-during.json: prompt 3, a prompt sent during it (v2 sends it as a steer, so its
+// answer carries v2's steer id in place of the fixture's 4), then prompt 5. v1 counts 20 + 10 input, 10 + 5 output.
+void antigravity_steer_answers_are_not_counted() {
+    st::MemFs fs;
+    auto s = open_store(fs, "usage");
+    UsageBook b(*s);
+    HarnessAdapter agy(Harness::Antigravity);
+    agy.begin_turn_context(3, "PARENT-TASK: Start a sub-agent to run hostname, then end your turn.", false, false, 141);
+    feed_lines(agy,
+               {R"({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "009f27b6-0949-45b8-9952-03ff90da0165", "update": {"sessionUpdate": "usage_update", "size": 1000000, "used": 15}}})",
+                R"({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "009f27b6-0949-45b8-9952-03ff90da0165", "update": {"content": {"text": "parent-reply-4", "type": "text"}, "sessionUpdate": "agent_message_chunk"}}})"},
+               b, Harness::Antigravity);
+    // "act-in-turn1 prompt": the person's prompt during the turn, sent as steer 1.
+    agy.on_steer_dispatched(1, true);
+    feed_lines(agy,
+               {R"({"id": 3, "jsonrpc": "2.0", "result": {"stopReason": "end_turn", "usage": {"cachedReadTokens": 0, "cachedWriteTokens": 0, "inputTokens": 20, "outputTokens": 10, "thoughtTokens": 0, "totalTokens": 30}}})",
+                R"({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "009f27b6-0949-45b8-9952-03ff90da0165", "update": {"content": {"text": "parent-reply-6", "type": "text"}, "sessionUpdate": "agent_message_chunk"}}})"},
+               b, Harness::Antigravity);
+    CHECK(b.session("s").has_value() && b.session("s")->input_tokens == 20); // prompt 3's own count, added
+    std::vector<proto::DriverMessage> evs;
+    CHECK(agy.feed_vendor_line(
+                 R"({"id": "nexus-steer-1", "jsonrpc": "2.0", "result": {"stopReason": "end_turn", "usage": {"cachedReadTokens": 0, "cachedWriteTokens": 0, "inputTokens": 20, "outputTokens": 10, "thoughtTokens": 0, "totalTokens": 30}}})",
+                 1, evs)
+              .is_ok());
+    bool closed = false;
+    for (const auto& e : evs) {
+        CHECK(std::get_if<proto::Usage>(&e) == nullptr);
+        if (const auto* d = std::get_if<proto::Done>(&e)) {
+            closed = true;
+            CHECK(!d->usage.has_value() && !d->session_cost_usd.has_value());
+        }
+        feed_usage(b, Harness::Antigravity, "s", "acct", kSub, e, 2);
+    }
+    CHECK(closed); // the steer's answer ended the turn (the guard that the injected answer was taken as a steer's)
+    CHECK(agy.delivered_steers() == std::vector<std::uint64_t>{1});
+    CHECK(b.session("s")->input_tokens == 20 && b.session("s")->output_tokens == 10);
+    // A silent answer to a steer (the model said nothing) is not counted either.
+    agy.begin_turn_context(4, "Next turn", true, false, 9200);
+    agy.on_steer_dispatched(2, false);
+    feed_lines(agy, {R"({"id": 4, "jsonrpc": "2.0", "result": {"stopReason": "end_turn"}})"}, b, Harness::Antigravity, 2);
+    evs.clear();
+    CHECK(agy.feed_vendor_line(
+                 R"({"jsonrpc":"2.0","id":"nexus-steer-2","error":{"code":-32603,"message":"model output must contain either output text or tool calls","data":{"usage":{"inputTokens":700,"outputTokens":0,"cachedReadTokens":100}}}})",
+                 2, evs)
+              .is_ok());
+    bool silent_closed = false;
+    for (const auto& e : evs) {
+        CHECK(std::get_if<proto::Usage>(&e) == nullptr);
+        if (const auto* d = std::get_if<proto::Done>(&e)) {
+            silent_closed = true;
+            CHECK(!d->usage.has_value());
+        }
+        feed_usage(b, Harness::Antigravity, "s", "acct", kSub, e, 3);
+    }
+    CHECK(silent_closed);
+    CHECK(b.session("s")->input_tokens == 20);
+    // Turn 2, prompt 5: its own count is added.
+    agy.begin_turn_context(5, "Next turn: what did the sub-agent report?", false, false, 18145);
+    feed_lines(agy,
+               {R"({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "009f27b6-0949-45b8-9952-03ff90da0165", "update": {"content": {"text": "parent-reply-9", "type": "text"}, "sessionUpdate": "agent_message_chunk"}}})",
+                R"({"id": 5, "jsonrpc": "2.0", "result": {"stopReason": "end_turn", "usage": {"cachedReadTokens": 0, "cachedWriteTokens": 0, "inputTokens": 10, "outputTokens": 5, "thoughtTokens": 0, "totalTokens": 15}}})"},
+               b, Harness::Antigravity, 3);
+    CHECK(b.session("s")->input_tokens == 30 && b.session("s")->output_tokens == 15);
+}
+
 // accounts.json names the accounts: any other's readings go and none is kept (v1 hub.cpp:3775-3778, 3852-3853); a
 // call with nothing in it keeps no record.
 void only_named_accounts_and_nothing_from_nothing() {
@@ -633,6 +746,8 @@ int main() {
     session_usage_with_a_restart_in_the_middle();
     tokens_harness_by_harness();
     adapters_count_cached_input_once();
+    grok_turn_ends_keep_live_counts_without_a_summary();
+    antigravity_steer_answers_are_not_counted();
     only_named_accounts_and_nothing_from_nothing();
     a_changed_login_forgets_the_account();
     the_session_manager_keeps_the_book();

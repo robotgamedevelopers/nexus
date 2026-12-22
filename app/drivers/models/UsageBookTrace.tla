@@ -6,17 +6,18 @@
 (* written by app/drivers/tests/usage_book_walk.cpp as UsageBookTraceData. *)
 (* Each record names the step (an operation, then one flush) and the       *)
 (* code's state after it: the windows it keeps, its fallback credits, the  *)
-(* session's tokens and whether the harness reported totals, whether the   *)
+(* session's tokens and whether the harness reported totals, the login its *)
+(* readings are kept under (0 for none kept), whether the                  *)
 (* flush committed, and its credits left for a Fable model and another. TraceMatches requires the spec's to equal the code's; a step   *)
 (* the spec cannot take is a deadlock. The model's invariants are checked  *)
 (* on the trace.                                                           *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, UsageBookTraceData
 
-VARIABLES win, fb, tok, saw, total, stale, restarts, last, i
+VARIABLES win, fb, tok, saw, total, stale, restarts, last, login, known, live, i
 
 M == INSTANCE UsageBook WITH Cap <- TraceCap, Pcts <- TracePcts, Toks <- TraceToks, MaxTok <- TraceMaxTok,
-                             MaxRestarts <- TraceMaxRestarts, Bug <- "none"
+                             MaxRestarts <- TraceMaxRestarts, Logins <- TraceLogins, Bug <- "none"
 
 ASSUME Len(Trace) >= 1
 
@@ -27,6 +28,8 @@ Step(r) ==
       [] r.op = "answered" -> M!Answered
       [] r.op = "verified" -> M!Verified(r.a, r.b, r.c, r.f)
       [] r.op = "forget"   -> M!Forget
+      [] r.op = "setknown" -> M!SetKnown(r.l)
+      [] r.op = "live"     -> M!Live(r.n)
       [] r.op = "usage"    -> M!SessUsage(r.n)
       [] r.op = "done"     -> M!Done(r.n)
       [] r.op = "clear"    -> M!Clear
@@ -37,9 +40,10 @@ Step(r) ==
 TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ win = r.win /\ fb = r.fb /\ tok = r.tok /\ saw = r.saw /\ last.wrote = r.wrote
+             /\ M!Kept(win, fb, login)[3] = r.login
              /\ M!Left(win, fb, "fable") = r.lf /\ M!Left(win, fb, "other") = r.lo
 
-traceVars == <<win, fb, tok, saw, total, stale, restarts, last, i>>
+traceVars == <<win, fb, tok, saw, total, stale, restarts, last, login, known, live, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -59,4 +63,5 @@ Durable == M!Durable
 NoDoubleCount == M!NoDoubleCount
 NoApiWindows == M!NoApiWindows
 CommitOnlyOnChange == M!CommitOnlyOnChange
+LiveReplaced == M!LiveReplaced
 =============================================================================
