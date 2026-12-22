@@ -60,9 +60,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Anchored label, then both excludes. ctest matches each label on its own.
+          # One -LE. A second -LE is ignored, so both marks are one alternation.
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
-            -LE '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' \
+            -LE '^(v1-parity-expected-fail|v1-parity-not-run)$' \
             -j "$TEST_JOBS" --output-on-failure
       - name: Marked v1-parity tests must still fail at the recorded count
         id: inverse
@@ -99,10 +99,10 @@ jobs:
           {
             echo "## v2-parity"
             echo
-            echo "Gate (\`-L '^v1-parity$' -LE '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$'\`):"
+            echo "Gate (\`-L '^v1-parity$' -LE '^(v1-parity-expected-fail|v1-parity-not-run)$'\`):"
             echo
             ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
-              -LE '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' -N \
+              -LE '^(v1-parity-expected-fail|v1-parity-not-run)$' -N \
               | sed -n 's/^ *Test *#[0-9]*: /- /p'
             echo
             echo "\`v1parity_row41_fixture_self_check\` checks only the fixture."
