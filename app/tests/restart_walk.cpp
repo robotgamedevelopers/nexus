@@ -73,6 +73,9 @@ constexpr std::array<const char*, 2> kAiName = {"ada", "bo"};
 // The model's bounds (AppRestart.cfg QMax and MailMax): the walk offers a prompt or a message only inside them.
 constexpr std::size_t kQueueMax = 2;
 constexpr int kMailMax = 2;
+// At most this many engine ticks after a step (AppRestart.tla Settle): enough for anything that settles (it takes a
+// few), and a bound on what does not (QueuedIsBusy puts two copies of a message in a booting driver's queue a tick).
+constexpr int kSettleTicks = 16;
 
 enum class Wr { Ok, Closed, Full };
 
@@ -602,7 +605,7 @@ struct Walk {
     void settle() {
         std::string last;
         int same = 0;
-        for (int i = 0; i < 64 && same < 3; ++i) {
+        for (int i = 0; i < kSettleTicks && same < 3; ++i) {
             (void)eng->tick_bus();
             const std::string now = observe().text();
             same = now == last ? same + 1 : 0;

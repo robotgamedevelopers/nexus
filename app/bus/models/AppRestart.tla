@@ -363,7 +363,7 @@ BusDispatch(C, t, k) ==
 -----------------------------------------------------------------------------
 (* The engine's tick (engine.cpp tick_bus): each tab's driver is polled, then *)
 (* the bus dispatches twice (its own tick, then dispatch_all: BusDispatch     *)
-(* with k = 2); again until nothing changes, or 64 ticks, as the walk's       *)
+(* with k = 2); again until nothing changes, or 16 ticks, as the walk's       *)
 (* settle does.                                                               *)
 
 \* The session of a driver that has exited is reset; a turn it had open leaves it down; what waits in its queue is
@@ -393,7 +393,7 @@ Round(C) == OverAll(Dispatch2, OverAll(TickHold, OverAll(PollTab, C)))
 
 RECURSIVE SettleN(_, _)
 SettleN(C, k) == LET N == Round(C) IN IF N = C \/ k <= 1 THEN N ELSE SettleN(N, k - 1)
-Settle(C) == SettleN(C, 64)
+Settle(C) == SettleN(C, 16)
 
 -----------------------------------------------------------------------------
 (* The person's operations (engine.cpp dispatch_window_prompts,               *)
