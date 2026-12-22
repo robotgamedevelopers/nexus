@@ -3727,6 +3727,43 @@ class MuseStalledSpawn(unittest.TestCase):
         self.tick(900)                              # the stall timer still finds them
         self.assertEqual(self.out[-1]["count"], 0)
 
+    def test_a_failed_call_with_no_item_beside_a_same_name_sibling_ends_nothing(self):
+        # One batch spawns two "worker"s: A is refused and makes no item, B is admitted and its item starts in A's
+        # window. A's failure must not end B's healthy child: two open calls of one task_name tie neither.
+        refused, admitted = self.call("A", task="worker"), self.call("B", task="worker")
+        self.child("B", "accepted", "item/started", path="main/worker/1")
+        self.fail(refused)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (1, set()))
+        self.fail(admitted)                         # its sibling is still tied after the first completed
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (1, set()))
+        self.assertEqual((self.agents.spawns, self.agents.tied), ({}, set()))
+
+    def test_a_task_name_with_a_slash_ends_nothing(self):
+        # "f/1/g" could name a grandchild's path (main/f/1/g/1), so it ties no item.
+        call = self.call("x", task="f/1/g")
+        self.child("g", "accepted", "item/started", path="main/f/1/g/1")
+        self.fail(call)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (1, set()))
+
+    def test_open_calls_hold_only_their_own_items_and_drop_at_turn_end(self):
+        call = self.call("a")
+        self.call("b")
+        self.child("c", "accepted", "item/started")
+        self.child("a", "accepted", "item/started")
+        self.assertEqual(self.agents.spawns, {"call-a": ("a", [("item-a", "main/a/1")]), "call-b": ("b", [])})
+        self.agents.update("turn/completed", {"sessionId": "s", "turnId": "t1"})    # their completions never came
+        self.assertEqual((self.agents.spawns, self.agents.tied), ({}, set()))
+        self.fail(call)                             # a completion after the turn's end ends nothing
+        self.assertEqual(self.agents.stalled, set())
+
+    def test_absurdly_nested_args_raise_nothing(self):
+        call = {"itemId": "call-deep", "kind": "toolCall", "tool": "subagent_spawn", "status": "inProgress",
+                "args": "[" * 100 + "]" * 100}
+        # How deep the parser goes before it raises RecursionError is the build's: the parse is made to raise it.
+        with patch.object(backends.json, "loads", side_effect=RecursionError):
+            self.agents.update("item/started", {"sessionId": "s", "item": call})
+        self.assertEqual(self.agents.spawns, {"call-deep": (None, [])})
+
     def test_only_a_failed_call_ends_and_only_the_item_it_plainly_made(self):
         # A spawn that succeeds ends nothing, though its item is still accepted when the call completes.
         call = self.call("a")

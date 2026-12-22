@@ -221,25 +221,37 @@ class Stuck(unittest.TestCase):
         self.assertFalse(conflicted(*child("a", "accepted")))
 
     def test_the_line_says_the_cause_and_what_to_do(self):
-        line = spawn_slots.stuck_line(64)
+        line = spawn_slots.stuck_line(64, True)
         self.assertIn("cannot start new workers", line)
         self.assertIn("older checkpoint", line)
         self.assertIn("one of Muse's 64 slots for good", line)
         self.assertIn("Stop spawning", line)
         self.assertIn("ask the person for a fresh session", line)
 
+    def test_with_no_cause_seen_the_line_says_only_what_is_known(self):
+        line = spawn_slots.stuck_line(64)
+        self.assertEqual(line, spawn_slots.stuck_line(64, False))
+        self.assertIn("holding some of its 64 sub-agent slots for sub-agents that never started", line)
+        self.assertIn("does not release them", line)
+        self.assertIn("may not be able to start new workers", line)
+        self.assertIn("ask the person for a fresh session", line)
+        for said in (line, spawn_slots.stuck_line(64, True)):
+            self.assertNotIn("again", said)         # no instruction to retry
+        for cause in ("checkpoint", "collide", spawn_slots.CONFLICT):
+            self.assertNotIn(cause, line)
+
     def test_a_failed_spawn_with_the_conflict_is_said_in_the_turn_once_a_host(self):
         muse, turn = Muse(), self.turn()
         with self.assertLogs(level="WARNING") as logged:
             asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t1"))
-        self.assertEqual(muse.steered, [("t1", spawn_slots.stuck_line(64))])
+        self.assertEqual(muse.steered, [("t1", spawn_slots.stuck_line(64, True))])
         self.assertIn(spawn_slots.CONFLICT, logged.output[0])
         asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t1"))
         asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t2"))
         self.assertEqual(len(muse.steered), 1)
         turn.slots.restart()                        # a new host: said again at the next failure
         asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t3"))
-        self.assertEqual(muse.steered[-1], ("t3", spawn_slots.stuck_line(64)))
+        self.assertEqual(muse.steered[-1], ("t3", spawn_slots.stuck_line(64, True)))
 
     def test_a_failed_shell_command_that_prints_the_words_does_nothing(self):
         # A grep of a log holding the words, exiting non-zero: a healthy session must not be told to stop spawning.
@@ -259,7 +271,7 @@ class Stuck(unittest.TestCase):
         asyncio.run(backends.muse_owed(Muse(take=False), turn, "t2"))
         self.assertTrue(turn.slots.stuck_owed)      # that turn did not take it: the next one gets it
         asyncio.run(backends.muse_owed(muse, turn, "t3"))
-        self.assertEqual(muse.steered, [("t3", spawn_slots.stuck_line(64))])
+        self.assertEqual(muse.steered, [("t3", spawn_slots.stuck_line(64, True))])   # owed across the restart, cause and all
         asyncio.run(backends.muse_owed(muse, turn, "t4"))
         self.assertEqual(len(muse.steered), 1)
 
@@ -298,7 +310,7 @@ class Stuck(unittest.TestCase):
         self.assertFalse(turn.slots.stuck_owed)
         with self.assertLogs(level="WARNING") as logged:
             asyncio.run(backends.muse_slots(muse, turn, *refused(occupied=64, limit=64), "t1"))
-        self.assertEqual(muse.steered[-1], ("t1", spawn_slots.stuck_line(64)))
+        self.assertEqual(muse.steered[-1], ("t1", spawn_slots.stuck_line(64, False)))     # no conflict or rewind seen
         self.assertNotIn(spawn_slots.full_line(3), [text for _, text in muse.steered])
         self.assertIn("3 sub-agent admissions never started", logged.output[-1])
         turn.slots.restart()                        # the next host's own read decides again
@@ -311,7 +323,7 @@ class Stuck(unittest.TestCase):
         turn.slots.update(*child("a", "running"))
         asyncio.run(backends.muse_slots(muse, turn, *refused(), "t1"))
         asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t1"))
-        self.assertEqual(muse.steered[-1], ("t1", spawn_slots.stuck_line(8)))
+        self.assertEqual(muse.steered[-1], ("t1", spawn_slots.stuck_line(8, True)))
         asyncio.run(backends.muse_slots(muse, turn, *child("a", "resultReady"), "t1"))
         asyncio.run(backends.muse_owed(muse, turn, "t2"))
         self.assertNotIn(spawn_slots.FREE, [text for _, text in muse.steered])
@@ -324,7 +336,7 @@ class Stuck(unittest.TestCase):
         self.assertTrue(turn.slots.notice)
         asyncio.run(backends.muse_slots(muse, turn, *conflict()))
         asyncio.run(backends.muse_owed(muse, turn, "t2"))
-        self.assertEqual(muse.steered, [("t2", spawn_slots.stuck_line(8))])
+        self.assertEqual(muse.steered, [("t2", spawn_slots.stuck_line(8, True))])
         # A new host that does not find it stuck again says the free-slot line as before.
         turn.slots.restart()
         turn.slots.update(*child("b", "running"))
@@ -351,7 +363,7 @@ class Stuck(unittest.TestCase):
         self.assertTrue(turn.slots.stuck_owed)
         muse = Muse()
         asyncio.run(backends.muse_owed(muse, turn, "t1"))
-        self.assertEqual(muse.steered, [("t1", spawn_slots.stuck_line(64))])
+        self.assertEqual(muse.steered, [("t1", spawn_slots.stuck_line(64, True))])     # the rewind was seen
         asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t1"))     # once a host
         self.assertEqual(len(muse.steered), 1)
 
@@ -380,6 +392,33 @@ class Stuck(unittest.TestCase):
         self.assertFalse(turn.slots.stuck_owed)
         backends.muse_settled(turn, dangling(4))
         self.assertTrue(turn.slots.stuck_owed)
+
+    def test_dangling_admissions_alone_say_only_what_is_known(self):
+        muse, turn = Muse(), self.turn()
+        backends.muse_settled(turn, dangling(32))
+        self.assertFalse(turn.slots.seen)
+        asyncio.run(backends.muse_owed(muse, turn, "t1"))
+        self.assertEqual(muse.steered, [("t1", spawn_slots.stuck_line(64, False))])
+        # A conflict seen later on that host is said with the stuck line's next telling, on a new host.
+        asyncio.run(backends.muse_slots(muse, turn, *conflict(), "t1"))
+        self.assertEqual(len(muse.steered), 1)      # once a host
+        self.assertTrue(turn.slots.seen)
+        turn.slots.restart()                        # nothing owed: the new host has seen nothing yet
+        self.assertFalse(turn.slots.seen)
+        backends.muse_settled(turn, dangling(32))
+        asyncio.run(backends.muse_owed(muse, turn, "t2"))
+        self.assertEqual(muse.steered[-1], ("t2", spawn_slots.stuck_line(64, False)))
+
+    def test_a_rewind_logged_only_still_names_the_cause_when_the_line_is_said(self):
+        # The rewind alone is logged only, but it was seen: a later stuck line on that host names it.
+        from nexus_rpc.muse_account import Settled
+        muse, turn = Muse(), self.turn(self.few_live())
+        with self.assertLogs(level="WARNING"):
+            backends.muse_settled(turn, Settled((), (74, 65), []))
+            backends.muse_settled(turn, dangling(3))
+        with self.assertLogs(level="WARNING"):
+            asyncio.run(backends.muse_slots(muse, turn, *refused(occupied=64, limit=64), "t1"))
+        self.assertEqual(muse.steered[-1], ("t1", spawn_slots.stuck_line(64, True)))
 
     def test_a_session_muse_started_in_place_of_the_lost_one_says_nothing(self):
         # The settle read was of the session asked for; Muse had lost it and started a new one, which holds none.

@@ -63,12 +63,18 @@ def dangling_threshold(limit):
     return max(1, limit // 2)
 
 
-def stuck_line(limit=MUSE_SLOTS):
-    """The notice an AI gets, once a host, when its Muse session can no longer start workers."""
-    return ("This conversation's saved Muse state cannot start new workers: after Muse resumed it from an older "
-            "checkpoint, the ids of new sub-agents collide with ones it still holds (\"" + CONFLICT + "\"), and each "
-            f"failed spawn also uses up one of Muse's {limit} slots for good. Stop spawning sub-agents, and ask the "
-            "person for a fresh session.")
+def stuck_line(limit=MUSE_SLOTS, seen=False):
+    """The notice an AI gets, once a host, when its Muse session can no longer start workers. seen: this host saw the
+    cause, a sub-agent call failed with Muse's admission conflict or the session's turn count went down; else only
+    admissions left unstarted were seen, and the line says no more than that."""
+    if seen:
+        return ("This conversation's saved Muse state cannot start new workers: after Muse resumed it from an older "
+                "checkpoint, the ids of new sub-agents collide with ones it still holds (\"" + CONFLICT + "\"), and "
+                f"each failed spawn also uses up one of Muse's {limit} slots for good. Stop spawning sub-agents, and ask "
+                "the person for a fresh session.")
+    return (f"Muse is holding some of its {limit} sub-agent slots for sub-agents that never started, and it does not "
+            "release them, so this conversation may not be able to start new workers. Stop spawning sub-agents, and "
+            "ask the person for a fresh session.")
 
 
 def full_line(live):
@@ -170,6 +176,8 @@ class SpawnSlots:
         self.evidence = None    # what this host saw of a session that cannot start workers (a conflict, or
                                 # admissions its log left unstarted), for a refusal with few live children to lean on
         self.full_told = False  # the neutral full-while-few line (full_line) was said on this host
+        self.seen = False       # a conflict or a rewind was seen, on this host or the one that owes the stuck line:
+                                # the stuck line names the cause (stuck_line)
 
     def used(self):
         return 1 + len(self.holders)
@@ -184,6 +192,7 @@ class SpawnSlots:
         # last host saw is that host's: the new one's settle read (backends.muse_settled) says it again if it holds.
         self.stuck = self.stuck_owed
         self.evidence, self.full_told = None, False
+        self.seen = self.seen and self.stuck_owed
 
     def stuck_once(self):
         """Whether the stuck-session line is still to be said on this host; it is not again until the next."""
@@ -197,7 +206,7 @@ class SpawnSlots:
         if not self.stuck_owed:
             return None
         self.stuck_owed = False
-        return stuck_line(self.limit)
+        return stuck_line(self.limit, self.seen)
 
     def update(self, method, params):
         """Takes one notification on the root's session; returns "refused" when it is a refused spawn of the root,
