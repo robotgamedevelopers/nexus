@@ -375,6 +375,19 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
+\* The round-robin check's actions (EngineAsyncJobsFair.cfg): every step that adds to, takes from or ends
+\* a queued job (submit, a worker freeing by finish or failure, cancel, AI stop and resume), and none of
+\* the steps that only move replies, end the engine or wait without a worker. Spec, with every action, is
+\* checked at smaller sizes; at the four jobs round-robin needs (one running, two of one AI queued ahead of
+\* another's one), Spec has tens of millions of states, past the per-PR job's 2-minute limit.
+FairNext ==
+    \/ \E c \in ConnSlots : OpenConnection(c)
+    \/ \E ai \in Ais, c \in ConnSlots : Submit(ai, c)
+    \/ \E j \in 1..MaxJobs : WorkerFinish(j) \/ WorkerFail(j) \/ CancelRequest(j)
+    \/ \E ai \in Ais : StopAi(ai) \/ ResumeAi(ai)
+
+FairSpec == Init /\ [][FairNext]_vars
+
 \* Every worker eventually returns (its work ends, or is cancelled, timed out or stopped).
 LiveSpec == Spec /\ \A j \in 1..MaxJobs : WF_vars(WorkerFinish(j))
 
