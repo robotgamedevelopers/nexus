@@ -272,6 +272,7 @@ int main(int argc, char** argv) {
             const Status os = Store::open(wfs, kDir, opts, store);
             if (!os.is_ok()) {
                 std::fprintf(stderr, "walk: open refused: %s\n", os.message().c_str());
+                if (faulty_droptail) std::fprintf(stderr, "walk: stopped early: the fault lost data\n");
                 store.reset();
                 record("open", true);
                 break;  // the model has no step for a refused open: TLC fails the trace here
