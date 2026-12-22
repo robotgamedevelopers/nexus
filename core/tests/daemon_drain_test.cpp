@@ -1,0 +1,251 @@
+// Swap row 3.10 (t-sp-upgrade-keeps), core's half: a queued swap does not wait for ever on a server that refuses its
+// drain. The daemon asks again while the server waits for open work (core/supervisor/daemon.cpp take_queued_swap,
+// once a second), but it gives the swap up, cutting nothing, when the server says its drain was withdrawn, and it
+// gives up by itself once a drain has been refused for longer than v1.0.80's handover waited.
+//
+// v1.0.80: a draining server withdraws its drain when work outlasts kDrainMs (10 minutes, src/server/drain.h:33) and
+// serves on; the handover that asked is deferred, never retried by itself (src/server/handover.cpp:1210-1228, exit
+// kExitDeferred = 6, handover.h:50), and the handover's own wait is kDrainMs + 30 s (kDrainWaitMs, handover.h:69).
+//
+// Unit test: a fake clock, a fake application peer whose drain answers are scripted, a headless window, and the record
+// on files in the test's own working directory. No real time, no sockets, no processes.
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "boot/boot.h"
+#include "check.h"
+#include "rescue/rescue.h"
+#include "supervisor/daemon.h"
+#include "supervisor/supervisor.h"
+#include "window/internal.h"
+
+using namespace nexus::core;
+using platform::Code;
+namespace fs = std::filesystem;
+
+namespace {
+
+// v1.0.80 src/server/drain.h:33 and src/server/handover.h:69.
+constexpr std::int64_t kV1DrainMs = 10 * 60 * 1000;
+constexpr std::int64_t kV1DrainWaitMs = kV1DrainMs + 30'000;
+
+class FakeClock : public boot::Clock {
+public:
+    std::int64_t now = 50000;
+    std::int64_t now_ms() override { return now; }
+    void sleep_ms(int ms) override { now += ms; }
+};
+
+class AcceptAll : public supervisor::PackageVerifier {
+public:
+    platform::Status verify(const std::string&, const supervisor::AppPackage&) override { return {}; }
+};
+
+class NoHeld : public supervisor::HeldHost {
+public:
+    std::vector<std::string> list_held() const override { return {}; }
+    platform::Status lend_to(supervisor::PairId) override { return {}; }
+    platform::Status activate(supervisor::PairId) override { return {}; }
+    void revoke(supervisor::PairId) override {}
+};
+
+// Healthy pairs whose server refuses every drain with `refusal`, as ProcessPeer reports a server's refusal
+// (core/supervisor/peer.cpp: Code::busy, "server refused drain: <its reason>").
+class RefusingPeer : public supervisor::AppPeer {
+public:
+    std::string refusal = "waiting for alpha (an open turn)";
+    int drains = 0;
+    int starts = 0;
+    std::vector<supervisor::AppEvent> inbox;
+    std::vector<supervisor::PairId> live;
+
+    platform::Status start_pair(supervisor::PairId pair, const std::string&, const std::string&,
+                                const std::vector<std::uint8_t>&) override {
+        ++starts;
+        live.push_back(pair);
+        for (auto role : {supervisor::AppRole::server, supervisor::AppRole::window}) {
+            push(pair, role, supervisor::AppEvent::Kind::hello);
+            push(pair, role, supervisor::AppEvent::Kind::ready);
+        }
+        push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::self_check_passed);
+        supervisor::AppEvent surface{};
+        surface.pair = pair;
+        surface.role = supervisor::AppRole::window;
+        surface.kind = supervisor::AppEvent::Kind::surface_frame;
+        surface.surface_handle = 100 + pair;
+        inbox.push_back(surface);
+        return {};
+    }
+    platform::Status stop_pair(supervisor::PairId pair) override {
+        for (auto it = live.begin(); it != live.end(); ++it) {
+            if (*it == pair) {
+                live.erase(it);
+                break;
+            }
+        }
+        return {};
+    }
+    platform::Status request_handover(supervisor::PairId, std::vector<std::uint8_t>& out) override {
+        out.clear();
+        ++drains;
+        return {Code::busy, 0, "server refused drain: " + refusal};
+    }
+    platform::Status request_pair_handover(supervisor::PairId pair, std::vector<std::uint8_t>& server,
+                                           std::vector<std::uint8_t>& window) override {
+        window.clear();
+        return request_handover(pair, server);
+    }
+    void send_frame_tick(supervisor::PairId, std::uint64_t) override {}
+    void switch_presentation(supervisor::PairId, std::uint64_t, std::uint64_t) override {}
+    void set_idle(supervisor::PairId, bool) override {}
+    void poll_events(std::vector<supervisor::AppEvent>& out) override {
+        for (supervisor::PairId pair : live) {
+            push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::heartbeat);
+            push(pair, supervisor::AppRole::window, supervisor::AppEvent::Kind::heartbeat);
+        }
+        out.swap(inbox);
+        inbox.clear();
+    }
+    void push(supervisor::PairId pair, supervisor::AppRole role, supervisor::AppEvent::Kind kind) {
+        supervisor::AppEvent ev{};
+        ev.pair = pair;
+        ev.role = role;
+        ev.kind = kind;
+        ev.version = supervisor::SchemaVersion{1, 0};
+        inbox.push_back(ev);
+    }
+};
+
+struct Rig {
+    std::string root;
+    FakeClock clock;
+    AcceptAll verifier;
+    NoHeld held;
+    RefusingPeer peer;
+    supervisor::FileRecordStore store;
+    supervisor::Options options;
+    supervisor::Supervisor sup;
+    rescue::DisplayRuntime runtime;
+    std::string a;
+    std::string c;
+
+    explicit Rig(const std::string& dir)
+        : root(fs::absolute(dir).string()), store(root), options(headless()),
+          sup(root, store, held, peer, clock, options, verifier) {
+        fs::remove_all(root);
+        fs::create_directories(root);
+        a = place("a");
+        supervisor::SupervisorRecord rec;
+        rec.last_good = a;
+        CHECK_OK(store.save(rec));
+        c = place("c");
+        const std::string text = c + "\n";
+        CHECK_OK(platform::durable_replace(root + "/swap.next", text.data(), text.size()));
+        window::WindowOptions wopts{};
+        wopts.headless = true;
+        wopts.rescue_width_px = 320;
+        wopts.rescue_height_px = 200;
+        CHECK_OK(runtime.open(wopts, 3, window::make_headless_backend_host()));
+    }
+    static supervisor::Options headless() {
+        supervisor::Options o;
+        o.headless = true;
+        o.probation_ms = 2000;
+        return o;
+    }
+    std::string place(const std::string& tag) {
+        supervisor::AppPackage pkg;
+        pkg.server_bytes = "server-" + tag;
+        pkg.window_bytes = "window-" + tag;
+        std::string id;
+        CHECK_OK(supervisor::place_package(root, store, verifier, pkg, id));
+        return id;
+    }
+    supervisor::Daemon daemon() {
+        supervisor::DaemonOptions d;
+        d.root = root;
+        return supervisor::Daemon(d, sup, peer, runtime, clock, nullptr);
+    }
+    // One daemon step a second for `ms`.
+    void run_for(supervisor::Daemon& daemon, std::int64_t ms) {
+        for (std::int64_t at = 0; at < ms; at += 1000) {
+            clock.now += 1000;
+            daemon.step();
+        }
+    }
+    bool serving_a() const {
+        const auto snap = sup.snapshot();
+        return snap.phase == supervisor::Phase::running && snap.last_good == a && snap.candidate.empty();
+    }
+    bool queue_empty() const { return !fs::exists(root + "/swap.next") && !fs::exists(root + "/swap.inflight"); }
+};
+
+// While the server waits for open work the daemon asks again; once the server says its drain was withdrawn, the queued
+// swap is given up: not asked again, the running build kept, the target not shunned (deferred is not its fault).
+void test_withdrawn_drain_defers_the_queued_swap() {
+    std::printf("-- a withdrawn drain defers the queued swap: not asked again, nothing cut\n");
+    Rig rig("withdrawn");
+    supervisor::Daemon daemon = rig.daemon();
+    daemon.start();
+    for (int i = 0; i < 4; ++i) {
+        rig.clock.now += 100;
+        daemon.step();
+    }
+    CHECK(rig.peer.drains >= 1);
+    CHECK(rig.serving_a());
+    CHECK(fs::exists(rig.root + "/swap.inflight"));
+
+    // Waiting on an open turn: asked again, about once a second.
+    const int asked = rig.peer.drains;
+    rig.run_for(daemon, 5000);
+    CHECK(rig.peer.drains >= asked + 4);
+    CHECK(rig.serving_a());
+    CHECK(fs::exists(rig.root + "/swap.inflight"));
+
+    // The server withdraws its drain: the swap is deferred, once.
+    rig.peer.refusal = "drain withdrawn: work was still running when its deadline passed (alpha (an open turn)), so "
+                       "this build serves on; nothing was cut";
+    rig.run_for(daemon, 2000);
+    const int at_withdrawal = rig.peer.drains;
+    CHECK(rig.queue_empty());
+    rig.run_for(daemon, 60'000);
+    CHECK(rig.peer.drains == at_withdrawal);
+    CHECK(rig.serving_a());
+    CHECK(!rig.sup.is_shunned(rig.c));
+    CHECK(rig.peer.starts == 1);
+}
+
+// A server that never says withdrawn (an older build) still does not hold a queued swap for ever: the daemon stops
+// asking once its drain has been refused for longer than v1's handover waited (kDrainMs + 30 s).
+void test_refused_drain_gives_up_after_v1_wait() {
+    std::printf("-- a drain refused past v1's handover wait gives the queued swap up\n");
+    Rig rig("refused-wait");
+    supervisor::Daemon daemon = rig.daemon();
+    daemon.start();
+    for (int i = 0; i < 4; ++i) {
+        rig.clock.now += 100;
+        daemon.step();
+    }
+    CHECK(rig.peer.drains >= 1);
+    rig.run_for(daemon, kV1DrainWaitMs - 5000);
+    CHECK(fs::exists(rig.root + "/swap.inflight"));
+    CHECK(rig.serving_a());
+    rig.run_for(daemon, 10'000);
+    const int at_give_up = rig.peer.drains;
+    CHECK(rig.queue_empty());
+    rig.run_for(daemon, 60'000);
+    CHECK(rig.peer.drains == at_give_up);
+    CHECK(rig.serving_a());
+    CHECK(!rig.sup.is_shunned(rig.c));
+}
+
+}  // namespace
+
+int main() {
+    test_withdrawn_drain_defers_the_queued_swap();
+    test_refused_drain_gives_up_after_v1_wait();
+    return check::finish("core_daemon_drain_test");
+}
