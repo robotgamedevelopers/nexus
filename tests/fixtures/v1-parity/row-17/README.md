@@ -1,8 +1,9 @@
 # v1 parity fixture: PORTS row 17
 
 Row 17 of PORTS.md (v1.0.22, v1.0.20; PRs #1033, #973): `/agents` lists the agents at work in a session by model and
-effort, and after a person's `/account` switch the AI is told to go on. Every source line below is on main `01058c7a`
-(v1.0.73), read with `git show 01058c7a:<path>`. All names, accounts and paths are invented.
+effort, and after a person's `/account` switch the AI is told to go on. The answers are release v1.0.80's
+(`6f6b54693`). Every source line below is on main `01058c7a` (v1.0.73), read with `git show 01058c7a:<path>`, and
+says the same at v1.0.80. All names, accounts and paths are invented.
 
 ## agents-cases.json: `/agents`
 
