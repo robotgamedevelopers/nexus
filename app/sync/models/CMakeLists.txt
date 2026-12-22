@@ -49,12 +49,12 @@ endfunction()
 # AppSyncStoreHalf.tla and AppSyncCmdHalf.tla:
 # - Each half's module declares only its own variables, so SANY refuses a guard or an update that
 #   reaches the other half.
-# - Separable (every step changes one half, or clears the stream with a command step) and StoreSpec and
-#   CmdSpec (each half moves as it does alone) are checked by AppSync.cfg, AppSyncStore.cfg,
+# - Separable (every step changes one half, or clears the stream with a command step) and StoreAlone and
+#   CmdAlone (each half moves as it does alone) are checked by AppSync.cfg, AppSyncStore.cfg,
 #   AppSyncFullStore.cfg and AppSyncFull.cfg.
 # AppSyncFull.cfg checks both halves at once at a size that finishes, with every action on. The reversed
-# witnesses are WAppSyncCoupledHalves.cfg (Separable), WAppSyncStoreNotAlone.cfg (StoreSpec) and
-# WAppSyncCmdNotAlone.cfg (CmdSpec).
+# witnesses are WAppSyncCoupledHalves.cfg (Separable), WAppSyncStoreNotAlone.cfg (StoreAlone) and
+# WAppSyncCmdNotAlone.cfg (CmdAlone).
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
 app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
 # Liveness under fairness (FairSpec), per PR at small dimensions, with the invariants: every
@@ -71,8 +71,8 @@ set(app_sync_nightly app_sync_tlc_model_full app_sync_tlc_model_full_store app_s
 set_property(TEST ${app_sync_nightly} APPEND PROPERTY LABELS nightly)
 set_tests_properties(${app_sync_nightly} PROPERTIES TIMEOUT 0)
 app_sync_tlc(app_sync_tlc_coupled_halves AppSync witnesses/WAppSyncCoupledHalves.cfg action PROPERTY Separable)
-app_sync_tlc(app_sync_tlc_store_not_alone AppSync witnesses/WAppSyncStoreNotAlone.cfg action PROPERTY StoreSpec)
-app_sync_tlc(app_sync_tlc_cmd_not_alone AppSync witnesses/WAppSyncCmdNotAlone.cfg action PROPERTY CmdSpec)
+app_sync_tlc(app_sync_tlc_store_not_alone AppSync witnesses/WAppSyncStoreNotAlone.cfg action PROPERTY StoreAlone)
+app_sync_tlc(app_sync_tlc_cmd_not_alone AppSync witnesses/WAppSyncCmdNotAlone.cfg action PROPERTY CmdAlone)
 app_sync_tlc(app_sync_tlc_outoforderseq AppSync witnesses/WAppSyncOutOfOrderSeq.cfg invariant PROPERTY OrderedSeq)
 app_sync_tlc(app_sync_tlc_stalecompacted AppSync witnesses/WAppSyncStaleCompacted.cfg invariant PROPERTY NoStaleCompactedResume)
 app_sync_tlc(app_sync_tlc_duplicatecmd AppSync witnesses/WAppSyncDuplicateCmd.cfg invariant PROPERTY CmdAtMostOnce)

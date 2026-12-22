@@ -122,7 +122,7 @@ FairSpec ==
 \* (1) every step is a step of one half with the other unchanged, or a new link's (SessionTaken,
 \*     ServerRestart, Drop, and SHello past the outbox cap): the command half's step with the store
 \*     half's ClearStream. The composition above is written so; Separable checks it on the steps
-\*     TLC explores, and StoreSpec and CmdSpec check that each half moves as it does alone.
+\*     TLC explores, and StoreAlone and CmdAlone check that each half moves as it does alone.
 \* (2) no guard of one half reads the other: each half's module declares only its own variables,
 \*     so SANY refuses such a guard.
 \* (3) ClearStream has no guard, and Drop (a link drop) has none on the command half either: the
@@ -132,6 +132,9 @@ FairSpec ==
 \* Given these, every state reachable with both halves at once is a pair of states each half reaches
 \* alone, and every invariant reads one half: checking each half alone at given dimensions is
 \* checking both at once at those dimensions, without the product of their states.
+\* Each half moves as it does alone (StoreSpec, CmdSpec without their initial states, which Init is).
+StoreAlone == [][StoreNext]_sVars
+CmdAlone == [][CmdNext]_cVars
 StoreHalf == <<storeVars, winApplied, winReplica, badVars, sCtl, oldVars>>
 CmdHalf == cVars
 StreamCleared == deltaWire' = {} /\ snapWire' = NoSnap
