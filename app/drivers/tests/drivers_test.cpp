@@ -2248,12 +2248,23 @@ void test_posix_spawn_no_execvp_env_leak() {
 
 // No live child and no sleep: the two process-host waits must be WNOHANG, and poll_exit must
 // leave exited false when waitpid does not reap (ProcessExit::exited is the reaped bit).
+fs::path process_host_source_path() {
+    std::error_code ec;
+#ifdef NEXUS_PROCESS_POSIX_SOURCE
+    const fs::path baked(NEXUS_PROCESS_POSIX_SOURCE);
+    if (fs::is_regular_file(baked, ec)) return baked;
+    ec.clear();
+#endif
+    const fs::path beside = fs::path(__FILE__).parent_path().parent_path() / "process_posix.cpp";
+    if (beside.is_absolute() && fs::is_regular_file(beside, ec)) return beside;
+    ec.clear();
+    const fs::path cwd = fs::current_path(ec);
+    if (!ec && fs::is_regular_file(cwd / beside, ec)) return cwd / beside;
+    return {};
+}
+
 void test_posix_host_waits_do_not_block() {
-    fs::path src = fs::path(__FILE__).parent_path().parent_path() / "process_posix.cpp";
-    if (!fs::exists(src)) {
-        const fs::path alt("app/drivers/process_posix.cpp");
-        if (fs::exists(alt)) src = alt;
-    }
+    const fs::path src = process_host_source_path();
     const std::string text = read_text_file(src);
     if (text.empty()) {
         std::fprintf(stderr, "missing process host source: %s\n", src.string().c_str());

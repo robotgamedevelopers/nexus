@@ -33,6 +33,7 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_test PRIVATE ${app_drivers_test_warnings})
     target_compile_definitions(app_drivers_test PRIVATE
         FAKE_VENDOR_CLI_PATH="$<TARGET_FILE:fake_vendor_cli>"
+        NEXUS_PROCESS_POSIX_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/../process_posix.cpp"
     )
 
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
@@ -51,6 +52,7 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_mock_refused_test PRIVATE ${app_drivers_test_warnings})
     target_compile_definitions(app_drivers_mock_refused_test PRIVATE
         FAKE_VENDOR_CLI_PATH="$<TARGET_FILE:fake_vendor_cli>"
+        NEXUS_PROCESS_POSIX_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/../process_posix.cpp"
     )
     # The Grok child batch (nexus_child_batch): state, ledger, restart, end reasons, worker session/new.
     add_executable(app_drivers_grok_batch_test grok_batch_test.cpp)
