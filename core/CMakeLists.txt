@@ -61,7 +61,7 @@ if(WIN32)
 else()
     set(platform_os platform/posix.cpp)
 endif()
-add_library(nexus_core_platform STATIC platform/platform.h platform/internal.h platform/common.cpp ${platform_os})
+add_library(nexus_core_platform STATIC platform/platform.h platform/internal.h platform/handoff.h platform/common.cpp ${platform_os})
 target_include_directories(nexus_core_platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nexus_core_platform PRIVATE ${core_warnings})
 if(WIN32)
@@ -193,7 +193,7 @@ target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
 # ---- Layer 8: OS window, input, surface presenter & frame-boundary switch ----
 
-set(window_sources window/window.h window/internal.h window/presenter.cpp window/headless.cpp)
+set(window_sources window/window.h window/internal.h window/shared_scratch.h window/presenter.cpp window/headless.cpp)
 if(APPLE)
     list(APPEND window_sources window/apple.mm)
     if(NOT IOS)
@@ -292,10 +292,10 @@ if(NOT NEXUS_CORE_FUZZ)
 endif()
 
 # macOS single-bundle `Nexus.app` (`Contents/MacOS/Nexus` = pure core linking zero Prax + `Contents/Info.plist` + `nexus.icns`).
+# The icon goes in by nexus_core_bundle_resources, in the link step before the signing, never as a bundle source.
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    set(nexus_app_icon "${CMAKE_CURRENT_SOURCE_DIR}/cmake/nexus.icns")
-    set_source_files_properties("${nexus_app_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-    add_executable(nexus_app MACOSX_BUNDLE supervisor/cli_main.cpp "${nexus_app_icon}")
+    add_executable(nexus_app MACOSX_BUNDLE supervisor/cli_main.cpp)
+    nexus_core_bundle_resources(nexus_app Resources "${CMAKE_CURRENT_SOURCE_DIR}/cmake/nexus.icns")
     set_target_properties(nexus_app PROPERTIES
         OUTPUT_NAME "Nexus"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
