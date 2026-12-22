@@ -34,6 +34,10 @@ name: prax-upstream
 on:
   pull_request:
     branches: [v2]
+    # ready_for_review beside the three defaults: nothing runs on a draft (docs/ci-tiers.md, "A draft pull request"),
+    # and marking the pull request ready for review starts a run of its own on its head; GitHub starts none for that by
+    # default.
+    types: [opened, synchronize, reopened, ready_for_review]
     # Keep the two lists the same.
     paths:
       - src/**
@@ -77,7 +81,7 @@ concurrency:
 
 jobs:
   dispatch:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:

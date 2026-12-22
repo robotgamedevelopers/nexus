@@ -12,9 +12,9 @@ on:
   push:
     branches: [main, v2]
   pull_request:
-    # ready_for_review beside the three defaults: a draft's pushes start the Linux legs alone (the `if:` of the macOS
-    # leg below), and marking the pull request ready for review starts a run of its own, with every leg, on the same
-    # head; GitHub starts none for that by default (docs/ci-tiers.md, "A draft pull request").
+    # ready_for_review beside the three defaults: no job but the verdict runs on a draft (docs/ci-tiers.md, "A draft
+    # pull request"), and marking the pull request ready for review starts a run of its own, with every leg, on its
+    # head; GitHub starts none for that by default.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     # Warming a runner for the Linux legs (docs/ci-tiers.md, "The large runners"): with prime and a runner name, the
@@ -40,8 +40,8 @@ permissions:
 # always(), which queued them after the cancel and held the group until a Linux runner came free). A priming dispatch
 # has a group per runner, so warming several runners at once never cancels a waiting one (a group holds one pending run).
 # The run "ready for review" starts is in the pull request's group like a push's: it cancels the draft's last run if
-# that is still going (the same head, the Linux legs alone) and runs every leg on that head; a push after it cancels
-# it and, the pull request being ready, runs every leg on the new head.
+# that is still going (the same head, its verdict alone) and runs every leg on that head; a push after it cancels it
+# and, the pull request being ready, runs every leg on the new head.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
@@ -68,6 +68,7 @@ jobs:
     # A priming dispatch (inputs above) puts the runner's name in place of nexus-pr and nexus-pr-large, so it runs on
     # that runner alone, whatever its pull-request labels, with no time limit (7200 minutes, the most a self-hosted job
     # may have); on every other event the labels and the 2 minutes are as they were.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, "${{ inputs.prime && inputs.runner || 'nexus-pr' }}", "${{ inputs.prime && inputs.runner || 'nexus-pr-large' }}", Linux, X64]
     timeout-minutes: ${{ inputs.prime && 7200 || 2 }}
     steps:
@@ -140,11 +141,8 @@ jobs:
 
   macos:
     name: v2-unified (macos-arm64)
-    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once that is
-    # ready for review, and on each push to it while it is ready, so the fleet's two macOS runners serve the pull
-    # requests that are up for review. Push, dispatch and a ready pull request are as before, and so is a priming
-    # dispatch, which never runs it. The verdict lists it, skipped on a draft, as not run on a draft (READY_ONLY), and
-    # reads "not verified: draft", never passed.
+    # Not on a draft pull request, like every leg here (docs/ci-tiers.md, "A draft pull request"); nor on a priming
+    # dispatch.
     if: ${{ !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
@@ -200,7 +198,7 @@ jobs:
     name: v2-unified (engine-grant models)
     # Not when priming (it warms its own directory, not the Linux legs'). On the ordinary nexus-pr runners, not the
     # large ones: it builds app_engine_grant_walk alone and runs in about 30 s.
-    if: ${{ !inputs.prime }}
+    if: ${{ !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -275,7 +273,7 @@ jobs:
 
   async-jobs-models:
     name: v2-unified (async-jobs models)
-    if: ${{ !inputs.prime }}
+    if: ${{ !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -355,16 +353,14 @@ jobs:
   # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
   # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
   # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
-  # READY_ONLY names the legs a draft pull request does not run (docs/ci-tiers.md, "A draft pull request"): on a
-  # draft each, skipped, is listed as not run on a draft, and the check is not verified, marker "draft", never passed
-  # and never red on their account; a red Linux leg beside them is red. On a ready pull request, on push and on
-  # dispatch each is required like any other.
+  # On a draft pull request every leg and this -legs job skip, and the verdict job runs alone with the title
+  # " (not verified: draft)" (docs/ci-tiers.md, "A draft pull request").
   # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   v2-unified-everywhere-legs:
     name: v2-unified-everywhere-legs
     needs: [linux, macos, engine-grant-models, async-jobs-models]
-    if: ${{ !cancelled() && !inputs.prime }}
+    if: ${{ !cancelled() && !inputs.prime && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -385,17 +381,16 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
-          # The legs a draft pull request does not run (docs/ci-tiers.md): each leg's name as the job list gives it
-          # when skipped, and its needed job's id.
-          READY_ONLY: 'v2-unified (macos-arm64),macos'
-          DRAFT: ${{ github.event.pull_request.draft }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py v2-unified-everywhere 2m
 
   v2-unified-everywhere:
-    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    # Its title: " (not verified: draft)" on a draft pull request, whose legs and -legs job all skip (docs/ci-tiers.md,
+    # "A draft pull request"); else the marker, or " (not verified: the verdict did not run)" when the -legs job gave
+    # no state.
     name: >-
-      v2-unified-everywhere${{ needs.v2-unified-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.v2-unified-everywhere-legs.outputs.marker)
+      v2-unified-everywhere${{ (github.event_name == 'pull_request' && github.event.pull_request.draft) && ' (not verified: draft)'
+      || needs.v2-unified-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.v2-unified-everywhere-legs.outputs.marker)
       || ((needs.v2-unified-everywhere-legs.outputs.state != 'passed' && needs.v2-unified-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [v2-unified-everywhere-legs]
@@ -406,21 +401,24 @@ jobs:
     steps:
       - name: The verdict
         env:
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           RESULT: ${{ needs.v2-unified-everywhere-legs.result }}
           STATE: ${{ needs.v2-unified-everywhere-legs.outputs.state }}
           MARKER: ${{ needs.v2-unified-everywhere-legs.outputs.marker }}
           VERDICT: ${{ needs.v2-unified-everywhere-legs.outputs.verdict }}
           SUMMARY: ${{ needs.v2-unified-everywhere-legs.outputs.summary }}
         run: |
+          # A draft pull request runs no leg and no -legs job: its head is not verified, never passed and never red.
+          if [ "$DRAFT" = true ]; then
+            line='v2-unified-everywhere: not verified: draft; no leg runs on a draft pull request (docs/ci-tiers.md, "A draft pull request"): they run when it is marked ready for review, and on each push while it is ready; to run them on the draft, gh workflow run v2-unified.yml --ref <its branch>'
+            printf '### v2-unified-everywhere (not verified: draft)\n\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+            echo "$line"
+            echo "::notice title=v2-unified-everywhere (not verified: draft)::a draft: no leg ran; they run when the pull request is marked ready for review"
+            exit 0
+          fi
           if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
           echo "${VERDICT:-v2-unified-everywhere: not verified: v2-unified-everywhere-legs ended $RESULT with no verdict, to be run again}"
           if [ "$STATE" = red ]; then echo "::error title=v2-unified-everywhere::$VERDICT"; exit 1; fi
           if [ "$STATE" != passed ]; then
-            # A draft's macOS and Windows legs are not "to be run again": a re-run skips them again.
-            todo='to be run again'
-            case "$MARKER" in
-              'not verified: draft') todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review' ;;
-              'not verified: draft,'*) todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review; the other legs named are to be run again' ;;
-            esac
-            echo "::warning title=v2-unified-everywhere (${MARKER:-not verified: the verdict did not run})::$todo"
+            echo "::warning title=v2-unified-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
           fi

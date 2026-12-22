@@ -35,11 +35,10 @@ on:
   push:
     branches: [main]
   pull_request:
-    # ready_for_review beside the three defaults: a draft's pushes start the Linux jobs alone (the `if:` of the macOS
-    # jobs below, and of tailscale.yml's tailscale-macos), and marking the pull request ready for review starts a run
-    # of its own, with every job, on the same head; GitHub starts none for that by default (docs/ci-tiers.md, "A draft
-    # pull request"). paths-ignore below holds for it as for a push: a pull request that changes only v2's trees starts
-    # nothing here when it is marked ready either.
+    # ready_for_review beside the three defaults: no job but the verdict runs on a draft (docs/ci-tiers.md, "A draft
+    # pull request"), and marking the pull request ready for review starts a run of its own, with every job, on its
+    # head; GitHub starts none for that by default. paths-ignore below holds for it as for a push: a pull request that
+    # changes only v2's trees starts nothing here when it is marked ready either.
     types: [opened, synchronize, reopened, ready_for_review]
     # A pull request that changes only v2's own trees starts none of this workflow. Every job here builds or checks the
     # v1 tree (NEXUS_V1_LEGACY=ON), whose builds and tests read nothing under these directories, so such a pull request
@@ -86,8 +85,8 @@ env:
 # below); the newer run waits for it to end. The reusable workflows it calls (tailscale.yml) set no concurrency of their
 # own: there github.workflow is the caller's, so a group there would be this one, and the call would wait on itself.
 # The run "ready for review" starts is in the pull request's group like a push's: it cancels the draft's last run if
-# that is still going (the same head, the Linux jobs alone) and runs every job on that head; a push after it cancels
-# it and, the pull request being ready, runs every job on the new head.
+# that is still going (the same head, its verdict alone) and runs every job on that head; a push after it cancels it
+# and, the pull request being ready, runs every job on the new head.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
@@ -97,6 +96,7 @@ concurrency:
 jobs:
   # No workflow here names a GitHub-hosted runner (ubuntu-*, macos-*, windows-*), the nightly's included.
   runners:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -148,6 +148,13 @@ jobs:
       # tracked file (git's index, so this runs after the v2 trees are removed from the working tree as well).
       - name: The area paths, as planted
         run: python3 -I .github/area-changed.py --selftest
+      # No job but the verdict runs on a draft pull request, marking it ready starts a run, and the verdict titles a
+      # draft's head "not verified: draft" (docs/ci-tiers.md, "A draft pull request"): the planted workflows
+      # (tests/ci/draft-skip) first, then every workflow here.
+      - name: Nothing on a draft, as planted
+        run: python3 -I .github/draft-skip-check.py --selftest
+      - name: Nothing on a draft
+        run: python3 -I .github/draft-skip-check.py
       # The guard the traced areas' Linux legs run after their build: its parsing of ninja's and cargo's lists, and a
       # planted input its area does not cover, named.
       - name: The area inputs guard, as planted
@@ -170,9 +177,7 @@ jobs:
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
   # Release build with LTO, the frame budgets and every tier_nightly test run in the nightly.
   macos:
-    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once it is
-    # ready for review, and on each push to it while it is ready; push to main, dispatch and a ready pull request are
-    # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
+    # Not on a draft pull request, like every job here but the verdict (docs/ci-tiers.md, "A draft pull request").
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
@@ -206,9 +211,7 @@ jobs:
   # kind of build directory on the fleet Mac: it builds Nexus.app (the window and the server, one program) and what these
   # tests run, and no window test.
   macos-link:
-    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once it is
-    # ready for review, and on each push to it while it is ready; push to main, dispatch and a ready pull request are
-    # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
+    # Not on a draft pull request, like every job here but the verdict (docs/ci-tiers.md, "A draft pull request").
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
@@ -257,6 +260,7 @@ jobs:
   # 2026-12-02 when both were one job, serial: 52 s on an idle amd-2 (drivers/rpc 304 tests in 36 s, policy 16 in 7 s),
   # and cancelled at 2 minutes on a vision runner at load 45, still in drivers/rpc after 61 s (policy took 29 s there).
   server-policy:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -304,6 +308,7 @@ jobs:
   # and reservation helpers, built here from tools/ as CMakeLists.txt builds them for nexus-server, with the fleet's Go
   # (on the PATH or in ~/sdk/bin).
   server-policy-rpc:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -340,9 +345,7 @@ jobs:
   # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's
   # case-insensitive file system), on the fleet Mac. A skip fails the run, as in server-policy.
   python-macos:
-    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once it is
-    # ready for review, and on each push to it while it is ready; push to main, dispatch and a ready pull request are
-    # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
+    # Not on a draft pull request, like every job here but the verdict (docs/ci-tiers.md, "A draft pull request").
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
     timeout-minutes: 2
@@ -373,6 +376,7 @@ jobs:
   # the toolkit's unit tests, through .github/go-tests.sh, which fails a skipped test and a run of none as ctest.sh does.
   # Go and the tools the tests start (sops, age-keygen, git, bubblewrap) come from the runner's machine.
   go-functional:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -405,9 +409,7 @@ jobs:
   # wall's. A test for one system is in that system's file (functional_darwin_test.go, functional_linux_test.go), never
   # skipped on the other.
   go-functional-macos:
-    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once it is
-    # ready for review, and on each push to it while it is ready; push to main, dispatch and a ready pull request are
-    # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
+    # Not on a draft pull request, like every job here but the verdict (docs/ci-tiers.md, "A draft pull request").
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
     timeout-minutes: 2
@@ -430,6 +432,7 @@ jobs:
   # without the optional per-platform Claude executable the tests never run. The live test (npm run test:live) spends a
   # subscription and never runs here.
   claude-driver:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -484,6 +487,7 @@ jobs:
   # run at all (Emma, 2026-12-01: a lookahead). First the checker's own tests and a plant per engine, which must be
   # refused. Node, Go and Python from the runner's machine, as claude-driver and server-policy take them.
   tool-schemas:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -515,6 +519,7 @@ jobs:
   # linux-release), so this job's 2 minutes go to nexus's own code. With clang and lld, warnings as errors as on macOS.
   # Built in the runner's own build directory, then tested there.
   linux:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     env:
@@ -630,6 +635,7 @@ jobs:
   # under tests/window runs in exactly one of the two: test-targets.txt says which tests run the nexus program. The
   # linux job builds and runs everything else on Linux; tests/tiers.txt holds what runs here and what in the nightly.
   linux-window:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, Linux, X64, nexus-build]
     timeout-minutes: 2
     env:
@@ -695,6 +701,7 @@ jobs:
   # display and no GPU. Beside linux-window, in the same build directory and configuration; it builds the nexus program
   # alone (tier_pr_build_window_program, cmake/tiers.cmake).
   linux-window-program:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, Linux, X64, nexus-build]
     timeout-minutes: 2
     env:
@@ -761,6 +768,7 @@ jobs:
   # is not there. Rust's Android target (about 30 MB, seconds) is added here when the machine's toolchain lacks it, as
   # after fleet-build installs the toolchain again: cache-warm's slots need not reach every machine.
   android:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -809,6 +817,7 @@ jobs:
   # roadmap with its last parenthesis cut. main commits the page with its marker pairs empty
   # (.github/roadmap-page-empty.sh) and publishes the tables from each push to main (roadmap-publish, below).
   roadmap:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -889,6 +898,7 @@ jobs:
   # commit's, byte for byte (tools/fleet/stage.py REV): a copy edited apart from its pin, or a pin moved without its
   # copies, is red here. First a copy with one byte changed, which the check must refuse.
   fleet-pin:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -925,6 +935,7 @@ jobs:
         run: python3 -I tools/fleet/check_pin.py --source "$RUNNER_TEMP/nova-tools"
 
   schema-generated:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -955,10 +966,11 @@ jobs:
   # only v2's trees starts none of this workflow and so has no such status: there is nothing for a lander to wait for
   # (docs/tailscale.md). A pull request from a fork has
   # a read-only token, so its jobs build and test but set no status (a lander of a fork's pull request reads the jobs).
-  # On a draft pull request tailscale-macos does not run (its own `if:` in tailscale.yml; tailscale-linux does), so a
-  # draft's head has no tailscale-macos status until the pull request is marked ready for review: a missing status is
+  # On a draft pull request this call does not run, like every job here but the verdict, so a draft's head has no
+  # tailscale-macos or tailscale-linux status until the pull request is marked ready for review: a missing status is
   # not a pass.
   tailscale:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     uses: ./.github/workflows/tailscale.yml
     permissions:
       contents: read
@@ -978,10 +990,8 @@ jobs:
   # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
   # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
   # roadmap-publish is a publication, not a check, and is left out.
-  # READY_ONLY names the jobs a draft pull request does not run (docs/ci-tiers.md, "A draft pull request"): on a
-  # draft each, skipped, is listed as not run on a draft, and the check is not verified, marker "draft", never passed
-  # and never red on their account; a red Linux job beside them is red. On a ready pull request, on push and on
-  # dispatch each is required like any other.
+  # On a draft pull request every leg and this -legs job skip, and the verdict job runs alone with the title
+  # " (not verified: draft)" (docs/ci-tiers.md, "A draft pull request").
   # Both run after a red or timed-out leg (if: !cancelled()), never in a cancelled run: there they skip, so the run ends
   # as soon as its legs are cancelled and frees its concurrency group for the newer push. With if: always() they were
   # queued after the cancel, waited for a Linux runner behind every other queued job, and held the group meanwhile, so
@@ -995,7 +1005,7 @@ jobs:
     needs: [runners, macos, macos-link, server-policy, server-policy-rpc, python-macos, go-functional, go-functional-macos,
             claude-driver, tool-schemas, linux, linux-window, linux-window-program, android, roadmap, fleet-pin,
             schema-generated, tailscale]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -1016,18 +1026,16 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
-          # The jobs a draft pull request does not run (docs/ci-tiers.md): each by its name in the job list, which is
-          # its id here, and tailscale.yml's macOS job as the call names it (the needed job, tailscale, still runs its
-          # Linux job and so is not named).
-          READY_ONLY: 'macos,macos-link,python-macos,go-functional-macos,tailscale / tailscale-macos*'
-          DRAFT: ${{ github.event.pull_request.draft }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py ci-everywhere 2m roadmap-publish
 
   ci-everywhere:
-    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    # Its title: " (not verified: draft)" on a draft pull request, whose legs and -legs job all skip (docs/ci-tiers.md,
+    # "A draft pull request"); else the marker, or " (not verified: the verdict did not run)" when the -legs job gave
+    # no state.
     name: >-
-      ci-everywhere${{ needs.ci-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.ci-everywhere-legs.outputs.marker)
+      ci-everywhere${{ (github.event_name == 'pull_request' && github.event.pull_request.draft) && ' (not verified: draft)'
+      || needs.ci-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.ci-everywhere-legs.outputs.marker)
       || ((needs.ci-everywhere-legs.outputs.state != 'passed' && needs.ci-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [ci-everywhere-legs]
@@ -1038,21 +1046,24 @@ jobs:
     steps:
       - name: The verdict
         env:
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           RESULT: ${{ needs.ci-everywhere-legs.result }}
           STATE: ${{ needs.ci-everywhere-legs.outputs.state }}
           MARKER: ${{ needs.ci-everywhere-legs.outputs.marker }}
           VERDICT: ${{ needs.ci-everywhere-legs.outputs.verdict }}
           SUMMARY: ${{ needs.ci-everywhere-legs.outputs.summary }}
         run: |
+          # A draft pull request runs no leg and no -legs job: its head is not verified, never passed and never red.
+          if [ "$DRAFT" = true ]; then
+            line='ci-everywhere: not verified: draft; no leg runs on a draft pull request (docs/ci-tiers.md, "A draft pull request"): they run when it is marked ready for review, and on each push while it is ready; to run them on the draft, gh workflow run ci.yml --ref <its branch>'
+            printf '### ci-everywhere (not verified: draft)\n\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+            echo "$line"
+            echo "::notice title=ci-everywhere (not verified: draft)::a draft: no leg ran; they run when the pull request is marked ready for review"
+            exit 0
+          fi
           if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
           echo "${VERDICT:-ci-everywhere: not verified: ci-everywhere-legs ended $RESULT with no verdict, to be run again}"
           if [ "$STATE" = red ]; then echo "::error title=ci-everywhere::$VERDICT"; exit 1; fi
           if [ "$STATE" != passed ]; then
-            # A draft's macOS and Windows legs are not "to be run again": a re-run skips them again.
-            todo='to be run again'
-            case "$MARKER" in
-              'not verified: draft') todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review' ;;
-              'not verified: draft,'*) todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review; the other legs named are to be run again' ;;
-            esac
-            echo "::warning title=ci-everywhere (${MARKER:-not verified: the verdict did not run})::$todo"
+            echo "::warning title=ci-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
           fi

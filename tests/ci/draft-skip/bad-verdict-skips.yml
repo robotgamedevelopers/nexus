@@ -1,0 +1,47 @@
+# expect: job x-everywhere is a verdict and skips a draft
+# The verdict skipping a draft: the head would have no verdict.
+name: x
+on:
+  push:
+    branches: [v2]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+jobs:
+  x-everywhere-paths:
+    name: x-everywhere-paths
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: true
+  linux:
+    name: x (${{ matrix.name }})
+    needs: [x-everywhere-paths]
+    if: ${{ !cancelled() && needs.x-everywhere-paths.outputs.run != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - name: not a job's name
+        if: ${{ always() }}
+        run: true
+  apple:
+    needs: [x-everywhere-paths]
+    if: ${{ !cancelled() && needs.x-everywhere-paths.outputs.run != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
+    steps:
+      - run: true
+  x-everywhere-legs:
+    name: x-everywhere-legs
+    needs: [x-everywhere-paths, linux, apple]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: true
+  x-everywhere:
+    name: >-
+      x-everywhere${{ (github.event_name == 'pull_request' && github.event.pull_request.draft) && ' (not verified: draft)'
+      || needs.x-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.x-everywhere-legs.outputs.marker) || '' }}
+    needs: [x-everywhere-legs]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    steps:
+      - run: true

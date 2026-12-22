@@ -45,6 +45,9 @@ when the pull request is marked ready for review, and on each push while it is r
 Only that skip is excused as draft: a READY_ONLY leg skipped on a ready pull request, on push or on dispatch is
 "did not run (skipped)" like any other, a leg READY_ONLY does not name is never called draft, and a READY_ONLY leg that
 ran is judged as any other leg. A red leg beside the draft's skips is red.
+No workflow names READY_ONLY today: since 2026-12-22 no leg and no -legs job runs on a draft at all, and the verdict job
+alone titles a draft's head " (not verified: draft)" (docs/ci-tiers.md, "A draft pull request"). It stays for a
+workflow that runs some of its legs on a draft.
 A check where no required leg passed (and none is red) is never passed: not verified, marker "no required leg passed".
 AREA_RUN=false (the area's <name>-everywhere-paths job: .github/area-changed.py) on a pull request: every leg skipped is
   not run: this pull request changes no path the area builds from

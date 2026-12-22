@@ -7,9 +7,9 @@ on:
   push:
     branches: [main, v2]
   pull_request:
-    # ready_for_review beside the three defaults: a draft's pushes start the Linux legs alone (the `if:` of the macOS
-    # leg below), and marking the pull request ready for review starts a run of its own, with every leg a pull request
-    # runs, on the same head; GitHub starts none for that by default (docs/ci-tiers.md, "A draft pull request").
+    # ready_for_review beside the three defaults: no job but the verdict runs on a draft (docs/ci-tiers.md, "A draft
+    # pull request"), and marking the pull request ready for review starts a run of its own, with every leg, on its
+    # head; GitHub starts none for that by default.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -21,8 +21,8 @@ permissions:
 # own. The cancelled run ends at once because its verdict jobs skip in a cancelled run (if: !cancelled(), not
 # always(), which queued them after the cancel and held the group until a Linux runner came free).
 # The run "ready for review" starts is in the pull request's group like a push's: it cancels the draft's last run if
-# that is still going (the same head, the Linux legs alone) and runs every leg on that head; a push after it cancels
-# it and, the pull request being ready, runs every leg on the new head.
+# that is still going (the same head, its verdict alone) and runs every leg on that head; a push after it cancels it
+# and, the pull request being ready, runs every leg on the new head.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
@@ -37,6 +37,7 @@ jobs:
   # builds from", so the verdict check is reported on every pull request.
   app-everywhere-paths:
     name: app-everywhere-paths
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -67,7 +68,7 @@ jobs:
         target: [linux-gcc, linux-clang, freebsd]
     name: app (${{ matrix.target }})
     needs: [app-everywhere-paths]
-    if: ${{ !cancelled() && needs.app-everywhere-paths.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.app-everywhere-paths.outputs.run != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -94,10 +95,8 @@ jobs:
       matrix:
         target: [macos]
     name: app (${{ matrix.target }})
-    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): app (macos) runs on a pull request once
-    # that is ready for review, and on each push to it while it is ready, so the fleet's two macOS runners serve the
-    # pull requests that are up for review. Push, dispatch and a ready pull request are as before. The verdict lists
-    # it, skipped on a draft, as not run on a draft (READY_ONLY), and reads "not verified: draft", never passed.
+    # Not on a draft pull request, like every leg here (docs/ci-tiers.md, "A draft pull request"): app (macos) runs on
+    # a pull request once that is ready for review, and on each push to it while it is ready.
     needs: [app-everywhere-paths]
     if: ${{ !cancelled() && needs.app-everywhere-paths.outputs.run != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
@@ -179,16 +178,14 @@ jobs:
   # PUSH_ONLY names the legs a pull request does not run (docs/ci-tiers.md): on a pull request each, skipped, is
   # listed as not run by design and decides nothing, and the summary says so in one line; a PUSH_ONLY leg that
   # ran is judged as any other. On push to v2 and on dispatch each is required.
-  # READY_ONLY names the legs a draft pull request does not run (docs/ci-tiers.md, "A draft pull request"): on a
-  # draft each, skipped, is listed as not run on a draft, and the check is not verified, marker "draft", never passed
-  # and never red on their account; a red Linux leg beside them is red. On a ready pull request, on push and on
-  # dispatch each is required like any other.
+  # On a draft pull request every leg and this -legs job skip, and the verdict job runs alone with the title
+  # " (not verified: draft)" (docs/ci-tiers.md, "A draft pull request").
   # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-everywhere-legs:
     name: app-everywhere-legs
     needs: [app-everywhere-paths, build, apple, windows]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -214,18 +211,16 @@ jobs:
           AREA_WHY: ${{ needs.app-everywhere-paths.outputs.why }}
           # The legs a pull request does not run (docs/ci-tiers.md): each leg's name and its needed job's id.
           PUSH_ONLY: 'app (windows-*),windows'
-          # The legs a draft pull request does not run (docs/ci-tiers.md): each leg's name as the job list gives it
-          # when skipped, and its needed job's id. A matrix job skipped by its `if:` is one job named by its unfilled
-          # template ("$*" matches only that), shown as the NAME after "=".
-          READY_ONLY: 'app ($*)=app (macos),apple'
-          DRAFT: ${{ github.event.pull_request.draft }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-everywhere 2m
 
   app-everywhere:
-    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    # Its title: " (not verified: draft)" on a draft pull request, whose legs and -legs job all skip (docs/ci-tiers.md,
+    # "A draft pull request"); else the marker, or " (not verified: the verdict did not run)" when the -legs job gave
+    # no state.
     name: >-
-      app-everywhere${{ needs.app-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.app-everywhere-legs.outputs.marker)
+      app-everywhere${{ (github.event_name == 'pull_request' && github.event.pull_request.draft) && ' (not verified: draft)'
+      || needs.app-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.app-everywhere-legs.outputs.marker)
       || ((needs.app-everywhere-legs.outputs.state != 'passed' && needs.app-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [app-everywhere-legs]
@@ -236,21 +231,24 @@ jobs:
     steps:
       - name: The verdict
         env:
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           RESULT: ${{ needs.app-everywhere-legs.result }}
           STATE: ${{ needs.app-everywhere-legs.outputs.state }}
           MARKER: ${{ needs.app-everywhere-legs.outputs.marker }}
           VERDICT: ${{ needs.app-everywhere-legs.outputs.verdict }}
           SUMMARY: ${{ needs.app-everywhere-legs.outputs.summary }}
         run: |
+          # A draft pull request runs no leg and no -legs job: its head is not verified, never passed and never red.
+          if [ "$DRAFT" = true ]; then
+            line='app-everywhere: not verified: draft; no leg runs on a draft pull request (docs/ci-tiers.md, "A draft pull request"): they run when it is marked ready for review, and on each push while it is ready; to run them on the draft, gh workflow run app.yml --ref <its branch>'
+            printf '### app-everywhere (not verified: draft)\n\n%s\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+            echo "$line"
+            echo "::notice title=app-everywhere (not verified: draft)::a draft: no leg ran; they run when the pull request is marked ready for review"
+            exit 0
+          fi
           if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
           echo "${VERDICT:-app-everywhere: not verified: app-everywhere-legs ended $RESULT with no verdict, to be run again}"
           if [ "$STATE" = red ]; then echo "::error title=app-everywhere::$VERDICT"; exit 1; fi
           if [ "$STATE" != passed ]; then
-            # A draft's macOS and Windows legs are not "to be run again": a re-run skips them again.
-            todo='to be run again'
-            case "$MARKER" in
-              'not verified: draft') todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review' ;;
-              'not verified: draft,'*) todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review; the other legs named are to be run again' ;;
-            esac
-            echo "::warning title=app-everywhere (${MARKER:-not verified: the verdict did not run})::$todo"
+            echo "::warning title=app-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
           fi
