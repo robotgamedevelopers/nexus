@@ -498,8 +498,13 @@ slot in the host's one ledger, counted with every other build on the machine, an
   directory file and output there, and with none it falls back to `/tmp/claude-<uid>`, shared by every AI of the
   login; a path through the `/tmp` link is refused by the allow-list even where its folder is granted, so every
   command of a walled AI on macOS exited 1 (nightly 47096329650). The Codex driver makes the AI's temporary directory
-  inside its work dir (in its `.git` when that is a directory, so git never shows it:
-  `codex_account.work_temp_parent`), and its profile writes the work dir and nothing of the shared temporary
+  for each start (owner only, removed at the end) inside the temporary directory the server made for that AI and named
+  as its `TMPDIR` (`codex_account.temp_parent`): its parent is then a directory no command in Codex's profile writes
+  (the profile writes the new directory, not the one around it), in the server's own temporary directory. Where the
+  server names none, or names one inside `/tmp` or `/var/tmp` (a server whose own `TMPDIR` is `/tmp`, as on most Linux
+  machines; Codex's `:minimal` writes those whatever the profile says), it is made inside the AI's work dir as before
+  (in its `.git` when that is a directory, so git never shows it: `codex_account.work_temp_parent`); the work dir is
+  the AI's to write, so there the check at each start is all that keeps it at its name. Its profile writes the work dir and nothing of the shared temporary
   directories (owner, 2026-12-03: sandboxes write only their own work dir). Codex's `:minimal` grants `/tmp`,
   `/private/tmp`, `/var/tmp` and `/private/var/tmp` read and write whatever a plain `none` says (codex 0.153.4,
   measured on mini-m5 and the studio), so each real root is denied by two globs Codex does enforce, `/private/tm[p]`
@@ -549,24 +554,32 @@ slot in the host's one ledger, counted with every other build on the machine, an
   the kernel has it. `models/ConfiguredDirs.tla` holds that a granted path is its own name, off the floor and inside
   the wall's roots; its reversed witnesses (the name alone checked, the real path alone, which a swap between the
   check and the open defeats, or the registry's writers alone) are caught.
-- A directory the wall grants an AI to write is its own real path at every start, and cannot be removed or renamed
-  from inside nova-sandbox's wall. This holds of each one: the AI's own directory (`--cwd`), its memory directory
+- A directory the wall grants an AI to write is its own real path at every start. This holds of each one: the AI's own directory (`--cwd`), its memory directory
   (`--memory-dir`), its own temporary directory, each configured write directory, and the project shell's workspace.
   Each is granted by its name, so at each start it must be the directory itself: no link at its name or in its path,
-  a directory, owned by the person nexus runs as. One that is not is never resolved and granted as what it names: the
-  AI is not started, and the session says which directory and why (`policy::grantRootsRefusal` and `ownTemp` in the
+  a directory, owned by the person nexus runs as. Each layer looks at it once per start and grants the path that look
+  found, never the name resolved again, so a name another process changes in between is refused or granted as the
+  directory that was checked, never as what stands there later. One that is not the directory itself is never resolved
+  and granted as what it names: the AI is not started, and the session says which directory and why (`policy::grantRootsRefusal` and `ownTemp` in the
   server; `grant-root.ts` in the Claude driver, at the start, the memory, the wall and the check; `wall_dirs.root_refusal`
   in the RPC drivers, for the start, the project shell's workspace and memory, and Codex's profile; `writeRootRefusal`
   in nova-sandbox for every `--write`). An AI whose own temporary directory is refused is not started either: it is
   never left to the login's temporary directory. On macOS the system's own links at the root (`/tmp`, `/var`, `/etc`)
-  and the case of a name are the same directory, and what is granted is the real path. nova-sandbox's macOS profile
-  also denies removing or renaming each `--write` directory, and each directory between a `--write` and a path the
-  wall names inside it (a `--deny-write`, a `--deny`), after every grant; files and directories inside stay the
-  command's to create, rename and delete. On Linux Landlock grants nothing on a granted directory's parent, so the
-  directory keeps its name. Claude and Codex write their own sandbox profiles, which nexus cannot edit: for them the
-  check at each start is the guard. `models/ConfiguredDirs.tla` adds the AI that moves a directory it is granted and
-  leaves a link at its name (`MoveOwn`), and holds that every grant is still of the name itself; its reversed
-  witnesses (the start, or a wall built while the AI runs, resolving the name and granting the result) are caught.
+  and the case of a name are the same directory, and what is granted is the real path. While the AI runs, what keeps a
+  granted directory at its name differs by wall. nova-sandbox's macOS profile denies removing or renaming each
+  `--write` directory, and each directory between a `--write` and a path the wall names inside it (another `--write`,
+  a `--deny-write`, a `--deny`), after every grant; files and directories inside stay the command's to create, rename
+  and delete. On Linux Landlock grants a `--write` directory's contents and nothing on its parent, so a `--write`
+  directory that is inside no other `--write` of the same wall keeps its name; one inside another `--write` (`--write A
+  --write A/x/y`) does not, since the outer grant writes the directories that hold it, and there the check at the next
+  start is what holds. Claude and Codex write their own sandbox profiles, which nexus cannot edit: for them the check
+  at each start is the guard. A directory whose parent another wall writes (an AI's directory inside one that a second
+  AI is granted) can be moved by that wall's commands; the check at each start refuses it then, and
+  `ConfiguredDirs.tla`'s writers lists keep a configured directory out of such a place. `models/ConfiguredDirs.tla` adds the AI that moves a directory it is granted and
+  leaves a link at its name (`MoveOwn`), while another session of the same AI starts, and holds that every grant is
+  still of the name itself because a start grants the name its check found; its reversed witnesses (the start, or a
+  wall built while the AI runs, resolving the name and granting the result, or a start that looks the name up again
+  after its check) are caught.
 
 To widen it for your machine, add a directory to `process_wall.work_roots` (read and write) or `process_wall.reads`
 (read only) in your fork's `config.json` and apply the server side again. The floor above still holds.
