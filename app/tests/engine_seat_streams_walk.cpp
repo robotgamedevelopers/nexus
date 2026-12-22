@@ -247,7 +247,7 @@ int main(int argc, char** argv) {
         switch (ch.kind) {
             case 0: {
                 const unsigned roll = rnd.below(8);
-                const char b = roll < 3 ? '\n' : (roll == 3 ? '\r' : 'x');
+                const char b = roll < 4 ? '\n' : (roll == 4 ? '\r' : 'x');
                 p.inq.push_back(b);
                 ++p.written;
                 emit("write", ch.c, b, 0);
@@ -276,8 +276,8 @@ int main(int argc, char** argv) {
                 break;
             }
             case 5: {
-                const unsigned pa = rnd.below(3);
-                const std::size_t a = pa == 0 ? 0u : kAnswerSizes[pa - 1u];
+                const unsigned pa = rnd.below(4);  // half of the requests are answered later
+                const std::size_t a = pa < 2u ? 0u : kAnswerSizes[pa - 2u];
                 host.next_answer = std::string(a, 'a');
                 host.dispatched = false;
                 const std::size_t tx_before = streams.at(i).pending_tx();
