@@ -7911,16 +7911,43 @@ static void test_claude_nested_agent_is_not_a_child_of_the_main_ai() {
     CHECK(claude.active_child_labels()[0] == "main audit");
 
     // The sub-agent's own message. Its Agent and Task tool_use must not add another child.
+    evs.clear();
+    // The same message carries the model the child runs. Nested Agent and Task tool_use
+    // still must not add a child. v1 learns the model here and does not call assistant().
     CHECK(claude.feed_vendor_line(
-        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub","content":[{"type":"tool_use","id":"tu_nested_ag","name":"Agent","input":{"description":"nested agent"}},{"type":"tool_use","id":"tu_nested_task","name":"Task","input":{"description":"nested task"}}]}})",
+        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"tu_nested_ag","name":"Agent","input":{"description":"nested agent"}},{"type":"tool_use","id":"tu_nested_task","name":"Task","input":{"description":"nested task"}}]}})",
         1, evs).is_ok());
     CHECK(claude.active_child_count() == 1);
     CHECK(claude.active_child_labels().size() == 1);
     CHECK(claude.active_child_labels()[0] == "main audit");
+    CHECK(claude.active_child_runs().size() == 1);
+    CHECK(claude.active_child_runs()[0].first == "claude-sonnet-4-5");
+    bool saw_model = false;
     for (const auto& ev : evs) {
         if (!std::holds_alternative<proto::ChildAgents>(ev)) continue;
-        CHECK(std::get<proto::ChildAgents>(ev).count == 1);
+        const auto& children = std::get<proto::ChildAgents>(ev);
+        CHECK(children.count == 1);
+        if (!children.models.empty()) {
+            CHECK(children.models.size() == 1);
+            CHECK(children.models[0] == "claude-sonnet-4-5");
+            saw_model = true;
+        }
     }
+    CHECK(saw_model);
+    // The same model again is not a new reading.
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub-2","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"tu_nested_again","name":"Agent","input":{"description":"again"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_runs()[0].first == "claude-sonnet-4-5");
+    CHECK(evs.empty());
+    // A later message with a different model replaces it.
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","parent_tool_use_id":"tu_main","message":{"id":"m-sub-3","model":"claude-opus-4-5","content":[]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_runs()[0].first == "claude-opus-4-5");
     std::printf("  PASS test_claude_nested_agent_is_not_a_child_of_the_main_ai\n");
 }
 

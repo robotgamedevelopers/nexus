@@ -2393,9 +2393,24 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
         if (type == "assistant") {
-            // The sub-agent's own message. v1 reads only the main thread, so its tool_use
-            // is not a child of the main AI. stream_event already returns for this id.
-            if (!doc.get_str("parent_tool_use_id").value_or("").empty()) return Status::ok();
+            // A sub-agent's own message (v1 driver.ts assistant case). Its tool_use is not a
+            // child of the main AI. Its message.model is how that child's model is learned,
+            // so this return is after the model update, not before it.
+            const std::string parent_tool = doc.get_str("parent_tool_use_id").value_or("");
+            if (!parent_tool.empty()) {
+                if (const JsonValue* msg = doc.get("message")) {
+                    if (auto model = msg->get_str("model"); model && !model->empty() &&
+                        active_children_.find(parent_tool) != active_children_.end()) {
+                        const std::string clean = proto::sanitize_child_model(*model);
+                        auto& run = child_runs_[parent_tool];
+                        if (!clean.empty() && run.first != clean) {
+                            run.first = clean;
+                            events_out.push_back(make_child_agents_msg());
+                        }
+                    }
+                }
+                return Status::ok();
+            }
             if (const JsonValue* msg = doc.get("message")) {
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {
                     const auto mid = msg->get_str("id").value_or("");
