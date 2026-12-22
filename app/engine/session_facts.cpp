@@ -92,7 +92,9 @@ store::Status publish_session_facts(store::Store& store, sync::SessionCursorEngi
             {sync::kKindSessionInfo, sync::encode_session_info_record(session_info_facts(snap, sid))},
             {sync::kKindSessionCredits, sync::encode_session_credits_record(session_credits_facts(snap, sid))},
         };
-        for (const auto& [kind, value] : records) {
+        for (const auto& record : records) {
+            const char* const kind = record.first;
+            const store::Bytes& value = record.second;
             const auto held = store.get(kind, key);
             if (held && held->value == value) continue;
             const auto put = store.transact([&](store::Transaction& tx) { return tx.put(kind, key, value); });
