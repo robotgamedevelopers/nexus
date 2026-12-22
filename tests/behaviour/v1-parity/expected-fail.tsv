@@ -14,7 +14,7 @@ v1_parity_own	0	nexus_own does not keep its ledger across restarts as v1 does.	1
 v1_parity_reserve	0	nexus_reserve is not v1's helper. The broker's nova-reserve comes from this suite's directory, not the runner home, and the scripted commands still do not match.	1.5 (sp-helper-tools)
 v1_parity_restart	8	/restart is not v1's stop path then a fresh driver.	2.9 (sp-stop-restart)
 v1_parity_rough_edge_test	0	nexus_rough_edge is not ported.	1.8 (sp-tools-missing)
-v1_parity_row02	9	Antigravity does not ask nexus for every MCP call.	1.3 (sp-seat-endpoint)
+v1_parity_row02	18	Antigravity does not ask nexus for every MCP call.	1.3 (sp-seat-endpoint)
 v1_parity_row03	1	Claude --resume fallback is not retired after an answered turn.	1.13 (sp-claude-turn)
 v1_parity_row05	8	A toolbox failure during a held call is not shown as v1 shows it.	2.4 (sp-agent-requests)
 v1_parity_row06	10	Catalog refresh is not one rule across the five harnesses.	1.16 (sp-instructions)
