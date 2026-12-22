@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -124,6 +125,36 @@ void test_crypto_hash_pins() {
               (rate == 168 ? "a7418decdeb14669922f8819c2c2fb0ae17429c150d913add40e995c6a10c599"
                            : "5a41a57dbda73c3c934a2c5d5ef044b3a019247fbde7ea07cf4541d7349e06a2"));
     }
+}
+
+// The vault's X25519 and Ed25519 over core/crypto give what its own curve code gave: keys and a signature over a long
+// message, pinned on the vault's own code before the switch (branch rowan/v2-lows-security-vault-curve-pin on v2).
+// Printed so a pin can be re-taken from the old code.
+void test_crypto_curve_pins() {
+    phase("crypto_curve_pins");
+    std::uint8_t seed[32]{};
+    for (int i = 0; i < 32; ++i) seed[i] = static_cast<std::uint8_t>(i * 3 + 1);
+    std::vector<std::uint8_t> m(1000);
+    for (std::size_t i = 0; i < m.size(); ++i) m[i] = static_cast<std::uint8_t>((i * 11) % 256);
+    std::uint8_t ed_pk[32]{}, sig[64]{}, x_pk[32]{}, peer_pk[32]{}, ss[32]{};
+    crypto::ed25519_public_key(seed, ed_pk);
+    crypto::ed25519_sign(seed, ed_pk, m.data(), m.size(), sig);
+    CHECK(crypto::ed25519_verify(ed_pk, m.data(), m.size(), sig));
+    CHECK(crypto::x25519_public_key(seed, x_pk));
+    std::uint8_t peer[32]{};
+    for (int i = 0; i < 32; ++i) peer[i] = static_cast<std::uint8_t>(255 - i);
+    CHECK(crypto::x25519_public_key(peer, peer_pk));
+    CHECK(crypto::x25519(seed, peer_pk, ss));
+    const std::string ed_pk_hex = crypto::hex_encode(ed_pk, 32);
+    const std::string sig_hex = crypto::hex_encode(sig, 64);
+    const std::string x_pk_hex = crypto::hex_encode(x_pk, 32);
+    const std::string ss_hex = crypto::hex_encode(ss, 32);
+    std::printf("PIN curve ed_pk=%s sig=%s x_pk=%s ss=%s\n", ed_pk_hex.c_str(), sig_hex.c_str(), x_pk_hex.c_str(),
+                ss_hex.c_str());
+    CHECK(ed_pk_hex == "PIN_ED_PK");
+    CHECK(sig_hex == "PIN_SIG");
+    CHECK(x_pk_hex == "PIN_X_PK");
+    CHECK(ss_hex == "PIN_SS");
 }
 
 void test_crypto_kats() {
@@ -1330,6 +1361,7 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
 int main() {
     test_crypto_kats();
     test_crypto_hash_pins();
+    test_crypto_curve_pins();
     test_pq_envelope_and_refusals();
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
