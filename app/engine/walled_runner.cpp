@@ -1468,9 +1468,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     auto cancel_slot = std::make_shared<LiveCancelSlot>();
 
     struct RunState {
-        // What the run's start needs: the request (its secrets' fetch moved out below) and the runner, via link.
+        // What the run's start needs: the request (secret names and their fetch, never values) and the runner.
         WalledRunRequest request;
-        std::function<Status(std::vector<std::pair<std::string, vault::SecretBytes>>&)> fetch_secrets;
         std::shared_ptr<Link> link;
         // Set at the start, inside the work.
         WalledPreparedSpawn prepared;
@@ -1515,9 +1514,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     state->ai_key = ascii_lower_copy(req.caller_ai);
     state->timeout_ms = req.timeout_ms;
     state->on_output = std::move(req.on_output);
-    state->fetch_secrets = std::move(req.fetch_secrets);
     state->link = link_;
-    state->request = req;
+    state->request = req;  // with its fetch_secrets: the start checks the request as submit did
 
     AsyncJobSpec spec;
     spec.ai_name = std::move(req.caller_ai);
@@ -1589,7 +1587,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
             state->prepared = std::move(prepared);
         }
         if (!state->request.secret_names.empty()) {
-            Status fs = state->fetch_secrets(state->injected_secrets);
+            Status fs = state->request.fetch_secrets(state->injected_secrets);
             if (fs.ok()) fs = check_fetched_secrets(state->request.secret_names, state->injected_secrets);
             if (!fs.ok()) {
                 state->fd_owner->close_all();
