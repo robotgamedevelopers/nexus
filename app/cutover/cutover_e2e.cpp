@@ -933,10 +933,14 @@ T1Receipt run_t1_client_against_transport(
         return rtt_ms;
     };
     if (count_work) {
+        // The broken edit above is sent without waiting for its refusal: let the server handle it first, so each
+        // edit below counts only its own work.
+        const auto broken_handled = [&]() { return server_work().reloads >= 1; };
+        wait_until(broken_handled, 5000, "the server's refusal of the broken Starlark edit");
         EditWork planted;
         (void)live_edit("allow:ssh=v2-cutover-planted-duplicate", true, planted);
-        std::printf("T1 planted extra round trip: %llu reloads (must be 2)\n",
-                    static_cast<unsigned long long>(planted.reloads));
+        std::printf("T1 planted extra round trip: %llu reloads (must be 2), %llu sends\n",
+                    static_cast<unsigned long long>(planted.reloads), static_cast<unsigned long long>(planted.sends));
         CUTOVER_CHECK_MSG(planted.reloads == 2,
                           std::string("an edit sent twice did not show two reloads: the protocol-work count no "
                                       "longer sees an extra round trip, so it holds nothing"));
