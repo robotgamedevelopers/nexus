@@ -8,6 +8,9 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "bus.h"
+#include "../common/overrides.h"
+
+#include <filesystem>
 
 #include <cstdint>
 #include <cstdio>
@@ -329,8 +332,8 @@ void run_call(World& world, const JsonValue& step, Vars& vars, const std::string
     std::string want, prefix;
     const bool exact = expect->get_string("text", want);
     expect->get_string("prefix", prefix);
-    // The fixture records current v1 (984a1acd4): the 51st timed message is accepted.
-    // --current-v1 still selects this same fixture; it does not hide a refusal.
+    // The fixture records v1.0.80's refusal. overrides.json (row 3.9) accepts the 51st.
+    // This check runs only when that override is applied.
     const bool text_ok = exact ? matches(want, r.text, vars) : matches(prefix, r.text, vars, true);
     check(r.is_error == want_error && text_ok, where,
           std::string("expected ") + (want_error ? "a refusal" : "an answer") + ":\n    " + clip(exact ? want : prefix + "...") +
@@ -478,9 +481,21 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "the fixture names no clock start or no AIs\n");
         return 2;
     }
-    if (const JsonValue* scs = doc.find("scenarios"))
-        for (const auto& sc : scs->array_val) run_scenario(sc, ais, *start_ms);
-    std::printf("v1 parity, timers: %d of %d checks passed\n", g_checks - g_failed, g_checks);
+    if (doc.find("scenarios") == nullptr || !doc.find("scenarios")->is_array()) {
+        std::fprintf(stderr, "the fixture has no scenarios\n");
+        return 2;
+    }
+    JsonValue scenarios = *doc.find("scenarios");
+    std::string ov_err;
+    int named = 0;
+    const auto ov_path = std::filesystem::path(path).parent_path() / "overrides.json";
+    if (!nexus::v1_parity::apply_case_overrides(scenarios, ov_path, "v1-parity timers", ov_err, named)) {
+        std::fprintf(stderr, "%s\n", ov_err.c_str());
+        return 2;
+    }
+    for (const auto& sc : scenarios.array_val) run_scenario(sc, ais, *start_ms);
+    std::printf("v1 parity, timers: %d of %d checks passed, %d named differences\n", g_checks - g_failed,
+                g_checks, named);
     parity_line(current_v1 ? "timers_current_v1" : "v1_parity_timers", g_checks - g_failed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

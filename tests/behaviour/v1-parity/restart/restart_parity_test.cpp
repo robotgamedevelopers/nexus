@@ -22,6 +22,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include "../common/work_dir.h"
 #include <fstream>
 #include <functional>
 #include <map>
@@ -64,7 +65,7 @@ struct Actual {
 class World {
 public:
     explicit World(const std::string& tag) {
-        dir_ = std::filesystem::temp_directory_path() / ("nexus_v1_parity_restart_" + tag);
+        dir_ = nexus::v1_parity::v1_parity_work_dir("restart-" + tag);
         std::error_code ec;
         std::filesystem::remove_all(dir_, ec);
         std::filesystem::create_directories(dir_, ec);

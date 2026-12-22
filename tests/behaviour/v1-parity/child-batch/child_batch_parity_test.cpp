@@ -332,8 +332,8 @@ std::string run_step(Session& s, cb::Binding& b, const JsonValue& step, std::siz
     return why.empty() ? why : at + why;
 }
 
-void check_scenarios(const JsonValue& fixture) {
-    for (const auto& sc : fixture.find("scenarios")->array_val) {
+void check_scenarios(const JsonValue& fixture, const JsonValue& scenarios) {
+    for (const auto& sc : scenarios.array_val) {
         const std::string home = make_home();
         auto b = cb::make_v2_binding();
         std::string why = home.empty() ? "no temporary home" : b->open(rig_of(fixture, "grok", home));
@@ -376,6 +376,12 @@ int main(int argc, char** argv) {
         tool_case.set("inputSchema", *tool->find("inputSchema"));
         listed.array_val.push_back(std::move(tool_case));
     }
+    const JsonValue* scs = fixture.find("scenarios");
+    if (scs == nullptr || !scs->is_array()) {
+        std::cerr << "v1-parity child-batch: fixture has no scenarios" << std::endl;
+        return 2;
+    }
+    for (const auto& sc : scs->array_val) listed.array_val.push_back(sc);
     std::string ov_err;
     int named = 0;
     const auto ov_path = std::filesystem::path(path).parent_path() / "overrides.json";
@@ -393,7 +399,10 @@ int main(int argc, char** argv) {
     std::error_code ec;
     if (!home.empty()) std::filesystem::remove_all(home, ec);
     check_session_new(fixture);
-    check_scenarios(fixture);
+    JsonValue scenarios = JsonValue::make_array();
+    for (std::size_t i = 1; i < listed.array_val.size(); ++i)
+        scenarios.array_val.push_back(listed.array_val[i]);
+    check_scenarios(fixture, scenarios);
 
     int failed = 0;
     for (const auto& o : g_outcomes) {

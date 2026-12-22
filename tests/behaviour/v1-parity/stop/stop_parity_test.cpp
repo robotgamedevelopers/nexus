@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include "../common/work_dir.h"
 #include <fstream>
 #include <map>
 #include <memory>
@@ -235,7 +236,7 @@ struct Rig {
     std::map<std::string, std::uint64_t> last_turn;     // AI -> the last turn seen open
     std::map<std::string, std::string> cwd_of;          // AI -> the cwd its driver was launched in
 
-    explicit Rig(const char* name) : dir(fs::temp_directory_path() / name) {
+    explicit Rig(const char* name) : dir(nexus::v1_parity::v1_parity_work_dir(name)) {
         std::error_code ec;
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);

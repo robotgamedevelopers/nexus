@@ -1,18 +1,16 @@
-"""Generates cases.json, v1's expected behaviour for nexus_child_batch, by running v1's own code (main 01058c7a5,
-drivers/rpc: nexus_rpc.grok_batch, nexus_rpc.account_runtime) over scripted steps. Nothing here re-derives an output:
-every "text", "isError", "reason" and "params" in cases.json is what v1 itself answered.
+"""Generates cases.json, v1's expected behaviour for nexus_child_batch, by running that checkout's own code
+(drivers/rpc: nexus_rpc.grok_batch, nexus_rpc.account_runtime) over scripted steps. Nothing here re-derives an output:
+every "text", "isError", "reason" and "params" in cases.json is what that code answered.
 
-Usage: python3 -I generate_v1.py <main checkout>/drivers/rpc <out>/cases.json
+Usage: python3 -I generate_v1.py <checkout>/drivers/rpc <out>/cases.json
+
+The checkout is a git checkout. The header records its commit and its exact tag (v1.0.80 is
+6f6b54693ddc3c9c67b915225ff9129fefcf192d). The checked-in cases.json is that output for tag v1.0.80.
+A deliberate v2 difference belongs in overrides.json, not in a hand edit of cases.json.
 
 Synthetic data only (invented task ids, labels, prompts, paths). No process, socket or network: the workers are
 scripted (Scripted below, as the v1 tests' injected executors), the clock is a fake one, and the ledger is written in a
-temporary home that is removed at the end.
-
-
-A full run of this script still stamps the header commit 01058c7a5 (v1.0.73) and still emits MAX_BATCH_TASKS.
-The checked-in cases.json also holds a later re-record at ce84b33be (v1.0.80): the tool object and the 257-task
-steps of invalid-and-malformed-calls. Each of those objects, and every case that still matches 01058c7a5, has its
-own commit field. Do not regenerate cases.json with this script over that re-record."""
+temporary home that is removed at the end."""
 
 import asyncio
 import json
@@ -308,11 +306,25 @@ def session_new():
     }
 
 
+
+def v1_header():
+    """Commit and release of the checkout this script was pointed at."""
+    import subprocess
+    root = RPC.parent.parent
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+    commit = git("rev-parse", "HEAD")
+    release = git("describe", "--tags", "--exact-match")
+    if release.startswith("v"):
+        release = release[1:]
+    return {"commit": commit, "release": release, "prs": [2044, 2046, 2051, 2054]}
+
+
 async def main():
     out = {
         "format": "nexus-v1-parity-fixture",
         "card": "child-batch",
-        "v1": {"commit": "01058c7a5", "release": "1.0.73", "prs": [2044, 2046, 2051, 2054]},
+        "v1": v1_header(),
         "rig": {"conversation": CONVERSATION, "ceiling": CEILING, "clock_start": CLOCK_START, "harness": "grok"},
         "tool": {"name": grok_batch.TOOL_NAME, **{k: v for k, v in grok_batch.tool_spec().items() if k != "name"}},
         "constants": {

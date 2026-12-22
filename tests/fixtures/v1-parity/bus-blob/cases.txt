@@ -85,20 +85,20 @@ send-refused alpha zed 500 2048
 expect inflight 0
 expect growth-max 0
 
-case W1 one-shot wakes: 51 accepted per author, gone once delivered; 204 over 44 minutes
+case W1 one-shot wakes: 50 pending per author, gone once delivered; 200 over 44 minutes
 ai alpha
 mark
 repeat 4
-wake alpha alpha 51 in=10m 1024 as w1
-expect wakes 51
+wake alpha alpha 50 in=10m 1024 as w1
+wake-refused alpha alpha in=10m 1024 text You have 50 timed messages pending, the most one AI may have; cancel one (nexus_bus_status scheduled lists them) or wait for one to be delivered.
+expect wakes 50
 clock 11m
 deliver
 expect wakes 0
 end
 expect inflight 0
-# 204 x 256: each delivery a receipt. 4 passes of 51. From 984a1acd4, which removed the 50-pending cap.
-# Tag v1.0.80 (6f6b54693) still refuses the 51st. This suite has no generator; the refusal line was dropped, not rewritten.
-expect growth-max 52224
+# 200 x 256: each delivery a receipt
+expect growth-max 51200
 
 case W2 a timer stays one record across a day of deliveries (288 at every=5m)
 ai alpha

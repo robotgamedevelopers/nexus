@@ -130,6 +130,51 @@ def sidecar(directory, name):
         return None
     return last_parity(path.read_text(errors='replace'))
 
+
+def parse_name_list(path):
+    names = []
+    seen = set()
+    for lineno, raw in enumerate(Path(path).read_text().splitlines(), 1):
+        if not raw.strip() or raw.startswith('#'):
+            continue
+        name = raw.split('	', 1)[0].strip()
+        if not name or any(ch.isspace() for ch in name):
+            raise SystemExit(f'{path}:{lineno}: bad test name')
+        if name in seen:
+            raise SystemExit(f'{path}:{lineno}: duplicate {name}')
+        seen.add(name)
+        names.append(name)
+    return names
+
+def parse_not_run(path):
+    names = []
+    seen = set()
+    for lineno, raw in enumerate(Path(path).read_text().splitlines(), 1):
+        if not raw.strip() or raw.startswith('#'):
+            continue
+        parts = raw.split('	')
+        if len(parts) != 2:
+            raise SystemExit(f'{path}:{lineno}: want test and reason')
+        name, reason = parts
+        if not name or not reason or any(ch.isspace() for ch in name):
+            raise SystemExit(f'{path}:{lineno}: test and reason are required')
+        if name in seen:
+            raise SystemExit(f'{path}:{lineno}: duplicate {name}')
+        seen.add(name)
+        names.append(name)
+    return names
+
+def require_same(kind, selected, listed, errors):
+    sel, exp = set(selected), set(listed)
+    if sel == exp:
+        return
+    only_sel = sorted(sel - exp)
+    only_exp = sorted(exp - sel)
+    if only_sel:
+        errors.append(kind + ': labelled but missing from the list: ' + ', '.join(only_sel))
+    if only_exp:
+        errors.append(kind + ': listed but not labelled: ' + ', '.join(only_exp))
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--names', required=True)
@@ -137,6 +182,10 @@ def main():
     ap.add_argument('--junit', default='')
     ap.add_argument('--build', default='')
     ap.add_argument('--parity-dir', default='')
+    ap.add_argument('--gate-names', required=True)
+    ap.add_argument('--gate-list', required=True)
+    ap.add_argument('--not-run-names', required=True)
+    ap.add_argument('--not-run-tsv', required=True)
     args = ap.parse_args()
     names = [ln.strip() for ln in Path(args.names).read_text().splitlines() if ln.strip()]
     if not names:
@@ -145,6 +194,10 @@ def main():
     inventory = parse_tsv(args.tsv)
     results = merge(load_test_xml(args.build), load_junit(args.junit))
     errors = []
+    gate_selected = [ln.strip() for ln in Path(args.gate_names).read_text().splitlines() if ln.strip()]
+    notrun_selected = [ln.strip() for ln in Path(args.not_run_names).read_text().splitlines() if ln.strip()]
+    require_same('gate', gate_selected, parse_name_list(args.gate_list), errors)
+    require_same('not-run', notrun_selected, parse_not_run(args.not_run_tsv), errors)
     selected = set(names)
     if selected != set(inventory):
         only_sel = sorted(selected - set(inventory))

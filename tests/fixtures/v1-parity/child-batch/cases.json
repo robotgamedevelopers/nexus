@@ -2,7 +2,7 @@
  "format": "nexus-v1-parity-fixture",
  "card": "child-batch",
  "v1": {
-  "commit": "ce84b33be",
+  "commit": "6f6b54693ddc3c9c67b915225ff9129fefcf192d",
   "release": "1.0.80",
   "prs": [
    2044,
@@ -18,7 +18,6 @@
   "harness": "grok"
  },
  "tool": {
-  "commit": "ce84b33be",
   "name": "nexus_child_batch",
   "description": "Run independent Grok workers in parallel with automatic refill, results and cancel.",
   "inputSchema": {
@@ -105,6 +104,7 @@
   "LOST_RUNNING": "lost: the nexus driver restarted while it ran; its child process ended with the old driver",
   "LOST_QUEUED": "lost: the nexus driver restarted before it started",
   "LOST_NEXT": "resubmit with a new id if still needed",
+  "MAX_BATCH_TASKS": 256,
   "MAX_RESULT_CHARS": 8000,
   "SUPPORTED_DEPTH": 1
  },
@@ -186,7 +186,6 @@
   ],
   "cases": [
    {
-    "commit": "01058c7a5",
     "name": "macos-nc",
     "mcp": {
      "command": "/usr/bin/nc",
@@ -211,7 +210,6 @@
     }
    },
    {
-    "commit": "01058c7a5",
     "name": "linux-wall-dial",
     "mcp": {
      "command": "/opt/nexus-fixture/bin/nexus-sandbox",
@@ -234,7 +232,6 @@
     }
    },
    {
-    "commit": "01058c7a5",
     "name": "no-project-tools",
     "mcp": null,
     "params": {
@@ -270,7 +267,7 @@
  "scenarios": [
   {
    "name": "invalid-and-malformed-calls",
-   "about": "An unknown action, an empty submit, and a bad limit are refused before any batch. A submit of 257 tasks is accepted (16 working, the rest queued). Status and results then see that batch, and cancel stops the 16 running tasks and cancels all 257.",
+   "about": "Answers before any state: an unknown action, a submit with no tasks, too many, a bad limit.",
    "source": [
     "grok_batch.py:1109-1115",
     "grok_batch.py:185-195",
@@ -278,7 +275,6 @@
    ],
    "steps": [
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "launch"
@@ -287,14 +283,12 @@
      "text": "Invalid action: expected submit, status, wait, results, or cancel."
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {},
      "isError": true,
      "text": "Invalid action: expected submit, status, wait, results, or cancel."
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -304,7 +298,6 @@
      "text": "submit requires a non-empty tasks list."
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit"
@@ -313,7 +306,6 @@
      "text": "submit requires a non-empty tasks list."
     },
     {
-     "commit": "ce84b33be",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1091,11 +1083,10 @@
        }
       ]
      },
-     "isError": false,
-     "text": "Submitted batch b1: 257 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 16/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=241 working=16 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- b1-t1 [working] batch=b1 placement=local label='b1-t1'\n- b1-t2 [working] batch=b1 placement=local label='b1-t2'\n- b1-t3 [working] batch=b1 placement=local label='b1-t3'\n- b1-t4 [working] batch=b1 placement=local label='b1-t4'\n- b1-t5 [working] batch=b1 placement=local label='b1-t5'\n- b1-t6 [working] batch=b1 placement=local label='b1-t6'\n- b1-t7 [working] batch=b1 placement=local label='b1-t7'\n- b1-t8 [working] batch=b1 placement=local label='b1-t8'\n- b1-t9 [working] batch=b1 placement=local label='b1-t9'\n- b1-t10 [working] batch=b1 placement=local label='b1-t10'\n- b1-t11 [working] batch=b1 placement=local label='b1-t11'\n- b1-t12 [working] batch=b1 placement=local label='b1-t12'\n- b1-t13 [working] batch=b1 placement=local label='b1-t13'\n- b1-t14 [working] batch=b1 placement=local label='b1-t14'\n- b1-t15 [working] batch=b1 placement=local label='b1-t15'\n- b1-t16 [working] batch=b1 placement=local label='b1-t16'\n- b1-t17 [queued] batch=b1 placement=local label='b1-t17' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t18 [queued] batch=b1 placement=local label='b1-t18' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t19 [queued] batch=b1 placement=local label='b1-t19' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t20 [queued] batch=b1 placement=local label='b1-t20' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t21 [queued] batch=b1 placement=local label='b1-t21' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t22 [queued] batch=b1 placement=local label='b1-t22' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t23 [queued] batch=b1 placement=local label='b1-t23' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t24 [queued] batch=b1 placement=local label='b1-t24' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t25 [queued] batch=b1 placement=local label='b1-t25' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t26 [queued] batch=b1 placement=local label='b1-t26' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t27 [queued] batch=b1 placement=local label='b1-t27' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t28 [queued] batch=b1 placement=local label='b1-t28' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t29 [queued] batch=b1 placement=local label='b1-t29' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t30 [queued] batch=b1 placement=local label='b1-t30' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t31 [queued] batch=b1 placement=local label='b1-t31' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t32 [queued] batch=b1 placement=local label='b1-t32' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t33 [queued] batch=b1 placement=local label='b1-t33' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t34 [queued] batch=b1 placement=local label='b1-t34' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t35 [queued] batch=b1 placement=local label='b1-t35' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t36 [queued] batch=b1 placement=local label='b1-t36' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t37 [queued] batch=b1 placement=local label='b1-t37' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t38 [queued] batch=b1 placement=local label='b1-t38' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t39 [queued] batch=b1 placement=local label='b1-t39' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t40 [queued] batch=b1 placement=local label='b1-t40' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t41 [queued] batch=b1 placement=local label='b1-t41' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t42 [queued] batch=b1 placement=local label='b1-t42' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t43 [queued] batch=b1 placement=local label='b1-t43' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t44 [queued] batch=b1 placement=local label='b1-t44' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t45 [queued] batch=b1 placement=local label='b1-t45' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t46 [queued] batch=b1 placement=local label='b1-t46' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t47 [queued] batch=b1 placement=local label='b1-t47' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t48 [queued] batch=b1 placement=local label='b1-t48' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t49 [queued] batch=b1 placement=local label='b1-t49' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t50 [queued] batch=b1 placement=local label='b1-t50' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t51 [queued] batch=b1 placement=local label='b1-t51' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t52 [queued] batch=b1 placement=local label='b1-t52' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t53 [queued] batch=b1 placement=local label='b1-t53' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t54 [queued] batch=b1 placement=local label='b1-t54' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t55 [queued] batch=b1 placement=local label='b1-t55' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t56 [queued] batch=b1 placement=local label='b1-t56' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t57 [queued] batch=b1 placement=local label='b1-t57' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t58 [queued] batch=b1 placement=local label='b1-t58' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t59 [queued] batch=b1 placement=local label='b1-t59' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t60 [queued] batch=b1 placement=local label='b1-t60' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t61 [queued] batch=b1 placement=local label='b1-t61' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t62 [queued] batch=b1 placement=local label='b1-t62' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t63 [queued] batch=b1 placement=local label='b1-t63' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t64 [queued] batch=b1 placement=local label='b1-t64' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t65 [queued] batch=b1 placement=local label='b1-t65' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t66 [queued] batch=b1 placement=local label='b1-t66' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t67 [queued] batch=b1 placement=local label='b1-t67' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t68 [queued] batch=b1 placement=local label='b1-t68' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t69 [queued] batch=b1 placement=local label='b1-t69' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t70 [queued] batch=b1 placement=local label='b1-t70' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t71 [queued] batch=b1 placement=local label='b1-t71' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t72 [queued] batch=b1 placement=local label='b1-t72' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t73 [queued] batch=b1 placement=local label='b1-t73' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t74 [queued] batch=b1 placement=local label='b1-t74' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t75 [queued] batch=b1 placement=local label='b1-t75' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t76 [queued] batch=b1 placement=local label='b1-t76' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t77 [queued] batch=b1 placement=local label='b1-t77' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t78 [queued] batch=b1 placement=local label='b1-t78' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t79 [queued] batch=b1 placement=local label='b1-t79' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t80 [queued] batch=b1 placement=local label='b1-t80' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n... (177 more tasks omitted; filter by batch_id or task_id)"
+     "isError": true,
+     "text": "submit accepts at most 256 tasks per batch (got 257)."
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1110,7 +1101,6 @@
      "text": "limit must be a positive integer."
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1125,34 +1115,30 @@
      "text": "limit must be a positive integer."
     },
     {
-     "commit": "ce84b33be",
      "op": "call",
      "args": {
       "action": "status"
      },
      "isError": false,
-     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 16/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=241 working=16 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- b1-t1 [working] batch=b1 placement=local label='b1-t1'\n- b1-t2 [working] batch=b1 placement=local label='b1-t2'\n- b1-t3 [working] batch=b1 placement=local label='b1-t3'\n- b1-t4 [working] batch=b1 placement=local label='b1-t4'\n- b1-t5 [working] batch=b1 placement=local label='b1-t5'\n- b1-t6 [working] batch=b1 placement=local label='b1-t6'\n- b1-t7 [working] batch=b1 placement=local label='b1-t7'\n- b1-t8 [working] batch=b1 placement=local label='b1-t8'\n- b1-t9 [working] batch=b1 placement=local label='b1-t9'\n- b1-t10 [working] batch=b1 placement=local label='b1-t10'\n- b1-t11 [working] batch=b1 placement=local label='b1-t11'\n- b1-t12 [working] batch=b1 placement=local label='b1-t12'\n- b1-t13 [working] batch=b1 placement=local label='b1-t13'\n- b1-t14 [working] batch=b1 placement=local label='b1-t14'\n- b1-t15 [working] batch=b1 placement=local label='b1-t15'\n- b1-t16 [working] batch=b1 placement=local label='b1-t16'\n- b1-t17 [queued] batch=b1 placement=local label='b1-t17' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t18 [queued] batch=b1 placement=local label='b1-t18' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t19 [queued] batch=b1 placement=local label='b1-t19' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t20 [queued] batch=b1 placement=local label='b1-t20' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t21 [queued] batch=b1 placement=local label='b1-t21' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t22 [queued] batch=b1 placement=local label='b1-t22' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t23 [queued] batch=b1 placement=local label='b1-t23' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t24 [queued] batch=b1 placement=local label='b1-t24' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t25 [queued] batch=b1 placement=local label='b1-t25' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t26 [queued] batch=b1 placement=local label='b1-t26' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t27 [queued] batch=b1 placement=local label='b1-t27' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t28 [queued] batch=b1 placement=local label='b1-t28' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t29 [queued] batch=b1 placement=local label='b1-t29' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t30 [queued] batch=b1 placement=local label='b1-t30' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t31 [queued] batch=b1 placement=local label='b1-t31' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t32 [queued] batch=b1 placement=local label='b1-t32' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t33 [queued] batch=b1 placement=local label='b1-t33' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t34 [queued] batch=b1 placement=local label='b1-t34' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t35 [queued] batch=b1 placement=local label='b1-t35' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t36 [queued] batch=b1 placement=local label='b1-t36' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t37 [queued] batch=b1 placement=local label='b1-t37' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t38 [queued] batch=b1 placement=local label='b1-t38' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t39 [queued] batch=b1 placement=local label='b1-t39' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t40 [queued] batch=b1 placement=local label='b1-t40' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t41 [queued] batch=b1 placement=local label='b1-t41' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t42 [queued] batch=b1 placement=local label='b1-t42' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t43 [queued] batch=b1 placement=local label='b1-t43' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t44 [queued] batch=b1 placement=local label='b1-t44' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t45 [queued] batch=b1 placement=local label='b1-t45' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t46 [queued] batch=b1 placement=local label='b1-t46' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t47 [queued] batch=b1 placement=local label='b1-t47' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t48 [queued] batch=b1 placement=local label='b1-t48' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t49 [queued] batch=b1 placement=local label='b1-t49' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t50 [queued] batch=b1 placement=local label='b1-t50' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t51 [queued] batch=b1 placement=local label='b1-t51' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t52 [queued] batch=b1 placement=local label='b1-t52' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t53 [queued] batch=b1 placement=local label='b1-t53' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t54 [queued] batch=b1 placement=local label='b1-t54' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t55 [queued] batch=b1 placement=local label='b1-t55' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t56 [queued] batch=b1 placement=local label='b1-t56' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t57 [queued] batch=b1 placement=local label='b1-t57' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t58 [queued] batch=b1 placement=local label='b1-t58' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t59 [queued] batch=b1 placement=local label='b1-t59' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t60 [queued] batch=b1 placement=local label='b1-t60' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t61 [queued] batch=b1 placement=local label='b1-t61' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t62 [queued] batch=b1 placement=local label='b1-t62' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t63 [queued] batch=b1 placement=local label='b1-t63' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t64 [queued] batch=b1 placement=local label='b1-t64' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t65 [queued] batch=b1 placement=local label='b1-t65' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t66 [queued] batch=b1 placement=local label='b1-t66' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t67 [queued] batch=b1 placement=local label='b1-t67' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t68 [queued] batch=b1 placement=local label='b1-t68' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t69 [queued] batch=b1 placement=local label='b1-t69' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t70 [queued] batch=b1 placement=local label='b1-t70' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t71 [queued] batch=b1 placement=local label='b1-t71' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t72 [queued] batch=b1 placement=local label='b1-t72' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t73 [queued] batch=b1 placement=local label='b1-t73' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t74 [queued] batch=b1 placement=local label='b1-t74' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t75 [queued] batch=b1 placement=local label='b1-t75' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t76 [queued] batch=b1 placement=local label='b1-t76' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t77 [queued] batch=b1 placement=local label='b1-t77' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t78 [queued] batch=b1 placement=local label='b1-t78' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t79 [queued] batch=b1 placement=local label='b1-t79' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n- b1-t80 [queued] batch=b1 placement=local label='b1-t80' reason=at concurrency limit (16/16) next=queued for automatic refill as running children finish\n... (177 more tasks omitted; filter by batch_id or task_id)"
+     "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nTasks: none"
     },
     {
-     "commit": "ce84b33be",
      "op": "call",
      "args": {
       "action": "results"
      },
      "isError": false,
-     "text": "Completed results: 0 finished, 257 still active/queued, 0 refused/cancelled\nRemote shell jobs: 0 (separate)"
+     "text": "Completed results: 0 finished, 0 still active/queued, 0 refused/cancelled\nRemote shell jobs: 0 (separate)"
     },
     {
-     "commit": "ce84b33be",
      "op": "call",
      "args": {
       "action": "cancel"
      },
      "isError": false,
-     "text": "Cancelled matching tasks (16 running stopped).\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=0 cancelled=257\nRemote shell jobs: 0 (tracked separately from child sessions)\n- b1-t1 [cancelled] batch=b1 placement=local label='b1-t1' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t2 [cancelled] batch=b1 placement=local label='b1-t2' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t3 [cancelled] batch=b1 placement=local label='b1-t3' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t4 [cancelled] batch=b1 placement=local label='b1-t4' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t5 [cancelled] batch=b1 placement=local label='b1-t5' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t6 [cancelled] batch=b1 placement=local label='b1-t6' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t7 [cancelled] batch=b1 placement=local label='b1-t7' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t8 [cancelled] batch=b1 placement=local label='b1-t8' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t9 [cancelled] batch=b1 placement=local label='b1-t9' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t10 [cancelled] batch=b1 placement=local label='b1-t10' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t11 [cancelled] batch=b1 placement=local label='b1-t11' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t12 [cancelled] batch=b1 placement=local label='b1-t12' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t13 [cancelled] batch=b1 placement=local label='b1-t13' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t14 [cancelled] batch=b1 placement=local label='b1-t14' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t15 [cancelled] batch=b1 placement=local label='b1-t15' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t16 [cancelled] batch=b1 placement=local label='b1-t16' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t17 [cancelled] batch=b1 placement=local label='b1-t17' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t18 [cancelled] batch=b1 placement=local label='b1-t18' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t19 [cancelled] batch=b1 placement=local label='b1-t19' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t20 [cancelled] batch=b1 placement=local label='b1-t20' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t21 [cancelled] batch=b1 placement=local label='b1-t21' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t22 [cancelled] batch=b1 placement=local label='b1-t22' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t23 [cancelled] batch=b1 placement=local label='b1-t23' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t24 [cancelled] batch=b1 placement=local label='b1-t24' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t25 [cancelled] batch=b1 placement=local label='b1-t25' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t26 [cancelled] batch=b1 placement=local label='b1-t26' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t27 [cancelled] batch=b1 placement=local label='b1-t27' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t28 [cancelled] batch=b1 placement=local label='b1-t28' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t29 [cancelled] batch=b1 placement=local label='b1-t29' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t30 [cancelled] batch=b1 placement=local label='b1-t30' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t31 [cancelled] batch=b1 placement=local label='b1-t31' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t32 [cancelled] batch=b1 placement=local label='b1-t32' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t33 [cancelled] batch=b1 placement=local label='b1-t33' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t34 [cancelled] batch=b1 placement=local label='b1-t34' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t35 [cancelled] batch=b1 placement=local label='b1-t35' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t36 [cancelled] batch=b1 placement=local label='b1-t36' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t37 [cancelled] batch=b1 placement=local label='b1-t37' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t38 [cancelled] batch=b1 placement=local label='b1-t38' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t39 [cancelled] batch=b1 placement=local label='b1-t39' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t40 [cancelled] batch=b1 placement=local label='b1-t40' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t41 [cancelled] batch=b1 placement=local label='b1-t41' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t42 [cancelled] batch=b1 placement=local label='b1-t42' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t43 [cancelled] batch=b1 placement=local label='b1-t43' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t44 [cancelled] batch=b1 placement=local label='b1-t44' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t45 [cancelled] batch=b1 placement=local label='b1-t45' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t46 [cancelled] batch=b1 placement=local label='b1-t46' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t47 [cancelled] batch=b1 placement=local label='b1-t47' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t48 [cancelled] batch=b1 placement=local label='b1-t48' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t49 [cancelled] batch=b1 placement=local label='b1-t49' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t50 [cancelled] batch=b1 placement=local label='b1-t50' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t51 [cancelled] batch=b1 placement=local label='b1-t51' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t52 [cancelled] batch=b1 placement=local label='b1-t52' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t53 [cancelled] batch=b1 placement=local label='b1-t53' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t54 [cancelled] batch=b1 placement=local label='b1-t54' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t55 [cancelled] batch=b1 placement=local label='b1-t55' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t56 [cancelled] batch=b1 placement=local label='b1-t56' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t57 [cancelled] batch=b1 placement=local label='b1-t57' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t58 [cancelled] batch=b1 placement=local label='b1-t58' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t59 [cancelled] batch=b1 placement=local label='b1-t59' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t60 [cancelled] batch=b1 placement=local label='b1-t60' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t61 [cancelled] batch=b1 placement=local label='b1-t61' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t62 [cancelled] batch=b1 placement=local label='b1-t62' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t63 [cancelled] batch=b1 placement=local label='b1-t63' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t64 [cancelled] batch=b1 placement=local label='b1-t64' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t65 [cancelled] batch=b1 placement=local label='b1-t65' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t66 [cancelled] batch=b1 placement=local label='b1-t66' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t67 [cancelled] batch=b1 placement=local label='b1-t67' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t68 [cancelled] batch=b1 placement=local label='b1-t68' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t69 [cancelled] batch=b1 placement=local label='b1-t69' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t70 [cancelled] batch=b1 placement=local label='b1-t70' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t71 [cancelled] batch=b1 placement=local label='b1-t71' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t72 [cancelled] batch=b1 placement=local label='b1-t72' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t73 [cancelled] batch=b1 placement=local label='b1-t73' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t74 [cancelled] batch=b1 placement=local label='b1-t74' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t75 [cancelled] batch=b1 placement=local label='b1-t75' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t76 [cancelled] batch=b1 placement=local label='b1-t76' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t77 [cancelled] batch=b1 placement=local label='b1-t77' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t78 [cancelled] batch=b1 placement=local label='b1-t78' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t79 [cancelled] batch=b1 placement=local label='b1-t79' reason=cancelled by parent next=resubmit with a new id if still needed\n- b1-t80 [cancelled] batch=b1 placement=local label='b1-t80' reason=cancelled by parent next=resubmit with a new id if still needed\n... (177 more tasks omitted; filter by batch_id or task_id)"
+     "text": "Cancelled matching tasks (0 running stopped).\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nTasks: none"
     },
     {
-     "commit": "01058c7a5",
      "op": "health",
      "text": "Grok batch: depth 1; batch 0/16 active (queued 0, finished 0, refused 0); remote shell jobs 0."
     }
@@ -1168,7 +1154,6 @@
    ],
    "steps": [
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1197,7 +1182,6 @@
      "text": "Submitted batch b1: 1 accepted, 4 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=4 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- alpha [working] batch=b1 placement=local label='first job'\n- alpha#dup-1-2 [refused] batch=b1 placement=local label='alpha' reason=duplicate task id 'alpha' already exists (state=queued) next=use a distinct id or inspect 'alpha' with action=status\n- beta [refused] batch=b1 placement=local label='beta' reason=missing or empty prompt next=provide a non-empty prompt for this task\n- b1-t4 [refused] batch=b1 placement=local label='b1-t4' reason=invalid task id next=omit id or pass a non-empty string id\n- b1-t5 [refused] batch=b1 placement=local label='b1-t5' reason=task entry is not an object next=pass an object with at least a non-empty prompt string"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1212,7 +1196,6 @@
      "text": "Submitted batch b2: 0 accepted, 1 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- alpha#dup-2-1 [refused] batch=b2 placement=local label='alpha' reason=duplicate task id 'alpha' already exists (state=working) next=use a distinct id or inspect 'alpha' with action=status"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "status",
@@ -1222,7 +1205,6 @@
      "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=4 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- alpha [working] batch=b1 placement=local label='first job'\n- alpha#dup-1-2 [refused] batch=b1 placement=local label='alpha' reason=duplicate task id 'alpha' already exists (state=queued) next=use a distinct id or inspect 'alpha' with action=status\n- beta [refused] batch=b1 placement=local label='beta' reason=missing or empty prompt next=provide a non-empty prompt for this task\n- b1-t4 [refused] batch=b1 placement=local label='b1-t4' reason=invalid task id next=omit id or pass a non-empty string id\n- b1-t5 [refused] batch=b1 placement=local label='b1-t5' reason=task entry is not an object next=pass an object with at least a non-empty prompt string"
     },
     {
-     "commit": "01058c7a5",
      "op": "started",
      "tasks": [
       "alpha"
@@ -1242,7 +1224,6 @@
    ],
    "steps": [
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1270,7 +1251,6 @@
      "text": "Submitted batch b1: 3 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 2/2 batch active (configured ceiling 16, native 0, batch limit 2)\nCounts: queued=1 working=2 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- scan-1 [working] batch=b1 placement=bench-a label='scan repo one'\n- scan-2 [working] batch=b1 placement=local label='scan repo two'\n- scan-3 [queued] batch=b1 placement=local label='scan-3' reason=at concurrency limit (2/2) next=queued for automatic refill as running children finish"
     },
     {
-     "commit": "01058c7a5",
      "op": "started",
      "tasks": [
       "scan-1",
@@ -1278,13 +1258,11 @@
      ]
     },
     {
-     "commit": "01058c7a5",
      "op": "tool_call",
      "task": "scan-1",
      "title": "project_shell"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "status"
@@ -1293,18 +1271,15 @@
      "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 2/2 batch active (configured ceiling 16, native 0, batch limit 2)\nCounts: queued=1 working=1 waiting=1 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- scan-1 [waiting] batch=b1 placement=bench-a label='scan repo one' reason=running project_shell next=waiting for external response or tool call to finish\n- scan-2 [working] batch=b1 placement=local label='scan repo two'\n- scan-3 [queued] batch=b1 placement=local label='scan-3' reason=at concurrency limit (2/2) next=queued for automatic refill as running children finish"
     },
     {
-     "commit": "01058c7a5",
      "op": "advance",
      "seconds": 2.5
     },
     {
-     "commit": "01058c7a5",
      "op": "finish",
      "task": "scan-1",
      "result": "modules: alpha, beta"
     },
     {
-     "commit": "01058c7a5",
      "op": "started",
      "tasks": [
       "scan-1",
@@ -1313,18 +1288,15 @@
      ]
     },
     {
-     "commit": "01058c7a5",
      "op": "advance",
      "seconds": 1.5
     },
     {
-     "commit": "01058c7a5",
      "op": "fail",
      "task": "scan-2",
      "error": "Invalid params: data did not match any variant of untagged enum McpServer"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "status",
@@ -1334,7 +1306,6 @@
      "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/2 batch active (configured ceiling 16, native 0, batch limit 2)\nCounts: queued=0 working=1 waiting=0 finished=1 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (15.0/min)\n- scan-1 [finished] batch=b1 placement=bench-a label='scan repo one' (2.5s)\n  result: modules: alpha, beta\n- scan-2 [refused] batch=b1 placement=local label='scan repo two' (4.0s) reason=worker failed: Invalid params: data did not match any variant of untagged enum McpServer next=inspect the error, check nexus_health, and resubmit with a new id if needed\n- scan-3 [working] batch=b1 placement=local label='scan-3'"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "results"
@@ -1343,23 +1314,19 @@
      "text": "Completed results: 1 finished, 1 still active/queued, 1 refused/cancelled\nRemote shell jobs: 0 (separate)\n=== scan-1 (scan repo one) [placement=bench-a] ===\nmodules: alpha, beta\n=== scan-2 (scan repo two) [refused] reason=worker failed: Invalid params: data did not match any variant of untagged enum McpServer; next=inspect the error, check nexus_health, and resubmit with a new id if needed ==="
     },
     {
-     "commit": "01058c7a5",
      "op": "health",
      "text": "Grok batch: depth 1; batch 1/2 active (queued 0, finished 1, refused 1); remote shell jobs 0."
     },
     {
-     "commit": "01058c7a5",
      "op": "advance",
      "seconds": 1.0
     },
     {
-     "commit": "01058c7a5",
      "op": "finish",
      "task": "scan-3",
      "result": "docs: one, two"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "wait",
@@ -1370,7 +1337,6 @@
      "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/2 batch active (configured ceiling 16, native 0, batch limit 2)\nCounts: queued=0 working=0 waiting=0 finished=2 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 2 finished (24.0/min)\n- scan-1 [finished] batch=b1 placement=bench-a label='scan repo one' (2.5s)\n  result: modules: alpha, beta\n- scan-2 [refused] batch=b1 placement=local label='scan repo two' (4.0s) reason=worker failed: Invalid params: data did not match any variant of untagged enum McpServer next=inspect the error, check nexus_health, and resubmit with a new id if needed\n- scan-3 [finished] batch=b1 placement=local label='scan-3' (2.5s)\n  result: docs: one, two"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "results",
@@ -1380,7 +1346,6 @@
      "text": "Completed results: 1 finished, 0 still active/queued, 0 refused/cancelled\nRemote shell jobs: 0 (separate)\n=== scan-3 (scan-3) [placement=local] ===\ndocs: one, two"
     },
     {
-     "commit": "01058c7a5",
      "op": "health",
      "text": "Grok batch: depth 1; batch 0/2 active (queued 0, finished 2, refused 1); remote shell jobs 0."
     }
@@ -1396,7 +1361,6 @@
    ],
    "steps": [
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1420,18 +1384,15 @@
      "text": "Submitted batch b1: 3 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/1 batch active (configured ceiling 16, native 0, batch limit 1)\nCounts: queued=2 working=1 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- c-1 [working] batch=b1 placement=local label='c-1'\n- c-2 [queued] batch=b1 placement=local label='c-2' reason=at concurrency limit (1/1) next=queued for automatic refill as running children finish\n- c-3 [queued] batch=b1 placement=local label='c-3' reason=at concurrency limit (1/1) next=queued for automatic refill as running children finish"
     },
     {
-     "commit": "01058c7a5",
      "op": "advance",
      "seconds": 2.0
     },
     {
-     "commit": "01058c7a5",
      "op": "finish",
      "task": "c-1",
      "result": "first done"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "cancel",
@@ -1441,7 +1402,6 @@
      "text": "Cancelled matching tasks (1 running stopped).\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/1 batch active (configured ceiling 16, native 0, batch limit 1)\nCounts: queued=0 working=1 waiting=0 finished=1 refused=0 cancelled=1\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (30.0/min)\n- c-2 [cancelled] batch=b1 placement=local label='c-2' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed"
     },
     {
-     "commit": "01058c7a5",
      "op": "started",
      "tasks": [
       "c-1",
@@ -1450,7 +1410,6 @@
      ]
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "cancel",
@@ -1460,7 +1419,6 @@
      "text": "Cancelled matching tasks (1 running stopped).\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/1 batch active (configured ceiling 16, native 0, batch limit 1)\nCounts: queued=0 working=0 waiting=0 finished=1 refused=0 cancelled=2\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (30.0/min)\n- c-1 [finished] batch=b1 placement=local label='c-1' (2.0s)\n- c-2 [cancelled] batch=b1 placement=local label='c-2' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed\n- c-3 [cancelled] batch=b1 placement=local label='c-3' (0.0s) reason=cancelled by parent next=resubmit with a new id if still needed"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "results"
@@ -1483,7 +1441,6 @@
    ],
    "steps": [
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1516,24 +1473,20 @@
      "text": "Submitted batch b1: 4 accepted, 1 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 3/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=1 working=3 waiting=0 finished=0 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- done-1 [working] batch=b1 placement=local label='quick one'\n- run-1 [working] batch=b1 placement=local label='run-1'\n- run-2 [working] batch=b1 placement=local label='run-2'\n- queued-1 [queued] batch=b1 placement=local label='queued-1' reason=at concurrency limit (3/3) next=queued for automatic refill as running children finish\n- empty-1 [refused] batch=b1 placement=local label='empty-1' reason=missing or empty prompt next=provide a non-empty prompt for this task"
     },
     {
-     "commit": "01058c7a5",
      "op": "advance",
      "seconds": 3.0
     },
     {
-     "commit": "01058c7a5",
      "op": "finish",
      "task": "done-1",
      "result": "done done-1"
     },
     {
-     "commit": "01058c7a5",
      "op": "tool_call",
      "task": "run-2",
      "title": "project_shell"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1548,17 +1501,14 @@
      "text": "Submitted batch b2: 1 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=1 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 0 finished (20.0/min)\n- queued-2 [queued] batch=b2 placement=local label='queued-2' reason=at concurrency limit (3/3) next=queued for automatic refill as running children finish"
     },
     {
-     "commit": "01058c7a5",
      "op": "advance",
      "seconds": 10.0
     },
     {
-     "commit": "01058c7a5",
      "op": "restart",
      "sweptOldWorkers": true
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "status"
@@ -1567,7 +1517,6 @@
      "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=0 working=0 waiting=0 finished=1 refused=1 cancelled=4\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (20.0/min)\nDriver restart: 6 tasks restored from the saved ledger; 4 of them were queued or running and are lost (cancelled, reason lost: ...)\n- done-1 [finished] batch=b1 placement=local label='quick one' (3.0s)\n- run-1 [cancelled] batch=b1 placement=local label='run-1' (3.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- run-2 [cancelled] batch=b1 placement=local label='run-2' (3.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- queued-1 [cancelled] batch=b1 placement=local label='queued-1' (0.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- empty-1 [refused] batch=b1 placement=local label='empty-1' reason=missing or empty prompt next=provide a non-empty prompt for this task\n- queued-2 [cancelled] batch=b2 placement=local label='queued-2' reason=lost: the nexus driver restarted before it started next=resubmit with a new id if still needed"
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "results"
@@ -1576,7 +1525,6 @@
      "text": "Completed results: 1 finished, 0 still active/queued, 5 refused/cancelled\nRemote shell jobs: 0 (separate)\nDriver restart: 6 tasks restored from the saved ledger; 4 of them were queued or running and are lost (cancelled, reason lost: ...)\n=== done-1 (quick one) [placement=local] ===\ndone done-1\n=== run-1 (run-1) [cancelled] reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver; next=resubmit with a new id if still needed ===\n=== run-2 (run-2) [cancelled] reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver; next=resubmit with a new id if still needed ===\n=== queued-1 (queued-1) [cancelled] reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver; next=resubmit with a new id if still needed ===\n=== empty-1 (empty-1) [refused] reason=missing or empty prompt; next=provide a non-empty prompt for this task ===\n=== queued-2 (queued-2) [cancelled] reason=lost: the nexus driver restarted before it started; next=resubmit with a new id if still needed ==="
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "wait",
@@ -1587,12 +1535,10 @@
      "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=0 working=0 waiting=0 finished=1 refused=1 cancelled=4\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 1 finished (20.0/min)\nDriver restart: 6 tasks restored from the saved ledger; 4 of them were queued or running and are lost (cancelled, reason lost: ...)\n- done-1 [finished] batch=b1 placement=local label='quick one' (3.0s)\n  result: done done-1\n- run-1 [cancelled] batch=b1 placement=local label='run-1' (3.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- run-2 [cancelled] batch=b1 placement=local label='run-2' (3.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- queued-1 [cancelled] batch=b1 placement=local label='queued-1' (0.0s) reason=lost: the nexus driver restarted while it ran; its child process ended with the old driver next=resubmit with a new id if still needed\n- empty-1 [refused] batch=b1 placement=local label='empty-1' reason=missing or empty prompt next=provide a non-empty prompt for this task\n- queued-2 [cancelled] batch=b2 placement=local label='queued-2' reason=lost: the nexus driver restarted before it started next=resubmit with a new id if still needed"
     },
     {
-     "commit": "01058c7a5",
      "op": "health",
      "text": "Grok batch: depth 1; batch 0/3 active (queued 0, finished 1, refused 1); remote shell jobs 0; restored after a driver restart (4 lost)."
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1610,12 +1556,10 @@
      "text": "Submitted batch b3: 1 accepted, 1 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/3 batch active (configured ceiling 16, native 0, batch limit 3)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=1 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nThroughput: 0 finished (20.0/min)\nDriver restart: 6 tasks restored from the saved ledger; 4 of them were queued or running and are lost (cancelled, reason lost: ...)\n- run-1#dup-3-1 [refused] batch=b3 placement=local label='run-1' reason=duplicate task id 'run-1' already exists (state=cancelled) next=use a distinct id or inspect 'run-1' with action=status\n- b3-t2 [working] batch=b3 placement=local label='b3-t2'"
     },
     {
-     "commit": "01058c7a5",
      "op": "restart",
      "sweptOldWorkers": true
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "status",
@@ -1637,7 +1581,6 @@
    ],
    "steps": [
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1652,17 +1595,14 @@
      "text": "Submitted batch b1: 1 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- u-1 [working] batch=b1 placement=local label='u-1'"
     },
     {
-     "commit": "01058c7a5",
      "op": "spoil_ledger",
      "how": "mode-0644"
     },
     {
-     "commit": "01058c7a5",
      "op": "restart",
      "sweptOldWorkers": false
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "status"
@@ -1671,7 +1611,6 @@
      "text": "Supported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 0/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=0 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\nDriver restart: the saved batch ledger was not read (its mode is 0644, not the driver's private 0600); tasks submitted before the restart are not known\nTasks: none"
     },
     {
-     "commit": "01058c7a5",
      "op": "health",
      "text": "Grok batch: depth 1; batch 0/16 active (queued 0, finished 0, refused 0); remote shell jobs 0; saved ledger not read."
     }
@@ -1685,7 +1624,6 @@
    ],
    "steps": [
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "submit",
@@ -1700,17 +1638,14 @@
      "text": "Submitted batch b1: 1 accepted, 0 refused.\nSupported depth: 1 (flat batch dispatch; nexus-worker children cannot spawn children)\nEffective capacity: 1/16 batch active (configured ceiling 16, native 0, batch limit 16)\nCounts: queued=0 working=1 waiting=0 finished=0 refused=0 cancelled=0\nRemote shell jobs: 0 (tracked separately from child sessions)\n- n-1 [working] batch=b1 placement=local label='n-1'"
     },
     {
-     "commit": "01058c7a5",
      "op": "spoil_ledger",
      "how": "not-json"
     },
     {
-     "commit": "01058c7a5",
      "op": "restart",
      "sweptOldWorkers": false
     },
     {
-     "commit": "01058c7a5",
      "op": "call",
      "args": {
       "action": "status"

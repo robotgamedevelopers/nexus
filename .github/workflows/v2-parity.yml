@@ -4,7 +4,11 @@
 # -L is a regex, so the gate anchors v1-parity. An unanchored v1-parity would also match
 # v1-parity-expected-fail and v1-parity-not-run.
 # v1_parity_ui and v1_parity_row67 carry v1-parity-not-run. They are not a pass and not an expected failure.
-# The inverse step fails a marked test that is Not Run, exits 2, passes outright, or passes a different count than the TSV.
+# The inverse step is its own job. It fails a marked test that is Not Run, exits 2, passes outright,
+# or passes a different count than the TSV. gate.txt and not-run.tsv are checked for exact set equality
+# against ctest -N for those labels.
+# Both jobs set TMPDIR to the runner temp. stop and restart keep engine state in the test's own working
+# directory (a pid suffix). TMPDIR keeps anything else off the shared system temp.
 
 name: v2-parity
 
@@ -31,6 +35,8 @@ jobs:
     name: v2-parity (linux-gcc)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    env:
+      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -64,33 +70,6 @@ jobs:
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
             -LE '^(v1-parity-expected-fail|v1-parity-not-run)$' \
             -j "$TEST_JOBS" --output-on-failure
-      - name: Marked v1-parity tests must still fail at the recorded count
-        id: inverse
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          parity_dir="$NEXUS_BUILD/parity-lines"
-          rm -rf "$parity_dir"
-          mkdir -p "$parity_dir"
-          export NEXUS_PARITY_DIR="$parity_dir"
-          junit="$NEXUS_BUILD/parity-inverse-junit.xml"
-          names="$NEXUS_BUILD/parity-inverse-names.txt"
-          # ctest's own non-zero exit is the marked failures. Not Run, exit 2, and the pass floor are checked next.
-          set +e
-          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' \
-            --output-on-failure --output-junit "$junit" \
-            --test-output-size-passed 1048576 --test-output-size-failed 1048576 \
-            -j "$TEST_JOBS"
-          set -e
-          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' -N \
-            | sed -n 's/^ *Test *#[0-9]*: //p' > "$names"
-          python3 tests/behaviour/v1-parity/inverse_step.py \
-            --names "$names" \
-            --tsv tests/behaviour/v1-parity/expected-fail.tsv \
-            --junit "$junit" \
-            --build "$NEXUS_BUILD" \
-            --parity-dir "$parity_dir"
       - name: Job summary
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
@@ -108,7 +87,80 @@ jobs:
             echo "\`v1parity_row41_fixture_self_check\` checks only the fixture."
             echo "\`v1_parity_row51_v1\` and \`v1_parity_row65_v1\` run v1's code."
             echo "\`timers_current_v1\` and \`v1_parity_timers\` are the same binary \`v1_parity_timers_test\` on the same fixture (\`--current-v1\`)."
-            echo "\`v1_parity_child_batch\` is marked expected-fail. The effort field v1.0.80 put on each task is a real failure, not an override. maxItems stays an override."
+            echo "\`v1_parity_child_batch\` is marked expected-fail. The effort field v1.0.80 put on each task is a real failure, not an override. maxItems and a 257-task submit stay overrides (row 3.9)."
             echo "\`v1_parity_ui\` is \`v1-parity-not-run\`. Its binary stays out of \`v1_parity_tests\` because a cold starlark staticlib does not finish inside this job's 2 minutes. It runs in a job that does not build starlark inside those 2 minutes, or in this job once that build is kept warm. Before this exclusion it ran, 54 of 60."
             echo "\`v1_parity_row67\` is \`v1-parity-not-run\`. This job has no Prax clone, so the pin check is a CMake error and can never pass here."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  inverse:
+    name: v2-parity inverse (linux-gcc)
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    env:
+      TMPDIR: ${{ runner.temp }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-parity-linux-gcc-inverse
+          rust: "true"
+      - name: Configure and build v1_parity_tests
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+            -DNEXUS_V1_PARITY_TESTS=ON \
+            -DNEXUS_ENGINE_MODELS=OFF \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$NEXUS_BUILD" --target v1_parity_tests --parallel "$JOBS"
+      - name: Marked v1-parity tests must still fail at the recorded count
+        id: inverse
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          # restart and stop do not sleep. Each restart case opens an engine.
+          # The 29 s on amd-1-2 was that open under -j 16. This job has its own 2 minutes.
+          # TEST_JOBS stays. A serial run was not measured.
+          parity_dir="$NEXUS_BUILD/parity-lines"
+          rm -rf "$parity_dir"
+          mkdir -p "$parity_dir"
+          export NEXUS_PARITY_DIR="$parity_dir"
+          junit="$NEXUS_BUILD/parity-inverse-junit.xml"
+          names="$NEXUS_BUILD/parity-inverse-names.txt"
+          gate_names="$NEXUS_BUILD/parity-gate-names.txt"
+          notrun_names="$NEXUS_BUILD/parity-notrun-names.txt"
+          rm -f "$junit"
+          set +e
+          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' \
+            --output-on-failure --output-junit "$junit" \
+            --test-output-size-passed 1048576 --test-output-size-failed 1048576 \
+            -j "$TEST_JOBS"
+          set -e
+          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-expected-fail$' -LE '^v1-parity-not-run$' -N \
+            | sed -n 's/^ *Test *#[0-9]*: //p' > "$names"
+          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity$' \
+            -LE '^(v1-parity-expected-fail|v1-parity-not-run)$' -N \
+            | sed -n 's/^ *Test *#[0-9]*: //p' > "$gate_names"
+          ctest --test-dir "$NEXUS_BUILD" -L '^v1-parity-not-run$' -N \
+            | sed -n 's/^ *Test *#[0-9]*: //p' > "$notrun_names"
+          python3 tests/behaviour/v1-parity/inverse_step.py \
+            --names "$names" \
+            --tsv tests/behaviour/v1-parity/expected-fail.tsv \
+            --junit "$junit" \
+            --build "$NEXUS_BUILD" \
+            --parity-dir "$parity_dir" \
+            --gate-names "$gate_names" \
+            --gate-list tests/behaviour/v1-parity/gate.txt \
+            --not-run-names "$notrun_names" \
+            --not-run-tsv tests/behaviour/v1-parity/not-run.tsv
