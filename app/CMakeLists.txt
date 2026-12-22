@@ -262,19 +262,8 @@ if(NEXUS_UNIFIED_ENGINE)
     # window role's entry loads (engine/engine_entry.cpp, app/engine/window_module.h): the application module itself,
     # which the server role loads too, holds no Prax and needs none of Prax's libraries. The window module's SHA-256 is
     # compiled into the application module, which refuses any other.
-    if(TARGET nexus_app_window_prax)
-        add_library(application_window MODULE window_prax/window_module.cpp)
-        target_link_libraries(application_window PRIVATE nexus_app_window_prax)
-        target_compile_options(application_window PRIVATE ${app_warnings})
-        set_target_properties(application_window PROPERTIES
-            PREFIX ""
-            OUTPUT_NAME "application_window"
-            CXX_VISIBILITY_PRESET hidden
-            VISIBILITY_INLINES_HIDDEN ON
-            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-        if(APPLE)
-            nexus_core_sign_program(application_window)
-        endif()
+    # The module itself is defined with the layer (app/window_prax/CMakeLists.txt), built for macOS 26 as Prax is.
+    if(TARGET application_window)
         set(window_module_sha_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
         set(window_module_sha_header "${window_module_sha_dir}/window_module_sha256.h")
         add_custom_command(OUTPUT "${window_module_sha_header}"

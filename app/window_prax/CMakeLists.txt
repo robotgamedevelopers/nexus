@@ -82,3 +82,19 @@ if(NEXUS_APP_TESTS)
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_window_prax_test)
     set_tests_properties(app_window_prax_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 endif()
+
+# application_window: the window role's own module (app/engine/window_module.h), the layer and Prax in one loadable
+# module, built here so that it takes this directory's macOS 26. The application module records its SHA-256 and loads
+# it in the window role only (app/CMakeLists.txt, engine/engine_entry.cpp).
+add_library(application_window MODULE window_module.cpp)
+target_link_libraries(application_window PRIVATE nexus_app_window_prax)
+target_compile_options(application_window PRIVATE ${window_prax_warnings})
+set_target_properties(application_window PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "application_window"
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+if(APPLE)
+    nexus_core_sign_program(application_window)
+endif()
