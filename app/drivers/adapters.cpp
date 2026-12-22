@@ -1648,6 +1648,16 @@ void HarnessAdapter::record_child_start(const std::string& id, std::string_view 
 }
 
 bool HarnessAdapter::record_child_end(const std::string& id) {
+    for (auto it = claude_tool_to_task_.begin(); it != claude_tool_to_task_.end();) {
+        if (it->second == id) {
+            claude_tool_models_.erase(it->first);
+            auto order = std::find(claude_tool_model_order_.begin(), claude_tool_model_order_.end(), it->first);
+            if (order != claude_tool_model_order_.end()) claude_tool_model_order_.erase(order);
+            it = claude_tool_to_task_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     if (active_children_.erase(id) == 0) return false;
     child_runs_.erase(id);
     child_order_.erase(std::remove(child_order_.begin(), child_order_.end(), id), child_order_.end());
@@ -2312,6 +2322,17 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     }
                     const auto run = claude_runs_.run(task_id);
                     record_child_start(task_id, label, run.first, run.second);
+                    // record_child_start stores the call's model (claude_runs_). A sub-agent message may
+                    // already have named the one it runs under the tool id.
+                    if (tuid && !tuid->empty()) {
+                        if (auto mit = claude_tool_models_.find(*tuid);
+                            mit != claude_tool_models_.end() && !mit->second.empty()) {
+                            child_runs_[task_id].first = mit->second;
+                        }
+                        // Only counted tasks. A foreground bash task_started is never a child,
+                        // and its task_notification does not reach record_child_end.
+                        claude_tool_to_task_[*tuid] = task_id;
+                    }
                 } else {
                     (void)record_child_end(task_id);
                     claude_task_run_id_.erase(task_id);
@@ -2452,13 +2473,49 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             return Status::ok();
         }
         if (type == "assistant") {
-            // A sub-agent's own message: the model it runs (v1 driver.ts:2295-2302).
-            if (const auto parent = doc.get_str("parent_tool_use_id"); parent && !parent->empty()) {
+            // A sub-agent's own message (v1 driver.ts assistant case). Its tool_use is not a
+            // child of the main AI. Its message.model is how that child's model is learned,
+            // so this return is after the model update, not before it.
+            const std::string parent_tool = doc.get_str("parent_tool_use_id").value_or("");
+            if (!parent_tool.empty()) {
+                // The model in ClaudeChildRuns too: a child's {model, effort} by its call (swap row 2.11).
                 const JsonValue* sub = doc.get("message");
-                const auto model = sub ? sub->get_str("model").value_or("") : std::string();
-                if (claude_runs_.subagent_model(*parent, model) && refresh_claude_child_runs()) {
+                const auto sub_model = sub ? sub->get_str("model").value_or("") : std::string();
+                if (claude_runs_.subagent_model(parent_tool, sub_model) && refresh_claude_child_runs()) {
                     events_out.push_back(make_child_agents_msg());
                 }
+                if (const JsonValue* msg = doc.get("message")) {
+                    if (auto model = msg->get_str("model"); model && !model->empty()) {
+                        const std::string clean = proto::sanitize_child_model(*model);
+                        if (!clean.empty()) {
+                            // Kept by tool id even when task_started has not run, or has
+                            // already moved the child onto the task id.
+                            if (!claude_tool_models_.count(parent_tool)) {
+                                while (claude_tool_models_.size() >= 256 &&
+                                       !claude_tool_model_order_.empty()) {
+                                    const std::string oldest = claude_tool_model_order_.front();
+                                    claude_tool_model_order_.pop_front();
+                                    claude_tool_models_.erase(oldest);
+                                }
+                                claude_tool_model_order_.push_back(parent_tool);
+                            }
+                            claude_tool_models_[parent_tool] = clean;
+                            std::string child_id = parent_tool;
+                            if (auto mapped = claude_tool_to_task_.find(parent_tool);
+                                mapped != claude_tool_to_task_.end()) {
+                                child_id = mapped->second;
+                            }
+                            if (active_children_.find(child_id) != active_children_.end()) {
+                                auto& run = child_runs_[child_id];
+                                if (run.first != clean) {
+                                    run.first = clean;
+                                    events_out.push_back(make_child_agents_msg());
+                                }
+                            }
+                        }
+                    }
+                }
+                return Status::ok();
             }
             if (const JsonValue* msg = doc.get("message")) {
                 if (const JsonValue* content = msg->get("content"); content && content->as_array()) {

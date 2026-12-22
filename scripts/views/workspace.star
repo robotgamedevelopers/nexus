@@ -45,7 +45,9 @@ _SLASH_COMMANDS = {
     "/logout": ("unavailable", 0),
     "/loud": ("unavailable", 0),
     "/merge": ("unavailable", 0),
-    "/name": ("unavailable", -1),
+    # The server answers /name itself, when the window sends it (app/sync/prompt_outbox.cpp apply_session_name):
+    # it never reaches a driver. Routed here so the window counts it as a command.
+    "/name": ("name", -1),
     "/new": ("unavailable", -1),
     "/quiet": ("unavailable", 0),
     "/quit": ("unavailable", 0),
@@ -80,6 +82,8 @@ def route_slash_command(text):
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
     if op == "usage":
         return {"op": "usage", "args": []}
+    if op == "name":
+        return {"op": "name", "args": []}
     if op == "restart" and args:
         return {"op": "notice", "args": [_RESTART_USAGE]}
     if len(args) > max_args:
@@ -102,6 +106,8 @@ def test_route_slash_command():
         ("/restart", "restart", []),
         ("/restart now", "notice", [_RESTART_USAGE]),
         ("/info", "info", []),
+        ("/name", "name", []),
+        ("  /name Store survey of the sync", "name", []),
         ("/info extra", "notice", ["Use /info"]),
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),
         ("/select example", "notice", ["Use /account"]),
