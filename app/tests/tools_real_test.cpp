@@ -573,7 +573,8 @@ void test_secrets() {
         RecordingRunner runner;
         const SecretOutcome got = run_secret(person("marlow", true), args, vault, dir, false, runner);
         expect(!got.is_error && got.spawned, "test map injects when the store does not serve reads");
-        expect(got.env["API_KEY_DEMO"] == "top-secret-demo-val", "test map value");
+        const auto demo = got.env.find("API_KEY_DEMO");
+        expect(demo != got.env.end() && demo->second == "top-secret-demo-val", "test map value");
         expect(got.env.count("UNREQUESTED_SECRET") == 0, "unrequested secret stays out");
     }
     // A NUL in the vault is unusable. Nothing is spawned and the test map is not a fallback.
