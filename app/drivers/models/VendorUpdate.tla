@@ -192,7 +192,8 @@ ByHand == (held # 0 /\ held = installed) \/ (~CanCheck /\ Ceiling # 0)
 
 \* A check is due: on the timer, or for a too-old start once per version installed. A harness that cannot check is
 \* run only with no ceiling declared.
-CheckWhen(asked) == /\ known
+CheckWhen(asked) ==
+         /\ known
          /\ phase = "idle"
          /\ ~PersonPin
          /\ asked \/ DueTimer \/ DueOld \/ Fault = "rate"
@@ -207,7 +208,8 @@ CheckWhen(asked) == /\ known
                         cut>>
 
 \* A harness updated by hand has its version read on the timer, nothing installed (a person's own update lifts a hold).
-LookWhen(asked) == /\ known
+LookWhen(asked) ==
+        /\ known
         /\ phase = "idle"
         /\ ~PersonPin
         /\ ByHand
