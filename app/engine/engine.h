@@ -132,6 +132,8 @@ struct EngineConfig {
 #endif
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
+    // Tests only: the window's script-reload wakeup fails to open, so the window refuses to open.
+    bool script_wakeup_fault_for_test = false;
     AsyncMcpToolPlanner async_mcp_planner;
 };
 
@@ -464,9 +466,12 @@ public:
     ScriptReloader* script_reloader() noexcept { return script_reloader_.get(); }
     AsyncJobCoordinator* script_jobs() noexcept { return script_jobs_.get(); }
     // The window loop's part in a reload. In flight: a compile job runs, or has ended and waits to be installed.
-    // Finished: it has ended. drain_script_reload installs an ended compile at once (as the next frame would);
-    // await_script_reload is the loop's idle wait, up to timeout_ms, for a compile job to end.
+    // Waits: in flight, and its job's end wakes the loop (never with the manual executor, which opens no wakeup):
+    // only then does the loop poll and wait on it rather than block for its next message. Finished: it has
+    // ended. drain_script_reload installs an ended compile at once (as the next frame would); await_script_reload
+    // is the loop's idle wait, up to timeout_ms, for a compile job to end.
     [[nodiscard]] bool script_reload_in_flight() const;
+    [[nodiscard]] bool script_reload_waits() const;
     [[nodiscard]] bool script_reload_finished() const;
     std::size_t drain_script_reload();
     void await_script_reload(int timeout_ms);
@@ -542,6 +547,7 @@ private:
     std::string starlark_last_error_;
     void note_starlark_reload(const starlark::ReloadResult& rep);
     std::shared_ptr<AsyncJobCoordinator> script_jobs_;
+    bool script_wakeup_open_ = false;
     std::unique_ptr<ScriptReloader> script_reloader_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
     std::string unnamed_session_;

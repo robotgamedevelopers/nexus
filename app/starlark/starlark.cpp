@@ -7,6 +7,7 @@
 #include <fstream>
 #include <sys/stat.h>
 #include <sstream>
+#include <stdexcept>
 
 #include "json_lite.h"
 
@@ -1044,6 +1045,9 @@ PreparedReload StarlarkHost::compile_candidate_locked(
     const char* prev_pins =
         (prev && !prev->pins_json().empty()) ? prev->pins_json().c_str() : nullptr;
 
+    if (compile_fault_for_test_.load(std::memory_order_relaxed)) {
+        throw std::runtime_error("compile fault for test");
+    }
     PreparedReload out;
     out.outcome_ = PreparedReload::Outcome::failed;
     out.base_generation_ = prev ? prev->generation() : 0;
@@ -1333,6 +1337,12 @@ ReloadResult StarlarkHost::publish_prepared(
     return publish_prepared_locked(std::move(prepared), out_changed, out_stale);
 }
 
+namespace {
+// The digest a tree that threw is remembered by: never a real one (a real digest is empty, for no files, or holds
+// a NUL after each file's name), so only the stamp can match it.
+const char* const kThrewDigest = "(the compile threw)";
+} // namespace
+
 PreparedReload StarlarkHost::prepare_game_tree_locked(
     const std::string& repo_root,
     std::optional<EvalLimits> compile_limits) const {
@@ -1361,32 +1371,49 @@ PreparedReload StarlarkHost::prepare_game_tree_locked(
         return out;
     }
 
-    // Metadata changed (or first load): read file contents and check content digest before compiling.
-    std::vector<ModuleSource> modules;
-    std::string digest;
-    if (!read_game_tree_modules(repo_root, star_files, modules, digest, out.error_)) {
-        return out;
-    }
+    // Metadata changed (or first load): read file contents and check content digest before compiling. Reading and
+    // compiling may throw (out of memory, say): that refuses this tree as a failed compile does (the bundle in
+    // force stays, the error is recorded), and its stamp is kept so the same tree is not tried again until it
+    // changes.
+    try {
+        std::vector<ModuleSource> modules;
+        std::string digest;
+        if (!read_game_tree_modules(repo_root, star_files, modules, digest, out.error_)) {
+            return out;
+        }
 
-    if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
-        out.outcome_ = PreparedReload::Outcome::unchanged;
-        out.has_stat_stamp_ = true;
-        out.stat_stamp_ = std::move(stamp);
-        return out;
-    }
-    if (same_limits && digest == rejected_game_tree_->digest) {
-        out.outcome_ = PreparedReload::Outcome::rejected;
-        out.error_ = rejected_game_tree_->error;
-        out.has_stat_stamp_ = true;
-        out.stat_stamp_ = std::move(stamp);
-        return out;
-    }
+        if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
+            out.outcome_ = PreparedReload::Outcome::unchanged;
+            out.has_stat_stamp_ = true;
+            out.stat_stamp_ = std::move(stamp);
+            return out;
+        }
+        if (same_limits && digest == rejected_game_tree_->digest) {
+            out.outcome_ = PreparedReload::Outcome::rejected;
+            out.error_ = rejected_game_tree_->error;
+            out.has_stat_stamp_ = true;
+            out.stat_stamp_ = std::move(stamp);
+            return out;
+        }
 
-    out = compile_candidate_locked(modules, eff);
+        out = compile_candidate_locked(modules, eff);
+        out.has_digest_ = true;
+        out.digest_ = std::move(digest);
+    } catch (const std::exception& e) {
+        out.outcome_ = PreparedReload::Outcome::failed;
+        out.raw_.reset();
+        out.error_ = std::string("the compile failed to run: ") + e.what();
+        out.has_digest_ = true;
+        out.digest_ = kThrewDigest;
+    } catch (...) {
+        out.outcome_ = PreparedReload::Outcome::failed;
+        out.raw_.reset();
+        out.error_ = "the compile failed to run";
+        out.has_digest_ = true;
+        out.digest_ = kThrewDigest;
+    }
     out.has_stat_stamp_ = true;
     out.stat_stamp_ = std::move(stamp);
-    out.has_digest_ = true;
-    out.digest_ = std::move(digest);
     out.limits_ = eff;
     return out;
 }

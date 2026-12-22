@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -389,6 +390,9 @@ public:
     [[nodiscard]] uint64_t live_generation() const;
     [[nodiscard]] std::string last_error() const;
 
+    // Tests only: every compile throws, as one that runs out of memory would.
+    void set_compile_fault_for_test(bool on) { compile_fault_for_test_.store(on, std::memory_order_relaxed); }
+
 private:
     // Caller holds reload_mu_ and has matched the current live bundle.
     [[nodiscard]] ReloadResult unchanged_reload(bool* out_changed);
@@ -423,6 +427,7 @@ private:
     uint64_t next_generation_ = 1;
     // Counts the loads and reloads that changed (or could change) what follows; guarded by reload_mu_.
     uint64_t reload_seq_ = 0;
+    std::atomic<bool> compile_fault_for_test_{false};
     std::string last_error_;
     std::optional<std::string> last_loaded_digest_;
     std::optional<std::string> last_loaded_stat_stamp_;

@@ -99,6 +99,25 @@ void test_host_halves() {
     CHECK(!host.game_tree_needs_reload(game.string()));
     const sl::PreparedReload again = host.prepare_game_tree_reload(game.string());
     CHECK(again.outcome() == sl::PreparedReload::Outcome::rejected);
+
+    // A compile that throws is a failed compile: the bundle in force stays, the error is recorded, and the same
+    // tree is not tried again until it changes.
+    write_script(file, ping_source("four"));
+    host.set_compile_fault_for_test(true);
+    sl::PreparedReload threw = host.prepare_game_tree_reload(game.string());
+    CHECK(threw.outcome() == sl::PreparedReload::Outcome::failed);
+    CHECK(has(threw.error(), "the compile failed to run"));
+    const auto threw_rep = host.publish_prepared(std::move(threw), &changed, &stale);
+    CHECK(!threw_rep.ok && !changed && !stale);
+    CHECK(host.live_generation() == 2 && has(host.last_error(), "the compile failed to run"));
+    CHECK(has(host.call("scripts/tools/ping.star", "ping").result_json, "two"));
+    CHECK(!host.game_tree_needs_reload(game.string()));
+    CHECK(host.prepare_game_tree_reload(game.string()).outcome() == sl::PreparedReload::Outcome::rejected);
+    host.set_compile_fault_for_test(false);
+    write_script(file, ping_source("five"));
+    CHECK(host.game_tree_needs_reload(game.string()));
+    CHECK(host.reload_game_tree_if_changed(game.string()).ok);
+    CHECK(has(host.call("scripts/tools/ping.star", "ping").result_json, "five"));
 }
 
 struct Server {
@@ -206,6 +225,28 @@ void test_loop_answers_while_compiling() {
     CHECK(replies.empty());
     CHECK(s.eng.starlark().live_generation() == 3 && s.eng.starlark_last_error().empty());
     CHECK(has(s.eng.handle_rpc_async("emma", kCall, conn, keep), "pong-v3"));
+
+    // A compile job that throws: the waiting call is served by the bundle in force with the error, and the same
+    // tree starts no further compile until it changes.
+    replies.clear();
+    s.eng.starlark().set_compile_fault_for_test(true);
+    write_script(file, ping_source("pong-v4"));
+    CHECK(s.eng.handle_rpc_async("emma", kCall, conn, keep).empty());
+    const auto before_throw = rl->compiles_started();
+    CHECK(s.eng.async_jobs().run_next_manual_work());
+    CHECK(s.eng.drain_async_completions() == 1);
+    CHECK(replies.size() == 1);
+    if (replies.size() == 1) CHECK(has(replies[0], "pong-v3") && has(replies[0], "the compile failed to run"));
+    CHECK(has(s.eng.starlark_last_error(), "the compile failed to run"));
+    CHECK(has(s.eng.handle_rpc_async("emma", kCall, conn, keep), "pong-v3"));
+    CHECK(rl->compiles_started() == before_throw && rl->phase() == engine::ScriptReloader::Phase::idle);
+    s.eng.starlark().set_compile_fault_for_test(false);
+    write_script(file, ping_source("pong-v5"));
+    CHECK(s.eng.handle_rpc_async("emma", kCall, conn, keep).empty());
+    CHECK(s.eng.async_jobs().run_next_manual_work());
+    CHECK(s.eng.drain_async_completions() == 1);
+    CHECK(replies.size() == 2);
+    if (replies.size() == 2) CHECK(has(replies[1], "pong-v5") && !has(replies[1], "starlark_error"));
 }
 
 void test_window_frame_never_compiles() {
@@ -224,6 +265,8 @@ void test_window_frame_never_compiles() {
     CHECK(rl->phase() == engine::ScriptReloader::Phase::compiling);
     CHECK(!rl->take_installed_new());
     CHECK(win.script_reload_in_flight() && !win.script_reload_finished());
+    // The manual executor opens no wakeup: the window loop blocks for its next message instead of polling.
+    CHECK(!win.script_reload_waits());
     CHECK(win.script_jobs()->run_next_manual_work());
     CHECK(win.script_reload_in_flight() && win.script_reload_finished());
     CHECK(win.drain_script_reload() == 1);
@@ -235,9 +278,23 @@ void test_window_frame_never_compiles() {
 
 }  // namespace
 
+// A window whose reload wakeup cannot open refuses to open: its loop would otherwise spin while a compile runs.
+void test_window_refuses_without_wakeup() {
+    const fs::path root = fresh_tree("window-nowake");
+    write_script(root / "game" / "scripts" / "tools" / "ping.star", ping_source("w1"));
+    engine::EngineConfig cfg = Server::config(root);
+    cfg.async_jobs_manual_executor = false;
+    cfg.script_wakeup_fault_for_test = true;
+    engine::UnifiedWindowEngine win(cfg);
+    const auto st = win.open(nullptr);
+    CHECK(!st.ok() && has(st.what, "wakeup"));
+    CHECK(!win.script_reload_waits() && win.script_reloader() == nullptr);
+}
+
 int main() {
     test_host_halves();
     test_loop_answers_while_compiling();
     test_window_frame_never_compiles();
+    test_window_refuses_without_wakeup();
     return check::finish("app_engine_script_reload_test");
 }

@@ -4661,11 +4661,19 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport, bool aw
             starlark_last_error_.clear();
         }
         script_jobs_ = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
+        script_wakeup_open_ = false;
         if (!cfg_.async_jobs_manual_executor) {
-            // The window loop waits on it while a compile runs; without it a frame still installs the compile.
-            if (Status ws = script_jobs_->open_wakeup(); !ws.ok()) {
-                std::fprintf(stderr, "nexus window: script reload wakeup: %s\n", ws.what.c_str());
+            // The window loop waits on it while a compile runs. Without it that wait would return at once and the
+            // loop would spin, so the window refuses to open, as the server does for its own jobs.
+            Status ws = cfg_.script_wakeup_fault_for_test
+                            ? Status{Code::os, 0, "script reload wakeup: fault for test"}
+                            : script_jobs_->open_wakeup();
+            if (!ws.ok()) {
+                script_jobs_->shutdown();
+                script_reloader_.reset();
+                return ws;
             }
+            script_wakeup_open_ = true;
         }
         script_reloader_ = std::make_unique<ScriptReloader>(
             *starlark_, w_root, script_jobs_,
@@ -4766,6 +4774,10 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
 
 bool UnifiedWindowEngine::script_reload_in_flight() const {
     return script_reloader_ && script_reloader_->phase() == ScriptReloader::Phase::compiling;
+}
+
+bool UnifiedWindowEngine::script_reload_waits() const {
+    return script_wakeup_open_ && script_reload_in_flight();
 }
 
 bool UnifiedWindowEngine::script_reload_finished() const {
@@ -5924,7 +5936,7 @@ int run_unified_l6_side(
         return static_cast<int>(st.code);
     }
     while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
-        if (!win_eng.script_reload_in_flight()) {
+        if (!win_eng.script_reload_waits()) {
             Status s = host.recv_once(borrowed.handle, handler);
             if (!s.ok()) {
                 if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
