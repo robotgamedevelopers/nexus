@@ -12,6 +12,7 @@ Files:
 - `gen_v1_fixture.py` — recomputes every `v1_said` from v1's own `driver_failure()` (extracted from release v1.0.80
   and run offline on synthetic exceptions): `python3 -I tests/fixtures/v1-parity/row-09/gen_v1_fixture.py`.
   Line numbers in `v1_said` (`driver.py:3`) are the synthetic raiser's, not driver.py's; the shape is what matters.
+  Run at v1.0.80 on 2026-12-22 (hulk): every `v1_said` in `cases.json` is what it printed.
 
 ## Where each case comes from (paths at 01058c7a, the same at v1.0.80)
 
