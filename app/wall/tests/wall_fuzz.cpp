@@ -17,7 +17,7 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     const std::string raw(reinterpret_cast<const char*>(data), size);
 
     const std::string ai_home = "/var/empty/nx_fuzz_ws/emma";
-    const std::string login_home = "/var/empty/nx_fuzz_owner/glenn";
+    const std::string login_home = "/var/empty/nx_fuzz_owner/person";
     const std::string tmp_dir = "/var/empty/nx_fuzz_tmp/emma";
 
     (void)check_command_line(raw, ai_home, ai_home, login_home, tmp_dir);
@@ -86,7 +86,7 @@ int main() {
         "cat <<'EOF'\nfind /\nEOF\necho ok",
         "/var/empty/nx_fuzz_ws/emma/sub\nPATH=/usr/bin\n127.0.0.1:6379",
         "ghp_1234567890abcdefghijklmnopqrstuv\nSSH_AUTH_SOCK=/tmp/s",
-        "/var/empty/nx_fuzz_owner/glenn/.ssh\n[::1]:22\nmdfind foo",
+        "/var/empty/nx_fuzz_owner/person/.ssh\n[::1]:22\nmdfind foo",
     };
     for (const char* s : kCorpus) {
         fuzz_one(reinterpret_cast<const std::uint8_t*>(s), std::char_traits<char>::length(s));

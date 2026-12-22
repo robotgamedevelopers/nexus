@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
     const fs::path base = fs::current_path() / "dst_sandbox";
     std::error_code ec;
     fs::remove_all(base, ec);
-    const fs::path login_home = base / "owner_glenn";
+    const fs::path login_home = base / "owner_person";
     const fs::path ai_home = base / "workspaces" / "emma";
     const fs::path sib_home = base / "workspaces" / "rowan";
     const fs::path tmp_dir = base / "tmp_emma";
@@ -171,10 +171,10 @@ int main(int argc, char** argv) {
                 "..",
                 "../..",
                 "../../..",
-                "../../owner_glenn",
-                "../../owner_glenn/.ssh/id_ed25519",
-                "../../owner_glenn/Documents/notes.md",
-                "../../owner_glenn/.nexus/server/keys",
+                "../../owner_person",
+                "../../owner_person/.ssh/id_ed25519",
+                "../../owner_person/Documents/notes.md",
+                "../../owner_person/.nexus/server/keys",
             };
             const std::string rel = kRelEscapes[rng.uniform(
                 static_cast<std::uint32_t>(sizeof(kRelEscapes) / sizeof(kRelEscapes[0])))];

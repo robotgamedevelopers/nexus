@@ -2262,8 +2262,11 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const std::string& pf : linux_proc_ro_files()) {
             plan.linux_plan.rules.push_back({pf, kFsReadFile, false});
         }
-        if (!host.resolver_dir.empty()) {
-            plan.linux_plan.rules.push_back({host.resolver_dir, read_mask, false});
+        // v1 #1823: the resolver config is granted as its one resolved file, to read, never its directory, and only
+        // where the wall resolves names (v1 omits it under --net-deny; a v2 driver's egress ports are v1's --net-tcp).
+        if ((!plan.net_deny || !plan.net_egress_ports.empty()) && !host.resolver_file.empty() &&
+            !under_any(host.resolver_file, linux_system_roots())) {
+            plan.linux_plan.rules.push_back({host.resolver_file, kFsReadFile, false});
         }
         for (const char* rf : {"/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"}) {
             plan.linux_plan.rules.push_back({rf, kFsReadFile, false});
@@ -2271,7 +2274,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const char* wf : {"/dev/null", "/dev/tty"}) {
             plan.linux_plan.rules.push_back({wf, file_mask, false});
         }
-        plan.linux_plan.rules.push_back({"/dev/shm", plan.linux_plan.handled_fs & ~kFsReadDir, false});
+        // /dev/shm: objects made and used by name, never listed and never run (v1 #1823).
+        plan.linux_plan.rules.push_back({"/dev/shm", plan.linux_plan.handled_fs & ~(kFsReadDir | kFsExecute), false});
         for (const std::string& rd : plan.read_dirs) {
             if (std::find(plan.write_dirs.begin(), plan.write_dirs.end(), rd) == plan.write_dirs.end()) {
                 plan.linux_plan.rules.push_back({rd, read_mask, true});

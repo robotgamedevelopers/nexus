@@ -71,21 +71,6 @@ bool probe_seccomp() {
     return r == -1 && errno == EFAULT;
 }
 
-std::string detect_resolver_dir() {
-    char buf[PATH_MAX];
-    if (::realpath("/etc/resolv.conf", buf) == nullptr) return {};
-    std::string p(buf);
-    std::size_t sl = p.rfind('/');
-    if (sl == std::string::npos || sl == 0) return {};
-    std::string dir = p.substr(0, sl);
-    for (const std::string& root : linux_system_roots()) {
-        if (dir == root || (dir.size() > root.size() && dir.compare(0, root.size(), root) == 0 && dir[root.size()] == '/')) {
-            return {};
-        }
-    }
-    return dir;
-}
-
 std::uint64_t file_mask_for_abi(int abi) {
     std::uint64_t m = (1ull << 0) | (1ull << 1) | (1ull << 2);  // execute | write_file | read_file
     if (abi >= 3) m |= (1ull << 14);                             // truncate
@@ -150,6 +135,16 @@ bool verify_fd_matches_path(int fd, const char* expected) {
 
 }  // namespace
 
+// v1's resolverFileOf (tools/sandbox/rules.go, #1823): the resolved file the resolver config at conf names, or "".
+// The plan grants that one file to read, never its directory (some distributions link /etc/resolv.conf into /run).
+std::string resolver_file_of(const std::string& conf) {
+    char buf[PATH_MAX];
+    if (::realpath(conf.c_str(), buf) == nullptr) return {};
+    std::string p(buf);
+    if (p.empty() || p == "/" || p == ".") return {};
+    return p;
+}
+
 HostCapabilities probe_host_os() {
     HostCapabilities hc;
     hc.os = TargetOS::linux_os;
@@ -163,7 +158,7 @@ HostCapabilities probe_host_os() {
     hc.landlock_abi = probe_landlock_abi();
     hc.landlock_available = hc.landlock_abi >= 1;
     hc.seccomp_available = probe_seccomp();
-    hc.resolver_dir = detect_resolver_dir();
+    hc.resolver_file = resolver_file_of("/etc/resolv.conf");
     hc.note = "Landlock ABI " + std::to_string(hc.landlock_abi) +
               (hc.seccomp_available ? "; seccomp available" : "; no seccomp");
     return hc;

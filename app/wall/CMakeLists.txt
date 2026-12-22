@@ -55,6 +55,16 @@ if(NEXUS_WALL_TESTS)
     add_test(NAME app_wall_test COMMAND wall_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/wall_test)
     set_tests_properties(app_wall_test PROPERTIES TIMEOUT 120)
 
+    add_executable(wall_linux_grants_test tests/wall_linux_grants_test.cpp)
+    target_link_libraries(wall_linux_grants_test PRIVATE nexus_app_wall)
+    target_include_directories(wall_linux_grants_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_options(wall_linux_grants_test PRIVATE ${wall_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/wall_linux_grants_test)
+    # Functional on Linux: its live half needs Landlock, /dev/shm and fork (the plan half is a unit test).
+    add_test(NAME app_wall_linux_grants COMMAND wall_linux_grants_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/wall_linux_grants_test)
+    set_tests_properties(app_wall_linux_grants PROPERTIES TIMEOUT 60 LABELS "functional")
+
     add_executable(wall_walk tests/wall_walk.cpp)
     target_link_libraries(wall_walk PRIVATE nexus_app_wall)
     target_include_directories(wall_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
