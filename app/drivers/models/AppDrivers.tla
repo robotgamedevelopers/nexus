@@ -640,8 +640,9 @@ DriverWake(s) ==
                   /\ OpenClearsSteers(s)
              ELSE /\ UNCHANGED <<turnsTotal, openTurns, turnSeq, durableLive, returnCarried, inFlightSteers>>
                   /\ UNCHANGED <<steerKept, steerKeptHist, ackAwait, steerLive>>
-    /\ UNCHANGED <<clock, crashes, driverAlive, queueLen, creditsOut, quotaZero, hasFallback, resetAt, driverDown,
-                 signInHeld, returnOwed, cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait, stopped>>
+    /\ UNCHANGED <<clock, crashes, driverAlive, queueLen, children, creditsOut, quotaZero, hasFallback, resetAt,
+                 driverDown, signInHeld, returnOwed, cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait,
+                 stopped>>
     /\ UNCHANGED <<queuedTotal, fromQueue>>
     /\ UNCHANGED <<q, nextId, openedId, tooLargeKept, noticed>>
 
