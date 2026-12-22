@@ -15,7 +15,7 @@ on:
     # Warming a runner for the Linux legs (docs/ci-tiers.md, "The large runners"): with prime and a runner name, the
     # Linux job, the very same job (build directory, configure and targets), runs on that runner alone with no time
     # limit, both compilers, so a pull request's leg there builds warm: gh workflow run v2-unified.yml --ref v2
-    # -f prime=true -f runner=vision-1. Nothing else of the workflow runs. Without them a dispatch is as before.
+    # -f prime=true -f runner=hetzner-2-1. Nothing else of the workflow runs. Without them a dispatch is as before.
     inputs:
       prime:
         description: warm the Linux legs' build directories on the runner named, with no time limit
@@ -54,7 +54,7 @@ jobs:
             cc: clang
             cxx: clang++
     name: v2-unified (${{ matrix.target }})
-    # The heavy legs ask for the 32-thread machines (hetzner-2, hetzner-3, vision: label nexus-pr-large): on amd-1
+    # The heavy legs ask for the large machines (label nexus-pr-large; docs/ci-tiers.md, "The large runners"): on amd-1
     # (8C/16T) the build took 45 s and the tests 68 s or more, and 3 of its 6 runs were cut at 2 minutes (2026-12-22).
     # A label every listed runner must carry: with no runner carrying nexus-pr-large these legs queue and never run.
     # A priming dispatch (inputs above) puts the runner's name in place of nexus-pr and nexus-pr-large, so it runs on
