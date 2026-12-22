@@ -36,4 +36,9 @@ bool paint_window_band(WindowPainter& painter, const window::WindowShell& shell,
 bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shell,
                                const core::interface::Input& input, double now_sec);
 
+// Whether the painter takes the key: a strip's own key while one of its tabs has the keyboard. A tab chosen with it is
+// selected in the shell. Any other key or text takes the keyboard from the strip and goes on to the shell.
+bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, const core::interface::Input& input,
+                           double now_sec);
+
 }  // namespace nexus::app::engine

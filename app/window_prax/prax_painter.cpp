@@ -60,8 +60,12 @@ public:
             error = "Prax gave no window";
             return false;
         }
+        call_view_ = f.call_view;
+        view_module_ = f.view_module;
+        state_ = f.state_json.empty() ? "{}" : f.state_json;
         GameFrame game;
         if (!frame_of(f, game, error)) return false;
+        layer_ = last_layer_.empty() ? "{}" : last_layer_;
         if (!window_->set_theme(game.theme, error)) return false;
         width_ = static_cast<float>(f.width_px) / scale;
         const float height = static_cast<float>(f.height_px) / scale;
@@ -84,6 +88,46 @@ public:
         return true;
     }
 
+    bool key(const engine::WindowKey& e, double time_s, engine::WindowPointerResult& result) override {
+        result = {};
+        if (!painted_ || !window_ || !window_->focused_tab()) return false;
+        using Kind = engine::WindowKey::Kind;
+        if (e.kind == Kind::Other) {
+            window_->blur();
+            return false;
+        }
+        if (e.repeated) return true;
+        PraxWindow::Key key = PraxWindow::Key::Left;
+        switch (e.kind) {
+        case Kind::Left: key = PraxWindow::Key::Left; break;
+        case Kind::Right: key = PraxWindow::Key::Right; break;
+        case Kind::Home: key = PraxWindow::Key::Home; break;
+        case Kind::End: key = PraxWindow::Key::End; break;
+        case Kind::Other: break;
+        }
+        window_->key(key);
+        std::string error;
+        if (window_->refresh(time_s, error)) result.chosen_tab = window_->chosen_tab();
+        if (!result.chosen_tab && (e.kind == Kind::Left || e.kind == Kind::Right) && call_view_) {
+            // At the strip's end the kit stops; the game says where the key goes (its tab_navigation_wrap).
+            std::string json;
+            const char* name = e.kind == Kind::Left ? "\"left\"" : "\"right\"";
+            if (call_view_(view_module_, "strip_key", "[" + state_ + "," + name + "," + layer_ + "]", json)) {
+                jl::JsonValue value;
+                std::string why;
+                if (jl::parse_json(json, value, why)) {
+                    if (const auto* object = value.as_object()) {
+                        const auto select = object->find("select");
+                        if (select != object->end() && select->second.as_string() != nullptr) {
+                            result.chosen_tab = *select->second.as_string();
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     void drop(double time_s) override {
         if (window_ && (owner_ == Owner::Painter || hovering_)) {
             window_->pointer(owner_ == Owner::Painter ? PraxWindow::Pointer::Cancel : PraxWindow::Pointer::Leave, -1.0f,
@@ -91,6 +135,7 @@ public:
             std::string error;
             (void)window_->refresh(time_s, error);
         }
+        if (window_) window_->blur();
         owner_ = Owner::None;
         hovering_ = false;
         painted_ = false;
@@ -105,6 +150,7 @@ public:
             if (!inside) {
                 owner_ = Owner::Other;
                 leave(time_s);
+                if (window_) window_->blur();   // a press elsewhere takes the keyboard from the strip
                 return false;
             }
             owner_ = Owner::Painter;
@@ -199,6 +245,10 @@ private:
     }
 
     std::unique_ptr<PraxWindow> window_;
+    engine::ViewCall call_view_;    // the last paint's: what a key at the strip's end asks the game
+    std::string view_module_;
+    std::string state_ = "{}";
+    std::string layer_ = "{}";
     std::string last_layer_;    // the last layer the game's frame resolved
     GameFrame last_;            // the last frame the game returned
     float scale_ = 0.0f;

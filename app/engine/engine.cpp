@@ -5086,7 +5086,8 @@ void UnifiedWindowEngine::route_input(const core::interface::Input& input) {
     using core::interface::InputKind;
     const double now_sec =
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (cfg_.window_painter && route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec)) {
+    if (cfg_.window_painter && (route_window_band_pointer(*cfg_.window_painter, shell_, input, now_sec) ||
+                                route_window_band_key(*cfg_.window_painter, shell_, input, now_sec))) {
         checkpoint_roster_selection();
         return;
     }

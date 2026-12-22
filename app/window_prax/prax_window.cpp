@@ -492,6 +492,7 @@ struct PraxWindow::Impl {
         std::string text;
     };
     std::vector<Keyed> keyed;                   // the last round's keyed nodes
+    std::vector<std::pair<PrLayoutNode, std::string>> tab_nodes;  // the last round's tabs, with the game's ids
 
     ~Impl() {
         for (auto& [key, tabs] : strips) prKitTabsDestroy(tabs);
@@ -689,6 +690,7 @@ struct PraxWindow::Impl {
             }
             prKitPlace(kit, tab, tab_place);
             remember("tab:" + spec.id, tab);
+            tab_nodes.emplace_back(tab, spec.id);
             if (spec.label) label(tab, *spec.label, "tab:" + spec.id + ":label");
             if (spec.pip) {
                 const auto& pip = *spec.pip;
@@ -753,6 +755,7 @@ struct PraxWindow::Impl {
 
     void build() {
         keyed.clear();
+        tab_nodes.clear();
         declared.clear();
         declare(kPrLayoutNodeNone, view);
     }
@@ -987,6 +990,37 @@ void PraxWindow::pointer(Pointer kind, float x, float y) {
     e.pointer.type = PrAppPointerType_Mouse;
     e.pointer.clicks = kind == Pointer::Down ? 1u : 0u;
     prUiPushEvent(w.ui, kPrUiViewportMain, &e);
+}
+
+void PraxWindow::key(Key k) {
+    Impl& w = *impl_;
+    if (w.ui == nullptr) return;
+    PrAppEvent e{};
+    switch (k) {
+    case Key::Left: e.keyboard.key = PrAppKey_Left; break;
+    case Key::Right: e.keyboard.key = PrAppKey_Right; break;
+    case Key::Home: e.keyboard.key = PrAppKey_Home; break;
+    case Key::End: e.keyboard.key = PrAppKey_End; break;
+    }
+    e.kind = PrAppEventKind_KeyDown;
+    prUiPushEvent(w.ui, kPrUiViewportMain, &e);
+    e.kind = PrAppEventKind_KeyUp;
+    prUiPushEvent(w.ui, kPrUiViewportMain, &e);
+}
+
+std::optional<std::string> PraxWindow::focused_tab() const {
+    const Impl& w = *impl_;
+    if (w.ui == nullptr) return std::nullopt;
+    const PrLayoutNode focus = prUiFocus(w.ui);
+    for (const auto& [node, id] : w.tab_nodes) {
+        if (node == focus) return id;
+    }
+    return std::nullopt;
+}
+
+void PraxWindow::blur() {
+    Impl& w = *impl_;
+    if (w.ui != nullptr && focused_tab()) prUiSetFocus(w.ui, kPrLayoutNodeNone);
 }
 
 std::optional<std::string> PraxWindow::chosen_tab() const { return impl_->chosen; }

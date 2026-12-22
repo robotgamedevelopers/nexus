@@ -70,6 +70,15 @@ public:
     enum class Pointer : std::uint8_t { Move, Down, Up, Cancel, Leave };
     void pointer(Pointer kind, float x, float y);
 
+    // A key pressed and released, for the kit to take on the next frame: it moves between a strip's tabs while one of
+    // them has the keyboard (prKitTabStrip: Left and Right, Home and End).
+    enum class Key : std::uint8_t { Left, Right, Home, End };
+    void key(Key k);
+
+    // The game's id of the tab that has the keyboard (a click focused it), if one does; blur() takes it away.
+    std::optional<std::string> focused_tab() const;
+    void blur();
+
     // The last tree's frame again, at `time_s`, so the kit takes the events pushed since.
     bool refresh(double time_s, std::string& error);
 

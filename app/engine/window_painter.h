@@ -51,6 +51,14 @@ struct WindowPointerResult {
     std::optional<std::pair<std::string, std::size_t>> moved_tab;
 };
 
+// A key pressed while the window has the keyboard: one of the keys a strip's tabs move with, unmodified, or any other
+// key or text (Other), which goes to the hand-drawn window and takes the keyboard from the strip.
+struct WindowKey {
+    enum class Kind : std::uint8_t { Left, Right, Home, End, Other };
+    Kind kind = Kind::Other;
+    bool repeated = false;
+};
+
 class WindowPainter {
 public:
     virtual ~WindowPainter() = default;
@@ -67,6 +75,12 @@ public:
     // press wherever they go; a move over its band with no press held anywhere (its hover). A press that began outside
     // the band is never the painter's, nor are its moves and release.
     virtual bool pointer(const WindowPointer& event, double time_s, WindowPointerResult& result) = 0;
+
+    // Whether the painter takes this key: a strip's own key while one of its tabs has the keyboard (a click gave it).
+    // A held key's repeats are taken and do nothing (v1: a tab changes on the press only). Left on the first tab and
+    // Right on the last step round as the game says (window.star strip_key). Any other key takes the keyboard from the
+    // strip and is not taken.
+    virtual bool key(const WindowKey& event, double time_s, WindowPointerResult& result) = 0;
 };
 
 }  // namespace nexus::app::engine

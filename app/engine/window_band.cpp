@@ -127,4 +127,36 @@ bool route_window_band_pointer(WindowPainter& painter, window::WindowShell& shel
     return true;
 }
 
+bool route_window_band_key(WindowPainter& painter, window::WindowShell& shell, const core::interface::Input& input,
+                           double now_sec) {
+    using core::interface::InputKind;
+    if (input.kind != InputKind::key_down && input.kind != InputKind::text) return false;
+    WindowKey key;
+    key.repeated = input.repeated;
+    // The keys a strip's tabs move with, unmodified (caps lock aside): X11 keysyms on Linux, AppKit's function-key
+    // characters on macOS. Platform translation, not a choice: which key does what is the kit's (prKitTabStrip).
+    const std::uint32_t modifiers = input.modifiers & ~core::interface::mod::caps_lock;
+    if (input.kind == InputKind::key_down && modifiers == 0 && !input.composing) {
+        switch (input.key_sym) {
+        case 0xFF51u:
+        case 0xF702u: key.kind = WindowKey::Kind::Left; break;
+        case 0xFF53u:
+        case 0xF703u: key.kind = WindowKey::Kind::Right; break;
+        case 0xFF50u:
+        case 0xF729u: key.kind = WindowKey::Kind::Home; break;
+        case 0xFF57u:
+        case 0xF72Bu: key.kind = WindowKey::Kind::End; break;
+        default: break;
+        }
+    }
+    WindowPointerResult result;
+    if (!painter.key(key, now_sec, result)) return false;
+    if (result.chosen_tab) {
+        std::uint64_t id = 0;
+        const auto* end = result.chosen_tab->data() + result.chosen_tab->size();
+        if (std::from_chars(result.chosen_tab->data(), end, id).ptr == end && id != 0) (void)shell.select_tab(id, now_sec);
+    }
+    return true;
+}
+
 }  // namespace nexus::app::engine
