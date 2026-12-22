@@ -416,7 +416,7 @@ void check_run_tick_goes_on_after_refusals(const std::string& dir, FixedClock& c
     CHECK(messages_with_subject(eng, "STREAM DONE") == 0u);
     const std::string t6 = tick("1000000003000");
     CHECK(t6.rfind("{\"ok\":true", 0) == 0);
-    CHECK(t6.find(R"({"stream":"s2","outcome":"STREAM DONE"})") != std::string::npos);
+    CHECK(t6.find(R"({"outcome":"STREAM DONE","stream":"s2"})") != std::string::npos);
     CHECK(sprint_record(eng, "sprint/stream/s2").find("\"done_emitted\":true") != std::string::npos);
     CHECK(messages_with_subject(eng, "STREAM DONE") == 1u);
     // Sent once: a later tick does not send it again.
