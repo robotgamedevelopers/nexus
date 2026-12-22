@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <set>
 #include <string>
@@ -32,6 +33,10 @@ inline constexpr std::string_view kInvalidParamsMessage = "Invalid params";
 // The JSON-RPC id prefix of the approval/decide commands nexus sends Muse (v1 driver.py DECIDE): their answers are
 // not a turn's and never end one.
 inline constexpr std::string_view kDecideIdPrefix = "nexus-decide-";
+// The JSON-RPC id prefix of the approval/listPending reads nexus sends Muse (v1 driver.py PENDING).
+inline constexpr std::string_view kPendingIdPrefix = "nexus-pending-";
+
+class MuseApprovals;
 
 // What answering a line produced: lines owed to the harness's stdin, in order, and lines for the server's log.
 struct Answer {
@@ -46,8 +51,8 @@ struct Context {
     const std::set<std::string>* served = nullptr; // the tools nexus serves that session, by bare name
     bool claude_bypass = false;                   // Claude runs with its permission bypass (behind the wall)
     std::size_t max_reply_bytes = 0;              // the longest line the harness's stdin takes (0: no check)
-    std::uint64_t now_ms = 0;                     // for Muse's commandId (UUIDv7 time field)
-    std::uint64_t* decisions = nullptr;           // the adapter's count of approval/decide commands sent
+    std::uint64_t now_ms = 0;                     // the injected clock: Muse's commandId and its approval sweep
+    MuseApprovals* muse = nullptr;                // the session's Muse approvals (decided once each), if any
 };
 
 // v1.0.80 project_tools.permission: the outcome a session/request_permission gets. allow_once only for a tool
@@ -78,9 +83,73 @@ std::string muse_command_id(std::uint64_t now_ms, std::uint64_t n);
 // out, and true. False, out untouched, for any other line (a notification or an answer), which the adapter reads on.
 bool answer_jsonrpc_request(const JsonValue& doc, const Context& ctx, Answer& out);
 
-// The answer to one of nexus's own approval/decide commands to Muse: true, and a log line if Muse refused it. Such an
-// answer is never a turn's (v1 keeps it out of the turn and only says a refusal).
-bool take_decide_answer(const JsonValue& doc, Answer& out);
+// Muse's approvals, as v1.0.80 driver.py decides them (Rpc.decide, Rpc.sweep, Rpc.read; lines 136-150, 286-445).
+// Muse 1.4.25 leaves some approvals unasked: under a burst of concurrent tool calls the last approval/request of the
+// burst never reaches the client, though the approval opened, and its tool call waits on a decision for good (Aurora,
+// 2026-12-18, #2092). So an approval is decided from whichever of approval/request, the approval/requested view event
+// or the approval/listPending sweep tells of it first, each current requirement once (decided); a decide Muse refuses
+// is forgotten so the next sweep decides it again; approval/resolved forgets it. The sweep is sent after kQuietMs of
+// no line from Muse, and at least every kSweepMs while it is busy, by the injected clock (tick). Both ledgers keep at
+// most `capacity` entries, the oldest dropped first (v1 MAX_DECIDED). models/MuseApprovals.tla is its model, bound
+// to this code by tests/muse_approvals_walk.cpp.
+class MuseApprovals {
+public:
+    static constexpr std::size_t kMaxDecided = 4096;
+    static constexpr std::uint64_t kQuietMs = 20000;
+    static constexpr std::uint64_t kSweepMs = 120000;
+
+    // Faults the trace walk injects, each of which the model must reject; never set outside it.
+    struct Faults {
+        bool no_dedupe = false;   // decide again what is already decided
+        bool no_forget = false;   // keep a decide Muse refused, so it is never decided again
+        bool evict_late = false;  // drop the oldest only past the capacity, not at it
+        bool no_sweep = false;    // never read the pending approvals
+    };
+    struct Decided {
+        std::string approval;
+        std::string requirement;  // currentRequirementId as canonical JSON
+    };
+    struct Deciding {
+        std::string id;  // the decide's JSON-RPC id
+        std::string approval;
+        std::string tool;
+    };
+
+    explicit MuseApprovals(std::size_t capacity = kMaxDecided, Faults faults = {})
+        : capacity_(capacity == 0 ? 1 : capacity), faults_(faults) {}
+
+    // Whether this session reads its pending approvals itself: a Muse session nexus serves tools to.
+    static bool sweeping(const Context& ctx);
+    // Decides one approval (an approval/request's, approval/requested's or a listPending row's params) into out: the
+    // approval/decide line, or nothing when it has no choice or its requirement is already decided.
+    void decide(const JsonValue& params, std::string_view source, const Context& ctx, Answer& out);
+    // A line from Muse. True for an answer to nexus's own decide or sweep (taken: no event of the turn); false for
+    // anything else, approval/requested and approval/resolved included (acted on, then read on as events).
+    bool on_line(const JsonValue& doc, const Context& ctx, Answer& out);
+    // The clock: the sweep, when it is due.
+    void tick(const Context& ctx, Answer& out);
+
+    const std::deque<Decided>& decided() const { return decided_; }
+    const std::deque<Deciding>& deciding() const { return deciding_; }
+    std::uint64_t decisions() const { return decisions_; }
+    std::uint64_t sweeps() const { return sweeps_; }
+    std::optional<std::uint64_t> last_sweep_ms() const { return last_sweep_ms_; }
+    std::optional<std::uint64_t> last_line_ms() const { return last_line_ms_; }
+    std::size_t capacity() const { return capacity_; }
+
+private:
+    void sweep(const Context& ctx, Answer& out);
+    void forget(std::string_view approval);
+
+    std::size_t capacity_;
+    Faults faults_;
+    std::deque<Decided> decided_;
+    std::deque<Deciding> deciding_;
+    std::uint64_t decisions_ = 0;
+    std::uint64_t sweeps_ = 0;
+    std::optional<std::uint64_t> last_sweep_ms_;
+    std::optional<std::uint64_t> last_line_ms_;
+};
 
 // A Claude stream-json control_request (the CLI asks and waits for a control_response with its request_id): answered
 // into out, and true. can_use_tool is allowed with its input when Claude runs with its permission bypass (v1.0.80

@@ -2189,7 +2189,7 @@ void HarnessAdapter::emit_codex_image(const JsonValue& item, std::uint64_t activ
     events_out.push_back(proto::TextEnd{active_turn});
 }
 
-bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t now_ms) {
+agent_requests::Context HarnessAdapter::agent_request_context(std::uint64_t now_ms) {
     agent_requests::Context ctx;
     ctx.harness = harness_;
     ctx.session = vendor_sid_;
@@ -2197,7 +2197,17 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
     ctx.claude_bypass = claude_permission_bypass_;
     ctx.max_reply_bytes = max_write_line_bytes(harness_);
     ctx.now_ms = now_ms;
-    ctx.decisions = &muse_decisions_;
+    ctx.muse = &muse_approvals_;
+    return ctx;
+}
+
+void HarnessAdapter::keep_agent_answer(agent_requests::Answer& ans) {
+    for (auto& r : ans.replies) agent_replies_.push_back(std::move(r));
+    for (auto& l : ans.log) agent_request_log_.push_back(std::move(l));
+}
+
+bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t now_ms) {
+    const agent_requests::Context ctx = agent_request_context(now_ms);
     agent_requests::Answer ans;
     bool taken = false;
     switch (harness_) {
@@ -2205,8 +2215,7 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
             taken = agent_requests::answer_claude_control_request(doc, ctx, ans);
             break;
         case Harness::Muse:
-            taken = agent_requests::take_decide_answer(doc, ans) ||
-                    agent_requests::answer_jsonrpc_request(doc, ctx, ans);
+            taken = muse_approvals_.on_line(doc, ctx, ans) || agent_requests::answer_jsonrpc_request(doc, ctx, ans);
             break;
         case Harness::Codex:
         case Harness::Grok:
@@ -2216,9 +2225,16 @@ bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t no
         case Harness::Mock:
             break;
     }
-    for (auto& r : ans.replies) agent_replies_.push_back(std::move(r));
-    for (auto& l : ans.log) agent_request_log_.push_back(std::move(l));
+    keep_agent_answer(ans);
     return taken;
+}
+
+void HarnessAdapter::tick_agent_requests(std::uint64_t now_ms) {
+    if (harness_ != Harness::Muse) return;
+    const agent_requests::Context ctx = agent_request_context(now_ms);
+    agent_requests::Answer ans;
+    muse_approvals_.tick(ctx, ans);
+    keep_agent_answer(ans);
 }
 
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,

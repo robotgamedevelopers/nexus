@@ -2,6 +2,8 @@
 
 #include "adapters.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <utility>
 
@@ -70,13 +72,39 @@ std::string refusal_words(const JsonValue& err) {
     return out.size() > 300 ? out.substr(0, 300) : out;
 }
 
-void push_reply(const Context& ctx, Answer& out, std::string line, const JsonValue& id) {
-    // An answer over what the harness's stdin takes would be cut by the session manager and never arrive: refuse that
-    // one request instead, so it is still answered.
-    if (ctx.max_reply_bytes && line.size() > ctx.max_reply_bytes) {
-        line = jsonrpc_error_line(id, kInvalidParamsCode, kInvalidParamsMessage);
+// Every line nexus owes the harness passes here: one over what the harness's stdin takes would be cut by the session
+// manager and never arrive. It is replaced by the fallback (a refusal of that one request) when that fits, and when
+// even that does not (an id too long to echo), only the server's log says so: nothing can answer it.
+void push_line(const Context& ctx, Answer& out, std::string line, std::string fallback, std::string_view what) {
+    const std::size_t max = ctx.max_reply_bytes;
+    if (!max || line.size() <= max) {
+        out.replies.push_back(std::move(line));
+    } else if (!fallback.empty() && fallback.size() <= max) {
+        out.replies.push_back(std::move(fallback));
+    } else {
+        out.log.push_back("nexus-driver: " + std::string(harness_name(ctx.harness)) + ": " + std::string(what) +
+                          " is " + std::to_string(line.size()) + " bytes, over the " + std::to_string(max) +
+                          " its stdin takes, so it is not sent");
     }
-    out.replies.push_back(std::move(line));
+}
+
+void push_rpc(const Context& ctx, Answer& out, std::string line, const JsonValue& id, std::string_view what) {
+    std::string refusal = jsonrpc_error_line(id, kInvalidParamsCode, kInvalidParamsMessage);
+    if (refusal == line) refusal.clear();
+    push_line(ctx, out, std::move(line), std::move(refusal), what);
+}
+
+// v1 driver.py refused(): the harness's own words for a refusal of one of nexus's calls.
+std::string refused(std::string_view method, const JsonValue& err) {
+    const std::string words = refusal_words(err);
+    return "The harness refused " + std::string(method) + (words.empty() ? std::string(".") : ": " + words);
+}
+
+std::size_t find_decided(const std::deque<MuseApprovals::Decided>& d, std::string_view approval) {
+    for (std::size_t i = 0; i < d.size(); ++i) {
+        if (d[i].approval == approval) return i;
+    }
+    return d.size();
 }
 
 } // namespace
@@ -246,57 +274,172 @@ bool answer_jsonrpc_request(const JsonValue& doc, const Context& ctx, Answer& ou
 
     if (m && *m == "session/request_permission") {
         if (!params || !params->is_object()) {
-            push_reply(ctx, out, jsonrpc_error_line(*id, kInvalidParamsCode, kInvalidParamsMessage), *id);
+            push_rpc(ctx, out, jsonrpc_error_line(*id, kInvalidParamsCode, kInvalidParamsMessage), *id,
+                     "the refusal of a malformed session/request_permission");
             return true;
         }
         JsonValue outcome = acp_permission_outcome(*params, ctx.session, served);
         if (auto said = format_grok_permission_refusal(*params, outcome)) out.log.push_back(std::move(*said));
         JsonValue::Object result;
         result["outcome"] = std::move(outcome);
-        push_reply(ctx, out, jsonrpc_result_line(*id, JsonValue(std::move(result))), *id);
+        push_rpc(ctx, out, jsonrpc_result_line(*id, JsonValue(std::move(result))), *id,
+                 "the answer to session/request_permission");
         return true;
     }
     if (m && *m == "approval/request" && params && params->is_object()) {
         // Muse asks, takes a receipt, and waits for approval/decide naming one of its own choices.
-        push_reply(ctx, out, jsonrpc_result_line(*id, JsonValue::object()), *id);
-        const JsonValue* approval = params->get("approvalId");
-        if (!approval || !approval->is_string()) return true;
-        const auto choice = muse_choice(*params, ctx.session, served);
-        if (!choice) return true;
-        const std::uint64_t n = ctx.decisions ? ++*ctx.decisions : 1;
-        JsonValue::Object p;
-        p["sessionId"] = params->get("sessionId") ? *params->get("sessionId") : JsonValue(nullptr);
-        p["approvalId"] = *approval;
-        p["choiceId"] = *choice;
-        p["commandId"] = muse_command_id(ctx.now_ms, n);
-        p["requirementId"] =
-            params->get("currentRequirementId") ? *params->get("currentRequirementId") : JsonValue(nullptr);
-        JsonValue::Object decide;
-        decide["jsonrpc"] = "2.0";
-        decide["id"] = std::string(kDecideIdPrefix) + std::to_string(n);
-        decide["method"] = "approval/decide";
-        decide["params"] = JsonValue(std::move(p));
-        out.replies.push_back(JsonValue(std::move(decide)).dump());
+        push_rpc(ctx, out, jsonrpc_result_line(*id, JsonValue::object()), *id, "the receipt of approval/request");
+        if (ctx.muse) ctx.muse->decide(*params, "approval/request", ctx, out);
         return true;
     }
-    push_reply(ctx, out, jsonrpc_error_line(*id, kNoCapabilityCode, kNoCapabilityMessage), *id);
+    push_rpc(ctx, out, jsonrpc_error_line(*id, kNoCapabilityCode, kNoCapabilityMessage), *id,
+             "the refusal of an unknown request");
     out.log.push_back("nexus-driver: " + std::string(harness_name(ctx.harness)) + " asked " +
                       (m ? "for " + proto::sanitize_child_label(*m) : std::string("with a method that is no string")) +
                       ", which nexus does not serve: refused (" + std::to_string(kNoCapabilityCode) + ")");
     return true;
 }
 
-bool take_decide_answer(const JsonValue& doc, Answer& out) {
-    if (doc.get("method")) return false;
-    const JsonValue* id = doc.get("id");
-    const std::string* s = id ? id->as_string() : nullptr;
-    if (!s || s->compare(0, kDecideIdPrefix.size(), kDecideIdPrefix) != 0) return false;
-    if (const JsonValue* err = doc.get("error")) {
-        const std::string words = refusal_words(*err);
-        out.log.push_back("muse: the harness refused approval/decide " + proto::sanitize_child_label(*s) +
-                          (words.empty() ? std::string(".") : ": " + words));
+bool MuseApprovals::sweeping(const Context& ctx) {
+    return ctx.harness == Harness::Muse && !ctx.session.empty() && ctx.served && !ctx.served->empty();
+}
+
+void MuseApprovals::forget(std::string_view approval) {
+    const std::size_t at = find_decided(decided_, approval);
+    if (at < decided_.size()) decided_.erase(decided_.begin() + static_cast<std::ptrdiff_t>(at));
+}
+
+void MuseApprovals::decide(const JsonValue& params, std::string_view source, const Context& ctx, Answer& out) {
+    const JsonValue* approval_v = params.get("approvalId");
+    const std::string* approval = approval_v ? approval_v->as_string() : nullptr;
+    if (!approval) return;
+    const JsonValue* requirement_v = params.get("currentRequirementId");
+    const JsonValue requirement = requirement_v ? *requirement_v : JsonValue(nullptr);
+    const std::string key = requirement.dump();  // objects keep their keys sorted: v1's json.dumps(sort_keys=True)
+    const std::size_t had = find_decided(decided_, *approval);
+    if (!faults_.no_dedupe && had < decided_.size() && decided_[had].requirement == key) return;
+    static const std::set<std::string> kNone;
+    const auto choice = muse_choice(params, ctx.session, ctx.served ? *ctx.served : kNone);
+    if (!choice) return;
+    const std::uint64_t n = decisions_ + 1;
+    const std::string ident = std::string(kDecideIdPrefix) + std::to_string(n);
+    const JsonValue* tool_v = params.get("toolName");
+    const std::string tool = (tool_v && tool_v->is_string()) ? *tool_v->as_string() : "?";
+    JsonValue::Object p;
+    p["sessionId"] = params.get("sessionId") ? *params.get("sessionId") : JsonValue(nullptr);
+    p["approvalId"] = *approval;
+    p["choiceId"] = *choice;
+    p["commandId"] = muse_command_id(ctx.now_ms, n);
+    p["requirementId"] = requirement;
+    JsonValue::Object o;
+    o["jsonrpc"] = "2.0";
+    o["id"] = ident;
+    o["method"] = "approval/decide";
+    o["params"] = JsonValue(std::move(p));
+    std::string line = JsonValue(std::move(o)).dump();
+    // A decide too long to send is said and not recorded, so nothing claims it was decided.
+    if (ctx.max_reply_bytes && line.size() > ctx.max_reply_bytes) {
+        push_line(ctx, out, std::move(line), {}, "the approval/decide for approval " +
+                                                     proto::sanitize_child_label(*approval));
+        return;
     }
-    return true;
+    // v1: the oldest go first while the ledger is at its capacity, then the approval's requirement is set (in its
+    // place when it is there still, else at the end).
+    while (faults_.evict_late ? decided_.size() > capacity_ : decided_.size() >= capacity_) decided_.pop_front();
+    const std::size_t at = find_decided(decided_, *approval);
+    if (at < decided_.size()) {
+        decided_[at].requirement = key;
+    } else {
+        decided_.push_back(Decided{*approval, key});
+    }
+    decisions_ = n;
+    while (faults_.evict_late ? deciding_.size() > capacity_ : deciding_.size() >= capacity_) deciding_.pop_front();
+    deciding_.push_back(Deciding{ident, *approval, tool});
+    if (source != "approval/request") {
+        out.log.push_back("muse: approval " + proto::sanitize_child_label(*approval) + " for " +
+                          proto::sanitize_child_label(tool) +
+                          " came with no approval/request from the harness; decided " + *choice + " from " +
+                          std::string(source));
+    }
+    out.replies.push_back(std::move(line));
+}
+
+void MuseApprovals::sweep(const Context& ctx, Answer& out) {
+    if (faults_.no_sweep) return;
+    JsonValue::Object p;
+    p["sessionId"] = std::string(ctx.session);
+    JsonValue::Object o;
+    o["jsonrpc"] = "2.0";
+    o["id"] = std::string(kPendingIdPrefix) + std::to_string(sweeps_ + 1);
+    o["method"] = "approval/listPending";
+    o["params"] = JsonValue(std::move(p));
+    std::string line = JsonValue(std::move(o)).dump();
+    ++sweeps_;
+    last_sweep_ms_ = ctx.now_ms;
+    push_line(ctx, out, std::move(line), {}, "the approval/listPending read");
+}
+
+void MuseApprovals::tick(const Context& ctx, Answer& out) {
+    if (!sweeping(ctx)) return;
+    // v1 Rpc.readline: the first read starts the clock; then the sweep is due after kQuietMs with no line since the
+    // later of the last line and the last sweep, and after kSweepMs since the last sweep however busy Muse is.
+    if (!last_sweep_ms_) {
+        last_sweep_ms_ = ctx.now_ms;
+        return;
+    }
+    const auto since = [&](std::uint64_t t) { return ctx.now_ms > t ? ctx.now_ms - t : 0; };
+    const std::uint64_t quiet_from = std::max(*last_sweep_ms_, last_line_ms_.value_or(0));
+    if (since(*last_sweep_ms_) >= kSweepMs || since(quiet_from) >= kQuietMs) sweep(ctx, out);
+}
+
+bool MuseApprovals::on_line(const JsonValue& doc, const Context& ctx, Answer& out) {
+    last_line_ms_ = ctx.now_ms;
+    if (sweeping(ctx) && !last_sweep_ms_) last_sweep_ms_ = ctx.now_ms;
+    const JsonValue* method = doc.get("method");
+    const JsonValue* id = doc.get("id");
+    const std::string* sid = id ? id->as_string() : nullptr;
+    if (!method && sid && sid->compare(0, kDecideIdPrefix.size(), kDecideIdPrefix) == 0) {
+        // The answer to one of nexus's decides: the outcome comes as events. A refusal leaves the approval pending:
+        // it is said, and forgotten so the next sweep decides it again.
+        std::string approval = "None", tool = "?";
+        bool known = false;
+        for (auto it = deciding_.begin(); it != deciding_.end(); ++it) {
+            if (it->id != *sid) continue;
+            approval = it->approval;
+            tool = it->tool;
+            known = true;
+            deciding_.erase(it);
+            break;
+        }
+        if (const JsonValue* err = doc.get("error")) {
+            if (known && !faults_.no_forget) forget(approval);
+            out.log.push_back("muse: the harness refused approval/decide for approval " +
+                              proto::sanitize_child_label(approval) + " (" + proto::sanitize_child_label(tool) +
+                              "): " + refused("approval/decide", *err));
+        }
+        return true;
+    }
+    if (!method && sid && sid->compare(0, kPendingIdPrefix.size(), kPendingIdPrefix) == 0) {
+        // The answer to a sweep: each pending approval not yet decided is decided now.
+        if (const JsonValue* err = doc.get("error")) out.log.push_back("muse: " + refused("approval/listPending", *err));
+        const JsonValue* result = doc.get("result");
+        const JsonValue* rows = (result && result->is_object()) ? result->get("approvals") : nullptr;
+        if (rows && rows->is_array()) {
+            for (const JsonValue& row : *rows->as_array()) {
+                if (row.is_object()) decide(row, "approval/listPending", ctx, out);
+            }
+        }
+        return true;
+    }
+    const JsonValue* params = doc.get("params");
+    if (str_eq(method, "approval/requested") && !id && params && params->is_object()) {
+        // The view event of an approval that opened, with the request's own params: decided here when its
+        // approval/request never came; then read on like any event.
+        decide(*params, "approval/requested", ctx, out);
+    } else if (str_eq(method, "approval/resolved") && !id && params && params->is_object()) {
+        if (const JsonValue* a = params->get("approvalId"); a && a->is_string()) forget(*a->as_string());
+    }
+    return false;
 }
 
 bool answer_claude_control_request(const JsonValue& doc, const Context& ctx, Answer& out) {
@@ -314,7 +457,8 @@ bool answer_claude_control_request(const JsonValue& doc, const Context& ctx, Ans
     if (subtype && *subtype == "can_use_tool") {
         const JsonValue* input = req->get("input");
         if (!input || !input->is_object()) {
-            out.replies.push_back(claude_error_line(*request_id, "can_use_tool without an input object"));
+            push_line(ctx, out, claude_error_line(*request_id, "can_use_tool without an input object"), {},
+                      "the refusal of a malformed can_use_tool");
             return true;
         }
         JsonValue::Object r;
@@ -326,16 +470,15 @@ bool answer_claude_control_request(const JsonValue& doc, const Context& ctx, Ans
             r["message"] = "nexus allows no tool call that asks: this session runs without the permission bypass.";
         }
         if (const JsonValue* tu = req->get("tool_use_id"); tu && tu->is_string()) r["toolUseID"] = *tu;
-        std::string line = claude_success_line(*request_id, JsonValue(std::move(r)));
-        if (ctx.max_reply_bytes && line.size() > ctx.max_reply_bytes) {
-            line = claude_error_line(*request_id, "can_use_tool input too large to allow");
-        }
-        out.replies.push_back(std::move(line));
+        push_line(ctx, out, claude_success_line(*request_id, JsonValue(std::move(r))),
+                  claude_error_line(*request_id, "can_use_tool input too large to allow"), "the answer to can_use_tool");
         return true;
     }
     const std::string what = subtype ? proto::sanitize_child_label(*subtype) : std::string();
-    out.replies.push_back(claude_error_line(
-        *request_id, subtype ? "Unsupported control request subtype: " + what : "Malformed control request"));
+    push_line(ctx, out,
+              claude_error_line(*request_id,
+                                subtype ? "Unsupported control request subtype: " + what : "Malformed control request"),
+              {}, "the refusal of a control request");
     out.log.push_back("nexus-driver: claude asked " + (subtype ? "for " + what : std::string("a malformed request")) +
                       ", which nexus does not serve: refused");
     return true;

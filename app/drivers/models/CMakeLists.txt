@@ -82,3 +82,20 @@ foreach(fault no-persist clear-reason no-sweep malformed cancel-unstarted)
                     invariant PROPERTY TraceMatches
                     WALK app_drivers_grok_batch_walk DATA GrokChildBatchTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
+
+# Muse approvals left unasked (app/drivers/agent_requests.h MuseApprovals; v1.0.80 #2092; swap row 2.4 part 2).
+app_drivers_tlc(app_drivers_tlc_muse_approvals MuseApprovals MuseApprovals.cfg pass)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_sweep MuseApprovals witnesses/WMuseApprovalsNoSweep.cfg invariant PROPERTY BoundedWait)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_forget MuseApprovals witnesses/WMuseApprovalsNoForget.cfg invariant PROPERTY BoundedWait)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_no_dedupe MuseApprovals witnesses/WMuseApprovalsNoDedupe.cfg invariant PROPERTY NoRepeat)
+app_drivers_tlc(app_drivers_tlc_muse_approvals_evict_late MuseApprovals witnesses/WMuseApprovalsEvictLate.cfg invariant PROPERTY CapRespected)
+foreach(seed 1 2 3)
+    app_drivers_tlc(app_drivers_tlc_muse_approvals_trace_${seed} MuseApprovalsTrace MuseApprovalsTrace.cfg pass
+                    WALK app_drivers_muse_approvals_walk DATA MuseApprovalsTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Faulty C++ walks: the model as shipped must reject each.
+foreach(fault no-dedupe no-forget evict-late no-sweep)
+    app_drivers_tlc(app_drivers_tlc_muse_approvals_trace_faulty_${fault} MuseApprovalsTrace MuseApprovalsTrace.cfg
+                    invariant PROPERTY TraceMatches
+                    WALK app_drivers_muse_approvals_walk DATA MuseApprovalsTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()

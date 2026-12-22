@@ -12,6 +12,11 @@ add_executable(app_drivers_walk drivers_walk.cpp)
 target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers_mock_on)
 target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
 
+# The Muse approvals' trace walk (models/MuseApprovalsTrace.tla).
+add_executable(app_drivers_muse_approvals_walk muse_approvals_walk.cpp)
+target_link_libraries(app_drivers_muse_approvals_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_muse_approvals_walk PRIVATE ${app_drivers_test_warnings})
+
 # The Grok child batch's trace walk (models/GrokChildBatchTrace.tla).
 add_executable(app_drivers_grok_batch_walk grok_batch_walk.cpp)
 target_link_libraries(app_drivers_grok_batch_walk PRIVATE nexus_app_drivers)
@@ -80,6 +85,13 @@ if(APP_DRIVERS_TESTS)
     target_compile_options(app_drivers_agent_requests_test PRIVATE ${app_drivers_test_warnings})
     add_test(NAME app_drivers_agent_requests COMMAND app_drivers_agent_requests_test)
     set_tests_properties(app_drivers_agent_requests PROPERTIES LABELS unit TIMEOUT 60)
+
+    # Muse approvals left unasked (row 2.4 part 2): decided once from whichever way Muse tells of them, and swept.
+    add_executable(app_drivers_muse_approvals_test muse_approvals_test.cpp)
+    target_link_libraries(app_drivers_muse_approvals_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_muse_approvals_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_muse_approvals COMMAND app_drivers_muse_approvals_test)
+    set_tests_properties(app_drivers_muse_approvals PROPERTIES LABELS unit TIMEOUT 60)
 
     # Renewing a Claude sign-in, part one (claude_renewal.cpp): the CLI's OAuth settings read as v1 #2140 reads them
     # (Claude Code 2.1.353), when a renewal is due, the endpoint's answer classified, and the harness update's check.

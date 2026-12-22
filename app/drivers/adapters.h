@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../store/store.h"
+#include "agent_requests.h"
 #include "json.h"
 #include "meter.h"
 #include "protocol.h"
@@ -124,6 +125,11 @@ public:
     bool has_agent_replies() const { return !agent_replies_.empty() || !agent_request_log_.empty(); }
     std::vector<std::string> take_agent_replies() { return std::exchange(agent_replies_, {}); }
     std::vector<std::string> take_agent_request_log() { return std::exchange(agent_request_log_, {}); }
+    // The clock, each poll: Muse's approval sweep when it is due (agent_requests::MuseApprovals::tick).
+    void tick_agent_requests(std::uint64_t now_ms);
+    const agent_requests::MuseApprovals& muse_approvals() const { return muse_approvals_; }
+    // For the trace walk only: a ledger of another capacity, or with a fault in it.
+    void set_muse_approvals(agent_requests::MuseApprovals m) { muse_approvals_ = std::move(m); }
 
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
     // What begin_turn_context changes, so a turn that fails to open can be rolled back (defined below the class).
@@ -205,6 +211,8 @@ private:
 
     // A request the harness waits on, or an answer to nexus's own approval/decide: answered or taken, and true.
     bool answer_agent_request(const JsonValue& doc, std::uint64_t now_ms);
+    agent_requests::Context agent_request_context(std::uint64_t now_ms);
+    void keep_agent_answer(agent_requests::Answer& ans);
     proto::ChildAgents make_child_agents_msg(bool wake_required = false) const;
     void record_child_start(const std::string& id, std::string_view label,
                             std::string_view model = {}, std::string_view effort = {});
@@ -308,7 +316,7 @@ private:
     // Requests from the harness (swap row 2.4).
     std::set<std::string> served_tools_;
     bool claude_permission_bypass_ = false;
-    std::uint64_t muse_decisions_ = 0;
+    agent_requests::MuseApprovals muse_approvals_;
     std::vector<std::string> agent_replies_;
     std::vector<std::string> agent_request_log_;
 };

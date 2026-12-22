@@ -860,6 +860,11 @@ Status DriverSessionManager::recover_from_store(
         rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         configure_adapter_context(rt);
+        // A driver taken over live was started by start_driver under the launch decision it is kept for: as admin,
+        // or (any other seat) walled by the engine, which a Claude launch is refused without. Either way a Claude
+        // driver has its permission bypass, so its can_use_tool is answered as start_driver's would be (row 2.4).
+        // A continuation installed below brings the old adapter, with the same answer in it.
+        if (rt.proc) rt.adapter->set_claude_permission_bypass(rt.snap.config.harness == Harness::Claude);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
     if (live_handovers) {
@@ -2552,6 +2557,13 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     const ProcessExit ex = rt.proc->poll_exit();
     if ((eof || ex.exited) && !rt.closing_since_ms) rt.closing_since_ms = now_ms;
 
+    // The answers to the harness's requests go to the process these lines came from, and to no other: a line applied
+    // below may end it or start another in its place (row 2.4).
+    const ProcessHandle* const read_from = rt.proc.get();
+    const std::int64_t read_from_pid = rt.proc->pid();
+    const auto same_process = [&]() -> ProcessHandle* {
+        return (rt.proc && rt.proc.get() == read_from && rt.proc->pid() == read_from_pid) ? rt.proc.get() : nullptr;
+    };
     for (const auto& ln : lines) {
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
             Status bs = advance_codex_boot(rt, ln, now_ms);
@@ -2560,7 +2572,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(session_id, *rt.adapter, same_process());
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -2576,6 +2588,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
     }
     if (!rt.proc) return Status::ok();
+    // Each poll is a tick of the injected clock for the harness's requests: Muse's approval sweep (row 2.4).
+    if (!rt.closing_since_ms && same_process()) {
+        rt.adapter->tick_agent_requests(now_ms);
+        write_agent_replies(session_id, *rt.adapter, same_process());
+    }
     if (!rt.closing_since_ms && rt.codex_boot != Runtime::CodexBoot::Ready &&
         rt.codex_boot_started_ms && now_ms >= *rt.codex_boot_started_ms &&
         now_ms - *rt.codex_boot_started_ms >= kCodexBootStepTimeoutMs) {
@@ -3015,6 +3032,12 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     evs.reserve(4);
     Status cb_err = Status::ok();
     const std::uint64_t turn_at_read = rt.snap.open_turn;
+    // The answers to the harness's requests go to the process this chunk came from, and to no other (row 2.4).
+    const ProcessHandle* const read_from = rt.proc.get();
+    const std::int64_t read_from_pid = rt.proc ? rt.proc->pid() : -1;
+    const auto same_process = [&]() -> ProcessHandle* {
+        return (rt.proc && rt.proc.get() == read_from && rt.proc->pid() == read_from_pid) ? rt.proc.get() : nullptr;
+    };
     Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         if (rt.stopped_for_oversized_line) return Status::ok();
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
@@ -3026,7 +3049,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         }
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
-        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
+        write_agent_replies(session_id, *rt.adapter, same_process());
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
