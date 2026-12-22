@@ -36,7 +36,14 @@
 \* next wall built on the name is. MCConfiguredDirsWallHolds.cfg is a wall that keeps each root at its name: there even
 \* "resolve" grants only the name. What a harness's own sandbox does with a name while its AI runs is the harness's;
 \* nexus's guard there is the start.
-EXTENDS FiniteSets
+\*
+\* A start is not alone with its roots: the same AI can have other sessions running (up to Sessions at once, one maybe
+\* from before the model begins), and any of them can move a root while a start is between its check and its grant.
+\* So a start grants what it checked, carried from the check to the grant, and never looks the name up again
+\* (OpenRule "checked"; the drivers carry grant-root.ts's and wall_dirs.py's one result). The reversed witness
+\* witnesses/WConfiguredDirsRecheck.cfg is OpenRule "fresh": the start checks each root, a running session moves one,
+\* and the grant, made from a second look at the name, is the link's target.
+EXTENDS FiniteSets, Naturals
 
 CONSTANTS
     Paths,          \* every directory of the instance
@@ -53,16 +60,22 @@ CONSTANTS
     WallHolds,      \* TRUE: that AI's wall refuses removing or renaming a directory it grants; FALSE: it does not
     StartRule,      \* what a start grants of a root: "itself" (the wall), only its own real path; "resolve" (a
                     \* reversed witness), whatever the name resolves to
-    CallRule        \* the same of a wall built on a root while its AI runs
+    CallRule,       \* the same of a wall built on a root while its AI runs
+    OpenRule,       \* what a start grants once every root is checked: "checked" (the wall), what its check found;
+                    \* "fresh" (a reversed witness), what the name resolves to when the grant is made
+    Sessions        \* how many sessions of that AI may run at once
 
 VARIABLES
     link,           \* link[c]: where the name c resolves now; c itself while no link stands in its place
     checked,        \* the names a layer checked and has not opened yet
     granted,        \* each grant made: <<the name, what was opened>>
-    running,        \* whether the AI the OwnRoots are granted to runs, inside its wall
-    started         \* the OwnRoots its start in progress has checked
+    running,        \* how many sessions of the AI the OwnRoots are granted to run, each inside its wall
+    started         \* the start in progress: <<root, what its check found>> for each root it has checked
 
 vars == <<link, checked, granted, running, started>>
+
+\* The roots the start in progress has checked.
+StartedRoots == {s[1] : s \in started}
 
 \* Every name a wall is built on.
 Names == Configured \cup OwnRoots
@@ -88,6 +101,8 @@ Swappable(c) == \E w \in Writers : Under(Parent(c), w)
 \* that AI's to swap as any configured directory there is (the full rule's last clause).
 ASSUME /\ Configured \cap OwnRoots = {}
        /\ \A c \in OwnRoots : ~Swappable(c)
+       /\ Sessions \in Nat \ {0}
+       /\ OpenRule \in {"checked", "fresh"}
 
 \* The check a layer makes of a configured name before it opens it.
 Passes(c) ==
@@ -105,7 +120,7 @@ Init ==
     /\ link = [c \in Names |-> c]
     /\ checked = {}
     /\ granted = {}
-    /\ running = FALSE
+    /\ running \in 0..Sessions     \* sessions started before the model begins hold grants it does not see
     /\ started = {}
 
 \* An AI swaps a directory whose parent it writes for a link, at any moment.
@@ -114,10 +129,11 @@ Swap(c, p) ==
     /\ link' = [link EXCEPT ![c] = p]
     /\ UNCHANGED <<checked, granted, running, started>>
 
-\* The AI, while it runs, moves or removes a directory it is granted and leaves a link at its name: its wall's grant
-\* of the directory covers the directory's own name, unless the wall refuses it.
+\* The AI, in any session that runs, moves or removes a directory it is granted and leaves a link at its name: its
+\* wall's grant of the directory covers the directory's own name, unless the wall refuses it. A start of another of
+\* its sessions may be in progress.
 MoveOwn(c, p) ==
-    /\ running
+    /\ running > 0
     /\ ~WallHolds
     /\ c \in OwnRoots
     /\ link' = [link EXCEPT ![c] = p]
@@ -143,27 +159,29 @@ Open(c) ==
     /\ checked' = checked \ {c}
     /\ UNCHANGED <<link, running, started>>
 
-\* A start checks each root the AI is granted (the server, then its driver), while the AI does not run...
+\* A start checks each root the AI is granted (the server, then its driver), whether or not other sessions of the AI
+\* run, and keeps what the check found: "itself", the name, which passed as its own real path; "resolve", what the
+\* name resolved to...
 StartCheck(c) ==
-    /\ ~running
-    /\ c \in OwnRoots \ started
+    /\ c \in OwnRoots \ StartedRoots
     /\ StartPasses(c)
-    /\ started' = started \cup {c}
+    /\ started' = started \cup {<<c, IF StartRule = "itself" THEN c ELSE link[c]>>}
     /\ UNCHANGED <<link, checked, granted, running>>
 
-\* ...and, every root checked, builds the wall on what each name resolves to and runs the AI in it. A root that does
-\* not pass is never granted, and the AI is not started.
+\* ...and, every root checked, builds the wall and runs the session in it. "checked": on what each check found, carried
+\* from the check; "fresh": on what each name resolves to now, a second look. A root that does not pass is never
+\* granted, and the session is not started.
 StartOpen ==
-    /\ ~running
-    /\ started = OwnRoots
-    /\ granted' = granted \cup {<<c, link[c]>> : c \in OwnRoots}
-    /\ running' = TRUE
+    /\ running < Sessions
+    /\ StartedRoots = OwnRoots
+    /\ granted' = granted \cup IF OpenRule = "checked" THEN started ELSE {<<c, link[c]>> : c \in OwnRoots}
+    /\ running' = running + 1
     /\ started' = {}
     /\ UNCHANGED <<link, checked>>
 
 Stop ==
-    /\ running
-    /\ running' = FALSE
+    /\ running > 0
+    /\ running' = running - 1
     /\ UNCHANGED <<link, checked, granted, started>>
 
 \* A wall built on a root while its AI runs (the project shell's for each command, a nexus_sandbox call). "itself": it
@@ -171,7 +189,7 @@ Stop ==
 \* name is not what it matches; Linux: opened with no link followed, and checked again), so it reaches the name or
 \* there is no wall. "resolve": the name is resolved and the result granted.
 CallWall(c) ==
-    /\ running
+    /\ running > 0
     /\ c \in OwnRoots
     /\ IF CallRule = "resolve"
           THEN granted' = granted \cup {<<c, link[c]>>}
@@ -192,8 +210,8 @@ TypeOK ==
     /\ link \in [Names -> Paths]
     /\ checked \subseteq Configured
     /\ granted \subseteq (Names \X Paths)
-    /\ running \in BOOLEAN
-    /\ started \subseteq OwnRoots
+    /\ running \in 0..Sessions
+    /\ started \subseteq (OwnRoots \X Paths)
 
 \* A granted path's real path is its name, it lies outside the floor, and it is inside the wall's roots: of a
 \* configured directory, and of every directory an AI is granted to write.
