@@ -1436,6 +1436,7 @@ public:
     std::string finish() override { return stream_.finish(); }
     bool mark_cut() override { return stream_.mark_cut(); }
     std::vector<std::size_t> take_cuts() override { return stream_.take_cuts(); }
+    bool holds_input() const override { return stream_.holds_input(); }
 
 private:
     vault::StreamRedactor stream_;
