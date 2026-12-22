@@ -476,6 +476,11 @@ public:
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
+    // Test hook: checkpoint the composers and wait for the checkpoint thread's write. The window sends a command
+    // only once its checkpoint holds it (tick_window_sync, allow_checkpointed_commands), so a test that submits
+    // and then pumps a fixed number of rounds waits on this instead of on how fast those rounds run.
+    [[nodiscard]] core::platform::Status flush_composer_checkpoint_for_test() { return flush_composer_checkpoint(); }
+
 private:
     void checkpoint_roster_selection();
     void checkpoint_composers();
