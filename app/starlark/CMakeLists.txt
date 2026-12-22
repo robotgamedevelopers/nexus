@@ -92,10 +92,16 @@ if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 
 set(a13_stage_cmd)
+set(a13_cargo_outputs "${NEXUS_STARLARK_RUST_LIB}")
 if(NOT a13_built_lib STREQUAL NEXUS_STARLARK_RUST_LIB)
     set(a13_stage_cmd
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${NEXUS_STARLARK_CARGO_STAGE}/${a13_rust_rel_sub}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${a13_built_lib}" "${NEXUS_STARLARK_RUST_LIB}")
+    # cargo's own artifact is an output too. Its target directory (NEXUS_CARGO_TARGET_DIR) is outside this build
+    # directory and can go on its own (a runner's disk clean, 2026-12-22): with only the staged copy as the output,
+    # ninja would never run cargo here again, so the Rust is never rebuilt and cargo writes no dep-info
+    # (.github/area-inputs.py). A missing artifact reruns cargo.
+    list(APPEND a13_cargo_outputs "${a13_built_lib}")
 endif()
 
 # The default build is --locked --offline. Check only the target being built: a cache
@@ -114,7 +120,7 @@ if(NEXUS_STARLARK_CARGO_OFFLINE)
 endif()
 
 add_custom_command(
-    OUTPUT "${NEXUS_STARLARK_RUST_LIB}"
+    OUTPUT ${a13_cargo_outputs}
     COMMAND "${CMAKE_COMMAND}" -E env ${a13_env_cmd} "${NEXUS_STARLARK_CARGO}" ${a13_cargo_args}
     ${a13_stage_cmd}
     DEPENDS

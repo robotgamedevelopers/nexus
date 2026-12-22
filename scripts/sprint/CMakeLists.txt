@@ -76,7 +76,11 @@ nexus_cargo_require_offline_cache(
     ENV ${sprint_cargo_env})
 
 add_custom_command(
+    # cargo's own artifacts are outputs too: its target directory can go without this build directory (as in
+    # app/starlark/CMakeLists.txt), and a missing artifact reruns cargo.
     OUTPUT "${sprint_runner_bin}" "${sprint_ffi_lib}"
+        "${sprint_cargo_target}/release/nexus-game-sprint${CMAKE_EXECUTABLE_SUFFIX}"
+        "${sprint_cargo_target}/release/${sprint_ffi_name}"
     COMMAND "${CMAKE_COMMAND}" -E env ${sprint_cargo_env}
         "${NEXUS_CARGO}" build --release --offline --locked
         --manifest-path "${sprint_runner_manifest}"
