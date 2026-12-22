@@ -1676,8 +1676,8 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     scratch.combined += " from ";
                     scratch.combined += um.from_ai;
                     scratch.combined += " has unknown status and may have been accepted before driver exit]\n";
-                    append_delivery_prompt(scratch.combined, um, now_ms);
-                    scratch.combined += "\n\n";
+                    // Row 2.10: its content is never given again by nexus; the notice says it may have reached.
+                    scratch.combined += "\n";
                 }
             }
 
@@ -1839,26 +1839,76 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
 
 std::size_t BusEngine::dispatch_all() {
     std::vector<std::uint64_t> ids;
+    bool untold = false;
+    bool quiet = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
         const BusState st = load_unlocked();
+        untold = std::any_of(st.messages.begin(), st.messages.end(), [](const BusMessage& m) {
+            return m.stage == MessageStage::Unknown && !m.unknown_told_to_ai;
+        });
         // A quiet tick needs one snapshot, not a fresh decode for each live
         // session. Preserve the normal path for retries and timed transitions.
         if (fault_ == BusFault::None && std::none_of(st.messages.begin(), st.messages.end(), [](const BusMessage& m) {
                 return m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed ||
                        m.stage == MessageStage::Held || m.stage == MessageStage::TakenPending;
             })) {
-            return 0;
+            quiet = true;
+        } else {
+            for (const auto& s : st.sessions) {
+                if (!s.archived) ids.push_back(s.id);
+            }
         }
-        for (const auto& s : st.sessions) {
-            if (!s.archived) ids.push_back(s.id);
-        }
+    }
+    // Told outside mu_: tell_unknowns takes it, and the sink must not be called under it.
+    if (quiet) {
+        if (untold) (void)tell_unknowns();
+        return 0;
     }
     std::size_t total = 0;
     for (std::uint64_t id : ids) {
         total += dispatch_session(id).attempted_messages;
     }
+    if (untold) (void)tell_unknowns();
     return total;
+}
+
+std::size_t BusEngine::tell_unknowns() {
+    struct Tell {
+        std::uint64_t session = 0;
+        std::string ai;
+        std::string id;
+        std::string notice;
+    };
+    std::vector<Tell> todo;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        const BusState st = load_unlocked();
+        if (st.read_only) return 0;
+        for (const auto& m : st.messages) {
+            if (m.stage != MessageStage::Unknown || m.unknown_told_to_ai || m.to_session == 0) continue;
+            const auto* sess = find_session(st, m.to_session);
+            if (!sess || sess->archived || st.stopped.count(ascii_lower(sess->ai_name)) != 0) continue;
+            // Row 2.10 (Rowan, 2026-12-22): told at once, as a notice; its content is never given again by nexus.
+            todo.push_back(Tell{m.to_session, sess->ai_name, m.id,
+                                "[nexus: message " + m.id + " from " + m.from_ai +
+                                    " may or may not have reached you before your driver stopped. nexus does not give "
+                                    "it again; ask " + m.from_ai + " if you need it.]"});
+        }
+    }
+    std::size_t told = 0;
+    for (const auto& t : todo) {
+        if (!sink_.tell(t.session, t.ai, t.notice)) continue;
+        std::lock_guard<std::mutex> lock(mu_);
+        const Status ms = mutate([&](BusState& st) {
+            for (auto& m : st.messages) {
+                if (m.id == t.id && m.stage == MessageStage::Unknown) m.unknown_told_to_ai = true;
+            }
+            return Status::Ok();
+        });
+        if (ms.ok) ++told;
+    }
+    return told;
 }
 
 Status BusEngine::confirm_vendor_turn(std::uint64_t session_id, std::uint64_t attempt_id, std::string vendor_turn_id) {

@@ -157,6 +157,9 @@ private:
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
     void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
     ScanResult scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const;
+    // Row 2.10: every message whose stage is unknown and whose recipient has not been told is told, as a notice with
+    // no content, through WakeSink::tell; told ones are marked. Returns how many were told.
+    std::size_t tell_unknowns();
 
     StoreBackend& store_;
     Clock& clock_;

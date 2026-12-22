@@ -15,10 +15,9 @@
 //
 // The objects: DriverSessionManager (app/drivers/sessions.cpp) and BusEngine (app/bus/bus.cpp) on one A2 Store
 // (engine::A2StoreBusBackend for the bus) over a store::MemFs, a ManualClock, and a process host of this file's own that
-// plays bo's harness. Between them sits EngineSink below, a copy of the engine's coupling (EngineBusWakeSink,
-// app/engine/engine.cpp:66-157 at v2 a172a85b1, in that file's anonymous namespace), and Rig::tick, a copy of the
-// engine's driver poll and bus dispatch (engine.cpp:3101-3143). The row's product change moves the engine's own into a
-// header these cases then use; until then a change to either copy's original must be made here too.
+// plays bo's harness. Between them sits the engine's own coupling (app/engine/bus_wake_sink.h, EngineBusWakeSink, with a
+// hook after each delivery for the crash cases), and Rig::tick, a copy of the engine's driver poll and bus dispatch
+// (engine.cpp tick_bus): a change there must be made here too.
 //
 // A crash: after it, no write reaches the store (the MemFs fails every write and sync) and none reaches a driver (the
 // host refuses), so what the store holds is what a server that died there leaves. Then the store is reopened from what
@@ -33,6 +32,7 @@
 #include "app/drivers/process.h"
 #include "app/drivers/protocol.h"
 #include "app/drivers/sessions.h"
+#include "app/engine/bus_wake_sink.h"
 #include "app/engine/engine.h"
 #include "app/store/fs.h"
 #include "app/store/store.h"
@@ -222,111 +222,20 @@ private:
     };
 };
 
-// ---- The engine's coupling of the bus to the driver manager (a copy; see the head of this file) ------------------------
+// ---- The engine's coupling of the bus to the driver manager: its own (app/engine/bus_wake_sink.h) ------------------
 
-class EngineSink final : public bus::WakeSink {
+class EngineSink final : public engine::EngineBusWakeSink {
 public:
-    EngineSink(dr::DriverSessionManager& drivers, bus::Clock& clock) : drivers_(drivers), clock_(clock) {}
+    using engine::EngineBusWakeSink::EngineBusWakeSink;
 
     // Called once the driver manager has answered, before the bus writes what the answer means.
     std::function<void()> after_deliver;
 
     bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
-        bus::WakeDeliveryOutcome out = deliver_as_engine(req);
+        bus::WakeDeliveryOutcome out = engine::EngineBusWakeSink::deliver(req);
         if (after_deliver) after_deliver();
         return out;
     }
-
-    ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t, const std::string&) override {
-        const std::string sid = std::to_string(session_id);
-        const dr::SessionSnapshot* snap = drivers_.session(sid);
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
-            return ReconcileProbe::ConfirmedNotAccepted;
-        }
-        return ReconcileProbe::StillPending;
-    }
-
-private:
-    bus::WakeDeliveryOutcome deliver_as_engine(const bus::WakeDeliveryRequest& req) {
-        bus::WakeDeliveryOutcome out;
-        const std::string sid = resolve_session_id(req.session_id, req.recipient_ai);
-        if (sid.empty()) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "no driver session for " + req.recipient_ai + "." + std::to_string(req.session_id);
-            return out;
-        }
-        const dr::SessionSnapshot* snap = drivers_.session(sid);
-        if (snap && (snap->stopped_by_person ||
-                     (snap->open_turn == 0 && !snap->queue.empty() &&
-                      !snap->queue.front().is_peer && !snap->queue.front().is_wake))) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "waiting for the person's prompt: " + sid;
-            return out;
-        }
-        if (snap == nullptr || !snap->driver_alive || snap->driver_down) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-            out.detail = "driver session offline: " + sid;
-            return out;
-        }
-        if (snap->open_turn != 0) {
-            if (req.is_turn_open_steer) {
-                const auto s = drivers_.steer_open_turn(sid, req.prompt, /*person=*/false);
-                if (s.is_ok()) {
-                    out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-                    out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(snap->open_turn);
-                    out.detail = "steered open driver turn " + sid;
-                    return out;
-                }
-                out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-                out.detail = s.message();
-                return out;
-            }
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver turn already open: " + sid;
-            return out;
-        }
-        if (!snap->credits.can_auto_send(clock_.now_ms(), snap->config.harness, snap->config.account_has_fallback)) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = "driver session held for credits: " + sid;
-            return out;
-        }
-        std::uint64_t turn_id = 0;
-        const auto s = drivers_.submit_prompt(sid, req.prompt, &turn_id, /*is_peer=*/req.peer_talk);
-        if (s.is_ok() && turn_id != 0) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
-            out.vendor_turn_id = "turn-" + sid + "-" + std::to_string(turn_id);
-            out.detail = "delivered to driver session " + sid;
-            return out;
-        }
-        if (s.code() == dr::Status::Code::Conflict || turn_id == 0) {
-            out.kind = bus::WakeDeliveryOutcome::Kind::BusyRetryLater;
-            out.detail = s.message().empty() ? "driver busy" : s.message();
-            return out;
-        }
-        out.kind = bus::WakeDeliveryOutcome::Kind::FailedStart;
-        out.detail = s.message();
-        return out;
-    }
-
-    std::string resolve_session_id(std::uint64_t session_id, const std::string& recipient_ai) const {
-        if (session_id != 0) {
-            const std::string exact = std::to_string(session_id);
-            if (drivers_.session(exact) != nullptr) return exact;
-        }
-        const std::string target_low = bus::ascii_lower(recipient_ai);
-        std::string fallback;
-        for (const auto& id : drivers_.session_ids()) {
-            const dr::SessionSnapshot* snap = drivers_.session(id);
-            if (snap == nullptr) continue;
-            if (bus::ascii_lower(snap->config.ai_name) != target_low) continue;
-            if (snap->driver_alive && !snap->driver_down) return id;
-            if (fallback.empty()) fallback = id;
-        }
-        return fallback;
-    }
-
-    dr::DriverSessionManager& drivers_;
-    bus::Clock& clock_;
 };
 
 dr::Status pass_through_wall(const dr::SessionConfig&, const dr::HarnessLaunchOptions&, std::vector<std::string>&,
@@ -837,7 +746,8 @@ void turn_ends_untaken_case() {
 
 // bo's bus session does not confirm acceptance (open_session authoritative=false), and nexus dies after bo's driver
 // took ada's message and before the bus wrote it delivered: after the restart its stage is Unknown. The sender's
-// receipt says so at once; bo is told of it without a new message to bo having to arrive.
+// receipt says so at once; bo is told of it without a new message to bo having to arrive, as a notice: its content is
+// never given again (Rowan, 2026-12-22; app/bus/tests/bus_test.cpp:703-704 "neither message automatically replayed").
 void unknown_reported_case() {
     Rig r;
     r.bo_authoritative = false;
@@ -854,6 +764,7 @@ void unknown_reported_case() {
     r.settle_mock();
     // Anything written to bo since the restart that names the message (its id is in the notice), with no new message.
     check(r.host.count(id, std::size_t{1}) >= 1, "bo is told of it with no new message to bo");
+    check(r.host.count(body, std::size_t{1}) == 0, "and its content is not given again");
     end_case();
 }
 

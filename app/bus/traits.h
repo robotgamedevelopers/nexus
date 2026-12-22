@@ -299,6 +299,14 @@ public:
     virtual WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) = 0;
     virtual ReconcileProbe probe_attempt(std::uint64_t session_id, std::uint64_t attempt_id,
                                          const std::string& message_id) = 0;
+    // Row 2.10: tell the recipient a nexus notice (never a message's content). True once it was given; false when it
+    // cannot be given now, and the bus tells it again later. A sink that tells nothing answers false.
+    virtual bool tell(std::uint64_t session_id, const std::string& recipient_ai, const std::string& notice) {
+        (void)session_id;
+        (void)recipient_ai;
+        (void)notice;
+        return false;
+    }
 };
 
 class NullWakeSink final : public WakeSink {
