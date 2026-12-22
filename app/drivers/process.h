@@ -55,6 +55,13 @@ public:
     virtual void take_oversized_lines(std::vector<proto::OversizedLine>& out) { (void)out; }
     // The longest stdout line this handle's reader takes (the limit take_oversized_lines reports against).
     virtual std::size_t stdout_line_limit() const { return proto::kMaxVendorLineBytes; }
+    // The vendor's stderr lines read since the last call, raw, appended to lines_out oldest first, and its lines that
+    // passed kMaxStderrLineBytes to over_out (row 2.12). read_lines drains stderr as well, never blocking, so a driver
+    // that writes only to stderr never stalls on a full pipe; a last line with no newline comes at stderr's end.
+    virtual void take_stderr_lines(std::vector<std::string>& lines_out, std::vector<proto::OversizedLine>& over_out) {
+        (void)lines_out;
+        (void)over_out;
+    }
     virtual Status detach_for_handover(HandoverProcessState& out) {
         (void)out;
         return Status::refused("detach_for_handover unsupported on this ProcessHandle");
@@ -99,6 +106,9 @@ public:
     // take_oversized_lines. The limit is proto::kMaxVendorLineBytes unless set_stdout_line_limit says otherwise
     // (for drivers spawned after it).
     void enqueue_stdout_bytes_all(std::string_view bytes);
+    // Raw stderr bytes, cut into lines by each live mock driver's stderr reader (kMaxStderrLineBytes), as the POSIX
+    // reader cuts them; a last line with no newline is given once the driver has exited.
+    void enqueue_stderr_bytes_all(std::string_view bytes);
     void set_stdout_line_limit(std::size_t max_line_bytes) { line_limit_ = max_line_bytes; }
     // Each live mock driver closes its stdout but keeps running (read_lines then says EOF, poll_exit not exited).
     void close_stdout_all();

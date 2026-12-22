@@ -1428,6 +1428,13 @@ void ProcessGrokWorkerHost::pump(int timeout_ms) {
         bool eof = false;
         const Status rs = it->second.proc->read_lines(timeout_ms, lines, eof);
         timeout_ms = 0;
+        {
+            // A worker's stderr is drained by its handle (row 2.12) and taken here so it is not held; this host has no
+            // redactor to log it through, so nothing of it is kept.
+            std::vector<std::string> err;
+            std::vector<proto::OversizedLine> over;
+            it->second.proc->take_stderr_lines(err, over);
+        }
         std::optional<GrokWorkerSession::Event> end;
         for (const auto& line : lines) {
             std::vector<std::string> writes;

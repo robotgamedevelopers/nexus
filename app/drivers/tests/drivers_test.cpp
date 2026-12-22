@@ -6520,6 +6520,196 @@ void test_posix_host_oversized_stdout_line_recovery() {
 #endif
 }
 
+// Row 2.12, the vendor's stderr (stderr_tail.h). As v1.0.80's RPC driver keeps a harness's stderr (reach.py Tail: a
+// pipe of its own, drained, the last 64 lines) and quotes it when the harness ends (driver.py harness_ended: the last
+// three non-blank lines, redacted, at most 240 characters, `its stderr ends "..."`), and as Claude's stderr went to
+// the server's log line by line:
+//  - each line is redacted before it is logged or kept: a key split across two reads, and a PEM block over several
+//    lines, are in no log line and no cause;
+//  - a line past v1's 64 KiB is logged by its length only, and the next line is read;
+//  - the driver's exit cause quotes the last three lines, white space made one space, a last line with no newline
+//    included;
+//  - a new driver's stderr is its own: the cause of its exit quotes nothing of the driver before it, while the log
+//    keeps both.
+void test_driver_stderr_redacted_log_and_exit_cause() {
+    std::printf("  [drivers] test_driver_stderr_redacted_log_and_exit_cause\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/stderr-log", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(open_test_mgr(*store, host, "guid-stderr", "/mem/home", mgr).is_ok());
+    std::vector<std::string> log;
+    mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+    auto logged = [&](std::string_view what) {
+        for (const auto& l : log) {
+            if (l.find(what) != std::string::npos) return true;
+        }
+        return false;
+    };
+
+    SessionConfig cfg;
+    cfg.session_id = "s-err";
+    cfg.ai_name = "rowan";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("s-err", "start", nullptr, false).is_ok());
+    CHECK(host.spawned_specs().size() == 1);
+    std::uint64_t now = 1000;
+
+    const std::string key = "sk-ant-api03-" + std::string(40, 'Q');
+    const std::string pem_body = "MIIFAKESTDERRPEMBODY24680";
+    host.enqueue_stderr_bytes_all("starting up\n\nauth: key " + key.substr(0, 20));
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    host.enqueue_stderr_bytes_all(key.substr(20) + " refused\n-----BEGIN PRIVATE KEY-----\n" + pem_body +
+                                  "\n-----END PRIVATE KEY-----\n" + std::string(70000, 'z') + "\nafter it\n");
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(logged("nexus drivers[s-err]: claude stderr: starting up"));
+    CHECK(logged("auth: key "));
+    CHECK(logged(" refused"));
+    // Its newline came in the same read: its whole length is what was read of it (LineReader::note_oversized).
+    CHECK(logged("a line passed the 65536-byte limit (70000 bytes of it read); it is not kept."));
+    CHECK(logged("claude stderr: after it"));
+    for (const auto& l : log) {
+        CHECK(l.find(std::string(10, 'Q')) == std::string::npos);
+        CHECK(l.find(pem_body) == std::string::npos);
+        CHECK(l.find("zzzz") == std::string::npos);
+    }
+
+    host.enqueue_stderr_bytes_all("  Error:   login\trefused  \nfatal: no credential");
+    host.exit_all(1);
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    const auto* snap = mgr->session("s-err");
+    CHECK(snap->open_turn == 0 && !snap->driver_alive);
+    CHECK(snap->last_error_message ==
+          "Driver exited with status 1; its stderr ends \"after it | Error: login refused | fatal: no credential\".");
+    CHECK(logged("claude stderr: fatal: no credential"));
+
+    // A new driver: its stderr is its own.
+    CHECK(mgr->submit_prompt("s-err", "again", nullptr, false).is_ok());
+    CHECK(host.spawned_specs().size() == 2);
+    host.enqueue_stderr_bytes_all("second run\n");
+    host.exit_all(3);
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    snap = mgr->session("s-err");
+    CHECK(snap->last_error_message == "Driver exited with status 3; its stderr ends \"second run\".");
+    CHECK(logged("claude stderr: second run"));
+
+    // A third that writes nothing to stderr: its cause is as before row 2.12.
+    CHECK(mgr->submit_prompt("s-err", "once more", nullptr, false).is_ok());
+    CHECK(host.spawned_specs().size() == 3);
+    host.exit_all(4);
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(mgr->poll_session("s-err", 0, ++now).is_ok());
+    CHECK(mgr->session("s-err")->last_error_message == "Driver exited with status 4.");
+    std::printf("  PASS test_driver_stderr_redacted_log_and_exit_cause\n");
+}
+
+// Row 2.12: the tail itself. v1's 64 lines kept (reach.py TAIL_LINES); the quote is v1's: its end only when longer
+// than 240 characters, cut at a space after an ellipsis, or at a whole UTF-8 character when there is no space.
+void test_stderr_tail_bounds_and_quote() {
+    std::printf("  [drivers] test_stderr_tail_bounds_and_quote\n");
+    class PassThrough final : public TurnStreamRedactor {
+    public:
+        std::string feed(std::string_view chunk) override { return std::string(chunk); }
+        std::string finish() override { return {}; }
+        bool mark_cut() override { return false; }
+        std::vector<std::size_t> take_cuts() override { return {}; }
+    };
+    {
+        StderrTail tail(std::make_unique<PassThrough>());
+        std::vector<std::string> emitted;
+        const StderrTail::Emit emit = [&](std::string_view l) { emitted.emplace_back(l); };
+        CHECK(tail.said().empty());
+        for (int i = 0; i < 70; ++i) tail.add_line("line " + std::to_string(i), emit);
+        tail.add_line("   ", emit);
+        CHECK(emitted.size() == 70);
+        CHECK(tail.lines().size() == kStderrTailLines);
+        CHECK(tail.lines().front() == "line 6" && tail.lines().back() == "line 69");
+        CHECK(tail.said() == "line 67 | line 68 | line 69");
+        tail.finish(emit);
+        tail.add_line("after the end", emit);
+        CHECK(emitted.size() == 70);
+    }
+    {
+        StderrTail tail(std::make_unique<PassThrough>());
+        std::string words;
+        for (int i = 0; i < 40; ++i) words += "w" + std::to_string(100 + i) + " ";
+        tail.add_line(words, nullptr);
+        tail.add_line(words, nullptr);
+        tail.add_line(words + "the end", nullptr);
+        const std::string said = tail.said();
+        CHECK(said.rfind("\u2026", 0) == 0);
+        CHECK(said.size() <= std::string("\u2026").size() + kStderrSaidBytes - 1);
+        CHECK(said.size() > kStderrSaidBytes / 2);
+        CHECK(said.compare(said.size() - 7, 7, "the end") == 0);
+        CHECK(said.substr(std::string("\u2026").size(), 1) == "w");  // cut at a space: a whole word starts it
+    }
+    {
+        StderrTail tail(std::make_unique<PassThrough>());
+        std::string wide;
+        for (int i = 0; i < 300; ++i) wide += "\u00e9";
+        tail.add_line(wide, nullptr);
+        const std::string said = tail.said();
+        CHECK(said.rfind("\u2026", 0) == 0);
+        const std::string rest = said.substr(std::string("\u2026").size());
+        CHECK(!rest.empty() && (static_cast<unsigned char>(rest[0]) & 0xC0u) != 0x80u);
+        CHECK(rest.size() % 2 == 0 && rest.size() <= kStderrSaidBytes - 1);
+    }
+    std::printf("  PASS test_stderr_tail_bounds_and_quote\n");
+}
+
+// Row 2.12, functional (a real process, a bounded wait): a driver that writes a megabyte to stderr and nothing to
+// stdout runs to its end. Its stderr is a pipe of its own, drained by read_lines: undrained, it would block at the
+// pipe's size and never exit. Every line comes through, a last one with no newline too, and a line past 64 KiB is
+// reported and the next one read.
+void test_posix_host_stderr_megabyte_does_not_stall() {
+#if !defined(_WIN32)
+    std::printf("  [drivers] test_posix_host_stderr_megabyte_does_not_stall\n");
+    auto host = make_posix_process_host();
+    CHECK(host != nullptr);
+    HarnessLaunchSpec spec;
+    spec.argv = {
+        "/bin/sh",
+        "-c",
+        "yes \"$(printf '%01023d' 0)\" | head -n 1024 >&2;"
+        "dd if=/dev/zero bs=1000 count=70 2>/dev/null | tr '\\0' 'z' >&2;"
+        "printf '\\nafter\\nno newline' >&2; exit 5",
+    };
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+
+    std::vector<std::string> out_lines;
+    std::vector<std::string> err_lines;
+    std::vector<proto::OversizedLine> over;
+    bool eof = false;
+    ProcessExit ex;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::vector<std::string> chunk;
+        CHECK(proc->read_lines(100, chunk, eof).is_ok());
+        for (auto& l : chunk) out_lines.push_back(std::move(l));
+        proc->take_stderr_lines(err_lines, over);
+        ex = proc->poll_exit();
+        if (eof && ex.exited && !err_lines.empty() && err_lines.back() == "no newline") break;
+    }
+    CHECK(eof && ex.exited && ex.status && *ex.status == 5);
+    CHECK(out_lines.empty());
+    CHECK(err_lines.size() == 1024 + 2);
+    std::size_t whole = 0;
+    for (std::size_t i = 0; i < err_lines.size() && i < 1024; ++i) {
+        if (err_lines[i] == std::string(1023, '0')) ++whole;
+    }
+    CHECK(whole == 1024);
+    CHECK(err_lines.size() == 1026 && err_lines[1024] == "after" && err_lines[1025] == "no newline");
+    CHECK(over.size() == 1);
+    if (over.size() == 1) CHECK(over[0].bytes > kMaxStderrLineBytes);
+#endif
+}
+
 void test_driver_terminal_outcomes_project_matching_turn() {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -8057,6 +8247,8 @@ int main(int argc, char** argv) {
         test_vendor_line_cap_split_reads_and_skips();
         test_vendor_line_over_cap_ends_turn_and_stops_driver();
         test_vendor_line_over_cap_turn_rule_edges();
+        test_driver_stderr_redacted_log_and_exit_cause();
+        test_stderr_tail_bounds_and_quote();
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
@@ -8082,6 +8274,7 @@ int main(int argc, char** argv) {
         test_sigpipe_on_exited_driver_does_not_kill_server_c3();
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
+        test_posix_host_stderr_megabyte_does_not_stall();
 #if !defined(_WIN32)
         test_swap_reaps_orphaned_posix_driver();
         test_posix_handover_preserves_partial_stdout();

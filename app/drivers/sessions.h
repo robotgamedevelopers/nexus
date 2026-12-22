@@ -9,6 +9,7 @@
 #include "process.h"
 #include "protocol.h"
 #include "status.h"
+#include "stderr_tail.h"
 #include "wall_spec.h"
 
 #include <cstdint>
@@ -370,6 +371,9 @@ private:
         bool restart_pending = false;
         bool restart_requested_by_person = false;
         std::optional<std::uint64_t> restart_since_ms;
+        // The running driver's stderr, redacted: made at its first line, dropped when a new driver is spawned or
+        // adopted (v1's tail is per harness process). drain_stderr fills it; the exit cause quotes it.
+        std::unique_ptr<StderrTail> stderr_tail;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -412,6 +416,12 @@ private:
     Status handle_oversized_lines(Runtime& rt, const std::string& session_id, std::size_t limit,
                                   const std::vector<proto::OversizedLine>& over, std::uint64_t turn_at_read,
                                   std::uint64_t now_ms);
+    // Row 2.12 (stderr_tail.cpp): the stderr lines the driver's handle read since the last call, each redacted by the
+    // session's stream redactor before it is logged and kept in rt.stderr_tail; one past kMaxStderrLineBytes is
+    // logged by its length only. With `finish`, the driver is gone: the redactor gives up what it still holds.
+    void drain_stderr(Runtime& rt, const std::string& session_id, bool finish = false);
+    // `; its stderr ends "<what v1 quotes>"` for a driver's exit cause, or empty when it wrote nothing.
+    static std::string stderr_ends(const Runtime& rt);
     void flush_turn_redactor(Runtime& rt);
     void append_redacted_text(Runtime& rt, std::string_view text);
     void seal_growing_internal(Runtime& rt, bool cut = false);

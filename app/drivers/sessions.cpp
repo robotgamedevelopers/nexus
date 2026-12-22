@@ -497,7 +497,10 @@ void DriverSessionManager::shutdown() {
 }
 
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
-    for (auto& kv : sessions_) flush_turn_redactor(kv.second);
+    for (auto& kv : sessions_) {
+        flush_turn_redactor(kv.second);
+        kv.second.stderr_tail.reset();  // its redactor came from the factory being replaced
+    }
     redactor_factory_ = std::move(factory);
 }
 
@@ -922,6 +925,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
+    rt.stderr_tail.reset();
     if (state.continuation) {
         state.continuation->install(rt);
         configure_adapter_context(rt);
@@ -1172,6 +1176,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
 
     rt.proc = std::move(proc);
     rt.stopped_for_oversized_line = false;  // a new driver: its lines are read
+    rt.stderr_tail.reset();                 // and its stderr is its own (row 2.12)
     rt.started_key = decision;
     rt.closing_since_ms.reset();
     rt.closing_polls = 0;
@@ -2469,6 +2474,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     const std::uint64_t turn_at_read = rt.snap.open_turn;
     Status rs = rt.proc->read_lines(booting || rt.closing_since_ms ? 0 : std::max(0, timeout_ms), lines, eof);
     if (!rs.is_ok()) return rs;
+    drain_stderr(rt, session_id);
     // Stopped for an over-limit line: nothing it wrote after is applied, as v1 reads nothing after that line.
     if (rt.stopped_for_oversized_line) lines.clear();
 
@@ -2548,8 +2554,12 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (!grace_spent) return Status::ok();
         }
         if (ex.exited) rt.snap.last_exit_status = ex.status;
+        // The driver is gone: its stderr's last lines are read and redacted to the end, for the cause (row 2.12).
+        drain_stderr(rt, session_id, true);
+        const std::string said = stderr_ends(rt);
         if (rt.codex_boot != Runtime::CodexBoot::Ready) {
-            return fail_codex_boot(rt, "Codex exited before its thread was ready. Restart the driver to retry.");
+            return fail_codex_boot(rt, "Codex exited before its thread was ready" + said +
+                                           ". Restart the driver to retry.");
         }
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
@@ -2568,11 +2578,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             rt.snap.last_turn_errored = true;
             rt.snap.last_error_code = "driver_exit";
             if (ex.signal) {
-                rt.snap.last_error_message = "Driver stopped with signal " + std::to_string(*ex.signal) + ".";
+                rt.snap.last_error_message = "Driver stopped with signal " + std::to_string(*ex.signal) + said + ".";
             } else if (ex.status && *ex.status != 0) {
-                rt.snap.last_error_message = "Driver exited with status " + std::to_string(*ex.status) + ".";
+                rt.snap.last_error_message = "Driver exited with status " + std::to_string(*ex.status) + said + ".";
             } else {
-                rt.snap.last_error_message = "Driver stopped while a turn or background work was open.";
+                rt.snap.last_error_message = "Driver stopped while a turn or background work was open" + said + ".";
             }
         }
         rt.snap.return_carried = false;

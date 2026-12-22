@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "process.h"
+#include "stderr_tail.h"
 
 #include <algorithm>
 #include <cstring>
@@ -50,12 +51,14 @@ int child_wait_error(pid_t pid) {
 
 class PosixHandle final : public ProcessHandle {
 public:
-    PosixHandle(pid_t pid, int in_fd, int out_fd)
-        : pid_(pid), in_fd_(in_fd), out_fd_(out_fd), reader_(proto::kMaxVendorLineBytes) {}
+    PosixHandle(pid_t pid, int in_fd, int out_fd, int err_fd)
+        : pid_(pid), in_fd_(in_fd), out_fd_(out_fd), err_fd_(err_fd), reader_(proto::kMaxVendorLineBytes),
+          err_reader_(kMaxStderrLineBytes) {}
 
     ~PosixHandle() override {
         if (in_fd_ >= 0) ::close(in_fd_);
         if (out_fd_ >= 0) ::close(out_fd_);
+        if (err_fd_ >= 0) ::close(err_fd_);
         if (pid_ > 0 && !reaped_ && child_wait_error(pid_) == 0) {
             signal_group(SIGKILL);
             int st = 0;
@@ -94,18 +97,22 @@ public:
             Status ws = flush_stdin();
             if (!ws.is_ok()) return ws;
         }
+        // stderr first, and whatever stdout does: a driver that writes only to stderr is read too (row 2.12).
+        if (Status es = drain_stderr(); !es.is_ok()) return es;
         if (out_fd_ < 0) {
             eof_out = true;
             return Status::ok();
         }
         if (timeout_ms != 0) {
-            struct pollfd pfd{out_fd_, POLLIN, 0};
-            const int pr = ::poll(&pfd, 1, timeout_ms);
+            // Either pipe wakes the wait; a negative descriptor (stderr at its end) is left out by poll.
+            struct pollfd pfds[2] = {{out_fd_, POLLIN, 0}, {err_fd_, POLLIN, 0}};
+            const int pr = ::poll(pfds, 2, timeout_ms);
             if (pr < 0) {
                 if (errno == EINTR) return Status::ok();
                 return Status::failed("poll driver stdout failed: errno " + std::to_string(errno));
             }
             if (pr == 0) return Status::ok();
+            if (Status es = drain_stderr(); !es.is_ok()) return es;
         }
         char buf[16384];
         unsigned attempts = 0;
@@ -176,6 +183,11 @@ public:
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
     void take_oversized_lines(std::vector<proto::OversizedLine>& out) override { reader_.take_oversized(out); }
+    void take_stderr_lines(std::vector<std::string>& lines_out, std::vector<proto::OversizedLine>& over_out) override {
+        for (auto& l : err_lines_) lines_out.push_back(std::move(l));
+        err_lines_.clear();
+        err_reader_.take_oversized(over_out);
+    }
 
     Status detach_for_handover(HandoverProcessState& out) override {
         if (pid_ <= 0 || reaped_) return Status::refused("cannot detach non-running POSIX driver");
@@ -184,22 +196,57 @@ public:
         if (out.held_process && *out.held_process)
             return Status::refused("handover state already holds a POSIX driver");
         if (!out.held_process) out.held_process = std::make_shared<std::unique_ptr<ProcessHandle>>();
-        auto held = std::make_unique<PosixHandle>(pid_, in_fd_, out_fd_);
+        auto held = std::make_unique<PosixHandle>(pid_, in_fd_, out_fd_, err_fd_);
         held->reader_ = std::move(reader_);
+        held->err_reader_ = std::move(err_reader_);
+        held->err_lines_ = std::move(err_lines_);
         held->stdin_closing_ = stdin_closing_;
         *out.held_process = std::move(held);
         out.pid = static_cast<std::int64_t>(pid_);
         out.stdin_fd = in_fd_;
         out.stdout_fd = out_fd_;
-        out.stderr_fd = -1;
+        out.stderr_fd = err_fd_;
         pid_ = -1;
         in_fd_ = -1;
         out_fd_ = -1;
+        err_fd_ = -1;
         reaped_ = true;
         return Status::ok();
     }
 
 private:
+    // Reads what stderr holds without waiting, at most kReadChunksPerTick chunks a call (more left: read_slice_full),
+    // cut into lines by the stdout reader's splitter with v1's stderr limit. At its end, a last line with no newline is
+    // cut off by the newline the end stands for.
+    Status drain_stderr() {
+        if (err_fd_ < 0) return Status::ok();
+        auto on_line = [&](std::string_view line) {
+            err_lines_.emplace_back(line);
+            return Status::ok();
+        };
+        char buf[16384];
+        for (unsigned chunks = 0;;) {
+            if (chunks++ == kReadChunksPerTick) {
+                read_slice_full_ = true;
+                return Status::ok();
+            }
+            const ssize_t n = ::read(err_fd_, buf, sizeof(buf));
+            if (n > 0) {
+                Status fs = err_reader_.scan(std::string_view(buf, static_cast<std::size_t>(n)), on_line);
+                if (!fs.is_ok()) return fs;
+                continue;
+            }
+            if (n == 0) {
+                ::close(err_fd_);
+                err_fd_ = -1;
+                return err_reader_.scan("\n", on_line);
+            }
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return Status::ok();
+            return Status::failed("read driver stderr failed: errno " + std::to_string(errno));
+        }
+    }
+
     void signal_group(int sig) const {
         if (::kill(-pid_, sig) != 0 && errno == ESRCH) (void)::kill(pid_, sig);
     }
@@ -234,6 +281,7 @@ private:
     pid_t pid_ = -1;
     int in_fd_ = -1;
     int out_fd_ = -1;
+    int err_fd_ = -1;
     bool read_slice_full_ = false;
     bool stdin_closing_ = false;
     std::string pending_input_;
@@ -242,6 +290,8 @@ private:
     std::optional<int> exit_status_;
     std::optional<int> exit_signal_;
     proto::LineReader reader_;
+    proto::LineReader err_reader_;
+    std::vector<std::string> err_lines_;
 };
 
 Status set_nonblocking(int fd) {
@@ -300,28 +350,39 @@ public:
 
         int in_pipe[2]{-1, -1};
         int out_pipe[2]{-1, -1};
+        // The vendor's stderr, a pipe of its own that the handle drains (row 2.12), never the server's.
+        int err_pipe[2]{-1, -1};
         if (::pipe(in_pipe) != 0) return Status::failed("stdin pipe failed");
         if (::pipe(out_pipe) != 0) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             return Status::failed("stdout pipe failed");
         }
+        if (::pipe(err_pipe) != 0) {
+            ::close(in_pipe[0]); ::close(in_pipe[1]);
+            ::close(out_pipe[0]); ::close(out_pipe[1]);
+            return Status::failed("stderr pipe failed");
+        }
         Status nonblocking = set_nonblocking(in_pipe[1]);
         if (nonblocking.is_ok()) nonblocking = set_nonblocking(out_pipe[0]);
+        if (nonblocking.is_ok()) nonblocking = set_nonblocking(err_pipe[0]);
         if (!nonblocking.is_ok()) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             ::close(out_pipe[0]); ::close(out_pipe[1]);
+            ::close(err_pipe[0]); ::close(err_pipe[1]);
             return nonblocking;
         }
         int group_ready[2]{-1, -1};
         if (::pipe(group_ready) != 0) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             ::close(out_pipe[0]); ::close(out_pipe[1]);
+            ::close(err_pipe[0]); ::close(err_pipe[1]);
             return Status::failed("process group readiness pipe failed");
         }
         const pid_t pid = ::fork();
         if (pid < 0) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             ::close(out_pipe[0]); ::close(out_pipe[1]);
+            ::close(err_pipe[0]); ::close(err_pipe[1]);
             ::close(group_ready[0]); ::close(group_ready[1]);
             return Status::failed("fork failed");
         }
@@ -339,8 +400,10 @@ public:
             (void)::signal(SIGPIPE, SIG_DFL);
             ::dup2(in_pipe[0], STDIN_FILENO);
             ::dup2(out_pipe[1], STDOUT_FILENO);
+            ::dup2(err_pipe[1], STDERR_FILENO);
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             ::close(out_pipe[0]); ::close(out_pipe[1]);
+            ::close(err_pipe[0]); ::close(err_pipe[1]);
             if (!spec.cwd.empty()) {
                 if (::chdir(spec.cwd.c_str()) != 0) ::_exit(126);
             }
@@ -356,6 +419,7 @@ public:
         }
         ::close(in_pipe[0]);
         ::close(out_pipe[1]);
+        ::close(err_pipe[1]);
         ::close(group_ready[1]);
         char ready = 0;
         ssize_t received;
@@ -366,6 +430,7 @@ public:
         if (received != 1 || ready != 1) {
             ::close(in_pipe[1]);
             ::close(out_pipe[0]);
+            ::close(err_pipe[0]);
             if (child_wait_error(pid) == 0) {
                 if (::kill(-pid, SIGKILL) != 0 && errno == ESRCH) (void)::kill(pid, SIGKILL);
             }
@@ -374,7 +439,8 @@ public:
         }
         (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
         (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
-        out = std::make_unique<PosixHandle>(pid, in_pipe[1], out_pipe[0]);
+        (void)::fcntl(err_pipe[0], F_SETFD, FD_CLOEXEC);
+        out = std::make_unique<PosixHandle>(pid, in_pipe[1], out_pipe[0], err_pipe[0]);
         return Status::ok();
     }
 
