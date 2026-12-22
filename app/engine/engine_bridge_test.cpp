@@ -1,6 +1,7 @@
 // Red-first / regression tests for handle_rpc op "nova.cli.bridge" (PR #1249 follow-up):
 //   1. Non-capable caller MUST be refused (fail closed without spawning).
-//   2. Hanging bridged tool (stays up after stdout goes quiet) MUST be killed at deadline.
+//   2. Hanging bridged tool (stays up after stdout goes quiet) MUST be killed at deadline; the tool runs as an async
+//      job off the engine's loop, answered later, and a stopped seat cancels it.
 #include "app/engine/engine.h"
 
 #include <algorithm>
@@ -9,6 +10,8 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 
 #if !defined(_WIN32)
@@ -90,6 +93,25 @@ struct L6Server {
         return false;
     }
 };
+
+// Calls nova.cli.bridge as the transport does (handle_rpc_async, with a reply) and pumps the engine's async
+// completions on this thread until the answer comes, at most `bound`. `deferred` says the call returned at once with
+// no answer (the tool runs as an async job, off the loop); `in_flight` that the engine then had the job running or its
+// answer waiting (answers are delivered only by drain_async_completions, on the loop's thread). "" if none came.
+std::string bridge_call(ae::UnifiedServerEngine& eng, const char* caller, const char* request,
+                        std::chrono::milliseconds bound, bool& deferred, bool* in_flight = nullptr) {
+    auto answer = std::make_shared<std::optional<std::string>>();
+    const std::string now = eng.handle_rpc_async(caller, request, {}, [answer](std::string r) { *answer = std::move(r); });
+    deferred = now.empty() && !answer->has_value();
+    if (!now.empty()) return now;
+    if (in_flight) *in_flight = !eng.async_drain_refusal().empty();
+    const auto end = std::chrono::steady_clock::now() + bound;
+    while (!answer->has_value() && std::chrono::steady_clock::now() < end) {
+        eng.async_jobs().wait_for_wakeup(20);
+        (void)eng.drain_async_completions();
+    }
+    return answer->value_or("");
+}
 
 // Names the step of check_l6_handover that did not hold, so a failure says which one.
 bool l6_step_failed(int line) {
@@ -369,14 +391,82 @@ int main() {
         CHECK(denied.find("\"ok\":false") != std::string::npos);
         CHECK(denied.find("capability") != std::string::npos);
 
-        const auto t0 = std::chrono::steady_clock::now();
-        const std::string hung = eng.handle_rpc(
+        // A caller with no reply cannot be answered later: refused, and nothing is spawned.
+        const std::string sync_call = eng.handle_rpc(
             "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})");
+        CHECK(sync_call.find("answers later") != std::string::npos);
+        CHECK(eng.async_drain_refusal().empty());
+
+        // The tool runs as an async job: the call returns at once, the job is in flight, and the engine answers
+        // other calls meanwhile; the hanging tool is killed at its deadline and the answer says so.
+        const auto t0 = std::chrono::steady_clock::now();
+        bool deferred = false, in_flight = false;
+        const std::string hung = bridge_call(eng, "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-bus","args":["who"]})",
+                                             std::chrono::seconds(10), deferred, &in_flight);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0).count();
+        CHECK(deferred && in_flight);
         CHECK(hung.find("\"ok\":false") != std::string::npos);
         CHECK(hung.find("\"timed_out\":true") != std::string::npos);
         CHECK(ms < 2500);
+        CHECK(eng.async_drain_refusal().empty());
+        eng.close();
+    }
+
+    // 2b. A stopped seat cancels its bridged tool: the tool's group is killed at once (not at its deadline), and the
+    //     answer says it was stopped.
+    {
+        BridgeCaps caps;
+        nexus::app::engine::EngineConfig cfg;
+        cfg.state_dir = (state_dir / "s2b").string();
+        cfg.day1_bridge_nova_clis = true;
+        cfg.nova_bin_dir = bin_dir.string();
+        cfg.bridge_caps = &caps;
+        cfg.bridge_deadline_ms = 20'000;
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+
+        const fs::path pid_file = root / "sprint.pid";
+        {
+            std::ofstream out(bin_dir / "nova-sprint");
+            out << "#!/bin/sh\n"
+                << "echo $$ > \"" << pid_file.string() << "\"\n"
+                << "exec sleep 30\n";
+        }
+        ::chmod((bin_dir / "nova-sprint").c_str(), 0755);
+
+        auto answer = std::make_shared<std::optional<std::string>>();
+        const std::string now = eng.handle_rpc_async(
+            "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":[]})", {},
+            [answer](std::string r) { *answer = std::move(r); });
+        CHECK(now.empty());
+        pid_t pid = 0;
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+             pid <= 1 && std::chrono::steady_clock::now() < end;) {
+            std::ifstream in(pid_file);
+            long long raw = 0;
+            if (in >> raw) pid = static_cast<pid_t>(raw);
+            else std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(pid > 1);
+        const auto t0 = std::chrono::steady_clock::now();
+        eng.stop_ai_async_jobs("admin-ai");
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+             !answer->has_value() && std::chrono::steady_clock::now() < end;) {
+            eng.async_jobs().wait_for_wakeup(20);
+            (void)eng.drain_async_completions();
+        }
+        CHECK(answer->has_value() && answer->find("STOPPED") != std::string::npos);
+        bool dead = false;
+        for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+             pid > 1 && !dead && std::chrono::steady_clock::now() < end;) {
+            dead = ::kill(pid, 0) != 0 && errno == ESRCH;
+            if (!dead) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(dead);
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));  // well before the 20 s deadline
+        if (!dead && pid > 1) (void)::kill(pid, SIGKILL);
+        eng.resume_ai_async_jobs("admin-ai");
         eng.close();
     }
 
@@ -408,8 +498,10 @@ int main() {
         }
         ::chmod(fake_gc_tool.c_str(), 0755);
 
-        const std::string gc_resp = eng.handle_rpc(
-            "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})");
+        bool gc_deferred = false;
+        const std::string gc_resp = bridge_call(eng, "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})",
+                                                std::chrono::seconds(15), gc_deferred);
+        CHECK(gc_deferred);
         CHECK(gc_resp.find("\"bridged_tool\":\"nova-cairn\"") != std::string::npos);
         CHECK(gc_resp.find("\"timed_out\":false") != std::string::npos);
 

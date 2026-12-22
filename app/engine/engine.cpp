@@ -22,6 +22,7 @@
 #include "core/link/fallback.h"
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -438,11 +439,16 @@ bool is_allowed_day1_nova_tool(const std::string& tool) {
            tool == "nova-sandbox" || tool == "nova-secrets" || tool == "nova-sprint";
 }
 
+// Runs a nova CLI to its end, its deadline, or `cancel` (the async job's cancel flag): on a job's worker thread, never
+// on the engine's loop. `group` is published with the tool's process group while it may be alive, and 0 otherwise, so
+// the job's on_cancel can kill the group from the loop at once.
 std::string run_day1_nova_cli_bridge(
     const std::string& nova_bin_dir,
     const std::string& tool,
     const std::vector<std::string>& args,
-    std::int64_t deadline_ms) {
+    std::int64_t deadline_ms,
+    std::atomic<std::int64_t>* group = nullptr,
+    const std::atomic<bool>* cancel = nullptr) {
     namespace jl = nexus::starlark::detail;
     if (!is_allowed_day1_nova_tool(tool)) {
         return "{\"ok\":false,\"error\":\"disallowed nova bridge binary\"}";
@@ -486,6 +492,9 @@ std::string run_day1_nova_cli_bridge(
         return "{\"ok\":false,\"error\":" + jl::json_escape(sp.what) + "}";
     }
     const std::int64_t pgid = proc.pid();
+    if (group) group->store(pgid);
+    const auto cancelled = [cancel] { return cancel != nullptr && cancel->load(); };
+    bool was_cancelled = false;
 
     const std::int64_t effective_ms = deadline_ms > 0 ? deadline_ms : 5000;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effective_ms);
@@ -495,6 +504,10 @@ std::string run_day1_nova_cli_bridge(
     bool timed_out = false;
     bool truncated = false;
     while (captured.size() < kMaxBridgeOutput) {
+        if (cancelled()) {
+            was_cancelled = true;
+            break;
+        }
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) {
             timed_out = true;
@@ -525,8 +538,12 @@ std::string run_day1_nova_cli_bridge(
 
     core::platform::ExitStatus ex{};
     bool ended = false;
-    while (!ended) {
+    while (!ended && !was_cancelled) {
         if (!proc.poll(ended, ex).ok() || ended) {
+            break;
+        }
+        if (cancelled()) {
+            was_cancelled = true;
             break;
         }
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -548,9 +565,11 @@ std::string run_day1_nova_cli_bridge(
 #else
     (void)pgid;
 #endif
-    const bool ok = !timed_out && !ex.signaled && ex.code == 0;
+    if (group) group->store(0);
+    const bool ok = !timed_out && !was_cancelled && !ex.signaled && ex.code == 0;
     return "{\"ok\":" + std::string(ok ? "true" : "false") +
            ",\"timed_out\":" + std::string(timed_out ? "true" : "false") +
+           ",\"cancelled\":" + std::string(was_cancelled ? "true" : "false") +
            ",\"truncated\":" + std::string(truncated ? "true" : "false") +
            ",\"exit_code\":" + std::to_string(ex.code) +
            ",\"bridged_tool\":" + jl::json_escape(tool) +
@@ -4224,7 +4243,42 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                 if (av.as_string()) bargs.push_back(*av.as_string());
             }
         }
-        return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs, cfg_.bridge_deadline_ms);
+        // The tool runs as an async job, off the engine's loop, and the answer comes when it ends (as v1's driver runs
+        // a nova CLI without waiting: drivers/claude/src/nova.ts). A caller with no reply cannot be answered later.
+        if (!on_reply) {
+            return "{\"ok\":false,\"error\":\"nova.cli.bridge answers later: call it with a reply\"}";
+        }
+        const auto jobs = shared_async_jobs();
+        if (!jobs) return "{\"ok\":false,\"error\":\"nova.cli.bridge: no async job coordinator\"}";
+        auto group = std::make_shared<std::atomic<std::int64_t>>(0);
+        AsyncJobSpec spec;
+        spec.ai_name = caller_ai;
+        spec.conn = conn;
+        spec.tool_name = "nova.cli.bridge " + tool;
+        spec.started_at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        spec.work = [bin_dir = cfg_.nova_bin_dir, tool, bargs, deadline = cfg_.bridge_deadline_ms,
+                     group](const std::atomic<bool>& cancel_requested) {
+            return run_day1_nova_cli_bridge(bin_dir, tool, bargs, deadline, group.get(), &cancel_requested);
+        };
+        // Cancel, a stopped seat, a closed connection or the engine closing: the tool's whole group goes at once.
+        spec.on_cancel = [group]() {
+#if !defined(_WIN32)
+            const std::int64_t pgid = group->load();
+            if (pgid > 0) (void)::kill(-static_cast<pid_t>(pgid), SIGKILL);
+#else
+            (void)group;
+#endif
+        };
+        spec.on_reply = [reply = std::move(on_reply)](std::string answer) { reply(std::move(answer)); };
+        const auto refusal = [tool](const std::string& why) {
+            return "{\"ok\":false,\"bridged_tool\":" + nexus::starlark::detail::json_escape(tool) +
+                   ",\"error\":" + nexus::starlark::detail::json_escape(why) + "}";
+        };
+        spec.make_cancel_reply = [refusal] { return refusal("CANCELLED: nova.cli.bridge was cancelled"); };
+        spec.make_stop_reply = [refusal] { return refusal("STOPPED: AI seat stopped while nova.cli.bridge ran"); };
+        spec.make_error_reply = [refusal](const std::string& err) { return refusal("ERROR: nova.cli.bridge: " + err); };
+        if (const Status st = jobs->submit(std::move(spec)); !st.ok()) return refusal("REFUSED: " + st.what);
+        return "";
     }
     if (op == "starlark.call") {
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
