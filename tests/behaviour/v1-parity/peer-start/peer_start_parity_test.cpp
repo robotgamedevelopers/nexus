@@ -13,7 +13,7 @@
 //   * Reasons that hold (no start, no attempt): stopped by the person (hub.cpp:2083-2086), off duty (:2088-2090),
 //     signed out (:2091-2095), out of credits with a reset time ahead or a provider's stated wait (:2101-2103,
 //     Supervisor::creditsHeld, supervisor.cpp:821; src/server/credits.h:110-112). With no reset time nothing is held:
-//     the turn is the check (tests/server/supervisor_test.cpp:3504-3508, testCreditsHeld).
+//     the turn is the check (tests/server/supervisor_test.cpp:3550-3558, testCreditsHeld).
 //   * A driver that ends before it finishes a turn is a failed start (supervisor.cpp:1893-1896). nexus tries again at
 //     once, and after 3 in a row (supervisor.h:88 kMaxFailedStarts) it stops starting it (supervisor.cpp:1916-1929):
 //     the message stays given to the driver, its receipt says WAKE FAILED (drivers.cpp:2369-2378, hub.cpp:2252-2262,
@@ -47,6 +47,7 @@
 #include "app/starlark/json_lite.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <deque>
 #include <filesystem>
@@ -73,7 +74,17 @@ void check(bool ok, const std::string& id, const std::string& v1, const std::str
     std::fprintf(stderr, "FAIL [%s] %s\n%s", id.c_str(), v1.c_str(), detail.empty() ? "" : ("  v2: " + detail + "\n").c_str());
 }
 
+// The rig itself: a setup step that fails is no answer about v1's behaviour. It is not counted; the run stops, exit 2.
+void require(bool ok, const std::string& what, const std::string& detail = {}) {
+    if (ok) return;
+    std::fprintf(stderr, "SETUP FAILED: %s%s\n", what.c_str(), detail.empty() ? "" : ("\n  v2: " + detail).c_str());
+    std::exit(2);
+}
+
 bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
+// A receipt that answers at all: non-empty and in one of v1's stages (hub.cpp:2264-2349), so no "absent" check passes
+// on an empty or unknown answer.
+bool receipt(const std::string& r) { return r.rfind("QUEUED", 0) == 0 || r.rfind("DELIVERED", 0) == 0; }
 std::size_t count_of(const std::string& hay, const std::string& needle) {
     std::size_t n = 0;
     for (auto at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + needle.size())) ++n;
@@ -185,7 +196,7 @@ struct Rig {
         cfg.driver_process_host_override = &host;
         cfg.day1_bridge_nova_clis = false;  // never a host nova-* binary
         eng = std::make_unique<engine::UnifiedServerEngine>(cfg);
-        check(eng->open().ok(), "rig", "the engine opens");
+        require(eng->open().ok(), "the engine opens");
     }
     ~Rig() {
         if (eng) eng->close();
@@ -199,9 +210,9 @@ struct Rig {
     void add(const std::string& ai) {
         vault::PqIdentity id;
         (void)eng->vault().create_seat_identity(ai, ai, vault::Owner::glenn, id, /*is_admin=*/true, /*is_server=*/false);
-        check(eng->bus().add_ai(ai).ok, "rig", "add_ai " + ai);
+        require(eng->bus().add_ai(ai).ok, "add_ai " + ai);
         std::uint64_t s = 0;
-        check(eng->bus().open_session(ai, s, "main", "local", true).ok, "rig", "open_session " + ai);
+        require(eng->bus().open_session(ai, s, "main", "local", true).ok, "open_session " + ai);
         sid[ai] = s;
         drivers::SessionConfig c;
         c.session_id = std::to_string(s);
@@ -212,7 +223,7 @@ struct Rig {
         c.project_dir = (dir / ai).string();
         fs::create_directories(c.project_dir);
         cwd[ai] = c.project_dir;
-        check(eng->drivers().create_or_update_session(c).is_ok(), "rig", "create session " + ai);
+        require(eng->drivers().create_or_update_session(c).is_ok(), "create session " + ai);
     }
 
     ScriptedHost::PerAi& of(const std::string& ai) { return host.by_cwd[cwd[ai]]; }
@@ -269,7 +280,7 @@ struct Rig {
         pump();
     }
     void person_prompt(const std::string& ai, const std::string& text) {
-        check(parity::submit_window_prompt(*eng, command_seq, ssid(ai), text), "rig", "window prompt accepted");
+        require(parity::submit_window_prompt(*eng, command_seq, ssid(ai), text), "window prompt accepted");
         pump();
     }
 
@@ -288,7 +299,7 @@ struct Rig {
     std::string send(const std::string& from, const std::string& to, const std::string& body) {
         const std::string out = eng->handle_rpc(from, R"({"op":"bus.send","to":)" + jl::json_escape(to) +
                                                           R"(,"subject":"Results","body":)" + jl::json_escape(body) + "}");
-        check(has(out, "\"ok\":true"), "rig", "bus.send accepted", out);
+        require(has(out, "\"ok\":true"), "bus.send accepted", out);
         pump();
         return field(out, "message_id");
     }
@@ -302,8 +313,14 @@ struct Rig {
 
 // A turn of the person's on `ai`, so that its driver has run; returns with that turn open.
 void person_turn(Rig& g, const std::string& ai) {
-    g.person_prompt(ai, "the person's first prompt to " + ai);
-    check(g.open_turn(ai) != 0 && g.running(ai), "rig", "the person's prompt starts " + ai + "'s driver and opens a turn");
+    const std::string first = "the person's first prompt to " + ai;
+    g.person_prompt(ai, first);
+    require(g.open_turn(ai) != 0 && g.running(ai), "the person's prompt starts " + ai + "'s driver and opens a turn");
+    // One driver, started in ai's launch directory, and the person's words reached it: the per-AI spawn count the
+    // "no start" checks read is this AI's.
+    require(g.spawns(ai) == 1 && has(g.to_driver(ai), first),
+            "the person's prompt reached the one driver started in " + ai + "'s launch directory",
+            "spawns " + std::to_string(g.spawns(ai)));
 }
 
 // ---- The cases, one per v1 case ------------------------------------------------------------------------------------
@@ -327,7 +344,7 @@ void never_started() {
     const std::string d = g.delivery("bo", id);
     check(d.rfind("DELIVERED", 0) == 0, "never-started-receipt",
           "the sender's receipt reads DELIVERED once it is in ada's turn (hub.cpp:2320; durable_test.cpp:2049)", d);
-    check(!has(d, "WAKE FAILED"), "never-started-no-wake-failed",
+    check(receipt(d) && !has(d, "WAKE FAILED"), "never-started-no-wake-failed",
           "a start that works is no failed wake (hub.cpp:2343-2345 only after busWakeFailed)", d);
 }
 
@@ -341,7 +358,8 @@ void exited_idle() {
     person_turn(g, "ada");
     g.done("ada");
     g.exits("ada", 0);
-    check(!g.running("ada"), "rig", "ada's driver has exited idle");
+    require(!g.running("ada"), "ada's driver has exited idle");
+    require(g.spawns("ada") == 1, "one driver started before the message", "spawns " + std::to_string(g.spawns("ada")));
     const std::string body = "bo's results for ada (exited idle)";
     const std::string id = g.send("bo", "ada", body);
     check(g.spawns("ada") == 2, "exited-idle-starts",
@@ -361,7 +379,8 @@ void crashed() {
     g.add("bo");
     person_turn(g, "ada");
     g.killed("ada", 9);
-    check(!g.running("ada"), "rig", "ada's driver was killed in its turn");
+    require(!g.running("ada"), "ada's driver was killed in its turn");
+    require(g.spawns("ada") == 1, "one driver started before the message", "spawns " + std::to_string(g.spawns("ada")));
     const std::string body = "bo's results for ada (crashed)";
     const std::string id = g.send("bo", "ada", body);
     check(g.spawns("ada") == 2, "crashed-starts",
@@ -391,7 +410,7 @@ void stopped_not_running() {
     g.person_prompt("ada", "/stop");
     if (g.open_turn("ada") != 0) g.done("ada", drivers::proto::Outcome::Stopped);
     g.exits("ada", 0);
-    check(!g.running("ada"), "rig", "ada is stopped and its driver is not running");
+    require(!g.running("ada"), "ada is stopped and its driver is not running");
     const int before = g.spawns("ada");
     const std::string body = "bo's results for ada (stopped)";
     const std::string id = g.send("bo", "ada", body);
@@ -436,11 +455,11 @@ void signed_out() {
     g.says("ada", e);
     if (g.open_turn("ada") != 0) g.done("ada", drivers::proto::Outcome::Error);
     g.exits("ada", 1);
-    check(!g.running("ada"), "rig", "ada's account is signed out and its driver is not running");
+    require(!g.running("ada"), "ada's account is signed out and its driver is not running");
     const int before = g.spawns("ada");
     const std::string body = "bo's results for ada (signed out)";
-    const std::string id = g.send("bo", "ada", body);
     const std::uint64_t attempts_at_send = g.attempts();
+    const std::string id = g.send("bo", "ada", body);
     for (int i = 0; i < 3; ++i) g.advance_ms(5ULL * 60'000);
     check(g.spawns("ada") == before && !has(g.to_driver("ada"), body), "signed-out-no-start",
           "signed out: another AI's message starts nothing (hub.cpp:2091-2095; durable_test.cpp:1984)",
@@ -460,7 +479,8 @@ void signed_out() {
 // given without anyone sending again. hub.cpp:2101-2103 (holdReason, Drivers::busHeld = Supervisor::creditsHeld,
 // drivers.cpp:1224-1227), supervisor.cpp:785-799 (the pass at the reset time); tests/store/durable_test.cpp:2014-2017
 // (held, "out of credits until its reset time") and :2025-2030 (given once it can take it, each once);
-// tests/server/supervisor_test.cpp:3504-3510 testCreditsHeld.
+// tests/server/supervisor_test.cpp:3538-3549 testCreditsHeld (a prompt of the server's not taken while held; at the
+// reset time it goes on).
 void credits_reset_known() {
     Rig g("nexus_v1parity_peer_start_f");
     g.add("ada");
@@ -478,8 +498,8 @@ void credits_reset_known() {
     g.exits("ada", 0);
     const int before = g.spawns("ada");
     const std::string body = "bo's results for ada (credits, reset known)";
-    const std::string id = g.send("bo", "ada", body);
     const std::uint64_t attempts_at_send = g.attempts();
+    const std::string id = g.send("bo", "ada", body);
     for (int i = 0; i < 4; ++i) g.advance_ms(5ULL * 60'000);  // to 20 minutes after the limit; the reset is at 30
     check(g.spawns("ada") == before && !has(g.to_driver("ada"), body), "credits-reset-no-start",
           "out of credits until a reset time ahead: nothing starts before it (hub.cpp:2101-2103; testCreditsHeld)",
@@ -504,7 +524,8 @@ void credits_reset_known() {
 
 // v1: out of credits with no reset time: nothing is held; the message starts the driver, and the turn is the check.
 // supervisor.cpp:821-823 and src/server/credits.h:110-112 (holds only with a time ahead);
-// tests/server/supervisor_test.cpp:3504-3509 ("With no reset time nothing is held: a prompt or a wake is the check").
+// tests/server/supervisor_test.cpp:3550-3558 (testCreditsHeld: no reset time, nothing held, and a prompt of the server's
+// sends: `none.prompt("from the bus", ..., false)` opens turn 2).
 void credits_no_reset() {
     Rig g("nexus_v1parity_peer_start_g");
     g.add("ada");
@@ -523,9 +544,9 @@ void credits_no_reset() {
     const std::string id = g.send("bo", "ada", body);
     check(g.spawns("ada") == before + 1 && count_of(g.to_driver("ada"), body) == 1, "credits-no-reset-starts",
           "out of credits with no reset time holds nothing: the message starts the driver (credits.h:110-112; "
-          "testCreditsHeld)", "spawns " + std::to_string(g.spawns("ada") - before));
+          "supervisor_test.cpp:3550-3558)", "spawns " + std::to_string(g.spawns("ada") - before));
     const std::string d = g.delivery("bo", id);
-    check(!has(d, "nexus holds it") && !has(d, "WAKE FAILED"), "credits-no-reset-receipt",
+    check(receipt(d) && !has(d, "nexus holds it") && !has(d, "WAKE FAILED"), "credits-no-reset-receipt",
           "the receipt says neither held nor a failed wake (hub.cpp:2264-2349)", d);
 }
 
@@ -553,10 +574,10 @@ void failed_starts() {
           "then no more starts, however long (supervisor.cpp:1916-1927; testFailedStarts: a tick at +100 s is empty)",
           "spawns " + std::to_string(g.spawns("ada")));
     const std::string d = g.delivery("bo", id);
-    check(has(d, "WAKE FAILED") && has(d, "ada's driver could not be started for it"), "failed-starts-receipt",
-          "the receipt says WAKE FAILED: ada's driver could not be started for it (hub.cpp:2343-2345; "
-          "durable_test.cpp:2043-2046)", d);
-    check(!has(d, "DELIVERED"), "failed-starts-not-lost", "the message is kept, not delivered and not dropped", d);
+    check(d.rfind("QUEUED", 0) == 0 && has(d, " WAKE FAILED ") && has(d, "ada's driver could not be started for it"),
+          "failed-starts-receipt",
+          "the message is kept, not delivered and not dropped, and its receipt says so: QUEUED ... WAKE FAILED ...: ada's "
+          "driver could not be started for it (hub.cpp:2332, 2343-2345; durable_test.cpp:2043-2046)", d);
     // The cause is fixed; the next message from another AI tries again from a count of 0.
     g.of("ada").fail_starts = 0;
     const std::string second = "bo's second message (failed starts)";
@@ -580,7 +601,7 @@ void off_duty() {
     Rig g("nexus_v1parity_peer_start_i");
     g.add("ada");
     g.add("bo");
-    check(g.eng->bus().set_duty("ada", bus::Duty::Off).ok, "rig", "ada goes off duty");
+    require(g.eng->bus().set_duty("ada", bus::Duty::Off).ok, "ada goes off duty");
     const std::string body = "bo's results for ada (off duty)";
     const std::string id = g.send("bo", "ada", body);
     for (int i = 0; i < 3; ++i) g.advance_ms(10ULL * 60'000);
@@ -590,7 +611,7 @@ void off_duty() {
     const std::string held = g.delivery("bo", id);
     check(held.rfind("QUEUED since ", 0) == 0 && has(held, "; nexus gives it to ada when ada is back on duty."),
           "off-duty-receipt", "the receipt says held until ada is back on duty (hub.cpp:2088-2090)", held);
-    check(g.eng->bus().set_duty("ada", bus::Duty::On).ok, "rig", "ada is back on duty");
+    require(g.eng->bus().set_duty("ada", bus::Duty::On).ok, "ada is back on duty");
     for (int i = 0; i < 4 && count_of(g.to_driver("ada"), body) == 0; ++i) g.advance_ms(60'000);
     check(g.spawns("ada") == 1 && count_of(g.to_driver("ada"), body) == 1, "off-duty-back",
           "back on duty, the message starts the driver and is given once (hub.cpp:2109-2149)",
