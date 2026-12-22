@@ -54,9 +54,10 @@ export function isOwnRealPath(named: string, real: string, platform: string): bo
 
 /**
  * Where `named` resolves to `real` with isOwnRealPath only by macOS's aliases and the case of its letters, the first
- * component of the name whose case differs from the real path's and that is a symbolic link, or undefined. A volume
- * that ignores case holds one entry for both spellings, which no link can be (it would lead to itself); a volume that
- * tells case apart (case-sensitive APFS) can hold a link `x` to `X`, which the compare alone would take for `X`.
+ * component of the name that is a symbolic link (or is not there), or undefined. Every component is looked at, not only
+ * those whose case differs: on a volume that tells case apart (case-sensitive APFS) a link in a component of the same
+ * case can lead into a directory spelled in another case (p/q a link to P/q), which the case-blind compare alone would
+ * take for the name. A name with no link in it is the directory itself, in whatever case the volume holds it.
  */
 export function caseLinkIn(named: string, real: string, fs: Pick<RootFs, 'lstat'>): string | undefined {
     const aliased = kDarwinAliases.some((a) => named === a || named.startsWith(`${a}/`)) && real.startsWith('/private/')
@@ -64,7 +65,6 @@ export function caseLinkIn(named: string, real: string, fs: Pick<RootFs, 'lstat'
     const a = aliased.split('/'), b = real.split('/');
     if (a.length !== b.length) return aliased;
     for (let i = 1; i < a.length; i++) {
-        if (a[i] === b[i]) continue;
         const prefix = a.slice(0, i + 1).join('/');
         if (fs.lstat(prefix)?.isSymbolicLink() !== false) return prefix;
     }

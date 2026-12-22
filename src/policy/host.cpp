@@ -1005,7 +1005,6 @@ bool caseLinkIn(const std::string& named, const std::string& real) {
     std::string prefix;
     for (std::size_t i = 1; i < a.size(); ++i) {
         prefix += "/" + a[i];
-        if (a[i] == b[i]) continue;
         struct stat st {};
         if (::lstat(prefix.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) return true;
     }

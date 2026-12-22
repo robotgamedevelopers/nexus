@@ -140,7 +140,14 @@ class GrantRootsAtTheDriver(unittest.TestCase):
         self.assertEqual((real, why), (None, f"is not its own real path (it is {self.root}/Case/own: a link stands in its path)"))
         self.assertEqual(wall_dirs.grant_root(str(self.root / "Case" / "own"), platform="darwin"),
                          (str(self.root / "Case" / "own"), ""))
-        self.assertIsNone(wall_dirs.case_link_in("/private/tmp/x", "/private/tmp/x"))
+        self.assertIsNone(wall_dirs.case_link_in(str(self.root / "Case" / "own"), str(self.root / "Case" / "own")))
+        # A link in a component of the same case leading into a directory spelled in another case: p is a directory,
+        # p/q a link to P/q, so p/q/r is not its own real path either.
+        (self.root / "P" / "q" / "r").mkdir(parents=True)
+        (self.root / "p").mkdir()
+        (self.root / "p" / "q").symlink_to(self.root / "P" / "q")
+        self.assertEqual(wall_dirs.grant_root(str(self.root / "p" / "q" / "r"), platform="darwin"),
+                         (None, f"is not its own real path (it is {self.root}/P/q/r: a link stands in its path)"))
 
     def test_a_grant_root_is_the_directory_itself(self):
         self.assertEqual(wall_dirs.root_refusal(str(self.emma)), "")

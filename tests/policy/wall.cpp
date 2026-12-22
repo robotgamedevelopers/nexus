@@ -221,6 +221,11 @@ void grantRoots() {
         fs::create_directory_symlink(base + "/Case", base + "/case");
         check(nexus::policy::caseLinkIn(base + "/case/own", base + "/Case/own"), "a component in another case that is a link");
         check(nexus::policy::caseLinkIn(base + "/CASE/own", base + "/Case/own"), "a spelling that is not there is no proof of the same entry");
+        // A link in a component of the same case, leading into a directory spelled in another case (p/q to P/q).
+        fs::create_directories(base + "/P/q/r");
+        fs::create_directories(base + "/p");
+        fs::create_directory_symlink(base + "/P/q", base + "/p/q");
+        check(nexus::policy::caseLinkIn(base + "/p/q/r", base + "/P/q/r"), "a link in a component of the same case");
     } else {
         check(!nexus::policy::caseLinkIn(base + "/case/own", base + "/Case/own"), "on a volume that ignores case, the same entry");
     }
