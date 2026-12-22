@@ -92,19 +92,21 @@ bool answer_jsonrpc_request(const JsonValue& doc, const Context& ctx, Answer& ou
 // no line from Muse, and at least every kSweepMs while it is busy, by the injected clock (tick). Both ledgers keep at
 // most `capacity` entries, the oldest dropped first (v1 MAX_DECIDED). models/MuseApprovals.tla is its model, bound
 // to this code by tests/muse_approvals_walk.cpp.
+// Faults the trace walk injects into MuseApprovals, each of which the model must reject; never set outside it.
+struct MuseApprovalFaults {
+    bool no_dedupe = false;   // decide again what is already decided
+    bool no_forget = false;   // keep a decide Muse refused, so it is never decided again
+    bool evict_late = false;  // drop the oldest only past the capacity, not at it
+    bool no_sweep = false;    // never read the pending approvals
+};
+
 class MuseApprovals {
 public:
     static constexpr std::size_t kMaxDecided = 4096;
     static constexpr std::uint64_t kQuietMs = 20000;
     static constexpr std::uint64_t kSweepMs = 120000;
 
-    // Faults the trace walk injects, each of which the model must reject; never set outside it.
-    struct Faults {
-        bool no_dedupe = false;   // decide again what is already decided
-        bool no_forget = false;   // keep a decide Muse refused, so it is never decided again
-        bool evict_late = false;  // drop the oldest only past the capacity, not at it
-        bool no_sweep = false;    // never read the pending approvals
-    };
+    using Faults = MuseApprovalFaults;
     struct Decided {
         std::string approval;
         std::string requirement;  // currentRequirementId as canonical JSON
