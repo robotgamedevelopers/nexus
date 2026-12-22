@@ -25,18 +25,19 @@ All data is synthetic (invented session and tool-call ids, `example.invalid` URL
     `drivers/rpc/test_antigravity_account.py` lines 21-26: `kind(pattern)`, `*` any run of characters); the
     assertions it mirrors are lines 48-70 and 141-143.
   - `permission_cases` (9): a `session/request_permission` params object shaped like the recorded agy 1.5.16
-    fixtures (main `drivers/rpc/fixtures/antigravity-1.5.16-subagent-{spawn,cancel,prompt-during}.json`), the
-    turn's session, the served tools, and nexus's exact answer from v1 `project_tools.permission` (main
-    `drivers/rpc/nexus_rpc/project_tools.py` lines 35-64):
-    `served-tool-own-session` and `resume-direct-name` (`mcp_nexus_project_project_shell`) allow;
-    `renamed-second-server`, `other-server`, `tool-not-served`, `other-session`, `no-session-yet`,
-    `rawinput-differs-from-args` select `deny` (reject_once, only that call); `refused-without-reject-option`
-    answers `{"outcome": "cancelled"}`.
-- `gen_cases.py`: regenerates `cases.json`; the `expect` answers come from running v1's own `permission` function
-  extracted from main, not from hand-written values:
-  `python3 -I gen_cases.py <this dir> <nexus checkout with 01058c7a>`.
+    fixtures (`drivers/rpc/fixtures/antigravity-1.5.16-subagent-{spawn,cancel,prompt-during}.json`), the
+    turn's session, the served tools, and nexus's exact answer from v1.0.80's `project_tools.permission`
+    (`drivers/rpc/nexus_rpc/project_tools.py` lines 46-89 at v1.0.80):
+    `served-tool-own-session`, `renamed-second-server` (agy's renamed `nexus_project_<8 hex>`, nexus's own server
+    since `SERVER_ALIAS`, line 43) and `resume-direct-name` (`mcp_nexus_project_project_shell`) allow;
+    `other-server`, `tool-not-served`, `other-session`, `no-session-yet`, `rawinput-differs-from-args` select `deny`
+    (reject_once, only that call); `refused-without-reject-option` answers `{"outcome": "cancelled"}`.
+- `gen_cases.py`: regenerates `cases.json`; the `expect` answers come from running v1.0.80's own `permission`
+  function, not from hand-written values:
+  `python3 -I gen_cases.py <this dir> <nexus checkout with tag v1.0.80>`.
 
 ## Test
 
 `tests/behaviour/v1-parity/row-02/` drives `render_antigravity_settings_json` and `write_antigravity_room` with this
-fixture; see its source header for the four checks and the hook for v2's ACP permission answerer.
+fixture, and v2's ACP permission answerer (`answer_acp_permission`, `app/drivers/agent_requests.h`, swap row 2.4) with
+the permission cases; see its source header for the four checks.

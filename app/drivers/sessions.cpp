@@ -408,6 +408,24 @@ const char* terminal_error_code(proto::ErrorCode code) {
     return "other";
 }
 
+// The harness's own requests, answered by its adapter as it read them (swap row 2.4): written at once, so no turn
+// waits on an answer that never comes. A failed write is said; the driver's end is found as it always is.
+void write_agent_replies(const std::string& session_id, HarnessAdapter& adapter, ProcessHandle* proc) {
+    if (!adapter.has_agent_replies()) return;
+    for (const auto& said : adapter.take_agent_request_log()) {
+        std::fprintf(stderr, "nexus drivers[%s]: %s\n", session_id.c_str(), said.c_str());
+    }
+    for (const auto& reply : adapter.take_agent_replies()) {
+        if (!proc) return;
+        Status ws = proc->write_line(reply);
+        if (!ws.is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: could not answer the harness's request: %s\n",
+                         session_id.c_str(), ws.message().c_str());
+            return;
+        }
+    }
+}
+
 } // namespace
 
 // Live protocol state travels with the process. Keep adapter buffers and
@@ -2485,6 +2503,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         }
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());
@@ -2949,6 +2968,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         }
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
+        write_agent_replies(session_id, *rt.adapter, rt.proc.get());
         if (!fs.is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
                          session_id.c_str(), fs.message().c_str());

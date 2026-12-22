@@ -1,9 +1,26 @@
-import json, copy, fnmatch, subprocess, sys
-# Usage: python3 -I gen_cases.py <this directory> <a nexus checkout holding main 01058c7a>
+import json, copy, fnmatch, re, subprocess, sys
+# Usage: python3 -I gen_cases.py <this directory> <a nexus checkout holding tag v1.0.80>
+# The permission answers are v1.0.80's own project_tools.permission, with the module names it reads taken from the
+# same release: SERVER_ALIAS (project_tools.py), grok_account.worker_effort (its WORKER and _WORKER_TYPE), and
+# worker_types.DEFAULT_EFFORT.
 out, repo = sys.argv[1], sys.argv[2]
-src = subprocess.run(["git","-C",repo,"show","01058c7a:drivers/rpc/nexus_rpc/project_tools.py"],capture_output=True,text=True,check=True).stdout
+REF = "v1.0.80"
+def show(path):
+    return subprocess.run(["git","-C",repo,"show",f"{REF}:{path}"],capture_output=True,text=True,check=True).stdout
+src = show("drivers/rpc/nexus_rpc/project_tools.py")
+grok = show("drivers/rpc/nexus_rpc/grok_account.py")
+kinds = show("drivers/rpc/nexus_rpc/worker_types.py")
+def line(text, prefix):
+    (found,) = [l for l in text.splitlines() if l.startswith(prefix)]
+    return found
+ns = {"re": re}
+exec(line(kinds, "DEFAULT_EFFORT = "), ns)
+exec(line(grok, "WORKER = "), ns)
+exec(line(grok, "_WORKER_TYPE = "), ns)
+exec(grok[grok.index("def worker_effort(type_name):"):grok.index("def worker_efforts")], ns)
+ns["grok_worker_effort"] = ns["worker_effort"]
+exec(line(src, "SERVER_ALIAS = "), ns)
 start = src.index("def permission(params, session, tools):"); end = src.index("def object_arguments")
-ns = {"GROK_WORKER": "nexus-worker"}
 exec(src[start:end], ns)
 permission = ns["permission"]
 
@@ -44,7 +61,8 @@ targets = [("mcp","nexus_project/project_shell"),("mcp","nexus_project/project_u
            ("read_file","/tmp/row02/example.txt"),("write_file","/tmp/row02/example.txt"),("command","hostname"),
            ("read_url","https://example.invalid/"),("execute_url","https://example.invalid/")]
 rc = [{"kind":k,"target":t,"expect":verdict(v1,k,t),"before_1773":verdict(old,k,t)} for k,t in targets]
-json.dump({"source":"main 01058c7a; PR #1773 (aaaca3caf)","rule_cases":rc,"permission_cases":pc},
+json.dump({"source":"v1.0.80 (permission_cases); main 01058c7a, PR #1773 (aaaca3caf) (rule_cases)",
+           "rule_cases":rc,"permission_cases":pc},
           open(out+"/cases.json","w"), indent=1, sort_keys=True)
 for c in rc: print(c["kind"],c["target"],c["expect"],c["before_1773"])
 for c in pc: print(c["id"], c["expect"])

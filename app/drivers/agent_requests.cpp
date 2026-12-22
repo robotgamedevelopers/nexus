@@ -1,0 +1,351 @@
+#include "agent_requests.h"
+
+#include "adapters.h"
+
+#include <cstdio>
+#include <utility>
+
+namespace nexus::app::drivers {
+
+namespace agent_requests {
+
+namespace {
+
+const JsonValue& empty_object() {
+    static const JsonValue kEmpty = JsonValue::object();
+    return kEmpty;
+}
+
+// The member as an object, or the empty object (v1 read a missing member as {}; v2 reads a wrong-typed one so too,
+// where v1 raised).
+const JsonValue& object_or_empty(const JsonValue& v, std::string_view key) {
+    const JsonValue* m = v.get(key);
+    return (m && m->is_object()) ? *m : empty_object();
+}
+
+bool str_eq(const JsonValue* v, std::string_view s) {
+    const std::string* p = v ? v->as_string() : nullptr;
+    return p && *p == s;
+}
+
+bool served_with_prefix(const JsonValue* name, std::string_view prefix, const std::set<std::string>& served) {
+    const std::string* s = name ? name->as_string() : nullptr;
+    if (!s || s->compare(0, prefix.size(), prefix) != 0) return false;
+    return served.count(s->substr(prefix.size())) != 0;
+}
+
+// v1.0.80 project_tools.SERVER_ALIAS: nexus_project(?:_[0-9a-f]{8})?, matched whole.
+bool is_nexus_project_server(const JsonValue* v) {
+    const std::string* s = v ? v->as_string() : nullptr;
+    if (!s) return false;
+    constexpr std::string_view kBase = "nexus_project";
+    if (s->compare(0, kBase.size(), kBase) != 0) return false;
+    if (s->size() == kBase.size()) return true;
+    if (s->size() != kBase.size() + 9 || (*s)[kBase.size()] != '_') return false;
+    for (std::size_t i = kBase.size() + 1; i < s->size(); ++i) {
+        const char c = (*s)[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+// One line, at most 300 characters, of a refusal's own words (v1 driver.py refused()): runs of whitespace are one
+// space, control characters are spaces.
+std::string refusal_words(const JsonValue& err) {
+    const JsonValue* m = err.is_object() ? err.get("message") : nullptr;
+    const std::string* text = m ? m->as_string() : nullptr;
+    std::string out;
+    if (!text) return out;
+    bool gap = false;
+    for (char c : *text) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u <= 0x20 || u == 0x7f) {
+            gap = !out.empty();
+            continue;
+        }
+        if (gap) out.push_back(' ');
+        gap = false;
+        out.push_back(c);
+    }
+    return out.size() > 300 ? out.substr(0, 300) : out;
+}
+
+void push_reply(const Context& ctx, Answer& out, std::string line, const JsonValue& id) {
+    // An answer over what the harness's stdin takes would be cut by the session manager and never arrive: refuse that
+    // one request instead, so it is still answered.
+    if (ctx.max_reply_bytes && line.size() > ctx.max_reply_bytes) {
+        line = jsonrpc_error_line(id, kInvalidParamsCode, kInvalidParamsMessage);
+    }
+    out.replies.push_back(std::move(line));
+}
+
+} // namespace
+
+bool is_grok_worker_type(std::string_view type_name) {
+    constexpr std::string_view kWorker = "nexus-worker";
+    if (type_name.compare(0, kWorker.size(), kWorker) != 0) return false;
+    if (type_name.size() == kWorker.size()) return true;
+    const std::string_view rest = type_name.substr(kWorker.size());
+    if (rest.size() < 2 || rest.size() > 17 || rest.front() != '-') return false;
+    for (char c : rest.substr(1)) {
+        if (c < 'a' || c > 'z') return false;
+    }
+    return true;
+}
+
+JsonValue acp_permission_outcome(const JsonValue& params, std::string_view session,
+                                 const std::set<std::string>& served) {
+    const JsonValue& call = object_or_empty(params, "toolCall");
+    const JsonValue& args = object_or_empty(call, "args");
+    const JsonValue* name = call.get("name");
+    const bool name_none = !name || name->is_null();
+    // ACP uses a dispatcher for a fresh session and can name the tool directly on resume.
+    bool registered = served_with_prefix(name, "mcp_nexus_project_", served);
+    const JsonValue* raw = call.get("rawInput");
+    if (str_eq(name, "call_mcp_tool")) {
+        const JsonValue* tool = args.get("ToolName");
+        const std::string* tool_s = tool ? tool->as_string() : nullptr;
+        registered = is_nexus_project_server(args.get("ServerName")) && tool_s && served.count(*tool_s) &&
+                     raw && *raw == args;
+    }
+    // Grok reaches MCP tools only through its use_tool meta-tool, naming the catalog key server__tool; a served
+    // tool's bare name is let through (Grok fails that call itself, and the turn goes on).
+    const JsonValue* meta = call.get("_meta");
+    const bool meta_obj = meta && meta->is_object();
+    const JsonValue* xtool = meta_obj ? meta->get("x.ai/tool") : nullptr;
+    const bool xtool_obj = xtool && xtool->is_object();
+    if (name_none && raw && raw->is_object() && str_eq(raw->get("variant"), "UseTool") && meta_obj) {
+        const JsonValue* tool_name = raw->get("tool_name");
+        const std::string* tn = tool_name ? tool_name->as_string() : nullptr;
+        const bool bare = tn && served.count(*tn);
+        registered = xtool_obj && str_eq(xtool->get("name"), "use_tool") && !served.empty() &&
+                     (served_with_prefix(tool_name, "nexus_project__", served) || bare);
+    }
+    // Grok asks before its task tool starts a sub-agent: only the worker types, which have the parent's tools and no
+    // others; Grok's general-purpose type (an omitted subagent_type) has every built-in tool, so it is refused.
+    if (name_none && !served.empty() && raw && raw->is_object() && str_eq(raw->get("variant"), "Task") && meta_obj &&
+        xtool_obj && str_eq(xtool->get("name"), "task")) {
+        const JsonValue* type = raw->get("subagent_type");
+        const std::string* ts = type ? type->as_string() : nullptr;
+        registered = ts && is_grok_worker_type(*ts);
+    }
+    const bool allowed = !session.empty() && str_eq(params.get("sessionId"), session) && registered;
+    // Anything else is rejected, and only that call: "cancelled" cancels the prompt.
+    const std::string_view kind = allowed ? "allow_once" : "reject_once";
+    if (const JsonValue* options = params.get("options"); options && options->is_array()) {
+        for (const JsonValue& o : *options->as_array()) {
+            if (!o.is_object() || !str_eq(o.get("kind"), kind)) continue;
+            const JsonValue* id = o.get("optionId");
+            if (!id || !id->is_string()) continue;
+            JsonValue::Object outcome;
+            outcome["outcome"] = "selected";
+            outcome["optionId"] = *id;
+            return JsonValue(std::move(outcome));
+        }
+    }
+    JsonValue::Object outcome;
+    outcome["outcome"] = "cancelled";
+    return JsonValue(std::move(outcome));
+}
+
+std::optional<std::string> muse_choice(const JsonValue& params, std::string_view session,
+                                       const std::set<std::string>& served) {
+    std::vector<const JsonValue*> choices;
+    if (const JsonValue* av = params.get("availableChoices"); av && av->is_array()) {
+        for (const JsonValue& c : *av->as_array()) {
+            const JsonValue* id = c.is_object() ? c.get("choiceId") : nullptr;
+            if (id && id->is_string()) choices.push_back(&c);
+        }
+    }
+    const JsonValue* subject = params.get("subject");
+    const JsonValue* tool = params.get("toolName");
+    const JsonValue* subject_tool = (subject && subject->is_object()) ? subject->get("toolName") : nullptr;
+    // v1 compares subject.toolName with toolName as Python values: both missing compare equal, and then toolName is
+    // not a served name, so the call is refused either way.
+    const bool same_tool = (subject_tool == nullptr && tool == nullptr) ||
+                           (subject_tool && tool && *subject_tool == *tool);
+    if (!session.empty() && str_eq(params.get("sessionId"), session) && subject && subject->is_object() &&
+        str_eq(subject->get("kind"), "tool") && same_tool && served_with_prefix(tool, "mcp__nexus__", served)) {
+        for (const JsonValue* c : choices) {
+            if (str_eq(c->get("decision"), "approved") && str_eq(c->get("scope"), "once")) {
+                return *c->get("choiceId")->as_string();
+            }
+        }
+    }
+    const JsonValue* first_reject = nullptr;
+    for (const JsonValue* c : choices) {
+        if (!str_eq(c->get("decision"), "abort") && !str_eq(c->get("decision"), "denied")) continue;
+        if (str_eq(c->get("scope"), "once")) return *c->get("choiceId")->as_string();
+        if (!first_reject) first_reject = c;
+    }
+    if (first_reject) return *first_reject->get("choiceId")->as_string();
+    return std::nullopt;
+}
+
+std::string jsonrpc_result_line(const JsonValue& id, JsonValue result) {
+    JsonValue::Object o;
+    o["jsonrpc"] = "2.0";
+    o["id"] = id;
+    o["result"] = std::move(result);
+    return JsonValue(std::move(o)).dump();
+}
+
+std::string jsonrpc_error_line(const JsonValue& id, std::int64_t code, std::string_view message) {
+    JsonValue::Object err;
+    err["code"] = JsonValue(code);
+    err["message"] = std::string(message);
+    JsonValue::Object o;
+    o["jsonrpc"] = "2.0";
+    o["id"] = id;
+    o["error"] = JsonValue(std::move(err));
+    return JsonValue(std::move(o)).dump();
+}
+
+std::string claude_success_line(std::string_view request_id, JsonValue response) {
+    JsonValue::Object r;
+    r["subtype"] = "success";
+    r["request_id"] = std::string(request_id);
+    r["response"] = std::move(response);
+    JsonValue::Object o;
+    o["type"] = "control_response";
+    o["response"] = JsonValue(std::move(r));
+    return JsonValue(std::move(o)).dump();
+}
+
+std::string claude_error_line(std::string_view request_id, std::string_view error) {
+    JsonValue::Object r;
+    r["subtype"] = "error";
+    r["request_id"] = std::string(request_id);
+    r["error"] = std::string(error);
+    JsonValue::Object o;
+    o["type"] = "control_response";
+    o["response"] = JsonValue(std::move(r));
+    return JsonValue(std::move(o)).dump();
+}
+
+std::string muse_command_id(std::uint64_t now_ms, std::uint64_t n) {
+    // UUIDv7 layout: 48 bits of Unix milliseconds, version 7, 12 bits, variant 10, 62 bits. The 74 bits after the
+    // time carry n, which is unique per adapter.
+    const unsigned long long ms = static_cast<unsigned long long>(now_ms & 0xFFFFFFFFFFFFULL);
+    const unsigned rand_a = static_cast<unsigned>((n >> 62) & 0x0FFFu);
+    const unsigned long long rand_b = static_cast<unsigned long long>(n & 0x3FFFFFFFFFFFFFFFULL);
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%08llx-%04llx-7%03x-%04llx-%012llx", ms >> 16, ms & 0xFFFFULL, rand_a,
+                  0x8000ULL | ((rand_b >> 48) & 0x3FFFULL), rand_b & 0xFFFFFFFFFFFFULL);
+    return buf;
+}
+
+bool answer_jsonrpc_request(const JsonValue& doc, const Context& ctx, Answer& out) {
+    const JsonValue* id = doc.get("id");
+    const JsonValue* method = doc.get("method");
+    if (!id || !method) return false;
+    const std::string* m = method->as_string();
+    const JsonValue* params = doc.get("params");
+    static const std::set<std::string> kNone;
+    const std::set<std::string>& served = ctx.served ? *ctx.served : kNone;
+
+    if (m && *m == "session/request_permission") {
+        if (!params || !params->is_object()) {
+            push_reply(ctx, out, jsonrpc_error_line(*id, kInvalidParamsCode, kInvalidParamsMessage), *id);
+            return true;
+        }
+        JsonValue outcome = acp_permission_outcome(*params, ctx.session, served);
+        if (auto said = format_grok_permission_refusal(*params, outcome)) out.log.push_back(std::move(*said));
+        JsonValue::Object result;
+        result["outcome"] = std::move(outcome);
+        push_reply(ctx, out, jsonrpc_result_line(*id, JsonValue(std::move(result))), *id);
+        return true;
+    }
+    if (m && *m == "approval/request" && params && params->is_object()) {
+        // Muse asks, takes a receipt, and waits for approval/decide naming one of its own choices.
+        push_reply(ctx, out, jsonrpc_result_line(*id, JsonValue::object()), *id);
+        const JsonValue* approval = params->get("approvalId");
+        if (!approval || !approval->is_string()) return true;
+        const auto choice = muse_choice(*params, ctx.session, served);
+        if (!choice) return true;
+        const std::uint64_t n = ctx.decisions ? ++*ctx.decisions : 1;
+        JsonValue::Object p;
+        p["sessionId"] = params->get("sessionId") ? *params->get("sessionId") : JsonValue(nullptr);
+        p["approvalId"] = *approval;
+        p["choiceId"] = *choice;
+        p["commandId"] = muse_command_id(ctx.now_ms, n);
+        p["requirementId"] =
+            params->get("currentRequirementId") ? *params->get("currentRequirementId") : JsonValue(nullptr);
+        JsonValue::Object decide;
+        decide["jsonrpc"] = "2.0";
+        decide["id"] = std::string(kDecideIdPrefix) + std::to_string(n);
+        decide["method"] = "approval/decide";
+        decide["params"] = JsonValue(std::move(p));
+        out.replies.push_back(JsonValue(std::move(decide)).dump());
+        return true;
+    }
+    push_reply(ctx, out, jsonrpc_error_line(*id, kNoCapabilityCode, kNoCapabilityMessage), *id);
+    out.log.push_back("nexus-driver: " + std::string(harness_name(ctx.harness)) + " asked " +
+                      (m ? "for " + proto::sanitize_child_label(*m) : std::string("with a method that is no string")) +
+                      ", which nexus does not serve: refused (" + std::to_string(kNoCapabilityCode) + ")");
+    return true;
+}
+
+bool take_decide_answer(const JsonValue& doc, Answer& out) {
+    if (doc.get("method")) return false;
+    const JsonValue* id = doc.get("id");
+    const std::string* s = id ? id->as_string() : nullptr;
+    if (!s || s->compare(0, kDecideIdPrefix.size(), kDecideIdPrefix) != 0) return false;
+    if (const JsonValue* err = doc.get("error")) {
+        const std::string words = refusal_words(*err);
+        out.log.push_back("muse: the harness refused approval/decide " + proto::sanitize_child_label(*s) +
+                          (words.empty() ? std::string(".") : ": " + words));
+    }
+    return true;
+}
+
+bool answer_claude_control_request(const JsonValue& doc, const Context& ctx, Answer& out) {
+    if (!str_eq(doc.get("type"), "control_request")) return false;
+    const JsonValue* rid = doc.get("request_id");
+    const std::string* request_id = rid ? rid->as_string() : nullptr;
+    // With no request_id there is nothing to answer to: the CLI cannot be waiting on it.
+    if (!request_id) {
+        out.log.push_back("nexus-driver: claude sent a control_request with no request_id; nothing to answer");
+        return true;
+    }
+    const JsonValue* req = doc.get("request");
+    const std::string* subtype = (req && req->is_object() && req->get("subtype")) ? req->get("subtype")->as_string()
+                                                                                    : nullptr;
+    if (subtype && *subtype == "can_use_tool") {
+        const JsonValue* input = req->get("input");
+        if (!input || !input->is_object()) {
+            out.replies.push_back(claude_error_line(*request_id, "can_use_tool without an input object"));
+            return true;
+        }
+        JsonValue::Object r;
+        if (ctx.claude_bypass) {
+            r["behavior"] = "allow";
+            r["updatedInput"] = *input;
+        } else {
+            r["behavior"] = "deny";
+            r["message"] = "nexus allows no tool call that asks: this session runs without the permission bypass.";
+        }
+        if (const JsonValue* tu = req->get("tool_use_id"); tu && tu->is_string()) r["toolUseID"] = *tu;
+        std::string line = claude_success_line(*request_id, JsonValue(std::move(r)));
+        if (ctx.max_reply_bytes && line.size() > ctx.max_reply_bytes) {
+            line = claude_error_line(*request_id, "can_use_tool input too large to allow");
+        }
+        out.replies.push_back(std::move(line));
+        return true;
+    }
+    const std::string what = subtype ? proto::sanitize_child_label(*subtype) : std::string();
+    out.replies.push_back(claude_error_line(
+        *request_id, subtype ? "Unsupported control request subtype: " + what : "Malformed control request"));
+    out.log.push_back("nexus-driver: claude asked " + (subtype ? "for " + what : std::string("a malformed request")) +
+                      ", which nexus does not serve: refused");
+    return true;
+}
+
+} // namespace agent_requests
+
+JsonValue answer_acp_permission(const JsonValue& params, std::string_view session,
+                                const std::vector<std::string>& tools) {
+    return agent_requests::acp_permission_outcome(params, session, std::set<std::string>(tools.begin(), tools.end()));
+}
+
+} // namespace nexus::app::drivers

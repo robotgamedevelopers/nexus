@@ -1,4 +1,5 @@
 #include "adapters.h"
+#include "agent_requests.h"
 #include "grok_batch.h"
 
 #include <algorithm>
@@ -2188,6 +2189,38 @@ void HarnessAdapter::emit_codex_image(const JsonValue& item, std::uint64_t activ
     events_out.push_back(proto::TextEnd{active_turn});
 }
 
+bool HarnessAdapter::answer_agent_request(const JsonValue& doc, std::uint64_t now_ms) {
+    agent_requests::Context ctx;
+    ctx.harness = harness_;
+    ctx.session = vendor_sid_;
+    ctx.served = &served_tools_;
+    ctx.claude_bypass = claude_permission_bypass_;
+    ctx.max_reply_bytes = max_write_line_bytes(harness_);
+    ctx.now_ms = now_ms;
+    ctx.decisions = &muse_decisions_;
+    agent_requests::Answer ans;
+    bool taken = false;
+    switch (harness_) {
+        case Harness::Claude:
+            taken = agent_requests::answer_claude_control_request(doc, ctx, ans);
+            break;
+        case Harness::Muse:
+            taken = agent_requests::take_decide_answer(doc, ans) ||
+                    agent_requests::answer_jsonrpc_request(doc, ctx, ans);
+            break;
+        case Harness::Codex:
+        case Harness::Grok:
+        case Harness::Antigravity:
+            taken = agent_requests::answer_jsonrpc_request(doc, ctx, ans);
+            break;
+        case Harness::Mock:
+            break;
+    }
+    for (auto& r : ans.replies) agent_replies_.push_back(std::move(r));
+    for (auto& l : ans.log) agent_request_log_.push_back(std::move(l));
+    return taken;
+}
+
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms) {
@@ -2205,6 +2238,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     Status ps = parse_json(line, doc, proto::kMaxVendorLineBytes);
     if (!ps.is_ok()) return ps;
     if (!doc.is_object()) return Status::refused("vendor stream line must be a JSON object");
+    // A request the harness waits on is answered at once and is no event of the turn (swap row 2.4).
+    if (answer_agent_request(doc, now_ms)) return Status::ok();
 
     if ((harness_ == Harness::Claude || harness_ == Harness::Codex) && active_turn != reply_turn_) {
         reply_turn_ = active_turn;
