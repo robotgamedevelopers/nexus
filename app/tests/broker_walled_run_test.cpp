@@ -8,8 +8,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -150,7 +153,7 @@ struct Rig {
     bool token_in_vault = true;
     int lookups = 0;
 
-    Rig() {
+    explicit Rig(std::function<void(Rig&, BrokerConfig&)> tweak = {}) {
         const fs::path state = tmp.path / "state";
         const fs::path broker_dir = tmp.path / "broker";
         const fs::path gh = broker_dir / "gh";
@@ -214,6 +217,7 @@ struct Rig {
             };
             return engine::submit_broker_run(*runner, conn, caller, plan, lookup, std::move(done), why);
         };
+        if (tweak) tweak(*this, cfg);
         srv = std::make_unique<McpServer>(std::move(cfg));
     }
 
@@ -592,6 +596,353 @@ void test_sync_path_and_plan() {
     CHECK(!bad.ready && bad.refusal.refused);
 }
 
+// ---- Part 4: the fleet from the registry (ssh_fleet.h), as v1.0.80's ssh_checked reads it ----
+
+// A registry answer with made-up machines.
+const char* const kFleetJson =
+    R"({"items":[)"
+    R"({"fields":{"name":"bench1","address":"100.64.0.9","os":"linux"}},)"
+    R"({"fields":{"name":"bench2","os":"linux"}},)"
+    R"({"fields":{"name":"macmini","address":"100.64.0.30","os":"Darwin"}},)"
+    R"({"fields":{"name":"crash","address":"100.64.0.40"}},)"
+    R"({"fields":{"name":"captain","address":"100.64.0.41"}},)"
+    R"({"fields":{"name":"self","address":"100.64.0.50","os":"linux"}},)"
+    R"({"fields":{"name":"bench1","address":"100.64.0.99"}})"
+    R"(]})";
+
+// Answers nova-config and ssh -Q from a script: no process runs.
+class FakeFleetRunner final : public ProcessRunner {
+public:
+    CommandOutput registry;
+    std::string key_types = "ssh-ed25519\nssh-mldsa44-ed25519\n";
+    std::vector<CommandSpec> seen;
+    std::vector<int> seen_timeouts;
+    CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view) override {
+        seen.push_back(spec);
+        seen_timeouts.push_back(timeout_seconds);
+        if (spec.argv.size() >= 2 && spec.argv[1] == "-Q") {
+            CommandOutput o;
+            o.exit_code = 0;
+            o.stdout_text = key_types;
+            return o;
+        }
+        return registry;
+    }
+    int registry_reads() const {
+        int n = 0;
+        for (const CommandSpec& c : seen) n += (c.argv.size() >= 2 && c.argv[1] == "machine") ? 1 : 0;
+        return n;
+    }
+};
+
+HereProbe fake_probe() {
+    HereProbe p;
+    p.own_hostname = "srv.example";
+    p.resolve = [](const std::string& name) -> std::vector<std::string> {
+        if (name == "loopy") return {"127.0.0.1"};
+        if (name == "linky") return {"fe80::1%en0"};
+        if (name == "mapped") return {"::ffff:127.0.0.1"};
+        if (name == "ll4") return {"169.254.3.4"};
+        if (name == "far") return {"100.64.0.9"};
+        return {name};
+    };
+    p.holds = [](const std::string& address) { return address == "100.64.0.50"; };
+    return p;
+}
+
+void test_fleet_rows_match_and_logins() {
+    std::vector<FleetRow> rows;
+    std::string why;
+    CHECK(parse_fleet_rows(kFleetJson, rows, why));
+    CHECK(rows.size() == 7 && rows[1].name == "bench2" && rows[1].address.empty() && rows[2].os == "Darwin");
+    // A number is its digits (v1 str()); anything else is refused, as are other shapes.
+    CHECK(parse_fleet_rows(R"({"items":[{"fields":{"name":7}}]})", rows, why) && rows.size() == 1 && rows[0].name == "7");
+    CHECK(!parse_fleet_rows(R"({"items":[{"fields":{"name":["x"]}}]})", rows, why));
+    CHECK(!parse_fleet_rows(R"({"items":[{"fields":{"address":"1.2.3.4"}}]})", rows, why));
+    CHECK(!parse_fleet_rows(R"({"rows":[]})", rows, why));
+    CHECK(!parse_fleet_rows("machine list", rows, why));
+
+    // v1 fleet_endpoint: name, <name>.<one label>.ts.net, or address; no case; a trailing dot dropped.
+    CHECK(fleet_host_matches("bench1", "bench1", "100.64.0.9"));
+    CHECK(fleet_host_matches("BENCH1.", "bench1", ""));
+    CHECK(fleet_host_matches("bench1.tailfake.ts.net", "bench1", ""));
+    CHECK(fleet_host_matches("100.64.0.9", "bench1", "100.64.0.9"));
+    CHECK(!fleet_host_matches("bench1.a.b.ts.net", "bench1", ""));
+    CHECK(!fleet_host_matches("bench1..ts.net", "bench1", ""));
+    CHECK(!fleet_host_matches("bench1.tailfake.ts.net.evil", "bench1", ""));
+    CHECK(!fleet_host_matches("bench11", "bench1", ""));
+    CHECK(!fleet_host_matches("", "bench1", ""));
+    CHECK(!fleet_host_matches("100.64.0.9", "bench1", ""));
+
+    CHECK(ssh_hosts_from_rows({}).empty());
+    std::vector<FleetRow> fleet;
+    CHECK(parse_fleet_rows(kFleetJson, fleet, why));
+    const auto map = ssh_hosts_from_rows(fleet);
+    CHECK(map.size() == 6);
+    // The first record of a name wins, as v1's first match.
+    CHECK(map.at("bench1").address == "100.64.0.9");
+    CHECK(find_ssh_host(map, "bench2.tailfake.ts.net") == &map.at("bench2"));
+    CHECK(find_ssh_host(map, "100.64.0.30") == &map.at("macmini"));
+    CHECK(find_ssh_host(map, "nowhere") == nullptr);
+
+    // v1 policy/ai_login.py.
+    CHECK(ai_shell_login_refusal("crash", "") == "crash has no AI shell login.");
+    CHECK(ai_shell_login_refusal("Git-Robot.", "") == "Git-Robot. has no AI shell login.");
+    CHECK(ai_shell_login_refusal("captain-ci", "linux") == "captain-ci takes only the admin AI's login.");
+    CHECK(ai_shell_login_refusal("macmini", "DARWIN") == "macmini is not on a post-quantum login yet.");
+    CHECK(ai_shell_login_refusal("bench1", "linux").empty());
+
+    CHECK(parse_ssh_key_types("ssh-ed25519\r\n\nssh-mldsa44-ed25519 \n") ==
+          std::set<std::string>({"ssh-ed25519", "ssh-mldsa44-ed25519"}));
+}
+
+void test_reaches_here_as_v1() {
+    const HereProbe p = fake_probe();
+    CHECK(reaches_here("localhost", "", p));
+    CHECK(reaches_here("srv", "", p));
+    CHECK(reaches_here("SRV.local", "", p));
+    CHECK(reaches_here("srv.tailfake.ts.net", "", p));
+    CHECK(reaches_here("x", "localhost.localdomain", p));
+    CHECK(reaches_here("loopy", "", p));
+    CHECK(reaches_here("linky", "", p));
+    CHECK(reaches_here("mapped", "", p));
+    CHECK(reaches_here("ll4", "", p));
+    CHECK(reaches_here("self", "100.64.0.50", p));
+    CHECK(!reaches_here("far", "", p));
+    CHECK(!reaches_here("bench1", "100.64.0.9", p));
+    CHECK(!reaches_here("srvx.tailfake.ts.net", "", p));
+    HereProbe names_only;
+    names_only.own_hostname = "srv";
+    CHECK(!reaches_here("loopy", "", names_only));
+}
+
+void test_fleet_known_hosts_copy() {
+    ScopedTempDir tmp;
+    const fs::path home_ssh = tmp.path / "home" / ".ssh";
+    const fs::path broker_ssh = tmp.path / "broker" / "ssh";
+    std::error_code ec;
+    fs::create_directories(home_ssh, ec);
+    fs::create_directories(broker_ssh, ec);
+    const std::string src = (home_ssh / "nova-fleet.known_hosts").string();
+    const std::string dest = (broker_ssh / "known_hosts").string();
+    std::ofstream(src) << "100.64.0.9 ssh-ed25519 AAAAfake\n";
+    std::string why;
+    CHECK(copy_fleet_known_hosts(src, dest, why));
+    std::string line;
+    std::getline(std::ifstream(dest), line);
+    CHECK(line == "100.64.0.9 ssh-ed25519 AAAAfake");
+#if !defined(_WIN32)
+    struct stat st{};
+    CHECK(::stat(dest.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+#endif
+    // Nothing left beside it.
+    int entries = 0;
+    for (const auto& e : fs::directory_iterator(broker_ssh)) entries += e.is_regular_file() ? 1 : 0;
+    CHECK(entries == 1);
+#if !defined(_WIN32)
+    // A link in the source's place is refused, and dest stays as it was.
+    const std::string other = (tmp.path / "other").string();
+    std::ofstream(other) << "evil\n";
+    fs::remove(src, ec);
+    fs::create_symlink(other, src, ec);
+    CHECK(!ec);
+    CHECK(!copy_fleet_known_hosts(src, dest, why));
+    std::getline(std::ifstream(dest), line);
+    CHECK(line == "100.64.0.9 ssh-ed25519 AAAAfake");
+    fs::remove(src, ec);
+#endif
+    // No source: dest goes, so ssh finds no key (as v1's ssh with no fleet file).
+    fs::remove(src, ec);
+    CHECK(copy_fleet_known_hosts(src, dest, why));
+    CHECK(!fs::exists(dest));
+    CHECK(!copy_fleet_known_hosts("relative/known_hosts", dest, why));
+}
+
+void test_read_fleet_for() {
+    FakeFleetRunner r;
+    CommandSpec spec;
+    spec.program = "/fake/nova/bin/nova-config";
+    spec.argv = {spec.program, "machine", "list", "--json"};
+    // The registry failing: v1 fleet_rows' words, with what it said (at most 200 characters).
+    r.registry.exit_code = 1;
+    r.registry.stderr_text = "pg: connection refused\n";
+    FleetSnapshot snap = read_fleet_for("bench1", spec, 120, r, fake_probe(), "", "", true);
+    CHECK(!snap.ok && snap.why == "The fleet's registry could not be read: pg: connection refused");
+    CHECK(r.seen.size() == 1 && r.seen_timeouts[0] == 120);
+    r.registry.stderr_text = std::string(300, 'x');
+    snap = read_fleet_for("bench1", spec, 120, r, fake_probe(), "", "", false);
+    CHECK(!snap.ok && snap.why.size() == std::string("The fleet's registry could not be read: ").size() + 200);
+    r.registry = CommandOutput{};
+    r.registry.spawn_error = "no such file";
+    snap = read_fleet_for("bench1", spec, 120, r, fake_probe(), "", "", false);
+    CHECK(!snap.ok && snap.why == "The fleet's registry could not be read.");
+    r.registry = CommandOutput{};
+    r.registry.exit_code = 0;
+    r.registry.stdout_text = "not json";
+    snap = read_fleet_for("bench1", spec, 120, r, fake_probe(), "", "", false);
+    CHECK(!snap.ok && contains(snap.why, "could not be read: not json"));
+
+    r.registry.stdout_text = kFleetJson;
+    r.seen.clear();
+    snap = read_fleet_for("bench1", spec, 120, r, fake_probe(), "", "", true);
+    CHECK(snap.ok && !snap.here && snap.rows.size() == 7);
+    CHECK(snap.key_types.count("ssh-mldsa44-ed25519") == 1);
+    CHECK(r.seen.size() == 2);
+    // This machine: no copy and no key types asked for.
+    r.seen.clear();
+    snap = read_fleet_for("self", spec, 120, r, fake_probe(), "", "", true);
+    CHECK(snap.ok && snap.here && r.seen.size() == 1);
+    // Not a fleet machine: nothing more is looked up.
+    r.seen.clear();
+    snap = read_fleet_for("nowhere", spec, 120, r, fake_probe(), "/nonexistent/src", "/nonexistent/dest", true);
+    CHECK(snap.ok && !snap.here && r.seen.size() == 1);
+}
+
+CallerContext admin_named(const std::string& ai) {
+    CallerContext c = caller_named(ai);
+    c.is_admin = true;
+    return c;
+}
+
+// A rig whose nexus_ssh reads its fleet through engine::submit_fleet_read on the manual coordinator, with a fake
+// registry runner and probe, and the fleet's known_hosts in a made-up home.
+struct FleetRig {
+    std::shared_ptr<FakeFleetRunner> fleet = std::make_shared<FakeFleetRunner>();
+    std::string known_src;
+    std::string known_dest;
+    std::unique_ptr<Rig> rig;
+    FleetRig() {
+        fleet->registry.exit_code = 0;
+        fleet->registry.stdout_text = kFleetJson;
+        rig = std::make_unique<Rig>([this](Rig& r, BrokerConfig& cfg) {
+            const fs::path home_ssh = r.tmp.path / "home" / ".ssh";
+            std::error_code ec;
+            fs::create_directories(home_ssh, ec);
+            known_src = (home_ssh / "nova-fleet.known_hosts").string();
+            std::ofstream(known_src) << "100.64.0.9 ssh-ed25519 AAAAfleet\n";
+            cfg.directory.ssh_hosts.clear();
+            cfg.directory.supported_ssh_key_algorithms.clear();
+            cfg.directory.fleet_known_hosts_source = known_src;
+            cfg.directory.nova_bin_dir = "/fake/nova/bin";
+            known_dest = cfg.directory.known_hosts_path;
+            engine::BrokerFleetRead with;
+            with.registry_runner = fleet;
+            with.probe = fake_probe();
+            with.key_types = std::make_shared<std::set<std::string>>();
+            with.key_types_mu = std::make_shared<std::mutex>();
+            with.now_ms = [&r]() { return r.now_ms; };
+            cfg.ssh_fleet_read = [&r, with, dir = cfg.directory, env = cfg.inherited_env](
+                                     const CallerContext& caller, const std::string& host,
+                                     BrokerConfig::FleetReadDone done, std::string& why) {
+                return engine::submit_fleet_read(r.coord, r.conn, caller, host, dir, env, with, std::move(done), why);
+            };
+        });
+    }
+};
+
+std::string argv_after_dashdash(const std::vector<std::string>& argv) {
+    for (std::size_t i = 0; i + 1 < argv.size(); ++i) {
+        if (argv[i] == "--") return argv[i + 1];
+    }
+    return {};
+}
+
+void test_ssh_hosts_from_registry() {
+    FleetRig f;
+    Rig& rig = *f.rig;
+    bool deferred = false, is_err = false;
+    // <name>.<tailnet>.ts.net of a record with no address: ssh reaches the name as the AI gave it.
+    std::string text = reply_text(rig.call(admin_named("ada"), 1, "nexus_ssh",
+                                           R"({"action":"run","host":"bench2.tailfake.ts.net","command":"uptime"})",
+                                           deferred),
+                                  is_err);
+    CHECK(deferred);
+    CHECK(rig.backend->calls == 1);
+    CHECK(argv_after_dashdash(rig.backend->last.argv) == "bench2.tailfake.ts.net");
+    // The registry read: the server's fixed nova-config machine list --json, the connection's caller its actor.
+    CHECK(f.fleet->registry_reads() == 1);
+    const CommandSpec& read = f.fleet->seen.front();
+    CHECK(read.program == "/fake/nova/bin/nova-config");
+    CHECK((read.argv == std::vector<std::string>{"/fake/nova/bin/nova-config", "machine", "list", "--json"}));
+    CHECK(any_holds(read.env, "NOVA_ACTOR=ada"));
+    // The fleet's known_hosts was copied where the broker's wall grants it, before ssh ran.
+    std::string line;
+    std::getline(std::ifstream(f.known_dest), line);
+    CHECK(line == "100.64.0.9 ssh-ed25519 AAAAfleet");
+    CHECK(any_holds(rig.backend->last.argv, "UserKnownHostsFile=" + f.known_dest));
+    CHECK(rig.wall.last_broker.read_dirs.size() == 1 &&
+          rig.wall.last_broker.read_dirs[0] == fs::path(f.known_dest).parent_path().string());
+    // The host's own key types (ssh -Q key) choose the host key algorithms: the PQ one first.
+    CHECK(any_holds(rig.backend->last.argv, "HostKeyAlgorithms=ssh-mldsa44-ed25519"));
+
+    // By address, and a record named twice keeps its first: ssh reaches the record's address.
+    (void)rig.call(admin_named("ada"), 2, "nexus_ssh", R"({"action":"run","host":"100.64.0.9","command":"true"})",
+                   deferred);
+    CHECK(rig.backend->calls == 2 && argv_after_dashdash(rig.backend->last.argv) == "100.64.0.9");
+    (void)rig.call(admin_named("ada"), 3, "nexus_ssh", R"({"action":"run","host":"BENCH1","command":"true"})",
+                   deferred);
+    CHECK(rig.backend->calls == 3 && argv_after_dashdash(rig.backend->last.argv) == "100.64.0.9");
+    // ssh -Q ran once; later calls keep its answer.
+    int probes = 0;
+    for (const CommandSpec& c : f.fleet->seen) probes += (c.argv.size() >= 2 && c.argv[1] == "-Q") ? 1 : 0;
+    CHECK(probes == 1);
+    CHECK(f.fleet->registry_reads() == 3);
+
+    // Not in the registry: v1's words, nothing runs.
+    text = reply_text(rig.call(admin_named("ada"), 4, "nexus_ssh", R"({"action":"run","host":"nowhere","command":"true"})",
+                               deferred),
+                      is_err);
+    CHECK(is_err && text == "nowhere is not a fleet machine: name one from the registry (nova-config machine list).");
+    // This machine (its address is one this machine holds): v1's words, nothing runs.
+    text = reply_text(rig.call(admin_named("ada"), 5, "nexus_ssh", R"({"action":"run","host":"self","command":"true"})",
+                               deferred),
+                      is_err);
+    CHECK(is_err && text == "self is this machine: nexus_ssh reaches only the fleet's other machines.");
+    CHECK(rig.backend->calls == 3);
+}
+
+void test_ssh_logins_by_machine_and_registry_failure() {
+    FleetRig f;
+    Rig& rig = *f.rig;
+    bool deferred = false, is_err = false;
+    // A non-admin AI: no login on the service machines, the admin-only ones, or a Darwin machine (v1 ai_login.py).
+    std::string text = reply_text(
+        rig.call(caller_named("bo"), 1, "nexus_ssh", R"({"action":"run","host":"crash","command":"true"})", deferred),
+        is_err);
+    CHECK(is_err && text == "crash has no AI shell login.");
+    text = reply_text(
+        rig.call(caller_named("bo"), 2, "nexus_ssh", R"({"action":"run","host":"captain","command":"true"})", deferred),
+        is_err);
+    CHECK(is_err && text == "captain takes only the admin AI's login.");
+    text = reply_text(
+        rig.call(caller_named("bo"), 3, "nexus_ssh", R"({"action":"run","host":"macmini","command":"true"})", deferred),
+        is_err);
+    CHECK(is_err && text == "macmini is not on a post-quantum login yet.");
+    CHECK(rig.backend->calls == 0);
+    // A child of the admin is not the admin.
+    CallerContext child = admin_named("ada");
+    child.is_child = true;
+    text = reply_text(rig.call(child, 4, "nexus_ssh", R"({"action":"run","host":"crash","command":"true"})", deferred),
+                      is_err);
+    CHECK(is_err && text == "crash has no AI shell login.");
+    CHECK(rig.backend->calls == 0);
+    // The admin reaches them; a non-admin reaches the others.
+    (void)rig.call(admin_named("ada"), 5, "nexus_ssh", R"({"action":"run","host":"macmini","command":"true"})", deferred);
+    CHECK(rig.backend->calls == 1 && argv_after_dashdash(rig.backend->last.argv) == "100.64.0.30");
+    (void)rig.call(caller_named("bo"), 6, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred);
+    CHECK(rig.backend->calls == 2 && any_holds(rig.backend->last.argv, "User=bo"));
+
+    // The registry failing: v1's words, nothing runs.
+    f.fleet->registry.exit_code = 2;
+    f.fleet->registry.stdout_text.clear();
+    f.fleet->registry.stderr_text = "nova-config: no database\n";
+    text = reply_text(
+        rig.call(caller_named("bo"), 7, "nexus_ssh", R"({"action":"run","host":"bench1","command":"true"})", deferred),
+        is_err);
+    CHECK(deferred && is_err && text == "The fleet's registry could not be read: nova-config: no database");
+    CHECK(rig.backend->calls == 2);
+}
+
 }  // namespace
 
 int main() {
@@ -606,6 +957,12 @@ int main() {
     test_ssh_timed_out_says_limit();
     test_output_mapping();
     test_sync_path_and_plan();
+    test_fleet_rows_match_and_logins();
+    test_reaches_here_as_v1();
+    test_fleet_known_hosts_copy();
+    test_read_fleet_for();
+    test_ssh_hosts_from_registry();
+    test_ssh_logins_by_machine_and_registry_failure();
     if (g_failures != 0) {
         std::fprintf(stderr, "broker_walled_run_test: %d check(s) failed\n", g_failures);
         return 1;

@@ -1989,6 +1989,13 @@ Status UnifiedServerEngine::open_components(
         (void)::chmod(ssh_dir.c_str(), 0700);
 #endif
         bcfg.directory.known_hosts_path = ssh_dir + "/known_hosts";
+#if !defined(_WIN32)
+        // Row 1.12 part 4: the fleet's known_hosts as the ssh-names play keeps it for this login (v1
+        // fleet_known_hosts), copied into ssh_dir before each nexus_ssh call plans.
+        if (const passwd* pw = ::getpwuid(::geteuid()); pw != nullptr && pw->pw_dir != nullptr && pw->pw_dir[0] == '/') {
+            bcfg.directory.fleet_known_hosts_source = std::string(pw->pw_dir) + "/.ssh/nova-fleet.known_hosts";
+        }
+#endif
         bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
     }
     if (cfg_.local_roster_window && !s_root.empty()) {
@@ -2268,6 +2275,25 @@ Status UnifiedServerEngine::open_components(
         };
         return submit_broker_run(*walled_runner_, active_async_conn_, caller, plan, lookup, std::move(done), why);
     };
+    // Row 1.12 part 4: nexus_ssh reads its fleet (the registry, this machine, known_hosts) off the loop first.
+    {
+        BrokerFleetRead with;
+        with.registry_runner = std::make_shared<broker::HostProcessRunner>();
+        with.probe = broker::os_here_probe();
+        with.key_types = std::make_shared<std::set<std::string>>();
+        with.key_types_mu = std::make_shared<std::mutex>();
+        with.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
+        bcfg.ssh_fleet_read = [this, with, dir = bcfg.directory, env = bcfg.inherited_env](
+                                  const broker::CallerContext& caller, const std::string& host,
+                                  broker::BrokerConfig::FleetReadDone done, std::string& why) -> bool {
+            const auto jobs = shared_async_jobs();
+            if (!jobs) {
+                why = "async jobs not open";
+                return false;
+            }
+            return submit_fleet_read(*jobs, active_async_conn_, caller, host, dir, env, with, std::move(done), why);
+        };
+    }
     bcfg.async_tool_call = [this](const broker::CallerContext& caller,
                                   const std::string& tool_name,
                                   const broker::JsonValue& args,

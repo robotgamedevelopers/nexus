@@ -31,7 +31,13 @@ struct SshHostEntry {
     std::string host_key_alias;
     std::string user_override;
     AccessDomain domain = AccessDomain::robotgamedevelopers;
+    // The registry record's os ("" when it names none): a non-admin AI has no login on a Darwin machine (row 1.12).
+    std::string os;
 };
+
+// The entry `host` names (v1 fleet_endpoint, row 1.12): the key itself, else an entry's name, `<name>.<tailnet>.ts.net`
+// or its address, compared without case and a trailing dot dropped. Null: none. Defined in ssh_fleet.cpp.
+const SshHostEntry* find_ssh_host(const std::map<std::string, SshHostEntry>& hosts, std::string_view host);
 
 struct BskyAccountEntry {
     std::string handle;
@@ -56,6 +62,10 @@ struct DiscordAccountEntry {
 struct BrokerDirectory {
     std::string owner = "glenn";
     std::string known_hosts_path;
+    // The fleet's known_hosts as the ssh-names play keeps it for the server login (v1 policy/ai_login.py
+    // fleet_known_hosts: <home>/.ssh/nova-fleet.known_hosts). Copied to known_hosts_path, off the loop, before each
+    // nexus_ssh call plans (ssh_fleet.h read_fleet_for). Empty: no copy.
+    std::string fleet_known_hosts_source;
     std::string broker_agent_socket;
     std::string github_config_dir;
     std::string github_secret_name = "GH_TOKEN";
@@ -174,6 +184,8 @@ public:
 
     const BrokerDirectory& directory() const { return dir_; }
     void set_hook(const PolicyEvaluator* starlark_hook) { hook_ = starlark_hook; }
+    // The fleet as the registry last gave it (row 1.12: read off the loop before each nexus_ssh call plans).
+    void set_ssh_hosts(std::map<std::string, SshHostEntry> hosts) { dir_.ssh_hosts = std::move(hosts); }
 
     PolicyDecision evaluate(const PolicyQuery& query) const override;
 

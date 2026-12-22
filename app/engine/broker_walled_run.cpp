@@ -91,4 +91,73 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
     return true;
 }
 
+bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
+                       const std::string& host, const broker::BrokerDirectory& dir,
+                       const std::vector<std::string>& inherited_env, const BrokerFleetRead& with,
+                       std::function<void(broker::FleetSnapshot)> done, std::string& why) {
+    why.clear();
+    if (!done) {
+        why = "no one to answer the call";
+        return false;
+    }
+    if (!with.registry_runner) {
+        why = "no registry runner";
+        return false;
+    }
+    broker::CommandSpec spec;
+    int registry_seconds = 0;
+    if (!broker::fleet_registry_read_spec(caller, dir, inherited_env, spec, registry_seconds, why)) return false;
+
+    auto slot = std::make_shared<broker::FleetSnapshot>();
+    const std::uint64_t now = with.now_ms ? with.now_ms() : 0ULL;
+    AsyncJobSpec job;
+    job.ai_name = caller.ai_name;
+    job.session_id = caller.session_id;
+    job.conn = conn;
+    job.tool_name = "nexus_ssh";
+    job.started_at_ms = now;
+    // The registry's own time, the ssh -Q probe's 5 s, and a margin for the name lookups and the copy.
+    job.deadline_ms = now + (static_cast<std::uint64_t>(registry_seconds) + 5ULL + 60ULL) * 1000ULL;
+    job.work = [slot, host, spec, registry_seconds, with, source = dir.fleet_known_hosts_source,
+                dest = dir.known_hosts_path](const std::atomic<bool>&) -> std::string {
+        bool want_types = false;
+        if (with.key_types && with.key_types_mu) {
+            std::lock_guard<std::mutex> lock(*with.key_types_mu);
+            want_types = with.key_types->empty();
+        }
+        *slot = broker::read_fleet_for(host, spec, registry_seconds, *with.registry_runner, with.probe, source, dest,
+                                       want_types);
+        if (want_types && !slot->key_types.empty()) {
+            std::lock_guard<std::mutex> lock(*with.key_types_mu);
+            if (with.key_types->empty()) *with.key_types = slot->key_types;
+        } else if (with.key_types && with.key_types_mu) {
+            std::lock_guard<std::mutex> lock(*with.key_types_mu);
+            slot->key_types = *with.key_types;
+        }
+        return "ok";
+    };
+    job.on_reply = [slot, done = std::move(done), host](std::string kind) {
+        if (kind == "ok") {
+            done(std::move(*slot));
+            return;
+        }
+        broker::FleetSnapshot failed;
+        failed.host = host;
+        failed.why = kind.empty() ? std::string("The fleet's registry could not be read.") : kind;
+        done(std::move(failed));
+    };
+    job.make_timeout_reply = [] { return std::string("The fleet's registry could not be read: it did not answer in time."); };
+    job.make_cancel_reply = [] { return std::string("CANCELLED: nexus_ssh was cancelled while it read the fleet"); };
+    job.make_stop_reply = [] { return std::string("STOPPED: AI seat stopped while nexus_ssh read the fleet"); };
+    job.make_error_reply = [](const std::string& err) {
+        return "The fleet's registry could not be read: " + err;
+    };
+    const core::platform::Status st = jobs.submit(std::move(job));
+    if (!st.ok()) {
+        why = st.what.empty() ? std::string("the fleet read was refused") : st.what;
+        return false;
+    }
+    return true;
+}
+
 }  // namespace nexus::app::engine
