@@ -169,6 +169,7 @@ class HandingHost final : public drv::MockProcessHost {
 public:
     std::string_view expect;
     Handed last;
+    bool fail_spawn = false;  // the spawn fails after it has looked at what it was handed
 
     drv::Status spawn(const drv::HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                       std::unique_ptr<drv::ProcessHandle>& out) override {
@@ -190,6 +191,7 @@ public:
 #if defined(__linux__)
         if (last.env_fd >= 0) last.kept_by_wall_plan = plan_keeps(spec.argv, last.env_fd);
 #endif
+        if (fail_spawn) return drv::Status::failed("stand-in spawn failure");
         return drv::MockProcessHost::spawn(spec, preserve_fds, out);
     }
 
@@ -493,6 +495,26 @@ void test_malformed_token_refuses_the_start() {
     }
 }
 
+// A spawn that fails leaves no copy of the descriptor open in the engine, and the session is not live.
+void test_failed_spawn_closes_the_descriptor() {
+    Scratch base("nexus-claude-token-spawn-fails");
+    CHECK(!base.path.empty());
+    const auto ids = make_seats(base.path, {{"emma", true}});
+    store_token(base.path, "emma", ids[0], "acct-a", kToken);
+    HandingHost host;
+    host.fail_spawn = true;
+    engine::UnifiedServerEngine eng(engine_config(base.path, host));
+    CHECK(eng.open().ok());
+    unsigned freed = 0;
+    CHECK(!start(eng, host, session(base.path, "s-fails", "emma", drv::Harness::Claude, "acct-a"), kToken, freed)
+               .is_ok());
+    CHECK(host.last.spawned && host.last.env_fd >= 3 && host.last.matches);
+    CHECK(parent_copy_closed(host.last));
+    const auto* snap = eng.drivers().session("s-fails");
+    CHECK(snap != nullptr && !snap->driver_alive && !snap->durable_live);
+    eng.close();
+}
+
 // Only Claude reads a sign-in descriptor: a Codex session on an account the vault holds a Claude token for gets none.
 void test_other_harnesses_get_no_descriptor() {
     Scratch base("nexus-claude-token-codex");
@@ -522,6 +544,7 @@ int main() {
     test_padded_token_is_handed_trimmed();
     test_no_token_starts_without_a_descriptor();
     test_malformed_token_refuses_the_start();
+    test_failed_spawn_closes_the_descriptor();
     test_other_harnesses_get_no_descriptor();
     if (g_failures != 0) {
         std::fprintf(stderr, "engine_claude_token_test: %d check(s) failed\n", g_failures);
