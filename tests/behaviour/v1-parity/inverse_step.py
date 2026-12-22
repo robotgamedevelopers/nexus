@@ -326,7 +326,7 @@ def judge_gate(name, rec, not_a_card, parity_dir):
         if cards:
             return [f'{name}: gate.txt says it is not a card ({not_a_card}), but it prints a V1-CARD line: '
                     f'drop its second field'], None
-        return [], f'{name}: passed (not a card: {not_a_card})'
+        return [], f'{name}: passed ({not_a_card})'
     problems = []
     if len(cards) != 1:
         problems.append(f'{name}: {len(cards)} V1-CARD lines, want 1 (a gate card ends main with '
