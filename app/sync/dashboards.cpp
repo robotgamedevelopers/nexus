@@ -70,8 +70,8 @@ std::string dashboard_problem(const Dashboard& d) {
         return "a dashboard id has at most 64 ASCII letters, digits, dots, underscores or hyphens";
     if (d.name.empty() || d.name.size() > kDashboardNameMax) return "a dashboard's name is 1 to 64 bytes";
     if (!utf8(d.name)) return "a dashboard name is not UTF-8";
-    for (const unsigned char c : d.name) {
-        if (control(c)) return "a dashboard name holds a control character";
+    for (const char ch : d.name) {
+        if (control(static_cast<unsigned char>(ch))) return "a dashboard name holds a control character";
     }
     const std::string_view url = d.url;
     std::string_view rest;
@@ -80,7 +80,8 @@ std::string dashboard_problem(const Dashboard& d) {
     else return "a dashboard's address is not http:// or https://";
     if (rest.empty() || rest.front() == '/' || rest.front() == ':') return "a dashboard's address has no host";
     if (url.size() > kDashboardUrlMax) return "a dashboard's address is longer than 2048 bytes";
-    for (const unsigned char c : url) {
+    for (const char ch : url) {
+        const auto c = static_cast<unsigned char>(ch);
         if (control(c) || c == ' ' || c >= 0x80) {
             return "a dashboard's address holds a space, a control character or a non-ASCII byte";
         }
