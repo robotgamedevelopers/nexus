@@ -23,6 +23,10 @@ struct BusOptions {
     bool auto_commit_sink = false;
     // Retained for source compatibility. Elapsed time cannot establish non-acceptance.
     std::uint64_t pending_lease_ms = 600000;
+    // Tests run strict: a record at this build's own format version that fails to
+    // decode refuses the load instead of being set aside, so an encoder/decoder bug
+    // here fails loudly instead of quietly dropping mail from delivery.
+    bool strict_quarantine = false;
 };
 
 struct [[nodiscard]] DispatchReport {

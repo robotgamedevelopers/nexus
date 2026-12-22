@@ -33,6 +33,7 @@ endfunction()
 
 app_bus_tlc(app_bus_tlc AppBus AppBus.cfg pass)
 app_bus_tlc(app_bus_tlc_silentlylost AppBus witnesses/WAppBusSilentlyLost.cfg invariant PROPERTY NeverSilentlyLost)
+app_bus_tlc(app_bus_tlc_setaside AppBus witnesses/WAppBusSetAside.cfg invariant PROPERTY NeverSetAside)
 app_bus_tlc(app_bus_tlc_doubletake AppBus witnesses/WAppBusDoubleTake.cfg invariant PROPERTY OneTaker)
 app_bus_tlc(app_bus_tlc_midturnavailable AppBus witnesses/WAppBusMidTurnAvailable.cfg invariant PROPERTY AvailableNoMidTurn)
 app_bus_tlc(app_bus_tlc_deliverwhileoff AppBus witnesses/WAppBusDeliverWhileOff.cfg invariant PROPERTY NoneWhileOff)

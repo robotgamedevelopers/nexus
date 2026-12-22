@@ -140,6 +140,75 @@ void test_bus_quarantine() {
     check(snap2.messages.count("revived1") == 1, "quarantine: revived record is home again");
     check(snap2.quarantine.count("msg/revived1") == 0, "quarantine: revived copy removed");
 
+    const auto noted = bus3.snapshot();
+    check(std::any_of(noted.session_notices.begin(), noted.session_notices.end(),
+                      [](const std::string& n) { return n.find("msg/corrupt1") != std::string::npos; }),
+          "quarantine: moving a corrupt record says so once, as a session notice");
+    check(std::none_of(noted.session_notices.begin(), noted.session_notices.end(),
+                       [](const std::string& n) { return n.find("newer1") != std::string::npos; }),
+          "quarantine: newer-build records move quietly");
+
+    // A set-aside copy of an already-live id never duplicates or replaces it.
+    BusMessage stale;
+    stale.seq = 60;
+    stale.id = second.message_id;
+    stale.from_ai = "emma";
+    stale.to_ai = "aurora";
+    stale.subject = "stale copy";
+    plant_record(store, "quarantine", "msg/" + second.message_id, encode_message(stale));
+    BusEngine bus_dup(store, clock, scanner, sink);
+    const auto dup = bus_dup.snapshot();
+    check(std::count_if(dup.messages.begin(), dup.messages.end(),
+                        [&](const BusMessage& m) { return m.id == second.message_id; }) == 1,
+          "quarantine: a set-aside copy of a live id does not duplicate it");
+    const auto fourth = bus_dup.send(SendRequest{emma, {}, "aurora", "Fourth", "still there", {}, {}});
+    check(fourth.status.ok, "quarantine: send after duplicate guard commits");
+    KeyedSnapshot snap3;
+    check(store.load_keyed(snap3).ok, "quarantine: snapshot after duplicate guard");
+    check(snap3.quarantine.count("msg/" + second.message_id) == 1,
+          "quarantine: unrevived copy stays set aside");
+
+    // Strict loads (the tests' own mode) refuse a record at this build's version
+    // that fails to decode, and still set aside a newer build's record.
+    MemoryStoreBackend store4;
+    BusEngine plain(store4, clock, scanner, sink);
+    check(plain.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "strict: init home");
+    check(plain.add_ai("emma").ok && plain.add_ai("aurora").ok, "strict: add ais");
+    std::uint64_t emma4 = 0, aurora4 = 0;
+    check(plain.open_session("emma", emma4).ok && plain.open_session("aurora", aurora4).ok,
+          "strict: sessions");
+    check(plain.send(SendRequest{emma4, {}, "aurora", "Seed", "version two", {}, {}}).status.ok,
+          "strict: seed a version-2 record");
+    plant_record(store4, "msg", "bad1", "bad");
+    BusOptions strict_opts;
+    strict_opts.strict_quarantine = true;
+    BusEngine strict_bus(store4, clock, scanner, sink, strict_opts);
+    check(!strict_bus.add_ai("mallory").ok, "strict: corrupt own-version record refuses the load");
+    BusEngine lax(store4, clock, scanner, sink);
+    check(lax.snapshot().quarantined.size() == 1,
+          "strict: default load sets the corrupt record aside");
+    MemoryStoreBackend store5;
+    BusEngine plain2(store5, clock, scanner, sink);
+    check(plain2.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "strict: newer home");
+    check(plain2.add_ai("emma").ok && plain2.add_ai("aurora").ok, "strict: newer ais");
+    std::uint64_t emma5 = 0, aurora5 = 0;
+    check(plain2.open_session("emma", emma5).ok && plain2.open_session("aurora", aurora5).ok,
+          "strict: newer sessions");
+    check(plain2.send(SendRequest{emma5, {}, "aurora", "Seed", "version two", {}, {}}).status.ok,
+          "strict: newer seed");
+    KeyedSnapshot snap4;
+    check(store5.load_keyed(snap4).ok, "strict: snapshot for newer plant");
+    std::string newer2;
+    for (const auto& kv : snap4.messages) {
+        if (kv.second.rfind("NXBUS\t2\n", 0) == 0) { newer2 = kv.second; break; }
+    }
+    check(!newer2.empty(), "strict: a version-2 record exists to bump");
+    if (!newer2.empty()) newer2.replace(6, 1, "3");
+    plant_record(store5, "msg", "newer9", newer2);
+    BusEngine strict2(store5, clock, scanner, sink, strict_opts);
+    check(strict2.snapshot().quarantined.size() == 1,
+          "strict: newer-build record still sets aside, never refuses");
+
     // The meta record itself still refuses: everything else hangs off it.
     MemoryStoreBackend store2;
     BusEngine bus5(store2, clock, scanner, sink);

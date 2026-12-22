@@ -1217,12 +1217,13 @@ bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
         for (const auto& rec : store_.list("bus.board")) {
             out.board[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
         }
-        return bus::Status::Ok();
     }
-    store::Record legacy;
-    if (store_.get_into("bus_state", "primary", legacy)) {
-        out.has_legacy = true;
-        out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+    if (!out.has_meta) {
+        store::Record legacy;
+        if (store_.get_into("bus_state", "primary", legacy)) {
+            out.has_legacy = true;
+            out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+        }
     }
     for (const auto& rec : store_.list("bus.quarantine")) {
         out.quarantine[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()),
@@ -1953,12 +1954,20 @@ Status UnifiedServerEngine::open_components(
     bus_opts.auto_dispatch = true;
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
-    for (const auto& q : bus_->snapshot().quarantined) {
-        std::fprintf(stderr, "nexus engine: set aside unreadable bus %s record '%s' (%s)\n",
-                     q.kind.c_str(), q.key.c_str(), q.error.c_str());
-        if (jobs_audit_) {
-            (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
-                                      "bus_quarantine:" + q.kind + "/" + q.key, "set aside", q.error);
+    {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        for (const auto& q : bus_->snapshot().quarantined) {
+            const std::string safe_key = scrub_str(q.key);
+            const std::string safe_err = scrub_str(q.error);
+            std::fprintf(stderr, "nexus engine: set aside unreadable bus %s record '%s' (%s)\n",
+                         q.kind.c_str(), safe_key.c_str(), safe_err.c_str());
+            if (jobs_audit_) {
+                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                          "bus_quarantine:" + q.kind + "/" + safe_key, "set aside",
+                                          safe_err);
+            }
         }
     }
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {

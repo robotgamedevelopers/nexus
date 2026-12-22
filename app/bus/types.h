@@ -330,6 +330,7 @@ struct QuarantinedRecord {
     std::string key;
     std::string bytes;
     std::string error;
+    bool newer = false;  // header version above this build's: a newer build wrote it
 };
 
 struct BusState {

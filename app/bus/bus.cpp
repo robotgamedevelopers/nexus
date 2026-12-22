@@ -203,7 +203,22 @@ BusEngine::BusEngine(StoreBackend& store, Clock& clock, SecretScanner& scanner, 
 
 namespace {
 
-Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
+// The record format version in a record's header ("NXBUS\t<N>\n"), or -1 when the
+// header is absent or unreadable (disk damage, not a newer build).
+int record_version(std::string_view bytes) {
+    if (bytes.rfind("NXBUS\t", 0) != 0) return -1;
+    std::size_t i = 6;
+    int v = 0;
+    bool digits = false;
+    while (i < bytes.size() && bytes[i] >= '0' && bytes[i] <= '9') {
+        v = v * 10 + (bytes[i] - '0');
+        digits = true;
+        ++i;
+    }
+    return digits ? v : -1;
+}
+
+Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out, bool strict_quarantine) {
     out = BusState{};
     if (!snap.has_meta) {
         if (snap.has_legacy && !snap.legacy_bytes.empty()) {
@@ -214,27 +229,41 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
     if (!snap.meta_bytes.empty()) {
         if (const Status ms = decode_meta(snap.meta_bytes, out); !ms.ok) return ms;
     }
-    // Records already set aside come back listed, and are retried: one this build can
-    // now decode is live again below (a newer build revives its own records the same
-    // way, from the untouched bytes under bus.quarantine).
+    // Records already set aside come back listed. Only these are retried for
+    // revival (a record set aside by this very load was just decoded and failed):
+    // one this build can now decode, whose decoded id equals its store key and
+    // which is not already live, rejoins its own kind below.
+    std::vector<QuarantinedRecord> seeded;
     for (const auto& kv : snap.quarantine) {
         const auto slash = kv.first.find('/');
         if (slash == std::string::npos) continue;
-        out.quarantined.push_back(QuarantinedRecord{kv.first.substr(0, slash),
-                                                    kv.first.substr(slash + 1), kv.second,
-                                                    "set aside by an earlier load"});
+        seeded.push_back(QuarantinedRecord{kv.first.substr(0, slash),
+                                           kv.first.substr(slash + 1), kv.second,
+                                           "set aside by an earlier load",
+                                           record_version(kv.second) > 2});
     }
-    // A record that does not decode (corrupt, or written by a newer build) is set
-    // aside, never delivered and never erased: it keeps its bytes under its own
-    // kind until a build that can decode it restores it. Such a record never entered
-    // the model's state (AppBus actions only ever write well-formed records), so
-    // setting it aside cannot lose anything the model's invariants speak about.
-    // The meta and legacy records still refuse: everything else hangs off them.
+    // A record that does not decode is set aside, never delivered and never
+    // erased: it keeps its bytes under bus.quarantine until a build that can
+    // decode it restores it. A record from a newer build (header version above
+    // this build's) is set aside quietly; a record at this build's own version
+    // that fails to decode is disk damage or a bug here, so strict loads
+    // refuse it instead. Such a record never entered the model's state (AppBus
+    // actions only ever write well-formed records), so setting it aside cannot
+    // lose anything the model's invariants speak about. The meta and legacy
+    // records still refuse: everything else hangs off them.
+    const auto set_aside = [&](const char* kind, const std::string& key,
+                               const std::string& bytes, const Status& failure) -> Status {
+        const bool newer = record_version(bytes) > 2;
+        if (!newer && strict_quarantine) return failure;
+        out.quarantined.push_back(
+            QuarantinedRecord{kind, key, bytes, failure.message, newer});
+        return Status::Ok();
+    };
     out.messages.reserve(snap.messages.size());
     for (const auto& kv : snap.messages) {
         BusMessage m;
         if (const Status ms = decode_message(kv.second, m); !ms.ok) {
-            out.quarantined.push_back(QuarantinedRecord{"msg", kv.first, kv.second, ms.message});
+            if (const Status q = set_aside("msg", kv.first, kv.second, ms); !q.ok) return q;
             continue;
         }
         out.messages.push_back(std::move(m));
@@ -246,7 +275,7 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
     for (const auto& kv : snap.wakes) {
         ScheduledWake wk;
         if (const Status ws = decode_wake(kv.second, wk); !ws.ok) {
-            out.quarantined.push_back(QuarantinedRecord{"wake", kv.first, kv.second, ws.message});
+            if (const Status q = set_aside("wake", kv.first, kv.second, ws); !q.ok) return q;
             continue;
         }
         out.wakes.push_back(std::move(wk));
@@ -265,45 +294,10 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
     for (const auto& kv : snap.board) {
         BoardNote bn;
         if (const Status bs = decode_board_note(kv.second, bn); !bs.ok) {
-            out.quarantined.push_back(QuarantinedRecord{"board", kv.first, kv.second, bs.message});
+            if (const Status q = set_aside("board", kv.first, kv.second, bs); !q.ok) return q;
             continue;
         }
         out.board.push_back(std::move(bn));
-    }
-    // Revival: a set-aside record this build can now decode rejoins its own kind.
-    {
-        std::vector<QuarantinedRecord> still;
-        for (const auto& q : out.quarantined) {
-            bool revived = false;
-            if (q.kind == "msg") {
-                BusMessage m;
-                if (decode_message(q.bytes, m).ok) { out.messages.push_back(std::move(m)); revived = true; }
-            } else if (q.kind == "wake") {
-                ScheduledWake wk;
-                if (decode_wake(q.bytes, wk).ok) { out.wakes.push_back(std::move(wk)); revived = true; }
-            } else if (q.kind == "board") {
-                BoardNote bn;
-                if (decode_board_note(q.bytes, bn).ok) { out.board.push_back(std::move(bn)); revived = true; }
-            }
-            if (!revived) still.push_back(q);
-        }
-        out.quarantined = std::move(still);
-        std::sort(out.messages.begin(), out.messages.end(), [](const BusMessage& a, const BusMessage& b) {
-            return a.seq != b.seq ? a.seq < b.seq : a.id < b.id;
-        });
-        std::sort(out.wakes.begin(), out.wakes.end(), [](const ScheduledWake& a, const ScheduledWake& b) {
-            if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
-            const auto suffix = [](std::string_view id) { return id.substr(id.rfind('-') + 1); };
-            const auto x = suffix(a.id);
-            const auto y = suffix(b.id);
-            if (x.size() != y.size()) return x.size() < y.size();
-            return x != y ? x < y : a.id < b.id;
-        });
-        std::sort(out.board.begin(), out.board.end(), [](const BoardNote& a, const BoardNote& b) {
-            if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
-            if (a.id.size() != b.id.size()) return a.id.size() < b.id.size();
-            return a.id < b.id;
-        });
     }
     std::sort(out.board.begin(), out.board.end(), [](const BoardNote& a, const BoardNote& b) {
         if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
@@ -311,6 +305,66 @@ Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
         if (a.id.size() != b.id.size()) return a.id.size() < b.id.size();
         return a.id < b.id;
     });
+    // Revival, seeded records only: a record rejoins only when the id it decodes
+    // to is exactly its store key and that id is not already live, so a set-aside
+    // copy can never duplicate a live record.
+    {
+        const auto live_id = [](const auto& list, const std::string& id) {
+            for (const auto& item : list) {
+                if (item.id == id) return true;
+            }
+            return false;
+        };
+        bool revived_any = false;
+        for (const auto& q : seeded) {
+            bool revived = false;
+            if (q.kind == "msg") {
+                BusMessage m;
+                if (decode_message(q.bytes, m).ok && m.id == q.key && !live_id(out.messages, m.id)) {
+                    out.messages.push_back(std::move(m));
+                    revived = true;
+                }
+            } else if (q.kind == "wake") {
+                ScheduledWake wk;
+                if (decode_wake(q.bytes, wk).ok && wk.id == q.key && !live_id(out.wakes, wk.id)) {
+                    out.wakes.push_back(std::move(wk));
+                    revived = true;
+                }
+            } else if (q.kind == "board") {
+                BoardNote bn;
+                if (decode_board_note(q.bytes, bn).ok && bn.id == q.key && !live_id(out.board, bn.id)) {
+                    out.board.push_back(std::move(bn));
+                    revived = true;
+                }
+            }
+            if (revived) {
+                revived_any = true;
+            } else {
+                out.quarantined.push_back(q);
+            }
+        }
+        if (revived_any) {
+            std::sort(out.messages.begin(), out.messages.end(),
+                      [](const BusMessage& a, const BusMessage& b) {
+                          return a.seq != b.seq ? a.seq < b.seq : a.id < b.id;
+                      });
+            std::sort(out.wakes.begin(), out.wakes.end(),
+                      [](const ScheduledWake& a, const ScheduledWake& b) {
+                          if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
+                          const auto suffix = [](std::string_view id) { return id.substr(id.rfind('-') + 1); };
+                          const auto x = suffix(a.id);
+                          const auto y = suffix(b.id);
+                          if (x.size() != y.size()) return x.size() < y.size();
+                          return x != y ? x < y : a.id < b.id;
+                      });
+            std::sort(out.board.begin(), out.board.end(),
+                      [](const BoardNote& a, const BoardNote& b) {
+                          if (a.posted_at_ms != b.posted_at_ms) return a.posted_at_ms < b.posted_at_ms;
+                          if (a.id.size() != b.id.size()) return a.id.size() < b.id.size();
+                          return a.id < b.id;
+                      });
+        }
+    }
     return Status::Ok();
 }
 
@@ -366,14 +420,19 @@ KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after,
         const auto it = before.quarantine.find(qkey);
         if (it == before.quarantine.end() || it->second != q.bytes) d.quarantine_puts[qkey] = q.bytes;
     }
-    for (const auto& kv : before.quarantine) {
-        const auto slash = kv.first.find('/');
-        if (slash == std::string::npos) continue;
-        const std::string kind = kv.first.substr(0, slash), key = kv.first.substr(slash + 1);
-        const bool live = kind == "msg"    ? seen_msgs.count(key) != 0
-                          : kind == "wake" ? seen_wakes.count(key) != 0
-                                           : seen_board.count(key) != 0;
-        if (live) d.quarantine_dels.push_back(kv.first);
+    {
+        std::set<std::string> still_aside;
+        for (const auto& q : after.quarantined) still_aside.insert(q.kind + "/" + q.key);
+        for (const auto& kv : before.quarantine) {
+            if (still_aside.count(kv.first)) continue;
+            const auto slash = kv.first.find('/');
+            if (slash == std::string::npos) continue;
+            const std::string kind = kv.first.substr(0, slash), key = kv.first.substr(slash + 1);
+            const bool live = kind == "msg"    ? seen_msgs.count(key) != 0
+                              : kind == "wake" ? seen_wakes.count(key) != 0
+                                               : seen_board.count(key) != 0;
+            if (live) d.quarantine_dels.push_back(kv.first);
+        }
     }
     return d;
 }
@@ -385,7 +444,7 @@ Status BusEngine::load_checked_unlocked(BusState& out) const {
     if (store_.supports_keyed()) {
         KeyedSnapshot snap;
         if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
-        return decode_keyed_snapshot(snap, out);
+        return decode_keyed_snapshot(snap, out, opts_.strict_quarantine);
     }
     StoredState raw;
     if (const Status ls = store_.load(raw); !ls.ok) return ls;
@@ -427,8 +486,22 @@ Status BusEngine::mutate(const std::function<Status(BusState&)>& fn, const Keyed
             if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
             const bool migrating = !snap.has_meta && snap.has_legacy;
             BusState st;
-            if (const Status ds = decode_keyed_snapshot(snap, st); !ds.ok) return ds;
+            if (const Status ds = decode_keyed_snapshot(snap, st, opts_.strict_quarantine); !ds.ok) return ds;
             if (const Status fs = fn(st); !fs.ok) return fs;
+            // A record at this build's own version that failed to decode and is
+            // about to move is said out loud once, on that commit, as a session
+            // notice: it may be our own encoder or decoder bug, and the sender's
+            // queued receipt must not be the only place it shows. Newer-build
+            // records move quietly; they are a downgrade working as intended.
+            for (const auto& q : st.quarantined) {
+                if (q.newer) continue;
+                const std::string qkey = q.kind + "/" + q.key;
+                if (snap.quarantine.count(qkey)) continue;
+                st.session_notices.push_back(
+                    "bus: set aside an unreadable record " + qkey +
+                    "; it is kept under bus.quarantine, not delivered, until it is "
+                    "repaired or a build that can read it runs");
+            }
             KeyedDelta delta = build_keyed_delta(migrating ? KeyedSnapshot{} : snap, st, migrating);
             if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
                 delta.msg_puts.erase(st.messages.back().id);
@@ -1560,7 +1633,7 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
                     const std::string& cache_key = snap.has_meta ? snap.meta_bytes : snap.legacy_bytes;
                     if (!scratch.cached_valid || scratch.cached_version != snap.meta_version ||
                         scratch.cached_bytes != cache_key) {
-                        const Status ds = decode_keyed_snapshot(snap, scratch.st);
+                        const Status ds = decode_keyed_snapshot(snap, scratch.st, opts_.strict_quarantine);
                         if (!ds.ok) {
                             rep.status = ds;
                             return rep;

@@ -376,10 +376,61 @@ void test_unified_engine_open_migrates_writable_and_readonly_legacy_stores() {
 
 }  // namespace
 
+void test_quarantine_survives_engine_reopen() {
+    const ScopedUniqueTempDir dir_guard("nexus_bus_quarantine_engine");
+    const auto dir = dir_guard.path;
+    engine::EngineConfig cfg;
+    cfg.state_dir = dir.string();
+
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open(false).ok());
+        const auto st = eng.store().transact([&](store::Transaction& tx) {
+            return tx.put("bus.msg", "bad1", to_bytes("bad"));
+        });
+        CHECK(st.is_ok());
+        CHECK(eng.bus().add_ai("mallory").ok);
+        CHECK(eng.bus().snapshot().quarantined.size() == 1);
+        eng.close();
+    }
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open(false).ok());
+        const auto snap = eng.bus().snapshot();
+        CHECK(snap.quarantined.size() == 1 && snap.quarantined[0].key == "bad1");
+        bus::BusMessage m;
+        m.seq = 77;
+        m.id = "come1";
+        m.from_ai = "emma";
+        m.to_ai = "aurora";
+        m.subject = "back";
+        m.body = "revived";
+        const std::string enc = bus::encode_message(m);
+        const auto st = eng.store().transact([&](store::Transaction& tx) {
+            return tx.put("bus.quarantine", "msg/come1", to_bytes(enc));
+        });
+        CHECK(st.is_ok());
+        eng.close();
+    }
+    {
+        engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open(false).ok());
+        const auto snap = eng.bus().snapshot();
+        CHECK(std::any_of(snap.messages.begin(), snap.messages.end(),
+                          [](const bus::BusMessage& m) { return m.id == "come1"; }));
+        CHECK(eng.bus().add_ai("zoe").ok);
+        store::Record rec;
+        CHECK(!eng.store().get_into("bus.quarantine", "msg/come1", rec));
+        CHECK(eng.store().get_into("bus.msg", "come1", rec));
+        eng.close();
+    }
+}
+
 int main() {
     test_o1_per_record_writes_in_a2_store();
     test_legacy_single_blob_atomic_migration();
     test_unified_engine_open_migrates_writable_and_readonly_legacy_stores();
+    test_quarantine_survives_engine_reopen();
     std::printf("app_engine_bus_per_record_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }
