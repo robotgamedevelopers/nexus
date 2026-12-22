@@ -874,8 +874,8 @@ T1Receipt run_t1_client_against_transport(
         (void)live_edit("allow:ssh=v2-cutover-planted-wait", true, planted_iterations);
         std::printf("T1 planted wait: the edit took %d loop iterations (must be more than 1)\n", planted_iterations);
         CUTOVER_CHECK_MSG(planted_iterations > 1,
-                          "a live edit with a planted wait on its path still took one loop iteration: the iteration "
-                          "count no longer sees an added wait, so it holds nothing");
+                          std::string("a live edit with a planted wait on its path still took one loop iteration: "
+                                      "the iteration count no longer sees an added wait, so it holds nothing"));
     }
     constexpr int kLiveEdits = 5;
     double best_rtt_ms = 0.0;
