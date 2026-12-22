@@ -27,7 +27,7 @@
 // passing count is in ../expected-fail.tsv. A case that passes and is in kExpectedFail is said, so the list is trimmed.
 //
 // No real time, sockets, network or processes: a ManualClock, an in-memory scripted ProcessHost, a state directory of
-// this process's own under the working directory. One engine serves every case; each case's AIs are its own.
+// this process's own under the working directory. Each case has an engine of its own.
 
 #include "../window_prompt.h"
 #include "app/drivers/process.h"
@@ -325,10 +325,8 @@ struct Rig {
     std::uint64_t now_s() const { return clock.now_ms() / 1000ULL; }
 };
 
-// One engine for every case (an engine's open is most of a case's time): each case has AIs of its own, named with the
-// case's number, and reads only what their drivers were given.
-Rig* g_rig = nullptr;
-Rig& rig() { return *g_rig; }
+// Each case has an engine of its own (an open costs well under a second), so its driver polling has one or two
+// sessions to visit, never every earlier case's. Its AIs are named with the case's number.
 std::string named(const char* ai) { return std::string(ai) + std::to_string(g_tag); }
 
 // One AI with its first turn done and nothing open: the state every driver-wake case starts from.
@@ -345,7 +343,7 @@ void first_turn_done(Rig& g, const std::string& ai) {
 // nothing shown; the person's next prompt is no wake.
 void idle_wake_opens_wake_turn() {
     begin("idle-wake-opens-wake-turn", "tests/server/supervisor_test.cpp:764-769");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     first_turn_done(g, ada);
@@ -373,7 +371,7 @@ void idle_wake_opens_wake_turn() {
 // turn what it held); the turn ends and nothing more opens.
 void wake_in_open_turn_dropped() {
     begin("wake-in-open-turn-dropped", "tests/server/supervisor_test.cpp:756-760; supervisor.cpp:1476-1478");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "work");
@@ -392,7 +390,7 @@ void wake_in_open_turn_dropped() {
 // drivers/rpc/test_driver.py:860, 950, 992. v2's adapters say it as ChildAgents{0, wakeRequired}: the same wake.
 void child_end_wakes_idle_ai() {
     begin("child-end-wakes-idle-ai", "drivers/claude/test/unit/driver.test.ts:251; drivers/rpc/test_driver.py:860");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "start a background agent");
@@ -414,7 +412,7 @@ void child_end_wakes_idle_ai() {
 // stopped opens nothing, then or after.
 void stopped_wake_opens_nothing() {
     begin("stopped-wake-opens-nothing", "src/server/supervisor.cpp:1933-1936; tests/server/supervisor_test.cpp:3715-3760");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     first_turn_done(g, ada);
@@ -436,7 +434,7 @@ void stopped_wake_opens_nothing() {
 // sends no children's wake at all (F-H9): the fix for child-end-wakes-idle-ai must keep it passing.
 void stopped_child_end_opens_nothing() {
     begin("stopped-child-end-opens-nothing", "src/server/supervisor.cpp:1933-1936; tests/server/supervisor_test.cpp:3715-3760");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "start a background agent");
@@ -459,7 +457,7 @@ void stopped_child_end_opens_nothing() {
 // kept, nothing sent a second before the wait ends; after it, the kept wake goes as the driver's wake.
 void throttled_wake_kept_then_sent() {
     begin("throttled-wake-kept-then-sent", "tests/server/supervisor_test.cpp:4398-4415");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "go");
@@ -483,7 +481,7 @@ void throttled_wake_kept_then_sent() {
 // prompt goes, held or not, and its turn takes the kept wake (the driver gives that turn what it held).
 void throttled_person_turn_takes_wake() {
     begin("throttled-person-turn-takes-wake", "tests/server/supervisor_test.cpp:4365-4376");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "go");
@@ -504,7 +502,7 @@ void throttled_person_turn_takes_wake() {
 // stop: past the reset nothing opens; the person's prompt opens a turn with their words alone.
 void stop_cancels_held_wake() {
     begin("stop-cancels-held-wake", "tests/server/supervisor_test.cpp:3715-3760");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "go");
@@ -529,7 +527,7 @@ void stop_cancels_held_wake() {
 // while signed out opens nothing, and signing in opens no turn for it.
 void signed_out_wake_dropped() {
     begin("signed-out-wake-dropped", "src/server/supervisor.cpp:1428-1442, 1933-1937, 961-970");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "go");
@@ -547,7 +545,7 @@ void signed_out_wake_dropped() {
 // kept; at the reset it goes as one turn, Send{2, the wake's prompt, wake:true}, and nothing else.
 void usage_limit_wake_one_turn_at_reset() {
     begin("usage-limit-wake-one-turn-at-reset", "tests/server/supervisor_test.cpp:3396-3410");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "subagents running");
@@ -576,7 +574,7 @@ void usage_limit_wake_one_turn_at_reset() {
 // into it; at the turn's end, one turn, its prompt the note. The turn is the bus's (peer talk), not a driver wake.
 void timer_waits_for_turn_end() {
     begin("timed-message-waits-for-turn-end", "tests/server/notes_test.cpp:1013-1033; supervisor.cpp:1763-1772, 2440");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "watch the profile");
@@ -603,7 +601,7 @@ void timer_waits_for_turn_end() {
 // into the turn; at its end one delivery for the times missed, not OVERDUE, and the next on the cadence after now.
 void timer_missed_times_one_delivery() {
     begin("timer-missed-times-one-delivery", "tests/server/notes_test.cpp:2120-2150");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "set a timer");
@@ -630,7 +628,7 @@ void timer_missed_times_one_delivery() {
 // of its own and one from bo, come together in one turn at the turn's end.
 void overdue_come_together() {
     begin("overdue-come-together-in-one-turn", "tests/server/notes_test.cpp:1983-2040");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     const std::string bo = named("bo");
     g.add(ada);
@@ -660,7 +658,7 @@ void overdue_come_together() {
 // is not running starts it and is delivered once (src/server/drivers.cpp:1185-1202 pending; supervisor.cpp:2605-2632).
 void wake_for_another_starts_its_driver() {
     begin("wake-for-another-starts-its-driver", "tests/server/notes_test.cpp:1051-1093");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     const std::string bo = named("bo");
     g.add(ada);
@@ -683,7 +681,7 @@ void wake_for_another_starts_its_driver() {
 // stated wait waits for it, then comes once, marked OVERDUE.
 void timer_held_while_throttled() {
     begin("timed-message-held-while-credits-held", "src/sync/hub.cpp:1908, 2101-2103; src/sync/notes.cpp:403");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "go");
@@ -701,7 +699,7 @@ void timer_held_while_throttled() {
 // timed message due while the AI's account is signed out waits, then comes once after the sign-in.
 void timer_held_while_signed_out() {
     begin("timed-message-held-while-signed-out", "src/sync/hub.cpp:1834-1835, 2091-2095");
-    Rig& g = rig();
+    Rig g(named("case"));
     const std::string ada = named("ada");
     g.add(ada);
     g.person(ada, "go");
@@ -723,8 +721,6 @@ void timer_held_while_signed_out() {
 int main(int argc, char** argv) {
     const bool timers = argc > 1 && std::string(argv[1]) == "--timers";
     const char* suite = timers ? "v1_parity_wakes_timers" : "v1_parity_wakes";
-    auto shared = std::make_unique<Rig>(timers ? "timers" : "drivers");
-    g_rig = shared.get();
     if (timers) {
         timer_waits_for_turn_end();
         timer_missed_times_one_delivery();
@@ -766,9 +762,7 @@ int main(int argc, char** argv) {
         }
     std::printf("%s: %zu cases, %d checks, %d failed, %d failing cases not listed\n", suite, g_order.size(), g_checks,
                 g_failed, unexpected);
-    // The engine closes before the PARITY line: a teardown that fails ends the run without one.
-    g_rig = nullptr;
-    shared.reset();
+    // Every case's engine has closed before the PARITY line: a teardown that fails ends the run without one.
     if (unexpected > 0) {
         // A case that fails and is not listed, or a listed name with no case: no PARITY line, exit 2, so the inverse
         // step names this test instead of counting it.
