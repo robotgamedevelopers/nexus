@@ -41,7 +41,7 @@ case "$target" in
   linux-*) build_args+=(--clean-first) ;;
 esac
 cmake --build "$dir" "${build_args[@]}"
-for made in libnexus_app_runtime.a libnexus_app_broker.a "libnexus_application.$ext" nexus_app_host nexus_broker_host; do
+for made in libnexus_app_runtime.a libnexus_app_async_jobs.a libnexus_app_broker.a "libnexus_application.$ext" nexus_app_host nexus_broker_host; do
   if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
     echo "::error::app-build.sh $target: the build made no $made" >&2
     exit 1

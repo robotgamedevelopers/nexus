@@ -1467,7 +1467,164 @@ private:
     vault::Redactor& redactor_;
 };
 
-UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {
+namespace {
+
+// Mints a random UUID (version 4) for a first start. Randomness comes from the platform
+// CSPRNG, the same source as the install link key.
+Status generate_server_guid(std::string& out) {
+    std::uint8_t bytes[16];
+    if (const Status gs = core::platform::random_bytes(bytes, sizeof(bytes)); !gs.ok()) return gs;
+    bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0f) | 0x40);
+    bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3f) | 0x80);
+    static constexpr char kHex[] = "0123456789abcdef";
+    out.clear();
+    out.reserve(36);
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) out.push_back('-');
+        out.push_back(kHex[bytes[i] >> 4]);
+        out.push_back(kHex[bytes[i] & 0x0f]);
+    }
+    return Status{};
+}
+
+std::string scan_global_id(const store::Bytes& raw) {
+    // Session records are JSON objects whose keys dump in sorted order, so the id is
+    // read with the same parser the driver manager uses, never by text position.
+    // A record that does not parse is skipped: the driver manager quarantines it as
+    // corrupt whatever id it carried.
+    drivers::JsonValue doc;
+    const std::string text(raw.begin(), raw.end());
+    if (!drivers::parse_json(text, doc).is_ok() || !doc.is_object()) return {};
+    const auto gid = doc.get_str("global_id");
+    return gid ? *gid : std::string{};
+}
+
+// Resolves the effective server id for this open, before anything stamps records with it,
+// and persists it before the driver manager can stamp anything with it. Rules, in order:
+// - A bus record that is present and non-empty but does not decode is refused: minting a
+//   fresh id over it would make the driver manager quarantine every existing session.
+// - A stored id wins and is read back; the built-in default, in any case, is refused.
+// - With no stored id, driver sessions already stamped with an id are refused too: a new
+//   id would quarantine them all the same way.
+// - Otherwise an explicit non-default config id (lower-cased, as init_home stores it) or a
+//   fresh random id is written into the bus meta record here, keeping every other field.
+// A non-empty legacy id is kept verbatim; replacing it belongs to the migration that
+// carries the predecessor id.
+Status resolve_server_guid(store::Store& store, const EngineConfig& cfg, std::string& out) {
+    store::Record meta_rec, legacy_rec;
+    const bool has_meta = store.get_into("bus.meta", "state", meta_rec);
+    const bool has_legacy = !has_meta && store.get_into("bus_state", "primary", legacy_rec);
+    bus::BusState existing;
+    bool decoded = false;
+    if (has_meta) {
+        decoded = meta_rec.value.empty() ||
+                  bus::decode_meta(std::string(meta_rec.value.begin(), meta_rec.value.end()),
+                                   existing)
+                      .ok;
+        if (!decoded) {
+            return Status{Code::invalid, 0,
+                          "server guid: the bus store record is present but unreadable; refusing "
+                          "to open rather than mint a new server id over it: repair or restore "
+                          "the bus store (bus.meta) first"};
+        }
+    } else if (has_legacy) {
+        decoded = legacy_rec.value.empty() ||
+                  bus::decode_state(std::string(legacy_rec.value.begin(), legacy_rec.value.end()),
+                                     existing)
+                      .ok;
+        if (!decoded) {
+            return Status{Code::invalid, 0,
+                          "server guid: the legacy bus store record is present but unreadable; "
+                          "refusing to open rather than mint a new server id over it: repair or "
+                          "restore the bus store first"};
+        }
+    }
+    if (!existing.server_guid.empty()) {
+        if (bus::ascii_lower(existing.server_guid) == kBuiltinDefaultServerGuid) {
+            return Status{Code::invalid, 0,
+                          "state store holds the built-in default server GUID " +
+                              std::string(kBuiltinDefaultServerGuid) +
+                              "; every install that never replaced it shares this id, so the "
+                              "engine refuses to open: delete the store directory " +
+                              cfg.state_dir +
+                              "/store to mint a fresh server id (the vault and roster in the "
+                              "state directory are not touched), or migrate the store to a real "
+                              "GUID first"};
+        }
+        if (!cfg.server_guid.empty() &&
+            bus::ascii_lower(cfg.server_guid) != bus::ascii_lower(existing.server_guid) &&
+            bus::ascii_lower(cfg.server_guid) != kBuiltinDefaultServerGuid) {
+            std::fprintf(stderr, "nexus engine: stored server id %s wins over configured %s\n",
+                         existing.server_guid.c_str(), cfg.server_guid.c_str());
+        }
+        out = existing.server_guid;
+        return Status{};
+    }
+    // No stored id was read. Driver sessions stamped under an earlier id must not be
+    // quarantined by a fresh mint, so their presence refuses the open instead.
+    for (const auto& rec : store.list("driver_session")) {
+        const std::string gid = scan_global_id(rec.value);
+        if (gid.empty()) continue;
+        if (gid.rfind(std::string(kBuiltinDefaultServerGuid) + ".", 0) == 0) {
+            return Status{Code::invalid, 0,
+                          "state store has driver sessions stamped with the built-in default "
+                          "server GUID " +
+                              std::string(kBuiltinDefaultServerGuid) +
+                              " but no stored server id; refusing to open and mint a new one "
+                              "over them: restore the bus store's server id first"};
+        }
+        const auto dot = gid.find('.');
+        return Status{Code::invalid, 0,
+                      "state store has driver sessions stamped with server id " +
+                          gid.substr(0, dot) +
+                          " but no stored server id; refusing to open and mint a new one over "
+                          "them: restore the bus store's server id first"};
+    }
+    if (!cfg.server_guid.empty()) {
+        const std::string lower = bus::ascii_lower(cfg.server_guid);
+        if (lower != kBuiltinDefaultServerGuid) {
+            if (!bus::is_guid_shape(lower)) {
+                return Status{Code::invalid, 0,
+                              "configured server id \"" + cfg.server_guid +
+                                  "\" is not a GUID (8-4-4-4-12 hex)"};
+            }
+            out = lower;
+        }
+    }
+    if (out.empty()) {
+        if (const auto gs = generate_server_guid(out); !gs.ok()) return gs;
+    }
+    // Persist before returning: the driver manager stamps sessions with this id, and a
+    // failure or kill after that must not leave the next start to mint a different one.
+    bus::BusState to_write = existing;
+    to_write.server_guid = out;
+    // A legacy-only home keeps its single-record format (messages and all) until the
+    // bus's own migration converts it; writing a bus.meta record here would hide them.
+    const store::Status st =
+        has_legacy && !has_meta
+            ? store.transact([&](store::Transaction& tx) {
+                  return tx.put_if_version("bus_state", "primary",
+                                           str_to_bytes(bus::encode_state(to_write)),
+                                           legacy_rec.version);
+              })
+            : store.transact([&](store::Transaction& tx) {
+                  if (has_meta) return tx.put_if_version("bus.meta", "state",
+                                                         str_to_bytes(bus::encode_meta(to_write)),
+                                                         meta_rec.version);
+                  return tx.put("bus.meta", "state", str_to_bytes(bus::encode_meta(to_write)));
+              });
+    if (!st.is_ok()) {
+        return Status{Code::os, 0, "server guid: could not persist the resolved server id: " + st.message()};
+    }
+    return Status{};
+}
+
+}  // namespace
+
+UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg)
+    : cfg_(std::move(cfg)),
+      async_jobs_(std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor)),
+      async_mcp_planner_(cfg_.async_mcp_planner) {
     if (cfg_.local_roster_window) {
         cfg_.allow_window_prompt = [this, extra = std::move(cfg_.allow_window_prompt)](
                                        const std::string& sid, const std::string& ai) {
@@ -1483,6 +1640,7 @@ Status UnifiedServerEngine::open(
     bool is_restart_recovery, const std::map<std::string, drivers::HandoverProcessState>* live_drivers) {
     if (open_) return Status{};
     // Drop the closed manager before replacing anything it references.
+    server_guid_.clear();
     drivers_.reset();
     owned_driver_proc_host_.reset();
     store_.reset();
@@ -1538,6 +1696,7 @@ Status UnifiedServerEngine::open_components(
     if (!st_open.is_ok()) {
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
+    if (const auto gs = resolve_server_guid(*store_, cfg_, server_guid_); !gs.ok()) return gs;
     for (const auto& [actor, grant] : cfg_.initial_grants) {
         if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
     }
@@ -1736,10 +1895,10 @@ Status UnifiedServerEngine::open_components(
     };
     const auto drv_st = live_drivers != nullptr
         ? drivers::DriverSessionManager::open_for_swap(
-            *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir,
+            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir,
             *live_drivers, drivers_, {}, bus_clock_->now_ms(), admin_authority)
         : drivers::DriverSessionManager::open(
-            *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
+            *store_, *driver_proc_host_, server_guid_, cfg_.state_dir, drivers_, {}, bus_clock_->now_ms());
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
@@ -1789,8 +1948,11 @@ Status UnifiedServerEngine::open_components(
     }
     bus::KeyedSnapshot existing_bus;
     (void)bus_backend_->load_keyed(existing_bus);
+    // resolve_server_guid has already persisted the id, so a meta record always exists
+    // by here and this fresh-home branch is unreachable; kept so a future resolver
+    // change cannot leave a fresh home without a stored id.
     if (!existing_bus.has_meta && !existing_bus.has_legacy) {
-        if (const auto bs = bus_->init_home(cfg_.server_guid); !bs.ok) {
+        if (const auto bs = bus_->init_home(server_guid_); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
     } else if (is_restart_recovery) {
@@ -1933,6 +2095,212 @@ Status UnifiedServerEngine::open_components(
     bcfg.timer_port = broker_timer_port_.get();
     duty_host_ = std::make_unique<broker::BusDutyHost>(*bus_, *bus_clock_);
     bcfg.duty_host = duty_host_.get();
+
+    auto created_jobs = std::make_shared<AsyncJobCoordinator>(cfg_.async_jobs_manual_executor);
+    if (!cfg_.async_jobs_manual_executor) {
+        if (Status ws = created_jobs->open_wakeup(); !ws.ok()) return ws;
+    }
+    {
+        std::lock_guard<std::mutex> lock(async_jobs_ptr_mu_);
+        async_jobs_ = created_jobs;
+    }
+    default_async_conn_ = created_jobs->open_connection(0);
+    active_async_conn_ = default_async_conn_;
+
+    bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
+        return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
+    };
+    bcfg.child_batch_tool = [this](const broker::CallerContext& caller,
+                                   const broker::JsonValue& args) -> std::optional<broker::BrokerInfraResult> {
+        if (!child_batch_hooks_.tool) return std::nullopt;
+        return child_batch_hooks_.tool(caller, args);
+    };
+    bcfg.child_batch_wait = [this](const broker::CallerContext& caller,
+                                   const broker::JsonValue& args,
+                                   broker::BrokerConfig::BatchAnswer answer) -> bool {
+        const auto jobs = shared_async_jobs();
+        if (!child_batch_hooks_.wait || !jobs) return false;
+        if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
+            jobs->on_ai_stopped(caller.ai_name);
+        }
+        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        auto slot = std::make_shared<broker::BrokerInfraResult>();
+        struct BatchWaitTrack {
+            std::uint64_t job_id = 0;
+            bool retired = false;
+        };
+        auto track = std::make_shared<BatchWaitTrack>();
+        auto retire_batch = [this, track]() {
+            std::lock_guard<std::mutex> lock(pending_batch_mu_);
+            track->retired = true;
+            if (track->job_id != 0) {
+                pending_batch_results_.erase(track->job_id);
+            }
+        };
+        struct CancelBridge {
+            std::mutex mu;
+            bool cancelled = false;
+            AsyncJobSpec::CancelFn fn;
+        };
+        auto cancel_bridge = std::make_shared<CancelBridge>();
+
+        AsyncJobSpec spec;
+        spec.ai_name = caller.ai_name;
+        spec.session_id = caller.session_id;
+        spec.conn = active_async_conn_;
+        spec.tool_name = "nexus_child_batch";
+        spec.started_at_ms = now_ms;
+        if (const auto* tv = args.find("timeoutSeconds"); tv != nullptr && tv->is_number() && tv->as_double() > 0.0) {
+            const auto t_ms = static_cast<std::uint64_t>(tv->as_double() * 1000.0);
+            if (t_ms > 0) {
+                spec.deadline_ms = (now_ms <= UINT64_MAX - t_ms) ? (now_ms + t_ms) : UINT64_MAX;
+            }
+        }
+        spec.on_cancel = [cancel_bridge, retire_batch]() {
+            retire_batch();
+            AsyncJobSpec::CancelFn fn_copy;
+            {
+                std::lock_guard<std::mutex> lock(cancel_bridge->mu);
+                cancel_bridge->cancelled = true;
+                fn_copy = std::move(cancel_bridge->fn);
+            }
+            if (fn_copy) fn_copy();
+        };
+        spec.on_reply = [answer, slot, retire_batch](std::string kind) {
+            retire_batch();
+            if (kind == "ok") {
+                answer(*slot);
+                return;
+            }
+            broker::BrokerInfraResult err;
+            err.ok = false;
+            err.refused = true;
+            err.text = kind;
+            err.capability = "nexus_child_batch.wait";
+            answer(err);
+        };
+        spec.make_timeout_reply = []() { return std::string("TIMEOUT: child batch wait exceeded deadline"); };
+        spec.make_cancel_reply = []() { return std::string("CANCELLED: child batch wait cancelled"); };
+        spec.make_stop_reply = []() { return std::string("STOPPED: AI seat was stopped"); };
+
+        std::uint64_t job_id = 0;
+        const Status st = jobs->submit(std::move(spec), &job_id);
+        if (!st.ok()) {
+            broker::BrokerInfraResult refused;
+            refused.ok = false;
+            refused.refused = true;
+            refused.text = "REFUSED: " + st.what;
+            refused.capability = "nexus_child_batch.wait";
+            refused.domain = caller.access_domain();
+            answer(refused);
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(pending_batch_mu_);
+            track->job_id = job_id;
+            if (!track->retired) {
+                pending_batch_results_[job_id] = slot;
+            }
+        }
+        AsyncJobSpec::CancelFn user_cancel;
+        if (!child_batch_hooks_.wait(caller, args, job_id, user_cancel)) {
+            retire_batch();
+            if (jobs->abort_without_reply(job_id)) {
+                broker::BrokerInfraResult refused;
+                refused.ok = false;
+                refused.refused = true;
+                refused.text = "REFUSED: child batch wait rejected";
+                refused.capability = "nexus_child_batch.wait";
+                refused.domain = caller.access_domain();
+                answer(refused);
+            }
+            return true;
+        }
+        AsyncJobSpec::CancelFn immediate_cancel;
+        {
+            std::lock_guard<std::mutex> lock(cancel_bridge->mu);
+            if (cancel_bridge->cancelled) {
+                immediate_cancel = std::move(user_cancel);
+            } else {
+                cancel_bridge->fn = std::move(user_cancel);
+            }
+        }
+        if (immediate_cancel) immediate_cancel();
+        return true;
+    };
+
+    bcfg.async_tool_call = [this](const broker::CallerContext& caller,
+                                  const std::string& tool_name,
+                                  const broker::JsonValue& args,
+                                  broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
+        const auto jobs = shared_async_jobs();
+        if (!async_mcp_planner_ || !jobs) return false;
+        auto plan = async_mcp_planner_(caller, tool_name, args);
+        if (!plan || !plan->work) return false;
+        if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
+            jobs->on_ai_stopped(caller.ai_name);
+        }
+        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        auto slot = std::make_shared<broker::BrokerInfraResult>();
+        const auto domain = caller.access_domain();
+        auto on_submitted = std::move(plan->on_submitted);
+
+        AsyncJobSpec spec;
+        spec.ai_name = caller.ai_name;
+        spec.session_id = caller.session_id;
+        spec.conn = active_async_conn_;
+        spec.tool_name = tool_name;
+        spec.started_at_ms = now_ms;
+        spec.deadline_ms = plan->timeout_ms > 0 ? (now_ms + plan->timeout_ms) : 0ULL;
+        spec.work = [work = std::move(plan->work), slot](const std::atomic<bool>& cancel_req) -> std::string {
+            *slot = work(cancel_req);
+            return "ok";
+        };
+        spec.on_cancel = std::move(plan->on_cancel);
+        spec.on_reply = [answer, slot, tool_name, domain](std::string kind) {
+            if (kind == "ok") {
+                answer(*slot);
+                return;
+            }
+            broker::BrokerInfraResult err;
+            err.ok = false;
+            err.refused = (kind.rfind("ERROR:", 0) != 0);
+            err.text = kind;
+            err.capability = tool_name + ".async";
+            err.domain = domain;
+            answer(err);
+        };
+        spec.make_timeout_reply = [tool_name]() {
+            return "TIMEOUT: async tool '" + tool_name + "' exceeded deadline";
+        };
+        spec.make_cancel_reply = [tool_name]() {
+            return "CANCELLED: async tool '" + tool_name + "' was cancelled";
+        };
+        spec.make_stop_reply = [tool_name]() {
+            return "STOPPED: AI seat stopped while running '" + tool_name + "'";
+        };
+        spec.make_error_reply = [tool_name](const std::string& err) {
+            return "ERROR: async tool '" + tool_name + "' threw exception: " + err;
+        };
+
+        std::uint64_t job_id = 0;
+        const Status st = jobs->submit(std::move(spec), &job_id);
+        if (!st.ok()) {
+            broker::BrokerInfraResult refused;
+            refused.ok = false;
+            refused.refused = true;
+            refused.text = "REFUSED: " + st.what;
+            refused.capability = tool_name + ".async_submit";
+            refused.domain = domain;
+            answer(refused);
+            return true;
+        }
+        if (on_submitted) {
+            on_submitted(job_id);
+        }
+        return true;
+    };
+
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -1987,7 +2355,13 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
 }
 
 void UnifiedServerEngine::close() {
+    server_guid_.clear();
     open_ = false;
+    if (const auto jobs = shared_async_jobs()) jobs->shutdown();
+    {
+        std::lock_guard<std::mutex> lock(pending_batch_mu_);
+        pending_batch_results_.clear();
+    }
     stop_sync_channel();
     broker_.reset();
     ui_layer_host_.reset();
@@ -2506,11 +2880,27 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
         if (window_session_allowed(row.session_id, window_prompt_routes())) {
             const auto route = route_slash_command(starlark_.get(), row.prompt);
             const bool is_prompt = route && route->op == "prompt";
+            const auto* pre_sess = drivers_->session(row.session_id);
+            const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
                 : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
-            if (!is_prompt && submitted.is_ok()) {
-                result.turn_id = drivers_->session(row.session_id)->open_turn;
+            if (!is_prompt) {
+                if (submitted.is_ok()) {
+                    if (const auto* post_sess = drivers_->session(row.session_id)) {
+                        result.turn_id = post_sess->open_turn;
+                    }
+                }
+                if (!seat_ai.empty()) {
+                    if ((route && (route->op == "stop" || route->op == "restart")) ||
+                        (bus_ && bus_->stopped(seat_ai))) {
+                        stop_ai_async_jobs(seat_ai);
+                    }
+                    if (route && route->op == "restart" && submitted.is_ok() &&
+                        (!bus_ || !bus_->stopped(seat_ai))) {
+                        resume_ai_async_jobs(seat_ai);
+                    }
+                }
             }
             if (route && (route->op == "stop" || route->op == "restart") && !submitted.is_ok()) {
                 std::fprintf(stderr, "nexus engine: could not %s session %s: %s\n",
@@ -2522,6 +2912,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             if (is_prompt && submitted.is_ok()) {
                 const auto ai = bus::ascii_lower(drivers_->session(row.session_id)->config.ai_name);
                 // Submit first, so a prompt queued behind the interrupted turn still precedes held mail.
+                resume_ai_async_jobs(ai);
                 if (bus_->stopped(ai)) {
                     for (const auto& id : drivers_->session_ids()) {
                         if (id == row.session_id || bus::ascii_lower(drivers_->session(id)->config.ai_name) != ai)
@@ -3023,6 +3414,109 @@ std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, 
         return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
     }
     return handle_rpc(seat, request_json);
+}
+
+std::string UnifiedServerEngine::handle_driver_rpc_async(
+    std::string_view credential, std::string_view request_json,
+    AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
+    const std::string seat = principal_for_driver_credential(credential);
+    if (seat.empty()) {
+        return std::string(R"({"ok":false,"error":"REFUSED: unknown driver credential"})");
+    }
+    return handle_rpc_async(seat, request_json, conn, std::move(on_reply));
+}
+
+void UnifiedServerEngine::set_async_mcp_tool_planner(AsyncMcpToolPlanner planner) {
+    async_mcp_planner_ = std::move(planner);
+}
+
+void UnifiedServerEngine::set_child_batch_hooks(ChildBatchHooks hooks) {
+    child_batch_hooks_ = std::move(hooks);
+}
+
+std::shared_ptr<AsyncJobCoordinator> UnifiedServerEngine::shared_async_jobs() const {
+    std::lock_guard<std::mutex> lock(async_jobs_ptr_mu_);
+    return async_jobs_;
+}
+
+bool UnifiedServerEngine::complete_child_batch_wait(std::uint64_t job_id, const broker::BrokerInfraResult& result) {
+    const auto jobs = shared_async_jobs();
+    if (!jobs) return false;
+    std::shared_ptr<broker::BrokerInfraResult> slot;
+    {
+        std::lock_guard<std::mutex> lock(pending_batch_mu_);
+        const auto it = pending_batch_results_.find(job_id);
+        if (it == pending_batch_results_.end()) return false;
+        slot = it->second;
+        pending_batch_results_.erase(it);
+    }
+    if (slot) *slot = result;
+    return jobs->complete(job_id, "ok");
+}
+
+std::size_t UnifiedServerEngine::pending_batch_wait_count() const {
+    std::lock_guard<std::mutex> lock(pending_batch_mu_);
+    return pending_batch_results_.size();
+}
+
+AsyncConnectionTag UnifiedServerEngine::open_async_connection(std::uint64_t connection_id) {
+    const auto jobs = shared_async_jobs();
+    return jobs ? jobs->open_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+}
+
+AsyncConnectionTag UnifiedServerEngine::ensure_async_connection(std::uint64_t connection_id) {
+    const auto jobs = shared_async_jobs();
+    return jobs ? jobs->ensure_connection(connection_id) : AsyncConnectionTag{connection_id, 0};
+}
+
+void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id) {
+    if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
+}
+
+void UnifiedServerEngine::stop_ai_async_jobs(std::string_view ai_name) {
+    if (const auto jobs = shared_async_jobs()) jobs->on_ai_stopped(ai_name);
+}
+
+void UnifiedServerEngine::resume_ai_async_jobs(std::string_view ai_name) {
+    if (const auto jobs = shared_async_jobs()) jobs->on_ai_resumed(ai_name);
+}
+
+std::size_t UnifiedServerEngine::check_async_deadlines() {
+    const auto jobs = shared_async_jobs();
+    if (!jobs) return 0;
+    const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    return jobs->check_deadlines(now_ms);
+}
+
+std::size_t UnifiedServerEngine::drain_async_completions() {
+    const auto jobs = shared_async_jobs();
+    return jobs ? jobs->drain_completions() : 0;
+}
+
+void UnifiedServerEngine::wait_for_async_wakeup(int timeout_ms) {
+    if (const auto jobs = shared_async_jobs()) jobs->wait_for_wakeup(timeout_ms);
+}
+
+std::size_t UnifiedServerEngine::running_async_job_count() const {
+    const auto jobs = shared_async_jobs();
+    return jobs ? jobs->running_job_count() : 0;
+}
+
+bool UnifiedServerEngine::has_active_async_work() const {
+    const auto jobs = shared_async_jobs();
+    return jobs && jobs->has_active_work();
+}
+
+bool UnifiedServerEngine::has_pending_async_completions() const {
+    const auto jobs = shared_async_jobs();
+    return jobs && jobs->has_pending_completions();
+}
+
+std::string UnifiedServerEngine::async_drain_refusal() const {
+    const auto jobs = shared_async_jobs();
+    if (!jobs) return {};
+    const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+    return jobs->format_drain_refusal(now_ms);
 }
 
 
@@ -3555,7 +4049,7 @@ std::string first_error_line(const std::string& err) {
 
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     if (!open_) return R"({"ok":false,"error":"engine not open"})";
-    std::string reply = handle_rpc_inner(caller_ai, request_json);
+    std::string reply = handle_rpc_inner(caller_ai, request_json, default_async_conn_, {});
     reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
@@ -3563,7 +4057,36 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
     return reply;
 }
 
-std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, std::string_view request_json) {
+std::string UnifiedServerEngine::handle_rpc_async(
+    const std::string& caller_ai, std::string_view request_json,
+    AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
+    if (!open_) return R"({"ok":false,"error":"engine not open"})";
+    const AsyncConnectionTag resolved =
+        (conn.connection_id == 0 && conn.generation == 0) ? default_async_conn_ : conn;
+    broker::McpServer::Reply wrapped;
+    if (on_reply) {
+        wrapped = [this, user_reply = std::move(on_reply)](std::string late) mutable {
+            if (!open_) return;
+            late = attach_starlark_error(std::move(late), starlark_last_error());
+            if (shared_redactor_ && !late.empty()) {
+                late = shared_redactor_->scrub(late);
+            }
+            user_reply(std::move(late));
+        };
+    }
+    std::string reply = handle_rpc_inner(caller_ai, request_json, resolved, std::move(wrapped));
+    if (!reply.empty()) {
+        reply = attach_starlark_error(std::move(reply), starlark_last_error());
+        if (shared_redactor_) {
+            reply = shared_redactor_->scrub(reply);
+        }
+    }
+    return reply;
+}
+
+std::string UnifiedServerEngine::handle_rpc_inner(
+    const std::string& caller_ai, std::string_view request_json,
+    AsyncConnectionTag conn, broker::McpServer::Reply on_reply) {
     namespace jl = nexus::starlark::detail;
     auto scrub_escape = [&](std::string_view raw) -> std::string {
         return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
@@ -3655,7 +4178,13 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         if (!caller.is_valid()) {
             return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
-        return broker_->handle_json(caller, request_json);
+        struct RestoreConn {
+            AsyncConnectionTag& slot;
+            AsyncConnectionTag prev;
+            ~RestoreConn() { slot = prev; }
+        } restore_conn{active_async_conn_, active_async_conn_};
+        active_async_conn_ = conn;
+        return broker_->handle_json(caller, request_json, std::move(on_reply));
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)
@@ -4852,8 +5381,24 @@ public:
 
     Status on_heartbeat(const core::interface::Heartbeat& beat) override {
         if (Status st = host_.send_heartbeat(conn_, beat.round); !st.ok()) return st;
+        if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
         (void)eng_.tick_bus();
         return l6_sync_status(eng_.server_sync()->tick());
+    }
+
+    bool has_deferred_replies() const noexcept {
+        return deferred_replies_ && !deferred_replies_->empty();
+    }
+
+    Status flush_deferred_replies() {
+        (void)eng_.check_async_deadlines();
+        (void)eng_.drain_async_completions();
+        while (deferred_replies_ && !deferred_replies_->empty()) {
+            core::interface::Channel reply = std::move(deferred_replies_->front());
+            deferred_replies_->pop_front();
+            if (Status st = host_.send_channel(conn_, reply); !st.ok()) return st;
+        }
+        return Status{};
     }
 
     Status on_channel(const core::interface::Channel& ch) override {
@@ -4863,6 +5408,22 @@ public:
             (void)eng_.tick_bus();
             return Status{};
         }
+        if (ch.op == core::interface::ChannelOp::open) {
+            if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
+                (void)eng_.open_async_connection(ch.id);
+            }
+            return Status{};
+        }
+        if (ch.op == core::interface::ChannelOp::close) {
+            eng_.on_async_connection_closed(ch.id);
+            if (deferred_replies_) {
+                for (auto it = deferred_replies_->begin(); it != deferred_replies_->end();) {
+                    if (it->id == ch.id) it = deferred_replies_->erase(it);
+                    else ++it;
+                }
+            }
+            return Status{};
+        }
         if (ch.op != core::interface::ChannelOp::data) return Status{};
         if (ch.name == "echo") {
             core::interface::Channel reply = ch;
@@ -4870,7 +5431,24 @@ public:
         }
         if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
             const std::string req_str(reinterpret_cast<const char*>(ch.payload.data()), ch.payload.size());
-            const std::string resp_str = eng_.handle_rpc(eng_.transport_caller(), req_str);
+            const auto tag = eng_.ensure_async_connection(ch.id);
+            auto outbox = deferred_replies_;
+            const std::uint64_t cid = ch.id;
+            const std::string cname = ch.name;
+            const std::string resp_str = eng_.handle_rpc_async(
+                eng_.transport_caller(), req_str, tag,
+                [outbox, cid, cname](std::string late_resp) {
+                    if (late_resp.empty() || !outbox) return;
+                    core::interface::Channel deferred;
+                    deferred.op = core::interface::ChannelOp::data;
+                    deferred.id = cid;
+                    deferred.name = cname;
+                    deferred.payload.assign(late_resp.begin(), late_resp.end());
+                    outbox->push_back(std::move(deferred));
+                });
+            if (resp_str.empty()) {
+                return flush_deferred_replies();
+            }
             core::interface::Channel reply;
             reply.op = core::interface::ChannelOp::data;
             reply.id = ch.id;
@@ -4879,11 +5457,18 @@ public:
             return host_.send_channel(conn_, reply);
         }
         if (ch.name == "nexus.runtime.drain") {
-            // Refuse before entering the terminal drain path. Core can leave
-            // both sides running and retry after the driver exits.
+            if (Status fs = flush_deferred_replies(); !fs.ok()) return fs;
+            // Refuse before entering the terminal drain path. Core leaves both
+            // sides running and returns Code::busy to its swap caller.
             const auto refuse = [&](const std::string& reason) {
                 return host_.send_channel(conn_, {core::interface::ChannelOp::close, ch.id, ch.name, reason, {}});
             };
+            if (const std::string busy = eng_.async_drain_refusal(); !busy.empty()) {
+                return refuse(busy);
+            }
+            if (has_deferred_replies()) {
+                return refuse("async deferred replies pending channel send");
+            }
             core::interface::Message frame{};
             frame.kind = core::interface::MessageKind::handover;
             frame.handover.side = core::interface::Side::server;
@@ -4910,6 +5495,8 @@ private:
     UnifiedServerEngine& eng_;
     L6SyncTransport& transport_;
     std::uint64_t last_gen_ = 0;
+    std::shared_ptr<std::deque<core::interface::Channel>> deferred_replies_ =
+        std::make_shared<std::deque<core::interface::Channel>>();
 };
 
 class L6WindowHandler final : public runtime::AppHandler {
@@ -5159,11 +5746,37 @@ int run_unified_l6_side(
             return static_cast<int>(s.code);
         }
         while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
-            Status s = host.recv_once(borrowed.handle, handler);
+            if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
+                if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                write_opt_error(options, fs.what);
+                return static_cast<int>(fs.code);
+            }
+            if (!server_eng.has_active_async_work() &&
+                !handler.has_deferred_replies()) {
+                Status s = host.recv_once(borrowed.handle, handler);
+                if (!s.ok()) {
+                    if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                    write_opt_error(options, s.what);
+                    return static_cast<int>(s.code);
+                }
+                continue;
+            }
+            bool got_msg = false;
+            Status s = host.poll_recv_once(borrowed.handle, handler, got_msg);
             if (!s.ok()) {
                 if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
                 write_opt_error(options, s.what);
                 return static_cast<int>(s.code);
+            }
+            if (Status fs = handler.flush_deferred_replies(); !fs.ok()) {
+                if (fs.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                write_opt_error(options, fs.what);
+                return static_cast<int>(fs.code);
+            }
+            if (!got_msg && server_eng.has_active_async_work() &&
+                !server_eng.has_pending_async_completions() &&
+                !handler.has_deferred_replies()) {
+                server_eng.wait_for_async_wakeup(2);
             }
         }
         return 0;
@@ -5437,11 +6050,19 @@ int run_ssp_server_loop(
     std::uint64_t restarts = 0;
 
     std::map<core::link::ChannelId, std::string> rx_accum;
+    std::set<core::link::ChannelId> live_mcp_cids;
+    auto ssp_deferred_outbox =
+        std::make_shared<std::deque<std::pair<core::link::ChannelId, std::string>>>();
     const std::int64_t deadline = core::link::system_clock().now_ms() + max_ms;
     while (core::link::system_clock().now_ms() < deadline) {
         (void)session.tick();
         if (session.peer_restarts() != restarts) {
             restarts = session.peer_restarts();
+            for (core::link::ChannelId cid : live_mcp_cids) {
+                engine.on_async_connection_closed(cid);
+            }
+            live_mcp_cids.clear();
+            ssp_deferred_outbox->clear();
             engine.stop_sync_channel();
             sync_started = false;
             rx_accum.clear();
@@ -5477,22 +6098,36 @@ int run_ssp_server_loop(
             continue;
         }
         bool shutdown_requested = false;
+        std::set<core::link::ChannelId> seen_open_mcp;
         for (core::link::ChannelId cid : session.channels()) {
             core::link::ChannelStatus st;
             if (!session.channel_status(cid, st) || !st.open) continue;
-            if (st.name == "nexus.mcp" && st.readable_bytes > 0) {
-                std::string chunk;
-                if (session.read_channel_string(cid, 262144, chunk).ok() && !chunk.empty()) {
-                    std::string& buf = rx_accum[cid];
-                    buf.append(chunk);
-                    std::size_t nl = 0;
-                    while ((nl = buf.find('\n')) != std::string::npos) {
-                        const std::string line = buf.substr(0, nl);
-                        buf.erase(0, nl + 1);
-                        if (!line.empty()) {
-                            std::string resp = engine.handle_rpc(engine.transport_caller(), line);
-                            resp.push_back('\n');
-                            (void)session.write_channel(cid, resp.data(), resp.size());
+            if (st.name == "nexus.mcp") {
+                seen_open_mcp.insert(cid);
+                live_mcp_cids.insert(cid);
+                if (st.readable_bytes > 0) {
+                    std::string chunk;
+                    if (session.read_channel_string(cid, 262144, chunk).ok() && !chunk.empty()) {
+                        std::string& buf = rx_accum[cid];
+                        buf.append(chunk);
+                        std::size_t nl = 0;
+                        while ((nl = buf.find('\n')) != std::string::npos) {
+                            const std::string line = buf.substr(0, nl);
+                            buf.erase(0, nl + 1);
+                            if (!line.empty()) {
+                                const auto tag = engine.ensure_async_connection(cid);
+                                std::string resp = engine.handle_rpc_async(
+                                    engine.transport_caller(), line, tag,
+                                    [ssp_deferred_outbox, cid](std::string late_resp) {
+                                        if (late_resp.empty() || !ssp_deferred_outbox) return;
+                                        late_resp.push_back('\n');
+                                        ssp_deferred_outbox->emplace_back(cid, std::move(late_resp));
+                                    });
+                                if (!resp.empty()) {
+                                    resp.push_back('\n');
+                                    (void)session.write_channel(cid, resp.data(), resp.size());
+                                }
+                            }
                         }
                     }
                 }
@@ -5505,6 +6140,25 @@ int run_ssp_server_loop(
                 }
             }
         }
+        for (auto it = live_mcp_cids.begin(); it != live_mcp_cids.end();) {
+            if (seen_open_mcp.count(*it) == 0) {
+                engine.on_async_connection_closed(*it);
+                rx_accum.erase(*it);
+                it = live_mcp_cids.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        (void)engine.check_async_deadlines();
+        (void)engine.drain_async_completions();
+        while (!ssp_deferred_outbox->empty()) {
+            auto [out_cid, payload] = std::move(ssp_deferred_outbox->front());
+            ssp_deferred_outbox->pop_front();
+            core::link::ChannelStatus out_st;
+            if (session.channel_status(out_cid, out_st) && out_st.open) {
+                (void)session.write_channel(out_cid, payload.data(), payload.size());
+            }
+        }
         if (shutdown_requested) {
             for (int i = 0; i < 15; ++i) {
                 (void)session.tick();
@@ -5513,6 +6167,9 @@ int run_ssp_server_loop(
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    for (core::link::ChannelId cid : live_mcp_cids) {
+        engine.on_async_connection_closed(cid);
     }
     engine.stop_sync_channel();
     return 0;
