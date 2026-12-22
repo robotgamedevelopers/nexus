@@ -2449,6 +2449,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (dn->usage || dn->session_cost_usd) {
             update_meter_from_usage(rt, dn->usage.value_or(proto::Usage{}), dn->session_cost_usd);
         }
+        // Read before the turn's flags are reset below: an errored turn's Ok done answers nothing and confirms no
+        // RETURNED notice.
+        const bool turn_errored = rt.snap.turn_errored;
         seal_growing_internal(rt, false);
         sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
@@ -2463,7 +2466,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
-        if (dn->outcome == proto::Outcome::Ok && !rt.snap.turn_errored) {
+        if (dn->outcome == proto::Outcome::Ok && !turn_errored) {
             mark_turn_answered(rt, now_ms, true);
             if (rt.snap.return_carried) {
                 // Confirm step of EndedWork.tla: ONLY clear RETURNED on confirmed completion!
