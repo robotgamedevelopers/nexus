@@ -2356,15 +2356,17 @@ endif()
 #          ceiling, a failed check), the steps over a fake machine (a fake updater per harness flipping links or
 #          replacing a file in memory, a fake canary: kept, rolled back, a plain file put back, a refused version or one
 #          past the ceiling sent back, nothing kept so nothing installed, going back that fails, a stop in the middle
-#          recovered), the book's text, and the program a harness's drivers run. No real time, processes, files,
-#          sockets or network; no vendor is asked and no updater runs.
+#          recovered; an install beside running turns that never writes the file they run, a Codex in nexus's own
+#          folder fetched beside and its link switched or made), the book's text, and the program a harness's drivers
+#          run. No real time, processes, files, sockets or network; no vendor is asked and no updater runs.
 #   functional  harness_update_functional: the real ports (links, copies kept and put back) on files under the test's
 #          working directory, with fake updaters that are small scripts written there.
-#   model  TLC: HarnessUpdate.tla on four configurations, a reversed witness for each of an update during a turn, a
-#          version that breaks an AI kept, a refused version retried (with a check and without), checks more often
-#          than the interval, a start on the version under trial, and a version past the ceiling; and
-#          harness_update_walk's traces of the real engine and steps checked against HarnessUpdateTrace.tla, with the
-#          faulty engines' walks rejected.
+#   model  TLC: HarnessUpdate.tla on six configurations (two of them Beside: the install runs beside the turns
+#          running), a reversed witness for each of an update during a turn, a version that breaks an AI kept, a
+#          refused version retried (with a check and without), checks more often than the interval, a start on the
+#          version under trial, a version past the ceiling, and an install that replaces the binary a running turn
+#          uses; and harness_update_walk's traces of the real engine and steps checked against HarnessUpdateTrace.tla,
+#          with the faulty engines' walks rejected.
 if(TARGET nexus_harness_update)
     add_executable(harness_update_test harness_update_test.cpp)
     target_link_libraries(harness_update_test PRIVATE nexus_harness_update nexus_store)
@@ -2384,12 +2386,13 @@ if(TARGET nexus_harness_update)
     target_link_libraries(harness_update_walk PRIVATE nexus_harness_update)
     target_compile_options(harness_update_walk PRIVATE ${warnings})
     add_dependencies(model_checks harness_update_walk)
-    foreach(cfg HarnessUpdate HarnessUpdateLatest HarnessUpdateCeiling HarnessUpdatePinned)
+    foreach(cfg HarnessUpdate HarnessUpdateLatest HarnessUpdateCeiling HarnessUpdatePinned HarnessUpdateBeside
+            HarnessUpdateBesideLatest)
         string(TOLOWER "${cfg}" lower)
         tlc_test(tlc_harness_update_spec_${lower} HarnessUpdate ${cfg}.cfg pass)
     endforeach()
     foreach(witness Busy:NeverCut Keep:NoBreakerKept Retry:BrokenOnce RetryLatest:BrokenOnce Rate:NotEarly
-            NoPin:TurnsOnGood Ceiling:UnderCeiling)
+            NoPin:TurnsOnGood Ceiling:UnderCeiling InPlace:TurnBinaryUnchanged)
         string(REPLACE ":" ";" parts "${witness}")
         list(GET parts 0 fault)
         list(GET parts 1 property)
@@ -2398,12 +2401,13 @@ if(TARGET nexus_harness_update)
                  PROPERTY ${property})
     endforeach()
     # Seeds 1 to 16: even seeds a harness that checks (a ceiling on every sixth), odd ones a harness that cannot; 5 and
-    # 16 pinned by the person; 3, 7, 11 and 15 go back from a version that stops an AI.
+    # 16 pinned by the person; 3, 7, 11 and 15 go back from a version that stops an AI; 2, 5, 8, 11 and 14 wait for a
+    # quiet moment, the others install beside a turn open at least once.
     foreach(seed RANGE 1 16)
         tlc_test(tlc_harness_update_trace_seed_${seed} HarnessUpdateTrace HarnessUpdateTrace.cfg pass
                  SIMPLEWALK harness_update_walk DATA HarnessUpdateTraceData SEED ${seed} STEPS 200)
     endforeach()
-    foreach(fault busy keep nopin rate)
+    foreach(fault busy keep nopin rate inplace)
         tlc_test(tlc_harness_update_trace_faulty_${fault}_rejected HarnessUpdateTrace HarnessUpdateTrace.cfg deadlock
                  SIMPLEWALK harness_update_walk DATA HarnessUpdateTraceData SEED 1 STEPS 200 FAULTY ${fault})
     endforeach()

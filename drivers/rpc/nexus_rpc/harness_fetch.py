@@ -1,10 +1,12 @@
 """nexus's own copy of a harness's vendor program, fetched for this machine's platform and verified before it is kept.
 
-    python -m nexus_rpc.harness_fetch <grok|antigravity|muse> <directory>
+    python -m nexus_rpc.harness_fetch <grok|antigravity|muse|codex> <directory> [<version>]
 
 The program goes to <directory>/<harness>-<version>-<platform>/<program> (setup passes the server directory's
 harness-binaries), and its path is the last line printed. A copy already there is checked again and kept. Nothing is
-kept that was not verified, and nothing is run.
+kept that was not verified, and nothing is run. Only Codex takes a version (its newest without one): the server's
+harness updater fetches the version its check found for a Codex nexus holds in its own folder (src/server/
+harness_update.cpp ownCopy), places it beside the one before, and switches the program's link to it.
 
 Each vendor, as its own installer reads it (2026-12-04):
 - Grok: https://x.ai/cli/grok-<version>-<os>-<arch> (x.ai/cli/install.sh). xAI publishes no checksum or signature for
@@ -15,6 +17,9 @@ Each vendor, as its own installer reads it (2026-12-04):
   archive and its SHA-512; the archive holds the program `antigravity`.
 - Muse: the muse-stable channel (dev.meta.ai/install.sh) names the version and the release manifest, which names each
   platform's file, its size and its SHA-256.
+- Codex: the GitHub release (tag rust-v<version>; the latest without a version) names each asset and its SHA-256
+  (`digest`), the checksum Codex's own installer holds its download to (scripts/install/install.sh in openai/codex,
+  read 2026-12-22); the asset codex-<target>.tar.gz holds the one program, codex-<target>.
 """
 
 import hashlib
@@ -47,8 +52,12 @@ AGY_PLATFORMS = {("linux", "x86_64"): "linux_amd64", ("linux", "aarch64"): "linu
 MUSE_CHANNEL = "https://api.meta.ai/muse-code/channels/muse-stable"
 MUSE_PLATFORMS = {("linux", "x86_64"): "x86_linux", ("linux", "aarch64"): "aarch64_linux",
                   ("macos", "x86_64"): "x86_macos", ("macos", "aarch64"): "aarch64_macos"}
+CODEX_RELEASES = "https://api.github.com/repos/openai/codex/releases"
+CODEX_DOWNLOADS = "https://github.com/openai/codex/releases/download/"
+CODEX_TARGETS = {("linux", "x86_64"): "x86_64-unknown-linux-musl", ("linux", "aarch64"): "aarch64-unknown-linux-musl",
+                 ("macos", "x86_64"): "x86_64-apple-darwin", ("macos", "aarch64"): "aarch64-apple-darwin"}
 VERSION = re.compile(r"[0-9][0-9A-Za-z.-]{0,63}")
-PROGRAMS = {"grok": "grok", "antigravity": "agy", "muse": "muse"}
+PROGRAMS = {"grok": "grok", "antigravity": "agy", "muse": "muse", "codex": "codex"}
 
 
 class Refused(Exception):
@@ -143,15 +152,54 @@ def muse(plat, fetch):
     return version, checked(body, "sha256", expected, url), expected, "sha256"
 
 
-VENDORS = {"grok": grok, "antigravity": antigravity, "muse": muse}
+def codex(plat, fetch, version=None):
+    target = CODEX_TARGETS.get(plat)
+    if target is None:
+        raise Refused(f"Codex has no release for {plat[0]} {plat[1]}")
+    where = f"{CODEX_RELEASES}/tags/rust-v{version}" if version else f"{CODEX_RELEASES}/latest"
+    release = json_of(fetch(where, 1 << 24), where)
+    tag = release.get("tag_name")
+    if not isinstance(tag, str) or not tag.startswith("rust-v"):
+        raise Refused(f"{where} names no rust-v release")
+    found = tag[len("rust-v"):]
+    if version and found != version:
+        raise Refused(f"{where} is the release of {found}, not {version}")
+    name = f"codex-{target}.tar.gz"
+    assets = [a for a in release.get("assets") or [] if isinstance(a, dict) and a.get("name") == name]
+    if len(assets) != 1:
+        raise Refused(f"the Codex {found} release has no one asset {name}")
+    url, digest = assets[0].get("browser_download_url"), assets[0].get("digest")
+    if not isinstance(url, str) or not url.startswith(CODEX_DOWNLOADS):
+        raise Refused(f"the Codex {found} release's {name} is not at {CODEX_DOWNLOADS}")
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
+        raise Refused(f"the Codex {found} release names no SHA-256 for {name}")
+    archive = checked(fetch(url), "sha256", digest[len("sha256:"):], url)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        # Read from the archive, never extracted: only the member named codex-<target>, at its top.
+        members = [m for m in tar.getmembers() if m.name in (f"codex-{target}", f"./codex-{target}")]
+        if len(members) != 1 or not members[0].isreg():
+            raise Refused(f"{url} does not hold one program named codex-{target}")
+        program = tar.extractfile(members[0]).read()
+    return found, program, hashlib.sha256(program).hexdigest(), "sha256"
 
 
-def fetch_harness(harness, directory, plat=None, fetch=get):
-    """Fetches `harness` for `plat` (this machine's by default) into `directory`; the program's path."""
+VENDORS = {"grok": grok, "antigravity": antigravity, "muse": muse, "codex": codex}
+
+
+def fetch_harness(harness, directory, plat=None, fetch=get, version=None):
+    """Fetches `harness` for `plat` (this machine's by default) into `directory`; the program's path. A version is
+    Codex's alone: the others fetch the one their vendor names."""
     if harness not in VENDORS:
-        raise Refused(f"nexus fetches Grok, Antigravity and Muse, not {harness}")
+        raise Refused(f"nexus fetches Grok, Antigravity, Muse and Codex, not {harness}")
+    if version and harness != "codex":
+        raise Refused(f"nexus fetches the version {harness}'s vendor names, not one asked for")
+    if version and not VERSION.fullmatch(version):
+        raise Refused(f"{version!r} is not a version")
     plat = plat or this_platform()
-    version, program, digest, algorithm = VENDORS[harness](plat, fetch)
+    if harness == "codex":
+        version, program, digest, algorithm = codex(plat, fetch, version or None)
+    else:
+        version, program, digest, algorithm = VENDORS[harness](plat, fetch)
     if not VERSION.fullmatch(version):
         raise Refused(f"the vendor's version {version!r} is not a version")
     home = Path(directory) / f"{harness}-{version}-{plat[0]}-{plat[1]}"
@@ -174,11 +222,12 @@ def fetch_harness(harness, directory, plat=None, fetch=get):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2 or argv[0] not in VENDORS or not os.path.isabs(argv[1]):
-        print("usage: python -m nexus_rpc.harness_fetch <grok|antigravity|muse> <absolute directory>", file=sys.stderr)
+    if len(argv) not in (2, 3) or argv[0] not in VENDORS or not os.path.isabs(argv[1]):
+        print("usage: python -m nexus_rpc.harness_fetch <grok|antigravity|muse|codex> <absolute directory> [<version>]",
+              file=sys.stderr)
         return 2
     try:
-        path = fetch_harness(argv[0], argv[1])
+        path = fetch_harness(argv[0], argv[1], version=argv[2] if len(argv) == 3 else None)
     except Refused as refused:
         print(f"nexus_rpc.harness_fetch: {argv[0]}: {refused}", file=sys.stderr)
         return 1

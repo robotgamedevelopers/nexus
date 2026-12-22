@@ -116,12 +116,69 @@ class Fetch(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "SHA-256"):
             fetch_harness("muse", self.dir / "z", ("linux", "x86_64"), vendors(bad))
 
-    def test_only_https_and_only_the_three(self):
+    def codex_release(self, version, target, archive, digest=None):
+        url = f"{harness_fetch.CODEX_DOWNLOADS}rust-v{version}/codex-{target}.tar.gz"
+        digest = digest or "sha256:" + hashlib.sha256(archive).hexdigest()
+        release = {"tag_name": f"rust-v{version}", "assets": [
+            {"name": f"codex-{target}.tar.gz.sigstore", "browser_download_url": url + ".sigstore",
+             "digest": "sha256:" + "1" * 64},
+            {"name": f"codex-{target}.tar.gz", "browser_download_url": url, "digest": digest}]}
+        return url, json.dumps(release).encode()
+
+    def test_codex_is_its_github_release_held_to_the_digest_github_names(self):
+        # The way the harness updater installs a Codex nexus holds in its own folder: the version its check found, for
+        # this machine, beside the one before (each version its own directory), held to the release's SHA-256.
+        program = b"codex for macos arm64"
+        archive = tar_of("codex-aarch64-apple-darwin", program)
+        url, release = self.codex_release("0.179.0", "aarch64-apple-darwin", archive)
+        where = f"{harness_fetch.CODEX_RELEASES}/tags/rust-v0.179.0"
+        before = self.dir / "codex-0.167.2-macos-aarch64" / "codex"
+        before.parent.mkdir()
+        before.write_bytes(b"codex 0.167.2")
+        path = fetch_harness("codex", self.dir, ("macos", "aarch64"), Vendors({where: release, url: archive}),
+                             version="0.179.0")
+        self.assertEqual(path, self.dir / "codex-0.179.0-macos-aarch64" / "codex")
+        self.assertEqual(path.read_bytes(), program)
+        self.assertTrue(os.access(path, os.X_OK))
+        self.assertEqual(before.read_bytes(), b"codex 0.167.2", "the version before is never written")
+        # No version: the latest release.
+        latest = f"{harness_fetch.CODEX_RELEASES}/latest"
+        self.assertEqual(fetch_harness("codex", self.dir / "l", ("macos", "aarch64"),
+                                       Vendors({latest: release, url: archive})),
+                         self.dir / "l" / "codex-0.179.0-macos-aarch64" / "codex")
+        # A digest that is not the archive's, a release of another version, an archive without the one program, an
+        # asset elsewhere than the release's downloads: nothing kept.
+        _, bad = self.codex_release("0.179.0", "aarch64-apple-darwin", archive, "sha256:" + "0" * 64)
+        with self.assertRaisesRegex(Refused, "not kept"):
+            fetch_harness("codex", self.dir / "x", ("macos", "aarch64"), Vendors({where: bad, url: archive}),
+                          version="0.179.0")
+        self.assertEqual(list((self.dir / "x").rglob("codex")), [], "nothing is kept that fails its hash")
+        with self.assertRaisesRegex(Refused, "not 0.180.0"):
+            fetch_harness("codex", self.dir / "y", ("macos", "aarch64"),
+                          Vendors({f"{harness_fetch.CODEX_RELEASES}/tags/rust-v0.180.0": release, url: archive}),
+                          version="0.180.0")
+        other = tar_of("../codex-aarch64-apple-darwin", program)
+        url, release = self.codex_release("0.179.0", "aarch64-apple-darwin", other)
+        with self.assertRaisesRegex(Refused, "one program"):
+            fetch_harness("codex", self.dir / "z", ("macos", "aarch64"), Vendors({where: release, url: other}),
+                          version="0.179.0")
+        moved = json.loads(release)
+        moved["assets"][1]["browser_download_url"] = "https://example.com/codex-aarch64-apple-darwin.tar.gz"
+        with self.assertRaisesRegex(Refused, "is not at"):
+            fetch_harness("codex", self.dir / "w", ("macos", "aarch64"),
+                          Vendors({where: json.dumps(moved).encode()}), version="0.179.0")
+        with self.assertRaisesRegex(Refused, "not a version"):
+            fetch_harness("codex", self.dir, ("macos", "aarch64"), Vendors({}), version="../1")
+
+    def test_only_https_only_these_and_a_version_only_for_codex(self):
         with self.assertRaisesRegex(Refused, "HTTPS"):
             harness_fetch.get("http://x.ai/cli/stable")
-        with self.assertRaisesRegex(Refused, "not codex"):
-            fetch_harness("codex", self.dir, ("linux", "x86_64"), Vendors({}))
+        with self.assertRaisesRegex(Refused, "not claude"):
+            fetch_harness("claude", self.dir, ("linux", "x86_64"), Vendors({}))
+        with self.assertRaisesRegex(Refused, "not one asked for"):
+            fetch_harness("grok", self.dir, ("linux", "x86_64"), Vendors({}), version="1.0.90")
         self.assertEqual(harness_fetch.main(["grok", "relative/dir"]), 2)
+        self.assertEqual(harness_fetch.main(["codex", "/abs", "1.0.0", "more"]), 2)
 
 
 if __name__ == "__main__":

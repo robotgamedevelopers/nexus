@@ -530,6 +530,7 @@ private:
         std::string refreshGeneration;
         std::future<harness::CheckResult> check;
         std::future<harness::Result> update;
+        std::string hold;   // the hard link starts run while the step runs, where the program is its own file
     };
     std::optional<UpdateRun> updateRun_;
     Millis nextUpdateLook_ = 0;
@@ -2503,6 +2504,7 @@ void Server::serveUpdates(Millis now) {
                 updates_.book(run.harness)->refreshGeneration = run.refreshGeneration;
             line = updates_.updated(run.harness, wall, result);
             drivers_->pinPrograms({});
+            harness::releaseHold(run.hold);
             for (const auto& [ai, h] : healthHarness_) {
                 if (h == run.harness) book_.changed(ai);
             }
@@ -2540,9 +2542,19 @@ void Server::serveUpdates(Millis now) {
         const bool requested = pending != sessionChecks_.end() && pending->second != b->refreshGeneration;
         const harness::Phase was = b->phase;
         bool quiet = false;
+        // The updater as it runs on this install (a Codex nexus holds in its own folder: nexus's fetcher), and whether
+        // it installs beside the turns running (HarnessUpdate.tla BeginBeside): then any moment is safe.
+        harness::Updater own = *u;
+        std::vector<harness::Link> chain;
+        bool beside = false;
         if (b->phase == harness::Phase::Waiting || b->interrupted) {
+            char real[PATH_MAX], dir[PATH_MAX];
+            if (::realpath(b->program.c_str(), real) != nullptr && ::realpath(paths_.dir.c_str(), dir) != nullptr)
+                own = harness::ownCopy(*u, real, dir);
+            chain = harness::posixPorts().chain(b->program);
+            beside = harness::besideInstall(own, chain);
             std::string why;
-            quiet = drivers_->harnessQuiet(h, &why);
+            quiet = beside || drivers_->harnessQuiet(h, &why);
             // An update only where a start during it can be held to the version before (TurnsOnGood); going back after
             // a stop needs no hold. Said once a harness, while it lasts.
             if (quiet && !b->interrupted && !harness::pinHolds(h, b->program, table.drivers, table.primaryDrivers)) {
@@ -2572,7 +2584,8 @@ void Server::serveUpdates(Millis now) {
             sessionChecks_.erase(pending);
         }
         const std::string program = b->program;
-        const harness::Updater updater = *u;
+        const harness::Updater updater = step->kind == harness::StepKind::Update ||
+            step->kind == harness::StepKind::Recover ? own : *u;
         if (step->kind == harness::StepKind::Check) {
             run.check = std::async(std::launch::async, [updater, program] {
                 harness::Ports ports = harness::posixPorts();
@@ -2596,11 +2609,32 @@ void Server::serveUpdates(Millis now) {
                 saveUpdates();
                 continue;
             }
-            drivers_->pinPrograms({{program, std::string(real)}}, h);
-            std::fprintf(stderr, "nexus-server: harness %s: %s at a moment no AI on it works; its drivers start %s "
-                "meanwhile\n", h.c_str(), step->kind == harness::StepKind::Recover ? "going back after a stop in the "
-                "middle of an update" : ("updating from " + b->installed + (step->target.empty() ? std::string() :
-                " to " + step->target)).c_str(), real);
+            // Beside running turns, a program that is its own file is held by a hard link: the install renames a link
+            // over the program's name, and the file the starts run stays the version before.
+            std::string started = real;
+            if (beside && chain.empty()) {
+                std::string why;
+                run.hold = harness::holdFile(real, &why);
+                if (run.hold.empty()) {
+                    harness::Result failed;
+                    failed.end = harness::Result::End::Failed;
+                    failed.from = b->installed;
+                    failed.why = why;
+                    std::fprintf(stderr, "nexus-server: %s\n", updates_.updated(h,
+                        static_cast<std::uint64_t>(wallMs()), failed).c_str());
+                    saveUpdates();
+                    continue;
+                }
+                started = run.hold;
+            }
+            drivers_->pinPrograms({{program, started}}, h);
+            std::string working;
+            const bool idle = drivers_->harnessQuiet(h, &working);
+            std::fprintf(stderr, "nexus-server: harness %s: %s %s; its drivers start %s meanwhile\n", h.c_str(),
+                step->kind == harness::StepKind::Recover ? "going back after a stop in the middle of an update" :
+                ("updating from " + b->installed + (step->target.empty() ? std::string() : " to " +
+                step->target)).c_str(), idle ? "at a moment no AI on it works" : ("beside the turns running (" +
+                working + "), which keep the file they started from").c_str(), started.c_str());
             const std::string keepDir = paths_.dir + "/harness-keep/" + h;
             const std::set<std::string> refused = b->refused;
             const Paths paths = paths_;

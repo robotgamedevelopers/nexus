@@ -178,4 +178,25 @@ Ports posixPorts() {
     return p;
 }
 
+std::string holdFile(const std::string& real, std::string* why) {
+    const auto at = real.find_last_of('/');
+    if (real.empty() || real[0] != '/' || at == std::string::npos) {
+        *why = real + " is not a file's full path";
+        return {};
+    }
+    // Beside the file, so on its filesystem; a dot name no harness runs. One left by a server that stopped mid-step is
+    // replaced: it names a file no longer the one being held.
+    const std::string hold = real.substr(0, at + 1) + ".nexus-held-" + real.substr(at + 1);
+    ::unlink(hold.c_str());
+    if (::link(real.c_str(), hold.c_str()) != 0) {
+        *why = "cannot hold " + real + " as " + hold + ": " + std::strerror(errno);
+        return {};
+    }
+    return hold;
+}
+
+void releaseHold(const std::string& hold) {
+    if (!hold.empty()) ::unlink(hold.c_str());
+}
+
 } // namespace nexus::server::harness

@@ -95,19 +95,23 @@ const std::vector<Updater>& updaters() {
     static const std::vector<Updater> table = {
         // Claude Code's native install: ~/.local/bin/claude links to ~/.local/share/claude/versions/<version>, the
         // versions before kept beside it. `claude install <version>` installs a named one; the newest is the text of
-        // the release server's `latest`, which `claude update` itself reads.
+        // the release server's `latest`, which `claude update` itself reads. Beside: a new versions/ file, the link
+        // switched.
         {"claude", "claude",
          {"/usr/bin/curl", "-fsS", "--max-time", "30", "https://downloads.claude.ai/claude-code-releases/latest"}, "",
-         {"{program}", "install", "{version}"}, "", "`claude update`"},
+         {"{program}", "install", "{version}"}, "", "`claude update`", true},
         // Codex's standalone install: ~/.local/bin/codex through ~/.codex/packages/standalone/current, which links to
         // releases/<version>-<target>. `codex update` installs the newest (it runs the vendor's install script); the
-        // newest is the tag of the latest GitHub release, which Codex's own update notice reads.
+        // newest is the tag of the latest GitHub release, which Codex's own update notice reads. Beside: a new releases/
+        // directory, `current` switched (its install script). A Codex nexus holds in its own folder is updated as nexus
+        // placed it instead (ownCopy).
         {"codex", "codex",
          {"/usr/bin/curl", "-fsS", "--max-time", "30", "https://api.github.com/repos/openai/codex/releases/latest"},
-         "\"tag_name\"", {"{program}", "update"}, "", "`codex update`"},
+         "\"tag_name\"", {"{program}", "update"}, "", "`codex update`", true},
         // Grok: ~/.grok/bin/grok links to ~/.grok/downloads/grok-<version>-<target>; `grok update` installs the newest
-        // (its README). Its own check is not used: it was not confirmed from its help.
-        {"grok", "grok", {}, "", {"{program}", "update"}, "", "`grok update`"},
+        // (its README). Its own check is not used: it was not confirmed from its help. Beside: a new downloads/ file,
+        // the link switched.
+        {"grok", "grok", {}, "", {"{program}", "update"}, "", "`grok update`", true},
         // Antigravity: one file, replaced in place by `agy update` (its changelog); nexus keeps a copy to go back to.
         {"antigravity", "agy", {}, "", {"{program}", "update"}, "", "`agy update`"},
         // Muse: no update command is known (nothing in its program or this repository names one).
@@ -301,7 +305,9 @@ std::string Engine::checked(const std::string& harness, std::uint64_t now, const
     } else if (u != nullptr && installable(*b, *u, r.latest)) {
         b->phase = Phase::Waiting;
         b->target = r.latest;
-        b->checkLine = r.latest + " is newer than " + at + "; it is installed when no AI on " + harness + " works";
+        b->checkLine = r.latest + " is newer than " + at + (u->beside ? "; it is installed beside the version the AIs "
+                       "on " + harness + " run, which their running turns keep" : "; it is installed when no AI on " +
+                       harness + " works");
     } else if (b->refused.contains(r.latest)) {
         b->checkLine = "the newest, " + r.latest + ", was refused before; staying on " + at;
     } else if (u != nullptr && !u->ceiling.empty() && compareVersions(r.latest, u->ceiling) > 0) {
@@ -538,6 +544,14 @@ Result update(const Updater& u, const std::string& program, const std::string& t
     }
     const std::vector<Link> chain = ports.chain(program);
     const std::string unit = keptUnit(program, chain);
+    // nexus's own fetcher switches the link that names the program's file (or makes the program one): a chain that
+    // ends elsewhere (a directory's link) is not one it placed.
+    if (u.places && !chain.empty() && resolved(chain.back()) != ports.real(program)) {
+        r.end = Result::End::Failed;
+        r.why = "the last link of " + program + " does not name its file, so the version fetched could not be switched "
+                "to; nothing was installed";
+        return r;
+    }
     std::vector<Ready> before;
     if (!ports.canary(u.harness, &before, &why)) {
         r.end = Result::End::Failed;
@@ -552,6 +566,25 @@ Result update(const Updater& u, const std::string& program, const std::string& t
     }
     const std::vector<std::string> argv = filled(u.install, program, target);
     const CommandResult installed = runArgv(ports, argv, kInstallSeconds);
+    if (u.places && ok(installed)) {
+        // The fetcher's last line: the new version's file, placed beside the one before; the program's link switched to
+        // it in one rename (a program that was a file becomes a link; the file is kept above, and its hold runs on).
+        std::string placed = installed.out;
+        while (!placed.empty() && (placed.back() == '\n' || placed.back() == '\r' || placed.back() == ' ')) placed.pop_back();
+        placed = placed.substr(placed.find_last_of('\n') == std::string::npos ? 0 : placed.find_last_of('\n') + 1);
+        if (placed.empty() || placed[0] != '/') {
+            r.end = Result::End::Failed;
+            r.why = "`" + argv.front() + "` named no file it placed; nothing was switched";
+            ports.prune(keepDir, r.from);
+            return r;
+        }
+        if (!ports.relink(chain.empty() ? program : chain.back().path, placed, &why)) {
+            r.end = Result::End::Failed;
+            r.why = "the version fetched to " + placed + " could not be switched to: " + why;
+            ports.prune(keepDir, r.from);
+            return r;
+        }
+    }
     std::string after = installedVersion(program, ports, &why);
     if (after.empty() || after == r.from) {
         r.end = ok(installed) ? Result::End::Nothing : Result::End::Failed;
@@ -638,6 +671,24 @@ Result recover(const Updater& u, const std::string& program, const std::string& 
         r.why = backWhy.empty() ? "after going back the version is not " + from : backWhy;
     }
     return r;
+}
+
+bool besideInstall(const Updater& u, const std::vector<Link>& chain) {
+    return u.automatic() && (u.places || (u.beside && !chain.empty()));
+}
+
+Updater ownCopy(const Updater& u, const std::string& real, const std::string& serverDir) {
+    const std::string binaries = serverDir + "/harness-binaries";
+    if (u.harness != "codex" || serverDir.empty() || serverDir[0] != '/' || !real.starts_with(binaries + "/")) return u;
+    Updater own = u;
+    own.install = {serverDir + "/venv/bin/python", "-I", "-m", "nexus_rpc.harness_fetch", "codex", binaries,
+                   "{version}"};
+    own.places = true;
+    own.beside = true;
+    own.manual = "nexus fetches Codex for this machine into " + binaries + " and switches its link; by hand: `" +
+                 serverDir + "/venv/bin/python -I -m nexus_rpc.harness_fetch codex " + binaries + "`, then point " +
+                 "the drivers' codex at the path it prints";
+    return own;
 }
 
 std::string programOf(const std::string& harness, const std::map<std::string, std::vector<std::string>>& drivers,

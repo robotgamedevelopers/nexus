@@ -1,21 +1,26 @@
 // A seeded random walk of the real harness update code (src/server/harness_update.h: Engine, check, look, update,
-// over a fake machine) and the server's use of it (a step asked at each look of the server's, quiet only with no turn
-// open on the harness, the program pinned to its real file while an update runs), written as a TLA+ trace for
-// models/HarnessUpdateTrace.tla, which checks that it is a behaviour of models/HarnessUpdate.tla.
+// besideInstall, over a fake machine) and the server's use of it (a step asked at each look of the server's, safe at
+// any moment for a harness that installs beside running turns, else only with no turn open on the harness, the program
+// pinned to its real file while an update runs), written as a TLA+ trace for models/HarnessUpdateTrace.tla, which
+// checks that it is a behaviour of models/HarnessUpdate.tla.
 //
 // The world: the vendor publishes versions 1.0.1 to 1.0.<MaxVersion> in order; the harness's program links to its
 // versions/ file, flipped by a fake updater (`install <version>` for a harness that can check, `update` for its newest
 // for one that cannot); the clock ticks; two AIs start and end turns, on the version their start ran; an AI's start is
 // refused as too old; the fake canary says the AI that was ready is not on the versions in Breaks. Each record names
-// the step and the state after it, the book's and the world's.
+// the step and the state after it, the book's and the world's (each version's file, as the fake disk holds it). Seeds
+// 2, 5, 8, 11 and 14 take the harness as not Beside (it waits for a quiet moment); the others install beside the turns
+// running, and their walks begin a step with a turn open at least once.
 //
-//   harness_update_walk <seed> <steps> <out.tla> [--faulty-busy | --faulty-keep | --faulty-nopin | --faulty-rate]
+//   harness_update_walk <seed> <steps> <out.tla> [--faulty-busy | --faulty-keep | --faulty-nopin | --faulty-rate |
+//                                                 --faulty-inplace]
 //
 // The faulty walks plant a bug in the server's use of the code: busy asks a step as if every moment were safe (an
 // update during a turn); keep's canary ignores what it found (a version that stops an AI is kept); nopin leaves the
 // program unpinned during the update (a start runs the version under trial); rate reads the policy's seconds as
-// milliseconds (a check far more often than the interval). Each must be rejected (a deadlock). No real time, files,
-// processes or network.
+// milliseconds (a check far more often than the interval); inplace's updater, on a harness taken as Beside, rewrites the
+// file the program resolves to (the install replaces the binary a running turn uses). Each must be rejected (a
+// deadlock). No real time, files, processes or network.
 
 #include <cstdio>
 #include <cstdlib>
@@ -41,7 +46,7 @@ using namespace nexus::server::harness;
     std::exit(1);
 }
 
-enum class Fault { None, Busy, Keep, NoPin, Rate };
+enum class Fault { None, Busy, Keep, NoPin, Rate, InPlace };
 
 constexpr int kMaxVersion = 5;
 constexpr int kInterval = 2;      // ticks
@@ -65,6 +70,8 @@ public:
         ceiling_ = canCheck_ && seed % 3 == 0 ? 4 : 0;
         personPin_ = seed % 11 == 5;
         wantBack_ = seed % 4 == 3;
+        // A residue of 3 (132, the attempts' stride, keeps it); busy is a fault only where the install is not beside.
+        beside_ = fault_ == Fault::Busy ? false : fault_ == Fault::InPlace ? true : seed % 3 != 2;
         const std::string harness = canCheck_ ? "claude" : "grok";
         harness_ = harness;
         Updater u;
@@ -78,6 +85,7 @@ public:
         }
         if (ceiling_ > 0) u.ceiling = ver(ceiling_);
         u.manual = "by hand";
+        u.beside = beside_;
         engine_ = Engine({u});
         policy_.everyMs = fault_ == Fault::Rate ? 1 : kInterval * kTick;
         if (personPin_) policy_.pins[harness] = ver(1);
@@ -99,11 +107,13 @@ public:
 
     bool fired() const {
         switch (fault_) {
-            case Fault::None: return personPin_ || (updates_ > 0 && (!wantBack_ || rolledBack_));
+            case Fault::None:
+                return personPin_ || (updates_ > 0 && (!wantBack_ || rolledBack_) && (!beside_ || besideBegun_));
             case Fault::Busy: return cut_;
             case Fault::Keep: return keptBreaker_;
             case Fault::NoPin: return onTrial_;
             case Fault::Rate: return early_;
+            case Fault::InPlace: return rewroteUnderTurn_;
         }
         return false;
     }
@@ -111,14 +121,16 @@ public:
     void write(const std::string& path, std::uint64_t seed) const {
         std::ofstream out(path);
         const char* f = fault_ == Fault::Busy ? ", --faulty-busy" : fault_ == Fault::Keep ? ", --faulty-keep"
-                      : fault_ == Fault::NoPin ? ", --faulty-nopin" : fault_ == Fault::Rate ? ", --faulty-rate" : "";
+                      : fault_ == Fault::NoPin ? ", --faulty-nopin" : fault_ == Fault::Rate ? ", --faulty-rate"
+                      : fault_ == Fault::InPlace ? ", --faulty-inplace" : "";
         out << "---- MODULE HarnessUpdateTraceData ----\n"
             << "\\* Written by tests/server/harness_update_walk.cpp, seed " << seed << f << ".\n"
             << "EXTENDS Naturals, Sequences\n"
             << "TraceMaxVersion == " << kMaxVersion << "\nTraceInitial == 1\nTraceBreaks == " << setText(kBreaks)
             << "\nTraceCeiling == " << ceiling_ << "\nTraceInterval == " << kInterval << "\nTraceMaxTime == "
             << kMaxTime << "\nTraceAIs == {\"a1\", \"a2\"}\nTraceCanCheck == " << (canCheck_ ? "TRUE" : "FALSE")
-            << "\nTracePersonPin == " << (personPin_ ? "TRUE" : "FALSE") << "\nTrace == <<\n";
+            << "\nTracePersonPin == " << (personPin_ ? "TRUE" : "FALSE") << "\nTraceBeside == "
+            << (beside_ ? "TRUE" : "FALSE") << "\nTrace == <<\n";
         for (std::size_t i = 0; i < trace_.size(); ++i) out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
         out << ">>\n====\n";
         if (!out) fail("cannot write " + path);
@@ -169,7 +181,16 @@ private:
                 return r;
             }
             const int v = c.arguments.size() >= 2 && c.arguments[0] == "install" ? num(c.arguments[1]) : latest_;
-            if (v > installed_) {
+            if (v > installed_ && fault_ == Fault::InPlace) {
+                // The planted updater: the new version written over the file the program resolves to.
+                for (const auto& [a, t] : turns_) {
+                    if (t != 0 && t == files_[link_]) rewroteUnderTurn_ = true;
+                }
+                files_[link_] = v;
+                installed_ = v;
+                installedNow_ = true;
+                record("install");
+            } else if (v > installed_) {
                 files_[file(v)] = v;
                 link_ = file(v);
                 installed_ = v;
@@ -283,7 +304,11 @@ private:
         }
         const Phase was = b.phase;
         const bool wasDue = due(b);
-        const bool q = fault_ == Fault::Busy ? true : quiet();
+        // The server's rule: any moment for an install beside the turns running (besideInstall, from the real code),
+        // else a quiet one.
+        Ports here = ports();
+        const bool beside = besideInstall(*engine_.updater(harness_), here.chain(kProgram));
+        const bool q = fault_ == Fault::Busy ? true : quiet() || beside;
         const std::optional<Step> s = engine_.next(harness_, now_ * kTick, policy_, q);
         if (!s) {
             if (was == Phase::Idle && b.phase == Phase::Waiting) {
@@ -305,11 +330,12 @@ private:
             }
             case StepKind::Update:
             case StepKind::Recover:
-                if (!quiet()) cut_ = true;
+                if (!quiet() && !beside) cut_ = true;
+                if (!quiet()) besideBegun_ = true;
                 if (fault_ != Fault::NoPin) pins_[kProgram] = link_;
                 pending_ = true;
                 target_ = s->target;
-                record("begin");
+                record(quiet() ? "begin" : "begin-beside");
                 break;
         }
     }
@@ -354,7 +380,12 @@ private:
             r << (first ? "" : ", ") << a << " |-> " << turns_.at(a);
             first = false;
         }
-        r << "]]";
+        r << "], disk |-> <<";
+        for (int v = 1; v <= kMaxVersion; ++v) {
+            const auto f = files_.find(file(v));
+            r << (v > 1 ? ", " : "") << (f == files_.end() ? 0 : f->second);
+        }
+        r << ">>]";
         trace_.push_back(r.str());
     }
 
@@ -364,6 +395,8 @@ private:
     int ceiling_ = 0;
     bool personPin_ = false;
     bool wantBack_ = false;          // this seed's walk must go back from a version once
+    bool beside_ = false;            // the harness installs beside the turns running (Updater::beside)
+    bool besideBegun_ = false;       // a step began with a turn open
     bool rolledBack_ = false;
     std::string harness_;
     Engine engine_{std::vector<Updater>{}};
@@ -382,7 +415,7 @@ private:
     bool installFails_ = false;
     bool installedNow_ = false;
     int updates_ = 0;
-    bool cut_ = false, keptBreaker_ = false, onTrial_ = false, early_ = false;
+    bool cut_ = false, keptBreaker_ = false, onTrial_ = false, early_ = false, rewroteUnderTurn_ = false;
     std::vector<std::string> trace_;
 };
 
@@ -396,11 +429,12 @@ int main(int argc, char** argv) {
         else if (f == "--faulty-keep") fault = Fault::Keep;
         else if (f == "--faulty-nopin") fault = Fault::NoPin;
         else if (f == "--faulty-rate") fault = Fault::Rate;
+        else if (f == "--faulty-inplace") fault = Fault::InPlace;
         else argc = 0;
     }
     if (argc != 4 && argc != 5) {
         std::fprintf(stderr, "usage: harness_update_walk <seed> <steps> <out.tla> [--faulty-busy | --faulty-keep | "
-                             "--faulty-nopin | --faulty-rate]\n");
+                             "--faulty-nopin | --faulty-rate | --faulty-inplace]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);

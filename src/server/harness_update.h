@@ -4,9 +4,12 @@
 //
 // For each harness an AI uses, nexus-server checks for a newer version at most once per the policy's interval (a day by
 // default; 0: never), and once more when an AI's start is refused for a version too old, once per version installed.
-// It installs only at a safe moment: no turn open and no background work on any AI of that harness (Drivers::
-// harnessQuiet), and while it does, every start of that harness's driver runs the program's real file as it was before
-// (Drivers::pinPrograms), never the version being tried. After the install it runs every AI's no-provider check (the
+// It installs only at a safe moment, and while it does, every start of that harness's driver runs the program's real
+// file as it was before (Drivers::pinPrograms), never the version being tried. A safe moment is any moment for a harness
+// whose install puts the new version in a file of its own and switches a link to it (besideInstall: Claude, Codex,
+// Grok): each running turn keeps the file it started from, which the install never writes, so it never waits for a
+// quiet moment a busy fleet never has (12-22: Claude Code 2.1.355 waited all day). For any other harness it is a moment
+// with no turn open and no background work on any AI of it (Drivers::harnessQuiet), never cutting one. After the install it runs every AI's no-provider check (the
 // driver's --check, the install canary's, PR #588; for a verified Claude account it includes the read of the OAuth
 // settings its login is renewed with, nexus-claude-auth settings) on the new version; an AI that was ready and is not
 // sends the harness back to the version before (its links flipped back, or the copy nexus kept put back), the version
@@ -50,6 +53,12 @@ struct Updater {
     std::vector<std::string> install;   // installs; with {version} it installs that one, else its newest; empty: by hand
     std::string ceiling;                // the newest version the harness's driver works with; empty: none declared
     std::string manual;                 // one line: how a person updates it by hand
+    // Its install puts the new version in a file of its own and switches a link to it, never writing the file a running
+    // turn uses (Claude, Codex, Grok; not Antigravity, whose `agy update` replaces its file, nor Muse, which has none).
+    bool beside = false;
+    // Its install is nexus's own fetcher (ownCopy): it places the version beside the one before and prints the new file's
+    // path as its last line, and the step switches the program's link to it (the program made a link if it was a file).
+    bool places = false;
     bool automatic() const { return !install.empty(); }
     bool canCheck() const { return !check.empty(); }
     bool named() const;                 // install names {version}
@@ -189,6 +198,25 @@ struct Ports {
 
 // The real ports but the canary (posix calls, runCommand).
 Ports posixPorts();
+
+// Whether `u`'s install may run beside running turns (HarnessUpdate.tla BeginBeside): nexus's own fetcher, which never
+// writes a file that exists; or an updater that places beside, where the program resolves through a link (`chain`, the
+// program's links) for it to switch. A program that is its own file, under a vendor's updater, waits for a quiet moment.
+bool besideInstall(const Updater& u, const std::vector<Link>& chain);
+
+// The updater for a harness program nexus holds in its own folder (`real`, the program's real file, under
+// `serverDir`/harness-binaries): Codex there is installed as nexus first placed it, fetched for this machine by
+// nexus_rpc.harness_fetch with the drivers' Python (`serverDir`/venv) into harness-binaries/codex-<version>-<platform>
+// and the program's link switched to it (`codex update` cannot update it: it finds no install method of its own). Any
+// other program, `u` as it is.
+Updater ownCopy(const Updater& u, const std::string& real, const std::string& serverDir);
+
+// While an update runs, starts are held on the version before by its real file (Drivers::pinPrograms). Where the program
+// is that file itself (no link names it), an install beside replaces the program's name, not the file: `holdFile` makes
+// a hard link to the file beside it, for the starts to run; "" with why when one cannot be made. `releaseHold` removes
+// it once the step has ended (a turn running it keeps it).
+std::string holdFile(const std::string& real, std::string* why);
+void releaseHold(const std::string& hold);
 
 // The version `<program> --version` prints; "" with why.
 std::string installedVersion(const std::string& program, Ports& ports, std::string* why);

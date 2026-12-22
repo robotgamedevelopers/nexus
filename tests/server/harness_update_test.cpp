@@ -2,7 +2,8 @@
 // models/HarnessUpdate.tla): the book (Engine: when a check is due, the interval, a too-old start checked once a
 // version, the policy's pins, a harness held after a refusal, a ceiling, the book's text), and the steps (check,
 // update, recover) over a fake machine: a fake updater per harness that flips links or replaces a file in memory, a
-// fake canary, nothing run. No real time (the clock is an argument), no processes, no files, no sockets, no network;
+// fake canary, nothing run; which installs may run beside running turns, and a Codex in nexus's own folder fetched
+// beside and its link switched. No real time (the clock is an argument), no processes, no files, no sockets, no network;
 // no vendor is asked and no updater runs.
 //
 //   harness_update_test           runs every group
@@ -62,6 +63,8 @@ struct Machine {
     bool relinkFails = false;
     int installs = 0, checks = 0, canaries = 0;
     std::vector<std::string> installArgs;
+    std::vector<std::string> installProgram;    // the updater's argv, its program first
+    std::string installOut;                     // what the updater prints (nexus's fetcher: the file it placed)
     std::function<void(Machine&, const std::vector<std::string>&)> updater;
 
     std::string end(std::string p) const {
@@ -101,8 +104,11 @@ struct Machine {
             }
             ++installs;
             installArgs = c.arguments;
+            installProgram = {c.program};
+            installProgram.insert(installProgram.end(), c.arguments.begin(), c.arguments.end());
             if (updater) updater(*this, c.arguments);
             r.end = CommandResult::End::Exited;
+            r.out = installOut;
             return r;
         };
         p.chain = [this](const std::string& path) {
@@ -145,6 +151,7 @@ struct Machine {
                 *why = "no kept copy";
                 return false;
             }
+            links.erase(at);   // one rename: whatever was at `at`, a link among them, is replaced
             files[at] = it->second;
             return true;
         };
@@ -220,6 +227,10 @@ void testVersions() {
     }
     CHECK(Engine().updater("claude") != nullptr && Engine().updater("claude")->named());
     CHECK(Engine().updater("muse") != nullptr && !Engine().updater("muse")->automatic());
+    // Which updaters install beside running turns: Claude, Codex and Grok place a new file and switch a link;
+    // Antigravity's replaces its file, and Muse has none. None is nexus's own fetcher until ownCopy makes it one.
+    for (const char* h : {"claude", "codex", "grok"}) CHECK(Engine().updater(h)->beside && !Engine().updater(h)->places);
+    for (const char* h : {"antigravity", "muse"}) CHECK(!Engine().updater(h)->beside && !Engine().updater(h)->places);
     CHECK(Engine().updater("nobody") == nullptr);
 }
 
@@ -283,6 +294,17 @@ void testEngine() {
         CHECK(contains(e.updated("claude", 3, Result{Result::End::Kept, "2.1.289", "2.1.333", "", false}),
                        "updated from 2.1.289 to 2.1.333"));
         CHECK(e.book("claude")->installed == "2.1.333" && e.book("claude")->phase == Phase::Idle);
+    }
+    // A harness that installs beside running turns says so: it does not wait for a moment no AI works.
+    {
+        std::vector<Updater> t = table();
+        t[0].beside = true;
+        Engine e(t);
+        begin(e, "claude", "/home/bin/claude", "2.1.354");
+        CHECK(e.next("claude", 0, daily, true));
+        const std::string line = e.checked("claude", 0, answer("2.1.354", "2.1.355"));
+        CHECK(contains(line, "2.1.355 is newer than 2.1.354; it is installed beside the version the AIs on claude run"));
+        CHECK(!contains(line, "when no AI on claude works"));
     }
     // Refused once, never again (BrokenOnce): a check that finds it again stays.
     {
@@ -543,6 +565,146 @@ void testSteps() {
         Ports p = m.ports();
         const Result r = update(claude, "/home/bin/claude", "2.1.333", "/keep", {}, p);
         CHECK(r.end == Result::End::RolledBack && r.backFailed && contains(r.why, "going back failed"));
+    }
+    // Which installs may run beside running turns (besideInstall, HarnessUpdate.tla BeginBeside): an updater that
+    // places beside where a link names the program; never one that rewrites its file, nor a program that is its own
+    // file under a vendor's updater (the vendor's would write it); nexus's own fetcher always (it writes no file that
+    // exists).
+    {
+        const std::vector<Link> linked = {Link{"/home/bin/claude", "/home/versions/2.1.354"}};
+        Updater beside = claude;
+        beside.beside = true;
+        CHECK(besideInstall(beside, linked));
+        CHECK(!besideInstall(beside, {}));
+        CHECK(!besideInstall(claude, linked));                 // not declared beside: waits for a quiet moment
+        Updater agy = grok;                                    // agy update: replaces its file
+        agy.harness = "antigravity";
+        CHECK(!besideInstall(agy, linked));
+        Updater fetcher = beside;
+        fetcher.places = true;
+        CHECK(besideInstall(fetcher, {}) && besideInstall(fetcher, linked));
+        Updater none;                                          // no updater at all: nothing to install
+        none.beside = true;
+        CHECK(!besideInstall(none, linked));
+    }
+    // An install beside: the turns running keep the file they started from, untouched (TurnBinaryUnchanged), and the
+    // link alone moves; going back moves it back, the file of the version tried left for no one.
+    {
+        Machine m = claudeMachine("2.1.354");
+        Updater beside = claude;
+        beside.beside = true;
+        const std::string running = m.end("/home/bin/claude");   // a turn started before the update runs this file
+        Ports p = m.ports();
+        Result r = update(beside, "/home/bin/claude", "2.1.355", "/keep", {}, p);
+        CHECK(r.end == Result::End::Kept && m.version("/home/bin/claude") == "2.1.355");
+        CHECK(running == "/home/versions/2.1.354" && m.files[running] == "2.1.354");
+        Machine back = claudeMachine("2.1.354");
+        back.breaks = {"2.1.355"};
+        Ports q = back.ports();
+        r = update(beside, "/home/bin/claude", "2.1.355", "/keep", {}, q);
+        CHECK(r.end == Result::End::RolledBack && back.links["/home/bin/claude"] == running);
+        CHECK(back.files[running] == "2.1.354" && back.files["/home/versions/2.1.355"] == "2.1.355");
+    }
+    // Codex in nexus's own folder (12-18: `codex update` exited 1, "Could not detect the Codex installation method",
+    // every day): updated as nexus placed it, fetched by nexus's fetcher with the drivers' Python, the version the
+    // check found, beside the one before; anywhere else Codex's own updater, and no other harness changes.
+    {
+        const Updater& codex = *Engine().updater("codex");
+        const std::string dir = "/srv/nexus";
+        const Updater own = ownCopy(codex, dir + "/harness-binaries/codex-0.167.2/codex", dir);
+        CHECK(own.places && own.beside && own.named());
+        CHECK(own.install == (std::vector<std::string>{dir + "/venv/bin/python", "-I", "-m", "nexus_rpc.harness_fetch",
+                                                       "codex", dir + "/harness-binaries", "{version}"}));
+        CHECK(own.check == codex.check && contains(own.manual, "harness_fetch codex"));
+        CHECK(!ownCopy(codex, "/home/.codex/packages/standalone/releases/0.167.2-x/codex", dir).places);
+        CHECK(ownCopy(codex, "/home/.codex/packages/standalone/releases/0.167.2-x/codex", dir).install ==
+              codex.install);
+        CHECK(!ownCopy(codex, dir + "/harness-binaries-old/codex", dir).places);   // a neighbour, not the folder
+        CHECK(!ownCopy(codex, dir + "/harness-binaries/codex", "").places);
+        CHECK(!ownCopy(*Engine().updater("grok"), dir + "/harness-binaries/grok-1.0.88-macos-aarch64/grok", dir)
+                   .places);
+        CHECK(!ownCopy(claude, dir + "/harness-binaries/claude", dir).places);
+    }
+    // The fetch and the switch: harness-binaries/codex links to codex-0.167.2/codex; the fetcher places 0.179.0 in a
+    // directory of its own and prints its path, the link is switched to it, and the file before is never written.
+    {
+        const std::string hb = "/srv/nexus/harness-binaries";
+        const std::string before = hb + "/codex-0.167.2/codex";
+        const std::string placed = hb + "/codex-0.179.0-macos-aarch64/codex";
+        auto machine = [&](bool linked) {
+            Machine m;
+            if (linked) m.links[hb + "/codex"] = before;
+            m.files[before] = "0.167.2";
+            m.installOut = "fetching\n" + placed + "\n";
+            m.updater = [placed](Machine& self, const std::vector<std::string>& args) {
+                self.files[placed] = args.back();
+            };
+            return m;
+        };
+        const Updater own = ownCopy(*Engine().updater("codex"), before, "/srv/nexus");
+        auto canary = [](Machine& m, const std::string& program, Ports& p) {
+            p.canary = [&m, program](const std::string&, std::vector<Ready>* ais, std::string*) {
+                const std::string v = m.version(program);
+                *ais = {Ready{"bo", !m.breaks.contains(v), "it does not start"}};
+                return true;
+            };
+        };
+        Machine m = machine(true);
+        Ports p = m.ports();
+        canary(m, hb + "/codex", p);
+        Result r = update(own, hb + "/codex", "0.179.0", "/keep", {}, p);
+        CHECK(r.end == Result::End::Kept && r.from == "0.167.2" && r.to == "0.179.0");
+        CHECK(m.installProgram == (std::vector<std::string>{"/srv/nexus/venv/bin/python", "-I", "-m",
+                                                            "nexus_rpc.harness_fetch", "codex", hb, "0.179.0"}));
+        CHECK(m.links[hb + "/codex"] == placed && m.files[before] == "0.167.2");
+        // A version that stops an AI: the link back to the file before.
+        Machine b = machine(true);
+        b.breaks = {"0.179.0"};
+        Ports q = b.ports();
+        canary(b, hb + "/codex", q);
+        r = update(own, hb + "/codex", "0.179.0", "/keep", {}, q);
+        CHECK(r.end == Result::End::RolledBack && !r.backFailed && b.links[hb + "/codex"] == before);
+        CHECK(b.version(hb + "/codex") == "0.167.2" && b.files[before] == "0.167.2");
+        // The drivers name the file itself: the program becomes a link to the version placed (its file held for the
+        // starts by the server's hard link, holdFile); going back puts the copy kept over the name.
+        Machine f = machine(false);
+        Ports fp = f.ports();
+        canary(f, before, fp);
+        r = update(own, before, "0.179.0", "/keep", {}, fp);
+        CHECK(r.end == Result::End::Kept && f.links[before] == placed && f.version(before) == "0.179.0");
+        Machine fb = machine(false);
+        fb.breaks = {"0.179.0"};
+        Ports fbp = fb.ports();
+        canary(fb, before, fbp);
+        r = update(own, before, "0.179.0", "/keep", {}, fbp);
+        CHECK(r.end == Result::End::RolledBack && !r.backFailed && !fb.links.contains(before));
+        CHECK(fb.version(before) == "0.167.2");
+        // The fetcher names no file, or the switch fails: nothing switched, the version before stays.
+        Machine silent = machine(true);
+        silent.installOut = "";
+        Ports sp = silent.ports();
+        canary(silent, hb + "/codex", sp);
+        r = update(own, hb + "/codex", "0.179.0", "/keep", {}, sp);
+        CHECK(r.end == Result::End::Failed && contains(r.why, "named no file") && silent.version(hb + "/codex") ==
+              "0.167.2");
+        Machine stuck = machine(true);
+        stuck.relinkFails = true;
+        Ports kp = stuck.ports();
+        canary(stuck, hb + "/codex", kp);
+        r = update(own, hb + "/codex", "0.179.0", "/keep", {}, kp);
+        CHECK(r.end == Result::End::Failed && contains(r.why, "could not be switched") &&
+              stuck.version(hb + "/codex") == "0.167.2");
+        // A program whose last link names a directory, not its file: not one nexus placed; nothing fetched.
+        Machine dirLink;
+        dirLink.links[hb + "/current"] = hb + "/codex-0.167.2";
+        dirLink.links[hb + "/codex"] = hb + "/current/codex";
+        dirLink.files[before] = "0.167.2";
+        dirLink.files[hb + "/current/codex"] = "0.167.2";   // the fake resolves whole paths only: what realpath reads
+        Ports dp = dirLink.ports();
+        dp.real = [before](const std::string&) { return before; };
+        canary(dirLink, hb + "/codex", dp);
+        r = update(own, hb + "/codex", "0.179.0", "/keep", {}, dp);
+        CHECK(r.end == Result::End::Failed && contains(r.why, "does not name its file") && dirLink.installs == 0);
     }
     // After a stop in the middle: back to the version before from the kept copy; already there, nothing.
     {
