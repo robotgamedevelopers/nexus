@@ -59,9 +59,9 @@ void test_hashes_answer_the_published_vectors() {
     std::printf("  PASS test_hashes_answer_the_published_vectors\n");
 }
 
-constexpr std::string_view kPinnedPk = "unpinned";
-constexpr std::string_view kPinnedSk = "unpinned";
-constexpr std::string_view kPinnedSig = "unpinned";
+constexpr std::string_view kPinnedPk = "1454152a4b05ce0cc28f49c7f74f94c460787a6e2b4f12606812aedb1df09e92";
+constexpr std::string_view kPinnedSk = "50614feb52cf9dd70331a445e4b8a567a835668f3171d50b0c00e4ef9abf2929";
+constexpr std::string_view kPinnedSig = "b29db537c4ebf88f05c1f55a5b98fd28392f5fc2d17292161bdcdb23e290ffa2";
 
 // The digests above are what the drivers' own ML-DSA-65 gave for this seed and message before it called core/crypto.
 // Signing is deterministic (FIPS 204, rnd all zero), so a change in any byte of a key or signature shows here.
@@ -76,8 +76,6 @@ void test_mldsa65_keys_and_signature_are_unchanged() {
     Bytes sig;
     CHECK(mldsa65_sign(span_of(msg), ByteSpan(sk), sig).is_ok());
     CHECK(sig.size() == kMlDsa65SignatureBytes);
-    std::printf("  mldsa65 digests: pk %s sk %s sig %s\n", sha256_hex(ByteSpan(pk)).c_str(),
-                sha256_hex(ByteSpan(sk)).c_str(), sha256_hex(ByteSpan(sig)).c_str());
     check_equal("mldsa65 pk digest", sha256_hex(ByteSpan(pk)), kPinnedPk);
     check_equal("mldsa65 sk digest", sha256_hex(ByteSpan(sk)), kPinnedSk);
     check_equal("mldsa65 sig digest", sha256_hex(ByteSpan(sig)), kPinnedSig);
