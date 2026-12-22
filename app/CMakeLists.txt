@@ -631,6 +631,21 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_walled_runner_functional_test COMMAND app_engine_walled_runner_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_walled_runner_functional_test)
         set_tests_properties(app_engine_walled_runner_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+        if(NOT WIN32)
+            # Row 1.12: the broker's own run (WalledRunMode::BrokerOwned) under the real OS wall.
+            add_executable(app_engine_broker_run_functional_test tests/engine_broker_run_functional_test.cpp)
+            target_link_libraries(app_engine_broker_run_functional_test PRIVATE nexus_app_engine)
+            target_include_directories(app_engine_broker_run_functional_test PRIVATE
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                       ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_broker_run_functional_test PRIVATE
+                                       NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+            target_compile_options(app_engine_broker_run_functional_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_run_functional_test)
+            add_test(NAME app_engine_broker_run_functional_test COMMAND app_engine_broker_run_functional_test
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_broker_run_functional_test)
+            set_tests_properties(app_engine_broker_run_functional_test PROPERTIES LABELS functional TIMEOUT 60)
+        endif()
 
         # Build guard: forbid new synchronous spawn/wait/poll/sleep calls above pinned exact per-file counts.
         add_test(NAME app_engine_no_loop_spawn_or_sleep
@@ -720,6 +735,12 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY NoStreamAfterRetire NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_window WalledRunner witnesses/WWalledRunnerSpawnWindowLeak.cfg
                        invariant PROPERTY NoCompletionWithLiveGroup NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_broker_early WalledRunner witnesses/WWalledRunnerBrokerScratchEarly.cfg
+                       invariant PROPERTY ScratchOutlivesProgram NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_broker_leak WalledRunner witnesses/WWalledRunnerBrokerScratchLeak.cfg
+                       invariant PROPERTY NoScratchLeak NODEADLOCK)
+            engine_tlc(app_engine_tlc_walled_runner_broker_roots WalledRunner witnesses/WWalledRunnerBrokerSeatRoots.cfg
+                       invariant PROPERTY BrokerRunsGetNoSeatRoots NODEADLOCK)
             engine_tlc(app_engine_tlc_walled_runner_trace WalledRunnerTrace WalledRunnerTrace.cfg pass
                        WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32)
             engine_tlc(app_engine_tlc_walled_runner_trace_bad WalledRunnerTrace WalledRunnerTrace.cfg

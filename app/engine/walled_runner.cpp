@@ -422,6 +422,69 @@ struct PreparedFdCloser {
     }
 };
 
+// A BrokerOwned run's scratch directory: removed once, when the program has ended (the worker calls remove()), or
+// when the run is dropped without running (the destructor). remove_all never follows a link the program left there.
+struct ScratchDirOwner {
+    std::string dir;
+    std::atomic<bool> removed{false};
+    explicit ScratchDirOwner(std::string d) : dir(std::move(d)) {}
+    ScratchDirOwner(const ScratchDirOwner&) = delete;
+    ScratchDirOwner& operator=(const ScratchDirOwner&) = delete;
+    ~ScratchDirOwner() { remove(); }
+    void remove() noexcept {
+        if (dir.empty() || removed.exchange(true)) return;
+        std::error_code ec;
+        fs::remove_all(fs::path(dir), ec);
+    }
+};
+
+bool is_tcp_port_token(std::string_view tok) noexcept {
+    if (tok.empty() || tok.size() > 5) return false;
+    unsigned v = 0;
+    for (const char c : tok) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10U + static_cast<unsigned>(c - '0');
+    }
+    return v >= 1U && v <= 65535U;
+}
+
+#if !defined(_WIN32)
+// A directory this process owns, not a link, writable by no one else.
+bool is_private_owned_dir(const std::string& path) {
+    struct stat st{};
+    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::geteuid() &&
+           (st.st_mode & 0022) == 0;
+}
+#endif
+
+// Makes <broker_root>/runs/<seat>-XXXXXX (0700) for one BrokerOwned run.
+Status make_broker_scratch(const std::string& broker_clean, const std::string& seat, std::string& out_dir) {
+    out_dir.clear();
+#if defined(_WIN32)
+    (void)broker_clean;
+    (void)seat;
+    return Status{Code::invalid, 0, "broker wall refused: no broker wall on this platform"};
+#else
+    if (!is_private_owned_dir(broker_clean)) {
+        return Status{Code::invalid, 0, "broker wall refused: broker_root must be a private directory this server owns"};
+    }
+    const std::string runs = broker_clean + "/runs";
+    if (::mkdir(runs.c_str(), 0700) != 0 && errno != EEXIST) {
+        return Status{Code::os, errno, "broker wall refused: cannot make the broker's runs directory"};
+    }
+    if (!is_private_owned_dir(runs)) {
+        return Status{Code::invalid, 0, "broker wall refused: the broker's runs directory is not private"};
+    }
+    std::string tmpl = runs + "/" + seat + "-XXXXXX";
+    if (::mkdtemp(tmpl.data()) == nullptr) {
+        return Status{Code::os, errno, "broker wall refused: cannot make the run's scratch directory"};
+    }
+    (void)::chmod(tmpl.c_str(), 0700);
+    out_dir = canonical_or_weak(tmpl);
+    return Status{};
+#endif
+}
+
 std::vector<std::string> build_scrubbed_unwalled_env(const std::vector<std::string>& server_env) {
     std::vector<std::string> out;
     auto copy_safe_from_process = [&](const char* key, const char* fallback) {
@@ -850,6 +913,7 @@ const char* walled_run_mode_name(WalledRunMode mode) noexcept {
         case WalledRunMode::SeatWorkspace: return "seat_workspace";
         case WalledRunMode::PinnedHelper: return "pinned_helper";
         case WalledRunMode::AdminUnwalled: return "admin_unwalled";
+        case WalledRunMode::BrokerOwned: return "broker_owned";
     }
     return "unknown";
 }
@@ -1086,6 +1150,11 @@ std::uint64_t WalledProcessRunner::now_ms() const {
     return 0ULL;
 }
 
+Status SeatWallBuilder::wrap_broker_argv(const BrokerWallRequest&, std::vector<std::string>&,
+                                         std::vector<std::string>&, std::vector<int>&) const {
+    return Status{Code::invalid, 0, "broker wall refused: this wall builder has no broker wall"};
+}
+
 Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledPreparedSpawn& out_prepared) const {
     out_prepared = WalledPreparedSpawn{};
     out_prepared.mode = req.mode;
@@ -1293,7 +1362,105 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, WalledP
         return Status{};
     };
 
+    if (req.mode != WalledRunMode::BrokerOwned &&
+        (!req.broker_grant.read_dirs.empty() || !req.broker_grant.net_tcp.empty())) {
+        return Status{Code::invalid, 0, "walled runner refused: a broker grant is for BrokerOwned runs only"};
+    }
+
     switch (req.mode) {
+        case WalledRunMode::BrokerOwned: {
+            // The broker's own run: the seat above proved who asked (from the connection), and nothing of the
+            // seat is granted. No caller environment, no seat paths, no working directory but the scratch one.
+            if (!req.untrusted_env.empty()) {
+                return Status{Code::invalid, 0, "broker wall refused: untrusted_env is forbidden in a broker run"};
+            }
+            if (!req.narrow_rw_paths.empty() || !req.narrow_ro_paths.empty() || !req.working_directory.empty() ||
+                req.inherit_session_net_tcp) {
+                return Status{Code::invalid, 0, "broker wall refused: a broker run takes no seat paths or seat network"};
+            }
+            if (req.argv.empty() || req.argv[0].empty() || !fs::path(req.argv[0]).is_absolute()) {
+                return Status{Code::invalid, 0, "broker wall refused: program path must be absolute"};
+            }
+            for (const std::string& a : req.argv) {
+                if (has_nul(a)) return Status{Code::invalid, 0, "broker wall refused: argv contains NUL"};
+            }
+            std::vector<wall::SecretFinding> findings;
+            if (!wall::EnvArgvGuard::check(req.argv, {}, detector, findings)) {
+                const std::string detail =
+                    findings.empty() ? "secret detected" : (findings[0].location + ": " + findings[0].reason);
+                return Status{Code::invalid, 0, "broker wall refused: EnvArgvGuard rejected " + detail};
+            }
+            if (cfg_.wall_builder == nullptr) {
+                return Status{Code::invalid, 0, "broker wall refused: no wall builder installed"};
+            }
+            if (cfg_.broker_root.empty() || has_nul(cfg_.broker_root) || !fs::path(cfg_.broker_root).is_absolute() ||
+                path_is_leaf_symlink(fs::path(cfg_.broker_root))) {
+                return Status{Code::invalid, 0, "broker wall refused: no broker_root configured"};
+            }
+            const std::string broker_clean = canonical_or_weak(cfg_.broker_root);
+            if (broker_clean.empty() || is_root_path(broker_clean) ||
+                (!state_clean.empty() && is_same_or_under(state_clean, broker_clean))) {
+                return Status{Code::invalid, 0, "broker wall refused: broker_root may not be or contain state_dir"};
+            }
+            const std::string runs_clean = broker_clean + "/runs";
+            std::vector<std::string> read_dirs;
+            for (const std::string& raw : req.broker_grant.read_dirs) {
+                if (raw.empty() || has_nul(raw) || !fs::path(raw).is_absolute() ||
+                    path_is_leaf_symlink(fs::path(raw))) {
+                    return Status{Code::invalid, 0, "broker wall refused: a granted directory must be absolute"};
+                }
+                const std::string c = canonical_or_weak(raw);
+                if (c.empty() || !is_same_or_under(c, broker_clean) || c == broker_clean ||
+                    is_same_or_under(c, runs_clean)) {
+                    return Status{Code::invalid, 0,
+                                  "broker wall refused: a granted directory must lie inside broker_root, outside runs/"};
+                }
+                read_dirs.push_back(c);
+            }
+            for (const std::string& tok : req.broker_grant.net_tcp) {
+                if (!is_tcp_port_token(tok)) {
+                    return Status{Code::invalid, 0, "broker wall refused: net_tcp entry is not a TCP port: " + tok};
+                }
+            }
+
+            std::string scratch;
+            if (Status ms = make_broker_scratch(broker_clean, seat.seat_name, scratch); !ms.ok()) return ms;
+            ScratchDirOwner scratch_guard(scratch);
+
+            BrokerWallRequest breq;
+            breq.run_name = seat.seat_name;
+            breq.scratch_dir = scratch;
+            breq.read_dirs = read_dirs;
+            breq.net_tcp = req.broker_grant.net_tcp;
+
+            std::vector<std::string> full_argv = req.argv;
+            std::vector<std::string> plan_env;
+            for (const std::string& kv : req.server_env) {
+                const std::size_t eq = kv.find('=');
+                if (eq != std::string::npos && eq > 0 && !has_nul(kv)) {
+                    const std::string_view name = std::string_view(kv).substr(0, eq);
+                    if (!is_forbidden_untrusted_env_name(name)) {
+                        set_or_replace_env(plan_env, name, std::string_view(kv).substr(eq + 1));
+                    }
+                }
+            }
+            std::vector<int> preserve_fds;
+            PreparedFdCloser fd_guard;
+            Status ws = cfg_.wall_builder->wrap_broker_argv(breq, full_argv, plan_env, preserve_fds);
+            fd_guard.fds = std::move(preserve_fds);
+            if (!ws.ok()) return ws;
+
+            out_prepared.unwalled = false;
+            out_prepared.argv = std::move(full_argv);
+            out_prepared.base_environment = std::move(plan_env);
+            out_prepared.working_directory = scratch;
+            out_prepared.scratch_dir = scratch;
+            out_prepared.preserve_fds = std::move(fd_guard.fds);
+            fd_guard.fds.clear();
+            scratch_guard.dir.clear();  // submit() owns it from here
+            return Status{};
+        }
+
         case WalledRunMode::PinnedHelper: {
             if (!helper_dir_status_.ok()) {
                 return helper_dir_status_;
@@ -1426,6 +1593,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         return ps;
     }
     const std::string resolved_session_id = prepared.resolved_session_id;
+    auto scratch_owner =
+        prepared.scratch_dir.empty() ? nullptr : std::make_shared<ScratchDirOwner>(prepared.scratch_dir);
     auto fd_owner = std::make_shared<PreparedFdCloser>(std::move(prepared.preserve_fds));
     prepared.preserve_fds = fd_owner->fds;
 
@@ -1451,6 +1620,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     struct RunState {
         WalledPreparedSpawn prepared;
         std::shared_ptr<PreparedFdCloser> fd_owner;
+        std::shared_ptr<ScratchDirOwner> scratch_owner;
         std::vector<std::pair<std::string, vault::SecretBytes>> injected_secrets;
         std::shared_ptr<vault::Redactor> per_run_redactor;
         const vault::Redactor* shared_redactor = nullptr;
@@ -1484,6 +1654,7 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
     auto state = std::make_shared<RunState>(cap_spec, cmd_hint);
     state->prepared = std::move(prepared);
     state->fd_owner = std::move(fd_owner);
+    state->scratch_owner = std::move(scratch_owner);
     state->injected_secrets = std::move(req.injected_secrets);
     state->per_run_redactor = per_run_redactor;
     state->shared_redactor = effective_shared_redactor;
@@ -1593,6 +1764,8 @@ Status WalledProcessRunner::submit(WalledRunRequest req,
         Status exec_st = state->backend->execute(
             state->prepared, state->injected_secrets, state->deadline_ms, cancel_requested, bcb, bout);
         release_post_spawn();
+        // The program and its group have ended: a broker run's scratch directory goes now.
+        if (state->scratch_owner) state->scratch_owner->remove();
 
         push_scrubbed(WalledStreamKind::Stdout, out_scrubber.finish());
         push_scrubbed(WalledStreamKind::Stderr, err_scrubber.finish());
