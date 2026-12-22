@@ -1,6 +1,6 @@
 {
   "row": 5,
-  "v1": "1.0.72, PR #1708 (612bdefac), as on main 01058c7a",
+  "v1": "1.0.72, PR #1708 (612bdefac), as at release v1.0.80 (6f6b54693); lines at main 01058c7a",
   "notice_template": "{AI}'s tools are unavailable. {cause}",
   "codex_fix": "Check the nexus tool server and restart the session.",
 

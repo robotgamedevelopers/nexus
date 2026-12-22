@@ -19,6 +19,10 @@ on:
     branches: [v2]
   pull_request:
     branches: [v2]
+    # ready_for_review beside the three defaults: no job runs on a draft (docs/ci-tiers.md, "A draft pull request"),
+    # and marking the pull request ready for review starts a run of its own, with every leg, on its head; GitHub starts
+    # none for that by default.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -35,8 +39,9 @@ concurrency:
 jobs:
   linux:
     name: v2-parity (linux-gcc)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -89,7 +94,7 @@ jobs:
             echo
             echo "\`v1parity_row41_fixture_self_check\` checks only the fixture."
             echo "\`v1_parity_row51_v1\` and \`v1_parity_row65_v1\` run v1's code."
-            echo "\`timers_current_v1\` and \`v1_parity_timers\` are the same binary \`v1_parity_timers_test\` on the same fixture (\`--current-v1\`)."
+            echo "\`v1_parity_timers\` is the one ctest name on the timers fixture. \`timers_current_v1\` is not registered."
             echo "\`v1_parity_child_batch\` is marked expected-fail. The effort field v1.0.80 put on each task is a real failure, not an override. maxItems and a 257-task submit stay overrides (row 3.9)."
             echo "\`v1_parity_ui\` is in the gate. Six v1 differences are overrides; the test must pass."
             echo "\`v1_parity_row67\` is \`v1-parity-not-run\`. This job has no Prax clone, so the pin check is a CMake error and can never pass here."
@@ -97,8 +102,9 @@ jobs:
 
   inverse:
     name: v2-parity inverse (linux-gcc)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 2 || 6 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

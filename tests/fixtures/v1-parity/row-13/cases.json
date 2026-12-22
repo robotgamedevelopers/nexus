@@ -4,6 +4,7 @@
  "pr": 935,
  "v1_commit": "4430e1f89",
  "main": "01058c7a",
+ "release": "v1.0.80 (6f6b54693), the same answers",
  "behaviour": "The restart notice is given only after a real restart, on every harness",
  "v2_home": "app/drivers/sessions.cpp (DriverSessionManager: RETURNED/restart text, turn_prompt)",
  "done_check": "Two turns without a restart carry no notice; a turn after a forced restart carries exactly one",

@@ -1,4 +1,4 @@
-// v1 oracle for the nexus_asked parity fixture: main's own House (src/server/house.cpp at 01058c7a), driven the way
+// v1 oracle for the nexus_asked parity fixture: main's own House (src/server/house.cpp, as at v1.0.80), driven the way
 // Server::houseCall drives it (src/server/server.cpp:2184-2202). Not built by nexus's CMake; check_v1.py builds and
 // runs it against a checkout of main. Arguments after the op are hex-encoded so any byte (NUL included) survives argv.
 //   v1_house_cli <house dir> show <ai>

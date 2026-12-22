@@ -8,7 +8,7 @@ whole lines before writing (each line one write request, so a pipe keeps it whol
 before the swap's exec and the rollback's exec (an exec skips atexit).
 
 All data here is synthetic: session and driver numbers, build ids (repeated hex digits), paths under /opt/example.
-Every expected output was read off main 01058c7a and checked by running v1's own code over this fixture
+Every expected output was read off main 01058c7a (the same at release v1.0.80 (`6f6b54693`)) and checked by running v1's own code over this fixture
 (tests/behaviour/v1-parity/row-51, ROW51_BIND_V1).
 
 Format: tab-separated, `#` lines are comments. Escapes `\n`, `\t`, `\\`; `{c*N}` is N copies of character c; an empty

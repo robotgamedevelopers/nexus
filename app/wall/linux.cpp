@@ -100,6 +100,25 @@ void write_err(int fd, const char* msg) {
     }
 }
 
+bool format_proc_self_dir(char* out, std::size_t cap) {
+    // Read the procfs /proc/self target directly so PID namespaces mounted over host /proc
+    // resolve the exact directory entry present in the mounted procfs instance.
+    char target[32];
+    const ssize_t n = ::readlink("/proc/self", target, sizeof(target) - 1);
+    if (n <= 0 || static_cast<std::size_t>(n) >= sizeof(target)) return false;
+    if (target[0] < '1' || target[0] > '9') return false;
+    for (ssize_t i = 0; i < n; ++i) {
+        if (target[i] < '0' || target[i] > '9') return false;
+    }
+    target[n] = '\0';
+    static const char prefix[] = "/proc/";
+    const std::size_t plen = sizeof(prefix) - 1;
+    if (plen + static_cast<std::size_t>(n) + 1 > cap) return false;
+    std::memcpy(out, prefix, plen);
+    std::memcpy(out + plen, target, static_cast<std::size_t>(n) + 1);
+    return true;
+}
+
 void format_proc_fd(int fd, char* out, std::size_t cap) {
     static const char prefix[] = "/proc/self/fd/";
     std::size_t pos = 0;
@@ -166,14 +185,45 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
         return false;
     }
 
+    // Procfs dentries/inodes can be evicted under cgroup or VFS dentry reclaim unless pinned by an open file
+    // description; evicting a procfs inode invalidates its Landlock path_beneath rule for the lifetime of the
+    // domain. Therefore, after close_all_fds_above_stderr / close_inherited_fds_except has already run, each
+    // granted /proc/* rule keeps an O_PATH descriptor (moved to high fd >= 512 without FD_CLOEXEC) open across
+    // execve (note: if the walled program later closes all descriptors >= 512 via closefrom, it drops its own
+    // /proc/<pid> dentry pin while PlatformWallEnforcer keeps linux_proc_ro_files() pinned outside the wall).
+    // Boundary note: the /proc/<pid> rule covers the initial walled PID across execve; a forked child
+    // gets a new PID without its own /proc/<child_pid> Landlock rule (unless run in a private PID+procfs
+    // namespace), while /proc/<initial_pid>/status and the static linux_proc_ro_files() remain readable.
+    int pinned_proc_fds[32];
+    std::size_t pinned_count = 0;
+    auto close_pinned = [&]() noexcept {
+        for (std::size_t i = 0; i < pinned_count; ++i) {
+            if (pinned_proc_fds[i] >= 0) ::close(pinned_proc_fds[i]);
+        }
+        pinned_count = 0;
+    };
+
     for (const LandlockRule& ru : lp.rules) {
         // Every rule path is opened without following a symlink, and must name itself: a symlink in the last
         // component (O_NOFOLLOW gives an fd on the link itself) or in any component before it (the fd's path is
         // then not the rule's) is never granted. A rule that must hold fails the wall; an optional one is skipped
         // (merged-/usr hosts make /bin, /lib and /lib64 symlinks into /usr, which has its own rule).
-        int fd = ::open(ru.path.c_str(), kLinuxOPath | O_NOFOLLOW | O_CLOEXEC, 0);
+        const bool is_proc_rule = (ru.path == "/proc/self" || ru.path.compare(0, 6, "/proc/") == 0);
+        char self_proc[48];
+        const char* rule_path = ru.path.c_str();
+        if (ru.path == "/proc/self") {
+            if (!format_proc_self_dir(self_proc, sizeof(self_proc))) {
+                close_pinned();
+                ::close(static_cast<int>(ruleset_fd));
+                write_err(err_fd, "landlock resolve /proc/self failed\n");
+                return false;
+            }
+            rule_path = self_proc;
+        }
+        int fd = ::open(rule_path, kLinuxOPath | O_NOFOLLOW | O_CLOEXEC, 0);
         if (fd < 0) {
             if (ru.must) {
+                close_pinned();
                 ::close(static_cast<int>(ruleset_fd));
                 write_err(err_fd, "landlock open path failed\n");
                 return false;
@@ -182,9 +232,10 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
         }
         struct stat lst{};
         const bool is_link = ::fstat(fd, &lst) != 0 || S_ISLNK(lst.st_mode);
-        if (is_link || !verify_fd_matches_path(fd, ru.path.c_str())) {
+        if (is_link || !verify_fd_matches_path(fd, rule_path)) {
             ::close(fd);
             if (ru.must) {
+                close_pinned();
                 ::close(static_cast<int>(ruleset_fd));
                 write_err(err_fd, "landlock path is or passes through a symlink (or changed)\n");
                 return false;
@@ -199,17 +250,36 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
         std::memcpy(packed, &mask, 8);
         std::memcpy(packed + 8, &fd32, 4);
         long rc = ::syscall(SYS_landlock_add_rule, ruleset_fd, kRulePathBeneath, packed, 0);
-        ::close(fd);
-        if (rc != 0 && ru.must) {
-            ::close(static_cast<int>(ruleset_fd));
-            write_err(err_fd, "landlock_add_rule path failed\n");
-            return false;
+        if (rc != 0) {
+            ::close(fd);
+            if (ru.must) {
+                close_pinned();
+                ::close(static_cast<int>(ruleset_fd));
+                write_err(err_fd, "landlock_add_rule path failed\n");
+                return false;
+            }
+            continue;
+        }
+        if (is_proc_rule) {
+            int pin_fd = ::fcntl(fd, F_DUPFD, 512);
+            if (pin_fd >= 0) {
+                ::close(fd);
+            } else {
+                (void)::fcntl(fd, F_SETFD, 0);
+                pin_fd = fd;
+            }
+            if (pinned_count < (sizeof(pinned_proc_fds) / sizeof(pinned_proc_fds[0]))) {
+                pinned_proc_fds[pinned_count++] = pin_fd;
+            }
+        } else {
+            ::close(fd);
         }
     }
 
     for (std::uint16_t port : lp.connect_ports) {
         NetPortAttr np{kNetConnectTCP, static_cast<std::uint64_t>(port)};
         if (::syscall(SYS_landlock_add_rule, ruleset_fd, kRuleNetPort, &np, 0) != 0) {
+            close_pinned();
             ::close(static_cast<int>(ruleset_fd));
             write_err(err_fd, "landlock_add_rule net port failed\n");
             return false;
@@ -217,11 +287,13 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
     }
 
     if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        close_pinned();
         ::close(static_cast<int>(ruleset_fd));
         write_err(err_fd, "prctl PR_SET_NO_NEW_PRIVS failed\n");
         return false;
     }
     if (::syscall(SYS_landlock_restrict_self, ruleset_fd, 0) != 0) {
+        close_pinned();
         ::close(static_cast<int>(ruleset_fd));
         write_err(err_fd, "landlock_restrict_self failed\n");
         return false;
@@ -234,6 +306,7 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
         prog.filter = const_cast<struct sock_filter*>(
             reinterpret_cast<const struct sock_filter*>(lp.seccomp_program.data()));
         if (::syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog) != 0) {
+            close_pinned();
             write_err(err_fd, "seccomp filter install failed\n");
             return false;
         }
