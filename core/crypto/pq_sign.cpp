@@ -111,6 +111,7 @@ private: void compress(const std::uint8_t* blk) noexcept {
             h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
         }
         h_[0] += a; h_[1] += b; h_[2] += c; h_[3] += d; h_[4] += e; h_[5] += f; h_[6] += g; h_[7] += h;
+        ::crypto_wipe(w, sizeof w);  // the message schedule may come from key material (HMAC)
     }
 
     std::array<std::uint32_t, 8> h_ = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,

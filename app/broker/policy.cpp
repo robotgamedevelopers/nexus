@@ -145,8 +145,6 @@ std::string extract_repo_owner(std::string_view repo) {
     return slash == std::string_view::npos ? std::string() : to_lower(repo.substr(0, slash));
 }
 
-// RFC 2104 HMAC-SHA256 for server-minted session authentication (F8). SHA-256 is core/crypto's, the one copy in
-// nexus; the broker keeps no hash implementation of its own (cmake/check_no_own_crypto.cmake).
 // HMAC-SHA256 for server-minted session authentication (F8) is core/crypto's, the one copy in nexus; the digest is
 // hex-encoded here and core's buffer wiped. Empty when core answers anything but 32 bytes.
 std::string hmac_sha256_hex(std::string_view key, std::string_view msg) {

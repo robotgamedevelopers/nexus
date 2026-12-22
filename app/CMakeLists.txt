@@ -144,7 +144,8 @@ set(no_own_crypto_planted
     "sha1|cmake/no_own_crypto_planted|sha1.hpp holds 0xc3d2e1f0"
     "mlkem_separator|cmake/no_own_crypto_planted|mlkem.mm holds 62209"
     "rust_decimal|cmake/no_own_crypto_planted|separators.rs holds 8380417"
-    "rust_hex|cmake/no_own_crypto_planted|separators.rs holds 0x428a2f98")
+    "rust_hex|cmake/no_own_crypto_planted|separators.rs holds 0x428a2f98"
+    "mlkem_q|cmake/no_own_crypto_planted|mlkem_q.c holds 3329")
 set(no_own_crypto_tests app_no_own_crypto)
 foreach(planted IN LISTS no_own_crypto_planted)
     string(REPLACE "|" ";" fields "${planted}")
@@ -162,6 +163,20 @@ add_test(NAME app_no_own_crypto_boundaries
          COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_own_crypto_planted/clean
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
 list(APPEND no_own_crypto_tests app_no_own_crypto_boundaries)
+# A stale allow entry fails the guard: one that names no source, and one whose files hold no marker.
+add_test(NAME app_no_own_crypto_stale_missing
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_own_crypto_planted/clean
+                 -DALLOW=no_own_crypto_planted/clean/gone.cpp
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+set_tests_properties(app_no_own_crypto_stale_missing PROPERTIES
+                     PASS_REGULAR_EXPRESSION "allowed 'no_own_crypto_planted/clean/gone.cpp' names no source")
+add_test(NAME app_no_own_crypto_stale_clean
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_own_crypto_planted/clean
+                 -DALLOW=no_own_crypto_planted/clean/boundary.cpp
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+set_tests_properties(app_no_own_crypto_stale_clean PROPERTIES
+                     PASS_REGULAR_EXPRESSION "allowed 'no_own_crypto_planted/clean/boundary.cpp' holds no marker")
+list(APPEND no_own_crypto_tests app_no_own_crypto_stale_missing app_no_own_crypto_stale_clean)
 set_tests_properties(${no_own_crypto_tests} PROPERTIES LABELS check
                      FAIL_REGULAR_EXPRESSION "AddressSanitizer;LeakSanitizer;UndefinedBehaviorSanitizer;runtime error:")
 app_check_link_libraries(nexus_application)
