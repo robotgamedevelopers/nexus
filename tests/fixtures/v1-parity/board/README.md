@@ -11,6 +11,9 @@ source lines cited below, not captured from a live server. All names, ids, paths
   citations, so the 20-line listings are not typed by hand. It is not an implementation of the board: it computes
   nothing a case checks.
 - The test that runs them against v2: `tests/behaviour/v1-parity/board/`.
+- `overrides.json`: v2's named differences (the loader is `tests/behaviour/v1-parity/common/overrides.h`). v2 has no
+  50-open-notes cap (roadmap row 3.9; v1 main removed it too, `984a1acd4`), so in `open-cap-50` the two refused posts
+  are accepted posts. A step whose answer is `Posted {X} ...` with `{X}` not yet bound binds `{X}`, as `bind` does.
 
 ## Shape
 

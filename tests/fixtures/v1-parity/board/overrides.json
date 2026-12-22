@@ -1,0 +1,13 @@
+{
+  "about": "v2 has no 50-open-notes cap (row 3.9). cases.json is v1.0.80 refusing the 51st open note.",
+  "overrides": [
+    {
+      "case": "open-cap-50",
+      "reason": "no 50-open-notes cap, row 3.9",
+      "answers": [
+        {"index": 50, "isError": false, "text": "Posted {K50a} on the shared board."},
+        {"index": 51, "isError": false, "text": "Posted {K50b} on your private board."}
+      ]
+    }
+  ]
+}
