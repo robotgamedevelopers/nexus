@@ -161,8 +161,9 @@ public:
     [[nodiscard]] virtual Status write(V1Source& v1, ImportSink& v2) = 0;
     // Valid after write() succeeds.
     virtual KindTally tally() const = 0;
-    // What the kind did not carry and why, one line each (a v1 line v2's rules refuse): never dropped silently, each
-    // is in the report, the receipt and the command's output. Valid after write() succeeds.
+    // What a reader of the import must know that the tally does not say, one line each (a v1 line v2's rules refuse,
+    // an id the import minted): never dropped silently, each is in the report, the receipt and the command's output.
+    // Valid after write() succeeds.
     virtual std::vector<std::string> notices() const { return {}; }
 };
 

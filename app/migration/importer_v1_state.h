@@ -30,8 +30,14 @@ namespace nexus::app::migration {
 // one random value it draws once per installation and keeps is its notes store's epoch (src/sync/notes.h
 // Notes::epoch, "16 hex digits drawn when its file is begun"). The id is a GUID made from it: the first 128 bits of
 // SHA-256("nexus v1 server\n" + epoch), with the version nibble 8 and the RFC 4122 variant bits. The same v1 gives
-// the same id on every import. A v1 with no notes file has no epoch: its id is made from the empty epoch.
+// the same id on every import. `epoch` must not be empty.
 std::string v1_server_id(std::string_view epoch);
+
+// v1 writes its notes file, and with it the epoch, only with its first note or wake (src/server/note_store.cpp
+// 88-92): a v1 that never had one has no epoch, and nothing of its own to name it by. Its id is then a random version
+// 4 GUID, minted for this import, which the kind that mints it reports as a notice (the receipt holds it): never one
+// id shared by every such v1, and never the empty epoch's.
+std::string mint_v1_server_id();
 
 // The v2 store under <to>/store, for every kind that writes records (row 5.3): made by the first kind that opens it,
 // and opened as it is by each after (the sink makes every directory new, so a second make of it would be refused).

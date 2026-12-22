@@ -18,6 +18,8 @@
 //                           its text; a notice (2), a tool line (3) and any kind v1 did not know are notices (v1 shows
 //                           an unknown kind as a notice, src/server/durable.cpp).
 //   the queue               the person's queued prompts, in order (a bus prompt in it is a peer prompt).
+//   v1's server id          made from v1's notes epoch; a v1 with no epoch gets a minted one, reported as a notice
+//                           (importer_v1_state.h).
 //   not carried             v1's open turn and the prompts waiting for its driver (driver.waiting): the v1 server keeps
 //                           running beside v2 and finishes them itself; the harness's own session id (the harness home
 //                           v2 runs it in is not v1's, row 5.4); goals and the driver's tags.
@@ -119,9 +121,17 @@ public:
         // (the driver session records by id, then bus.meta). Count: the sessions.
         std::string summed;
         tally_ = KindTally{};
+        notices_.clear();
         if (!store_.present || store_.sessions.empty()) {
             tally_.sha256 = sha256_hex_str(summed);
             return Status::Ok();
+        }
+        if (!epoch_.empty()) {
+            v1_id_ = v1_server_id(epoch_);
+        } else {
+            v1_id_ = mint_v1_server_id();
+            notices_.push_back("v1 has no notes epoch (it writes one only with its first note or wake), so its server "
+                               "id was minted for this import: " + v1_id_);
         }
         std::vector<std::pair<std::string, store::Bytes>> records;
         bus::BusState bs;
@@ -152,6 +162,7 @@ public:
     }
 
     KindTally tally() const override { return tally_; }
+    std::vector<std::string> notices() const override { return notices_; }
 
 private:
     // The roster's account for an AI, and its provider, as the engine picks them (engine.cpp fill_roster_from_config).
@@ -221,13 +232,15 @@ private:
             records.emplace_back(snap.config.session_id, drivers::encode_session_record(snap));
         }
         bs.next_session_id = std::max(store_.next_session, last_id + 1);
-        bs.predecessors.push_back(bus::PredecessorServer{v1_server_id(epoch_), bs.next_session_id});
+        bs.predecessors.push_back(bus::PredecessorServer{v1_id_, bs.next_session_id});
     }
 
     V1StoreState store_;
     V1Registry roster_;
     bool has_roster_ = false;
     std::string epoch_;
+    std::string v1_id_;
+    std::vector<std::string> notices_;
     KindTally tally_;
 };
 
