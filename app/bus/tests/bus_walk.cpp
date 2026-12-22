@@ -268,11 +268,11 @@ int main(int argc, char** argv) {
     unsigned accepted_deliveries = 0;
     std::uint64_t kept_sid = 0;
     std::vector<int> kept;
-    // Row 3.8 (BUS-1 restart half): every second refused finish is followed by a restart (off the random stream)
-    // when the kept batch is the only one taken: the kept answer is lost with the engine, and restart recovery asks
-    // the probe, which answers from the driver's record (reconcile_pos on the authoritative tab, mark_unknown on the
-    // other, as reconcile_state_locked does).
-    unsigned refused_finishes = 0;
+    // Row 3.8 (BUS-1 restart half): every second refused finish of each tab is followed by a restart (off the random
+    // stream) when the kept batch is the only one taken: the kept answer is lost with the engine, and restart recovery
+    // asks the probe, which answers from the driver's record (reconcile_pos on the authoritative tab, mark_unknown on
+    // the other, as reconcile_state_locked does). The others are recorded by the tab's next dispatch, as before.
+    std::map<std::uint64_t, unsigned> refused_finishes;  // by tab
     unsigned kept_restarts = 0;
 
     for (int step = 0; step < args.steps; ++step) {
@@ -282,7 +282,7 @@ int main(int argc, char** argv) {
         // The step after a refused finish: the store writes again, and the tab's next dispatch first records the
         // kept answer (RecordFinishSet), then takes what waits for the tab as any dispatch does. Under
         // --faulty-finishforget the answer was forgotten: the batch stays pending and Matches refuses the record.
-        if (!kept.empty() && refused_finishes % 2 == 0) {
+        if (!kept.empty() && refused_finishes[kept_sid] % 2 == 0) {
             bool only_kept = true;
             for (const auto& m : st.messages) {
                 if (m.stage == MessageStage::TakenPending &&
@@ -300,7 +300,7 @@ int main(int argc, char** argv) {
                 snapshot_rec("crash", false);
                 snapshot_rec(sid == s1 ? "reconcile_pos" : "mark_unknown", true, static_cast<int>(sid), kept);
                 if (sid == s1 && args.faulty == "probebyliveness") fault_reached = true;
-                ++kept_restarts;
+                if (sid == s1) ++kept_restarts;
                 kept.clear();
                 continue;
             }
@@ -468,7 +468,7 @@ int main(int argc, char** argv) {
                             snapshot_rec("finish_fails", true, static_cast<int>(sid), eligible);
                             kept_sid = sid;
                             kept = eligible;
-                            ++refused_finishes;
+                            ++refused_finishes[sid];
                         } else if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
                             snapshot_rec("dispatch", true, static_cast<int>(sid), eligible);
                         } else if (sink.mode == WalkWakeSink::Mode::AcceptSync) {
@@ -643,9 +643,10 @@ int main(int argc, char** argv) {
     // A faulty walk that never reached its fault proves nothing, whatever TLC then says of its trace. The walk
     // never dispatches to an AI off duty, or available with its turn open, so --faulty-deliverwhileoff and
     // --faulty-midturnavailable (no check runs them) always end here.
-    // A walk long enough to restart with a kept answer must have done so, or it checked nothing of the restart half.
+    // A walk long enough to restart with a kept answer on the authoritative tab must have done so, or it checked
+    // nothing of the probe's answer after the restart.
     if (args.faulty.empty() && args.steps >= 300 && kept_restarts == 0) {
-        std::fprintf(stderr, "app_bus_walk: seed %u: no restart with a kept finish in %zu records\n",
+        std::fprintf(stderr, "app_bus_walk: seed %u: no restart with a kept finish of tab 1 in %zu records\n",
                      static_cast<unsigned>(args.seed), records.size());
         return 1;
     }
