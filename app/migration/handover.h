@@ -16,6 +16,10 @@
 #include <string_view>
 #include <vector>
 
+namespace nexus::app::vault {
+class WrapKeyStore;
+} // namespace nexus::app::vault
+
 namespace nexus::app::migration {
 
 enum class HandoverPhase : std::uint8_t {
@@ -180,6 +184,11 @@ struct HandoverOptions {
     // Cutover C1: when true, refuse pre-cutover if v2_boot_executable or the installed
     // <v2_root_dir>/core/current -> cores/<id>/core binary is missing.
     bool verify_v2_boot_target = true;
+    // Where the v2 server keeps its vault's seat-key wrapping key (app/vault/include/nexus/vault/wrap.h): the vault
+    // is staged with its seat keys wrapped, never in plaintext, and a re-run opens a vault already wrapped. nullptr:
+    // the server's own file store for v2_root_dir (NEXUS_VAULT_WRAP_DIR, else <v2_root_dir>-vault-wrap); refused when
+    // the server keeps the key in the keychain, which only the server's own store reaches.
+    std::shared_ptr<nexus::app::vault::WrapKeyStore> vault_wrap_store;
 };
 
 class HandoverObserver {

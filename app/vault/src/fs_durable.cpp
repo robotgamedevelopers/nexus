@@ -133,9 +133,22 @@ Status ensure_private_dir(const std::string& path) {
                     return Status::fail(ErrorCode::io_error, cur + " exists and is not a directory");
                 }
             } else if (errno == ENOENT) {
-                if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) {
-                    return Status::fail(ErrorCode::io_error, "mkdir failed for " + cur, {}, {}, {},
-                                        "check parent directory permissions", errno);
+                if (::mkdir(cur.c_str(), 0700) != 0) {
+                    if (errno != EEXIST) {
+                        return Status::fail(ErrorCode::io_error, "mkdir failed for " + cur, {}, {}, {},
+                                            "check parent directory permissions", errno);
+                    }
+                } else {
+                    // The new directory's name is durable only once its parent is synced: a file written durably
+                    // inside it (a vault's wrapping key) must not vanish with its directory after a crash.
+                    std::string made = cur;
+                    while (made.size() > 1 && made.back() == '/') made.pop_back();
+                    const std::string parent = parent_dir(made);
+                    ScopedFd pfd(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+                    if (pfd.fd < 0 || sync_fd(pfd.fd) != 0) {
+                        return Status::fail(ErrorCode::io_error, "directory sync failed for " + parent, {}, {}, {},
+                                            "the new directory " + made + " is not yet durable; retry", errno);
+                    }
                 }
             } else {
                 return Status::fail(ErrorCode::io_error, "stat failed for " + cur, {}, {}, {}, {}, errno);

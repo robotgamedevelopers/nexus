@@ -10,6 +10,7 @@
 #include "app/engine/engine.h"
 #include "app/engine/wall_enforcer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -478,6 +479,27 @@ void test_walled_job_and_driver_enforcement() {
         vs.wall.rw_paths = {allowed_dir.string()};
         vs.wall.ro_paths = {state_dir.string() + "-vault-wrap"};
         CHECK(!eng.jobs().submit(vs, rec).ok());
+
+        // The directory the server actually resolved (NEXUS_VAULT_WRAP_DIR or the store's own) is on both floors,
+        // and so is every directory holding it: refused as a grant, and denied in the plan.
+        const fs::path custom_parent = root / "keys-elsewhere";
+        const fs::path custom_wrap = custom_parent / "vault-wrap";
+        fs::create_directories(custom_wrap / "sub", ec);
+        engine::PlatformWallEnforcer wenf(state_dir.string());
+        wenf.add_vault_wrap_dir(custom_wrap.string());
+        CHECK(std::find(wenf.vault_wrap_dirs().begin(), wenf.vault_wrap_dirs().end(),
+                        state_dir.string() + "-vault-wrap") != wenf.vault_wrap_dirs().end());
+        jobs::WallSpec wspec;
+        wspec.profile_id = "emma";
+        wspec.rw_paths = {allowed_dir.string()};
+        wall::WallPolicySpec built;
+        CHECK(wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built).ok());
+        CHECK(std::find(built.deny_dirs.begin(), built.deny_dirs.end(), custom_wrap.string()) != built.deny_dirs.end());
+        for (const fs::path& bad : {custom_wrap, custom_parent, custom_wrap / "sub"}) {
+            wspec.ro_paths = {bad.string()};
+            const auto refused = wenf.build_job_policy(wspec, allowed_dir.string(), {"/bin/true"}, {}, false, built);
+            CHECK(!refused.ok() && refused.what.find("wrapping key directory") != std::string::npos);
+        }
     }
 
     // 4. [Item 3] Sensitive credential dirs (.ssh, .config/nova-bus, .config/nova-secrets) refused!

@@ -13,6 +13,9 @@
 #include <memory>
 #include <string>
 
+#include <pwd.h>
+#include <unistd.h>
+
 using namespace nexus::app::vault;
 
 namespace {
@@ -36,7 +39,12 @@ void remove_item(const std::string& id) {
 } // namespace
 
 int main() {
-    KeychainWrapKeyStore store(kTestService);
+    const struct passwd* pw = ::getpwuid(::geteuid());
+    if (pw == nullptr || pw->pw_dir == nullptr) {
+        std::fprintf(stderr, "vault_keychain_functional_test: no home for this user\n");
+        return 1;
+    }
+    KeychainWrapKeyStore store(std::string(pw->pw_dir) + "/Library/Keychains/login.keychain-db", kTestService);
     std::string id;
     CHECK_OK(new_wrap_id(id));
     SecretBytes key, got;
@@ -54,5 +62,9 @@ int main() {
     CHECK(std::memcmp(got.data(), key.data(), key.size()) == 0);
     remove_item(id);
     CHECK(store.read(id, got, why) == WrapRead::missing);
+    // A keychain file that is not there is a failure, never "missing": no key is made in some other keychain.
+    KeychainWrapKeyStore absent(std::string(pw->pw_dir) + "/Library/Keychains/no-such.keychain-db", kTestService);
+    CHECK(absent.read(id, got, why) == WrapRead::failed);
+    CHECK(!absent.add(id, key, why));
     return check::finish("vault_keychain_functional_test");
 }

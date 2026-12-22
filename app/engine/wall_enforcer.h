@@ -37,6 +37,12 @@ public:
     void schedule_tmp_cleanup(const std::set<std::string>& live_seats = {});
     void wait_for_tmp_cleanup_for_test() const;
 
+    // The directory the server's vault keeps its seat keys' wrapping key in (vault::WrapKeyStore::directory(), so
+    // NEXUS_VAULT_WRAP_DIR included). Never granted, nor any directory holding it, and denied to every walled
+    // program. <state_dir>-vault-wrap, the default, is always on that list.
+    void add_vault_wrap_dir(const std::string& dir);
+    [[nodiscard]] const std::vector<std::string>& vault_wrap_dirs() const noexcept { return vault_wrap_dirs_; }
+
     using PlanPostBuildHookForTest = std::function<void(wall::WallPlan&)>;
     void set_post_build_plan_hook_for_test(PlanPostBuildHookForTest hook) {
         post_build_plan_hook_for_test_ = std::move(hook);
@@ -100,6 +106,7 @@ private:
     std::string real_login_home_;
     std::string core_root_;
     bool state_case_fold_ = kDefaultCaseFold;
+    std::vector<std::string> vault_wrap_dirs_;
 #if defined(__linux__)
     std::vector<int> pinned_proc_fds_;
 #endif

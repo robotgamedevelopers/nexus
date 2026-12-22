@@ -431,24 +431,27 @@ void test_file_store() {
     CHECK(identity_equal(back, a));
 }
 
-// Where the key is kept: the keychain only for the login user's own ~/.nexus on macOS; NEXUS_VAULT_WRAP_DIR first;
-// else beside the state dir; never inside it.
+// Where the key is kept: a file beside the state dir by default on every platform, macOS included; the keychain only
+// when NEXUS_VAULT_WRAP=keychain asks for it; NEXUS_VAULT_WRAP_DIR names the file store's directory; never inside
+// the state dir.
 void test_resolve_wrap_location() {
     WrapLocation loc;
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "", "/home/ada", true, loc));
-    CHECK(loc.kind == WrapLocation::Kind::keychain);
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus/", "", "/home/ada/", true, loc));
-    CHECK(loc.kind == WrapLocation::Kind::keychain);
-    // Not macOS: a file beside the state dir.
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "", "/home/ada", false, loc));
-    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/home/ada/.nexus-vault-wrap");
-    // A test's or a second install's state dir never reaches the keychain.
-    CHECK_OK(resolve_wrap_location("/work/t1/home/.nexus", "", "/home/ada", true, loc));
-    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/work/t1/home/.nexus-vault-wrap");
+    // The default is the file beside the state dir, on macOS as elsewhere: never the keychain by itself.
     CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "", "", true, loc));
-    CHECK(loc.kind == WrapLocation::Kind::file);
-    // NEXUS_VAULT_WRAP_DIR wins, even over the keychain.
-    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "/keys/nexus", "/home/ada", true, loc));
+    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/home/ada/.nexus-vault-wrap");
+    CHECK_OK(resolve_wrap_location("/home/ada/.nexus/", "", "file", false, loc));
+    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/home/ada/.nexus-vault-wrap");
+    CHECK_OK(resolve_wrap_location("/work/t1/home/.nexus", "", "", true, loc));
+    CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/work/t1/home/.nexus-vault-wrap");
+    // The keychain only when asked for, only on macOS, and never together with a directory.
+    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "", "keychain", true, loc));
+    CHECK(loc.kind == WrapLocation::Kind::keychain);
+    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "", "keychain", false, loc), ErrorCode::invalid_argument);
+    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "/keys/nexus", "keychain", true, loc),
+                  ErrorCode::invalid_argument);
+    CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "", "tpm", true, loc), ErrorCode::invalid_argument);
+    // NEXUS_VAULT_WRAP_DIR names the file store's directory.
+    CHECK_OK(resolve_wrap_location("/home/ada/.nexus", "/keys/nexus", "", true, loc));
     CHECK(loc.kind == WrapLocation::Kind::file && loc.dir == "/keys/nexus");
     // Never inside the state dir, nor holding it; never relative.
     CHECK_REFUSED(resolve_wrap_location("/home/ada/.nexus", "/home/ada/.nexus/wrap", "", false, loc),
@@ -463,20 +466,63 @@ void test_resolve_wrap_location() {
     CHECK_REFUSED(resolve_wrap_location("/", "", "", false, loc), ErrorCode::invalid_argument);
 }
 
+// One seat key file that cannot be read costs only that seat: the vault opens, the seat is unusable, and the
+// other seats' keys are wrapped and read as before.
+void test_unreadable_seat_key_marks_only_that_seat() {
 #if !defined(_WIN32)
-// The server's store follows NEXUS_VAULT_WRAP_DIR (here, a directory in this test's own; no keychain is touched).
+    const fs_std::path dir = fresh_dir("unreadable");
+    const std::string root = (dir / "vault").string();
+    PqIdentity a, b;
+    make_unwrapped_vault(root, a, b);
+    const fs_std::path bravo = dir / "vault" / "keys" / "bravo.nxkey";
+    CHECK(::chmod(bravo.c_str(), 0644) == 0);
+    auto store = std::make_shared<MemoryWrapKeyStore>();
+    VaultStore v(root, store);
+    CHECK_OK(v.load());
+    CHECK(v.is_seat_unusable("bravo"));
+    CHECK(!v.is_seat_unusable("alpha"));
+    CHECK(is_wrapped_file(dir / "vault" / "keys" / "alpha.nxkey"));
+    PqIdentity ra, rb;
+    CHECK_OK(v.load_local_identity("alpha", ra));
+    CHECK(identity_equal(ra, a));
+    CHECK_REFUSED(v.load_local_identity("bravo", rb), ErrorCode::tampered_or_corrupt);
+    // Put right, the next open wraps it too.
+    CHECK(::chmod(bravo.c_str(), 0600) == 0);
+    VaultStore again(root, store);
+    CHECK_OK(again.load());
+    CHECK(is_wrapped_file(bravo));
+    CHECK_OK(again.load_local_identity("bravo", rb));
+    CHECK(identity_equal(rb, b));
+#endif
+}
+
+#if !defined(_WIN32)
+// The server's store follows NEXUS_VAULT_WRAP_DIR (here, a directory in this test's own) and NEXUS_VAULT_WRAP.
 void test_server_store_follows_env() {
     const fs_std::path dir = fresh_dir("env");
     const std::string want = (dir / "keys").string();
+    CHECK(::unsetenv("NEXUS_VAULT_WRAP") == 0);
     CHECK(::setenv("NEXUS_VAULT_WRAP_DIR", want.c_str(), 1) == 0);
+    for (int pass = 0; pass < 2; ++pass) {
+        std::shared_ptr<WrapKeyStore> made;
+        CHECK_OK(pass == 0 ? make_server_wrap_key_store((dir / "state").string(), made)
+                           : make_file_server_wrap_key_store((dir / "state").string(), made));
+        auto* file_store = dynamic_cast<FileWrapKeyStore*>(made.get());
+        CHECK(file_store != nullptr && file_store->dir() == want && made->directory() == want);
+    }
     std::shared_ptr<WrapKeyStore> made;
-    CHECK_OK(make_server_wrap_key_store((dir / "state").string(), made));
-    auto* file_store = dynamic_cast<FileWrapKeyStore*>(made.get());
-    CHECK(file_store != nullptr && file_store->dir() == want);
     CHECK(::setenv("NEXUS_VAULT_WRAP_DIR", (dir / "state" / "inside").string().c_str(), 1) == 0);
     CHECK_REFUSED(make_server_wrap_key_store((dir / "state").string(), made), ErrorCode::invalid_argument);
     CHECK(made == nullptr);
     CHECK(::unsetenv("NEXUS_VAULT_WRAP_DIR") == 0);
+    // Unset: beside the state dir.
+    CHECK_OK(make_file_server_wrap_key_store((dir / "state").string(), made));
+    CHECK(made != nullptr && made->directory() == (dir / "state").string() + "-vault-wrap");
+    // Keychain asked for: the file-only maker refuses (it never wraps under a key the server will not find).
+    CHECK(::setenv("NEXUS_VAULT_WRAP", "keychain", 1) == 0);
+    CHECK_REFUSED(make_file_server_wrap_key_store((dir / "state").string(), made), ErrorCode::invalid_argument);
+    CHECK(made == nullptr);
+    CHECK(::unsetenv("NEXUS_VAULT_WRAP") == 0);
 }
 #endif
 
@@ -494,6 +540,7 @@ int main() {
     test_marker_round_trip_and_malformed();
     test_file_store();
     test_resolve_wrap_location();
+    test_unreadable_seat_key_marks_only_that_seat();
 #if !defined(_WIN32)
     test_server_store_follows_env();
 #endif

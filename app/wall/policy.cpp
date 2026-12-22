@@ -389,6 +389,7 @@ void append_login_protected_subpaths(const std::string& raw_login,
     static const char* const kCommonSubs[] = {
         "/.ssh", "/.nexus/core", "/.config/nova-secrets", "/.config/nova-bus",
         "/.nexus-vault-wrap", // the vault's seat-key wrapping key, beside ~/.nexus (app/vault wrap.h)
+        "/Library/Keychains", // macOS keychain files: never a grant root for a walled program
         "/Documents", "/Desktop", "/Downloads", "/Movies", "/Music", "/Pictures", "/Photos",
     };
     auto add_sub = [&](const char* sub, bool parent_is_link) {

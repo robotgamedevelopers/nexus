@@ -5,6 +5,8 @@
 #include "../handover.h"
 #include "../v1_json.h"
 #include "../v1_parsers.h"
+#include "../../vault/include/nexus/vault/vault.h"
+#include "../../vault/include/nexus/vault/wrap.h"
 
 #include <atomic>
 #include <chrono>
@@ -43,6 +45,31 @@ using namespace nexus::app::migration;
     } while (0)
 
 namespace {
+
+// t-sp-later-vault: the handover stages the vault with every seat key wrapped under the server's wrapping key, kept
+// in wrap_dir (never inside v2_root), and a vault opened without that key reads none of them.
+void check_vault_keys_wrapped(const std::string& v2_root, const std::string& wrap_dir) {
+    namespace fs = std::filesystem;
+    std::size_t keys = 0;
+    for (const auto& entry : fs::directory_iterator(v2_root + "/vault/keys")) {
+        if (entry.path().extension() != ".nxkey") continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(bytes.rfind("NXKWRAP1", 0) == 0);
+        CHECK(bytes.find("pq_recipient") == std::string::npos);
+        ++keys;
+    }
+    CHECK(keys > 0);
+    CHECK(fs::exists(v2_root + "/vault/wrap.nvmeta"));
+    std::size_t wrap_keys = 0;
+    for (const auto& entry : fs::directory_iterator(wrap_dir)) wrap_keys += entry.path().extension() == ".key" ? 1 : 0;
+    CHECK(wrap_keys >= 1);
+    nexus::app::vault::VaultStore bare(v2_root + "/vault");
+    CHECK(bare.load().ok());
+    nexus::app::vault::PqIdentity id;
+    CHECK(!bare.load_local_identity("server", id).ok());
+}
+
 
 struct ScopedTempDir {
     fs::path path;
@@ -1000,6 +1027,7 @@ void run_functional_rehearsal_for_host(HostKind host) {
         std::fprintf(stderr, "verify_v2_parity failed (%s): %s\n", host_label, parity.message.c_str());
     }
     CHECK(parity.ok());
+    check_vault_keys_wrapped(fx.opts.v2_root_dir, fx.opts.v2_root_dir + "-vault-wrap");
 
     // Verify staged v2 service unit contents
     {
@@ -1114,10 +1142,15 @@ void run_functional_rehearsal_for_host(HostKind host) {
             out.write(patched_unit.data(), static_cast<std::streamsize>(patched_unit.size()));
             CHECK(static_cast<bool>(out));
         }
+        // The re-run meets a vault the first run wrapped; it is given its wrapping-key store explicitly this time.
+        CHECK(fs::exists(fx.opts.v2_root_dir + "/vault/wrap.nvmeta"));
+        fx.opts.vault_wrap_store =
+            std::make_shared<nexus::app::vault::FileWrapKeyStore>(root + "/custom-vault-wrap");
         HandoverEngine post_rb_eng;
         const HandoverReport post_rb = post_rb_eng.execute_cutover(
             fx.opts, [](const std::string&, std::string&) { return true; });
         CHECK(post_rb.status.ok() && post_rb.phase == HandoverPhase::V2Committed);
+        check_vault_keys_wrapped(fx.opts.v2_root_dir, root + "/custom-vault-wrap");
         std::string srv_bak_after, cli_bak_after;
         CHECK(read_all(fx.opts.v2_root_dir + "/service-backup/v1-server.unit", srv_bak_after));
         CHECK(srv_bak_after == srv_bak_orig);

@@ -7,6 +7,7 @@
 #include "../store/store.h"
 #include "../vault/include/nexus/vault/compat.h"
 #include "../vault/include/nexus/vault/vault.h"
+#include "../vault/include/nexus/vault/wrap.h"
 #include "../../core/boot/boot.h"
 #include "../../core/platform/platform.h"
 #include "../../core/record/record.h"
@@ -780,11 +781,23 @@ std::string resolve_seat_for_account(const V1Registry& reg, std::string_view acc
     return "server";
 }
 
+// The server's wrapping-key store for opts.v2_root_dir (HandoverOptions::vault_wrap_store says which).
+Status handover_wrap_store(const HandoverOptions& opts, std::shared_ptr<nexus::app::vault::WrapKeyStore>& out) {
+    if (opts.vault_wrap_store) {
+        out = opts.vault_wrap_store;
+        return Status::Ok();
+    }
+    const auto ws = nexus::app::vault::make_file_server_wrap_key_store(opts.v2_root_dir, out);
+    if (!ws.ok()) return Status::Refused("A3 vault wrapping key: " + ws.format());
+    return Status::Ok();
+}
+
 Status stage_secrets_into_a3_vault(const V1World& world,
                                    const std::string& vault_dir,
+                                   std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store,
                                    HandoverCounts& counts) {
     using namespace nexus::app::vault;
-    VaultStore vault(vault_dir);
+    VaultStore vault(vault_dir, std::move(wrap_store));
     auto vst = vault.load();
     if (!vst.ok()) {
         return Status::IoError("A3 VaultStore::load failed: " + vst.message);
@@ -1049,7 +1062,9 @@ Status verify_v2_stores_equivalence(const V1World& expected, const HandoverOptio
     (void)store->close();
 
     if (!expected.secrets.empty()) {
-        nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault");
+        std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store;
+        if (Status ws = handover_wrap_store(opts, wrap_store); !ws.ok()) return ws;
+        nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault", wrap_store);
         if (!vault.load().ok()) return Status::Corrupt("A3 VaultStore::load failed");
         for (const V1SecretFile& sec : expected.secrets) {
             const std::string seat = resolve_seat_for_account(expected.registry, sec.account);
@@ -1585,7 +1600,9 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         Status sst = stage_all_into_a2_store(world, *a2_store, rep.counts, opts.v2_root_dir + "/blobs", true);
         (void)a2_store->close();
         if (!sst.ok()) return abort_pre(&world, std::move(sst));
-        Status vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", rep.counts);
+        std::shared_ptr<nexus::app::vault::WrapKeyStore> wrap_store;
+        Status vst = handover_wrap_store(opts, wrap_store);
+        if (vst.ok()) vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", wrap_store, rep.counts);
         if (!vst.ok()) return abort_pre(&world, std::move(vst));
     }
 

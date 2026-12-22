@@ -1846,6 +1846,7 @@ Status UnifiedServerEngine::open_components(
     ended_work_ = std::make_unique<jobs::EndedWorkTracker>(*jobs_clock_, *jobs_audit_, jobs_ended_store_.get());
     if (Status es = ended_work_->load(); !es.ok()) return es;
     auto platform_wall = std::make_unique<PlatformWallEnforcer>(cfg_.state_dir, cfg_.wall_exec_bin);
+    if (cfg_.vault_wrap_store) platform_wall->add_vault_wrap_dir(cfg_.vault_wrap_store->directory());
     PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
     wall_enforcer_ = std::move(platform_wall);
     // Jobs run on the production wall unless a test supplies its own (cfg_.jobs_wall). Note: jobs.network cannot
@@ -6597,6 +6598,11 @@ core::platform::Status run_unified_cutover(
     migration::HandoverOptions live_opts = cfg.handover;
     if (live_opts.service_controller == nullptr) {
         live_opts.service_controller = &live_ctrl;
+    }
+    // The handover stages the vault with its seat keys wrapped under the key the v2 server will use (a failure
+    // here leaves it unset: the handover then makes the file store itself, or refuses and says why).
+    if (!live_opts.vault_wrap_store && !live_opts.v2_root_dir.empty()) {
+        (void)vault::make_server_wrap_key_store(live_opts.v2_root_dir, live_opts.vault_wrap_store);
     }
     out_report = mig.execute_cutover(
         live_opts,

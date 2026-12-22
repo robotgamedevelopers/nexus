@@ -10,6 +10,13 @@
 
 #include <string>
 
+// The legacy keychain calls below (SecKeychainOpen, SecKeychainGetStatus, kSecMatchSearchList, kSecUseKeychain) and
+// kSecUseAuthenticationUIFail are marked deprecated by macOS, but they are what pins one keychain file and turns
+// every dialog off for a program that is not entitled to the data-protection keychain (wrap_platform.h says why
+// both matter). Their warnings are silenced in this file only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
 namespace nexus::app::vault {
 namespace {
 
@@ -46,27 +53,59 @@ std::string status_text(OSStatus status) {
     return text;
 }
 
-// The item: a generic password by service and account. Not synchronizable: never in iCloud Keychain.
+// The item: a generic password by service and account (a file keychain never synchronizes). No dialog, ever.
 CFMutableDictionaryRef item_query(CFStringRef service, CFStringRef account) {
     CFMutableDictionaryRef q = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
                                                          &kCFTypeDictionaryValueCallBacks);
     CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
     CFDictionarySetValue(q, kSecAttrService, service);
     CFDictionarySetValue(q, kSecAttrAccount, account);
+    CFDictionarySetValue(q, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
     return q;
+}
+
+// The pinned keychain file, opened and checked: present, readable and unlocked. Never the session's search list.
+bool open_pinned(const std::string& path, SecKeychainRef* out, std::string& why) {
+    *out = nullptr;
+    OSStatus status = SecKeychainOpen(path.c_str(), out);
+    if (status != errSecSuccess || *out == nullptr) {
+        why = "cannot open the keychain " + path + ": " + status_text(status);
+        return false;
+    }
+    SecKeychainStatus state = 0;
+    status = SecKeychainGetStatus(*out, &state);
+    if (status != errSecSuccess) {
+        why = "the keychain " + path + " is not usable: " + status_text(status);
+        CFRelease(*out);
+        *out = nullptr;
+        return false;
+    }
+    if ((state & kSecUnlockStateStatus) == 0) {
+        why = "the keychain " + path + " is locked (it is never unlocked by a dialog here)";
+        CFRelease(*out);
+        *out = nullptr;
+        return false;
+    }
+    return true;
 }
 
 } // namespace
 
 std::string KeychainWrapKeyStore::where(std::string_view id) const {
-    return "the login keychain (service " + service_ + ", account " + std::string(id) + ")";
+    return "the keychain " + keychain_path_ + " (service " + service_ + ", account " + std::string(id) + ")";
 }
 
 WrapRead KeychainWrapKeyStore::read(std::string_view id, SecretBytes& key_out, std::string& why) {
     key_out.clear();
+    SecKeychainRef kc_ref = nullptr;
+    if (!open_pinned(keychain_path_, &kc_ref, why)) return WrapRead::failed;
+    Cf<SecKeychainRef> kc(kc_ref);
+    const void* kcs[1] = {kc.get()};
+    Cf<CFArrayRef> search(CFArrayCreate(kCFAllocatorDefault, kcs, 1, &kCFTypeArrayCallBacks));
     Cf<CFStringRef> service(cf_string(service_));
     Cf<CFStringRef> account(cf_string(id));
     Cf<CFMutableDictionaryRef> q(item_query(service.get(), account.get()));
+    CFDictionarySetValue(q.get(), kSecMatchSearchList, search.get());
     CFDictionarySetValue(q.get(), kSecReturnData, kCFBooleanTrue);
     CFDictionarySetValue(q.get(), kSecMatchLimit, kSecMatchLimitOne);
     CFTypeRef found = nullptr;
@@ -96,11 +135,17 @@ bool KeychainWrapKeyStore::add(std::string_view id, const SecretBytes& key, std:
         why = "malformed wrapping key";
         return false;
     }
+    SecKeychainRef kc_ref = nullptr;
+    if (!open_pinned(keychain_path_, &kc_ref, why)) return false;
+    Cf<SecKeychainRef> kc(kc_ref);
     Cf<CFStringRef> service(cf_string(service_));
     Cf<CFStringRef> account(cf_string(id));
     Cf<CFStringRef> label(cf_string("nexus vault wrapping key"));
     Cf<CFMutableDictionaryRef> q(item_query(service.get(), account.get()));
-    Cf<CFDataRef> data(CFDataCreate(kCFAllocatorDefault, key.data(), CFIndex(key.size())));
+    // No copy of the key in a CFData of its own: the bytes stay in the wiped SecretBytes (kCFAllocatorNull).
+    Cf<CFDataRef> data(CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, key.data(), CFIndex(key.size()),
+                                                   kCFAllocatorNull));
+    CFDictionarySetValue(q.get(), kSecUseKeychain, kc.get());
     CFDictionarySetValue(q.get(), kSecAttrLabel, label.get());
     CFDictionarySetValue(q.get(), kSecValueData, data.get());
     const OSStatus status = SecItemAdd(q.get(), nullptr);
@@ -112,3 +157,5 @@ bool KeychainWrapKeyStore::add(std::string_view id, const SecretBytes& key, std:
 }
 
 } // namespace nexus::app::vault
+
+#pragma clang diagnostic pop

@@ -5,6 +5,7 @@
 #include "nexus/vault/vault.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <sstream>
@@ -56,6 +57,20 @@ std::filesystem::path clean(std::string_view p) {
     std::string s(p);
     while (s.size() > 1 && (s.back() == '/' || s.back() == '\\')) s.pop_back();
     return std::filesystem::path(s).lexically_normal();
+}
+
+std::string env_value(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || value == nullptr) return {};
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value ? std::string(value) : std::string();
+#endif
 }
 
 } // namespace
@@ -117,13 +132,31 @@ bool FileWrapKeyStore::add(std::string_view id, const SecretBytes& key, std::str
 // ---------------------------------------------------------------------------------------------------------------
 // Where the key is kept
 
-Status resolve_wrap_location(std::string_view state_dir, std::string_view env_wrap_dir, std::string_view login_home,
-                             bool apple, WrapLocation& out) {
+Status resolve_wrap_location(std::string_view state_dir, std::string_view env_wrap_dir,
+                             std::string_view env_wrap_mode, bool apple, WrapLocation& out) {
     out = WrapLocation{};
     const std::filesystem::path state = clean(state_dir);
     if (state_dir.empty() || !state.is_absolute() || state == state.root_path()) {
         return Status::fail(ErrorCode::invalid_argument,
                             "the state directory must be an absolute path that is not a filesystem root");
+    }
+    if (env_wrap_mode == "keychain") {
+        // Only when asked for (wrap.h says why the file store is the default, macOS included).
+        if (!apple) {
+            return Status::fail(ErrorCode::invalid_argument, "NEXUS_VAULT_WRAP=keychain: no keychain on this platform",
+                                {}, {}, {}, "unset NEXUS_VAULT_WRAP for the file store beside the state directory");
+        }
+        if (!env_wrap_dir.empty()) {
+            return Status::fail(ErrorCode::invalid_argument,
+                                "NEXUS_VAULT_WRAP=keychain and NEXUS_VAULT_WRAP_DIR name two places for one key", {},
+                                {}, {}, "unset one of them");
+        }
+        out.kind = WrapLocation::Kind::keychain;
+        return Status::success();
+    }
+    if (!env_wrap_mode.empty() && env_wrap_mode != "file") {
+        return Status::fail(ErrorCode::invalid_argument,
+                            "NEXUS_VAULT_WRAP must be file or keychain, not '" + std::string(env_wrap_mode) + "'");
     }
     std::filesystem::path dir;
     if (!env_wrap_dir.empty()) {
@@ -134,10 +167,6 @@ Status resolve_wrap_location(std::string_view state_dir, std::string_view env_wr
                                 {}, {}, {}, "set NEXUS_VAULT_WRAP_DIR to an absolute directory outside the state "
                                             "directory, or unset it");
         }
-    } else if (apple && !login_home.empty() && clean(login_home).is_absolute() &&
-               state == clean(login_home) / ".nexus") {
-        out.kind = WrapLocation::Kind::keychain;
-        return Status::success();
     } else {
         dir = std::filesystem::path(state.string() + "-vault-wrap");
     }
@@ -149,6 +178,30 @@ Status resolve_wrap_location(std::string_view state_dir, std::string_view env_wr
     }
     out.kind = WrapLocation::Kind::file;
     out.dir = dir.string();
+    return Status::success();
+}
+
+Status server_wrap_location(std::string_view state_dir, WrapLocation& out) {
+#if defined(__APPLE__)
+    constexpr bool apple = true;
+#else
+    constexpr bool apple = false;
+#endif
+    return resolve_wrap_location(state_dir, env_value("NEXUS_VAULT_WRAP_DIR"), env_value("NEXUS_VAULT_WRAP"), apple,
+                                 out);
+}
+
+Status make_file_server_wrap_key_store(std::string_view state_dir, std::shared_ptr<WrapKeyStore>& out) {
+    out.reset();
+    WrapLocation loc;
+    if (Status rs = server_wrap_location(state_dir, loc); !rs.ok()) return rs;
+    if (loc.kind != WrapLocation::Kind::file) {
+        return Status::fail(ErrorCode::invalid_argument,
+                            "this server keeps the vault's wrapping key in the keychain (NEXUS_VAULT_WRAP=keychain), "
+                            "which this program cannot reach",
+                            {}, {}, {}, "pass the server's own wrapping-key store, or unset NEXUS_VAULT_WRAP");
+    }
+    out = std::make_shared<FileWrapKeyStore>(loc.dir);
     return Status::success();
 }
 
@@ -390,7 +443,11 @@ Status VaultStore::open_wrap() {
     for (const std::string& seat : seats) {
         const std::string path = key_file_path(seat);
         SecretBytes raw;
-        if (Status rs = fs::secure_read_file(path, 16384, raw, true); !rs.ok()) return rs;
+        if (Status rs = fs::secure_read_file(path, 16384, raw, true); !rs.ok()) {
+            // One unreadable key file costs only its own seat, as before this pass: the rest of the vault opens.
+            mark_seat_unusable(seat, "seat key file unreadable at open: " + rs.message);
+            continue;
+        }
         if (is_wrapped_seat_key(raw)) continue;
         std::vector<std::uint8_t> sealed;
         if (Status ss = seal_seat_key(seat, wrap_id_, wrap_key_, raw.view_utf8(), sealed); !ss.ok()) return ss;
