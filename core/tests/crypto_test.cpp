@@ -1034,6 +1034,25 @@ void sha3_shake_x25519_and_hedged_mldsa() {
         CHECK(got == want);
     }
 
+    // HMAC-SHA256: RFC 4231 test cases 1, 2, 6 (a key longer than a block is hashed first) and 7.
+    {
+        const std::vector<std::uint8_t> k20(20, 0x0b), k131(131, 0xaa);
+        const std::string d1 = "Hi There", d2 = "what do ya want for nothing?", key2 = "Jefe";
+        const std::string d6 = "Test Using Larger Than Block-Size Key - Hash Key First";
+        const std::string d7 = "This is a test using a larger than block-size key and a larger than block-size data. The key "
+                               "needs to be hashed before being used by the HMAC algorithm.";
+        auto u8 = [](const std::string& t) { return reinterpret_cast<const std::uint8_t*>(t.data()); };
+        CHECK(hmac_sha256(k20.data(), k20.size(), u8(d1), d1.size()) ==
+              from_hex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"));
+        CHECK(hmac_sha256(u8(key2), key2.size(), u8(d2), d2.size()) ==
+              from_hex("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
+        CHECK(hmac_sha256(k131.data(), k131.size(), u8(d6), d6.size()) ==
+              from_hex("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"));
+        CHECK(hmac_sha256(k131.data(), k131.size(), u8(d7), d7.size()) ==
+              from_hex("9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"));
+        CHECK(hmac_sha256(nullptr, 1, u8(d1), d1.size()).empty());
+    }
+
     // RFC 7748, section 6.1.
     const auto a_sk = from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
     const auto b_sk = from_hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");

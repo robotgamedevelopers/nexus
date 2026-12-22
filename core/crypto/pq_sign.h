@@ -27,6 +27,8 @@ struct TrustedKey {
 
 Bytes sha256(const std::uint8_t* data, std::size_t len);
 Bytes sha256(std::string_view s);
+// HMAC-SHA256 (RFC 2104). Every buffer holding key material is wiped; empty on a null pointer with a length.
+Bytes hmac_sha256(const std::uint8_t* key, std::size_t key_len, const std::uint8_t* msg, std::size_t msg_len);
 std::string sha256_hex(const std::uint8_t* data, std::size_t len);
 Bytes sha512(const std::uint8_t* data, std::size_t len);
 Bytes shake128(const std::uint8_t* data, std::size_t len, std::size_t out_len);

@@ -120,31 +120,45 @@ include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
 app_check_link_libraries(nexus_app_async_jobs)
 app_check_link_libraries(nexus_app_broker)
-# app/broker keeps no hash code of its own: core/crypto is the one copy. Reads the library's sources only; the planted
-# run proves the guard sees an implementation (a copy of core's SHA-2 constants would trip it).
-add_test(NAME app_broker_no_own_crypto
-         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/broker
+# No source under app/ carries a hash, cipher or signature of its own: core/crypto is the one copy. Allowed for now,
+# each with its row: the drivers' signing code (#2235), the vault's crypto (#2285, then AEAD and ML-KEM), the Starlark
+# host's builtins, and the planted fixtures below.
+set(no_own_crypto_allow
+    "app/drivers/pq_sign.cpp|app/vault/src/|app/starlark/rust/src/game_builtins.rs|app/cmake/no_own_crypto_planted/")
+add_test(NAME app_no_own_crypto
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR} "-DALLOW=${no_own_crypto_allow}"
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
 # Planted runs: each must report the marker named, so a run that fails for another reason (a path that is not a
 # directory, a broken script) does not pass.
 set(no_own_crypto_planted
-    "core_crypto|core/crypto|holds 0x428a2f98"
-    "ed25519_d|core/vendor/monocypher/src|holds -10913610,13857413"
-    "x25519_ladder|core/vendor/monocypher/src|holds 121666"
-    "keccak|core/vendor/pqclean/common|holds 0x800000000000808a"
-    "mldsa_q|core/vendor/pqclean/crypto_sign/ml-dsa-65/clean|holds 8380417")
-set(no_own_crypto_tests app_broker_no_own_crypto)
+    "core_crypto|../core/crypto|holds 0x428a2f98"
+    "ed25519_d|../core/vendor/monocypher/src|holds -10913610,13857413"
+    "x25519_ladder|../core/vendor/monocypher/src|holds 121666"
+    "keccak|../core/vendor/pqclean/common|holds 0x800000000000808a"
+    "mldsa_q|../core/vendor/pqclean/crypto_sign/ml-dsa-65/clean|holds 8380417"
+    "aes|cmake/no_own_crypto_planted|aes_sbox.inc holds 0x63,0x7c,0x77,0x7b"
+    "chacha20|cmake/no_own_crypto_planted|chacha.cc holds expand32-bytek"
+    "sha1|cmake/no_own_crypto_planted|sha1.hpp holds 0xc3d2e1f0"
+    "mlkem_separator|cmake/no_own_crypto_planted|mlkem.mm holds 62209"
+    "rust_decimal|cmake/no_own_crypto_planted|separators.rs holds 8380417"
+    "rust_hex|cmake/no_own_crypto_planted|separators.rs holds 0x428a2f98")
+set(no_own_crypto_tests app_no_own_crypto)
 foreach(planted IN LISTS no_own_crypto_planted)
     string(REPLACE "|" ";" fields "${planted}")
     list(GET fields 0 what)
     list(GET fields 1 dir)
     list(GET fields 2 marker)
     add_test(NAME app_no_own_crypto_planted_${what}
-             COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/../${dir}
+             COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/${dir}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
     set_tests_properties(app_no_own_crypto_planted_${what} PROPERTIES PASS_REGULAR_EXPRESSION "${marker}")
     list(APPEND no_own_crypto_tests app_no_own_crypto_planted_${what})
 endforeach()
+# A number that only contains a decimal marker (183804171, 1216653) is not one: the guard passes on it.
+add_test(NAME app_no_own_crypto_boundaries
+         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIRS=${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_own_crypto_planted/clean
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_own_crypto.cmake)
+list(APPEND no_own_crypto_tests app_no_own_crypto_boundaries)
 set_tests_properties(${no_own_crypto_tests} PROPERTIES LABELS check
                      FAIL_REGULAR_EXPRESSION "AddressSanitizer;LeakSanitizer;UndefinedBehaviorSanitizer;runtime error:")
 app_check_link_libraries(nexus_application)

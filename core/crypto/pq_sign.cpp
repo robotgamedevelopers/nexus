@@ -67,7 +67,12 @@ inline void store_be64(std::uint8_t* p, std::uint64_t v) noexcept {
 inline std::uint32_t rotr32(std::uint32_t x, unsigned n) noexcept { return (x >> n) | (x << (32 - n)); }
 
 class Sha256State {
-public: void update(const std::uint8_t* data, std::size_t len) {
+public: Sha256State() = default;
+    Sha256State(const Sha256State&) = delete;
+    Sha256State& operator=(const Sha256State&) = delete;
+    // The chaining value and buffered block may come from key material (HMAC): wiped before the state goes away.
+    ~Sha256State() { ::crypto_wipe(h_.data(), sizeof h_); ::crypto_wipe(buf_.data(), buf_.size()); }
+    void update(const std::uint8_t* data, std::size_t len) {
         total_ += len;
         std::size_t off = 0;
         if (buf_len_ > 0) {
@@ -181,6 +186,26 @@ std::string trusted_keys_fingerprint_hex(const std::vector<TrustedKey>& keys) {
 Bytes sha256(const std::uint8_t* data, std::size_t len) {
     if (data == nullptr && len > 0) return {};
     Sha256State st; if (len > 0) st.update(data, len); return st.finish();
+}
+Bytes hmac_sha256(const std::uint8_t* key, std::size_t key_len, const std::uint8_t* msg, std::size_t msg_len) {
+    if ((key == nullptr && key_len > 0) || (msg == nullptr && msg_len > 0)) return {};
+    std::array<std::uint8_t, 64> k{}, pad{};
+    if (key_len > k.size()) {
+        Sha256State kh_state; kh_state.update(key, key_len);
+        Bytes kh = kh_state.finish();
+        std::memcpy(k.data(), kh.data(), kh.size());
+        ::crypto_wipe(kh.data(), kh.size());
+    } else if (key_len > 0) {
+        std::memcpy(k.data(), key, key_len);
+    }
+    for (std::size_t i = 0; i < pad.size(); ++i) pad[i] = static_cast<std::uint8_t>(k[i] ^ 0x36u);
+    Sha256State inner; inner.update(pad.data(), pad.size()); if (msg_len > 0) inner.update(msg, msg_len);
+    Bytes ih = inner.finish();
+    for (std::size_t i = 0; i < pad.size(); ++i) pad[i] = static_cast<std::uint8_t>(k[i] ^ 0x5cu);
+    Sha256State outer; outer.update(pad.data(), pad.size()); outer.update(ih.data(), ih.size());
+    Bytes out = outer.finish();
+    ::crypto_wipe(k.data(), k.size()); ::crypto_wipe(pad.data(), pad.size()); ::crypto_wipe(ih.data(), ih.size());
+    return out;
 }
 Bytes sha256(std::string_view s) { return sha256(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()); }
 std::string sha256_hex(const std::uint8_t* data, std::size_t len) {
