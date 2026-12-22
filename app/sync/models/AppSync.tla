@@ -641,14 +641,15 @@ OldReplicaExact == oldApplied = srvSeq => oldReplica = srvStore
 
 \* The two halves share only the link. The store half: the store, both windows' replicas and the
 \* wires that carry them, the swap count. The command half: the window's commands, sync.cmd and
-\* sync.state, the server session and the durable records, the faults, the outbox. Every step
-\* changes one half alone, or clears the stream's wires together with the command half (a link
-\* drop, a server restart, a session taken); and no step's guard reads the other half (the
-\* clearing ones have none on the store half). So each reachable state of the two at once is a
-\* pair of states each half reaches alone, every invariant above reads one half, and checking
-\* each half at given dimensions is checking both at once at those dimensions, without their
-\* product of states (AppSyncFullStore.cfg, AppSyncFullCmd.cfg). AppSyncFull.cfg checks this
-\* property, at a size that finishes, so a change that couples the halves fails there by name.
+\* sync.state, the server session and the durable records, the faults, the outbox. With Bug = "none":
+\* (1) every step changes one half alone, or clears the stream's wires with a step of the command
+\* half (a link drop, a server restart, a session taken): Separable, checked by AppSyncFull.cfg;
+\* (2) no guard reads the other half: the store actions' (StageStoreTx to WindowApplySnapshot,
+\* SwapHandover, OldCatchUp, OldApplyDelta) read store-half variables only, the command actions'
+\* command-half ones only, and the stream's clearing has none. So the states reachable with both at
+\* once are pairs of states each half reaches alone, and every invariant above reads one half:
+\* checking each half alone at given dimensions (AppSyncFullStore.cfg, AppSyncFullCmd.cfg) is
+\* checking both at once at those dimensions, without the product of their states.
 StoreHalf == <<storeVars, winApplied, winReplica, badVars, swaps, handover, oldVars>>
 CmdHalf == <<cmdVars, fails, restarts, takes, clientEpoch, connClient, qVars>>
 StreamCleared == deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
