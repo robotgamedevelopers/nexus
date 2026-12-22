@@ -337,10 +337,11 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
     runner.next_output.exit_code = 0;
-    runner.next_output.stdout_text = "JOB_ID:job-77 running\n";
+    runner.next_output.stdout_text = "nexus-job-started 00000000000000aa\nnexus-job-running 00000000000000aa 0\n";
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
+    cfg.directory.ssh_job_id = [] { return std::string("00000000000000aa"); };
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
     cfg.inherited_env = {"PATH=/usr/bin", "SSH_AUTH_SOCK=/Users/glenn/.ssh/evil.sock", "SSH_AGENT_PID=123"};
@@ -359,12 +360,13 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
                        is_err);
     CHECK(is_err);  // mas host refused on mixed domain!
 
-    // Robot host succeeds with ONLY ID_EMMA + auto-declares own-1 for JOB_ID:job-77.
+    // Robot host succeeds with ONLY ID_EMMA; a job still running is declared (v1 _record_ssh_ledger).
     const std::string r_ok = extract_text(
         call_tool_json(srv, emma_mixed, 2, "nexus_ssh", R"({"action":"run","host":"vision","command":"make check"})"),
         is_err);
     CHECK(!is_err);
-    CHECK(r_ok.find("nexus_own declared: own-1") != std::string::npos);
+    CHECK(r_ok.find("Still running on vision as job 00000000000000aa") != std::string::npos);
+    CHECK(srv.ledger().list("emma").size() == 1);
     CHECK(runner.specs.size() == 1);
     std::string why;
     if (!runner.specs.empty()) {
@@ -378,12 +380,12 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
         CHECK(!saw_mas_key && !saw_bad_agent && saw_good_agent);
     }
 
-    // Wait finishes job-77 -> automatically releases own-1!
-    runner.next_output.stdout_text = "done\n";
+    // A wait that finds it ended releases the declaration.
+    runner.next_output.stdout_text = "nexus-job-exit 00000000000000aa 0 5\ndone\n";
     const std::string w_ok = extract_text(
-        call_tool_json(srv, emma_mixed, 3, "nexus_ssh", R"({"action":"wait","host":"vision","job":"job-77"})"),
+        call_tool_json(srv, emma_mixed, 3, "nexus_ssh", R"({"action":"wait","host":"vision","job":"00000000000000aa"})"),
         is_err);
-    CHECK(!is_err && w_ok.find("nexus_own released: own-1") != std::string::npos);
+    CHECK(!is_err && w_ok == "Exit 0\ndone\n");
     CHECK(srv.ledger().list("emma").empty());
 
     // 2. patrick AI in mas-bandwidth STILL only gets ID_MUSE (never _MAS) and cannot hit mas host.

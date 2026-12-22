@@ -73,6 +73,8 @@ add_library(nexus_app_broker STATIC
     broker/ssh_github.cpp
     broker/ssh_fleet.h
     broker/ssh_fleet.cpp
+    broker/ssh_job.h
+    broker/ssh_job.cpp
     broker/registry_tool.h
     broker/registry_tool.cpp
     broker/social_services.h
@@ -728,6 +730,7 @@ if(NEXUS_UNIFIED_ENGINE)
         target_include_directories(app_broker_walled_run_test PRIVATE
                                    ${CMAKE_CURRENT_SOURCE_DIR}/..
                                    ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_broker_walled_run_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
         target_compile_options(app_broker_walled_run_test PRIVATE ${app_warnings})
         if(MSVC)
             target_compile_definitions(app_broker_walled_run_test PRIVATE _CRT_SECURE_NO_WARNINGS)
