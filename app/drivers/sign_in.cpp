@@ -9,6 +9,9 @@
 //   - the login landing signs the account in again, and every session on it opens at most one turn
 //     (clear_account_sign_in_hold, in sessions.cpp; v1 Drivers::signedIn, drivers.cpp:1678-1688, and writeNext,
 //     supervisor.cpp:2378-2379);
+//   - the person's prompt on a held session takes one of v1's two branches, which the engine names
+//     (set_held_prompt_branch): refused (v1's hub, hub.cpp:2770-2776), or the session's hold lifted and a driver started
+//     again for it (v1's supervisor, supervisor.cpp:927-932), the account still signed out for other AIs' mail;
 //   - a turn the refusal cut is owed one "go on", due at the refusal plus v1's first recovery backoff (owe,
 //     supervisor.cpp:2654-2663) and sent by the timed check once the session may go on with nothing waiting
 //     (recover, :2679-2702); any turn that opens first settles it (:2451-2452).
@@ -52,6 +55,30 @@ bool DriverSessionManager::person_first_while_signed_out(Runtime& rt) {
         (void)persist_session(rt.snap);
     }
     return true;
+}
+
+Status DriverSessionManager::person_prompt_while_signed_out(Runtime& rt) {
+    if (!held_for_sign_in(rt)) return Status::ok();
+    const HeldPromptBranch branch =
+        held_prompt_branch_ ? held_prompt_branch_(rt.snap.config)
+                            : (rt.snap.sign_in_held ? HeldPromptBranch::Refused : HeldPromptBranch::StartsAgain);
+    if (branch == HeldPromptBranch::Refused) return Status::refused(std::string(kSignedOutPersonRefused));
+    if (!rt.snap.sign_in_held) return Status::ok();
+    // v1's supervisor on the person's prompt (supervisor.cpp:927-932): held_ and signInHeld_ cleared, failed_ = 0, and
+    // advance() starts a driver, which holds again if the login is still missing (:1428-1442). The refused driver is
+    // left running at the hold in v2 (row 2.6), so it is ended here and a fresh one starts for this prompt. The
+    // account stays signed out (v1's hub keeps refused_ until reportSignedIn): other AIs' mail and wakes stay held.
+    // driver_down stays for the person's start below, which checks the credits as for any down driver.
+    rt.snap.sign_in_held = false;
+    rt.snap.turn_errored = false;
+    if (rt.proc) {
+        (void)rt.proc->terminate(true);
+        rt.proc.reset();
+    }
+    rt.started_key.clear();
+    if (rt.snap.driver_alive) reset_dead_driver(rt);
+    (void)persist_session(rt.snap);
+    return Status::ok();
 }
 
 Status DriverSessionManager::go_on_if_due(Runtime& rt, std::uint64_t now_ms) {

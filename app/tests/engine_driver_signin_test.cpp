@@ -77,14 +77,17 @@ int main() {
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
 
-    // driver.sign_in_complete must fail closed until authenticated person caller identity exists (drivers.md C1).
+    // No caller can say a login landed (row 2.5, part 4). In v1.0.80 the server alone decides it, from the login run it
+    // started itself (Hub::signInEnrolled after the helper's successful exit, src/sync/hub.cpp:4341-4409; there is no
+    // RPC for it), and identity comes from the connection, never from a request's field (rule 4). v2 does the same:
+    // the engine's own login run lands it (app/engine/sign_in_route.cpp), so the op does not exist, for any caller.
     const std::string r1 = eng.handle_rpc("emma", R"({"op":"driver.sign_in_complete","session_id":"1"})");
     CHECK(r1.find("\"ok\":false") != std::string::npos);
-    CHECK(r1.find("forbidden") != std::string::npos);
+    CHECK(r1.find("unknown op") != std::string::npos);
 
     const std::string r2 = eng.handle_rpc("rowan", R"({"op":"driver.sign_in_complete","account":"acct-1"})");
     CHECK(r2.find("\"ok\":false") != std::string::npos);
-    CHECK(r2.find("forbidden") != std::string::npos);
+    CHECK(r2.find("unknown op") != std::string::npos);
 
     eng.close();
     std::filesystem::remove_all(dir, ec);

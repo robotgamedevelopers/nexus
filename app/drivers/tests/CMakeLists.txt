@@ -151,10 +151,6 @@ if(APP_DRIVERS_TESTS)
         # The held driver is left running: ending it waits for row 2.6 (a message starts a driver that is merely not
         # running); ended now, other AIs' mail would be refused for good after the sign-in.
         held_driver_is_ended
-        # A person's prompt is refused while held: v1's hub branch, which v2 matches (person_prompt_on_the_held_primary_
-        # is_refused). v1's supervisor branch, for a non-primary session not on a Claude account with an email, starts
-        # a driver again; the driver layer has no input saying which branch applies (row 2.5 part 4, the engine).
-        person_prompt_after_hold_starts_again
         # Codex and Muse never send account/read (nor Muse usage/refresh), and Grok never _x.ai/billing: the
         # account checks v1 makes before a turn (backends.py:1736-1745, muse_account.py:444-457, backends.py:2250).
         codex_account_read_signed_out

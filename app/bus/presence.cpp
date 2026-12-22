@@ -222,6 +222,11 @@ std::string compute_hold_reason(const BusState& state, const SessionEndpoint& se
     if (const auto ait = avail_map.find(ai_low); ait != avail_map.end()) {
         const RuntimeAvailability& av = ait->second;
         if (av.signed_out) return sess.ai_name + "'s account is signed out; nexus gives it when signed in.";
+        // v1 Hub::holdReason (hub.cpp:2091-2095), word for word.
+        if (const auto out = av.signed_out_sessions.find(sess.id); out != av.signed_out_sessions.end()) {
+            return sess.ai_name + "'s account " + out->second + " is signed out; nexus gives it to " + sess.ai_name +
+                   " when it is signed in.";
+        }
         if (av.out_of_credits || (av.least_left && *av.least_left == 0)) {
             return sess.ai_name + "'s account is out of credits (" + back_text(av.reset_at_s) + "); nexus gives it then.";
         }

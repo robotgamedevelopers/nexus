@@ -34,7 +34,11 @@ _SLASH_COMMANDS = {
     "/model": ("model", 2),
     "/effort": ("effort", 1),
     "/stop": ("stop", 0),
-    "/account": ("unavailable", 1),
+    # /account <name or email> on this session's own account starts its sign-in (row 2.5; v1's window signs in first
+    # when the account is signed out: client/window.star:1286-1287); /account alone opens the window's picker.
+    "/account": ("account", 1),
+    # The vendor's sign-in for this session's account, run in the AI's wall (app/engine/sign_in_route.cpp).
+    "/signin": ("sign_in", 0),
     "/agents": ("unavailable", 0),
     "/clear": ("clear", 0),
     "/close": ("unavailable", 1),
@@ -78,7 +82,7 @@ def route_slash_command(text):
     args = words[1:]
     if op == "account_hint":
         return {"op": "notice", "args": ["Use /account"]}
-    if op == "unavailable":
+    if op == "unavailable" or (op == "account" and not args):
         return {"op": "notice", "args": [verb + " is unavailable in this client"]}
     if op == "usage":
         return {"op": "usage", "args": []}
@@ -111,6 +115,13 @@ def test_route_slash_command():
         ("/info extra", "notice", ["Use /info"]),
         ("/model a b c", "notice", ["Use /model [model [effort]]"]),
         ("/select example", "notice", ["Use /account"]),
+        ("/signin", "sign_in", []),
+        ("  /signin  ", "sign_in", []),
+        ("/signin now", "notice", ["Use /signin"]),
+        ("/account acct-a", "account", ["acct-a"]),
+        ("/account", "notice", ["/account is unavailable in this client"]),
+        ("/account a b", "notice", ["Use /account"]),
+        ("/resume-sign-in", "prompt", []),
         ("/help", "notice", ["/help is unavailable in this client"]),
         ("/tmp/example", "prompt", []),
         ("/model_card", "prompt", []),

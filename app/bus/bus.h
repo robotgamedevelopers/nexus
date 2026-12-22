@@ -112,6 +112,10 @@ public:
     // #1919 producer: record that this AI's health check timed out (Unknown — never red in who).
     // Bus-side only; the engine-side checker that calls this is wired separately.
     void set_health_unknown(std::string ai_name, bool unknown);
+    // Row 2.5: which of this AI's sessions are signed out, each with its account (RuntimeAvailability::
+    // signed_out_sessions); the rest of its availability is left as it is. A change re-decides its held messages, so
+    // those held for the sign-in are queued again once it lands. Answers whether anything changed.
+    bool set_signed_out_sessions(std::string ai_name, std::map<std::uint64_t, std::string> sessions);
     void on_driver_state(std::uint64_t session_id, DriverSessionState st);
     // Polls report a timestamp only when a turn changes. Retain bus delivery and
     // restart history across other polls.

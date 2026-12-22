@@ -1073,6 +1073,7 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
         out.accounts.push_back(std::move(acc));
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
+    for (const auto& account : reg.accounts) out.account_facts[account.name] = {account.provider, account.email};
     if (out.ais.empty()) {
         return Status{Code::invalid, 0, "roster: empty roster"};
     }
@@ -1625,6 +1626,7 @@ Status UnifiedServerEngine::open_components(
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
+    roster_account_facts_ = std::move(loaded.account_facts);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -2184,6 +2186,7 @@ Status UnifiedServerEngine::open_components(
         };
         walled_runner_ = std::make_unique<WalledProcessRunner>(*created_jobs, std::move(wrcfg));
     }
+    open_sign_in_route();
 
     bcfg.child_batch_visible = [this](const broker::CallerContext& caller) {
         return child_batch_hooks_.visible && child_batch_hooks_.visible(caller);
@@ -2472,6 +2475,7 @@ void UnifiedServerEngine::close() {
     server_guid_.clear();
     open_ = false;
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
+    sign_in_route_.reset();
     walled_runner_.reset();
     {
         std::lock_guard<std::mutex> lock(pending_batch_mu_);
@@ -3005,9 +3009,18 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const auto* pre_sess = drivers_->session(row.session_id);
             const std::string seat_ai = pre_sess ? bus::ascii_lower(pre_sess->config.ai_name) : std::string{};
+            const bool sign_in = route && sign_in_route_ && (route->op == "sign_in" || route->op == "account");
             const auto submitted = is_prompt
                 ? drivers_->submit_prompt(row.session_id, row.prompt, &result.turn_id, false, now_ms)
-                : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+                : sign_in ? (route->op == "sign_in" ? sign_in_route_->sign_in(row.session_id)
+                                                    : sign_in_route_->account(row.session_id,
+                                                                            route->args.empty() ? std::string()
+                                                                                                : route->args[0]))
+                          : apply_slash_command(*drivers_, *bus_, row.session_id, route, now_ms);
+            if (is_prompt && sign_in_route_ &&
+                submitted.message() == drivers::DriverSessionManager::kSignedOutPersonRefused) {
+                sign_in_route_->tell_refused(row.session_id);  // v1's words for the refusal (row 2.5)
+            }
             if (!is_prompt) {
                 if (submitted.is_ok()) {
                     if (const auto* post_sess = drivers_->session(row.session_id)) {
@@ -3262,6 +3275,8 @@ std::size_t UnifiedServerEngine::tick_bus() {
             },
             [] { return std::chrono::steady_clock::now(); });
     }
+    // Other AIs' mail to a signed-out session waits on the bus, with v1's reason, until its login lands (row 2.5).
+    if (sign_in_route_) sign_in_route_->sync_bus_holds(*bus_);
     (void)announce_bus_set_aside();
     std::size_t progressed = bus_->tick();
     progressed += bus_->dispatch_all();
@@ -3582,6 +3597,70 @@ bool UnifiedServerEngine::complete_child_batch_wait(std::uint64_t job_id, const 
 std::size_t UnifiedServerEngine::pending_batch_wait_count() const {
     std::lock_guard<std::mutex> lock(pending_batch_mu_);
     return pending_batch_results_.size();
+}
+
+// Row 2.5 (app/engine/sign_in_route.h): the vendor's login, through the walled runner, under a connection of the
+// engine's own bound to the session's seat; its words from scripts/views/sign_in_words.star.
+void UnifiedServerEngine::open_sign_in_route() {
+    sign_in_route_.reset();
+    if (!drivers_) return;
+    SignInRoute::Env env;
+    env.drivers = drivers_.get();
+    env.words = [this](std::string_view fn, const std::string& args) -> std::optional<std::string> {
+        namespace jl = nexus::starlark::detail;
+        if (!starlark_) return std::nullopt;
+        const auto res = starlark_->call("scripts/views/sign_in_words.star", std::string(fn), args);
+        jl::JsonValue value;
+        std::string error;
+        if (!res.ok || !jl::parse_json(res.result_json, value, error) || !value.as_string()) return std::nullopt;
+        return *value.as_string();
+    };
+    // Its own connection ids, above any a transport hands out.
+    env.bind = [this, next = std::make_shared<std::uint64_t>(std::uint64_t{1} << 62)](
+                   const std::string& ai, const std::string& sid) -> std::optional<AsyncConnectionTag> {
+        const AsyncConnectionTag conn = open_async_connection((*next)++);
+        if (!bind_async_connection_session(conn, ai, sid)) {
+            on_async_connection_closed(conn.connection_id);
+            return std::nullopt;
+        }
+        return conn;
+    };
+    env.unbind = [this](AsyncConnectionTag conn) { on_async_connection_closed(conn.connection_id); };
+    env.account = [this](const std::string& account) -> std::optional<SignInAccountFacts> {
+        const auto it = roster_account_facts_.find(account);
+        if (it == roster_account_facts_.end()) return std::nullopt;
+        return it->second;
+    };
+    env.is_primary = [this](const std::string& sid) {
+        const auto* snap = drivers_ ? drivers_->session(sid) : nullptr;
+        if (snap == nullptr || !store_) return false;
+        const auto rec = store_->get("roster", "primary:" + snap->config.ai_name);
+        return rec && std::string(rec->value.begin(), rec->value.end()) == sid;
+    };
+    env.base_env = [this, engine_env = engine_env_for_drivers(cfg_.driver_env_override)](
+                       const drivers::SessionConfig& scfg) {
+        const drivers::EngineEnvLookup lookup = [&engine_env](std::string_view name) -> std::optional<std::string> {
+            const auto it = engine_env.find(std::string(name));
+            if (it == engine_env.end()) return std::nullopt;
+            return it->second;
+        };
+        return drivers::driver_base_env(scfg.harness, lookup, drivers_->seat_is_admin(scfg.ai_name),
+                                        walled_driver_system_reach());
+    };
+    env.now_ms = [this]() -> std::uint64_t { return bus_clock_ ? bus_clock_->now_ms() : 0ULL; };
+    SignInLogins::Hooks runner;
+    runner.submit = [this](WalledRunRequest req, WalledRunCallback done, std::uint64_t* job_id) {
+        if (!walled_runner_) return Status{Code::invalid, 0, "no-runner"};
+        return walled_runner_->submit(std::move(req), std::move(done), job_id);
+    };
+    runner.cancel_job = [this](std::uint64_t job_id) {
+        const auto jobs = shared_async_jobs();
+        return jobs && jobs->cancel_job(job_id);
+    };
+    sign_in_route_ = std::make_unique<SignInRoute>(std::move(env), std::move(runner));
+    drivers_->set_held_prompt_branch([this](const drivers::SessionConfig& scfg) {
+        return sign_in_route_ ? sign_in_route_->branch(scfg) : drivers::DriverSessionManager::HeldPromptBranch::Refused;
+    });
 }
 
 AsyncConnectionTag UnifiedServerEngine::open_async_connection(std::uint64_t connection_id) {
@@ -4548,12 +4627,6 @@ std::string UnifiedServerEngine::handle_rpc_inner(
                ",\"starlark_retention\":" + format_starlark_retention() +
                ",\"corrupt_sessions_count\":" + std::to_string(corrupt_n) +
                ",\"corrupt_sessions\":" + corrupt_arr + "}";
-    }
-
-    if (op == "driver.sign_in_complete") {
-        // Fail closed until authenticated person caller identity lands (drivers.md C1);
-        // local authorized recovery uses /signin (/resume-sign-in) and account-change config updates.
-        return R"json({"ok":false,"error":"forbidden: driver.sign_in_complete requires authenticated person caller identity (see drivers.md C1)"})json";
     }
 
     if (op == "bus.status") {

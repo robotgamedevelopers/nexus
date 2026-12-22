@@ -149,7 +149,9 @@ endif()
 
 add_library(nexus_app_walled_runner STATIC
     engine/walled_runner.h
-    engine/walled_runner.cpp)
+    engine/walled_runner.cpp
+    engine/sign_in_login.h
+    engine/sign_in_login.cpp)
 target_include_directories(nexus_app_walled_runner PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/..
     ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -202,7 +204,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/jobs_store.h
         engine/jobs_store.cpp
         engine/bus_set_aside_notice.h
-        engine/bus_set_aside_notice.cpp)
+        engine/bus_set_aside_notice.cpp
+        engine/sign_in_route.h
+        engine/sign_in_route.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -566,6 +570,22 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_driver_signin_test PRIVATE nexus_app_engine)
         add_test(NAME app_engine_driver_signin_test COMMAND app_engine_driver_signin_test)
         set_tests_properties(app_engine_driver_signin_test PROPERTIES LABELS unit TIMEOUT 60)
+        # Row 2.5 part 4: the sign-in's engine side over the real session manager and walled runner (a fake process
+        # backend, a manual job executor). One ctest per case; each case works in its own directory under this one.
+        add_executable(app_engine_sign_in_route_test tests/sign_in_route_test.cpp)
+        target_link_libraries(app_engine_sign_in_route_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_sign_in_route_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_sign_in_route_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_in_route_test)
+        foreach(sign_in_case IN ITEMS login_lines_are_device_flows signin_runs_the_login_and_its_landing_signs_in
+                failed_or_cancelled_login_keeps_the_hold one_login_per_account what_cannot_start_says_so
+                account_command_signs_in_its_own_account the_held_prompt_takes_v1s_branch bus_holds_follow_the_account)
+            add_test(NAME app_engine_sign_in_route_${sign_in_case}
+                     COMMAND app_engine_sign_in_route_test ${sign_in_case}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_in_route_test)
+            set_tests_properties(app_engine_sign_in_route_${sign_in_case} PROPERTIES LABELS unit TIMEOUT 60)
+        endforeach()
         # The link key: random, made once, kept 0600, never on a command line; no wildcard bind (security C1, M2).
         add_executable(app_engine_link_key_test tests/engine_link_key_test.cpp)
         target_link_libraries(app_engine_link_key_test PRIVATE nexus_app_engine)
@@ -643,6 +663,23 @@ if(NEXUS_UNIFIED_ENGINE)
         if(MSVC)
             target_compile_definitions(app_walled_runner_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
+
+        # Row 2.5 part 4: the walk binding engine/models/SignInLogin.tla to SignInRoute, SignInLogins, the walled runner
+        # and the session manager (engine_tlc ... SignInLoginTrace below).
+        add_executable(app_sign_in_login_walk tests/sign_in_login_walk.cpp)
+        target_link_libraries(app_sign_in_login_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_sign_in_login_walk PRIVATE
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/..
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core
+                                   ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_sign_in_login_walk PRIVATE ${app_warnings})
+        # The walk itself, run as a unit test so a change to the code it drives is caught without TLC (it fails by name
+        # when a step does not do what it says).
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_sign_in_login_walk)
+        add_test(NAME app_sign_in_login_walk_runs
+                 COMMAND app_sign_in_login_walk 1 48 ${CMAKE_CURRENT_BINARY_DIR}/run/app_sign_in_login_walk/trace.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_sign_in_login_walk)
+        set_tests_properties(app_sign_in_login_walk_runs PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_async_jobs_test tests/engine_async_jobs_test.cpp)
         target_link_libraries(app_engine_async_jobs_test PRIVATE nexus_app_engine)
@@ -786,6 +823,23 @@ if(NEXUS_UNIFIED_ENGINE)
             engine_tlc(app_engine_tlc_walled_runner_trace_deadlock WalledRunnerTrace WalledRunnerTrace.cfg
                        deadlock
                        WALK app_walled_runner_walk DATA WalledRunnerTraceData SEED 1 STEPS 32 FAULTY disabled-step)
+
+            # Row 2.5 part 4: the account's login run and what its end does to the account.
+            engine_tlc(app_engine_tlc_sign_in_login SignInLogin SignInLogin.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_login_fail_signs_in SignInLogin witnesses/WSignInLoginFailSignsIn.cfg
+                       invariant PROPERTY SignedInOnlyByLanding NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_login_second_live SignInLogin witnesses/WSignInLoginSecondLive.cfg
+                       invariant PROPERTY OneLive NODEADLOCK)
+            engine_tlc(app_engine_tlc_sign_in_login_trace SignInLoginTrace SignInLoginTrace.cfg pass
+                       WALK app_sign_in_login_walk DATA SignInLoginTraceData SEED 1 STEPS 48)
+            engine_tlc(app_engine_tlc_sign_in_login_trace_seed7 SignInLoginTrace SignInLoginTrace.cfg pass
+                       WALK app_sign_in_login_walk DATA SignInLoginTraceData SEED 7 STEPS 64)
+            engine_tlc(app_engine_tlc_sign_in_login_trace_bad SignInLoginTrace SignInLoginTrace.cfg
+                       invariant PROPERTY Matches
+                       WALK app_sign_in_login_walk DATA SignInLoginTraceData SEED 1 STEPS 48 FAULTY mismatch)
+            engine_tlc(app_engine_tlc_sign_in_login_trace_deadlock SignInLoginTrace SignInLoginTrace.cfg
+                       deadlock
+                       WALK app_sign_in_login_walk DATA SignInLoginTraceData SEED 1 STEPS 48 FAULTY disabled-step)
         endif()
 
         add_executable(app_engine_wall_test tests/engine_wall_test.cpp)
