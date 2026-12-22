@@ -18,7 +18,11 @@
 \* ais.json directory under the work root, its registry home on another volume). Every layer checks against the one
 \* list, their union (NEXUS_AI_WRITERS, built by the server and completed by the launcher); with OneList FALSE the
 \* launcher checks the registry's alone, as it did, and the reversed witness witnesses/WConfiguredDirsTwoLists.cfg is
-\* caught: a directory inside an AI's ais.json directory passes, and that AI swaps it.
+\* caught: a directory inside an AI's ais.json directory passes, and that AI swaps it. Each AI also writes its memory
+\* directory (MemoryDirs: ais.json's "memory", or nexus's own place for it), which the server names in its list
+\* (src/server/drivers.cpp wallEnv); with ListsMemory FALSE it does not, as before, and the reversed witness
+\* witnesses/WConfiguredDirsNoMemory.cfg is caught: a directory inside another AI's memory directory passes, and that AI
+\* swaps it.
 \*
 \* The directories an AI is granted to write (OwnRoots: its own directory, its memory directory, its temporary
 \* directory, its configured write directories) are named the same way, and granted by name at every start. The model
@@ -52,6 +56,8 @@ CONSTANTS
     Configured,     \* the directories ais.json names, each by its name
     ServerWriters,  \* the directories an AI's tools write, as the server knows them: each AI's ais.json directory, temp
     RegistryWriters,\* the same, as the registry knows them: each AI's home checkout and writable_dirs
+    MemoryDirs,     \* each AI's memory directory, which that AI writes: ais.json's "memory", or nexus's own place
+    ListsMemory,    \* TRUE: the server's list names every AI's memory directory; FALSE: none (a reversed witness)
     Floor,          \* policy/wall_floor.txt: ~/.ssh, ~/.nexus, ~/.aws, the other logins and credential stores
     Rule,           \* "full" (the wall), "real" or "name" (reversed witnesses)
     OneList,        \* TRUE: every layer checks against both lists; FALSE: the registry's alone (a reversed witness)
@@ -88,10 +94,12 @@ Under(p, r) == r \in Up(p)
 InFloor(p) == \E f \in Floor : Under(p, f) \/ Under(f, p)
 
 \* Every directory an AI's tools write, whichever layer knows of it.
-Writers == ServerWriters \cup RegistryWriters
+Writers == ServerWriters \cup RegistryWriters \cup MemoryDirs
 
-\* What a layer checks a configured directory against.
-Checked == IF OneList THEN Writers ELSE RegistryWriters
+\* What a layer checks a configured directory against: the one list, the server's (its memory directories with it, or
+\* not) and the registry's; or the registry's alone.
+Checked == IF OneList THEN ServerWriters \cup RegistryWriters \cup (IF ListsMemory THEN MemoryDirs ELSE {})
+           ELSE RegistryWriters
 
 \* Whoever writes a directory's parent can rename the directory and put a link to any path in its place.
 Swappable(c) == \E w \in Writers : Under(Parent(c), w)
