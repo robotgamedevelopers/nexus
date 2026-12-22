@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/outbound_tools.h"
 #include "app/broker/bus_timer_port.h"
 #include "app/broker/bus_duty_host.h"
 #include "app/engine/composer_caret_channel.h"
@@ -2030,6 +2031,19 @@ Status UnifiedServerEngine::open_components(
             return dispatch_starlark_capability(cap, args, call_ctx, out, handled);
         });
     starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
+    // nexus_mail: its account from the credentials policy (on the loop), its sessions on a job's worker.
+    outbound_tools_ = make_outbound_tools(
+        cfg_.state_dir, [this](const std::string& module, const std::string& fn, const std::string& args_json,
+                               std::string& out_json, std::string& why) {
+            if (!starlark_) {
+                why = "no Starlark host";
+                return false;
+            }
+            const auto r = starlark_->call(module, fn, args_json);
+            out_json = r.result_json;
+            why = r.error;
+            return r.ok;
+        });
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
         const auto rep = starlark_->load_game_tree(s_root);
@@ -2249,8 +2263,10 @@ Status UnifiedServerEngine::open_components(
                                   const broker::JsonValue& args,
                                   broker::BrokerConfig::AsyncToolAnswer answer) -> bool {
         const auto jobs = shared_async_jobs();
-        if (!async_mcp_planner_ || !jobs) return false;
-        auto plan = async_mcp_planner_(caller, tool_name, args);
+        if (!jobs) return false;
+        std::optional<AsyncMcpToolPlan> plan;
+        if (async_mcp_planner_) plan = async_mcp_planner_(caller, tool_name, args);
+        if (!plan && outbound_tools_) plan = plan_outbound_tool(outbound_tools_, caller, tool_name, args);
         if (!plan || !plan->work) return false;
         if (bus_ && bus_->stopped(bus::ascii_lower(caller.ai_name))) {
             jobs->on_ai_stopped(caller.ai_name);

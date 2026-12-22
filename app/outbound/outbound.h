@@ -139,14 +139,16 @@ public:
     virtual bool lease(std::string_view seat, std::string_view name, vault::SecretBytes& out, std::string& why) = 0;
 };
 
-// Secrets from the server's vault: the seat's own identity (VaultStore::load_local_identity) unwraps its own secret.
+// Secrets from the server's vault at `root` (the engine's <state_dir>/vault): each lease opens the vault afresh on its
+// own (VaultStore is not shared between threads; a job's worker never touches the engine's), and the seat's own
+// identity (VaultStore::load_local_identity) unwraps the seat's own secret.
 class VaultSecretSource final : public SecretSource {
 public:
-    explicit VaultSecretSource(vault::VaultStore& store) : store_(store) {}
+    explicit VaultSecretSource(std::string root) : root_(std::move(root)) {}
     bool lease(std::string_view seat, std::string_view name, vault::SecretBytes& out, std::string& why) override;
 
 private:
-    vault::VaultStore& store_;
+    std::string root_;
 };
 
 // Where a call's credential goes.

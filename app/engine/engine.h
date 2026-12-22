@@ -409,6 +409,8 @@ private:
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
+    // nexus_mail's wiring (app/engine/outbound_tools.h): planned off the loop when no injected planner takes the call.
+    std::shared_ptr<struct OutboundTools> outbound_tools_;
     ChildBatchHooks child_batch_hooks_;
     mutable std::mutex pending_batch_mu_;
     std::map<std::uint64_t, std::shared_ptr<broker::BrokerInfraResult>> pending_batch_results_;

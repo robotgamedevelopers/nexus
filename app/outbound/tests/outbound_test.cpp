@@ -509,7 +509,7 @@ void test_vault_source() {
     CHECK(store.create_seat_identity("emma", "emma", v::Owner::glenn, emma).ok());
     CHECK(store.create_seat_identity("ada", "ada", v::Owner::glenn, ada).ok());
     CHECK(store.accept_secret("emma", "DISCORD_TOKEN", v::SecretBytes(std::string_view(kToken)), emma).ok());
-    ob::VaultSecretSource source(store);
+    ob::VaultSecretSource source(root.string());
     v::SecretBytes out;
     std::string why;
     CHECK_MSG(source.lease("emma", "DISCORD_TOKEN", out, why), why);
