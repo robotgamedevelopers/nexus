@@ -1621,8 +1621,16 @@ tlc_test(tlc_process_wall_witness_whole_system MCProcessWall witnesses/WProcessW
 tlc_test(tlc_process_wall_witness_above MCProcessWall witnesses/WProcessWallAbove.cfg invariant PROPERTY NoWalkAbove)
 # An AI's configured directories (ConfiguredDirs.tla): granted only while each is its own real path, off the floor and
 # inside no AI's writes (the one list: the server's and the registry's); checked by name (the old rule), by its real path
-# alone, or against the registry's writers alone, a link swapped in is what is granted.
+# alone, or against the registry's writers alone, a link swapped in is what is granted. And the directories an AI is
+# granted to write (OwnRoots), on a wall that lets the AI move one and leave a link at its name: a start grants a root
+# only as its own real path (own_roots); where the wall keeps each root at its name, the name is the directory
+# whatever the layer (wall_holds); resolved and granted, the rule before, at the start or by a wall built while the AI
+# runs, the link's target is what is granted (witness_start_resolves, witness_call_resolves).
 tlc_test(tlc_configured_dirs MCConfiguredDirs MCConfiguredDirs.cfg pass)
+tlc_test(tlc_configured_dirs_own_roots MCConfiguredDirs MCConfiguredDirsOwnRoots.cfg pass)
+tlc_test(tlc_configured_dirs_wall_holds MCConfiguredDirs MCConfiguredDirsWallHolds.cfg pass)
+tlc_test(tlc_configured_dirs_witness_start_resolves MCConfiguredDirs witnesses/WConfiguredDirsStartResolves.cfg invariant PROPERTY GrantedIsItsName)
+tlc_test(tlc_configured_dirs_witness_call_resolves MCConfiguredDirs witnesses/WConfiguredDirsCallResolves.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_by_name MCConfiguredDirs witnesses/WConfiguredDirsByName.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_real_only MCConfiguredDirs witnesses/WConfiguredDirsRealOnly.cfg invariant PROPERTY GrantedIsItsName)
 tlc_test(tlc_configured_dirs_witness_two_lists MCConfiguredDirs witnesses/WConfiguredDirsTwoLists.cfg invariant PROPERTY GrantedIsItsName)

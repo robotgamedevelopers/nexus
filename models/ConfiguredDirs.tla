@@ -19,6 +19,23 @@
 \* list, their union (NEXUS_AI_WRITERS, built by the server and completed by the launcher); with OneList FALSE the
 \* launcher checks the registry's alone, as it did, and the reversed witness witnesses/WConfiguredDirsTwoLists.cfg is
 \* caught: a directory inside an AI's ais.json directory passes, and that AI swaps it.
+\*
+\* The directories an AI is granted to write (OwnRoots: its own directory, its memory directory, its temporary
+\* directory, its configured write directories) are named the same way, and granted by name at every start. The model
+\* took it that only whoever writes a directory's parent can rename it. That does not hold of a directory's own
+\* writer on every wall: a grant of a directory can cover the directory's own name, so the AI, while it runs, can move
+\* or remove a directory it is granted and leave a link at its name (MoveOwn), unless its wall refuses that (WallHolds:
+\* nova-sandbox's macOS profile denies it by rule, tools/sandbox/profile.go heldNames; Landlock and a bind mount never
+\* gave it; a profile a harness writes for itself, which nexus cannot edit, may not). The rule now, "itself" in both
+\* places: a start grants a root only while it is its own real path, and does not start the AI otherwise (StartRule;
+\* src/policy/host.cpp grantRootsRefusal, the drivers' own checks); and a wall built on a root while its AI runs (the
+\* project shell's, a nexus_sandbox call) is on the path it checked, never on what that resolves to (CallRule;
+\* tools/sandbox/spec.go writeRootRefusal). The reversed witnesses are the rule before, "resolve" (the name is resolved
+\* and the result granted), in one place each: witnesses/WConfiguredDirsStartResolves.cfg, where the AI moves its
+\* directory and its next start is granted the link's target, and witnesses/WConfiguredDirsCallResolves.cfg, where the
+\* next wall built on the name is. MCConfiguredDirsWallHolds.cfg is a wall that keeps each root at its name: there even
+\* "resolve" grants only the name. What a harness's own sandbox does with a name while its AI runs is the harness's;
+\* nexus's guard there is the start.
 EXTENDS FiniteSets
 
 CONSTANTS
@@ -30,14 +47,25 @@ CONSTANTS
     RegistryWriters,\* the same, as the registry knows them: each AI's home checkout and writable_dirs
     Floor,          \* policy/wall_floor.txt: ~/.ssh, ~/.nexus, ~/.aws, the other logins and credential stores
     Rule,           \* "full" (the wall), "real" or "name" (reversed witnesses)
-    OneList         \* TRUE: every layer checks against both lists; FALSE: the registry's alone (a reversed witness)
+    OneList,        \* TRUE: every layer checks against both lists; FALSE: the registry's alone (a reversed witness)
+    OwnRoots,       \* the directories one walled AI is granted to write, each by its name: its own directory, its
+                    \* memory directory, its temporary directory, its configured write directories
+    WallHolds,      \* TRUE: that AI's wall refuses removing or renaming a directory it grants; FALSE: it does not
+    StartRule,      \* what a start grants of a root: "itself" (the wall), only its own real path; "resolve" (a
+                    \* reversed witness), whatever the name resolves to
+    CallRule        \* the same of a wall built on a root while its AI runs
 
 VARIABLES
     link,           \* link[c]: where the name c resolves now; c itself while no link stands in its place
     checked,        \* the names a layer checked and has not opened yet
-    granted         \* each grant made: <<the name, what was opened>>
+    granted,        \* each grant made: <<the name, what was opened>>
+    running,        \* whether the AI the OwnRoots are granted to runs, inside its wall
+    started         \* the OwnRoots its start in progress has checked
 
-vars == <<link, checked, granted>>
+vars == <<link, checked, granted, running, started>>
+
+\* Every name a wall is built on.
+Names == Configured \cup OwnRoots
 
 RECURSIVE Up(_)
 Up(p) == IF p = "/" THEN {"/"} ELSE {p} \cup Up(Parent(p))
@@ -55,6 +83,12 @@ Checked == IF OneList THEN Writers ELSE RegistryWriters
 \* Whoever writes a directory's parent can rename the directory and put a link to any path in its place.
 Swappable(c) == \E w \in Writers : Under(Parent(c), w)
 
+\* A configured directory the AI itself writes is one of its OwnRoots and is granted as they are (StartCheck, CallWall);
+\* Configured are the others. And no other AI writes the parent of an own root: one inside another AI's directory is
+\* that AI's to swap as any configured directory there is (the full rule's last clause).
+ASSUME /\ Configured \cap OwnRoots = {}
+       /\ \A c \in OwnRoots : ~Swappable(c)
+
 \* The check a layer makes of a configured name before it opens it.
 Passes(c) ==
     CASE Rule = "name" -> \E r \in Roots : Under(c, r)
@@ -62,43 +96,106 @@ Passes(c) ==
       [] Rule = "full" -> /\ link[c] = c /\ ~InFloor(c) /\ \E r \in Roots : Under(c, r)
                           /\ ~\E w \in Checked : w # c /\ Under(c, w)
 
+\* The check a start makes of a root it is about to grant.
+StartPasses(c) ==
+    CASE StartRule = "resolve" -> \E r \in Roots : Under(c, r)
+      [] StartRule = "itself"  -> link[c] = c /\ ~InFloor(c) /\ \E r \in Roots : Under(c, r)
+
 Init ==
-    /\ link = [c \in Configured |-> c]
+    /\ link = [c \in Names |-> c]
     /\ checked = {}
     /\ granted = {}
+    /\ running = FALSE
+    /\ started = {}
 
-\* An AI swaps a configured directory for a link, at any moment.
+\* An AI swaps a directory whose parent it writes for a link, at any moment.
 Swap(c, p) ==
     /\ Swappable(c)
     /\ link' = [link EXCEPT ![c] = p]
-    /\ UNCHANGED <<checked, granted>>
+    /\ UNCHANGED <<checked, granted, running, started>>
+
+\* The AI, while it runs, moves or removes a directory it is granted and leaves a link at its name: its wall's grant
+\* of the directory covers the directory's own name, unless the wall refuses it.
+MoveOwn(c, p) ==
+    /\ running
+    /\ ~WallHolds
+    /\ c \in OwnRoots
+    /\ link' = [link EXCEPT ![c] = p]
+    /\ UNCHANGED <<checked, granted, running, started>>
+
+\* The person puts a directory back at its name.
+Restore(c) ==
+    /\ c \in OwnRoots
+    /\ link' = [link EXCEPT ![c] = c]
+    /\ UNCHANGED <<checked, granted, running, started>>
 
 \* A layer checks the name (the driver's start, a nexus_sandbox call)...
 Check(c) ==
     /\ c \notin checked
     /\ Passes(c)
     /\ checked' = checked \cup {c}
-    /\ UNCHANGED <<link, granted>>
+    /\ UNCHANGED <<link, granted, running, started>>
 
 \* ...and then opens what it resolves to, which is what the grant reaches.
 Open(c) ==
     /\ c \in checked
     /\ granted' = granted \cup {<<c, link[c]>>}
     /\ checked' = checked \ {c}
-    /\ UNCHANGED link
+    /\ UNCHANGED <<link, running, started>>
+
+\* A start checks each root the AI is granted (the server, then its driver), while the AI does not run...
+StartCheck(c) ==
+    /\ ~running
+    /\ c \in OwnRoots \ started
+    /\ StartPasses(c)
+    /\ started' = started \cup {c}
+    /\ UNCHANGED <<link, checked, granted, running>>
+
+\* ...and, every root checked, builds the wall on what each name resolves to and runs the AI in it. A root that does
+\* not pass is never granted, and the AI is not started.
+StartOpen ==
+    /\ ~running
+    /\ started = OwnRoots
+    /\ granted' = granted \cup {<<c, link[c]>> : c \in OwnRoots}
+    /\ running' = TRUE
+    /\ started' = {}
+    /\ UNCHANGED <<link, checked>>
+
+Stop ==
+    /\ running
+    /\ running' = FALSE
+    /\ UNCHANGED <<link, checked, granted, started>>
+
+\* A wall built on a root while its AI runs (the project shell's for each command, a nexus_sandbox call). "itself": it
+\* is on the path that was checked, which the kernel holds it to (macOS: the profile names the path, and a link at the
+\* name is not what it matches; Linux: opened with no link followed, and checked again), so it reaches the name or
+\* there is no wall. "resolve": the name is resolved and the result granted.
+CallWall(c) ==
+    /\ running
+    /\ c \in OwnRoots
+    /\ IF CallRule = "resolve"
+          THEN granted' = granted \cup {<<c, link[c]>>}
+          ELSE link[c] = c /\ granted' = granted \cup {<<c, c>>}
+    /\ UNCHANGED <<link, checked, running, started>>
 
 Next ==
-    \/ \E c \in Configured, p \in Paths : Swap(c, p)
+    \/ \E c \in Names, p \in Paths : Swap(c, p) \/ MoveOwn(c, p)
     \/ \E c \in Configured : Check(c) \/ Open(c)
+    \/ \E c \in OwnRoots : StartCheck(c) \/ CallWall(c) \/ Restore(c)
+    \/ StartOpen
+    \/ Stop
     \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-    /\ link \in [Configured -> Paths]
+    /\ link \in [Names -> Paths]
     /\ checked \subseteq Configured
-    /\ granted \subseteq (Configured \X Paths)
+    /\ granted \subseteq (Names \X Paths)
+    /\ running \in BOOLEAN
+    /\ started \subseteq OwnRoots
 
-\* A granted path's real path is its name, it lies outside the floor, and it is inside the wall's roots.
+\* A granted path's real path is its name, it lies outside the floor, and it is inside the wall's roots: of a
+\* configured directory, and of every directory an AI is granted to write.
 GrantedIsItsName == \A g \in granted : g[2] = g[1] /\ ~InFloor(g[2]) /\ \E r \in Roots : Under(g[2], r)
 =============================================================================
