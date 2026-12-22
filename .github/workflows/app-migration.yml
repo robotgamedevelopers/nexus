@@ -48,6 +48,7 @@ jobs:
             app/common
             app/vault
             app/bus
+            app/drivers
             app/migration
             .github
       - name: Build app/migration (${{ matrix.name }})
@@ -97,6 +98,7 @@ jobs:
             app/common
             app/vault
             app/bus
+            app/drivers
             app/migration
             .github
       - name: Build app/migration (macos)
