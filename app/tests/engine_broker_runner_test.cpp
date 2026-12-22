@@ -324,7 +324,7 @@ void test_plain_bus_send_native_and_helper_tools_use_runner() {
                  cairn_rep.text);
 
     const RpcReply reg_rep = parse_mcp_reply(eng.handle_rpc(
-        "emma", build_call_json(req_id++, "nexus_registry", R"({"action":"list","kind":"machine"})")));
+        "emma", build_call_json(req_id++, "nexus_registry", R"({"args":["machine","list"]})")));
     CHECK_DETAIL(!reg_rep.is_tool_error, reg_rep.raw);
     CHECK_DETAIL(reg_rep.text.find("FAKE_HELPER_OK program=/opt/nexus/helpers/nova-config") != std::string::npos,
                  reg_rep.text);
@@ -334,6 +334,7 @@ void test_plain_bus_send_native_and_helper_tools_use_runner() {
         CHECK(fake_runner.calls[0].spec.program == "/opt/nexus/helpers/nova-cairn");
         CHECK(env_contains(fake_runner.calls[0].spec.env, "NOVA_AI=emma"));
         CHECK(fake_runner.calls[1].spec.program == "/opt/nexus/helpers/nova-config");
+        CHECK(env_contains(fake_runner.calls[1].spec.env, "NOVA_ACTOR=emma"));
     }
 
     eng.close();

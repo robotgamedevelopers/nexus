@@ -1709,7 +1709,7 @@ Status UnifiedServerEngine::open_components(
     };
     bcfg.directory.nova_bin_dir = resolve_broker_nova_bin_dir(cfg_.nova_bin_dir);
     bcfg.directory.enable_host_nova_bus_bridge = false;
-    for (const char* key : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB"}) {
+    for (const char* key : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB", "NOVA_PG_DSN", "NOVA_PG_PASSWORD"}) {
 #if defined(_WIN32)
         char* val = nullptr;
         std::size_t len = 0;
