@@ -1,10 +1,13 @@
 # v1 parity fixture: nexus_reserve
 
-What v1 (main `01058c7a`, v1.0.73) answers for every `nexus_reserve` action, as data: `cases.json`, 9 scenarios,
+What v1 (release v1.0.80, `6f6b54693`) answers for every `nexus_reserve` action, as data: `cases.json`, 9 scenarios,
 74 steps. Each step is one MCP `tools/call` by one of three invented AIs (alder/101, birch/102, cedar/103) at a fake
 clock time, with the exact `isError` and text v1 gives. `verify-v1/` proves the file is v1's behaviour by running it
 through v1's own helper with only the clock replaced. The v2 acceptance test is
 `tests/behaviour/v1-parity/reserve/`.
+
+Line numbers cited here are main `01058c7a`'s (v1.0.73), where the cases were first written; the cited code gives the
+same answers at release v1.0.80 (`6f6b54693`), against which the fixture was checked again on 2026-12-22.
 
 ## Where v1's answer comes from
 
@@ -16,7 +19,7 @@ line, newline included); any other exit is `isError: true` with stderr, trimmed.
 `drivers/rpc/nexus_rpc/tools.json:440` (enum of the seven actions; slots 1-1024, minutes 1-120, seconds 1-7200,
 waitSeconds 0-3600), so the fixture uses only schema-valid arguments.
 
-| Behaviour | Source (main 01058c7a) |
+| Behaviour | Source (main 01058c7a; the same at v1.0.80) |
 | --- | --- |
 | Answer fields and order: `state`, `pool`, `capacity`, `available`, `your_lease` (`lease`, `expires_unix`, `exclusive`, `slots` only when > 1, `job` only on a job) | `tools/reserve/main.go:70-89`, `:201-203` |
 | The pool sentence on every answer | `main.go:80-81` |
@@ -74,7 +77,8 @@ only, `app/broker/ssh_github.cpp:1305`), so the test fixes the seams a port plug
 
 ## Checking the fixture against v1
 
-On a Linux bench with Go 1.26: `verify-v1/verify.sh <checkout of main 01058c7a or later>`. It copies
+On a Linux bench with Go 1.26: `verify-v1/verify.sh <checkout of v1.0.80>`. It copies
 `tools/reserve` and `tools/capabilities` to a scratch dir, changes the one `time.Now()` in `operate` to the fake
 clock, adds `parity_fixture_test.go`, and runs every step through `call()`; a stand-in `nexus-sandbox` beside the test
-binary answers the wall check and runs the fixture's `printf` commands.
+binary answers the wall check and runs the fixture's `printf` commands. At v1.0.80 (2026-12-22, hulk, go 1.26.12):
+`9 scenarios, 74 steps checked against v1`, PASS.

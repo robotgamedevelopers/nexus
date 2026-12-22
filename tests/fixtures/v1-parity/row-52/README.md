@@ -3,10 +3,10 @@
 Row 52 of PORTS.md: v1.0.72, PR #1764 (main `30a4f4281`, "Defer automatic config pushes during macOS background
 startup"), behaviour "Automatic config pushes are deferred during macOS background startup", v2 home A12
 `app/edges/` (config repo) with S5; done check "A background-start test sees no push until the deferral ends, then one
-push". Taken offline from main `01058c7a` with `git show`; all data is synthetic (accounts `work`/`cx`/`home`, AI `ada`)
+push". Taken offline from main `01058c7a` with `git show` (the same at v1.0.80, `6f6b54693`); all data is synthetic (accounts `work`/`cx`/`home`, AI `ada`)
 and every remote is a local bare repository: no network, no credentials, no keychain.
 
-`cases.tsv` is a step script (op list at its head): 5 cases, 52 steps. Where each expectation comes from (main 01058c7a):
+`cases.tsv` is a step script (op list at its head): 5 cases, 52 steps. Where each expectation comes from (main 01058c7a, the same at v1.0.80):
 
 | Case | What | Source |
 |---|---|---|

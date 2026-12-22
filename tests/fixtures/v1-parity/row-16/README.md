@@ -3,13 +3,14 @@
 Row 16 (v1.0.21, PRs #948 and #951): Grok and Antigravity run walled whole by nexus-sandbox on Linux, and setup
 fetches and verifies the vendors' Linux programs. v2 home: A5 `app/wall/linux.cpp`, `app/drivers/wall_spec.cpp`, setup.
 
-Every case is v1's behaviour on `main` at `01058c7a5` (v1.0.73), read with `git show 01058c7a5:<path>`. Data is
+Every case is v1's behaviour at release v1.0.80 (`6f6b54693`); lines at `main` `01058c7a5` (v1.0.73), read with
+`git show 01058c7a5:<path>`, where the cited code is the same. Data is
 synthetic: invented account names (acct-ember, acct-fern), paths under /srv/nexus-test and /opt/nexus/bin, taken as
 already resolved (v1 resolves home and binary with `Path.resolve(strict=True)` first). No secret, credential or host.
 
 `cases.json` groups (46 cases):
 
-| group | cases | what v1 does | source (main 01058c7a5) |
+| group | cases | what v1 does | source (main 01058c7a5; the same at v1.0.80) |
 |---|---|---|---|
 | launch | 14 | the argv a Linux Grok/Antigravity start spawns: `nexus-sandbox {ENV} --exec <bin> --read <home> --write ... --net-tcp ... [--exec <wall> --dial-fd N] -- <bin> <args>`; refusals for no wall in the build and for project tools without a dial descriptor; admin is walled too; Grok's version probe never carries the dial | `drivers/rpc/nexus_rpc/account_runtime.py:40-85`, `grok_account.py:141-175, 241-255`, `antigravity_account.py:266-322` |
 | walled | 4 | `--env NAME` for each spawn env name except PATH HOME LANG TERM, sorted, inserted after argv[0], only for a nexus-sandbox argv with `--` | `account_runtime.py:45-48, 77-85` |

@@ -5,11 +5,11 @@ queries pass; a stop cancels the stopped AI's in-flight sends". v2 home: `app/wi
 Done check: a window test with a pending upload runs `/usage` at once, holds `/goal` until the upload lands, and a stop
 cancels the send.
 
-Source: main `01058c7a`, PR #1750 = commit `1b3f8284c`. All data is synthetic (AIs `f1`, `f2`; sessions 17, 18; file
+Source: main `01058c7a`, the same at release v1.0.80 (`6f6b54693`), PR #1750 = commit `1b3f8284c`. All data is synthetic (AIs `f1`, `f2`; sessions 17, 18; file
 contents of a few bytes). The upload transport is a fake nexus-receive, as in v1's own test: an ok call answers
 `incoming/u<n>/<name>`, n counting every receiver call (failed ones too); a failing call exits 1 with the given stderr.
 
-## v1 behaviour, with its source lines (01058c7a)
+## v1 behaviour, with its source lines (01058c7a, the same at v1.0.80)
 
 | Rule | Source |
 |---|---|

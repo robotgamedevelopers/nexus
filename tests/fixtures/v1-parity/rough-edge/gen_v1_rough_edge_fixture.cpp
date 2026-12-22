@@ -1,9 +1,9 @@
 // v1 parity fixture generator for nexus_rough_edge (card rough-edge): drives main's own house code (src/server/house.cpp
-// at 01058c7a) through the calls an AI makes, and writes each scenario's inputs and v1's exact replies as one JSON line
+// at v1.0.80) through the calls an AI makes, and writes each scenario's inputs and v1's exact replies as one JSON line
 // (server.jsonl). The driver layer's refusals (the checks the Claude and RPC drivers make before anything reaches the
 // server) are gen_v1_driver_cases.py's, in driver.jsonl.
 //
-// Build (main's source tree at 01058c7a checked out in $MAIN; offline, no clock, no disk, no network):
+// Build (v1.0.80's source tree checked out in $MAIN; offline, no clock, no disk, no network):
 //   g++ -std=c++20 -O1 -I$MAIN/src gen_v1_rough_edge_fixture.cpp $MAIN/src/server/house.cpp $MAIN/src/server/sha256.cpp
 //   ./a.out > server.jsonl
 //
