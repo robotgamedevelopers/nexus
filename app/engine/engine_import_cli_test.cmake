@@ -44,7 +44,9 @@ execute_process(COMMAND "${ENGINE}" import --from "${v1}" --to "${to}"
 if(NOT rc EQUAL 0)
     message(FATAL_ERROR "engine_import_cli_test: import exited ${rc}: ${out}${err}")
 endif()
-if(NOT out MATCHES "nexus-engine import ok: kinds=1" OR NOT out MATCHES "kind roster count=2 sha256=[0-9a-f]+")
+# Every kind prints its line; this v1 has no session store, so the sessions kind (row 5.3) carries none.
+if(NOT out MATCHES "nexus-engine import ok: kinds=[0-9]+" OR NOT out MATCHES "kind roster count=2 sha256=[0-9a-f]+"
+   OR NOT out MATCHES "kind sessions count=0 sha256=[0-9a-f]+")
     message(FATAL_ERROR "engine_import_cli_test: unexpected output: ${out}")
 endif()
 file(READ "${to}/nexus-config/accounts.json" got_accounts)

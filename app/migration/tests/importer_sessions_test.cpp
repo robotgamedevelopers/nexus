@@ -1,0 +1,284 @@
+// The sessions kind (row 5.3): v1's sessions and transcripts, with their times, into the records the v2 engine reads.
+//
+//   entry_time_codec         v1.0.80's entry time (at_ms) is read for every kind that has a tail, written after the
+//                            fields before it, and an entry without one encodes as before (v1_parsers.cpp)
+//   sessions_end_to_end      a made-up v1 (snapshot and log) imports: one driver session record per v1 session, each
+//                            transcript whole with its kinds, turns and times, the queue; the bus registry holds the
+//                            sessions with v1's ids, the archived one archived, each AI's continuing session, v1's next
+//                            id, and v1's server id (made from its notes epoch) as the predecessor; the receipt holds
+//                            the count and a checksum two imports agree on
+//   server_id                v1's server id is a GUID, the same for the same epoch, different for another
+//   no_store                 a v1 with no session store: count 0 and no v2 store made
+//   bad_store_refuses        a torn snapshot, or a session whose harness v2 has no driver for, refuses before --to
+//                            exists
+//
+// No real time, no network; everything lives under the test's own working directory.
+#include "../importer.h"
+#include "../importer_v1_state.h"
+#include "../v1_parsers.h"
+#include "importer_v1_fixture.h"
+
+#include "../../bus/types.h"
+#include "../../drivers/sessions.h"
+#include "../../store/fs.h"
+#include "../../store/store.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using namespace nexus::app::migration;
+using namespace nexus::app::migration::testing;
+namespace bus = nexus::app::bus;
+namespace drivers = nexus::app::drivers;
+namespace store = nexus::app::store;
+
+namespace {
+
+int failures = 0;
+
+void check(bool cond, const std::string& what) {
+    if (!cond) {
+        std::fprintf(stderr, "CHECK failed: %s\n", what.c_str());
+        ++failures;
+    }
+}
+
+struct TempDir {
+    std::string path;
+    TempDir() {
+        std::string tmpl = (fs::current_path() / "sessions-XXXXXX").string();
+        if (char* made = ::mkdtemp(tmpl.data())) path = made;
+        char buf[PATH_MAX];
+        if (!path.empty() && ::realpath(path.c_str(), buf) != nullptr) path = buf;
+    }
+    ~TempDir() {
+        std::error_code ec;
+        if (!path.empty()) fs::remove_all(path, ec);
+    }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+};
+
+std::string slurp(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+Status import(const std::string& from, const std::string& to, ImportReport& rep) {
+    ImportOptions o;
+    o.from = from;
+    o.to = to;
+    return run_import(o, rep);
+}
+
+const KindTally* tally_of(const ImportReport& rep, const std::string& kind) {
+    for (const auto& [name, t] : rep.kinds) {
+        if (name == kind) return &t;
+    }
+    return nullptr;
+}
+
+void entry_time_codec() {
+    V1StoreState st;
+    st.next_session = 2;
+    V1Session& s = st.sessions[1];
+    s.id = 1;
+    s.info.ai_name = "alder";
+    s.info.harness = "claude";
+    for (std::uint8_t kind : {0, 1, 2, 3, 5}) {
+        V1Entry e = fixture_entry(kind, "text " + std::to_string(kind), kT0 + kind);
+        if (kind == 5) e.bus_prompt = "Nexus message from birch (id nx-2-1)";
+        s.transcript.push_back(e);
+        s.transcript.push_back(fixture_entry(kind, "untimed " + std::to_string(kind), 0));
+    }
+    V1Entry peer = fixture_entry(1, "peer", kT0 + 9);
+    peer.peer = true;
+    peer.continues = true;
+    s.transcript.push_back(peer);
+    V1Entry notice = fixture_entry(2, "notice", kT0 + 10);
+    notice.detail_start = 3;
+    notice.compaction = true;
+    s.transcript.push_back(notice);
+    const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(st));
+    V1StoreState back;
+    check(parse_v1_store_bytes(snap, true, {}, false, back).ok(), "a snapshot with timed entries reads back");
+    check(back.sessions.count(1) == 1 && back.sessions[1].transcript == s.transcript,
+          "every entry reads back with its time and every field before it");
+
+    // An entry with no time is the frame v1 wrote before it kept times: the text and nothing after it.
+    V1StoreState plain;
+    plain.next_session = 2;
+    plain.sessions[1] = s;
+    plain.sessions[1].transcript = {fixture_entry(0, "x", 0)};
+    const auto bytes = encode_v1_snapshot_payload(plain);
+    const std::string frame = std::string("\x00\x01\x01\x00\x00\x00x", 7);
+    check(std::string(bytes.begin(), bytes.end()).find(std::string("\x07\x00\x00\x00", 4) + frame) != std::string::npos,
+          "an untimed person's entry is the 7-byte frame of before");
+}
+
+void sessions_end_to_end() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1_with_sessions(v1);
+    ImportReport rep;
+    const Status st = import(v1, to, rep);
+    check(st.ok(), "a v1 with sessions imports: " + st.message);
+    const KindTally* tally = tally_of(rep, "sessions");
+    check(tally != nullptr && tally->count == 3, "the report counts three sessions");
+
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> s2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, s2).is_ok(), "the v2 store opens");
+    if (!s2) return;
+    const auto records = s2->list(std::string(drivers::DriverSessionManager::kSessionKind));
+    check(records.size() == 3, "one driver session record per v1 session");
+    std::map<std::string, drivers::SessionSnapshot> snaps;
+    for (const auto& r : records) {
+        drivers::SessionSnapshot snap;
+        check(drivers::decode_session_record(store::ByteSpan(r.value), snap).is_ok(),
+              "the record " + r.key + " decodes with the manager's own reader");
+        check(snap.global_id.empty(), "the record carries no server id: v2 stamps its own at its first open");
+        snaps[r.key] = snap;
+    }
+    using K = drivers::SessionSnapshot::TranscriptItem::Kind;
+    const auto& a = snaps["1"];
+    check(a.config.ai_name == "alder" && a.config.account == "acct-north" && a.config.model == "model-a" &&
+              a.config.effort == "medium" && a.config.harness == drivers::Harness::Claude,
+          "alder's session keeps its AI, account, model, effort and harness");
+    check(a.transcript.size() == 6, "alder's transcript has its six entries");
+    if (a.transcript.size() == 6) {
+        const K kinds[] = {K::UserPrompt, K::AiText, K::Notice, K::Notice, K::UserPrompt, K::AiText};
+        const std::uint64_t turns[] = {1, 1, 1, 1, 2, 2};
+        const std::uint64_t times[] = {1000, 2000, 2500, 3000, 4000, 5000};
+        for (std::size_t i = 0; i < 6; ++i) {
+            check(a.transcript[i].kind == kinds[i], "entry " + std::to_string(i) + "'s kind maps");
+            check(a.transcript[i].turn == turns[i], "entry " + std::to_string(i) + " is in its turn");
+            check(a.transcript[i].at_ms == kT0 + times[i], "entry " + std::to_string(i) + " keeps its time");
+        }
+        check(a.transcript[4].peer && a.transcript[4].text == fixture_bus_entry().text,
+              "birch's message is a peer prompt, as v1 showed it");
+        check(!a.transcript[0].peer && a.transcript[0].text == "Plan the garden.", "the person's prompt is carried");
+    }
+    check(a.next_turn == 3, "the next turn follows the last one");
+    check(a.queue.size() == 1 && a.queue[0].text == "And the gate?" && !a.queue[0].is_peer && !a.queue[0].is_wake,
+          "the person's queued prompt is carried");
+    const auto& b = snaps["2"];
+    check(b.transcript.size() == 2 && b.transcript[1].text == "The fence is sound." &&
+              b.transcript[1].at_ms == kT0 + 6000,
+          "the entry v1's log appended after its snapshot is carried, with its time");
+    const auto& c = snaps["3"];
+    check(c.config.harness == drivers::Harness::Codex, "the archived session keeps its own harness");
+    check(c.transcript.size() == 2 && c.transcript[1].at_ms == 0, "an entry v1 kept no time for has none");
+
+    // The record survives the manager writing it again: the time is part of the record (sessions.cpp).
+    drivers::SessionSnapshot again;
+    check(drivers::decode_session_record(store::ByteSpan(drivers::encode_session_record(a)), again).is_ok() &&
+              again.transcript.size() == a.transcript.size() && again.transcript[3].at_ms == kT0 + 3000,
+          "a time survives the manager's own write and read");
+
+    store::Record meta;
+    check(s2->get_into("bus.meta", "state", meta), "the bus registry is written");
+    bus::BusState bs;
+    check(bus::decode_meta(std::string(meta.value.begin(), meta.value.end()), bs).ok, "the registry decodes");
+    check(bs.server_guid.empty(), "no v2 server id is minted by the import");
+    check(bs.next_session_id == 4, "the next session id is v1's");
+    check(bs.predecessors.size() == 1 && bs.predecessors[0].guid == v1_server_id(kFixtureEpoch) &&
+              bs.predecessors[0].next_session == 4,
+          "v1's server id is the predecessor, below v1's next id");
+    check(bs.sessions.size() == 3, "three bus sessions");
+    std::map<std::uint64_t, bus::SessionEndpoint> by_id;
+    for (const auto& sess : bs.sessions) by_id[sess.id] = sess;
+    check(by_id[1].ai_name == "alder" && !by_id[1].archived && by_id[1].has_replied && by_id[1].instance == "local",
+          "alder's session 1 is open on the default instance and has replied");
+    check(by_id[3].archived && by_id[3].slug == "old-work", "session 3 is archived with its name");
+    std::uint64_t alder_uid = 0, birch_uid = 0;
+    for (const auto& ai : bs.ais) {
+        if (ai.name == "alder") alder_uid = ai.ai_uid;
+        if (ai.name == "birch") birch_uid = ai.ai_uid;
+        check(!ai.removed, ai.name + " is in the roster, not removed");
+    }
+    check(bs.continuing_sessions[alder_uid] == 1 && bs.continuing_sessions[birch_uid] == 2,
+          "each AI's continuing session is its open one");
+    s2.reset();
+
+    const std::string receipt = slurp(to + "/" + kImportReceiptName);
+    check(tally != nullptr && receipt.find("kind\tsessions\t3\t" + tally->sha256 + "\n") != std::string::npos,
+          "the receipt holds the sessions' count and checksum");
+    ImportReport rep2;
+    check(import(v1, t.path + "/v2-again", rep2).ok(), "a second import into a new directory succeeds");
+    const KindTally* tally2 = tally_of(rep2, "sessions");
+    check(tally && tally2 && tally->sha256 == tally2->sha256, "two imports of the same v1 agree");
+}
+
+void server_id() {
+    const std::string id = v1_server_id(kFixtureEpoch);
+    check(bus::is_guid_shape(id), "v1's server id is a GUID: " + id);
+    check(id[14] == '8' && std::string("89ab").find(id[19]) != std::string::npos, "version 8, RFC 4122 variant");
+    check(id == v1_server_id(kFixtureEpoch), "the same epoch gives the same id");
+    check(id != v1_server_id("0000000000000001"), "another epoch gives another id");
+    check(bus::is_guid_shape(v1_server_id("")), "a v1 with no epoch still gets a GUID");
+}
+
+void no_store() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    fixture_put(v1 + "/nexus-config/accounts.json", fixture_accounts());
+    fixture_put(v1 + "/nexus-config/ais.json", fixture_ais());
+    ImportReport rep;
+    check(import(v1, to, rep).ok(), "a v1 with no session store imports");
+    const KindTally* tally = tally_of(rep, "sessions");
+    check(tally != nullptr && tally->count == 0, "its sessions count is 0");
+    check(!fs::exists(to + "/store"), "no v2 store is made");
+}
+
+void bad_store_refuses() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1";
+    make_v1_with_sessions(v1);
+    std::string snap = slurp(v1 + "/store/snapshot");
+    snap[snap.size() / 2] = static_cast<char>(snap[snap.size() / 2] ^ 0x5a);
+    fixture_put(v1 + "/store/snapshot", snap);
+    ImportReport rep;
+    Status st = import(v1, t.path + "/v2a", rep);
+    check(st.code == StatusCode::Refused && st.message.find("sessions") != std::string::npos,
+          "a damaged snapshot refuses, naming the kind: " + st.message);
+    check(!fs::exists(t.path + "/v2a"), "and --to is never made");
+
+    V1StoreState odd = fixture_store();
+    odd.sessions[2].info.harness = "typewriter";
+    const auto good = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(odd));
+    fixture_put(v1 + "/store/snapshot", std::string(good.begin(), good.end()));
+    st = import(v1, t.path + "/v2b", rep);
+    check(st.code == StatusCode::Refused && st.message.find("typewriter") != std::string::npos,
+          "a session whose harness v2 has no driver for refuses: " + st.message);
+    check(!fs::exists(t.path + "/v2b"), "and --to is never made");
+}
+
+}  // namespace
+
+int main() {
+    entry_time_codec();
+    sessions_end_to_end();
+    server_id();
+    no_store();
+    bad_store_refuses();
+    if (failures != 0) {
+        std::fprintf(stderr, "app_migration_importer_sessions_test: %d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("app_migration_importer_sessions_test: all checks passed\n");
+    return 0;
+}

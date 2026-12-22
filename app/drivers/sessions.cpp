@@ -112,6 +112,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
         to["turn"] = JsonValue(ti.turn);
         to["text"] = ti.text;
         if (ti.peer) to["peer"] = true;
+        if (ti.at_ms != 0) to["at_ms"] = JsonValue(ti.at_ms);
         ta.emplace_back(std::move(to));
     }
     o["transcript"] = JsonValue(std::move(ta));
@@ -239,6 +240,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
             ti.turn = item.get_u64("turn").value_or(0);
             ti.text = item.get_str("text").value_or("");
             ti.peer = item.get_bool("peer").value_or(false);
+            ti.at_ms = item.get_u64("at_ms").value_or(0);
             out.transcript.push_back(std::move(ti));
         }
     }
@@ -409,6 +411,10 @@ const char* terminal_error_code(proto::ErrorCode code) {
 }
 
 } // namespace
+
+Bytes encode_session_record(const SessionSnapshot& s) { return serialize_session(s); }
+
+Status decode_session_record(ByteSpan raw, SessionSnapshot& out) { return deserialize_session(raw, out); }
 
 // Live protocol state travels with the process. Keep adapter buffers and
 // unresolved redaction cuts out of the durable session record.

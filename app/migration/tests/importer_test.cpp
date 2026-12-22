@@ -5,7 +5,8 @@
 //   v1_unchanged                every v1 file, directory and symbolic link (v1's `current` link and `house/`
 //                               directory included) has the same type, mode, size, mtime, bytes and target after
 //   v1_read_only                the same with the v1 tree made read-only first
-//   reads_only_what_it_needs    the importer reads the roster files and nothing else of v1
+//   reads_only_what_it_needs    the importer reads the files its kinds name (the roster, the session store, the
+//                               notes) and nothing else of v1
 //   nothing_outside_to          a recording file system sees no operation outside --to, and the rest of the test's
 //                               directory hashes the same before and after
 //   root_guard                  the guard refuses every path outside its root, before the wrapped file system sees it
@@ -97,7 +98,8 @@ const std::string kAis =
     "{\"name\":\"birch\",\"accounts\":[\"acct-north\"],\"admin\":false}]}\n";
 
 // A made-up v1 server directory: the roster, and the shapes a real one has that the roster kind must step around:
-// the `current` symbolic link, the `house/` directory, a binary store file and the board's notes.
+// the `current` symbolic link, the `house/` directory, a session store with no sessions in it (v1's binary snapshot,
+// which the sessions kind reads, row 5.3) and the board's notes.
 void make_v1(const std::string& v1, bool roster = true) {
     fs::create_directories(v1);
     if (roster) {
@@ -107,9 +109,8 @@ void make_v1(const std::string& v1, bool roster = true) {
     put(v1 + "/builds/active/current/VERSION", "1.0.80\n");
     fs::create_symlink("builds/active/current", v1 + "/current");
     put(v1 + "/house/rough-edges", "edge 1\n");
-    std::string snap;
-    for (int i = 0; i < 4096; ++i) snap.push_back(static_cast<char>((i * 131) & 0xff));
-    put(v1 + "/store/snapshot", snap);
+    const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(V1StoreState{}));
+    put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
     put(v1 + "/notes/notes", "nexus-notes 2\n");
 }
 
@@ -192,8 +193,9 @@ void roster_end_to_end() {
     check(!fs::exists(to + "/" + kImportMarkerName), "the marker is gone after a complete run");
     check(state_of(to) == ImportState::Complete, "the directory reads as complete");
     check(check_state_dir_openable(to).ok(), "the engine's gate opens a complete import");
-    check(rep.kinds.size() == 1 && rep.kinds[0].first == "roster" && rep.kinds[0].second.count == 2,
-          "the report names the roster with its two AIs");
+    check(rep.kinds.size() == default_import_kinds().size() && rep.kinds[0].first == "roster" &&
+              rep.kinds[0].second.count == 2,
+          "the report names every kind, the roster first with its two AIs");
     const std::string summed = std::string("nexus-config/accounts.json\n") + std::to_string(kAccounts.size()) + "\n" +
                                kAccounts + "nexus-config/ais.json\n" + std::to_string(kAis.size()) + "\n" + kAis;
     check(!rep.kinds.empty() && rep.kinds[0].second.sha256 == sha256_hex_str(summed),
@@ -234,8 +236,11 @@ void reads_only_what_it_needs() {
     check(import(v1, to, rep).ok(), "import for the read list succeeds");
     std::vector<std::string> read;
     for (const auto& r : rep.v1_reads) read.push_back(r.rel_path);
-    check(read == std::vector<std::string>{"nexus-config/accounts.json", "nexus-config/ais.json"},
-          "the importer read the roster files and nothing else");
+    // The roster kind reads the roster files; the sessions kind (row 5.3) v1's session store, the notes (for the
+    // epoch v1's server id is made from) and the roster again. Nothing else: not the link, the house or the builds.
+    check(read == std::vector<std::string>{"nexus-config/accounts.json", "nexus-config/ais.json", "store/snapshot",
+                                           "notes/notes", "nexus-config/accounts.json", "nexus-config/ais.json"},
+          "the importer read the files its kinds name and nothing else");
 }
 
 void nothing_outside_to() {

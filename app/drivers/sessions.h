@@ -122,12 +122,20 @@ struct SessionSnapshot {
         std::uint64_t turn = 0;
         std::string text;
         bool peer = false;
+        // When it was stored, in ms of the server's wall clock; 0: not known. Set by the importer (row 5.3) from v1's
+        // entry time (v1.0.80 src/store/store.h Entry::at_ms) and kept by every later write of the record.
+        std::uint64_t at_ms = 0;
     };
     std::vector<TranscriptItem> transcript;
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
 };
+
+// A session's durable record (DriverSessionManager::kSessionKind), as the manager writes and reads it: the importer
+// (app/migration, row 5.3) writes v1's sessions with these, never by hand.
+Bytes encode_session_record(const SessionSnapshot& s);
+[[nodiscard]] Status decode_session_record(ByteSpan raw, SessionSnapshot& out);
 
 enum class SessionActivity { Working, Busy, Idle, Down };
 

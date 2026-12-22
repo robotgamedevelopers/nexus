@@ -1,0 +1,127 @@
+// A made-up v1.0.80 server directory with sessions in it, for the import kinds' tests (row 5.3) and the engine's
+// open of what they import. Every name, account and text here is invented; nothing is anyone's real data.
+//
+//   the roster     alder (admin) and birch, both on the made-up account acct-north (claude)
+//   session 1      alder's, open: the person's prompt, the AI's answer, a tool line, a notice, birch's bus message
+//                  (id nx-2-<32 hex>), and the AI's reply; one prompt queued. Each entry has its own time.
+//   session 2      birch's, open: a prompt in the snapshot, and the AI's answer appended by a log record after it
+//   session 3      alder's, archived (/name "old-work"), from an earlier day
+//   notes          the epoch v1's server id is made from
+#pragma once
+
+#include "../v1_parsers.h"
+#include "../v1_types.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace nexus::app::migration::testing {
+
+inline constexpr std::uint64_t kT0 = 1'790'000'000'000ull;  // a made-up day in v1's life, in ms
+inline constexpr const char* kFixtureEpoch = "5eedc0ffee0a1b2c";
+inline constexpr const char* kBirchMessageId = "nx-2-0123456789abcdef0123456789abcdef";
+
+inline void fixture_put(const std::string& path, const std::string& bytes) {
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << bytes;
+}
+
+inline const std::string& fixture_accounts() {
+    static const std::string s =
+        "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\","
+        "\"billing\":\"subscription\"}]}\n";
+    return s;
+}
+
+inline const std::string& fixture_ais() {
+    static const std::string s =
+        "{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true},"
+        "{\"name\":\"birch\",\"accounts\":[\"acct-north\"],\"admin\":false}]}\n";
+    return s;
+}
+
+inline V1Entry fixture_entry(std::uint8_t kind, std::string text, std::uint64_t at_ms) {
+    V1Entry e;
+    e.kind = kind;
+    e.text = std::move(text);
+    e.at_ms = at_ms;
+    return e;
+}
+
+// The bus message birch sent alder, as v1's Hub::sendBus writes it: the entry v1 shows, and the prompt it gave alder.
+inline V1Entry fixture_bus_entry() {
+    V1Entry e = fixture_entry(5, "nexus/birch\nThe fence\n\nThe north fence needs paint.", kT0 + 4000);
+    e.bus_prompt = std::string("Nexus message from birch (id ") + kBirchMessageId +
+                   ")\nSent: 2026-09-21T13:46:44Z\n\nThe fence\n\nThe north fence needs paint.";
+    e.peer = true;
+    return e;
+}
+
+inline V1StoreState fixture_store() {
+    V1StoreState st;
+    st.next_session = 4;
+    V1Session& a = st.sessions[1];
+    a.id = 1;
+    a.info.ai_name = "alder";
+    a.info.harness = "claude";
+    a.info.account = "acct-north";
+    a.info.model = "model-a";
+    a.info.effort = "medium";
+    a.transcript.push_back(fixture_entry(0, "Plan the garden.", kT0 + 1000));
+    a.transcript.push_back(fixture_entry(1, "Beans by the wall.", kT0 + 2000));
+    a.transcript.push_back(fixture_entry(3, "Read garden.txt", kT0 + 2500));
+    a.transcript.push_back(fixture_entry(2, "Switched to acct-north", kT0 + 3000));
+    a.transcript.push_back(fixture_bus_entry());
+    a.transcript.push_back(fixture_entry(1, "I will paint it.", kT0 + 5000));
+    a.queue.push_back("And the gate?");
+    a.driver.next_turn = 3;
+
+    V1Session& b = st.sessions[2];
+    b.id = 2;
+    b.info.ai_name = "birch";
+    b.info.harness = "claude";
+    b.info.account = "acct-north";
+    b.transcript.push_back(fixture_entry(0, "Check the fence.", kT0 + 500));
+    b.driver.next_turn = 2;
+
+    V1Session& c = st.sessions[3];
+    c.id = 3;
+    c.info.ai_name = "alder";
+    c.info.harness = "codex";
+    c.info.account = "acct-north";
+    c.info.closed = true;
+    c.info.archived = true;
+    c.info.archived_ms = kT0 - 86'400'000ull;
+    c.info.name = "old-work";
+    c.transcript.push_back(fixture_entry(0, "Count the seeds.", kT0 - 90'000'000ull));
+    c.transcript.push_back(fixture_entry(1, "Forty.", 0));  // an entry from before v1 kept times
+    return st;
+}
+
+// The v1 directory: the roster, the store (a snapshot and one log record after it), the notes.
+inline void make_v1_with_sessions(const std::string& v1) {
+    fixture_put(v1 + "/nexus-config/accounts.json", fixture_accounts());
+    fixture_put(v1 + "/nexus-config/ais.json", fixture_ais());
+    const auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(fixture_store()));
+    fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+    V1Change append;
+    append.kind = V1Change::Kind::Append;
+    append.entry = fixture_entry(1, "The fence is sound.", kT0 + 6000);
+    const auto rec = encode_v1_log_record(2, encode_v1_record_payload(2, {append}));
+    fixture_put(v1 + "/store/log", std::string(rec.begin(), rec.end()));
+    V1NotesState notes;
+    notes.next_id = 1;
+    notes.epoch = kFixtureEpoch;
+    fixture_put(v1 + "/notes/notes", encode_v1_notes(notes));
+    // The shapes a real v1 directory has that no kind reads.
+    fixture_put(v1 + "/house/rough-edges", "edge 1\n");
+    std::error_code ec;
+    std::filesystem::create_directories(v1 + "/builds/active/current", ec);
+    std::filesystem::create_symlink("builds/active/current", v1 + "/current", ec);
+}
+
+}  // namespace nexus::app::migration::testing

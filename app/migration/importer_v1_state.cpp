@@ -1,0 +1,79 @@
+// Shared reading of v1 for the import kinds (importer_v1_state.h).
+#include "importer_v1_state.h"
+
+#include "v1_json.h"
+#include "v1_parsers.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace nexus::app::migration {
+
+namespace {
+
+std::vector<std::uint8_t> bytes_of(const std::string& s) {
+    return std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(s.data()),
+                                     reinterpret_cast<const std::uint8_t*>(s.data()) + s.size());
+}
+
+Status refused(std::string_view kind, const std::string& what, const Status& st) {
+    return Status::Refused("import: " + std::string(kind) + ": " + what + ": " + st.message, st.fix);
+}
+
+}  // namespace
+
+Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& out) {
+    out = V1StoreState{};
+    std::string snap, log;
+    bool has_snap = false, has_log = false;
+    if (const Status st = v1.read_file("store/snapshot", snap, has_snap); !st.ok()) return st;
+    if (const Status st = v1.read_file("store/log", log, has_log); !st.ok()) return st;
+    if (const Status st = parse_v1_store_bytes(bytes_of(snap), has_snap, bytes_of(log), has_log, out); !st.ok()) {
+        return refused(kind, "v1's session store", st);
+    }
+    return Status::Ok();
+}
+
+Status read_v1_notes(V1Source& v1, std::string_view kind, V1NotesState& out) {
+    out = V1NotesState{};
+    std::string text;
+    bool exists = false;
+    if (const Status st = v1.read_file("notes/notes", text, exists); !st.ok()) return st;
+    if (!exists) return Status::Ok();
+    if (const Status st = parse_v1_notes_text(text, out); !st.ok()) return refused(kind, "v1's notes/notes", st);
+    out.present = true;
+    return Status::Ok();
+}
+
+Status read_v1_roster(V1Source& v1, std::string_view kind, V1Registry& out, bool& present) {
+    out = V1Registry{};
+    present = false;
+    std::string accounts, ais;
+    bool has_accounts = false, has_ais = false;
+    if (const Status st = v1.read_file("nexus-config/accounts.json", accounts, has_accounts); !st.ok()) return st;
+    if (const Status st = v1.read_file("nexus-config/ais.json", ais, has_ais); !st.ok()) return st;
+    if (!has_accounts && !has_ais) return Status::Ok();
+    if (!has_accounts || !has_ais) {
+        return Status::Refused("import: " + std::string(kind) + ": v1 has one roster file without the other");
+    }
+    if (const Status st = parse_v1_accounts_json(accounts, out); !st.ok()) return refused(kind, "accounts.json", st);
+    if (const Status st = parse_v1_ais_json(ais, out); !st.ok()) return refused(kind, "ais.json", st);
+    present = true;
+    return Status::Ok();
+}
+
+std::string v1_server_id(std::string_view epoch) {
+    std::string hex = sha256_hex_str("nexus v1 server\n" + std::string(epoch)).substr(0, 32);
+    hex[12] = '8';
+    const char* digits = "0123456789abcdef";
+    const auto nibble = [&](char c) { return static_cast<unsigned>(c <= '9' ? c - '0' : c - 'a' + 10); };
+    hex[16] = digits[(nibble(hex[16]) & 0x3u) | 0x8u];
+    return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" + hex.substr(16, 4) + "-" +
+           hex.substr(20, 12);
+}
+
+std::string v2_instance(std::string_view v1_instance) {
+    return v1_instance.empty() ? std::string("local") : std::string(v1_instance);
+}
+
+}  // namespace nexus::app::migration

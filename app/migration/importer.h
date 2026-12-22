@@ -151,6 +151,12 @@ public:
 // without the other, or either unparsable: refused. Count: the AIs.
 std::unique_ptr<ImportKind> make_roster_kind();
 
+// Sessions (row 5.3): v1's session store (store/snapshot and store/log) into one driver session record each, with
+// its transcript and every entry's time, and the bus's registry of AIs and sessions (bus.meta) with v1's server id as
+// the predecessor; importer_sessions.cpp says what maps to what. No v1 store: count 0, nothing written. A store v1
+// could not read, or a session whose harness v2 has no driver for: refused. Count: the sessions.
+std::unique_ptr<ImportKind> make_sessions_kind();
+
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 

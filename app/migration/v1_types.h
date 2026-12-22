@@ -187,12 +187,15 @@ struct V1Entry {
     bool continues = false;
     bool peer = false;
     bool compaction = false;
+    // When v1 stored it, in ms of the server's wall clock (0: not known, as in every entry written before v1 kept it):
+    // v1.0.80 writes it as the last field of the tail of kinds 0 to 3 and 5 (src/store/store.cpp put_entry).
+    std::uint64_t at_ms = 0;
 
     bool operator==(const V1Entry& o) const {
         return kind == o.kind && text == o.text && closed == o.closed &&
                account_email_end == o.account_email_end && detail_start == o.detail_start &&
                bus_prompt == o.bus_prompt && answer == o.answer && continues == o.continues &&
-               peer == o.peer && compaction == o.compaction;
+               peer == o.peer && compaction == o.compaction && at_ms == o.at_ms;
     }
 };
 

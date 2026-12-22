@@ -98,6 +98,15 @@ add_test(NAME app_migration_importer_test COMMAND app_migration_importer_test
          WORKING_DIRECTORY ${run_dir}/app_migration_importer_test)
 set_tests_properties(app_migration_importer_test PROPERTIES LABELS unit TIMEOUT 60)
 
+# Row 5.3: the sessions kind, its records read back with v2's own readers.
+add_executable(app_migration_importer_sessions_test importer_sessions_test.cpp)
+target_link_libraries(app_migration_importer_sessions_test PRIVATE nexus_app_importer)
+target_compile_options(app_migration_importer_sessions_test PRIVATE ${app_migration_warnings})
+file(MAKE_DIRECTORY ${run_dir}/app_migration_importer_sessions_test)
+add_test(NAME app_migration_importer_sessions_test COMMAND app_migration_importer_sessions_test
+         WORKING_DIRECTORY ${run_dir}/app_migration_importer_sessions_test)
+set_tests_properties(app_migration_importer_sessions_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_migration_importer_walk importer_walk.cpp)
 target_link_libraries(app_migration_importer_walk PRIVATE nexus_app_importer)
 target_compile_options(app_migration_importer_walk PRIVATE ${app_migration_warnings})
@@ -112,7 +121,10 @@ set(importer_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../importer_kinds.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_roster.cpp)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_roster.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v1_state.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_v1_state.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../importer_sessions.cpp)
 string(REPLACE ";" "|" importer_sources_arg "${importer_sources}")
 add_test(NAME app_migration_importer_no_units
          COMMAND ${CMAKE_COMMAND} "-DSOURCES=${importer_sources_arg}" -P ${CMAKE_CURRENT_SOURCE_DIR}/importer_no_units.cmake)
