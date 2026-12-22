@@ -9,6 +9,8 @@
 (* output secret redaction (A3, including R241 vault set prompt), and 100% *)
 (* immutable call auditing (A6). A legacy nexus_session_open call is an    *)
 (* audited unknown-tool call and never steals focus (NoFocusSteal).        *)
+(* nexus_fleet secrets uses the secrets.exec non-child admin gate.         *)
+(* boundChild is the accepted connection (SwitchSession), never JSON.      *)
 (*                                                                         *)
 (* Mode "broker" is the code. The 7 reversed witnesses (witnesses/):       *)
 (*   "spoofcaller"      trusts JSON caller identity over server endpoint   *)
@@ -101,6 +103,7 @@ CallWithJsonCaller(jsonAi) ==
                  nonAdminExecRan, unflooredGhWriteRan, wrongKeyLoaded,
                  classicalUsed, rawSecretLeaked, focusStolen>>
 
+\* nexus_secrets exec and nexus_fleet secrets (same non-child admin gate).
 SecretsExecCall(isExec) ==
     /\ usedCalls < MaxCalls
     /\ usedCalls' = usedCalls + 1

@@ -1238,12 +1238,18 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     if (tool_name == "nexus_registry") {
         return handle_nova_config(caller, tool_name, args, policy, dir, runner, inherited_env);
     }
-    static const std::set<std::string_view> allowed = {
+    static const std::set<std::string_view> allowed_common = {
         "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
         "query", "text", "waitSeconds", "timeoutSeconds",
     };
+    static const std::set<std::string_view> allowed_fleet = {
+        "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
+        "query", "text", "waitSeconds", "timeoutSeconds", "secrets",
+    };
+    const std::set<std::string_view>& allowed = tool_name == "nexus_fleet" ? allowed_fleet : allowed_common;
     static const std::set<std::string_view> spoof = {
-        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
+        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin",
+        "session_id", "is_child",
     };
     std::string why;
     if (!check_unknown_keys(args, allowed, spoof, why)) {
@@ -1445,6 +1451,15 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     CommandSpec spec; spec.program = bin_dir + "/" + bin_name;
     spec.argv.push_back(spec.program); spec.argv.insert(spec.argv.end(), cli_argv.begin(), cli_argv.end());
     spec.env = clean_nova_bridge_env(inherited_env, caller);
+
+    // #2255 (read_handed_secrets) has not landed. A named secrets list must not run without them.
+    if (tool_name == "nexus_fleet") {
+        const JsonValue* secrets = args.find("secrets");
+        const bool hands_secrets = secrets != nullptr && !(secrets->is_array() && secrets->array_val.empty());
+        if (hands_secrets) {
+            return make_refusal(action, bin_name, dec.capability, dec.domain, dec.key_names, "not in v2 yet");
+        }
+    }
 
     const CommandOutput out = runner.run(spec, timeout_s, {});
     if (!out.spawn_error.empty()) {

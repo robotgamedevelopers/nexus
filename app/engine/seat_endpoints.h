@@ -57,6 +57,8 @@ public:
     // Descriptors: the server raises its soft open-file limit to the hard one at start, keeps this many free (a
     // connection that would take one of them is closed at once), and after accept fails for want of descriptors
     // stops polling that listener for kAcceptPauseMs of loop time instead of spinning on it.
+    // Seat accept ids live at and above this. An id in this range with no accept record is a child.
+    static constexpr std::uint64_t kSeatConnIdBase = 1ULL << 48;
     static constexpr std::uint64_t kFdReserve = 64u;
     static constexpr std::uint64_t kAcceptPauseMs = 100u;
     // Fairness within one pass of the loop (the rest are served on the next), not a limit.

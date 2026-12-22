@@ -278,7 +278,9 @@ public:
     [[nodiscard]] std::shared_ptr<AsyncJobCoordinator> shared_async_jobs() const;
     AsyncJobCoordinator& async_jobs() noexcept { return *async_jobs_; }
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
-    AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
+    // child is the acceptor's flag. A seat endpoint passes its own is_child.
+    // Never taken from RPC JSON.
+    AsyncConnectionTag open_async_connection(std::uint64_t connection_id, bool child = false);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
     void on_async_connection_closed(std::uint64_t connection_id);
     void stop_ai_async_jobs(std::string_view ai_name);
@@ -370,6 +372,7 @@ private:
                                                std::string_view bound_session_id = "0",
                                                bool bound_is_child = false,
                                                bool mcp_only = false);
+    [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
 
     mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
@@ -446,6 +449,9 @@ private:
     std::string roster_admin_;
     std::map<std::string, DriverSeatIdentity> driver_credentials_;
     mutable std::mutex driver_cred_mu_;
+    // connection_id -> child accept. Set when the socket is accepted, cleared when it closes.
+    std::map<std::uint64_t, bool> async_conn_child_;
+    mutable std::mutex async_conn_child_mu_;
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
