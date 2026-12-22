@@ -87,7 +87,7 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                     CHECK(res.find("\"vault/emma/glenn\"") != std::string::npos);
                 }
             } else if (kind == 1u) {
-                // R242 nexus_session_open: short lowercase normalization, no focus steal, no auto-close, child denied
+                // nexus_session_open is not a tool: child, spoof, overlong, and ordinary calls are all refused.
                 const bool is_child = (rng.below(3u) == 0u);
                 const bool spoof_steal = (rng.below(4u) == 0u);
                 const bool overlong = (rng.below(5u) == 0u);
@@ -95,18 +95,12 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                 std::string call_args =
                     "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"account\":\"glenn\",\"session_id\":\"s1\",\"is_child\":" +
                     std::string(is_child ? "true" : "false") +
-                    "},{\"name\":\"" + raw_name + "\",\"brief\":\"Run DST leg\"" +
+                    "},\"nexus_session_open\",{\"name\":\"" + raw_name + "\",\"brief\":\"Run DST leg\"" +
                     (spoof_steal ? ",\"focus_steal\":true" : "") + "}]";
                 CHECK(bridge.call_into(
-                    "tools/mcp_contracts.star", "decide_session_open", call_args, res, err));
-                if (is_child || spoof_steal || overlong) {
-                    CHECK(res.find("\"ok\":false") != std::string::npos);
-                } else {
-                    CHECK(res.find("\"ok\":true") != std::string::npos);
-                    CHECK(res.find("\"focus_steal\":false") != std::string::npos);
-                    CHECK(res.find("\"auto_close_on_turn_end\":false") != std::string::npos);
-                    CHECK(res.find("carbon worker ") != std::string::npos);
-                }
+                    "tools/mcp_contracts.star", "validate_mcp_tool_call", call_args, res, err));
+                CHECK(res.find("\"ok\":false") != std::string::npos);
+                CHECK(res.find("unknown tool") != std::string::npos);
             } else if (kind == 2u) {
                 // Caller spoof field fuzzing across MCP tools
                 static constexpr const char* kSpoofFields[] = {
@@ -259,11 +253,11 @@ uint64_t run_hostile_starlark_and_concurrency(const GameHostBridge& bridge) {
                 if ((k & 1u) == 0u) {
                     if (!bridge.call_into(
                             "tools/mcp_contracts.star",
-                            "decide_session_open",
-                            "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"session_id\":\"s1\"},{\"name\":\"  Worker \",\"brief\":\"go\"}]",
+                            "validate_mcp_tool_call",
+                            "[{\"ai\":\"emma\",\"owner\":\"glenn\",\"session_id\":\"s1\"},\"nexus_session_open\",{\"name\":\"  Worker \",\"brief\":\"go\"}]",
                             local_res,
                             local_err) ||
-                        local_res.find("\"focus_steal\":false") == std::string::npos) {
+                        local_res.find("unknown tool") == std::string::npos) {
                         bad.store(true);
                         return;
                     }

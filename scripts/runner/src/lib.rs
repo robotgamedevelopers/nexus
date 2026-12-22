@@ -480,6 +480,8 @@ fn cmd_trace(
                 records.push(fmt_rec("secrets_set", &cur_owner, &cur_dom, cur_want_mas, entry_exists, cur_entry_diff, cur_conflict));
             }
             5 => {
+                // nexus_session_open is not a tool. The trace still emits op "session_open":
+                // GamePolicyBusTrace maps that op onto SessionOpen, which keeps focus in Mode=game.
                 let is_child = rng.below(2) == 1;
                 let spoof_steal = rng.below(2) == 1;
                 let caller = serde_json::json!({
@@ -494,13 +496,15 @@ fn cmd_trace(
                 if spoof_steal {
                     args["focus_steal"] = serde_json::json!(true);
                 }
-                let res = call_json(mcp, "decide_session_open", &[caller, args])?;
-                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                ensure!(!((is_child || spoof_steal) && ok));
-                if ok {
-                    ensure!(res.get("focus_steal").and_then(|v| v.as_bool()) == Some(false));
-                    ensure!(res.get("auto_close_on_turn_end").and_then(|v| v.as_bool()) == Some(false));
-                }
+                let res = call_json(
+                    mcp,
+                    "validate_mcp_tool_call",
+                    &[caller, serde_json::json!("nexus_session_open"), args],
+                )?;
+                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                let reason = res.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                ensure!(!ok);
+                ensure!(reason.contains("unknown tool"));
                 records.push(fmt_rec("session_open", &cur_owner, &cur_dom, cur_want_mas, entry_exists, cur_entry_diff, cur_conflict));
             }
             _ => {
