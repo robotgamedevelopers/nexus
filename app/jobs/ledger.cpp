@@ -122,6 +122,7 @@ Status OwnedLedger::load() { return store_->load(next_id_, entries_); }
 
 Status OwnedLedger::declare(const std::string& owner, const std::string& what, const std::string& until_spec,
                             const std::string& how_to_stop, OwnedEntry& out, const std::string& origin) {
+    if (!refuse_writes_for_test_.empty()) return Status{Code::busy, 0, refuse_writes_for_test_};
     if (owner.empty() || what.empty() || what.size() > kMaxOwnedWhatBytes || !single_line(what)) {
         return Status{Code::invalid, 0, "nexus_own declare: invalid what (1 line, 1..200 bytes)"};
     }
@@ -153,6 +154,7 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
 }
 
 Status OwnedLedger::release(const std::string& owner, const std::string& id) {
+    if (!refuse_writes_for_test_.empty()) return Status{Code::busy, 0, refuse_writes_for_test_};
     for (auto it = entries_.begin(); it != entries_.end(); ++it) {
         if (it->owner == owner && it->id == id) {
             Status ss = store_->remove(owner, id);

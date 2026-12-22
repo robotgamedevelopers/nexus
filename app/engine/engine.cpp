@@ -223,6 +223,26 @@ constexpr std::string_view kSprintClaimWhat = "sprint card ";
 constexpr std::string_view kSprintClaimHowToStop = "sprint release";
 constexpr std::string_view kSprintClaimOrigin = "sprint-claim";
 
+// The answer to an act a script asked for: a bus send, a reservation claim or its release. A caller that asked for
+// the answer as a value ("as_value": true, the try builtins) gets {"ok":...,"why":...} either way and goes on;
+// otherwise a refusal of the act is an error. Only the act's own refusal (the bus refuses the send, the ledger
+// refuses the entry) is ever a value: a missing caller, a seat that is not the caller, a missing grant and a
+// capability the host's policy switched off are always errors.
+bool act_answer(bool as_value, bool done, const std::string& why, std::string& out_json) {
+    if (as_value) {
+        out_json = std::string("{\"ok\":") + (done ? "true" : "false") +
+                   ",\"why\":" + nexus::starlark::detail::json_escape(done ? std::string() : why) + "}";
+        return true;
+    }
+    out_json = done ? "true" : why;
+    return done;
+}
+
+bool wants_value(const nexus::starlark::detail::JsonObject& obj) {
+    const auto it = obj.find("as_value");
+    return it != obj.end() && jv_bool(it->second).value_or(false);
+}
+
 // Releases every sprint claim entry the seat holds in the owned ledger. Empty when all went; otherwise the
 // ledger's own words for the first it refused.
 std::string release_sprint_claims(jobs::OwnedLedger& ledger, const std::string& seat) {
@@ -3946,13 +3966,9 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         req.subject = kind;
         req.body = body;
         const auto rcpt = bus_->send(req);
-        if (!rcpt.status.ok) {
-            // The bus refused it: the script is told so, by the bus's own code and words, never "sent".
-            out_json = "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message;
-            return false;
-        }
-        out_json = "true";
-        return true;
+        // A refused send is told by the bus's own code and words, never "sent".
+        return act_answer(wants_value(obj), rcpt.status.ok,
+                          "bus send refused: " + rcpt.status.code + ": " + rcpt.status.message, out_json);
     }
 
     if (cap == "bus_who") {
@@ -3994,8 +4010,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         // One claim per seat, as active_reserves_ keeps it: the seat's earlier claim leaves its ledger first,
         // and the new one is declared before it is reported. A ledger that refuses is the answer.
         if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
-            out_json = "reservation claim failed: " + why;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation claim failed: " + why, out_json);
         }
         active_reserves_.erase(payload_seat);
         jobs::OwnedEntry oe;
@@ -4003,12 +4018,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                                                      std::string(kSprintClaimHowToStop), oe,
                                                      std::string(kSprintClaimOrigin));
             !ds.ok()) {
-            out_json = "reservation claim failed: " + ds.what;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation claim failed: " + ds.what, out_json);
         }
         active_reserves_[payload_seat] = card;
-        out_json = "true";
-        return true;
+        return act_answer(wants_value(obj), true, {}, out_json);
     }
 
     if (cap == "jobs_reserve_release") {
@@ -4029,12 +4042,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         std::lock_guard<std::mutex> g(game_mu_);
         // The claim's ledger entry goes with it; one the ledger will not release is reported, not hidden.
         if (const std::string why = release_sprint_claims(*owned_ledger_, payload_seat); !why.empty()) {
-            out_json = "reservation release failed: " + why;
-            return false;
+            return act_answer(wants_value(obj), false, "reservation release failed: " + why, out_json);
         }
         active_reserves_.erase(payload_seat);
-        out_json = "true";
-        return true;
+        return act_answer(wants_value(obj), true, {}, out_json);
     }
 
     if (cap == "jobs_active_reserves") {

@@ -495,6 +495,12 @@ fn nexus_builtins(builder: &mut GlobalsBuilder) {
         Ok(alloc_json(eval.heap(), &json!({"ok": true, "why": ""})))
     }
 
+    // jobs_reserve_release's answer as {"ok", "why"} for a caller that goes on after a refusal (run_tick).
+    fn jobs_try_reserve_release<'v>(seat: &str, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        host_of(eval)?.lock_inner().jobs.reserves.remove(seat);
+        Ok(alloc_json(eval.heap(), &json!({"ok": true, "why": ""})))
+    }
+
     fn jobs_reserve_release(seat: &str, eval: &mut Evaluator<'_, '_, '_>) -> anyhow::Result<bool> {
         host_of(eval)?.lock_inner().jobs.reserves.remove(seat);
         Ok(true)

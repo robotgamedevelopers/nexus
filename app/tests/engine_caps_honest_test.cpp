@@ -76,14 +76,10 @@ std::size_t sprint_claims(engine::UnifiedServerEngine& eng, const std::string& s
     return n;
 }
 
-// The seat a sprint consumer was dealt to, or "".
-std::string sprint_consumer_seat(engine::UnifiedServerEngine& eng, const std::string& consumer) {
-    const auto rec = eng.store().get("sprint", "sprint/consumer/" + consumer);
-    if (!rec.has_value()) return "";
-    const std::string v(rec->value.begin(), rec->value.end());
-    const auto at = v.find("\"seat\":\"");
-    if (at == std::string::npos) return "";
-    return v.substr(at + 8, v.find('"', at + 8) - (at + 8));
+// A sprint store record's JSON, or "".
+std::string sprint_record(engine::UnifiedServerEngine& eng, const std::string& key) {
+    const auto rec = eng.store().get("sprint", key);
+    return rec.has_value() ? std::string(rec->value.begin(), rec->value.end()) : std::string();
 }
 
 std::size_t messages_with_subject(engine::UnifiedServerEngine& eng, const std::string& subject) {
@@ -311,9 +307,10 @@ void check_sprint_cas(engine::UnifiedServerEngine& eng) {
     CHECK(got == R"({"exists":false,"version":0,"value":null})");
 }
 
-// run_tick (scripts/sprint/run.star) meets a refused claim and a refused DEAL after deal_card has committed. Each is
-// recorded in the summary and that deal is skipped; the tick finishes. Before, the refusal stopped the tick, so no
-// later deal or stream completion ran, every tick, for as long as the cause stayed.
+// run_tick (scripts/sprint/run.star) after the host refuses an act. Every refusal here is the host's own: the bus is
+// read-only (it refuses every send while bus_who still reads it live) or the ledger refuses its writes. Each is
+// recorded, a refused deal is taken back at once, and the tick finishes; a refused STREAM DONE is sent next tick.
+// A capability switched off in the host's policy is configuration, not an act, and stops the tick as an error.
 void check_run_tick_goes_on_after_refusals(const std::string& dir, FixedClock& clock) {
     engine::UnifiedServerEngine eng(engine_config(dir, clock));
     const auto opened = eng.open();
@@ -322,11 +319,22 @@ void check_run_tick_goes_on_after_refusals(const std::string& dir, FixedClock& c
     if (!opened.ok()) return;
     CHECK(eng.grant_capability("rowan", "sprint.coordinate").ok());
     const std::string kVerbs = "scripts/sprint/mcp_verbs.star";
+    const std::string kRun = "scripts/sprint/run.star";
     const std::string kSha(40, 'a');
     const auto ok = [](const std::string& r) {
         const bool good = r.rfind("{\"ok\":true,\"result\":{", 0) == 0 && r.find("\"ok\":false") == std::string::npos;
         if (!good) std::fprintf(stderr, "verb: %s\n", r.c_str());
         return good;
+    };
+    const auto tick = [&](const std::string& now_ms) {
+        const std::string r = rpc_starlark(eng, "rowan", kRun, "run_tick", "[" + now_ms + "]");
+        std::fprintf(stderr, "run_tick(%s): %s\n", now_ms.c_str(), r.c_str());
+        return r;
+    };
+    const auto count = [](const std::string& hay, const std::string& needle) {
+        std::size_t n = 0;
+        for (auto at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + 1)) ++n;
+        return n;
     };
     CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
                           R"(["identity",{"name":"Coordinator","email":"coordinator@example.com","reason":"init"}])")));
@@ -341,40 +349,113 @@ void check_run_tick_goes_on_after_refusals(const std::string& dir, FixedClock& c
     CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
                           R"(["add",{"stream":"s1","card":"c2","paths":["docs/"],"done_when":["ctest"]}])")));
 
-    // stella has left the bus while her sprint row is still online, so her DEAL is refused.
-    CHECK(eng.bus().remove_ai("stella").ok);
+    // 1. A refused DEAL is undone at once. The bus refuses every send; both cards are dealt, claimed, refused, and
+    //    taken back: each consumer returned, each card queued again, each hand empty, each claim released.
+    CHECK(eng.bus().set_read_only(true).ok);
+    const std::string t1 = tick("1000");
+    CHECK(t1.rfind("{\"ok\":true", 0) == 0);
+    CHECK(count(t1, "\"step\":\"deal\"") == 2u);
+    CHECK(t1.find("bus send refused: read_only") != std::string::npos);
+    CHECK(t1.find("\"dealt_work\":[]") != std::string::npos);
+    CHECK(t1.find("\"step\":\"return\"") == std::string::npos);
+    CHECK(sprint_record(eng, "sprint/card/c1").find("\"state\":\"queued\"") != std::string::npos);
+    CHECK(sprint_record(eng, "sprint/card/c2").find("\"state\":\"queued\"") != std::string::npos);
+    CHECK(sprint_record(eng, "sprint/row/emma").find("\"hand\":[]") != std::string::npos);
+    CHECK(sprint_record(eng, "sprint/row/stella").find("\"hand\":[]") != std::string::npos);
+    CHECK(sprint_record(eng, "sprint/consumer/c1.w1").find("\"state\":\"returned\"") != std::string::npos);
+    CHECK(sprint_claims(eng, "emma") == 0u);
+    CHECK(sprint_claims(eng, "stella") == 0u);
+    CHECK(messages_with_subject(eng, "DEAL") == 0u);
 
-    // First tick: c1 goes to emma (least loaded, then by name) and is dealt; c2 goes to stella, whose DEAL the bus
-    // refuses. The tick finishes and names the refusal.
-    const std::string tick = rpc_starlark(eng, "rowan", "scripts/sprint/run.star", "run_tick", "[1000]");
-    if (tick.rfind("{\"ok\":true", 0) != 0) std::fprintf(stderr, "run_tick: %s\n", tick.c_str());
-    CHECK(tick.rfind("{\"ok\":true", 0) == 0);
-    CHECK(tick.find("\"step\":\"deal\"") != std::string::npos);
-    CHECK(tick.find("bus send refused: ") != std::string::npos);
-    CHECK(tick.find("\"seat\":\"stella\"") != std::string::npos);
-    CHECK(messages_with_subject(eng, "DEAL") == 1u);
+    // 2. The bus takes sends again: the next tick deals both cards and sends both DEALs.
+    CHECK(eng.bus().set_read_only(false).ok);
+    const std::string t2 = tick("2000");
+    CHECK(t2.rfind("{\"ok\":true", 0) == 0);
+    CHECK(t2.find("\"refused\":[]") != std::string::npos);
+    CHECK(messages_with_subject(eng, "DEAL") == 2u);
     CHECK(sprint_claims(eng, "emma") == 1u);
     CHECK(sprint_claims(eng, "stella") == 1u);
 
-    // Second tick, after emma gives c1 back so she can be dealt again, with her claim refused by the host (the
-    // reserve capability switched off in the host's policy): recorded as a claim refusal, nothing sent, and the
-    // tick still finishes.
-    CHECK(sprint_consumer_seat(eng, "c1.w1") == "emma");
-    CHECK(ok(rpc_starlark(eng, "emma", kVerbs, "dispatch", R"(["take",{"consumer":"c1.w1","gen":1}])")));
-    CHECK(ok(rpc_starlark(eng, "emma", kVerbs, "dispatch",
-                          R"(["release",{"consumer":"c1.w1","gen":1,"reason":"yield"}])")));
+    // 3. The leases run out while the ledger refuses its writes: each reclaim's release is refused and recorded,
+    //    the consumers are still reclaimed, the re-deals' claims are refused and undone, and the tick finishes.
+    eng.owned_ledger().refuse_writes_for_test("ledger write refused (test)");
+    const std::string t3 = tick("1000000000000");
+    eng.owned_ledger().refuse_writes_for_test("");
+    CHECK(t3.rfind("{\"ok\":true", 0) == 0);
+    CHECK(count(t3, "\"step\":\"release\"") == 2u);
+    CHECK(t3.find("reservation release failed: ledger write refused (test)") != std::string::npos);
+    CHECK(t3.find("\"reclaimed\":[]") == std::string::npos);
+    CHECK(count(t3, "\"step\":\"claim\"") == 2u);
+    CHECK(t3.find("reservation claim failed: ledger write refused (test)") != std::string::npos);
+    CHECK(t3.find("\"dealt_work\":[]") != std::string::npos);
+    CHECK(sprint_record(eng, "sprint/card/c1").find("\"state\":\"queued\"") != std::string::npos);
+    CHECK(messages_with_subject(eng, "DEAL") == 2u);
+
+    // 4. A capability the host's policy switched off is configuration, not an act: the tick stops with the error.
     auto policy = eng.starlark_caps().policy();
     policy.job_request = false;
     eng.starlark_caps().set_policy(policy);
-    const std::string tick2 = rpc_starlark(eng, "rowan", "scripts/sprint/run.star", "run_tick", "[2000]");
+    const std::string t4 = tick("1000000001000");
     policy.job_request = true;
     eng.starlark_caps().set_policy(policy);
-    if (tick2.rfind("{\"ok\":true", 0) != 0) std::fprintf(stderr, "run_tick 2: %s\n", tick2.c_str());
-    CHECK(tick2.rfind("{\"ok\":true", 0) == 0);
-    CHECK(tick2.find("\"step\":\"claim\"") != std::string::npos);
-    CHECK(tick2.find("jobs_reserve_claim") != std::string::npos);
-    CHECK(tick2.find("\"dealt_work\":[]") != std::string::npos);
-    CHECK(messages_with_subject(eng, "DEAL") == 1u);
+    CHECK(t4.rfind("{\"ok\":true", 0) != 0);
+    CHECK(t4.find("is disabled") != std::string::npos);
+
+    // 5. A refused STREAM DONE is not lost. s2 has no cards, so it is done at once; the bus refuses the notice and
+    //    the stream stays not done; the next tick sends it and only then marks the stream done.
+    CHECK(ok(rpc_starlark(eng, "rowan", kVerbs, "dispatch",
+                          "[\"stream add\",{\"stream\":\"s2\",\"repo\":\"example-org/example\",\"base_sha\":\"" +
+                              kSha + "\"}]")));
+    CHECK(eng.bus().set_read_only(true).ok);
+    const std::string t5 = tick("1000000002000");
+    CHECK(eng.bus().set_read_only(false).ok);
+    CHECK(t5.rfind("{\"ok\":true", 0) == 0);
+    CHECK(t5.find("\"step\":\"stream_done\"") != std::string::npos);
+    CHECK(t5.find("\"streams_done\":[]") != std::string::npos);
+    CHECK(sprint_record(eng, "sprint/stream/s2").find("\"done_emitted\":false") != std::string::npos);
+    CHECK(messages_with_subject(eng, "STREAM DONE") == 0u);
+    const std::string t6 = tick("1000000003000");
+    CHECK(t6.rfind("{\"ok\":true", 0) == 0);
+    CHECK(t6.find(R"({"stream":"s2","outcome":"STREAM DONE"})") != std::string::npos);
+    CHECK(sprint_record(eng, "sprint/stream/s2").find("\"done_emitted\":true") != std::string::npos);
+    CHECK(messages_with_subject(eng, "STREAM DONE") == 1u);
+    // Sent once: a later tick does not send it again.
+    const std::string t7 = tick("1000000004000");
+    CHECK(t7.rfind("{\"ok\":true", 0) == 0);
+    CHECK(messages_with_subject(eng, "STREAM DONE") == 1u);
+}
+
+// The try forms raise for everything but the act's own refusal: a seat that is not the caller and a missing caller
+// are errors even when the answer is asked for as a value; the act's refusal is a value only when asked for.
+void check_act_answers(engine::UnifiedServerEngine& eng) {
+    std::string out;
+    CHECK(!call(eng, "emma", false, "jobs_reserve_claim", R"({"seat":"stella","card_id":"c1","as_value":true})", out));
+    CHECK(out.rfind("REFUSED: forbidden", 0) == 0);
+    CHECK(!call(eng, "", false, "bus_send", R"({"to_seat":"rowan","kind":"DEAL","body":{},"as_value":true})", out));
+    CHECK(out == "bus send refused: no bound caller");
+    CHECK(call(eng, "emma", false, "bus_send", R"({"to_seat":"nobody","kind":"DEAL","body":{},"as_value":true})", out));
+    CHECK(out.rfind(R"({"ok":false,"why":"bus send refused: )", 0) == 0);
+    CHECK(call(eng, "emma", false, "bus_send", R"({"to_seat":"rowan","kind":"NOTE","body":{},"as_value":true})", out));
+    CHECK(out == R"({"ok":true,"why":""})");
+    const std::string long_card(200, 'x');
+    CHECK(call(eng, "emma", false, "jobs_reserve_claim",
+               R"({"seat":"emma","card_id":")" + long_card + R"(","as_value":true})", out));
+    CHECK(out.rfind(R"({"ok":false,"why":"reservation claim failed: )", 0) == 0);
+    eng.owned_ledger().refuse_writes_for_test("ledger write refused (test)");
+    const bool released = call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma"})", out);
+    eng.owned_ledger().refuse_writes_for_test("");
+    // Nothing to release, so nothing was written and nothing refused.
+    CHECK(released);
+    CHECK(call(eng, "emma", false, "jobs_reserve_claim", R"({"seat":"emma","card_id":"c9"})", out));
+    eng.owned_ledger().refuse_writes_for_test("ledger write refused (test)");
+    CHECK(!call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma"})", out));
+    CHECK(out == "reservation release failed: ledger write refused (test)");
+    CHECK(call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma","as_value":true})", out));
+    CHECK(out == R"({"ok":false,"why":"reservation release failed: ledger write refused (test)"})");
+    eng.owned_ledger().refuse_writes_for_test("");
+    CHECK(call(eng, "emma", false, "jobs_reserve_release", R"({"seat":"emma","as_value":true})", out));
+    CHECK(out == R"({"ok":true,"why":""})");
+    CHECK(sprint_claims(eng, "emma") == 0u);
 }
 
 }  // namespace
@@ -403,6 +484,7 @@ int main() {
             check_reserve_claim(eng);
             check_dry_run_commit(eng);
             check_sprint_cas(eng);
+            check_act_answers(eng);
         }
     }
     check_claim_origin_survives_restart(dir + "/restart", clock);

@@ -549,8 +549,12 @@ public:
                                 const std::string& command_preview, OwnedEntry& out);
     Status note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id);
     std::string format_summary_section(const std::string& owner) const;
+    // Tests only: every declare and release is refused with these words (empty: none is), as a ledger whose
+    // store refuses the write would refuse it. No production caller sets it.
+    void refuse_writes_for_test(std::string why) { refuse_writes_for_test_ = std::move(why); }
 
 private:
+    std::string refuse_writes_for_test_;
     Clock& clock_;
     AuditLog& audit_;
     MemoryOwnedStore fallback_store_;
