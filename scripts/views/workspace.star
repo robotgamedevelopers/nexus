@@ -62,7 +62,7 @@ _SLASH_COMMANDS = {
 _PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
 _PURCHASE_NOTICE = "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."
 
-_RESTART_USAGE = "Use /restart on its own to restart this AI's driver, or /restart window to restart this window."
+_RESTART_USAGE = "Use /restart on its own to restart this AI's driver."
 
 def route_slash_command(text):
     # Permit ordinary surrounding whitespace and normalize argument separators.

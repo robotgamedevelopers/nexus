@@ -1,16 +1,17 @@
 // /restart: the person's /stop path itself (blank_slate, the call /stop makes), then a fresh driver.
 // Glenn: never refused, never waits for an open turn, asks no confirmation. Mid-turn it stops the work and ends
-// the driver with its children. Peer mail to a stopped AI stays held (origin/main 66e16fe09, kStopHoldsPeerMail).
-// An admin restart leaves a stop the person already made (origin/main 5428802e3, Drivers::adminRestart).
+// the driver with its children. A person's restart then ends that stop (end_stop_by_person), so the AI is ready
+// and waiting mail from other AIs goes to the fresh driver. person == false is not a production verb: nothing in
+// v2 calls it, and it leaves a stop in place.
 //
 // For every session of the AI (never another AI's):
 //   1. blank_slate, so whatever /stop clears a restart clears too and the two cannot drift;
 //   2. the old driver ends now, with its child agents, even when a turn is open. That turn is cut in the session
 //      with the restart named. Never shown as a crash and owed no RETURNED: the person asked for it;
 //   3. a fresh driver starts on the same vendor session (the context is the one thing kept). The person's restart
-//      lifts a sign-in hold; another's keeps it. The AI is told at its next prompt what of its old driver's
-//      background work ended, and nothing else.
-// Nothing in it refuses or asks. The answer says what it did; a failed start is said there.
+//      lifts a sign-in hold; another's keeps it. When the start succeeds, the person's restart ends the stop.
+//      The AI is told at its next prompt what of its old driver's background work ended, and nothing else.
+// Nothing in it refuses or asks. The answer says what it did; a failed start is said there, and the stop stays.
 #include "sessions.h"
 
 #include <ctime>
@@ -18,8 +19,6 @@
 namespace nexus::app::drivers {
 
 namespace {
-
-constexpr std::uint64_t kRestartStopDeadlineMs = 10'000;  // v1 main src/server/supervisor.h Timing::stop
 
 std::string utc_of(std::uint64_t now_ms) {
     const std::time_t secs = static_cast<std::time_t>(now_ms / 1000);
@@ -34,13 +33,6 @@ std::string utc_of(std::uint64_t now_ms) {
     return std::string(buf, n);
 }
 
-// How a driver ended, as nexus words it.
-std::string exit_how(const ProcessExit& ex) {
-    if (ex.signal) return "was ended by signal " + std::to_string(*ex.signal);
-    if (ex.status) return "exited with status " + std::to_string(*ex.status);
-    return "closed its output";
-}
-
 } // namespace
 
 Status DriverSessionManager::restart_driver(const std::string& session_id, bool person, std::uint64_t now_ms,
@@ -53,7 +45,7 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
     const std::string name = me->second.snap.config.ai_name;
 
     // Every session of the AI (v1 liveSessionsOf). A turn that is open is stopped and the driver ends now:
-    // /restart does not wait for that turn, for its done, or for the stop's deadline.
+    // /restart does not wait for that turn or for its done.
     std::vector<std::string> sids;
     bool saw_open_turn = false;
     bool alive = false;
@@ -90,8 +82,12 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
         } else {
             restart_end_and_start(rt, sid, now, cut, &why);
         }
+        // The fresh driver is up. End the stop blank_slate just set, so waiting peer mail is given to it.
+        // person == false is not a production verb and leaves the stop in place.
+        if (why.empty() && person) {
+            if (Status es = end_stop_by_person(sid, now); !es.is_ok()) why = es.message();
+        }
         if (!why.empty()) failed.push_back((sids.size() > 1 ? "in session " + sid + ", " : std::string()) + why);
-        // An admin restart does not lift a stop the person already made (origin/main Drivers::adminRestart).
         if (!person && already_stopped) stayed_stopped = true;
     }
 
@@ -104,11 +100,13 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
     } else if (saw_open_turn) {
         line += ": the work that ran is stopped and its driver ends with its child agents, then it starts again";
         line += " on the drivers file and its launcher's files as they are now, resuming this conversation.";
-        line += " As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.";
     } else {
         line += alive ? ": it ends now and starts again" : ": it starts now";
         line += " on the drivers file and its launcher's files as they are now, resuming this conversation.";
-        line += " As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.";
+    }
+    if (failed.empty()) {
+        line += " As /stop does, this clears queued person prompts and self-wakes.";
+        line += person ? " It is ready for your next prompt." : " Peer mail stays held.";
     }
     if (stayed_stopped) {
         line += " The person had stopped " + name + ", so it stays stopped until the person prompts it.";
@@ -117,34 +115,8 @@ Status DriverSessionManager::restart_driver(const std::string& session_id, bool 
     return Status::ok();
 }
 
-Status DriverSessionManager::restart_step(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
-                                          const ProcessExit& ex, bool eof) {
-    if (!rt.restart_since_ms) rt.restart_since_ms = now_ms;
-    std::string cut;
-    if (ex.exited || eof) {
-        if (rt.snap.open_turn != 0) cut = "This turn was ended by the restart: its driver " + exit_how(ex) + " before the turn's end.";
-    } else if (rt.snap.open_turn != 0) {
-        if (now_ms < *rt.restart_since_ms + kRestartStopDeadlineMs) return Status::ok();
-        cut = "This turn was ended by the restart: its driver did not stop it within " +
-              std::to_string(kRestartStopDeadlineMs / 1000) + " s.";
-    }
-    std::string why;
-    restart_end_and_start(rt, session_id, now_ms, cut, &why);
-    if (!why.empty()) {
-        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-            SessionSnapshot::TranscriptItem::Kind::Notice, 0,
-            scrub_text("Restarting " + rt.snap.config.ai_name + "'s driver: the start failed: " + why + ".")});
-        (void)persist_session(rt.snap);
-    }
-    return Status::ok();
-}
-
 void DriverSessionManager::restart_end_and_start(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
                                                  const std::string& cut_line, std::string* why_out) {
-    if (rt.restart_requested_by_person) rt.snap.sign_in_held = false;
-    rt.restart_pending = false;
-    rt.restart_requested_by_person = false;
-    rt.restart_since_ms.reset();
     if (!cut_line.empty()) {
         seal_growing_internal(rt, true);
         rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{

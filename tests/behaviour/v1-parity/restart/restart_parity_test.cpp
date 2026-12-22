@@ -1,10 +1,11 @@
 // v1 parity, behaviour: the person's /restart (card "restart").
 //
-// v1's behaviour, as data: tests/fixtures/v1-parity/restart/cases.jsonl (README beside it cites the v1 source of each
-// case). /restart is the person's stop of the tab's AI, the very same blank slate /stop runs, then a fresh driver; it is
-// never refused and never asks; it answers in the session in one line what it did; the AI is told what of its old
-// driver's background work ended at its next prompt, and nothing else; another AI's message stays held
-// behind the next person prompt (#2074).
+// v1's behaviour, as data: tests/fixtures/v1-parity/restart/cases.jsonl (the generator's record; the README beside it
+// cites the v1 source of each case and why a listed row stays listed). /restart is the person's stop of the tab's AI,
+// the very same blank slate /stop runs, then a fresh driver; it is never refused and never asks; it answers in the
+// session in one line what it did; the AI is told what of its old driver's background work ended at its next prompt,
+// and nothing else. A person's /restart ends that stop, so waiting mail from other AIs goes to the fresh driver.
+// peer-mail-held-in-queue and peer-mail-held-delivery are /stop rows (#2074): /stop keeps peer mail held.
 //
 // This program drives v2 through its own surfaces, offline: a UnifiedServerEngine on a temporary state directory, a
 // ManualClock (no real time) and a MockProcessHost (no processes, no sockets). The person's command goes in where v2
@@ -12,8 +13,9 @@
 // delivery's reader) and the bus's friend notes. Each driven case's setup is a scenario below, named by the case's
 // "setup"; its expected outputs are the fixture's, compared exactly where the fixture gives an exact string.
 //
-// Cases the fixture marks "driven": false have no v2 seam (docs/v2-restart-parity-wip.md). They are listed,
-// never counted as passed.
+// overrides.jsonl beside the fixture replaces an expect where v2's wording differs from the generator's record. Each
+// override is reported by name with its reason, and the summary says how many cases differ from v1. Cases the fixture
+// marks "driven": false are listed, never counted as passed.
 
 #include "../window_prompt.h"
 #include "app/drivers/json.h"
@@ -26,6 +28,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -247,26 +250,6 @@ std::map<std::string, Scenario> scenarios() {
         // The driver ends the stopped turn as a driver does: its done, outcome stopped.
         restart_in(w, sid, in, a, [&] { w.done(turn, proto::Outcome::Stopped); });
         return turn != 0;
-    };
-    s["working_deadline"] = [](World& w, const std::string& in, Actual& a) {
-        const std::string sid = working_wren(w);
-        if (sid.empty()) return false;
-        // The driver never ends the stopped turn: check both sides of v1's 10-second deadline.
-        const auto old_driver = w.pid(sid);
-        restart_in(w, sid, in, a);
-        // The driver is replaced in the restart itself. Advancing past the old 10 s stop deadline starts nothing else.
-        if (!(w.pid(sid) > 0 && w.pid(sid) != old_driver && w.eng().drivers().session(sid)->open_turn == 0))
-            return false;
-        const auto replaced = w.pid(sid);
-        w.clock().advance(60'000);
-        w.poll();
-        return w.pid(sid) == replaced;
-    };
-    s["working_exit"] = [](World& w, const std::string& in, Actual& a) {
-        const std::string sid = working_wren(w);
-        if (sid.empty()) return false;
-        restart_in(w, sid, in, a, [&] { w.host().exit_all(1); });
-        return true;
     };
     s["working_queued"] = [](World& w, const std::string& in, Actual& a) {
         const std::string sid = working_wren(w);
@@ -561,6 +544,51 @@ int compare(const std::string& id, const dr::JsonValue& expect, const Actual& a)
     return bad;
 }
 
+
+struct Override {
+    std::string reason;
+    dr::JsonValue expect;
+};
+
+// Overlay the override's expect keys onto the generator's expect. The fixture file stays the generator's record.
+dr::JsonValue apply_override(const dr::JsonValue* base, const dr::JsonValue& over) {
+    dr::JsonValue merged = base && base->is_object() ? *base : dr::JsonValue::object();
+    dr::JsonValue::Object* obj = merged.as_object_mut();
+    if (const auto* add = over.as_object()) {
+        for (const auto& [k, v] : *add) (*obj)[k] = v;
+    }
+    return merged;
+}
+
+// Missing file: no overrides. A present file is one object per line: id, reason, expect.
+bool load_overrides(const std::string& path, std::map<std::string, Override>& out) {
+    std::ifstream in(path);
+    if (!in) return true;
+    int lineno = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++lineno;
+        if (line.empty()) continue;
+        dr::JsonValue row;
+        if (!dr::parse_json(line, row).is_ok() || !row.is_object()) {
+            std::fprintf(stderr, "v1_parity_restart: %s:%d is not a JSON object\n", path.c_str(), lineno);
+            return false;
+        }
+        const std::string id = row.get_str("id").value_or("");
+        const std::string reason = row.get_str("reason").value_or("");
+        const dr::JsonValue* ex = row.get("expect");
+        if (id.empty() || reason.empty() || !ex || !ex->is_object()) {
+            std::fprintf(stderr, "v1_parity_restart: %s:%d needs an id, a reason and an expect object\n",
+                         path.c_str(), lineno);
+            return false;
+        }
+        if (!out.emplace(id, Override{reason, *ex}).second) {
+            std::fprintf(stderr, "v1_parity_restart: overrides.jsonl repeats %s\n", id.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -570,23 +598,39 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "v1_parity_restart: cannot read the fixture %s\n", path.c_str());
         return 2;
     }
+    std::map<std::string, Override> overrides;
+    const auto slash = path.find_last_of("/\");
+    const std::string ov_path =
+        (slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) + "overrides.jsonl";
+    if (!load_overrides(ov_path, overrides)) return 2;
     const auto table = scenarios();
-    int passed = 0, failed = 0, listed = 0, lineno = 0;
+    int passed = 0, failed = 0, listed = 0, differ = 0, cases = 0, lineno = 0;
+    std::set<std::string> applied;
     for (std::string line; std::getline(in, line);) {
         ++lineno;
         if (line.empty()) continue;
+        ++cases;
         dr::JsonValue c;
         if (!dr::parse_json(line, c).is_ok()) {
             std::fprintf(stderr, "v1_parity_restart: %s:%d is not JSON\n", path.c_str(), lineno);
             return 2;
         }
         const std::string id = c.get_str("id").value_or("?");
-        const std::string setup = c.get_str("setup").value_or("");
+        const dr::JsonValue* expect = c.get("expect");
+        dr::JsonValue merged;
+        if (const auto ov = overrides.find(id); ov != overrides.end()) {
+            merged = apply_override(expect, ov->second.expect);
+            expect = &merged;
+            ++differ;
+            applied.insert(id);
+            std::printf("differ from v1: %s: %s\n", id.c_str(), ov->second.reason.c_str());
+        }
         if (!c.get_bool("driven").value_or(false)) {
             ++listed;
-            std::printf("LISTED %s (fixture only: no v2 seam for %s yet)\n", id.c_str(), setup.c_str());
+            std::printf("LISTED %s (not driven)\n", id.c_str());
             continue;
         }
+        const std::string setup = c.get_str("setup").value_or("");
         const auto it = table.find(setup);
         if (it == table.end()) {
             ++failed;
@@ -600,7 +644,6 @@ int main(int argc, char** argv) {
             std::printf("FAIL   %s (its setup %s could not be built on v2)\n", id.c_str(), setup.c_str());
             continue;
         }
-        const dr::JsonValue* expect = c.get("expect");
         const int bad = expect ? compare(id, *expect, a) : 1;
         if (bad == 0) {
             ++passed;
@@ -610,6 +653,14 @@ int main(int argc, char** argv) {
             std::printf("FAIL   %s (%d mismatch%s)\n", id.c_str(), bad, bad == 1 ? "" : "es");
         }
     }
-    std::printf("v1_parity_restart: %d passed, %d failed, %d listed (fixture only)\n", passed, failed, listed);
+    for (const auto& [id, ov] : overrides) {
+        (void)ov;
+        if (!applied.count(id)) {
+            std::fprintf(stderr, "v1_parity_restart: override names no case: %s\n", id.c_str());
+            return 2;
+        }
+    }
+    std::printf("v1_parity_restart: %d passed, %d failed, %d listed (not driven); %d cases, %d differ from v1\n",
+                passed, failed, listed, cases, differ);
     return failed == 0 && passed > 0 ? 0 : 1;
 }

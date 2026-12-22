@@ -151,7 +151,7 @@ void test_restart_stops_then_starts_only_its_ai() {
     CHECK(r.mgr->session("ada")->queue.empty());
     CHECK(notice == "Restarting ada's driver: the work that ran is stopped and its driver ends with its child agents, "
                     "then it starts again on the drivers file and its launcher's files as they are now, resuming this "
-                    "conversation. As /stop does, this clears queued person prompts and self-wakes. Peer mail stays held.");
+                    "conversation. As /stop does, this clears queued person prompts and self-wakes. It is ready for your next prompt.");
     bool cut = false;
     for (const auto& t : r.mgr->session("ada")->transcript)
         cut = cut || t.text == "This turn was ended by the restart: its driver was ended with its child agents before the turn's end.";
@@ -165,6 +165,7 @@ void test_restart_stops_then_starts_only_its_ai() {
     CHECK(r.host.spawned_specs().size() == 3);
     const SessionSnapshot* ada = r.mgr->session("ada");
     CHECK(ada->driver_alive);
+    CHECK(!ada->stopped_by_person);
     CHECK(!ada->driver_down);
     CHECK(ada->open_turn == 0);
     CHECK(ada->return_owed == ada_owed);
@@ -190,8 +191,16 @@ void test_restart_queues_person_prompt_for_replacement() {
     CHECK(r.mgr->submit_prompt("ada", "held mail", nullptr, true).is_ok());
     std::string answer;
     CHECK(r.mgr->restart_driver("ada", true, 1000, &answer).is_ok());
-    CHECK(answer.find("Peer mail stays held.") != std::string::npos);
-    CHECK(r.mgr->session("ada")->queue.size() == 1);
+    CHECK(answer.find("It is ready for your next prompt.") != std::string::npos);
+    CHECK(!r.mgr->session("ada")->stopped_by_person);
+    CHECK(r.mgr->session("ada")->queue.empty());
+    bool held = false;
+    for (const auto& write : r.written) {
+        if (write.line.find("held mail") == std::string::npos) continue;
+        CHECK(write.spawned_then == 2);
+        held = true;
+    }
+    CHECK(held);
     CHECK(r.mgr->submit_prompt("ada", "replacement prompt").is_ok());
     proto::Error error;
     error.cause = "Not signed in";
@@ -201,16 +210,6 @@ void test_restart_queues_person_prompt_for_replacement() {
     CHECK(r.mgr->poll_session("ada", 0, 1500).is_ok());
     CHECK(r.host.spawned_specs().size() == 2);
     CHECK(!r.mgr->session("ada")->sign_in_held);
-    CHECK(r.mgr->session("ada")->open_turn > outgoing);
-    bool sent = false;
-    for (const auto& write : r.written) {
-        CHECK(write.line.find("held mail") == std::string::npos);
-        if (write.line.find("replacement prompt") == std::string::npos) continue;
-        CHECK(write.spawned_then == 2);
-        CHECK(!sent);
-        sent = true;
-    }
-    CHECK(sent);
 }
 
 // Never refused: a restart with no driver ever started, and one with the driver down after a crash, both start one.
@@ -308,7 +307,7 @@ void test_restart_reports_a_failed_start() {
     std::printf("  PASS test_restart_reports_a_failed_start\n");
 }
 
-// Only the exact command restarts the AI; /restart window (the window's own) and other words after it restart nothing.
+// Only the exact command restarts the AI. Words after it, including "window", restart nothing.
 void test_restart_with_words_after_restarts_nothing() {
     Rig r;
     r.add("w", "w");
@@ -318,7 +317,7 @@ void test_restart_with_words_after_restarts_nothing() {
     CHECK(r.mgr->submit_user_command("w", "/restart window", &notice).is_ok());
     CHECK(r.host.spawned_specs().size() == 1);
     CHECK(r.mgr->driver_pid("w") == pid);
-    CHECK(notice == "Use /restart on its own to restart this AI's driver, or /restart window to restart this window.");
+    CHECK(notice == "Use /restart on its own to restart this AI's driver.");
     std::printf("  PASS test_restart_with_words_after_restarts_nothing\n");
 }
 
@@ -356,7 +355,7 @@ void test_restart_reaches_every_session_of_the_ai() {
     CHECK(r.mgr->driver_pid("b1") == bo);
     CHECK(notice == "Restarting ada's 2 drivers: it ends now and starts again on the drivers file and its launcher's "
                     "files as they are now, resuming this conversation. As /stop does, this clears queued person "
-                    "prompts and self-wakes. Peer mail stays held.");
+                    "prompts and self-wakes. It is ready for your next prompt.");
     CHECK(r.mgr->session("a1")->child_count == 0);
     CHECK(r.mgr->session("a1")->return_owed == 1);
     CHECK(r.mgr->session("a1")->last_return_notice.rfind("nexus: notice ended-work-", 0) == 0);

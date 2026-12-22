@@ -270,8 +270,10 @@ public:
     // /restart of the AI whose session this is (app/drivers/restart.cpp): every session of that AI, never
     // another AI's. Each gets the person's stop, the very blank_slate /stop runs, then its driver ends now with its
     // child agents (an open turn is stopped, not waited on) and a fresh one starts on the same vendor session: the
-    // context is the one thing kept. Never refused and never asks. The person's own restart lifts a sign-in hold;
-    // another's (person == false) keeps it, and keeps a stop the person already made. answer_out gets the one line.
+    // context is the one thing kept. Never refused and never asks. The person's own restart lifts a sign-in hold
+    // and, when the fresh driver starts, ends the stop so waiting mail goes to that driver. person == false is not
+    // a production verb: nothing in v2 calls it. It keeps a sign-in hold and a stop the person already made.
+    // answer_out gets the one line.
     Status restart_driver(const std::string& session_id, bool person = true, std::uint64_t now_ms = 0,
                           std::string* answer_out = nullptr);
 
@@ -344,11 +346,6 @@ private:
         std::uint32_t closing_polls = 0;
         // The launch decision the running driver was started (or adopted) under; empty with no driver.
         std::string started_key;
-        // The restart's stop is out and the stopped turn has not ended yet (restart.cpp restart_step); since is the
-        // first poll after it, from which the stop's deadline runs.
-        bool restart_pending = false;
-        bool restart_requested_by_person = false;
-        std::optional<std::uint64_t> restart_since_ms;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -392,10 +389,8 @@ private:
     // down, so the next start decides again through the gates.
     void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
-    // restart.cpp: one poll of a session whose restart waits for its stopped turn; and the old driver's end and the
-    // fresh one's start (cut_line, when not empty, goes in the transcript first). why_out: a failed start's reason.
-    Status restart_step(Runtime& rt, const std::string& session_id, std::uint64_t now_ms, const ProcessExit& ex,
-                        bool eof);
+    // restart.cpp: the old driver's end and the fresh one's start (cut_line, when not empty, goes in the
+    // transcript first). why_out: a failed start's reason.
     void restart_end_and_start(Runtime& rt, const std::string& session_id, std::uint64_t now_ms,
                                const std::string& cut_line, std::string* why_out);
 

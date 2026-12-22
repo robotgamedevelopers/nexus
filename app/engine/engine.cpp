@@ -1824,6 +1824,26 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
                 std::string answer;
                 const auto restarted = drivers.restart_driver(sid, true, now_ms, &answer);
                 if (!restarted.is_ok()) return restarted;
+                // restart_driver ends the driver's stop when the fresh driver starts. This slash path also
+                // marked the bus stopped, the same way /stop does. Release that hold so waiting mail from
+                // other AIs is given to the fresh driver. A failed start leaves the driver's stop set, and
+                // the bus hold stays with it. end_stop_by_person again is a no-op once the flag is clear.
+                bool still_stopped = false;
+                for (const auto& id : drivers.session_ids()) {
+                    const auto* snap = drivers.session(id);
+                    if (!snap || bus::ascii_lower(snap->config.ai_name) != ai) continue;
+                    if (snap->stopped_by_person) still_stopped = true;
+                }
+                if (!still_stopped) {
+                    for (const auto& id : drivers.session_ids()) {
+                        const auto* snap = drivers.session(id);
+                        if (!snap || bus::ascii_lower(snap->config.ai_name) != ai) continue;
+                        const auto released = drivers.end_stop_by_person(id, now_ms);
+                        if (!released.is_ok()) return released;
+                    }
+                    const auto released = message_bus.prompted_by_person(ai);
+                    if (!released.ok) return drivers::Status::failed(released.message);
+                }
                 return drivers.append_mid_turn_notice(sid, answer);
             }
             auto result = drivers::Status::ok();
