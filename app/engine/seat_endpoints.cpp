@@ -880,8 +880,8 @@ std::size_t SeatEndpointManager::pump_nonblocking() {
         }
     }
 
-    for (auto& [key, ep] : endpoints_) {
-        (void)key;
+    for (auto& ep_entry : endpoints_) {
+        EndpointRecord& ep = ep_entry.second;  // a reference, not a structured binding: the lambdas below capture it
         // 2a. Non-blocking accept on the Unix socket listener (shedding connections past kMaxClientsPerEndpoint).
         if (ep.listen_fd >= 0) {
             for (int budget = 0; budget < 16; ++budget) {
