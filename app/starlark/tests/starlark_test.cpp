@@ -1,6 +1,7 @@
 #include "starlark.h"
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -809,17 +810,26 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
     CHECK(s3_mail.ok);
     CHECK(arena_bytes.size() >= 60u);
 
-    // The shipped tree compiles with headroom, the same on every compile (v1.0.80 f9d705315, #1965: v1's policy
-    // compiles stay below a quarter of their heap limit, 512 KiB of 2 MiB, over 20 repeated compiles). The engine and
-    // the window compile it with load_game_tree's default limits (32 MiB of heap): here with a quarter of that, on
-    // the same host and its eval thread, after the evaluations above, so heap left by earlier work on the thread is
-    // counted as it would be in the server. A load order or a module that eats the margin fails here by name, not
-    // in a server that then runs with no scripts. The smallest of 128 KiB to 8 MiB (doubling) that compiles is printed,
-    // as v1 prints its peak, for whoever changes the tree.
+    // The shipped tree compiles with headroom (v1.0.80 f9d705315, #1965: v1's policy compiles stay below a quarter of
+    // their heap limit, 512 KiB of 2 MiB). The engine and the window compile it with load_game_tree's default limits
+    // (32 MiB of heap); here with a quarter of that. Each module compiles in a fresh heap of its own
+    // (Module::with_temp_heap), so this proves the largest module, with its self-tests, stays under 8 MiB: a module
+    // that eats the margin fails here by name, not in a server that then runs with no scripts. The smallest limit
+    // from 128 KiB to 8 MiB (doubling) that compiles the tree is printed, as v1 prints its peak, for whoever changes
+    // the tree.
     {
         const auto limits_with_heap = [](size_t heap) { return EvalLimits{2000000, 0, 5000, heap, 96}; };
-        // The limit bites on this tree: in 64 KiB it does not compile, so the 8 MiB check below is not vacuous.
-        CHECK(!host.load_game_tree(repo_root.string(), limits_with_heap(64u * 1024u)).ok);
+        // The limit bites on this tree: in 64 KiB it does not compile, and for the heap limit, not another reason,
+        // so the 8 MiB check below is not vacuous.
+        const ReloadResult tiny = host.load_game_tree(repo_root.string(), limits_with_heap(64u * 1024u));
+        CHECK(!tiny.ok);
+        std::string tiny_error = tiny.error;
+        std::transform(tiny_error.begin(), tiny_error.end(), tiny_error.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (tiny_error.find("heap") == std::string::npos || tiny_error.find("limit") == std::string::npos) {
+            std::fprintf(stderr, "64 KiB compile failed for another reason: %s\n", tiny.error.c_str());
+        }
+        CHECK(tiny_error.find("heap") != std::string::npos && tiny_error.find("limit") != std::string::npos);
         size_t smallest_kib = 0;
         for (size_t kib : {128u, 256u, 512u, 1024u, 2048u, 4096u, 8192u}) {
             if (host.load_game_tree(repo_root.string(), limits_with_heap(kib * 1024u)).ok) {
@@ -829,7 +839,9 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
         }
         std::printf("shipped game tree: the smallest heap limit that compiles it is %zu KiB (0: none up to 8 MiB)\n",
                     smallest_kib);
-        for (int round = 0; round < 20; ++round) {
+        // Three compiles on the same host and eval thread, after the evaluations above: this shows the answer is the
+        // same each time (repeatable), not that nothing grows across many compiles.
+        for (int round = 0; round < 3; ++round) {
             const ReloadResult again = host.load_game_tree(repo_root.string(), limits_with_heap(8u * 1024u * 1024u));
             if (!again.ok) {
                 std::fprintf(stderr, "round %d: the shipped tree does not compile in 8 MiB: %s\n", round,
