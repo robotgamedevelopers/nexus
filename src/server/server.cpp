@@ -2426,8 +2426,9 @@ void Server::checkLogins() {
 // (and equivalent updates for command line harnesses automatically)"; server/harness_update.h, docs/harness-updates.md,
 // models/HarnessUpdate.tla). An update check is a request to the harness's vendor: his ask is the permission for it,
 // at most once per the policy's interval (a day) per harness an AI uses, and once more for a start refused as too old
-// (AGENTS.md, no load on a provider nobody asked for). One step runs at a time, on a thread of its own; an update only
-// when no AI on the harness works, with every start meanwhile pinned to the version before it.
+// (AGENTS.md, no load on a provider nobody asked for). One step runs at a time, on a thread of its own; an update beside
+// the turns running where the install places a new file and switches a link (harness::besideInstall), else only when no
+// AI on the harness works, with every start meanwhile pinned to the version before it.
 std::optional<harness::Policy> Server::updatePolicy() {
     harness::Policy p;
     std::string why;

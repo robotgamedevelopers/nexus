@@ -2359,8 +2359,9 @@ endif()
 #          recovered; an install beside running turns that never writes the file they run, a Codex in nexus's own
 #          folder fetched beside and its link switched or made), the book's text, and the program a harness's drivers
 #          run. No real time, processes, files, sockets or network; no vendor is asked and no updater runs.
-#   functional  harness_update_functional: the real ports (links, copies kept and put back) on files under the test's
-#          working directory, with fake updaters that are small scripts written there.
+#   functional  harness_update_functional: the real ports (links, copies kept and put back, a file held by a hard
+#          link while its name is switched) on files under the test's working directory, with fake updaters and a fake
+#          fetcher that are small scripts written there.
 #   model  TLC: HarnessUpdate.tla on six configurations (two of them Beside: the install runs beside the turns
 #          running), a reversed witness for each of an update during a turn, a version that breaks an AI kept, a
 #          refused version retried (with a check and without), checks more often than the interval, a start on the
