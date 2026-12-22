@@ -1785,13 +1785,14 @@ endforeach()
 # (differs); a target whose helper cannot read Claude's settings rolled back naming the AI (broken); a target whose
 # helper is not the one its manifest lists refused, never run, and rolled back saying which (refused); a build before
 # whose helper is refused named in the install's output, its AIs "not checked before" (before_refused). Through canaryAt,
-# as `nexus-server install` runs it, on a server directory's real files. Two builds placed
+# as `nexus-server install` runs it, on a server directory's real files. And a running program's own helper found in
+# its build's bin/, from inside Nexus.app too (program_helper). Two builds placed
 # in the test's working directory, scripts for the drivers and helpers; no network or outside service.
 if(NOT WIN32)
     add_executable(install_canary_functional install_canary_functional.cpp)
     target_link_libraries(install_canary_functional PRIVATE nexus_ai_check)
     target_compile_options(install_canary_functional PRIVATE ${warnings})
-    foreach(group differs broken refused before_refused)
+    foreach(group differs broken refused before_refused program_helper)
         add_test(NAME install_canary_functional_${group} COMMAND install_canary_functional ${group})
         set_tests_properties(install_canary_functional_${group} PROPERTIES LABELS functional TIMEOUT 60)
     endforeach()

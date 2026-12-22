@@ -615,9 +615,12 @@ CLIENT_ID = re.compile(rb'[{,]CLIENT_ID:"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 # and its strings sit in a pool end to end with no delimiter between them (`...tengu_sorted_waterfall` + the token URL
 # + `active_config...`, `...00000000c4a9` + the client id + `https://...`), so no byte says where a string ends. That
 # form is taken only for a file with no source-text key in it at all (no `TOKEN_URL:"`, no `CLIENT_ID:"`), and in it
-# this pair only when each value is in the file exactly once and not continued as a longer value (a URL path, query
-# or fragment after the URL; a dash on either side of the id): a CLI that changes either value, holds a second copy of
-# one, or still holds source text without the production object, is refused (exit 17) as before.
+# this pair only when each value is in the file exactly once: a CLI that changes either value, holds a second copy of
+# one, or still holds source text without the production object, is refused (exit 17) as before. The bytes beside a
+# value are never read: they are the neighbouring string's. Claude Code 2.1.353 (2026-12-21) has `/active_config` after
+# the token URL where 2.1.352 has `active_config`; read as a longer URL it was refused, though the CLI posts its
+# refresh to the same URL. A value that did grow is taken for the old one here: the renewal then asks the old endpoint,
+# on Claude's own host, and an answer such as 404 spends nothing (classify, refused).
 KNOWN_TOKEN_URL = b"https://platform.claude.com/v1/oauth/token"
 KNOWN_CLIENT_ID = b"9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
@@ -641,24 +644,20 @@ def source_settings(window):
     return urls[0], ids[0]
 
 
-def once_whole(m, value, before, after):
-    """Whether `value` is in `m` exactly once, its byte before not in `before` and its byte after not in `after`."""
+def once(m, value):
+    """Whether `value` is in `m` exactly once."""
     at = m.find(value)
-    if at < 0 or m.find(value, at + 1) >= 0:
-        return False
-    end = at + len(value)
-    return (at == 0 or m[at - 1:at] not in before) and (end == len(m) or m[end:end + 1] not in after)
+    return at >= 0 and m.find(value, at + 1) < 0
 
 
 def pooled_settings(m):
-    """The pair from a CLI with no source text (2.1.339 on): the known production pair, each value whole and once.
+    """The pair from a CLI with no source text (2.1.339 on): the known production pair, each value there once.
     Only a file that holds no source-text key at all (no `TOKEN_URL:"` and no `CLIENT_ID:"` anywhere; 2.1.339 has
     none) is taken for that form: one that still holds source text but whose production object changed (another
     base, endpoint or id), with a stray copy of the old values elsewhere, is refused (17), never read as stale."""
     if m.find(b'TOKEN_URL:"') >= 0 or m.find(b'CLIENT_ID:"') >= 0:
         raise Refusal(17)
-    if not once_whole(m, KNOWN_TOKEN_URL, (), (b"/", b"?", b"#")) or \
-            not once_whole(m, KNOWN_CLIENT_ID, (b"-",), (b"-",)):
+    if not once(m, KNOWN_TOKEN_URL) or not once(m, KNOWN_CLIENT_ID):
         raise Refusal(17)
     return KNOWN_TOKEN_URL, KNOWN_CLIENT_ID
 

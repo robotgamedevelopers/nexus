@@ -179,17 +179,15 @@ std::string verifiedStoreDigest(const std::string& accountDir) {
     return digest;
 }
 
-// The verified Claude helper in `dir`, this program's own folder, when it is the helper this program was built with
-// (builds::helperOfBuild), else none and why, said loudly. Only ever this program's own folder: a placed build's helper
-// is held to that build's manifest (server/ai_check.h canaryOfBuild), never to this program's digest.
-health::Helper helperOfThisBuild(const std::string& dir) {
-    health::Helper helper;
-    helper.path = builds::helperOfBuild(dir, NEXUS_CLAUDE_AUTH_SHA256, &helper.refused, "this program was built with");
-    if (helper.path.empty()) {
-        std::fprintf(stderr, "nexus-server: %s\n", helper.refused.c_str());
-    } else {
-        helper.refused.clear();
-    }
+// This program's own verified Claude helper (`self` its path; server/ai_check.h helperOfProgram) when it is the one this
+// program was built with, else none and why, said loudly. Only ever this program's own: a placed build's helper is held
+// to that build's manifest (server/ai_check.h canaryOfBuild), never to this program's digest. The program's path, never
+// a folder: the harness update's check gave the folder of a program inside Nexus.app, which holds no helper, so every
+// verified Claude AI read as not ready before an update, and Claude Code 2.1.353, whose login nexus could not renew,
+// was kept (the studio, 2026-12-21).
+health::Helper helperOfThisBuild(const std::string& self) {
+    const health::Helper helper = health::helperOfProgram(self, NEXUS_CLAUDE_AUTH_SHA256);
+    if (helper.path.empty()) std::fprintf(stderr, "nexus-server: %s\n", helper.refused.c_str());
     return helper;
 }
 
@@ -762,7 +760,7 @@ bool Server::restoreAll(std::string* why) {
     host_ = host;
     probes_ = std::make_unique<health::Probes>(health::posixProbes());
     if (!paths_.bin.empty()) {
-        const health::Helper helper = helperOfThisBuild(paths_.bin);
+        const health::Helper helper = helperOfThisBuild(paths_.self);
         verifiedHelper_ = helper.path;
         verifiedHelperRefused_ = helper.refused;
     }
@@ -4439,7 +4437,7 @@ bool checkFilesOf(const Paths& p, const std::string& drivers, accounts::Registry
 
 // The rows of a check run in this process, not in the server, of this program's own build: the files as they are (the
 // drivers file's text in `drivers`) and (unless `startNothing`) each AI's driver started with --check, and with
-// --check-provider when `deep`. A verified Claude account's driver is given the helper beside `self`, held to the
+// --check-provider when `deep`. A verified Claude account's driver is given the helper of `self`, held to the
 // digest compiled into this program: the program's own build, so its own helper (helperOfThisBuild).
 std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, const std::string& self, bool startNothing,
                                    bool deep, std::string* why) {
@@ -4447,7 +4445,7 @@ std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, c
     health::CheckFiles files;
     if (!checkFilesOf(p, drivers, &registry, &files, why)) return {};
     health::Helper helper;
-    if (!self.empty()) helper = helperOfThisBuild(store::dir_of(self));
+    if (!self.empty()) helper = helperOfThisBuild(self);
     return health::runCheck(files, self, helper, startNothing, deep);
 }
 

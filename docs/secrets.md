@@ -391,8 +391,9 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   source text but no production object (its base, endpoint or id changed) is refused with exit 17, even if a stray
   copy of the old values is elsewhere in it. There the helper takes the known production pair (the
   token endpoint `https://platform.claude.com/v1/oauth/token` and the client id 2.1.337 holds, public constants of
-  the CLI) only when each value is in the file exactly once and not continued as a longer value (a path, query or
-  fragment after the endpoint; a dash beside the id). Either way the endpoint is on a Claude or Anthropic host, or
+  the CLI) only when each value is in the file exactly once. The bytes beside a value are the neighbouring string's and
+  decide nothing (Claude Code 2.1.353, 2026-12-21: `/active_config` came after the endpoint, was read as a longer
+  endpoint, and every renewal was refused). Either way the endpoint is on a Claude or Anthropic host, or
   the helper refuses with exit 17, and a CLI that changes either value or holds a second copy of one is refused.
   `nexus-claude-auth settings --claude <path>` runs this read alone (no account, no credential, no network: exit 0
   or 17), and the Claude driver's `--check` runs it for a verified account, so a Claude nexus cannot renew on fails

@@ -46,6 +46,13 @@ std::string thisHostName() {
 
 } // namespace
 
+Helper helperOfProgram(const std::string& self, const std::string& digest) {
+    Helper helper;
+    helper.path = builds::helperOfBuild(helperDirOf(self), digest, &helper.refused, "this program was built with");
+    if (!helper.path.empty()) helper.refused.clear();
+    return helper;
+}
+
 bool readCheckFiles(const CheckPlace& place, const ServerSettings& settings, const std::string& drivers,
                     accounts::Registry* registry, CheckFiles* out, std::string* why) {
     const std::string configDir = place.dir + "/nexus-config";

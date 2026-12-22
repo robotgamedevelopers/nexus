@@ -82,12 +82,15 @@ class Settings(unittest.TestCase):
         self.refused(pooled_form(url=b"https://platform.claude.com/v2/oauth/token"))
         self.refused(pooled_form(url=b"https://evil.example/v1/oauth/token"))
         self.refused(pooled_form(client=b"9d1c250a-e61b-44d9-88ed-5944d1962f5f"))
-        # Continued as a longer value: a path, a query, a fragment after the URL; a dash beside the id.
-        for after in (b"/revoke", b"?x=1", b"#a"):
+
+    def test_the_pooled_form_is_read_whatever_string_is_beside_a_value(self):
+        # Claude Code 2.1.353 (2026-12-21): the pool's string after the token URL became `/active_config`, which nexus
+        # took for a longer URL and refused, so every renewal failed. A neighbour's bytes say nothing of the value.
+        for after in (b"/", b"/v1/x", b"?x=1", b"#a", b"-a"):
             with self.subTest(after=after):
-                self.refused(pooled_form(url=URL + after))
-        self.refused(pooled_form(client=CLIENT + b"-0001"))
-        self.refused(pooled_form(client=b"0001-" + CLIENT))
+                self.assertEqual(self.read(pooled_form(url=URL + after)), (URL.decode(), CLIENT.decode()))
+                self.assertEqual(self.read(pooled_form(client=CLIENT + after)), (URL.decode(), CLIENT.decode()))
+        self.assertEqual(self.read(pooled_form(client=b"--" + CLIENT)), (URL.decode(), CLIENT.decode()))
 
     def test_the_pooled_form_is_refused_when_a_value_is_there_twice(self):
         self.refused(pooled_form(extra=URL))

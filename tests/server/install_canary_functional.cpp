@@ -11,7 +11,7 @@
 // program it would have done the same to the target's, and a target whose helper cannot read Claude's settings would
 // have been kept.
 //
-// Usage: install_canary_functional <group>   (differs, broken, refused, before_refused)
+// Usage: install_canary_functional <group>   (differs, broken, refused, before_refused, program_helper)
 
 #include <sys/stat.h>
 
@@ -369,13 +369,36 @@ void beforeRefused() {
     CHECK((linesOf(s.work + "/helper.log") == std::vector<std::string>{"settings target"}));
 }
 
+// The helper of a running program (helperOfProgram: the server's own, and the check around a harness update). The
+// studio, 2026-12-21: the program ran inside Nexus.app, its helper was looked for there and not in the build's bin/, so
+// the check around a Claude update called every verified Claude AI not ready before it, and kept a Claude whose login
+// nexus could not renew.
+void programHelper() {
+    Server s("install-canary-program-helper");
+    const std::string build = s.work + "/builds/app";
+    fs::create_directories(build + "/bin");
+    fs::create_directories(build + "/Nexus.app/Contents/MacOS");
+    const std::string script = helperScript(s.work, "app", 0);
+    std::ofstream(build + "/bin/nexus-claude-auth") << script;
+    for (const char* program : {"/Nexus.app/Contents/MacOS/Nexus", "/bin/nexus-server"}) {
+        const health::Helper found = health::helperOfProgram(build + program, sha256Hex(script));
+        CHECK(found.path == build + "/bin/nexus-claude-auth");
+        CHECK(found.refused.empty());
+        CHECK(fs::exists(found.path));
+        const health::Helper other = health::helperOfProgram(build + program, sha256Hex("another"));
+        CHECK(other.path.empty());
+        CHECK(other.refused.find(build + "/bin/nexus-claude-auth (sha256 ") != std::string::npos);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::map<std::string, void (*)()> groups{{"differs", differs}, {"broken", broken},
-                                                   {"refused", refused}, {"before_refused", beforeRefused}};
+                                                   {"refused", refused}, {"before_refused", beforeRefused},
+                                                   {"program_helper", programHelper}};
     if (argc != 2 || groups.count(argv[1]) == 0) {
-        std::fprintf(stderr, "usage: install_canary_functional differs|broken|refused|before_refused\n");
+        std::fprintf(stderr, "usage: install_canary_functional differs|broken|refused|before_refused|program_helper\n");
         return 2;
     }
     groups.at(argv[1])();

@@ -45,6 +45,11 @@ struct Helper {
     std::string refused;
 };
 
+// The helper of the program at `self`, held to `digest`, the one that program was built with. It is in the program's
+// helpers' folder (server/home.h helperDirOf), which is not the program's own folder when it runs from inside an app
+// (<build>/Nexus.app/Contents/MacOS/Nexus, its helpers in <build>/bin).
+Helper helperOfProgram(const std::string& self, const std::string& digest);
+
 // The rows of a check of every AI: each driver as `files.drivers` runs it, started with --check (and --check-provider
 // when `deep`), unless `startNothing`; `self` the server program the check takes as the server's (before, judge);
 // `helper` what its verified Claude drivers are given. Blocks until every driver has answered or reached its deadline.
