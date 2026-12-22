@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 #include "desktop_stream_wait.h"
 
 #include <cerrno>
@@ -283,6 +284,7 @@ void test_queued_turn_burst_and_midturn_notice(const char* repo_root) {
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     std::vector<int> sent_order;
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {

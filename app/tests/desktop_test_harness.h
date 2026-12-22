@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 #include "desktop_stream_wait.h"
 
 #include <atomic>
@@ -88,6 +89,7 @@ inline std::string write_roster_fixtures(const std::filesystem::path& state_dir,
     const auto binary = (state_dir.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    store_claude_fixture_tokens(config_dir);
     return binary;
 }
 

@@ -161,6 +161,7 @@ void run_two_windows_roster_test(const char* repo_root) {
     const std::string binary = fs::exists("/usr/bin/true") ? "/usr/bin/true" : "/bin/true";
     test::write_fixture(config_dir / "driver-launch.json",
                         R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     const std::string gamma_prompt = "Gamma live-added Turn 1 from Window B.";
     const std::string gamma_partial = "Gamma response ";

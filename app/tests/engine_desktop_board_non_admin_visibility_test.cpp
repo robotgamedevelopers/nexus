@@ -83,6 +83,7 @@ void test_board_non_admin_visibility_and_reopen(const char* repo_root) {
     const std::string binary = fs::exists("/usr/bin/true") ? "/usr/bin/true" : "/bin/true";
     test::write_fixture(config_dir / "driver-launch.json",
                         R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     unsigned alpha_t1_sends = 0;
     unsigned alpha_t2_sends = 0;

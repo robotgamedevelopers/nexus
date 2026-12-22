@@ -126,6 +126,7 @@ void run_image_sync_test(const char* repo_root) {
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     const auto png1 = make_synthetic_png(64u, 48u, 4096u);
     const auto png2 = make_synthetic_png(128u, 96u, 1024u);

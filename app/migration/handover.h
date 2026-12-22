@@ -303,4 +303,10 @@ private:
 // account's token by this name (app/engine/claude_token.h), so the two cannot drift.
 std::string canonical_vault_secret_name(std::string_view account, std::string_view what);
 
+// Refuses, naming both, two v1 account secrets that canonical_vault_secret_name would import under one vault name
+// (it folds case, '.', '-' and '_', so accounts work.1 and work-1 meet, and so do account a_b's file c and account
+// a's file b_c): the second would be lost, or a start could read the other account's login. The handover checks
+// this before it writes the vault, and its dry run reports it.
+Status check_vault_secret_names_distinct(const std::vector<V1SecretFile>& secrets);
+
 } // namespace nexus::app::migration

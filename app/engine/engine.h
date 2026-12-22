@@ -148,6 +148,10 @@ struct ConfiguredRoster {
     std::vector<std::string> accounts;
     std::vector<std::string> account_providers;
     std::string admin_name;
+    // Each AI's whole account list (ais.json), beside the one it runs on (accounts), and every account accounts.json
+    // names: the Claude token search asks the seats of the AIs assigned an account, and refuses names that collide.
+    std::vector<std::vector<std::string>> account_lists;
+    std::vector<std::string> account_names;
 };
 
 [[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
@@ -424,6 +428,8 @@ private:
     std::vector<std::string> roster_ais_;
     std::vector<bool> roster_is_admin_;
     std::vector<std::string> roster_accounts_;
+    std::vector<std::vector<std::string>> roster_account_lists_;
+    std::vector<std::string> roster_account_names_;
     [[nodiscard]] bool is_sprint_verb_export(const std::string& mod, const std::string& fn) const;
     [[nodiscard]] bool authorize_starlark_rpc(const std::string& caller_ai, const std::string& mod,
                                               const std::string& fn, std::string& args_json,

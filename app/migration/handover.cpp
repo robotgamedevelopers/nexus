@@ -773,6 +773,22 @@ std::string canonical_vault_secret_name(std::string_view account, std::string_vi
     return out;
 }
 
+Status check_vault_secret_names_distinct(const std::vector<V1SecretFile>& secrets) {
+    std::map<std::string, std::string> first;  // vault name -> the accounts/<account>/<file> that took it
+    for (const V1SecretFile& sec : secrets) {
+        const std::string key = canonical_vault_secret_name(sec.account, sec.what);
+        const std::string here = "accounts/" + sec.account + "/" + sec.what;
+        const auto [it, fresh] = first.emplace(key, here);
+        if (!fresh && it->second != here) {
+            return Status::Refused("v1 secrets " + it->second + " and " + here + " would both import as the vault's " +
+                                       key + ", and one would be lost",
+                                   "rename one account (or file) in v1 so the names differ by more than case, '.', "
+                                   "'-' or '_', then run the handover again");
+        }
+    }
+    return Status::Ok();
+}
+
 namespace {
 
 std::string resolve_seat_for_account(const V1Registry& reg, std::string_view account) {
@@ -788,6 +804,7 @@ Status stage_secrets_into_a3_vault(const V1World& world,
                                    const std::string& vault_dir,
                                    HandoverCounts& counts) {
     using namespace nexus::app::vault;
+    if (Status cst = check_vault_secret_names_distinct(world.secrets); !cst.ok()) return cst;
     VaultStore vault(vault_dir);
     auto vst = vault.load();
     if (!vst.ok()) {
@@ -1274,6 +1291,7 @@ HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
     }
 
     rep.status = stage_all_into_a2_store(world, *mem_store, rep.counts, "", /*write_disk_blobs=*/false);
+    if (rep.status.ok()) rep.status = check_vault_secret_names_distinct(world.secrets);
     if (rep.status.ok()) {
         rep.counts.vault_secrets = world.secrets.size();
         A2BusStoreBackend bus_backend(*mem_store);

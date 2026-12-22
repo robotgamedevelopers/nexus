@@ -259,10 +259,38 @@ vault::SecretBytes secret(std::string_view text) { return vault::SecretBytes(tex
 struct Seat {
     const char* name;
     bool admin;
+    std::vector<std::string> accounts;  // the AI's accounts in ais.json
 };
 
-// A state directory whose vault has these seats, each AI's own, before the engine opens it.
+// A state directory with a roster (nexus-config/accounts.json and ais.json: these AIs, their accounts, every one a
+// Claude account) and a vault with each AI's own seat, before the engine opens it.
 std::vector<vault::PqIdentity> make_seats(const fs::path& base, const std::vector<Seat>& seats) {
+    std::vector<std::string> names;
+    std::string ais;
+    for (const Seat& seat : seats) {
+        std::string list;
+        for (const std::string& a : seat.accounts) {
+            list += (list.empty() ? "\"" : ",\"") + a + "\"";
+            if (std::find(names.begin(), names.end(), a) == names.end()) names.push_back(a);
+        }
+        ais += std::string(ais.empty() ? "" : ",") + "{\"name\":\"" + seat.name + "\",\"accounts\":[" + list +
+               "],\"admin\":" + (seat.admin ? "true" : "false") + "}";
+    }
+    std::string accounts;
+    for (const std::string& a : names) {
+        accounts += std::string(accounts.empty() ? "" : ",") + "{\"name\":\"" + a +
+                    "\",\"provider\":\"claude\",\"billing\":\"subscription\"}";
+    }
+    std::error_code ec;
+    fs::create_directories(base / "nexus-config", ec);
+    if (FILE* f = std::fopen((base / "nexus-config" / "accounts.json").c_str(), "w")) {
+        std::fputs(("{\"version\":3,\"owner\":\"pat\",\"accounts\":[" + accounts + "]}").c_str(), f);
+        std::fclose(f);
+    }
+    if (FILE* f = std::fopen((base / "nexus-config" / "ais.json").c_str(), "w")) {
+        std::fputs(("{\"version\":2,\"ais\":[" + ais + "]}").c_str(), f);
+        std::fclose(f);
+    }
     std::vector<vault::PqIdentity> ids(seats.size());
     vault::VaultStore pre((base / "vault").string());
     CHECK(pre.load().ok());
@@ -383,7 +411,7 @@ void test_token_text_as_v1_reads_it() {
 void test_admin_start_hands_the_token_on_a_descriptor() {
     Scratch base("nexus-claude-token-admin");
     CHECK(!base.path.empty());
-    const auto ids = make_seats(base.path, {{"emma", true}});
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}});
     store_token(base.path, "emma", ids[0], "acct-a", kToken);
     HandingHost host;
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
@@ -418,7 +446,8 @@ void test_admin_start_hands_the_token_on_a_descriptor() {
 void test_walled_start_keeps_the_descriptor() {
     Scratch base("nexus-claude-token-walled");
     CHECK(!base.path.empty());
-    const auto ids = make_seats(base.path, {{"emma", true}, {"noor", false}});
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-shared", "acct-other"}},
+                                            {"noor", false, {"acct-shared"}}});
     store_token(base.path, "emma", ids[0], "acct-shared", kSharedToken);
     store_token(base.path, "emma", ids[0], "acct-other", kToken);
     HandingHost host;
@@ -454,7 +483,7 @@ void test_walled_start_keeps_the_descriptor() {
 void test_padded_token_is_handed_trimmed() {
     Scratch base("nexus-claude-token-padded");
     CHECK(!base.path.empty());
-    const auto ids = make_seats(base.path, {{"emma", true}});
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}});
     store_token(base.path, "emma", ids[0], "acct-a", kPaddedStored);
     HandingHost host;
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
@@ -465,32 +494,156 @@ void test_padded_token_is_handed_trimmed() {
     CHECK(host.last.matches && host.last.eof);
     CHECK(parent_copy_closed(host.last));
 #if !NEXUS_TOKEN_TEST_SANITIZER
+    if (freed != 0) std::fprintf(stderr, "freed blocks holding the token: %u\n", freed);
     CHECK(freed == 0);
 #endif
+    // The redactor had the stored, padded value from the vault; the token alone is now listed too.
+    CHECK(eng.shared_redactor() != nullptr &&
+          eng.shared_redactor()->scrub(std::string("said ") + kPaddedToken + " aloud").find(kPaddedToken) ==
+              std::string::npos);
+    // The control: a value of the same shape that nothing registered is left as it is.
+    CHECK(eng.shared_redactor() != nullptr &&
+          eng.shared_redactor()->scrub("said made-up-control-value-never-registered-7f aloud")
+                  .find("made-up-control-value-never-registered-7f") != std::string::npos);
     eng.close();
 }
 
-// No seat holds the account's token: Claude starts with no descriptor and no variable naming one (it then says it is
-// not signed in, at its first turn). A session with no account at all likewise.
-void test_no_token_starts_without_a_descriptor() {
+// No seat holds the account's token: the start is refused, no-credential, with v1's cause and fix (account.ts
+// readAccount, makeToken), before anything is spawned, so Claude never starts to look for a login of its own. A session
+// with no account at all likewise.
+void test_no_token_refuses_the_start() {
     Scratch base("nexus-claude-token-none");
     CHECK(!base.path.empty());
-    const auto ids = make_seats(base.path, {{"emma", true}});
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-unsigned", "acct-other"}}});
     store_token(base.path, "emma", ids[0], "acct-other", kToken);
     HandingHost host;
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
     CHECK(eng.open().ok());
     unsigned freed = 0;
-    CHECK(start(eng, host, session(base.path, "s-none", "emma", drv::Harness::Claude, "acct-unsigned"), {}, freed)
-              .is_ok());
-    CHECK(host.last.spawned);
-    CHECK(host.last.env_fd == -1);
-    CHECK(host.last.kept_fds == 0);
+    const drv::Status st =
+        start(eng, host, session(base.path, "s-none", "emma", drv::Harness::Claude, "acct-unsigned"), {}, freed);
+    CHECK(!st.is_ok());
+    CHECK(st.message().rfind("no-credential: ", 0) == 0);
+    CHECK(st.message().find("the account acct-unsigned is not logged in") != std::string::npos);
+    CHECK(st.message().find("ACCT_ACCT_UNSIGNED_OAUTH_TOKEN") != std::string::npos);
+    CHECK(st.message().find("claude setup-token") != std::string::npos);
+    CHECK(st.message().find("made-up") == std::string::npos);
+    CHECK(!host.last.spawned);
+    const auto* snap = eng.drivers().session("s-none");
+    CHECK(snap != nullptr && !snap->driver_alive && !snap->durable_live);
+
     auto bare = session(base.path, "s-bare", "emma", drv::Harness::Claude, "acct-bare");
     bare.account.clear();
-    CHECK(start(eng, host, bare, {}, freed).is_ok());
-    CHECK(host.last.spawned && host.last.env_fd == -1 && host.last.kept_fds == 0);
+    const drv::Status bare_st = start(eng, host, bare, {}, freed);
+    CHECK(!bare_st.is_ok());
+    CHECK(bare_st.message().rfind("no-credential: ", 0) == 0 &&
+          bare_st.message().find("has no account") != std::string::npos);
+    CHECK(!host.last.spawned);
     eng.close();
+}
+
+// The search asks only the AI's own seat, the server's and the seats of AIs the roster assigns the account: a token
+// under the account's name in another AI's seat is never handed over.
+void test_token_in_an_unassigned_seat_is_not_used() {
+    Scratch base("nexus-claude-token-unassigned");
+    CHECK(!base.path.empty());
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}, {"noor", false, {"acct-b"}},
+                                            {"zed", false, {"acct-z"}}});
+    store_token(base.path, "zed", ids[2], "acct-b", kToken);
+    store_token(base.path, "emma", ids[0], "acct-b", kToken);
+    HandingHost host;
+    engine::UnifiedServerEngine eng(engine_config(base.path, host));
+    CHECK(eng.open().ok());
+    unsigned freed = 0;
+    const drv::Status st =
+        start(eng, host, session(base.path, "s-unassigned", "noor", drv::Harness::Claude, "acct-b"), kToken, freed);
+    CHECK(!st.is_ok());
+    CHECK(st.message().rfind("no-credential: ", 0) == 0);
+    CHECK(!host.last.spawned);
+    eng.close();
+}
+
+// Account names the vault name folds together (work.1 and work-1 are both ACCT_WORK_1_OAUTH_TOKEN) are refused at the
+// start while the roster names both, whichever is started, so neither can be handed the other's login.
+void test_colliding_accounts_are_refused() {
+    Scratch base("nexus-claude-token-collide");
+    CHECK(!base.path.empty());
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}, {"noor", false, {"work.1", "work-1"}}});
+    CHECK(engine::claude_token_secret_name("work.1") == engine::claude_token_secret_name("work-1"));
+    store_token(base.path, "noor", ids[1], "work.1", kToken);
+    HandingHost host;
+    engine::UnifiedServerEngine eng(engine_config(base.path, host));
+    CHECK(eng.open().ok());
+    unsigned freed = 0;
+    for (const char* account : {"work.1", "work-1"}) {
+        const std::string id = std::string("s-") + account;
+        const drv::Status st =
+            start(eng, host, session(base.path, id.c_str(), "noor", drv::Harness::Claude, account), kToken, freed);
+        CHECK(!st.is_ok());
+        CHECK(st.message().find("shares its vault name ACCT_WORK_1_OAUTH_TOKEN") != std::string::npos);
+        CHECK(!host.last.spawned);
+    }
+    CHECK(engine::colliding_accounts("work.1", {"acct-a", "work.1", "work-1", "WORK_1"}) ==
+          std::vector<std::string>({"work-1", "WORK_1"}));
+    CHECK(engine::colliding_accounts("acct-a", {"acct-a", "work.1", "work-1"}).empty());
+    eng.close();
+}
+
+// The migration refuses two v1 secrets that would import under one vault name, naming both, before it writes the
+// vault (the second was dropped before).
+void test_migration_refuses_colliding_names() {
+    auto secret_file = [](const char* account, const char* what) {
+        migration::V1SecretFile f;
+        f.account = account;
+        f.what = what;
+        return f;
+    };
+    std::vector<migration::V1SecretFile> fine;
+    fine.push_back(secret_file("work.1", "oauth-token"));
+    fine.push_back(secret_file("acct-a", "oauth-token"));
+    CHECK(migration::check_vault_secret_names_distinct(fine).ok());
+    std::vector<migration::V1SecretFile> folded;
+    folded.push_back(secret_file("work.1", "oauth-token"));
+    folded.push_back(secret_file("work-1", "oauth-token"));
+    const auto st = migration::check_vault_secret_names_distinct(folded);
+    CHECK(!st.ok());
+    CHECK(st.message.find("accounts/work.1/oauth-token") != std::string::npos &&
+          st.message.find("accounts/work-1/oauth-token") != std::string::npos &&
+          st.message.find("ACCT_WORK_1_OAUTH_TOKEN") != std::string::npos);
+    std::vector<migration::V1SecretFile> across;
+    across.push_back(secret_file("a_b", "c"));
+    across.push_back(secret_file("a", "b_c"));
+    CHECK(!migration::check_vault_secret_names_distinct(across).ok());
+}
+
+// With stdin and stdout closed, a new pipe takes 0 and 1; the spawner sets the child's own stdin and stdout up over
+// them, so the read end is moved to 3 or above. Run with nothing else open in this process.
+void test_read_end_is_never_a_standard_descriptor() {
+    std::fflush(stdout);
+    const int saved_in = ::fcntl(0, F_DUPFD_CLOEXEC, 10);
+    const int saved_out = ::fcntl(1, F_DUPFD_CLOEXEC, 10);
+    if (saved_in >= 0) ::close(0);
+    if (saved_out >= 0) ::close(1);
+    int fd = -1;
+    const drv::Status st = engine::claude_token_pipe(kToken, fd);
+    char buf[128];
+    ssize_t got = -1;
+    if (st.is_ok() && fd >= 0) got = ::read(fd, buf, sizeof(buf));
+    if (fd >= 0) ::close(fd);
+    if (saved_in >= 0) {
+        (void)::dup2(saved_in, 0);
+        ::close(saved_in);
+    }
+    if (saved_out >= 0) {
+        (void)::dup2(saved_out, 1);
+        ::close(saved_out);
+    }
+    CHECK(st.is_ok());
+    CHECK(fd >= 3);
+    CHECK(got == static_cast<ssize_t>(sizeof(kToken)) && std::memcmp(buf, kToken, sizeof(kToken) - 1) == 0 &&
+          buf[sizeof(kToken) - 1] == '\n');
+    volatile char* wipe = buf;
+    for (std::size_t i = 0; i < sizeof(buf); ++i) wipe[i] = 0;
 }
 
 // A stored value that is not one token on one line refuses the start, as v1 refused the file: nothing is spawned and
@@ -499,7 +652,7 @@ void test_malformed_token_refuses_the_start() {
     for (const char* bad : {kTwoWords, kTwoLines}) {
         Scratch base("nexus-claude-token-bad");
         CHECK(!base.path.empty());
-        const auto ids = make_seats(base.path, {{"emma", true}});
+        const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}});
         store_token(base.path, "emma", ids[0], "acct-a", bad);
         HandingHost host;
         engine::UnifiedServerEngine eng(engine_config(base.path, host));
@@ -521,7 +674,7 @@ void test_malformed_token_refuses_the_start() {
 void test_failed_spawn_closes_the_descriptor() {
     Scratch base("nexus-claude-token-spawn-fails");
     CHECK(!base.path.empty());
-    const auto ids = make_seats(base.path, {{"emma", true}});
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}});
     store_token(base.path, "emma", ids[0], "acct-a", kToken);
     HandingHost host;
     host.fail_spawn = true;
@@ -541,7 +694,7 @@ void test_failed_spawn_closes_the_descriptor() {
 void test_other_harnesses_get_no_descriptor() {
     Scratch base("nexus-claude-token-codex");
     CHECK(!base.path.empty());
-    const auto ids = make_seats(base.path, {{"emma", true}});
+    const auto ids = make_seats(base.path, {{"emma", true, {"acct-a"}}});
     store_token(base.path, "emma", ids[0], "acct-a", kToken);
     HandingHost host;
     engine::UnifiedServerEngine eng(engine_config(base.path, host));
@@ -564,10 +717,14 @@ int main() {
 #endif
     test_secret_name_is_the_migrations();
     test_token_text_as_v1_reads_it();
+    test_read_end_is_never_a_standard_descriptor();
     test_admin_start_hands_the_token_on_a_descriptor();
     test_walled_start_keeps_the_descriptor();
     test_padded_token_is_handed_trimmed();
-    test_no_token_starts_without_a_descriptor();
+    test_no_token_refuses_the_start();
+    test_token_in_an_unassigned_seat_is_not_used();
+    test_colliding_accounts_are_refused();
+    test_migration_refuses_colliding_names();
     test_malformed_token_refuses_the_start();
     test_failed_spawn_closes_the_descriptor();
     test_other_harnesses_get_no_descriptor();

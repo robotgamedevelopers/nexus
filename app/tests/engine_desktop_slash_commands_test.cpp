@@ -40,6 +40,7 @@ void test_desktop_slash_command_suite(const char* repo_root) {
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     unsigned sends = 0;
     PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {

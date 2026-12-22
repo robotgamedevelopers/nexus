@@ -98,14 +98,24 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
     next->rules = table_->rules;
-    for (auto& c : added) next->rules.push_back(std::move(c));
+    // A needle the table already has (the same secret added again, or an encoding equal to the value itself) is wiped
+    // and dropped here, never left to an erase that would free its bytes unwiped.
+    bool grew = false;
+    for (auto& c : added) {
+        const bool known = std::any_of(next->rules.begin(), next->rules.end(),
+                                       [&](const Candidate& r) { return r.needle == c.needle; });
+        if (known) {
+            wipe_str(c.needle);
+            continue;
+        }
+        next->rules.push_back(std::move(c));
+        grew = true;
+    }
+    if (!grew) return;  // `next`, a copy of the table, is wiped as it goes (~NeedleTable)
     std::sort(next->rules.begin(), next->rules.end(), [](const Candidate& a, const Candidate& b) {
         if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
         return a.needle < b.needle;
     });
-    next->rules.erase(std::unique(next->rules.begin(), next->rules.end(),
-                                  [](const Candidate& a, const Candidate& b) { return a.needle == b.needle; }),
-                      next->rules.end());
     table_ = std::move(next);
 }
 

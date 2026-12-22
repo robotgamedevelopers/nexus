@@ -6,6 +6,7 @@
 //   2. Submitting to a disallowed AI session ("beta") and invoking admin-only RPCs as "alpha"
 //      are cleanly refused without crashing, corrupting outbox, or leaking unauthorized state.
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 #include "desktop_stream_wait.h"
 
 #include <cstdint>
@@ -175,6 +176,7 @@ void test_non_admin_first_turn_and_refusals(const char* repo_root) {
     const std::string binary = fs::exists("/usr/bin/true") ? "/usr/bin/true" : "/bin/true";
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     unsigned sends = 0;
     drivers::MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {

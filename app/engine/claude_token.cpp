@@ -41,31 +41,48 @@ bool set_flag(int fd, int get, int set, int flag) {
 }
 #endif
 
+// v1's cause and fix for an account with no token (account.ts readAccount, "is not logged in", and makeToken), the
+// file's path given as the vault entry it is imported as.
+drivers::Status no_credential(const drivers::SessionConfig& cfg) {
+    const std::string name = claude_token_secret_name(cfg.account);
+    const std::string config_dir = cfg.account_home.empty() ? std::string("<the account's home>/.claude")
+                                                            : cfg.account_home + "/.claude";
+    return drivers::Status::refused(
+        "no-credential: the account " + cfg.account + " is not logged in: the vault holds no " + name +
+        " for it. Fix: run `CLAUDE_CONFIG_DIR=" + config_dir + " claude setup-token` with the subscription account, "
+        "then store the token it prints, alone on one line, as " + name + " in the vault seat of an AI the roster "
+        "gives " + cfg.account + " to, or in the server's seat");
+}
+
 } // namespace
 
 std::string claude_token_secret_name(std::string_view account) {
     return migration::canonical_vault_secret_name(account, kClaudeTokenFile);
 }
 
+std::vector<std::string> colliding_accounts(std::string_view account, const std::vector<std::string>& accounts) {
+    std::vector<std::string> out;
+    const std::string mine = claude_token_secret_name(account);
+    for (const std::string& other : accounts) {
+        if (other == account || std::find(out.begin(), out.end(), other) != out.end()) continue;
+        if (claude_token_secret_name(other) == mine) out.push_back(other);
+    }
+    return out;
+}
+
 vault::Status find_claude_token(vault::VaultStore& vault, std::string_view ai_name, std::string_view account,
-                                vault::SecretBytes& token_out, bool& found) {
+                                const std::vector<std::string>& holders, vault::SecretBytes& token_out, bool& found) {
     token_out.clear();
     found = false;
     const std::string name = claude_token_secret_name(account);
     std::vector<std::string> order;
     if (!ai_name.empty()) order.emplace_back(ai_name);
     if (ai_name != "server") order.emplace_back("server");
-    std::vector<std::string> others;
-    for (const auto& rec : vault.list_seats()) {
-        // Another AI's seat the vault could not open at load (the engine said so then) is passed over here; the
-        // session's own seat and the server's are not, so their failure is this start's.
-        if (vault.is_seat_unusable(rec.seat)) continue;
-        if (std::find(order.begin(), order.end(), rec.seat) == order.end()) others.push_back(rec.seat);
+    for (const std::string& holder : holders) {
+        if (std::find(order.begin(), order.end(), holder) == order.end()) order.push_back(holder);
     }
-    std::sort(others.begin(), others.end());
-    order.insert(order.end(), others.begin(), others.end());
     for (const std::string& seat : order) {
-        if (vault.find_seat(seat) == nullptr) continue;  // the AI, or the server, has no seat yet: nothing there
+        if (vault.find_seat(seat) == nullptr) continue;  // no seat by that name yet: nothing there
         vault::PqIdentity identity;
         if (vault::Status ls = vault.load_local_identity(seat, identity); !ls.ok()) return ls;
         vault::Status us = vault.unwrap_secret({}, seat, name, identity, token_out);
@@ -109,6 +126,7 @@ drivers::Status claude_token_pipe(std::string_view token, int& read_fd_out) {
     if (::pipe(fds) != 0) {
         return drivers::Status::failed("Claude's sign-in pipe: pipe failed, errno " + std::to_string(errno));
     }
+    // No pipe2 here: both ends are marked at once, before anything is written (claude_token.h).
     if (!set_flag(fds[0], F_GETFD, F_SETFD, FD_CLOEXEC) || !set_flag(fds[1], F_GETFD, F_SETFD, FD_CLOEXEC)) {
         const int err = errno;
         ::close(fds[0]);
@@ -116,39 +134,73 @@ drivers::Status claude_token_pipe(std::string_view token, int& read_fd_out) {
         return drivers::Status::failed("Claude's sign-in pipe: close-on-exec failed, errno " + std::to_string(err));
     }
 #endif
+    // The read end is never 0, 1 or 2: with stdin or stdout closed the pipe could take one, and the spawner puts the
+    // child's own stdin and stdout there, over it.
+    if (fds[0] < 3) {
+        const int raised = ::fcntl(fds[0], F_DUPFD_CLOEXEC, 3);
+        const int err = errno;
+        ::close(fds[0]);
+        if (raised < 0) {
+            ::close(fds[1]);
+            return drivers::Status::failed("Claude's sign-in pipe: could not move it above stderr, errno " +
+                                           std::to_string(err));
+        }
+        fds[0] = raised;
+    }
     const bool written = set_flag(fds[1], F_GETFL, F_SETFL, O_NONBLOCK) &&
                          write_all(fds[1], token.data(), token.size()) && write_all(fds[1], "\n", 1);
     const int err = errno;
     ::close(fds[1]);
     if (!written) {
         ::close(fds[0]);
-        return drivers::Status::failed("Claude's sign-in pipe: the token could not be written whole (" +
-                                       std::to_string(token.size()) + " bytes), errno " + std::to_string(err));
+        return drivers::Status::failed("Claude's sign-in pipe: the token could not be written whole, errno " +
+                                       std::to_string(err));
     }
     read_fd_out = fds[0];
     return drivers::Status::ok();
 #endif
 }
 
-drivers::DriverSessionManager::ClaudeTokenSource make_claude_token_source(vault::VaultStore& vault) {
-    return [&vault](const drivers::SessionConfig& cfg, int& fd_out) -> drivers::Status {
+drivers::DriverSessionManager::ClaudeTokenSource make_claude_token_source(vault::VaultStore& vault,
+                                                                           ClaudeAccountRosterLookup roster,
+                                                                           ClaudeTokenRedactor redact) {
+    return [&vault, roster = std::move(roster), redact = std::move(redact)](const drivers::SessionConfig& cfg,
+                                                                            int& fd_out) -> drivers::Status {
         fd_out = -1;
-        if (cfg.account.empty()) return drivers::Status::ok();
+        if (cfg.account.empty()) {
+            return drivers::Status::refused("no-credential: the Claude session " + cfg.session_id + " of " +
+                                            cfg.ai_name + " has no account, so it has no login. Fix: give " +
+                                            cfg.ai_name + " a Claude account in nexus-config/ais.json");
+        }
+        const ClaudeAccountRoster known = roster ? roster(cfg.account) : ClaudeAccountRoster{};
+        const std::vector<std::string> collide = colliding_accounts(cfg.account, known.accounts);
+        if (!collide.empty()) {
+            std::string names;
+            for (const std::string& other : collide) names += (names.empty() ? "" : ", ") + other;
+            return drivers::Status::refused(
+                "no-credential: the account " + cfg.account + " shares its vault name " +
+                claude_token_secret_name(cfg.account) + " with " + names + ", so its login cannot be told apart. "
+                "Fix: rename one of them in nexus-config/accounts.json and ais.json so their names differ by more "
+                "than case, '.', '-' or '_'");
+        }
         vault::SecretBytes stored;
         bool found = false;
-        if (vault::Status fs = find_claude_token(vault, cfg.ai_name, cfg.account, stored, found); !fs.ok()) {
+        if (vault::Status fs = find_claude_token(vault, cfg.ai_name, cfg.account, known.holders, stored, found);
+            !fs.ok()) {
             // The vault's own words name seats and secret names, never a value.
             return drivers::Status::refused("Claude account " + cfg.account + ": its sign-in could not be read from "
                                             "the vault (" + std::string(vault::error_name(fs.code)) + ": " +
                                             fs.message + ")");
         }
-        if (!found) return drivers::Status::ok();
+        if (!found) return no_credential(cfg);
         const std::string_view token = claude_token_of(stored);
         if (token.empty()) {
-            return drivers::Status::refused("Claude account " + cfg.account + ": the vault's " +
+            return drivers::Status::refused("no-credential: the account " + cfg.account + "'s token, the vault's " +
                                             claude_token_secret_name(cfg.account) +
-                                            " does not hold one token on one line");
+                                            ", does not hold one token on one line. Fix: store it again, alone on "
+                                            "one line");
         }
+        if (redact && token.size() != stored.size()) redact(claude_token_secret_name(cfg.account), token);
         return claude_token_pipe(token, fd_out);
         // `stored` is wiped as it goes out of scope (SecretBytes): the pipe holds the only other copy, until Claude
         // reads it.

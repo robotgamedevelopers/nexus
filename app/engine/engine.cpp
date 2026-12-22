@@ -1151,8 +1151,10 @@ Status fill_roster_from_config(const std::string& state_dir, ConfiguredRoster& o
                                           [&](const auto& entry) { return entry.name == acc; });
         out.account_providers.push_back(account == reg.accounts.end() ? "" : account->provider);
         out.accounts.push_back(std::move(acc));
+        out.account_lists.push_back(reg.ais[i].accounts);
         if (admin && out.admin_name.empty()) out.admin_name = reg.ais[i].name;
     }
+    for (const auto& entry : reg.accounts) out.account_names.push_back(entry.name);
     if (out.ais.empty()) {
         return Status{Code::invalid, 0, "roster: empty roster"};
     }
@@ -1680,6 +1682,8 @@ Status UnifiedServerEngine::open_components(
     roster_ais_ = loaded.ais;
     roster_is_admin_ = std::move(loaded.is_admin);
     roster_accounts_ = loaded.accounts;
+    roster_account_lists_ = std::move(loaded.account_lists);
+    roster_account_names_ = std::move(loaded.account_names);
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1921,7 +1925,23 @@ Status UnifiedServerEngine::open_components(
         });
     // Claude's sign-in on a descriptor, from the vault (claude_token.h). The manager's shutdown clears it before
     // close drops the vault.
-    drivers_->set_claude_token_source(make_claude_token_source(*vault_));
+    drivers_->set_claude_token_source(make_claude_token_source(
+        *vault_,
+        [this](std::string_view account) {
+            ClaudeAccountRoster known;
+            known.accounts = roster_account_names_;
+            for (std::size_t i = 0; i < roster_ais_.size(); ++i) {
+                const bool runs_on = i < roster_accounts_.size() && roster_accounts_[i] == account;
+                const bool lists = i < roster_account_lists_.size() &&
+                                   std::find(roster_account_lists_[i].begin(), roster_account_lists_[i].end(),
+                                             account) != roster_account_lists_[i].end();
+                if (runs_on || lists) known.holders.push_back(roster_ais_[i]);
+            }
+            return known;
+        },
+        [this](std::string_view name, std::string_view token) {
+            if (shared_redactor_) shared_redactor_->add_secret_view(name, token);
+        }));
     drivers_->set_engine_env(
         [env = engine_env_for_drivers(cfg_.driver_env_override)](std::string_view name) -> std::optional<std::string> {
             const auto it = env.find(std::string(name));

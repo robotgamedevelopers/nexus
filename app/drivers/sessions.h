@@ -178,9 +178,10 @@ public:
     // token reaches Claude on a descriptor, never in its environment or arguments. Asked at every Claude start, before
     // anything is written or spawned. It answers ok with fd_out the read end of a pipe that holds the token and its
     // newline, its write end already closed, close-on-exec (start_driver keeps it open in the child, names it in
-    // CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR and closes its own copy once the child is spawned or the start fails);
-    // or ok with fd_out -1 when the account has no token; or a refusal, which stops the start. The engine sets it at
-    // open (app/engine/claude_token.h); with none set, Claude starts with no descriptor.
+    // CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR and closes its own copy once the child is spawned or the start fails),
+    // or a refusal, which stops the start: an account with no token is refused (no-credential, as v1), so Claude never
+    // starts to find a login of its own. The engine sets it at open (app/engine/claude_token.h). With none set (a
+    // manager outside the engine: the drivers' own tests) Claude starts with no descriptor.
     using ClaudeTokenSource = std::function<Status(const SessionConfig&, int& fd_out)>;
     void set_claude_token_source(ClaudeTokenSource fn) { claude_token_source_ = std::move(fn); }
 

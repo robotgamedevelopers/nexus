@@ -8,6 +8,7 @@
 //   2. Mid-session window disconnect + reconnect forcing a multi-chunk full snapshot of the 32 KiB+ transcript
 //   3. Full server + desktop reopen preserving all 12 entries byte-for-byte with zero duplicates & zero replay
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 #include "desktop_stream_wait.h"
 
 #include <cstddef>
@@ -200,6 +201,7 @@ void test_large_utf8_multi_turn_and_reopen(const char* repo_root) {
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     // Prepare 6 turns:
     //   Turn 0: Multi-byte UTF-8 prompt & 4-chunk streaming reply

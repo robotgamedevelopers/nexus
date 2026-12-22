@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "claude_token_fixture.h"
 #include "desktop_stream_wait.h"
 
 #include <atomic>
@@ -215,6 +216,7 @@ void test_multi_window_live_sync(const char* repo_root) {
     const auto binary = (state.path.root_path() / "fixture/bin/claude").generic_string();
     write_fixture(config_dir / "driver-launch.json",
                   R"({"version":1,"binaries":{"claude":")" + binary + R"("}})");
+    nexus::app::test::store_claude_fixture_tokens(config_dir);
 
     unsigned sends = 0;
     auto make_text_delta = [](std::string_view delta) -> std::string {
