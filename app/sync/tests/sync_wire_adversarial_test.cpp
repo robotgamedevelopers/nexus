@@ -1,6 +1,7 @@
 // Standalone adversarial decoder & protocol tests for app/sync
 // (wire.cpp, session_cursor.cpp, window_sync.cpp).
 #include "session_cursor.h"
+#include "session_info.h"
 #include "sync.h"
 #include "wire.h"
 
@@ -167,7 +168,18 @@ void test_session_cursor_decoders_adversarial() {
         trail.push_back(static_cast<std::uint8_t>(1u));
         CHECK(!sync_ns::decode_session_meter_record(trail, out));
 
-        // Huge qw_cnt (129 and 0xFFFFFFFF)
+        // Any number of quota windows the record holds reads (v1 has no count cap): 200 round-trip.
+        {
+            sync_ns::SessionMeter many = m;
+            many.quota_windows.clear();
+            for (unsigned i = 0; i < 200u; ++i) {
+                many.quota_windows.push_back(sync_ns::QuotaWindow{"w" + std::to_string(i), 50, i});
+            }
+            CHECK(sync_ns::decode_session_meter_record(sync_ns::encode_session_meter_record(many), out));
+            CHECK(out.quota_windows.size() == 200u && out.quota_windows[199].label == "w199");
+        }
+
+        // A count the record's bytes cannot hold (129 and 0xFFFFFFFF windows, no bytes after) is refused.
         for (std::uint32_t bad_qw : {129u, 0xFFFFFFFFu}) {
             store_ns::Writer w;
             w.u8(1u);
@@ -195,6 +207,102 @@ void test_session_cursor_decoders_adversarial() {
             w.u64(0u);
             CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
         }
+
+        // Format 2 carries the cost (v1 SessionUsage::costUsd, in ten-thousandths of a dollar); format 1 has none.
+        {
+            sync_ns::SessionMeter costed = m;
+            costed.has_cost = true;
+            costed.cost_ten_thousandths = 1234u;
+            const store_ns::Bytes bytes = sync_ns::encode_session_meter_record(costed);
+            CHECK(!bytes.empty() && bytes[0] == 2u);
+            CHECK(sync_ns::decode_session_meter_record(bytes, out));
+            CHECK(out.has_cost && out.cost_ten_thousandths == 1234u);
+        }
+        const auto meter_body = [](std::uint8_t format) {
+            store_ns::Writer w;
+            w.u8(format);
+            w.u64(12u);
+            w.str("h");
+            w.str("a");
+            w.str("m");
+            for (int k = 0; k < 6; ++k) w.u64(0u);
+            w.u32(0u);
+            return w;
+        };
+        {
+            store_ns::Writer w = meter_body(1u);
+            CHECK(sync_ns::decode_session_meter_record(w.out(), out));
+            CHECK(!out.has_cost && out.cost_ten_thousandths == 0u);
+        }
+        for (unsigned bad_format : {0u, 3u, 255u}) {
+            store_ns::Writer w = meter_body(static_cast<std::uint8_t>(bad_format));
+            w.u8(0u);
+            w.u64(0u);
+            CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
+        }
+        {
+            store_ns::Writer w = meter_body(2u);
+            w.u8(2u);  // a flag is 0 or 1
+            w.u64(5u);
+            CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
+        }
+        {
+            store_ns::Writer w = meter_body(2u);
+            w.u8(0u);  // no cost, yet an amount
+            w.u64(5u);
+            CHECK(!sync_ns::decode_session_meter_record(w.out(), out));
+        }
+    }
+
+    // --- decode_session_info_record ---
+    {
+        sync_ns::SessionInfoRecord info;
+        info.session_id = 9u;
+        info.ai = "emma";
+        info.harness = "claude";
+        info.account = "main";
+        info.model = "model-a";
+        info.effort = "high";
+        const store_ns::Bytes valid = sync_ns::encode_session_info_record(info);
+        sync_ns::SessionInfoRecord out{};
+        CHECK(sync_ns::decode_session_info_record(valid, out) && out == info);
+        for (std::size_t cut = 0; cut < valid.size(); ++cut) {
+            CHECK(!sync_ns::decode_session_info_record(store_ns::ByteSpan(valid.data(), cut), out));
+        }
+        store_ns::Bytes trail = valid;
+        trail.push_back(static_cast<std::uint8_t>(0u));
+        CHECK(!sync_ns::decode_session_info_record(trail, out));
+        sync_ns::SessionInfoRecord zero = info;
+        zero.session_id = 0u;
+        CHECK(!sync_ns::decode_session_info_record(sync_ns::encode_session_info_record(zero), out));
+        store_ns::Bytes later = valid;
+        later[0] = 2u;
+        CHECK(!sync_ns::decode_session_info_record(later, out));
+    }
+
+    // --- decode_session_credits_record ---
+    {
+        const sync_ns::SessionCreditsRecord credits{9u, true, 1800000000u, "main"};
+        const store_ns::Bytes valid = sync_ns::encode_session_credits_record(credits);
+        sync_ns::SessionCreditsRecord out{};
+        CHECK(sync_ns::decode_session_credits_record(valid, out) && out == credits);
+        for (std::size_t cut = 0; cut < valid.size(); ++cut) {
+            CHECK(!sync_ns::decode_session_credits_record(store_ns::ByteSpan(valid.data(), cut), out));
+        }
+        store_ns::Bytes trail = valid;
+        trail.push_back(static_cast<std::uint8_t>(0u));
+        CHECK(!sync_ns::decode_session_credits_record(trail, out));
+        store_ns::Bytes bad_flag = valid;
+        bad_flag[9] = 2u;  // format (1) + session id (8), then the out flag: 0 or 1
+        CHECK(!sync_ns::decode_session_credits_record(bad_flag, out));
+        CHECK(!sync_ns::decode_session_credits_record(
+            sync_ns::encode_session_credits_record({0u, false, 0u, ""}), out));
+        // Not out yet carrying a reset time or an account: refused.
+        CHECK(sync_ns::decode_session_credits_record(sync_ns::encode_session_credits_record({9u, false, 0u, ""}), out));
+        CHECK(!sync_ns::decode_session_credits_record(
+            sync_ns::encode_session_credits_record({9u, false, 1800000000u, ""}), out));
+        CHECK(!sync_ns::decode_session_credits_record(
+            sync_ns::encode_session_credits_record({9u, false, 0u, "main"}), out));
     }
 
     // --- decode_session_agents_record ---
