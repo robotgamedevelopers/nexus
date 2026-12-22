@@ -470,7 +470,9 @@ Status BusEngine::load_for_message_unlocked(const std::string& message_id, BusSt
         KeyedSnapshot snap;
         const Status ps = store_.load_keyed_message(message_id, snap);
         // A store without point reads, or a bus not yet moved to per-record keys, is read whole.
-        if (ps.ok && (snap.has_meta || !snap.has_legacy)) return decode_keyed_snapshot(snap, out);
+        if (ps.ok && (snap.has_meta || !snap.has_legacy)) {
+            return decode_keyed_snapshot(snap, out, opts_.strict_quarantine);
+        }
         if (!ps.ok && ps.code != "unsupported") return ps;
     }
     return load_checked_unlocked(out);
