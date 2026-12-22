@@ -857,6 +857,39 @@ class Protocol(unittest.TestCase):
             methods = (home / "methods.log").read_text().splitlines()
             self.assertLess(methods.index("subagent/close"), methods.index("turn/start"))
 
+    def test_muse_resume_settles_the_sessions_unfinished_children_in_its_log(self):
+        # A driver that resumes a Muse session closes, in the session's own log, each child its last host left
+        # unfinished, before the new host reads it (muse_account.settle_session_subagents, from Turn.run): Muse
+        # otherwise goes on counting it against the root's slots. A functional test (the driver and the fake harness
+        # run as processes); test_muse_account.py holds the read's rules as unit tests.
+        sid = "01a24dcc-eb12-74e1-80a9-31a8064f82a7"
+        with tempfile.TemporaryDirectory() as root:
+            # The account's home as self.driver makes it, private to its owner whatever this process's umask (the
+            # driver refuses any other), then the session's folder as Muse lays it out.
+            account = Path(root) / ".nexus/server/harness/muse/sample"
+            account.mkdir(parents=True)
+            account.chmod(0o700)
+            log = account / ".local/share/muse/sessions/2026/12/06" / sid
+            log.mkdir(parents=True)
+            log = log / "session.jsonl"
+
+            def row(sequence, kind, **record):
+                return json.dumps({
+                    "schema_version": 1, "id": f"record-{sequence}", "stream": {"kind": "session", "id": sid},
+                    "sequence": sequence, "recorded_at": 1_700_000_000_000_000 + sequence, "record_type": "event",
+                    "durability": "durable", "causation_id": None, "payload_type": f"subagent.control.{kind}",
+                    "payload_schema_version": 1,
+                    "payload": {"kind": "subagent_control", "record": {"kind": kind, **record}}})
+            (account / "session-id").write_text(sid)
+            log.write_text(row(1, "spawn_accepted", subagent_id="subagent-1") + "\n"
+                           + row(2, "spawn_accepted", subagent_id="subagent-2") + "\n"
+                           + row(3, "result_ready", subagent_id="subagent-2") + "\n")
+            with self.driver("muse", "--resume", sid, root=root) as (p, home):
+                self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+                records = [json.loads(line)["payload"]["record"] for line in log.read_text().splitlines()]
+                self.assertEqual(records[3:], [
+                    {"kind": "status_updated", "subagent_id": "subagent-1", "control_status": "closed"}])
+
     def test_muse_subagents_outlive_the_turn_and_wake_the_ai(self):
         # Muse 1.4.25 kept alive after the AI's turn ended with a worker running (fixtures/muse-1.4.25-subagent-
         # after-turn.json): the worker's end comes after the turn's done, then Muse begins a turn of its own with the
@@ -3627,6 +3660,385 @@ class AntigravityStalledChild(unittest.TestCase):
         self.assertEqual(backends.child_stall_seconds({"NEXUS_CHILD_STALL_MS": "120000"}), 120)
         self.assertEqual(backends.child_stall_seconds({}), 900)
         self.assertEqual(backends.child_stall_seconds({"NEXUS_CHILD_STALL_MS": "5"}), 900)
+
+
+class MuseStalledSpawn(unittest.TestCase):
+    """A spawn Muse admitted and never started leaves its subagent item accepted with no update (Aurora, 2026-12-21:
+    each spawn that failed with "owner attempt predecessor conflicts with the durable admission" showed as a running
+    pip, 32 of them). Where the failed subagent_spawn call plainly made the item it ends at once, for display; else the
+    driver's stall timer stands for it: past server_limits child_stall_ms it is no pip (models/RpcChildAgents.tla
+    Stall). Time is the test's: the tracker's clock. The failed spawn's messages are constructed, not recorded: the
+    item and tool call shapes of fixtures/muse-1.4.25-subagent-wait.json, with the failure Aurora's tool call
+    returned."""
+
+    def setUp(self):
+        self.now = 1000.0
+        self.agents = backends.MuseAgents(stall_seconds=900, clock=lambda: self.now)
+        self.turn = driver.Turn.__new__(driver.Turn)
+        self.turn.children, self.turn.agent_count, self.turn.programs = 0, 0, set()
+        self.turn.agents = self.agents
+        self.turn.harness = "muse"
+        self.out = []
+        patcher = patch.object(driver, "emit", lambda kind, **f: self.out.append({"kind": kind, **f}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def child(self, name, status, method="item/updated", path=None):
+        """A sub-agent's item; status None is an item that carries no controlStatus."""
+        item = {"itemId": f"item-{name}", "kind": "subagent", "status": "inProgress", "subagentId": f"subagent-{name}",
+                "agentPath": path or f"main/{name}/1", "role": "worker"}
+        if status is not None:
+            item["controlStatus"] = status
+        self.turn.child_agents(self.agents.update(method, {"sessionId": "s", "item": item}))
+
+    def call(self, name, task=None):
+        """A subagent_spawn tool call starts; returns its item."""
+        args = json.dumps({"command_id": f"spawn-{name}", "role": "worker", "task_name": task or name,
+                           "objective": "work"})
+        call = {"itemId": f"call-{name}", "kind": "toolCall", "tool": "subagent_spawn", "callId": f"call_{name}",
+                "args": args, "status": "inProgress"}
+        self.turn.child_agents(self.agents.update("item/started", {"sessionId": "s", "item": call}))
+        return call
+
+    def fail(self, call):
+        failure = ("background task failed: owner attempt predecessor conflicts with the durable admission")
+        done = {**call, "status": "failed", "failureReason": failure, "visibleOutput": "tool failed: " + failure}
+        self.turn.child_agents(self.agents.update("item/completed", {"sessionId": "s", "item": done}))
+
+    def succeed(self, call, name):
+        done = {**call, "status": "completed",
+                "visibleOutput": json.dumps({"status": "accepted", "subagent_id": f"subagent-{name}"})}
+        self.turn.child_agents(self.agents.update("item/completed", {"sessionId": "s", "item": done}))
+
+    def turn_ends(self):
+        self.turn.child_agents(self.agents.update("turn/completed", {"sessionId": "s", "turnId": "t1"}))
+
+    def shown(self):
+        """The count last written, and the items shown stalled."""
+        return self.out[-1]["count"], self.agents.stalled
+
+    def spawn_failed(self, name):
+        """The spawn's tool call, its item admitted, and the call's failure: the item is never updated again."""
+        call = self.call(name)
+        self.child(name, "accepted", "item/started")
+        self.fail(call)
+
+    def tick(self, seconds):
+        self.now += seconds
+        self.turn._stall_check()
+
+    def test_a_spawn_admitted_and_never_started_is_no_pip_past_the_threshold(self):
+        # Its item started with no spawn call open, so nothing ties it to a failure: the stall timer finds it.
+        self.child("a", "accepted", "item/started")
+        self.child("a", "running")
+        self.child("b", "accepted", "item/started")
+        self.assertEqual(self.out[-1]["count"], 2)
+        self.tick(899)
+        self.assertEqual(self.out[-1]["count"], 2)
+        self.tick(1)
+        self.assertEqual(self.out[-1], {"kind": "child-agents", "count": 1, "labels": ["main/a/1"]})
+        self.assertEqual(sorted(self.agents.running), ["item-a", "item-b"])     # never ended: only shown
+        self.assertEqual(self.agents.stalled, {"item-b"})
+        self.assertEqual(self.turn.children, 2)
+        self.assertEqual(self.agents.labels(), ["main/a/1", "main/b/1"])    # the live first
+
+    def test_a_failed_spawn_ends_its_item_at_once(self):
+        self.child("a", "running", "item/started")
+        self.spawn_failed("b")
+        self.assertEqual(self.out[-1], {"kind": "child-agents", "count": 1, "labels": ["main/a/1"]})
+        self.assertEqual(sorted(self.agents.running), ["item-a", "item-b"])     # still tracked: only shown
+        self.assertEqual(self.agents.stalled, {"item-b"})
+        self.assertIsNone(self.agents.next_stall_at())
+        self.assertEqual(self.agents.spawns, {})
+
+    def test_a_failed_spawns_item_comes_back_only_when_its_status_changes(self):
+        self.spawn_failed("b")
+        self.assertEqual(self.shown(), (0, {"item-b"}))
+        # Muse sends an item again unchanged (fixtures/muse-1.4.25-subagent-wait.json, messages 10 and 11): no step.
+        self.child("b", "accepted")
+        self.child("b", "accepted", "item/started")
+        self.assertEqual(self.shown(), (0, {"item-b"}))
+        self.assertIsNone(self.agents.next_stall_at())
+        self.child("b", "starting")                 # its status changed: live again, and timed from now
+        self.assertEqual(self.shown(), (1, set()))
+        self.tick(899)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.tick(1)
+        self.assertEqual(self.shown(), (0, {"item-b"}))
+        self.child("b", "starting")                 # unchanged again
+        self.assertEqual(self.shown(), (0, {"item-b"}))
+        self.child("b", "running")
+        self.assertEqual(self.shown(), (1, set()))
+
+    def test_an_unchanged_update_does_not_restart_the_wait(self):
+        # Measured from when its status last changed, not from when Muse last sent its item.
+        self.child("a", "accepted", "item/started")
+        self.tick(600)
+        self.child("a", "accepted")
+        self.assertEqual(self.agents.next_stall_at(), 1900.0)
+        self.tick(299)
+        self.assertEqual(self.shown(), (1, set()))
+        self.tick(1)
+        self.assertEqual(self.shown(), (0, {"item-a"}))
+
+    def test_an_item_with_no_control_status_never_waits_or_stalls(self):
+        # Counted by its status alone (a reminder agent's item, or a sub-agent's that gives none): it is not waiting
+        # to start, so neither the timer nor a failed call stalls it, and sending it again changes nothing.
+        call = self.call("a")
+        self.child("a", None, "item/started")
+        self.assertEqual((self.shown(), self.agents.waiting), ((1, set()), {}))
+        self.fail(call)
+        self.child("a", None)
+        self.tick(3600)
+        self.assertEqual((self.shown(), self.agents.waiting), ((1, set()), {}))
+        self.child("a", "accepted")                 # it gives one now: a change, and it waits from here
+        self.assertEqual(self.agents.next_stall_at(), self.now + 900)
+        self.child("a", None)                       # and none again: a change back
+        self.assertEqual(self.agents.waiting, {})
+
+    def test_a_kind_or_status_that_is_no_text_raises_nothing(self):
+        for item in ({"itemId": "i1", "kind": ["subagent"], "status": "inProgress", "controlStatus": "running"},
+                     {"itemId": "i2", "kind": {"is": "subagent"}, "status": "inProgress"},
+                     {"itemId": "i3", "kind": "subagent", "status": "inProgress", "controlStatus": ["running"]},
+                     {"itemId": "i4", "kind": "subagent", "status": "inProgress", "controlStatus": {"at": "accepted"}},
+                     {"itemId": ["i5"], "kind": "subagent", "status": "inProgress", "controlStatus": "running"}):
+            for method in ("item/started", "item/updated", "item/completed"):
+                self.assertEqual(self.agents.update(method, {"sessionId": "s", "item": item}), 0, item)
+        # A status that is no text is none this driver knows: it ends an item that was counted.
+        self.child("a", "running", "item/started")
+        self.child("a", ["running"])
+        self.assertEqual((self.agents.running, self.agents.status), ({}, {}))
+
+    def test_two_items_of_the_same_task_name_in_the_window_end_neither(self):
+        first, second = self.call("b1", task="b"), self.call("b2", task="b")
+        self.child("b1", "accepted", "item/started", path="main/b/1")
+        self.child("b2", "accepted", "item/started", path="main/b/2")
+        self.fail(first)
+        self.fail(second)
+        self.assertEqual(self.out[-1]["count"], 2)
+        self.assertEqual(self.agents.stalled, set())
+        self.tick(900)                              # the stall timer still finds them
+        self.assertEqual(self.out[-1]["count"], 0)
+
+    def test_a_failed_call_with_no_item_beside_a_same_name_sibling_ends_nothing(self):
+        # One batch spawns two "worker"s: A is refused and makes no item, B is admitted and its item starts in A's
+        # window. A's failure must not end B's healthy child: two open calls of one task_name tie neither.
+        refused, admitted = self.call("A", task="worker"), self.call("B", task="worker")
+        self.child("B", "accepted", "item/started", path="main/worker/1")
+        self.fail(refused)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (1, set()))
+        self.fail(admitted)                         # its sibling is still tied after the first completed
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (1, set()))
+        self.assertEqual((self.agents.spawns, self.agents.tied), ({}, set()))
+
+    def test_three_calls_of_one_task_name_open_at_once_end_nothing(self):
+        calls = [self.call(name, task="worker") for name in ("A", "B", "C")]
+        self.assertEqual(self.agents.tied, {"call-A", "call-B", "call-C"})
+        self.child("B", "accepted", "item/started", path="main/worker/1")
+        for call in calls:
+            self.fail(call)
+            self.assertEqual(self.shown(), (1, set()))
+        self.assertEqual((self.agents.spawns, self.agents.tied, self.agents.named), ({}, set(), {"worker"}))
+        self.tick(900)                              # the stall timer stands for a tied call's child
+        self.assertEqual(self.shown(), (0, {"item-B"}))
+
+    def test_a_third_call_after_a_tied_pair_ended_is_tied_too(self):
+        # The pair's answers are in, and one of them may yet report its child's item late: a third call of the name,
+        # open alone, could take that item for its own.
+        first, second = self.call("A", task="worker"), self.call("B", task="worker")
+        self.fail(first)
+        self.succeed(second, "B")
+        third = self.call("C", task="worker")
+        self.assertEqual(self.agents.tied, {"call-C"})
+        self.child("B", "accepted", "item/started", path="main/worker/1")    # the second call's, late
+        self.fail(third)
+        self.assertEqual(self.shown(), (1, set()))
+
+    def test_a_childs_item_that_starts_late_inside_a_later_call_of_its_name_is_not_ended(self):
+        # Call A succeeds before its child's item is reported; call B, of the same task name, then starts, A's item
+        # starts in B's window, and B fails having made none. B's failure must not end A's healthy child
+        # (models/RpcChildAgents.tla OwnChildOnly; WRpcSpawnForgot is the driver that did).
+        first = self.call("A", task="worker")
+        self.succeed(first, "A")
+        second = self.call("B", task="worker")
+        self.child("A", "accepted", "item/started", path="main/worker/1")
+        self.fail(second)
+        self.assertEqual(self.shown(), (1, set()))
+        self.child("A", "running")
+        self.assertEqual(self.shown(), (1, set()))
+
+    def test_the_turns_end_forgets_its_task_names(self):
+        # A call of the next turn is not tied by one of the last: alone with the item it made, its failure ends it.
+        first = self.call("A", task="worker")
+        self.child("A", "running", "item/started", path="main/worker/1")
+        self.succeed(first, "A")
+        self.turn_ends()
+        self.assertEqual((self.agents.spawns, self.agents.tied, self.agents.named), ({}, set(), set()))
+        second = self.call("B", task="worker")
+        self.assertEqual(self.agents.tied, set())
+        self.child("B", "accepted", "item/started", path="main/worker/2")
+        self.fail(second)
+        self.assertEqual(self.shown(), (1, {"item-B"}))
+
+    def test_a_childs_item_started_twice_is_one_item_and_joins_no_later_call(self):
+        # Sent again inside the call that made it: still the one item of the window.
+        call = self.call("a")
+        self.child("a", "accepted", "item/started")
+        self.child("a", "accepted", "item/started")
+        self.assertEqual(self.agents.spawns, {"call-a": ("a", [("item-a", "main/a/1")])})
+        self.fail(call)
+        self.assertEqual(self.shown(), (0, {"item-a"}))
+        # Sent again in a later turn, inside a call of the same name that made no item: an item the tracker already
+        # counts starts in no window, so that call's failure does not end it.
+        call = self.call("b")
+        self.child("b", "accepted", "item/started")
+        self.succeed(call, "b")
+        self.turn_ends()
+        later = self.call("b2", task="b")
+        self.child("b", "accepted", "item/started")
+        self.assertEqual(self.agents.spawns, {"call-b2": ("b", [])})
+        self.fail(later)
+        self.assertEqual(self.shown(), (1, {"item-a"}))
+
+    def test_a_calls_item_started_twice_keeps_its_window_and_ties_nothing(self):
+        call = self.call("a")
+        self.child("a", "accepted", "item/started")
+        self.turn.child_agents(self.agents.update("item/started", {"sessionId": "s", "item": call}))
+        self.assertEqual((self.agents.spawns, self.agents.tied),
+                         ({"call-a": ("a", [("item-a", "main/a/1")])}, set()))
+        self.fail(call)
+        self.assertEqual(self.shown(), (0, {"item-a"}))
+
+    def test_a_task_name_with_a_slash_ends_nothing(self):
+        # "f/1/g" could name a grandchild's path (main/f/1/g/1), so it ties no item.
+        call = self.call("x", task="f/1/g")
+        self.child("g", "accepted", "item/started", path="main/f/1/g/1")
+        self.fail(call)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (1, set()))
+
+    def test_open_calls_hold_only_their_own_items_and_drop_at_turn_end(self):
+        call = self.call("a")
+        self.call("b")
+        self.child("c", "accepted", "item/started")
+        self.child("a", "accepted", "item/started")
+        self.assertEqual(self.agents.spawns, {"call-a": ("a", [("item-a", "main/a/1")]), "call-b": ("b", [])})
+        self.agents.update("turn/completed", {"sessionId": "s", "turnId": "t1"})    # their completions never came
+        self.assertEqual((self.agents.spawns, self.agents.tied, self.agents.named), ({}, set(), set()))
+        self.fail(call)                             # a completion after the turn's end ends nothing
+        self.assertEqual(self.agents.stalled, set())
+
+    def test_absurdly_nested_args_raise_nothing(self):
+        call = {"itemId": "call-deep", "kind": "toolCall", "tool": "subagent_spawn", "status": "inProgress",
+                "args": "[" * 100 + "]" * 100}
+        # How deep the parser goes before it raises RecursionError is the build's: the parse is made to raise it.
+        with patch.object(backends.json, "loads", side_effect=RecursionError):
+            self.agents.update("item/started", {"sessionId": "s", "item": call})
+        self.assertEqual(self.agents.spawns, {"call-deep": (None, [])})
+
+    def test_only_a_failed_call_ends_and_only_the_item_it_plainly_made(self):
+        # A spawn that succeeds ends nothing, though its item is still accepted when the call completes.
+        call = self.call("a")
+        self.child("a", "accepted", "item/started")
+        self.turn.child_agents(self.agents.update("item/completed", {"sessionId": "s", "item": {
+            **call, "status": "completed", "visibleOutput": '{"status":"accepted","subagent_id":"subagent-a"}'}}))
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (1, set()))
+        # An item of another task_name in the window, or one that started before the call, is not its.
+        self.child("c", "accepted", "item/started")
+        call = self.call("b")
+        self.child("d", "accepted", "item/started")
+        self.fail(call)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (3, set()))
+        # One already running when the call fails is no spawn that never started.
+        call = self.call("e")
+        self.child("e", "accepted", "item/started")
+        self.child("e", "running")
+        self.fail(call)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (4, set()))
+        # A child's own child (main/f/1/g/1) is not main/<task_name>/<n>.
+        call = self.call("f")
+        self.child("g", "accepted", "item/started", path="main/f/1/g/1")
+        self.fail(call)
+        self.assertEqual((self.out[-1]["count"], self.agents.stalled), (5, set()))
+
+    def test_a_running_child_never_stalls(self):
+        # Muse sends no update while a child works: quiet is no sign.
+        self.child("a", "running", "item/started")
+        self.tick(3600 * 5)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.assertIsNone(self.agents.next_stall_at())
+
+    def test_an_update_is_a_step_and_a_start_ends_the_wait(self):
+        self.child("a", "accepted", "item/started")
+        self.tick(600)
+        self.child("a", "starting")                 # updated: measured from now
+        self.tick(600)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.tick(300)
+        self.assertEqual(self.out[-1]["count"], 0)
+        self.child("a", "running")                  # it started after all: live again, and never stalls now
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.assertEqual(self.agents.stalled, set())
+        self.tick(3600)
+        self.assertEqual(self.out[-1]["count"], 1)
+
+    def test_a_stalled_child_that_ends_leaves_nothing(self):
+        self.spawn_failed("b")
+        self.tick(900)
+        self.child("b", "closed")
+        self.assertEqual((self.agents.running, self.agents.stalled, self.agents.waiting, self.agents.status),
+                         ({}, set(), {}, {}))
+        self.assertEqual(self.out[-1]["count"], 0)
+
+    def test_the_recorded_spawn_starts_long_before_the_threshold(self):
+        # fixtures/muse-1.4.25-subagent-wait.json: accepted, then running 135 ms later; nothing stalls.
+        recorded = json.loads((HERE / "fixtures" / "muse-1.4.25-subagent-wait.json").read_text())
+        for method, params, *_ in recorded["messages"]:
+            if params.get("sessionId") == recorded["session"]:
+                self.turn.child_agents(self.agents.update(method, params))
+                self.tick(1)
+        self.assertEqual(self.agents.stalled, set())
+
+
+class MuseTurnOddMessages(unittest.TestCase):
+    """backends.muse_turn reads whatever Muse sends: a notification that lacks the field a line of the loop reads (an
+    item, its text, a turn id, the turn's terminal), or carries one of another type, raises nothing but the turn's own
+    failure. Scripted messages, each await answered inline: no timer, no event loop, no harness."""
+
+    def run_turn(self, *events):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, Mock
+        turn = SimpleNamespace(sid="s", agents=backends.MuseAgents(stall_seconds=900, clock=lambda: 0.0),
+                               slots=backends.SpawnSlots(8), child_agents=Mock(), steered_end=AsyncMock(), block=Mock())
+        rpc = SimpleNamespace(event=AsyncMock(side_effect=list(events)), call=AsyncMock(return_value={}))
+        return turn, backends.muse_turn(rpc, turn, "t", steer=False)
+
+    ODD = (
+        ("item/completed", {"sessionId": "s"}),
+        ("item/completed", {"sessionId": "s", "item": "no item"}),
+        ("item/completed", {"sessionId": "s", "item": {"turnId": "t", "kind": "agentMessage"}}),
+        ("item/completed", {"sessionId": "s", "item": {"turnId": "t", "kind": "agentMessage", "text": ["no text"]}}),
+        ("item/started", {"sessionId": "s", "item": {"itemId": "i", "kind": ["subagent"], "controlStatus": {"a": 1}}}),
+        ("item/updated", {"sessionId": "s", "item": {"itemId": "i", "kind": "subagent", "controlStatus": ["running"]}}),
+        ("turn/completed", {"sessionId": "s"}),
+        ("turn/completed", {"sessionId": "s", "turnId": ["t"], "terminal": "completed"}),
+    )
+
+    def test_a_turn_that_completes_after_them_ends_well(self):
+        turn, running = self.run_turn(
+            *self.ODD,
+            ("item/completed", {"sessionId": "s", "item": {"turnId": "t", "kind": "agentMessage", "text": "Done."}}),
+            ("turn/completed", {"sessionId": "s", "turnId": "t", "terminal": "completed"}))
+        with self.assertRaises(StopIteration):
+            running.send(None)
+        turn.block.assert_called_once_with("Done.")
+        self.assertEqual(turn.agents.running, {})
+
+    def test_a_turn_completed_with_no_terminal_is_the_turns_failure(self):
+        turn, running = self.run_turn(*self.ODD, ("turn/completed", {"sessionId": "s", "turnId": "t"}))
+        with self.assertRaises(backends.Failure) as failed:
+            running.send(None)
+        self.assertEqual(str(failed.exception), "Muse did not complete the turn.")
+        turn.block.assert_not_called()
 
 
 class RecordedAntigravityAgents(unittest.TestCase):

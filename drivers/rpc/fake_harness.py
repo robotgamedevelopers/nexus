@@ -61,6 +61,9 @@ _limit_args = [part for i, part in enumerate(sys.argv[1:], 1)
 (home / "subagent-limit.json").write_text(json.dumps({
     "args": _limit_args, "env": {k: v for k, v in os.environ.items() if k.endswith("MAX_CONCURRENT_SUBAGENTS")}}))
 session = "provider-session" if home.name == "sample" else "provider-second-session"
+if (home / "session-id").exists():
+    # A test's own session id, where the driver reads the id's form (Muse's session log is found by a UUID).
+    session = (home / "session-id").read_text().strip()
 pending = []
 held = None         # a steered turn's end, until its steers came (turn/steer)
 steers_left, refuse = 0, False

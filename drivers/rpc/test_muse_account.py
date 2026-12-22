@@ -164,13 +164,135 @@ class AccountTests(unittest.TestCase):
             # Invalid session_id path traversal: refused before opening.
             self.assertEqual(settle_session_subagents(home, "../outside"), [])
 
-    def test_driver_settles_muse_subagents_before_starting_resumed_host(self):
-        import inspect
-        from nexus_rpc import driver as rpc_driver
+    @mock.patch("time.time", return_value=1_800_000_000.0)     # the clock its closed records are stamped with
+    def test_settle_session_subagents_reports_a_rewound_session_and_its_dangling_admissions(self, _clock):
+        import fcntl
 
-        source = inspect.getsource(rpc_driver.Turn.run)
-        self.assertIn("from .muse_account import settle_session_subagents", source)
-        self.assertIn("await asyncio.to_thread(settle_session_subagents, home, self.resume)", source)
+        # Constructed, not recorded: the record shapes Aurora's session.jsonl showed on 2026-12-21 and 12-22 (Rowan,
+        # from the incident's notes). Muse resumed her session from an older checkpoint (prior_turn_count 74, then
+        # 65), its sub-agent id counter went back with it, and each spawn whose reused id collided was admitted and
+        # never started.
+        sid = "01a24dcc-eb12-74e1-80a9-31a8064f82a7"
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            sdir = home / ".local/share/muse/sessions/2026/12/21" / sid
+            sdir.mkdir(parents=True, mode=0o700)
+            sfile = sdir / "session.jsonl"
+            seq = [0]
+
+            def row(pt, payload):
+                seq[0] += 1
+                return json.dumps({
+                    "schema_version": 1, "id": uuid7(), "stream": {"kind": "session", "id": sid},
+                    "sequence": seq[0], "recorded_at": 1_700_000_000_000_000 + seq[0],
+                    "record_type": "event", "durability": "durable", "causation_id": None,
+                    "payload_type": pt, "payload_schema_version": 1, "payload": payload,
+                })
+
+            def control(kind, child, **rec):
+                return row(f"subagent.control.{kind}", {"kind": "subagent_control",
+                                                         "record": {"kind": kind, "subagent_id": child, **rec}})
+
+            def resumed(turns, nested=False):
+                payload = {"kind": "session_resumed"}
+                if nested:
+                    payload["record"] = {"kind": "resumed", "prior_turn_count": turns}
+                else:
+                    payload["prior_turn_count"] = turns
+                return row("session.resumed", payload)
+
+            def failed_spawn(child):
+                return [control("spawn_accepted", child), control("resume_context_recorded", child),
+                        control("attempt_admitted", child),
+                        row("tool_batch.effect.terminal",
+                            {"kind": "tool_batch_effect", "record": {"kind": "terminal"}})]
+
+            lines = [
+                resumed(70),
+                # A child that started and finished: no dangling admission.
+                control("spawn_accepted", "subagent-130"), control("attempt_admitted", "subagent-130"),
+                control("start_attested", "subagent-130"), control("child_session_bound", "subagent-130"),
+                control("status_updated", "subagent-130", control_status="running"),
+                control("result_ready", "subagent-130"),
+                resumed(74, nested=True),
+                resumed(65),
+                *failed_spawn("subagent-131"), *failed_spawn("subagent-132"),
+                # One closed before (by this driver's settle): its admission still never started.
+                *failed_spawn("subagent-133"),
+                control("status_updated", "subagent-133", control_status="closed"),
+                # One admitted again and started this time: not dangling.
+                *failed_spawn("subagent-134"), control("start_attested", "subagent-134"),
+                control("status_updated", "subagent-134", control_status="running"),
+                # One admitted, started and finished, then admitted again and started: not dangling.
+                control("spawn_accepted", "subagent-135"), control("attempt_admitted", "subagent-135"),
+                control("start_attested", "subagent-135"), control("result_ready", "subagent-135"),
+                control("attempt_admitted", "subagent-135"), control("start_attested", "subagent-135"),
+                control("status_updated", "subagent-135", control_status="running"),
+                # Records before the first that sets its state add a child once, so it is not counted three times.
+                control("resume_context_recorded", "subagent-136"), control("resume_context_recorded", "subagent-136"),
+                control("attempt_admitted", "subagent-136"),
+            ]
+            sfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            # Held by a running Muse host (its .session.lock): nothing read, nothing written, nothing said.
+            lock_fd = os.open(sdir / ".session.lock", os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertNoLogs(level="WARNING"):
+                    locked = settle_session_subagents(home, sid)
+                self.assertEqual((locked, locked.rewound, locked.dangling), ([], None, []))
+                self.assertEqual(len(sfile.read_text(encoding="utf-8").splitlines()), len(lines))
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+
+            unclosed = ("subagent-131", "subagent-132", "subagent-134", "subagent-135", "subagent-136")
+            with self.assertLogs(level="WARNING") as logged:
+                settled = settle_session_subagents(home, sid)
+            self.assertEqual(settled, list(unclosed))
+            self.assertEqual(settled.rewound, (74, 65))
+            self.assertEqual(settled.dangling, ["subagent-131", "subagent-132", "subagent-133", "subagent-136"])
+            # What the read saw is the driver's log's alone, one plain line each: nothing here goes to the AI.
+            self.assertEqual([record.getMessage() for record in logged.records][:2], [
+                f"muse: session {sid}: its turn count went down (prior_turn_count 74, then 65)",
+                f"muse: session {sid}: 4 sub-agent admissions in its log never started"])
+            # Only the closed records it always wrote, one a child: nothing new for what it saw.
+            written = [json.loads(line) for line in sfile.read_text(encoding="utf-8").splitlines()[len(lines):]]
+            self.assertEqual([r["payload"]["record"] for r in written], [
+                {"kind": "status_updated", "subagent_id": child, "control_status": "closed"} for child in unclosed])
+            # The next host's read: nothing left to close, and the same facts, with nothing written.
+            before = sfile.read_bytes()
+            with self.assertLogs(level="WARNING") as logged:
+                again = settle_session_subagents(home, sid)
+            self.assertEqual(len(logged.records), 2)
+            self.assertEqual(again, [])
+            self.assertEqual((again.rewound, again.dangling),
+                             ((74, 65), ["subagent-131", "subagent-132", "subagent-133", "subagent-136"]))
+            self.assertEqual(sfile.read_bytes(), before)
+
+            # A later resume that counts up again is no rewind.
+            with sfile.open("a", encoding="utf-8") as f:
+                f.write(resumed(66) + "\n")
+            with self.assertLogs(level="WARNING") as logged:
+                self.assertIsNone(settle_session_subagents(home, sid).rewound)
+            self.assertEqual([record.getMessage() for record in logged.records],
+                             [f"muse: session {sid}: 4 sub-agent admissions in its log never started"])
+
+            # A record too deep for the parser (made to raise, since how deep it goes is the build's): nothing read,
+            # nothing written, nothing raised.
+            before = sfile.read_bytes()
+            with mock.patch("nexus_rpc.muse_account.json.loads", side_effect=RecursionError):
+                unread = settle_session_subagents(home, sid)
+            self.assertEqual((unread, unread.rewound, unread.dangling), ([], None, []))
+            self.assertEqual(sfile.read_bytes(), before)
+
+    def test_settle_session_subagents_reports_nothing_when_it_cannot_read(self):
+        sid = "01a24dcc-eb12-74e1-80a9-31a8064f82a7"
+        with tempfile.TemporaryDirectory() as d:
+            settled = settle_session_subagents(Path(d), sid)
+            self.assertEqual((settled, settled.rewound, settled.dangling), ([], None, []))
+            settled = settle_session_subagents(Path(d), "../outside")
+            self.assertEqual((settled, settled.rewound, settled.dangling), ([], None, []))
 
 
 BINARY = os.environ.get("NEXUS_TEST_MUSE_BINARY")

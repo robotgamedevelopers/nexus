@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+import unittest.mock
 from types import SimpleNamespace
 
 from nexus_rpc import backends, spawn_slots
@@ -177,6 +178,205 @@ class Driver(unittest.TestCase):
         asyncio.run(backends.muse_owed(muse, turn, "t3"))
         self.assertEqual(muse.steered[-1], ("t3", spawn_slots.FREE))
         self.assertFalse(turn.slots.notice)
+
+
+def conflict(where="failureReason", status="failed", tool="subagent_spawn", **extra):
+    """A tool call that failed with Muse's admission conflict. Constructed, not recorded: the tool call item of
+    fixtures/muse-1.4.25-subagent-wait.json with the failure Aurora's subagent_spawn returned on 2026-12-21."""
+    text = "background task failed: " + spawn_slots.CONFLICT
+    item = {"kind": "toolCall", "itemId": "spawn-x", "tool": tool, "callId": "call_9", "status": status,
+            "args": json.dumps({"command_id": "spawn-x", "role": "worker", "task_name": "x", "objective": "work"})}
+    item[where] = text if where == "failureReason" else "tool failed: " + text
+    item.update(extra)
+    return "item/completed", {"sessionId": SID, "item": item}
+
+
+class Stuck(unittest.TestCase):
+    """A session whose spawns fail with Muse's admission conflict (Aurora, 2026-12-21 and 12-22: Muse resumed it from
+    an older checkpoint, its sub-agent ids collided with owners it still held, and each failed spawn kept one of its
+    64 slots for good) is said plainly to the AI: stop spawning, ask for a fresh session. One trigger, a spawn that
+    failed with those words on this host; once a host; owed to the next turn on the same host when it cannot be said
+    at once; lost when the host ends first (models/SpawnSlots.tla Conflict, Start, Restart)."""
+
+    def turn(self, limit=64):
+        return SimpleNamespace(sid=SID, slots=SpawnSlots(limit))
+
+    def say(self, muse, turn, event, tid=None):
+        asyncio.run(backends.muse_slots(muse, turn, *event, tid))
+
+    def test_only_a_failed_spawn_carries_the_conflict(self):
+        def conflicted(method, params):
+            return spawn_slots.conflicted(method, params["item"])
+        self.assertTrue(conflicted(*conflict()))
+        self.assertTrue(conflicted(*conflict("visibleOutput")))
+        # Another of Muse's sub-agent tools is no spawn: the one trigger is a spawn that failed.
+        self.assertFalse(conflicted(*conflict(tool="subagent_send_message")))
+        # A child's answer that quotes the words is no failure of this session's.
+        self.assertFalse(conflicted(*conflict("visibleOutput", status="completed")))
+        # The failure's reason is Muse's own word: an output that quotes the words beside another reason is not it.
+        self.assertFalse(conflicted(*conflict("visibleOutput", failureReason="background task failed: timeout")))
+        # Another tool's failure is the AI's own work: a shell command that greps a log holding the words.
+        self.assertFalse(conflicted(*conflict("visibleOutput", tool="project_shell")))
+        self.assertFalse(conflicted(*conflict(tool="project_shell")))
+        self.assertFalse(conflicted("item/updated", conflict()[1]))
+        self.assertFalse(conflicted(*child("a", "accepted")))
+        # Fields that are no text raise nothing.
+        self.assertFalse(conflicted(*conflict(tool=["subagent_spawn"])))
+        self.assertFalse(conflicted(*conflict(failureReason={"words": spawn_slots.CONFLICT}, visibleOutput=7)))
+        self.assertFalse(spawn_slots.conflicted("item/completed", None))
+
+    def test_the_line_says_what_was_seen_and_what_to_do(self):
+        line = spawn_slots.stuck_line(64)
+        self.assertIn('"' + spawn_slots.CONFLICT + '"', line)      # what was seen: the error, quoted
+        self.assertIn("Muse does not release the slot", line)
+        self.assertIn("one fewer of its 64", line)
+        self.assertIn("Stop spawning sub-agents", line)
+        self.assertIn("ask the person for a fresh session", line)
+        # No instruction to retry, and no cause the driver did not see.
+        for word in ("again", "retry", "checkpoint", "resumed", "may"):
+            self.assertNotIn(word, line)
+
+    def test_a_failed_spawn_with_the_conflict_is_said_in_the_turn_once_a_host(self):
+        muse, turn = Muse(), self.turn()
+        with self.assertLogs(level="WARNING") as logged:
+            self.say(muse, turn, conflict(), "t1")
+        self.assertEqual(muse.steered, [("t1", spawn_slots.stuck_line(64))])
+        self.assertEqual(turn.slots.stuck, "said")
+        self.assertIn(spawn_slots.CONFLICT, logged.output[0])
+        self.assertIn("The AI is told to stop spawning and ask for a fresh session now", logged.output[0])
+        with self.assertNoLogs(level="WARNING"):
+            self.say(muse, turn, conflict(), "t1")
+            self.say(muse, turn, conflict("visibleOutput"), "t2")
+            asyncio.run(backends.muse_owed(muse, turn, "t3"))
+        self.assertEqual(len(muse.steered), 1)
+
+    def test_a_new_host_says_it_again_only_when_a_spawn_fails_on_it(self):
+        # What a host saw of a stuck session is that host's. In production a new host's slots are a new object (the
+        # driver builds a new Turn for a send with no host kept); a host started on the same Turn calls restart().
+        # Either way nothing is said at the new host's start, and its first failed spawn says the line.
+        muse, turn = Muse(), self.turn()
+        self.say(muse, turn, conflict(), "t1")
+        for fresh in (turn, self.turn()):
+            fresh.slots.restart()
+            self.assertEqual(fresh.slots.stuck, "no")
+            asyncio.run(backends.muse_owed(muse, fresh, "t2"))
+            self.assertEqual(len(muse.steered), 1)
+            self.say(muse, fresh, conflict(), "t2")
+            self.assertEqual(muse.steered.pop(), ("t2", spawn_slots.stuck_line(64)))
+
+    def test_with_no_turn_open_it_is_owed_to_the_next_turn_on_the_host(self):
+        muse, turn = Muse(), self.turn()
+        with self.assertLogs(level="WARNING") as logged:
+            self.say(muse, turn, conflict())
+        self.assertEqual((muse.steered, turn.slots.stuck), ([], "owed"))
+        self.assertIn("at its next turn on this host; if the host ends first it is not told, and the next such "
+                      "failure says it", logged.output[0])
+        self.say(muse, turn, conflict(), "t1")      # a later failure says nothing: the line is the next turn start's
+        self.assertEqual(muse.steered, [])
+        refusing = Muse(take=False)
+        asyncio.run(backends.muse_owed(refusing, turn, "t2"))
+        self.assertEqual(len(refusing.steered), 1)
+        self.assertEqual(turn.slots.stuck, "owed")  # that turn did not take it: the next one on this host gets it
+        asyncio.run(backends.muse_owed(muse, turn, "t3"))
+        self.assertEqual((muse.steered, turn.slots.stuck), ([("t3", spawn_slots.stuck_line(64))], "said"))
+        asyncio.run(backends.muse_owed(muse, turn, "t4"))
+        self.assertEqual(len(muse.steered), 1)
+
+    def test_a_turn_that_refuses_the_line_leaves_it_owed(self):
+        refusing, turn = Muse(take=False), self.turn()
+        self.say(refusing, turn, conflict(), "t1")
+        self.assertEqual((len(refusing.steered), turn.slots.stuck), (1, "owed"))
+        muse = Muse()
+        asyncio.run(backends.muse_owed(muse, turn, "t2"))
+        self.assertEqual(muse.steered, [("t2", spawn_slots.stuck_line(64))])
+
+    def test_a_line_still_owed_is_lost_when_its_host_ends(self):
+        # Accepted: the next spawn that fails on the next host says it. Nothing carries it across.
+        muse, turn = Muse(), self.turn()
+        self.say(muse, turn, conflict())
+        self.assertEqual(turn.slots.stuck, "owed")
+        turn.slots.restart()
+        self.assertEqual(turn.slots.stuck, "no")
+        self.assertIsNone(turn.slots.take_stuck())
+        asyncio.run(backends.muse_owed(muse, turn, "t1"))
+        self.assertEqual(muse.steered, [])
+
+    def test_a_failed_shell_command_that_prints_the_words_does_nothing(self):
+        # A grep of a log holding the words, exiting non-zero: a healthy session must not be told to stop spawning.
+        muse, turn = Muse(), self.turn()
+        with self.assertNoLogs(level="WARNING"):
+            self.say(muse, turn, conflict("visibleOutput", tool="project_shell"), "t1")
+            self.say(muse, turn, conflict(tool="subagent_send_message"), "t1")
+        self.assertEqual((muse.steered, turn.slots.stuck), ([], "no"))
+
+    def test_a_refusal_says_only_its_readout(self):
+        # Muse refusing as full, however few children the driver sees running, has causes other than a stuck
+        # session: the AI gets the readout, and nothing says it is stuck.
+        muse, turn = Muse(), self.turn()
+        self.say(muse, turn, child("a", "running"), "t1")
+        self.say(muse, turn, refused(occupied=64, limit=64), "t1")
+        self.say(muse, turn, refused(occupied=64, limit=64), "t1")
+        self.assertEqual(len(muse.steered), 2)
+        for _, text in muse.steered:
+            self.assertTrue(text.startswith("Muse refused your sub-agent spawn: root_capacity_exhausted."))
+            self.assertIn("Muse counted 64 at its last refusal", text)
+            self.assertIn("nexus tells you when a slot frees", text)
+        self.assertEqual(turn.slots.stuck, "no")
+
+    def test_once_stuck_no_free_slot_line_on_that_host(self):
+        # On a host that saw the conflict each spawn keeps another slot: "you can spawn again" is not said, now or
+        # owed, and the refusal's readout promises no word of a slot that frees.
+        muse, turn = Muse(), self.turn(limit=8)
+        self.say(muse, turn, child("a", "running"), "t1")
+        self.say(muse, turn, refused(), "t1")
+        self.say(muse, turn, conflict(), "t1")
+        self.assertEqual(muse.steered[-1], ("t1", spawn_slots.stuck_line(8)))
+        self.assertIsNone(turn.slots.update(*child("a", "resultReady")))       # no "freed": nothing is owed
+        self.assertEqual((turn.slots.refused, turn.slots.notice), (False, False))
+        asyncio.run(backends.muse_owed(muse, turn, "t2"))
+        self.say(muse, turn, child("b", "running"), "t2")
+        self.say(muse, turn, refused(), "t2")
+        self.assertNotIn("nexus tells you when a slot frees", muse.steered[-1][1])
+        self.assertIn("root_capacity_exhausted", muse.steered[-1][1])
+        self.say(muse, turn, child("b", "closed"))  # with no turn open either
+        asyncio.run(backends.muse_owed(muse, turn, "t3"))
+        self.assertNotIn(spawn_slots.FREE, [text for _, text in muse.steered])
+        self.assertEqual((turn.slots.refused, turn.slots.notice), (False, False))
+        # Owed from a refusal before the conflict was seen: dropped, and the next turn gets the stuck line alone.
+        muse, turn = Muse(), self.turn(limit=8)
+        self.say(muse, turn, child("a", "running"))
+        self.say(muse, turn, refused())
+        self.say(muse, turn, child("a", "resultReady"))
+        self.assertTrue(turn.slots.notice)
+        self.say(muse, turn, conflict())
+        self.assertFalse(turn.slots.notice)
+        asyncio.run(backends.muse_owed(muse, turn, "t2"))
+        self.assertEqual(muse.steered, [("t2", spawn_slots.stuck_line(8))])
+        # A new host that sees no conflict says the free-slot line as before.
+        turn.slots.restart()
+        self.say(muse, turn, child("b", "running"), "t3")
+        self.say(muse, turn, refused(), "t3")
+        self.say(muse, turn, child("b", "resultReady"), "t3")
+        self.assertEqual(muse.steered[-1], ("t3", spawn_slots.FREE))
+
+    def test_json_too_deep_to_parse_raises_nothing(self):
+        # How deep the parser goes before it raises RecursionError is the build's: the parse is made to raise it.
+        slots = SpawnSlots()
+        gone, full = missing("a", output='{"reason": "target_missing"}'), refused()
+        with unittest.mock.patch.object(spawn_slots.json, "loads", side_effect=RecursionError):
+            self.assertEqual(spawn_slots._numbers("[" * 4 + "]" * 4, {}), {})
+            self.assertFalse(spawn_slots._says_missing("{" * 4))
+            self.assertIsNone(spawn_slots.disowned(gone[0], gone[1]["item"]))
+            self.assertIsNone(slots.update(*gone))
+            self.assertEqual(slots.update(*full), "refused")     # its numbers unread, the refusal still is
+        with unittest.mock.patch.object(spawn_slots.json, "dumps", side_effect=RecursionError):
+            self.assertIsNone(slots.update(*full))
+
+    def test_a_control_status_that_is_no_text_raises_nothing(self):
+        slots = SpawnSlots()
+        self.assertIsNone(slots.update(*child("a", ["running"])))
+        self.assertIsNone(slots.update(*child("a", {"status": "closed"})))
+        self.assertEqual(set(slots.holders), {"a"})     # no status this driver knows: it holds its slot
 
 
 class Health(unittest.TestCase):
