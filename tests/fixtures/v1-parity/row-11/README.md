@@ -1,6 +1,6 @@
 # v1 parity fixture, PORTS row 11: Grok "Internal error" on used-up billing is out of credits
 
-v1: main `01058c7a`, PR #1037 (commit `b0b6a26c8`, "Grok: a prompt refused as Internal error on used-up billing is out
+v1: release v1.0.80 (`6f6b54693`; lines at main `01058c7a`), PR #1037 (commit `b0b6a26c8`, "Grok: a prompt refused as Internal error on used-up billing is out
 of credits"), shipped in v1.0.23. v2 home (PORTS row 11): `app/drivers/adapters.cpp`, Grok.
 
 All data here is synthetic: invented times, an invented `example.invalid` address and an invented token-like run. No
@@ -29,7 +29,7 @@ Grok 1.0.100 refuses a prompt on an account whose included credits are used up w
   runs twice on one session.
 - `redaction.json`: 7 cases of v1's `redacted()` log text. These are log-only and are not driven by the v2 test.
 
-## Sources (all at `01058c7a`)
+## Sources (all at `01058c7a`, the same at v1.0.80)
 
 | What | Where |
 |---|---|

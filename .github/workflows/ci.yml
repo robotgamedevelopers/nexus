@@ -35,6 +35,12 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review beside the three defaults: a draft's pushes start the Linux jobs alone (the `if:` of the macOS
+    # jobs below, and of tailscale.yml's tailscale-macos), and marking the pull request ready for review starts a run
+    # of its own, with every job, on the same head; GitHub starts none for that by default (docs/ci-tiers.md, "A draft
+    # pull request"). paths-ignore below holds for it as for a push: a pull request that changes only v2's trees starts
+    # nothing here when it is marked ready either.
+    types: [opened, synchronize, reopened, ready_for_review]
     # A pull request that changes only v2's own trees starts none of this workflow. Every job here builds or checks the
     # v1 tree (NEXUS_V1_LEGACY=ON), whose builds and tests read nothing under these directories, so such a pull request
     # cannot change a result here: its own tests run in the v2 workflows (core.yml, app*.yml, game*.yml,
@@ -79,6 +85,9 @@ env:
 # finished result. The cancelled run ends at once only since its verdict jobs skip in a cancelled run (ci-everywhere,
 # below); the newer run waits for it to end. The reusable workflows it calls (tailscale.yml) set no concurrency of their
 # own: there github.workflow is the caller's, so a group there would be this one, and the call would wait on itself.
+# The run "ready for review" starts is in the pull request's group like a push's: it cancels the draft's last run if
+# that is still going (the same head, the Linux jobs alone) and runs every job on that head; a push after it cancels
+# it and, the pull request being ready, runs every job on the new head.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
@@ -143,11 +152,19 @@ jobs:
       # (NOVA_JOB_CORES, no argument) unchanged, as planted (tests/ci/job-cores).
       - name: The job-cores shares, as planted
         run: bash .github/job-cores-selftest.sh
+      # The nightly's v2-carries-main check (every v1 release tag on main is merged into v2) on made-up repositories:
+      # a release merged, one not merged, no tags, tags that are not releases, a shallow clone, no main.
+      - name: The v1 releases merged into v2, as planted
+        run: bash .github/v1-releases-merged.sh --selftest
 
   # macOS Debug with the link (no LTO: Prax turns ThinLTO on for Release only; asserts on), built in the runner's own
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
   # Release build with LTO, the frame budgets and every tier_nightly test run in the nightly.
   macos:
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once it is
+    # ready for review, and on each push to it while it is ready; push to main, dispatch and a ready pull request are
+    # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -180,6 +197,10 @@ jobs:
   # kind of build directory on the fleet Mac: it builds Nexus.app (the window and the server, one program) and what these
   # tests run, and no window test.
   macos-link:
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once it is
+    # ready for review, and on each push to it while it is ready; push to main, dispatch and a ready pull request are
+    # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
     timeout-minutes: 2
     steps:
@@ -310,6 +331,10 @@ jobs:
   # The Python tests that need a real Mac and no vendor CLI (.github/python-mac-tests.txt: macOS Seatbelt, APFS's
   # case-insensitive file system), on the fleet Mac. A skip fails the run, as in server-policy.
   python-macos:
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once it is
+    # ready for review, and on each push to it while it is ready; push to main, dispatch and a ready pull request are
+    # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
     timeout-minutes: 2
     steps:
@@ -371,6 +396,10 @@ jobs:
   # wall's. A test for one system is in that system's file (functional_darwin_test.go, functional_linux_test.go), never
   # skipped on the other.
   go-functional-macos:
+    # Not on a draft pull request (docs/ci-tiers.md, "A draft pull request"): it runs on a pull request once it is
+    # ready for review, and on each push to it while it is ready; push to main, dispatch and a ready pull request are
+    # as before. ci-everywhere lists it, skipped on a draft, as not run on a draft (READY_ONLY).
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: [self-hosted, nexus-pr, macOS, ARM64]
     timeout-minutes: 2
     steps:
@@ -917,6 +946,9 @@ jobs:
   # only v2's trees starts none of this workflow and so has no such status: there is nothing for a lander to wait for
   # (docs/tailscale.md). A pull request from a fork has
   # a read-only token, so its jobs build and test but set no status (a lander of a fork's pull request reads the jobs).
+  # On a draft pull request tailscale-macos does not run (its own `if:` in tailscale.yml; tailscale-linux does), so a
+  # draft's head has no tailscale-macos status until the pull request is marked ready for review: a missing status is
+  # not a pass.
   tailscale:
     uses: ./.github/workflows/tailscale.yml
     permissions:
@@ -937,6 +969,10 @@ jobs:
   # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
   # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
   # roadmap-publish is a publication, not a check, and is left out.
+  # READY_ONLY names the jobs a draft pull request does not run (docs/ci-tiers.md, "A draft pull request"): on a
+  # draft each, skipped, is listed as not run on a draft, and the check is not verified, marker "draft", never passed
+  # and never red on their account; a red Linux job beside them is red. On a ready pull request, on push and on
+  # dispatch each is required like any other.
   # Both run after a red or timed-out leg (if: !cancelled()), never in a cancelled run: there they skip, so the run ends
   # as soon as its legs are cancelled and frees its concurrency group for the newer push. With if: always() they were
   # queued after the cancel, waited for a Linux runner behind every other queued job, and held the group meanwhile, so
@@ -971,6 +1007,11 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          # The jobs a draft pull request does not run (docs/ci-tiers.md): each by its name in the job list, which is
+          # its id here, and tailscale.yml's macOS job as the call names it (the needed job, tailscale, still runs its
+          # Linux job and so is not named).
+          READY_ONLY: 'macos,macos-link,python-macos,go-functional-macos,tailscale / tailscale-macos*'
+          DRAFT: ${{ github.event.pull_request.draft }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py ci-everywhere 2m roadmap-publish
 
@@ -998,5 +1039,11 @@ jobs:
           echo "${VERDICT:-ci-everywhere: not verified: ci-everywhere-legs ended $RESULT with no verdict, to be run again}"
           if [ "$STATE" = red ]; then echo "::error title=ci-everywhere::$VERDICT"; exit 1; fi
           if [ "$STATE" != passed ]; then
-            echo "::warning title=ci-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+            # A draft's macOS and Windows legs are not "to be run again": a re-run skips them again.
+            todo='to be run again'
+            case "$MARKER" in
+              'not verified: draft') todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review' ;;
+              'not verified: draft,'*) todo='a draft: its macOS and Windows legs run when the pull request is marked ready for review; the other legs named are to be run again' ;;
+            esac
+            echo "::warning title=ci-everywhere (${MARKER:-not verified: the verdict did not run})::$todo"
           fi
