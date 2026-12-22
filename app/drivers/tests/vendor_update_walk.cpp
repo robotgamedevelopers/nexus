@@ -375,6 +375,9 @@ private:
             placing_ = true;
             return true;
         };
+        p.prune = [this](const std::string& dir, const std::string& name) {
+            for (auto it = kept_.begin(); it != kept_.end();) {
+                const bool in = starts(it->first, dir + "/");
                 const bool spared = starts(it->first, dir + "/" + name + "/");
                 it = in && !spared ? kept_.erase(it) : std::next(it);
             }
