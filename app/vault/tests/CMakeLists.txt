@@ -17,8 +17,10 @@ endfunction()
 vault_test(vault_unit_test vault_test.cpp unit)
 vault_test(vault_wrap_test vault_wrap_test.cpp unit)
 target_link_libraries(vault_wrap_test PRIVATE nexus_app_vault_platform)
-if(APPLE)
-    # Reaches the real login keychain (a test service of its own, removed after): functional, never a unit test.
+# Reaches the real login keychain (a test service of its own, removed after): functional, never a unit test, and
+# registered only when asked for, on a Mac in a person's unlocked login session (a CI runner's keychain is not).
+option(NEXUS_VAULT_KEYCHAIN_TESTS "Register the macOS keychain functional test of the vault's wrapping-key store" OFF)
+if(APPLE AND NEXUS_VAULT_KEYCHAIN_TESTS)
     vault_test(vault_keychain_functional_test vault_keychain_functional_test.cpp functional)
     target_link_libraries(vault_keychain_functional_test PRIVATE nexus_app_vault_platform)
 endif()

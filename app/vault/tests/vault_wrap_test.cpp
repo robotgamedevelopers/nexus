@@ -272,7 +272,7 @@ void test_wrapped_key_is_bound_to_its_seat() {
     SecretBytes bytes(sealed.data(), sealed.size());
     CHECK_OK(open_seat_key("alpha", m.id, store->items.at(m.id), bytes, plain));
     CHECK(plain.view_utf8() == "a seat key file");
-    bytes.data()[bytes.size() - 1] ^= 0x01;
+    bytes.data()[bytes.size() - 1] = static_cast<std::uint8_t>(bytes.data()[bytes.size() - 1] ^ 0x01u);
     CHECK_REFUSED(open_seat_key("alpha", m.id, store->items.at(m.id), bytes, plain), ErrorCode::tampered_or_corrupt);
     // Under another id: named as the wrong wrapping key, not as corruption.
     std::string other_id;

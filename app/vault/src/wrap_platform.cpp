@@ -28,18 +28,32 @@ std::string login_home() {
 #endif
 }
 
+std::string env_value(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || value == nullptr) return {};
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value ? std::string(value) : std::string();
+#endif
+}
+
 } // namespace
 
 Status make_server_wrap_key_store(std::string_view state_dir, std::shared_ptr<WrapKeyStore>& out) {
     out.reset();
-    const char* env_dir = std::getenv("NEXUS_VAULT_WRAP_DIR");
+    const std::string env_dir = env_value("NEXUS_VAULT_WRAP_DIR");
 #if defined(__APPLE__)
     constexpr bool apple = true;
 #else
     constexpr bool apple = false;
 #endif
     WrapLocation loc;
-    if (Status rs = resolve_wrap_location(state_dir, env_dir ? env_dir : "", login_home(), apple, loc); !rs.ok()) {
+    if (Status rs = resolve_wrap_location(state_dir, env_dir, login_home(), apple, loc); !rs.ok()) {
         return rs;
     }
     switch (loc.kind) {
