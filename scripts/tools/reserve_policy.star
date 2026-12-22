@@ -23,8 +23,8 @@ def decide_reserve(req, ledger, capacity = 8, is_child = False):
         return {"ok": False, "reason": "slots must be 1.." + str(capacity)}
     if minutes < 1 or minutes > 180:
         return {"ok": False, "reason": "minutes must be 1..180"}
-    if is_child and (exclusive or slots > 2):
-        return {"ok": False, "reason": "child subagents capped at 2 slots and never exclusive"}
+    if is_child and exclusive:
+        return {"ok": False, "reason": "child subagents never take exclusive leases"}
 
     used = 0
     for lid, item in ledger.items():
@@ -50,9 +50,13 @@ def test_reserve_policy_tool():
     r_ex = decide_reserve({"action": "acquire", "exclusive": True, "minutes": 30}, l, 8, False)
     if r_ex["ok"] or r_ex.get("code") != 75:
         fail("exclusive must fail with tempfail 75 while slots held")
-    r_ch = decide_reserve({"action": "acquire", "slots": 3, "minutes": 10}, l, 8, True)
-    if r_ch["ok"]:
-        fail("child >2 slots must refuse")
+    # Row 3.9: no per-child slot count; a child takes what is free, as any AI does (v1 tools/reserve has no child rule).
+    r_ch = decide_reserve({"action": "acquire", "slots": 5, "minutes": 10}, l, 8, True)
+    if not r_ch["ok"] or r_ch["lease"]["slots"] != 5:
+        fail("child must take 5 free slots, past the old 2")
+    r_ch_ex = decide_reserve({"action": "acquire", "exclusive": True, "minutes": 10}, {}, 8, True)
+    if r_ch_ex["ok"]:
+        fail("child exclusive must refuse")
     r_rel = decide_reserve({"action": "release", "lease": r1["lease"]["lease"]}, l, 8, False)
     r_ex2 = decide_reserve({"action": "acquire", "exclusive": True, "minutes": 30}, r_rel["ledger"], 8, False)
     if not r_ex2["ok"] or r_ex2["lease"]["slots"] != 8:
