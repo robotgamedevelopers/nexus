@@ -1,0 +1,559 @@
+// The bridge between v2's bus and the outside message bus (app/bus/bridge.h, models/BusBridge.tla): unit tests with
+// a fake transport and a fake outside bus, memory stores, a manual clock. No sockets, no programs, no real time.
+#include "bridge.h"
+#include "bus.h"
+
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::bus;
+
+int g_checks = 0;
+int g_failed = 0;
+
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        ++g_failed;
+        std::fprintf(stderr, "CHECK FAILED: %s\n", msg);
+    }
+}
+
+const char* const kGuid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
+
+// A store whose next commit fails with the given code (a disk error, a conflict that never clears).
+class FailingStore final : public StoreBackend {
+public:
+    std::string fail_code;
+    Status load(StoredState& out) override { return inner_.load(out); }
+    Status commit(std::uint64_t expected_version, const StoredState& next) override {
+        if (!fail_code.empty()) return Status::Refused(fail_code, "the store refused the commit", "fix the store");
+        return inner_.commit(expected_version, next);
+    }
+
+private:
+    MemoryStoreBackend inner_;
+};
+
+// The bus and the bridge on memory stores; reopen() is a crash of v2: both objects go, the stores stay.
+struct Rig {
+    explicit Rig(BusOptions opts = {}) : opts_(opts) {
+        open();
+        check(bus->init_home(kGuid).ok, "init_home");
+        check(bus->add_ai("emma", "studio", {"emma-code"}).ok, "add emma with emma-code outside");
+        check(bus->add_ai("rowan", "studio", {"rowan-code"}).ok, "add rowan with rowan-code outside");
+    }
+    void open() {
+        bridge.reset();
+        bus.reset();
+        bus = std::make_unique<BusEngine>(bus_store, clock, scanner, sink, opts_);
+        bus->set_outside_relay_fn([this](const std::string& endpoint, const SendRequest& req) {
+            if (!relay_status.ok) return relay_status;
+            return bridge->enqueue(
+                OutboundMail{req.upstream_id, endpoint, req.from_ai, req.subject, req.body, req.reply_to},
+                clock.now_ms());
+        });
+        bridge = std::make_unique<OutsideBridge>(
+            bridge_store, [this](const BridgeReceiveRequest& r) { return bus->receive_bridge(r); },
+            [this](const std::string& ai, const std::string& subject, const std::string& body) {
+                return bus->notice(ai, subject, body);
+            });
+        check(bridge->recover(clock.now_ms()).ok, "recover");
+    }
+    BridgeState state() {
+        BridgeState st;
+        check(bridge->load(st).ok, "bridge state loads");
+        return st;
+    }
+    OutboxStage stage(const std::string& key) {
+        const BridgeState st = state();
+        const auto it = st.entries.find(key);
+        check(it != st.entries.end(), "the key is held");
+        return it == st.entries.end() ? OutboxStage::Pending : it->second.stage;
+    }
+    std::optional<BusMessage> bus_message(const std::string& subject_prefix) const {
+        for (const auto& m : bus->snapshot().messages) {
+            if (m.subject.rfind(subject_prefix, 0) == 0) return m;
+        }
+        return std::nullopt;
+    }
+    std::size_t bus_messages_with_subject(const std::string& subject) const {
+        std::size_t n = 0;
+        for (const auto& m : bus->snapshot().messages) n += m.subject == subject ? 1u : 0u;
+        return n;
+    }
+
+    BusOptions opts_;
+    MemoryStoreBackend bus_store;
+    MemoryStoreBackend bridge_store;
+    ManualClock clock{1'796'000'000'000ull};
+    BuiltinSecretScanner scanner;
+    NullWakeSink sink;
+    Status relay_status = Status::Ok();
+    std::unique_ptr<BusEngine> bus;
+    std::unique_ptr<OutsideBridge> bridge;
+};
+
+void test_key_recorded_only_after_relay() {
+    std::printf("-- key_recorded_only_after_relay\n");
+    Rig rig;
+    const SendReceipt rc = rig.bus->send(SendRequest{0, "emma", "rowan-code", "hello", "outside hello", {}, {}});
+    check(rc.status.ok && rc.outside_bridge, "send to an outside name is accepted");
+    BridgeState st = rig.state();
+    check(st.entries.size() == 1, "accepted means durable in the outbox");
+    const std::string key = st.entries.begin()->first;
+    check(key == rc.message_id, "with no upstream id the key is the bus's message id");
+    check(rig.stage(key) == OutboxStage::Pending, "pending, not relayed");
+
+    auto due = rig.bridge->take_due(rig.clock.now_ms());
+    check(due.size() == 1 && due[0].key == key && rig.bridge->in_flight(key), "take_due hands it to the transport");
+    check(rig.stage(key) == OutboxStage::Sending, "marked sending in the store before the transport has it");
+    check(rig.bridge->take_due(rig.clock.now_ms()).empty(), "an attempt in flight is not started twice");
+
+    check(rig.bridge->finish(key, RelayOutcome::NotSent, rig.clock.now_ms(), "nova-bus refused").ok, "NotSent");
+    st = rig.state();
+    check(st.entries.at(key).stage == OutboxStage::Pending && st.entries.at(key).failed_attempts == 1 &&
+              st.entries.at(key).detail == "nova-bus refused",
+          "a relay refused before anything was appended is pending again, its refusal counted");
+    check(rig.bridge->take_due(rig.clock.now_ms()).empty(), "not tried again before its backoff");
+    rig.clock.advance(1000);
+    due = rig.bridge->take_due(rig.clock.now_ms());
+    check(due.size() == 1 && due[0].key == key, "tried again after the backoff");
+    check(rig.bridge->finish(key, RelayOutcome::Relayed, rig.clock.now_ms()).ok, "finish Relayed");
+    st = rig.state();
+    check(st.entries.at(key).stage == OutboxStage::Relayed && st.entries.at(key).mail.body.empty(),
+          "only a relay that succeeded records the key, and its text is not kept");
+    check(rig.bridge->take_due(rig.clock.now_ms() + 100000).empty(), "a relayed message is never sent again");
+}
+
+void test_failed_relay_does_not_burn_upstream_id() {
+    std::printf("-- failed_relay_does_not_burn_upstream_id (audit 06 M2)\n");
+    Rig rig;
+    rig.relay_status = Status::Refused("relay_down", "the relay is down", "try again");
+    const SendRequest req{0, "emma", "rowan-code", "once", "exactly once", {}, "u-9"};
+    const SendReceipt first = rig.bus->send(req);
+    check(!first.status.ok && first.status.code == "relay_down", "a relay that fails refuses the send");
+    rig.relay_status = Status::Ok();
+    const SendReceipt retry = rig.bus->send(req);
+    check(retry.status.ok && retry.outside_bridge,
+          "the retry with the same upstream id is accepted, not refused as a duplicate");
+    const SendReceipt again = rig.bus->send(req);
+    check(!again.status.ok && again.status.code == "duplicate_upstream",
+          "once relayed, the upstream id is recorded: a third send is a duplicate");
+    check(rig.state().entries.size() == 1 && rig.state().entries.count("u-9") == 1,
+          "one outbox entry, keyed by the upstream id");
+}
+
+// The outside bus as it is: every append is applied (nova-bus send has no idempotency key).
+struct FakeOutside {
+    std::map<std::string, int> applied;
+    void append(const OutboundMail& m) { ++applied[m.key]; }
+};
+
+void test_unknown_is_never_resent_and_its_sender_is_told() {
+    std::printf("-- unknown_is_never_resent_and_its_sender_is_told\n");
+    Rig rig;
+    FakeOutside outside;
+    check(rig.bus->send(SendRequest{0, "emma", "rowan-code", "cut", "cut after append", {}, "u-cut"}).status.ok,
+          "accepted");
+    auto due = rig.bridge->take_due(rig.clock.now_ms());
+    check(due.size() == 1, "attempt one");
+    outside.append(due[0]);  // appended, then the answer is cut
+    check(rig.bridge->finish("u-cut", RelayOutcome::Unknown, rig.clock.now_ms(), "it ran past 15 s").ok,
+          "finish Unknown");
+    check(rig.stage("u-cut") == OutboxStage::Unknown, "settled unknown");
+    check(rig.bridge->take_due(rig.clock.now_ms() + 1000000).empty(), "never sent again, however long we wait");
+    check(outside.applied["u-cut"] == 1, "appended once: the outside bus applied it once");
+
+    check(rig.bridge->tell(rig.clock.now_ms()) == 1, "its sender is told");
+    const std::optional<BusMessage> told = rig.bus_message("Not confirmed");
+    check(told && told->to_ai == "emma" && told->from_ai == "nexus", "a notice from nexus to emma");
+    check(told &&
+              told->body.find("Not confirmed: nova-bus send did not finish (it ran past 15 s), so the message may "
+                              "or may not have reached rowan-code. Ask rowan-code before sending it again.") == 0,
+          "in v1's words (src/server/bus_relay.cpp)");
+    check(rig.bridge->tell(rig.clock.now_ms()) == 0, "told once");
+    check(rig.state().entries.at("u-cut").told && rig.state().entries.at("u-cut").mail.body.empty(),
+          "marked told, its text dropped");
+}
+
+void test_crash_while_sending_is_unknown_not_resent() {
+    std::printf("-- crash_while_sending_is_unknown_not_resent\n");
+    Rig rig;
+    check(rig.bus->send(SendRequest{0, "emma", "rowan-code", "crash", "across a crash", {}, "u-c"}).status.ok,
+          "accepted");
+    check(rig.bridge->take_due(rig.clock.now_ms()).size() == 1, "in flight, marked sending");
+    rig.open();  // v2 crashes between the mark and the answer; the new bridge recovers
+    check(!rig.bridge->in_flight("u-c"), "the new image watches no attempt");
+    const BridgeState st = rig.state();
+    check(st.entries.at("u-c").stage == OutboxStage::Unknown &&
+              st.entries.at("u-c").detail == "the server stopped while it ran",
+          "a message left sending is unknown: it may have been appended");
+    check(rig.bridge->take_due(rig.clock.now_ms() + 1000000).empty(), "and is never resent blindly");
+    const Status late = rig.bridge->finish("u-c", RelayOutcome::Relayed, rig.clock.now_ms());
+    check(!late.ok && late.code == "not_in_flight", "an answer that outlived the crash is not taken");
+    check(rig.bridge->tell(rig.clock.now_ms()) == 1, "its sender is told");
+    const std::optional<BusMessage> told = rig.bus_message("Not confirmed");
+    check(told && told->body.find("(the server stopped while it ran)") != std::string::npos, "with the cause");
+}
+
+void test_tell_survives_a_failed_notice() {
+    std::printf("-- tell_survives_a_failed_notice\n");
+    MemoryStoreBackend store;
+    int calls = 0;
+    bool refuse = true;
+    OutsideBridge bridge(store, {}, [&](const std::string&, const std::string&, const std::string&) {
+        ++calls;
+        return refuse ? Status::Refused("store_io", "no", "later") : Status::Ok();
+    });
+    check(bridge.enqueue(OutboundMail{"k", "rowan-code", "emma", "s", "b", {}}, 0).ok, "queued");
+    check(bridge.take_due(0).size() == 1 && bridge.finish("k", RelayOutcome::Unknown, 0).ok, "unknown");
+    check(bridge.tell(0) == 0 && calls == 1, "a notice that fails is not marked told");
+    refuse = false;
+    check(bridge.tell(0) == 1 && calls == 2, "and is told on the next pass");
+    OutsideBridge silent(store, {});
+    check(silent.tell(0) == 0, "a bridge with no one to tell tells nothing");
+}
+
+void test_duplicate_enqueue_collapses() {
+    std::printf("-- duplicate_enqueue_collapses\n");
+    Rig rig;
+    const OutboundMail mail{"k-1", "rowan-code", "emma", "s", "b", {}};
+    bool dup = true;
+    check(rig.bridge->enqueue(mail, rig.clock.now_ms(), &dup).ok && !dup, "first enqueue");
+    check(rig.bridge->enqueue(mail, rig.clock.now_ms(), &dup).ok && dup, "same key while pending: duplicate");
+    const auto due = rig.bridge->take_due(rig.clock.now_ms());
+    check(due.size() == 1 && rig.bridge->finish("k-1", RelayOutcome::Relayed, rig.clock.now_ms()).ok, "relayed");
+    check(rig.bridge->enqueue(mail, rig.clock.now_ms(), &dup).ok && dup, "same key once relayed: duplicate");
+    check(rig.state().entries.size() == 1 && rig.stage("k-1") == OutboxStage::Relayed, "nothing queued again");
+    check(rig.bridge->enqueue(OutboundMail{"", "rowan-code", "emma", "s", "b", {}}, 0).code == "missing_key",
+          "a message without a key is refused");
+    check(rig.bridge->enqueue(OutboundMail{"k-2", "", "emma", "s", "b", {}}, 0).code == "missing_endpoint",
+          "a message without an outside name is refused");
+
+    // The window between the outbox commit and the bus's upstream-id commit: the bus has not recorded the id, the
+    // bridge has; the retry is collapsed onto the first.
+    check(rig.bridge->enqueue(OutboundMail{"u-w", "rowan-code", "emma", "s", "b", {}}, rig.clock.now_ms()).ok,
+          "outbox has u-w");
+    check(rig.bus->send(SendRequest{0, "emma", "rowan-code", "s", "b", {}, "u-w"}).status.ok,
+          "the bus's retry is answered");
+    check(rig.state().entries.size() == 2, "and is not queued a second time");
+}
+
+void test_settled_keys_age_out() {
+    std::printf("-- settled_keys_age_out\n");
+    MemoryStoreBackend store;
+    BridgeOptions opts;
+    opts.settled_kept_ms = 1000;
+    OutsideBridge bridge(store, {}, [](const std::string&, const std::string&, const std::string&) {
+        return Status::Ok();
+    }, opts);
+    check(bridge.enqueue(OutboundMail{"r", "x-code", "emma", "s", "b", {}}, 0).ok &&
+              bridge.enqueue(OutboundMail{"u", "x-code", "emma", "s", "b", {}}, 0).ok &&
+              bridge.enqueue(OutboundMail{"p", "x-code", "emma", "s", "b", {}}, 0).ok,
+          "three queued");
+    check(bridge.take_due(0).size() == 3, "all three sending");
+    check(bridge.finish("r", RelayOutcome::Relayed, 10).ok && bridge.finish("u", RelayOutcome::Unknown, 10).ok &&
+              bridge.finish("p", RelayOutcome::NotSent, 10).ok,
+          "relayed, unknown, refused");
+    check(bridge.enqueue(OutboundMail{"n1", "x-code", "emma", "s", "b", {}}, 1010).ok, "within the time");
+    BridgeState st;
+    check(bridge.load(st).ok && st.entries.size() == 4, "nothing forgotten within its time");
+    check(bridge.enqueue(OutboundMail{"n2", "x-code", "emma", "s", "b", {}}, 1011).ok, "past the time");
+    check(bridge.load(st).ok && st.entries.count("r") == 0 && st.entries.count("u") == 1,
+          "a relayed key past its time is forgotten; an unknown one not yet told is kept");
+    check(bridge.tell(1011) == 1, "told");
+    check(bridge.enqueue(OutboundMail{"n3", "x-code", "emma", "s", "b", {}}, 2000).ok, "later");
+    check(bridge.load(st).ok && st.entries.count("u") == 0 && st.entries.count("p") == 1,
+          "once told and past its time it goes; a pending one never does");
+}
+
+void test_backoff_schedule() {
+    std::printf("-- backoff_schedule\n");
+    const BridgeOptions o;
+    const std::uint64_t want[] = {1000, 1000, 2000, 4000, 8000, 16000, 30000, 30000};
+    for (std::uint64_t n = 0; n < 8; ++n) {
+        check(OutsideBridge::retry_after(n, o) == want[n], "1 s doubling to 30 s, as v1's refused-inbox retry");
+    }
+    check(OutsideBridge::retry_after(~0ull, o) == 30000, "no overflow at any count");
+    BridgeOptions big;
+    big.first_retry_ms = 1ull << 62;
+    big.retry_cap_ms = ~0ull;
+    check(OutsideBridge::retry_after(5, big) == ~0ull, "doubling stops at the cap without overflowing");
+    BridgeOptions zero;
+    zero.first_retry_ms = 0;
+    check(OutsideBridge::retry_after(~0ull, zero) == 0, "a zero first wait stays zero");
+}
+
+void test_relayed_text_is_scanned_and_sender_resolved() {
+    std::printf("-- relayed_text_is_scanned_and_sender_resolved\n");
+    BusOptions opts;
+    opts.secret_policy = SecretPolicy::Redact;
+    Rig rig(opts);
+    std::uint64_t e1 = 0;
+    check(rig.bus->open_session("emma", e1, "main", "studio", true).ok, "open emma's tab");
+    const std::string secret = "access_token=tok_live_1234567890abcdef";
+    const SendReceipt rc = rig.bus->send(SendRequest{e1, {}, "rowan-code", "redact me", "see " + secret, {}, {}});
+    check(rc.status.ok, "accepted under Redact");
+    const BridgeState st = rig.state();
+    check(st.entries.size() == 1, "queued");
+    const OutboundMail& m = st.entries.begin()->second.mail;
+    check(m.body.find("1234567890abcdef") == std::string::npos, "the relayed body is the redacted one");
+    check(m.from_ai == "emma", "the sender is the session's AI, not the empty from_ai of the request");
+    check(m.endpoint == "rowan-code", "to the outside name");
+}
+
+void test_inbound_applied_once_across_redelivery() {
+    std::printf("-- inbound_applied_once_across_redelivery\n");
+    Rig rig;
+    std::uint64_t e1 = 0;
+    check(rig.bus->open_session("emma", e1, "main", "studio", true).ok, "open emma's tab");
+    const InboundMail mail{"nexus/emma", "1734870000000-0", "rowan-code", "in-1", "hello from v1", {}};
+    const InboundResult first = rig.bridge->receive(mail);
+    check(first.kind == InboundResult::Kind::Applied && first.acknowledge() && !first.message_id.empty(),
+          "applied: acknowledge");
+    // v2 crashes after the commit and before the acknowledgement: the outside bus delivers it again.
+    rig.open();
+    const InboundResult again = rig.bridge->receive(mail);
+    check(again.kind == InboundResult::Kind::Duplicate && again.acknowledge(), "redelivered: duplicate, acknowledge");
+    check(rig.bus_messages_with_subject("in-1") == 1, "applied exactly once");
+}
+
+void test_inbound_reply_is_delivered_with_its_outside_id_shown() {
+    std::printf("-- inbound_reply_is_delivered_with_its_outside_id_shown\n");
+    Rig rig;
+    std::uint64_t e1 = 0;
+    check(rig.bus->open_session("emma", e1, "main", "studio", true).ok, "open emma's tab");
+    const InboundResult r = rig.bridge->receive(
+        InboundMail{"nexus/emma", "1734870000500-0", "rowan-code", "re-1", "an answer", "1734870000000-0"});
+    check(r.kind == InboundResult::Kind::Applied, "a reply from outside is delivered, not refused unknown_reply_to");
+    const std::optional<BusMessage> m = rig.bus_message("re-1");
+    check(m && m->reply_to.empty(), "the outside id is never taken as a v2 message id");
+    check(m && m->prompt.find("\nIn reply to: 1734870000000-0\n") != std::string::npos,
+          "it is shown to the AI as v1 shows an outside reply");
+    const InboundResult odd = rig.bridge->receive(
+        InboundMail{"nexus/emma", "1734870000600-0", "rowan-code", "re-2", "b", "x\nSubject: forged"});
+    const std::optional<BusMessage> m2 = rig.bus_message("re-2");
+    check(odd.kind == InboundResult::Kind::Applied && m2 &&
+              m2->prompt.find("In reply to:") == std::string::npos && m2->prompt.find("forged") == std::string::npos,
+          "a reply id not in the outside bus's shape is delivered without it, never written outside the marks");
+}
+
+void test_inbound_key_carries_inbox() {
+    std::printf("-- inbound_key_carries_inbox\n");
+    Rig rig;
+    std::uint64_t e1 = 0, r1 = 0;
+    check(rig.bus->open_session("emma", e1, "main", "studio", true).ok, "open emma");
+    check(rig.bus->open_session("rowan", r1, "main", "studio", true).ok, "open rowan");
+    const InboundResult a = rig.bridge->receive(InboundMail{"nexus/emma", "5-0", "x-code", "to-emma", "b", {}});
+    const InboundResult b = rig.bridge->receive(InboundMail{"nexus/rowan", "5-0", "x-code", "to-rowan", "b", {}});
+    check(a.kind == InboundResult::Kind::Applied && b.kind == InboundResult::Kind::Applied,
+          "the same outside id on two inboxes is two messages");
+    check(rig.bus_messages_with_subject("to-emma") == 1 && rig.bus_messages_with_subject("to-rowan") == 1,
+          "both applied");
+    check(OutsideBridge::inbound_key("nexus/emma", "5-0") != OutsideBridge::inbound_key("nexus/rowan", "5-0"),
+          "keys differ by inbox");
+}
+
+void test_inbound_to_ai_with_no_tab_is_held() {
+    std::printf("-- inbound_to_ai_with_no_tab_is_held\n");
+    Rig rig;
+    const InboundResult r = rig.bridge->receive(InboundMail{"nexus/emma", "7-0", "rowan-code", "held", "b", {}});
+    check(r.kind == InboundResult::Kind::Applied, "an AI with no tab open still takes its mail");
+    const std::optional<BusMessage> m = rig.bus_message("held");
+    check(m && m->stage == MessageStage::Held, "held until a tab opens, never refused as a retired address");
+}
+
+void test_inbound_refused_for_good_is_acknowledged() {
+    std::printf("-- inbound_refused_for_good_is_acknowledged\n");
+    Rig rig;
+    const InboundResult upper = rig.bridge->receive(InboundMail{"nexus/Emma", "1-0", "x-code", "s", "b", {}});
+    check(upper.kind == InboundResult::Kind::Refused && upper.acknowledge() &&
+              upper.status.code == "bad_bridge_stream",
+          "a malformed inbox is refused and acknowledged, never left to block the inbox");
+    const InboundResult noid = rig.bridge->receive(InboundMail{"nexus/emma", "", "x-code", "s", "b", {}});
+    check(noid.kind == InboundResult::Kind::Refused && noid.acknowledge(), "no outside id: refused");
+    const InboundResult secret = rig.bridge->receive(
+        InboundMail{"nexus/emma", "2-0", "x-code", "s", "access_token=tok_live_1234567890abcdef", {}});
+    check(secret.kind == InboundResult::Kind::Refused && secret.status.code == "secret_detected",
+          "a secret is refused for good");
+}
+
+void test_inbound_store_failure_is_retried() {
+    std::printf("-- inbound_store_failure_is_retried\n");
+    FailingStore bus_store;
+    MemoryStoreBackend bridge_store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    NullWakeSink sink;
+    BusEngine bus(bus_store, clock, scanner, sink);
+    check(bus.init_home(kGuid).ok && bus.add_ai("emma").ok, "bus set up");
+    OutsideBridge bridge(bridge_store, [&](const BridgeReceiveRequest& r) { return bus.receive_bridge(r); });
+    const InboundMail mail{"nexus/emma", "9-0", "x-code", "s", "b", {}};
+    for (const char* code : {"store_io", "cas_conflict", "corrupt_store", "read_only"}) {
+        bus_store.fail_code = code;
+        const InboundResult r = bridge.receive(mail);
+        check(r.kind == InboundResult::Kind::Retry && !r.acknowledge(),
+              "a store failure is not acknowledged: the outside bus delivers it again");
+    }
+    bus_store.fail_code.clear();
+    const InboundResult r = bridge.receive(mail);
+    check(r.kind == InboundResult::Kind::Applied, "applied once the store takes it");
+    OutsideBridge unwired(bridge_store, {});
+    check(!unwired.receive(mail).acknowledge(), "a bridge with no bus acknowledges nothing");
+}
+
+void test_outbound_store_failure() {
+    std::printf("-- outbound_store_failure\n");
+    FailingStore store;
+    OutsideBridge bridge(store, {});
+    store.fail_code = "store_io";
+    check(bridge.enqueue(OutboundMail{"k", "rowan-code", "emma", "s", "b", {}}, 0).code == "store_io",
+          "no receipt without the outbox commit");
+    store.fail_code.clear();
+    check(bridge.enqueue(OutboundMail{"k", "rowan-code", "emma", "s", "b", {}}, 0).ok, "taken once the store is back");
+    store.fail_code = "store_io";
+    check(bridge.take_due(0).empty() && !bridge.in_flight("k"),
+          "nothing is handed to the transport that the store does not say is being sent");
+    store.fail_code.clear();
+    check(bridge.take_due(0).size() == 1, "sending once the mark is written");
+    store.fail_code = "store_io";
+    check(!bridge.finish("k", RelayOutcome::Relayed, 0).ok, "the relayed record could not be written");
+    store.fail_code.clear();
+    BridgeState st;
+    check(bridge.load(st).ok && st.entries.at("k").stage == OutboxStage::Sending, "the store still says sending");
+    check(bridge.take_due(0).empty(), "it is not resent");
+    OutsideBridge next(store, {});  // the next start
+    check(next.recover(0).ok && next.load(st).ok && st.entries.at("k").stage == OutboxStage::Unknown,
+          "and the next start settles it unknown: it may have been appended");
+}
+
+void test_next_due() {
+    std::printf("-- next_due\n");
+    Rig rig;
+    std::uint64_t at = 0;
+    check(!rig.bridge->next_due(at), "nothing pending: no next attempt");
+    check(rig.bridge->enqueue(OutboundMail{"a", "rowan-code", "emma", "s", "b", {}}, 100).ok, "a");
+    check(rig.bridge->enqueue(OutboundMail{"b", "rowan-code", "emma", "s", "b", {}}, 200).ok, "b");
+    check(rig.bridge->next_due(at) && at == 100, "the earliest");
+    check(rig.bridge->take_due(150).size() == 1, "a starts");
+    check(rig.bridge->next_due(at) && at == 200, "one sending is not waited for");
+    check(rig.bridge->finish("a", RelayOutcome::NotSent, 150).ok, "a refused");
+    check(rig.bridge->next_due(at) && at == 200, "b first; a at 1150");
+    check(rig.bridge->take_due(200).size() == 1 && rig.bridge->next_due(at) && at == 1150, "a after its backoff");
+}
+
+void test_codec() {
+    std::printf("-- codec\n");
+    BridgeState st;
+    OutboxEntry e;
+    e.mail = OutboundMail{"k1", "rowan-code", "emma", "subj", std::string("body\0with nul", 13), "re-1"};
+    e.stage = OutboxStage::Unknown;
+    e.accepted_at_ms = 5;
+    e.failed_attempts = 3;
+    e.next_attempt_ms = 9;
+    e.settled_at_ms = 11;
+    e.told = true;
+    e.detail = "it ran past 15 s";
+    st.entries.emplace("k1", e);
+    OutboxEntry r;
+    r.mail.key = "k0";
+    r.mail.endpoint = "x";
+    r.stage = OutboxStage::Relayed;
+    st.entries.emplace("k0", r);
+    const std::string bytes = encode_bridge_state(st);
+    BridgeState back;
+    check(decode_bridge_state(bytes, back).ok, "round trip decodes");
+    const OutboxEntry& b = back.entries.at("k1");
+    check(back.entries.size() == 2 && b.mail == e.mail && b.stage == OutboxStage::Unknown && b.failed_attempts == 3 &&
+              b.next_attempt_ms == 9 && b.settled_at_ms == 11 && b.told && b.detail == "it ran past 15 s" &&
+              back.entries.at("k0").stage == OutboxStage::Relayed,
+          "round trip keeps everything");
+    for (std::size_t cut = 0; cut < bytes.size(); ++cut) {
+        BridgeState t;
+        if (decode_bridge_state(bytes.substr(0, cut), t).ok) {
+            check(false, "a truncated record decodes");
+            break;
+        }
+    }
+    BridgeState t;
+    check(decode_bridge_state(bytes + "x", t).code == "corrupt_store", "trailing bytes refused");
+    check(decode_bridge_state("garbage", t).code == "corrupt_store", "not a bridge record");
+    std::string bad_stage = encode_bridge_state(BridgeState{{{"k", r}}});
+    // The stage field's low byte: after it come five more numbers and the detail's length (encode_bridge_state).
+    bad_stage[bad_stage.size() - 8 * 7] = 9;
+    check(!decode_bridge_state(bad_stage, t).ok, "an unknown stage is refused");
+}
+
+void test_faults_do_what_the_witnesses_say() {
+    std::printf("-- faults_do_what_the_witnesses_say\n");
+    {
+        Rig rig;
+        rig.bridge->set_fault_for_test(BridgeFault::RecordBeforeRelay);
+        check(rig.bridge->enqueue(OutboundMail{"k", "rowan-code", "emma", "s", "b", {}}, 0).ok, "queued");
+        check(rig.bridge->take_due(0).size() == 1, "started");
+        check(rig.bridge->finish("k", RelayOutcome::NotSent, 0).ok, "refused");
+        check(rig.stage("k") == OutboxStage::Relayed && rig.bridge->take_due(1000000).empty(),
+              "record-before-relay: a refused relay is never tried again (lost)");
+    }
+    {
+        Rig rig;
+        rig.bridge->set_fault_for_test(BridgeFault::ResendUnknown);
+        check(rig.bridge->enqueue(OutboundMail{"k", "rowan-code", "emma", "s", "b", {}}, 0).ok, "queued");
+        const auto one = rig.bridge->take_due(0);
+        check(one.size() == 1 && rig.bridge->finish("k", RelayOutcome::Unknown, 0).ok, "cut");
+        check(rig.bridge->take_due(1000).size() == 1, "resend: a message that may have been appended is sent again");
+    }
+    {
+        Rig rig;
+        std::uint64_t e1 = 0;
+        check(rig.bus->open_session("emma", e1, "main", "studio", true).ok, "open emma");
+        rig.bridge->set_fault_for_test(BridgeFault::NoDedupe);
+        const InboundMail mail{"nexus/emma", "1-0", "x-code", "twice", "b", {}};
+        check(rig.bridge->receive(mail).kind == InboundResult::Kind::Applied &&
+                  rig.bridge->receive(mail).kind == InboundResult::Kind::Applied &&
+                  rig.bus_messages_with_subject("twice") == 2,
+              "no-dedupe: a redelivery is applied twice");
+    }
+    {
+        Rig rig;
+        rig.bridge->set_fault_for_test(BridgeFault::KeyWithoutInbox);
+        (void)rig.bridge->receive(InboundMail{"nexus/emma", "1-0", "x-code", "first", "b", {}});
+        const InboundResult r = rig.bridge->receive(InboundMail{"nexus/rowan", "1-0", "x-code", "second", "b", {}});
+        check(r.kind == InboundResult::Kind::Duplicate && rig.bus_messages_with_subject("second") == 0,
+              "key-without-inbox: another inbox's message is taken for a duplicate and lost");
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_key_recorded_only_after_relay();
+    test_failed_relay_does_not_burn_upstream_id();
+    test_unknown_is_never_resent_and_its_sender_is_told();
+    test_crash_while_sending_is_unknown_not_resent();
+    test_tell_survives_a_failed_notice();
+    test_duplicate_enqueue_collapses();
+    test_settled_keys_age_out();
+    test_backoff_schedule();
+    test_relayed_text_is_scanned_and_sender_resolved();
+    test_inbound_applied_once_across_redelivery();
+    test_inbound_reply_is_delivered_with_its_outside_id_shown();
+    test_inbound_key_carries_inbox();
+    test_inbound_to_ai_with_no_tab_is_held();
+    test_inbound_refused_for_good_is_acknowledged();
+    test_inbound_store_failure_is_retried();
+    test_outbound_store_failure();
+    test_next_due();
+    test_codec();
+    test_faults_do_what_the_witnesses_say();
+    std::printf("bridge_test: %d checks, %d failed\n", g_checks, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

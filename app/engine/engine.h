@@ -12,6 +12,7 @@
 #include "app/edges/edges.h"
 #include "app/engine/animation_clock.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/walled_runner.h"
 #include "app/engine/driver_polling.h"
 #include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
@@ -136,6 +137,8 @@ struct EngineConfig {
     // Deterministic manual off-loop executor for unit tests (zero real threads or sleeps).
     bool async_jobs_manual_executor = false;
     AsyncMcpToolPlanner async_mcp_planner;
+    std::shared_ptr<WalledProcessBackend> walled_process_backend_override;
+    const SeatWallBuilder* seat_wall_builder_override = nullptr;
 };
 
 // AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
@@ -251,6 +254,11 @@ public:
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
+    // Row 3.5: tells the person, once, of bus records a commit moved into bus.quarantine (AppBus NoticeAside):
+    // one notice in each admin AI session's transcript, words from scripts/views/bus_notices.star. Runs at open
+    // and on every bus tick; what it cannot tell yet (no session, no words) waits, durably (bus.aside_owed), across
+    // restarts. Returns the sessions told.
+    std::size_t announce_bus_set_aside();
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
@@ -287,8 +295,13 @@ public:
     [[nodiscard]] std::shared_ptr<AsyncJobCoordinator> shared_async_jobs() const;
     AsyncJobCoordinator& async_jobs() noexcept { return *async_jobs_; }
     const AsyncJobCoordinator& async_jobs() const noexcept { return *async_jobs_; }
+    WalledProcessRunner* walled_runner() noexcept { return walled_runner_.get(); }
+    const WalledProcessRunner* walled_runner() const noexcept { return walled_runner_.get(); }
     AsyncConnectionTag open_async_connection(std::uint64_t connection_id);
     AsyncConnectionTag ensure_async_connection(std::uint64_t connection_id);
+    bool bind_async_connection_session(AsyncConnectionTag conn,
+                                       std::string ai_name,
+                                       std::string session_id);
     void on_async_connection_closed(std::uint64_t connection_id);
     void stop_ai_async_jobs(std::string_view ai_name);
     void resume_ai_async_jobs(std::string_view ai_name);
@@ -328,6 +341,10 @@ public:
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    // The drain core asks for (swap row 3.10): the one entry the L6 drain handler ("nexus.runtime.drain") and the tests
+    // call. Async jobs in flight refuse it first (async_drain_refusal), then save_handover decides. A refusal is
+    // Code::busy and the build serves on; an answer is the handover payload.
+    [[nodiscard]] core::platform::Status drain_for_upgrade(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
 
 private:
@@ -404,6 +421,7 @@ private:
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
+    bool set_aside_words_missing_ = false;
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
@@ -420,12 +438,20 @@ private:
     std::unique_ptr<broker::McpServer> broker_;
     mutable std::mutex async_jobs_ptr_mu_;
     std::shared_ptr<AsyncJobCoordinator> async_jobs_;
+    std::unique_ptr<WalledProcessRunner> walled_runner_;
     AsyncConnectionTag default_async_conn_;
     AsyncConnectionTag active_async_conn_;
     AsyncMcpToolPlanner async_mcp_planner_;
     ChildBatchHooks child_batch_hooks_;
     mutable std::mutex pending_batch_mu_;
     std::map<std::uint64_t, std::shared_ptr<broker::BrokerInfraResult>> pending_batch_results_;
+    struct BoundConnectionSession {
+        std::uint64_t generation = 0;
+        std::string ai_name;
+        std::string session_id;
+    };
+    mutable std::mutex async_conn_sessions_mu_;
+    std::map<std::uint64_t, BoundConnectionSession> async_conn_sessions_;
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
@@ -460,6 +486,10 @@ public:
                                              bool await_handover = false);
     [[nodiscard]] std::string starlark_last_error() const;
     starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
+    // Calls a function of the window's game (its loaded Starlark, with the window's capabilities). It does not
+    // reload the game first: reload_starlark_if_changed does that.
+    [[nodiscard]] starlark::CallResult call_view(const std::string& module, const std::string& fn,
+                                                 const std::string& args_json = "[]") const;
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
@@ -489,6 +519,11 @@ public:
 
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out);
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
+
+    // Test hook: checkpoint the composers and wait for the checkpoint thread's write. The window sends a command
+    // only once its checkpoint holds it (tick_window_sync, allow_checkpointed_commands), so a test that submits
+    // and then pumps a fixed number of rounds waits on this instead of on how fast those rounds run.
+    [[nodiscard]] core::platform::Status flush_composer_checkpoint_for_test() { return flush_composer_checkpoint(); }
 
 private:
     void checkpoint_roster_selection();
