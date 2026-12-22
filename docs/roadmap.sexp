@@ -2,9 +2,411 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("v2" "patrick" "sprint-essence" "team-works" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "fleet-placement" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ :page (:roadmaps ("swap" "v2" "patrick" "sprint-essence" "team-works" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "fleet-placement" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("v2" "patrick" "sprint-essence" "team-works" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "fleet-placement" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("swap" "v2" "patrick" "sprint-essence" "team-works" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "fleet-placement" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+  ; The swap: every fix the audit of 2026-12-22 requires before v2 replaces v1, in the order it is to be done. Glenn,
+  ; 2026-12-22: "Do the audit, and then I'd like you to update the roadmap with any fixes required, and the priority
+  ; is getting v2 ready so we can swap it over." / "with parity with our current v1 build." The audit read origin/v2 at
+  ; e78f32ba9; its reports are in docs/design/audit-2026-12-22/, and each task note names the finding it closes. Rows
+  ; 0.x make CI guard v2; 1.x let one AI work; 2.x every AI and provider; 3.x months of daily use; 4.x the window (v1
+  ; on Prax: Glenn, 2026-12-22: "we go with prax. that's the whole point!"); 5.x the data; 6.x the swap itself. Each
+  ; gate ends in an acceptance row that closes only when every row of its gate has closed. A cold reader went through
+  ; the first version of this table the same night; its ten corrections are in this one.
+  (:id "swap" :type :roadmap :title "Swap v1 for v2: the fixes required, in order"
+   :rows (
+     ("sp-ci-runners" "0.1 CI: every v2 workflow is green at the head. hetzner-2 and hetzner-3 get the pinned Rust toolchain and a warmed crate cache, the cause of the red Linux jobs at e78f32ba9")
+     ("sp-ci-models" "0.2 CI: v2's model checks run every night. The nexus nightly is dispatched inside its 01:00 to 07:00 window by the fleet's scheduler, not by GitHub's late cron, and v2's app and scripts trace checks (v2-models) run in it, not only by hand")
+     ("sp-ci-required" "0.3 CI: each workflow's verdict is a required check on v2, a leg that timed out reads as not verified and blocks the merge (#2026, #2031), and a pull request from a fork runs nothing on our runners until a maintainer approves it")
+     ("sp-pr-queue" "0.4 Beside the gate: the v2 PR queue is cleared. 14 closed as superseded, 13 as duplicates, 372 parked after one sweep for security-critical fixes, and 10 kept")
+     ("sp-core-highs" "0.5 Beside the gate: core's open highs land. The Linux shared-memory SIGBUS (#1370, #1457), the Windows handle closed without an ACK check (#1361), signing trust on first use (#1346) and the unexplained serial tests (#1754)")
+     ("sp-docs-true" "0.6 Beside the gate: the docs say what is true. The review status re-marked at the head, one pass count per revision, README and AGENTS corrected for v2, and the coverage ledger lists the eight suites expected to fail and marks Health as a formatting test")
+     ("sp-offline-build" "0.7 A fresh machine builds v2: with the locked crates absent, configure stops with one message that names the one-time cargo fetch command, for every Rust crate in the build (#2141)")
+     ("sp-ci-accept" "0.8 Acceptance: for three days the v2 head has been green on every required check and the nightly model checks have passed, with rows 0.1 to 0.3 and 0.7 closed")
+     ("sp-store-allow" "1.1 Before any AI is connected: store.put and store.get take an allow-list of user kinds and refuse every seat but the owner")
+     ("sp-script-caller" "1.2 Before any AI is connected: scripts get the caller from the transport, a script call outside an export list is refused, and no verb trusts a caller, actor or seat argument")
+     ("sp-seat-endpoint" "1.3 Every driver is handed its nexus tools: a per-seat endpoint bound at the transport, carrying the session id and the child flag, for all five harnesses (Claude, Codex, Grok, Antigravity and Muse)")
+     ("sp-broker-runner" "1.4 The broker can act: a process runner and the helper directory are installed, and a plain nexus_bus_send goes to the native bus")
+     ("sp-helper-tools" "1.5 The helper tools take v1's calls: typed fields, v1's grants (admin or fleet.run), a 10800 s default with no cap, and a forged --as refused word by word (cairn, roadmap, reserve, sandbox, sprint, fleet, config, registry, go-cache-clean)")
+     ("sp-bus-tools" "1.6 nexus_bus_send and nexus_bus_status match v1: reply_to, receipts with their stages, and who, pending, delivery, status, notify, start, restart, name, show sessions and show agents")
+     ("sp-tools-real" "1.7 No tool reports a made-up answer: nexus_secrets exec reads the vault and refuses a missing secret, and nexus_health, nexus_version and nexus_tools answer from the running server")
+     ("sp-tools-missing" "1.8 The missing tools are ported: nexus_asked, nexus_rough_edge, nexus_source, nexus_ask_secret and project_shell, and child batches are switched on in production")
+     ("sp-own-ledger" "1.9 nexus_own keeps its ledger in the store across restarts, releases ended-work ids, and lists conversations, waiting messages and presence as v1 does")
+     ("sp-no-session-open" "1.10 nexus_session_open leaves the tool list: only the person creates sessions, as in v1.0.52 (Audit 04 M3: advertised and always refused today)")
+     ("sp-outbound" "1.11 Mail, Bluesky and Discord work: a real post-quantum TLS transport, credentials from the vault, and accounts from the registry")
+     ("sp-ssh-github" "1.12 nexus_ssh and nexus_github work: hosts from the registry, the broker's own ssh agent, the GitHub token injected by the broker, and no 3600 s cap")
+     ("sp-claude-turn" "1.13 Claude runs as in v1: permission prompts bypassed with the wall as the guard, so file edits and shell work, and partial messages, so replies stream")
+     ("sp-driver-env" "1.14 Drivers start with PATH, USER, SHELL and TERM")
+     ("sp-line-cap" "1.15 A vendor line over 1 MiB no longer ends the turn: the reader takes 64 MiB as v1 did, and an oversized line is skipped and logged")
+     ("sp-instructions" "1.16 Each AI starts with its standing instructions and memory index, the Grok profile and the Antigravity room are written, the git read on that path runs inside the wall, and the roster's per-AI settings apply (model, effort, max sub-agents, memory directory, keep-out and read directories)")
+     ("sp-parity-suites" "1.17 The tool parity suites are green on the integrated build and run in CI on every v2 pull request: board, health, timers, duty, registry and child batches, and the eight marked expected to fail (asked, rough-edge, source, sandbox, reserve, roadmap, own, cairn), each driven through the seat endpoint of 1.3")
+     ("sp-tracer-turn" "1.18 Acceptance, the tracer: with every row of this gate closed, the admin AI, beside v1 on a Mac, completes a real Claude turn that calls nexus_bus_send and one helper tool, then a real Codex turn, and the same runs every night on a signed-in bench")
+     ("sp-wall-tmp-proc" "2.1 Before any walled AI runs: each seat has its own tmp directory, and the Linux wall grants /proc/self and a short list, not all of /proc")
+     ("sp-account-home" "2.2 A walled AI reaches its own account home (never its ssh or secrets directories), with TMPDIR inside the wall")
+     ("sp-boot-gate" "2.3 Grok, Antigravity and Muse wait for their session id before the first prompt, and history replayed on a session load is dropped")
+     ("sp-agent-requests" "2.4 Requests from the agent are answered: permission and approval by policy, anything else refused, so a turn cannot hang on one")
+     ("sp-sign-in" "2.5 Sign-in works on the server for every provider: a failed login is recognised, every session on that account is held, /signin starts the vendor login, and exactly one waiting prompt runs afterwards")
+     ("sp-peer-start" "2.6 A message from another AI starts a driver that is merely not running, and the bus's holds are fed from driver state with a next-attempt time")
+     ("sp-wakes" "2.7 Wakes as in v1: a finished background agent wakes its idle AI, a timer arrives as a wake turn, and a sub-agent's wake never opens a turn on an AI the person stopped")
+     ("sp-limits-credits" "2.8 Usage limits as in v1: a limit with no reset time holds other AIs and wakes but never the person's own prompt, /restart clears the hold, Codex decides on the whole snapshot, and output alone never lifts an account hold")
+     ("sp-stop-restart" "2.9 Stop and restart on the server as in v1: stopped stays stopped, /restart is the stop path then a fresh driver and leaves the AI ready, /stop also ends the harness's own tasks and drops declarations, the whole process tree is ended with TERM before KILL, and nothing blocks the server while it happens")
+     ("sp-exactly-once" "2.10 Delivery is exactly once: the driver's accept and the bus's delivered are one transaction, a message steered into a turn that is then stopped goes back to held, an unknown-stage message is reported without waiting for new mail, and a turn's end is matched to its turn id")
+     ("sp-children-usage" "2.11 who shows each child's label, model and effort, and usage is kept per account in the store")
+     ("sp-stderr-updater" "2.12 Vendor stderr is captured to a redacted log per driver, and the vendor CLI updater checks and applies as v1's does")
+     ("sp-muse-recovery" "2.13 Muse after a crash, in v1 and v2: a spawn that fails at admission is not counted as a running child, the admission conflict is recognised and said plainly, and a session Muse resumed from an older checkpoint is noticed")
+     ("sp-models-stop" "2.14 Models bound to the code: the engine's turn orchestration, the prompt outbox and queue, and stop and /restart each have a TLA+ model with a trace check in CI, and the engine's jobs trace is checked by TLC")
+     ("sp-provider-turns" "2.15 Acceptance: with every row of this gate closed and the stop and restart parity suites green, Claude, Codex, Grok, Antigravity and Muse each complete a real turn with a tool call as a walled AI, every night on a signed-in bench")
+     ("sp-bus-idle" "3.1 The bus writes only when something changed, prunes delivered mail, fired timers and archived sessions, and finds a message by id without reading every message")
+     ("sp-server-guid" "3.2 A server id is generated at first start and kept, and the built-in default is refused")
+     ("sp-caps-honest" "3.3 No script capability reports success it did not get: store_txn, store_get, job_request and trace_emit refuse unless the engine backs them, and bus_send, the reserve claim, bus_who, the dry-run commit and the sprint compare-and-set return the real result")
+     ("sp-last-good" "3.4 A broken script at boot starts the server on the last good bundle, kept in the store")
+     ("sp-bus-quarantine" "3.5 One unreadable bus record, or one written by a newer build, is set aside and the engine still opens")
+     ("sp-loop" "3.6 Nothing blocks the one event loop: the helper bridge, compaction and script compiles run off it, the per-channel line buffer is bounded, and the snapshot is streamed past 2 GiB")
+     ("sp-transcript-append" "3.7 A transcript is appended to, not rewritten and sent again whole on every change")
+     ("sp-after-commit" "3.8 In-memory side effects apply only after their commit succeeds")
+     ("sp-one-limit" "3.9 Limits: every count or concurrency cap other than the 1,024 children is removed, and a size bound stays only where v1.0.80 has the same bound")
+     ("sp-upgrade-keeps" "3.10 An application upgrade does not wait for ever: it stops idle drivers, which start again on the next prompt, and waits only for open turns")
+     ("sp-soak" "3.11 Acceptance: a soak. With every row of this gate closed, ten AIs with timers and mail run for 72 hours on a bench: the store's size and the bytes written in an idle hour stay flat, a restart in the middle loses nothing, and a rollback to the previous build still opens")
+     ("sp-window-prax" "4.1 Decided: the v2 window is v1's Prax window carried into the application layer, never the Prax-free window of 2026-12-06 (Glenn, 2026-12-22: \"we go with prax. that's the whole point!\")")
+     ("sp-window-tracer" "4.2 Tracer: v1's view code, on Prax, draws one AI tab inside v2's application window process from v2 sync. It ends when a typed prompt and its streamed reply are on screen in core's window, the frame times are measured, and the adapter's shape is written down")
+     ("sp-window-port" "4.3 Nexus.app's window is v1's Prax view code fed by v2 sync. The hand-drawn window and its 8x16 bitmap font are gone from the app, the link check that forbids Prax in the window layer is gone, and a check proves the window links Prax and calls it")
+     ("sp-window-data" "4.4 v2 sync carries everything v1's window shows: tool rows and work groups, per-tab usage, child pips with labels, held bubbles and drafts, attachments and images, notices, the dashboard and the sprint tab")
+     ("sp-composer" "4.5 The composer is the locked table of docs/ui-configuration.md, row by row: Enter holds, an empty Enter releases what is held, Command-Enter and Command-Shift-Enter send and interrupt as the table says, an empty Enter with nothing held takes the queue of a busy AI with unread messages and otherwise gives the nudge, and Shift-Enter is a newline")
+     ("sp-sound-bar" "4.6 Sounds and the knight rider bar as in v1, and a press is never grey")
+     ("sp-keys" "4.7 Every key goes through the bindings table: tab switching, Command-N, Command-T, Command-W and the session menu")
+     ("sp-overlay" "4.8 The overlay as in v1: the whole screen, hidden on yield and on Escape, the zoom and fade, and Command-Q hides")
+     ("sp-rescue" "4.9 Rescue View recovers by itself: the pair restarts with backoff, deadlines are armed again on wake, and sleep is handled")
+     ("sp-tick-render" "4.10 The window keeps v1's frame budget: the server moves on its own clock, not the 1 s heartbeat, the window draws on change at the display's rate (120 Hz), and HDR is kept")
+     ("sp-pips" "4.11 Pips as in v1: grey when stopped or when nothing of the AI runs, out of credits included (Audit 03 M2: v2 draws no pip, and red in the session menu)")
+     ("sp-window-stop" "4.12 The person's stop from the window as in v1: /stop, Command-Escape, /stop all and closing the last tab give the blank slate, and an empty Enter or a prompt starts the AI again")
+     ("sp-window-signin" "4.13 Sign-in from the window as in v1: the card, the hold shown per account, and the one waiting prompt sent after it")
+     ("sp-words-starlark" "4.14 Every word and choice the person sees is in Starlark, and no refusal line is drawn in the person's window")
+     ("sp-slash-commands" "4.15 The slash commands work as in v1: /help, /goal, /name, /new, /account, /close, /quit, /secrets, /usage, /merge and the rest, with none answering that it is unavailable")
+     ("sp-ui-keys" "4.16 Live settings: every v1 setting key applies in v2 or is refused with a reason, and a person's existing settings layer loads whole")
+     ("sp-quit" "4.17 Quit is clean: an app menu with Quit, and the server acknowledges a shutdown before any child is killed")
+     ("sp-signing" "4.18 Signing and install: the bundle is sealed, the code identifier and bundle id match, the app is an accessory, and v2 has its own LaunchAgent, label and state directory")
+     ("sp-terminals" "4.19 Terminal tabs work as in v1: a shell held by the server, drawn in the window, with undo close")
+     ("sp-mobile" "4.20 The iPhone and iPad windows work against the v2 server as they do against v1 today")
+     ("sp-desktop-acceptance" "4.21 Acceptance: with every row of this gate closed and the UI parity suite green, the live desktop checks of docs/v2-desktop-acceptance.md pass three times on a Mac beside v1, extended to the composer table row by row, sounds, keys, pips, quit and the idle frame cost")
+     ("sp-importer" "5.1 A read-only importer: from a v1 server directory into a separate v2 state directory, touching no launch unit and leaving v1's files byte for byte as they were")
+     ("sp-import-real" "5.2 The importer accepts a real v1.0.80 directory: the current symlink, the house directory, large files read as streams, and a v1 server that is still running")
+     ("sp-import-native" "5.3 The importer writes what v2 reads: the roster files, sessions and transcripts with their times, bus messages, board notes and attachments, timers, duty, the own-work ledger, the credits book and the settings layer, with v1's server id carried as the predecessor. A test imports, opens the engine, counts each, and shows a reply_to and a timer resolve")
+     ("sp-import-decide" "5.4 Every other kind of v1 data has a decision, import, share or drop: the v1 vault, the provider homes (sign-ins and CLI transcripts), AI memory, cairns, reserve, both policy bundles, tool grants, services and fleet config, kept drafts and composers")
+     ("sp-import-clock" "5.5 The migration uses the wall clock, test fault switches leave production code, and the trace watches the real import")
+     ("sp-cutover-retire" "5.6 The in-place cutover cannot run: rollback_to_v1 goes behind the guard now, and the whole in-place path is retired once the side-by-side flip is proven")
+     ("sp-grants" "5.7 v1's named secret grants are resolved against v2's rule (secrets exec for the admin only) before any import")
+     ("sp-import-accept" "5.8 Acceptance: with every row of this gate closed, a copy of the home machine's real v1.0.80 directory imports, with counts and checksums for sessions, messages, notes, timers and cairns, a reply_to and a timer resolving afterwards, and v1's files unchanged byte for byte")
+     ("sp-bridge" "6.1 An AI in v2 and the AIs still in v1 can talk: v2's bus relays to and from the outside bus, and records a dedupe id only after the relay succeeded")
+     ("sp-shadow" "6.2 Shadow run: v2 beside v1 with its own state, socket and labels, first on a fleet Mac and then on the home machine, with real AIs working in it for 48 hours and no v1 file changed")
+     ("sp-rehearsal" "6.3 The side-by-side switch and the switch back are rehearsed twice each on a disposable login with work in flight: import, swap the login item, work, swap back")
+     ("sp-flip" "6.4 The flip: import, swap the login item, and keep v1 installed for a week. What going back does to work done in v2, export it to v1 or accept its loss, is decided by the owner before the flip")
+     ("sp-clean-install" "6.5 A fresh Mac login follows the README and gets a real turn, with its own owner, roster and preferences")
+     ("sp-week" "6.6 Acceptance: a week of daily use on v2 with every AI working, nothing lost and no return to v1, after which v1 is uninstalled")
+     ("sp-retire-v1" "6.7 After the week: the in-place migration code and the cutover workflow are deleted, and main takes its last release")
+     ("sp-later-users" "Each AI runs as its own Unix user: the launch-as code exists and nothing calls it (Audit 01 M-1; fable C8). This is part (c) of the milestone, which v1 does not have, so it follows the swap" :later t)
+     ("sp-later-held" "AI sessions survive an application swap: the engine registers drivers as core-held processes and hands them to the new build (core layer 5, the application side)" :later t)
+     ("sp-later-vault" "Vault seat keys are wrapped under a key held outside the state directory" :later t)
+     ("sp-later-before-login" "The v2 server starts before anyone logs in (Audit 05 M17: a LaunchAgent on macOS, a user unit with no linger on Linux, as in v1)" :later t)
+     ("sp-later-sec-prs" "The two kept security PRs land: key shapes and environment dumps redacted from tool results (#1356) and per-AI keys in each AI's vault seat (#1449)" :later t)
+     ("sp-later-crates" "The locked crate sources are held by us, in an LFS archive or our own mirror, so a fresh machine builds with no network at all" :later t)
+     ("sp-later-names" "Decision, needs the owner: AGENTS.md says no personal names anywhere in the repository, and the roadmap records his rulings by name" :later t)
+     ("sp-lows-security" "The remaining lower findings on identity and security" :later t)
+     ("sp-lows-drivers" "The remaining lower findings on drivers, and the earlier ids the audit did not check again" :later t)
+     ("sp-lows-window" "The remaining lower findings on the window" :later t)
+     ("sp-lows-engine" "The remaining lower findings on the engine, bus and store, and the earlier ids still open or not re-read" :later t)
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("sp-ci-runners" "done" "t-sp-ci-runners")
+     ("sp-ci-models" "done" "t-sp-ci-models")
+     ("sp-ci-required" "done" "t-sp-ci-required")
+     ("sp-pr-queue" "done" "t-sp-pr-queue")
+     ("sp-core-highs" "done" "t-sp-core-highs")
+     ("sp-docs-true" "done" "t-sp-docs-true")
+     ("sp-offline-build" "done" "t-sp-offline-build")
+     ("sp-ci-accept" "done" "t-sp-ci-accept")
+     ("sp-store-allow" "done" "t-sp-store-allow")
+     ("sp-script-caller" "done" "t-sp-script-caller")
+     ("sp-seat-endpoint" "done" "t-sp-seat-endpoint")
+     ("sp-broker-runner" "done" "t-sp-broker-runner")
+     ("sp-helper-tools" "done" "t-sp-helper-tools")
+     ("sp-bus-tools" "done" "ws-sp-bus-tools")
+     ("sp-tools-real" "done" "t-sp-tools-real")
+     ("sp-tools-missing" "done" "t-sp-tools-missing")
+     ("sp-own-ledger" "done" "t-sp-own-ledger")
+     ("sp-no-session-open" "done" "t-v2-retire-session-open")
+     ("sp-outbound" "done" "t-sp-outbound")
+     ("sp-ssh-github" "done" "t-sp-ssh-github")
+     ("sp-claude-turn" "done" "t-sp-claude-turn")
+     ("sp-driver-env" "done" "t-sp-driver-env")
+     ("sp-line-cap" "done" "t-sp-line-cap")
+     ("sp-instructions" "done" "t-sp-instructions")
+     ("sp-parity-suites" "done" "t-sp-parity-suites")
+     ("sp-tracer-turn" "done" "t-sp-tracer-turn")
+     ("sp-wall-tmp-proc" "done" "t-sp-wall-tmp-proc")
+     ("sp-account-home" "done" "t-sp-account-home")
+     ("sp-boot-gate" "done" "t-sp-boot-gate")
+     ("sp-agent-requests" "done" "t-sp-agent-requests")
+     ("sp-sign-in" "done" "t-sp-sign-in")
+     ("sp-peer-start" "done" "t-sp-peer-start")
+     ("sp-wakes" "done" "t-sp-wakes")
+     ("sp-limits-credits" "done" "t-sp-limits-credits")
+     ("sp-stop-restart" "done" "ws-sp-stop-restart")
+     ("sp-exactly-once" "done" "t-sp-exactly-once")
+     ("sp-children-usage" "done" "t-sp-children-usage")
+     ("sp-stderr-updater" "done" "t-sp-stderr-updater")
+     ("sp-muse-recovery" "done" "t-sp-muse-recovery")
+     ("sp-models-stop" "done" "t-sp-models-stop")
+     ("sp-provider-turns" "done" "t-sp-provider-turns")
+     ("sp-bus-idle" "done" "t-sp-bus-idle")
+     ("sp-server-guid" "done" "t-sp-server-guid")
+     ("sp-caps-honest" "done" "t-sp-caps-honest")
+     ("sp-last-good" "done" "t-sp-last-good")
+     ("sp-bus-quarantine" "done" "t-sp-bus-quarantine")
+     ("sp-loop" "done" "t-sp-loop")
+     ("sp-transcript-append" "done" "t-sp-transcript-append")
+     ("sp-after-commit" "done" "t-sp-after-commit")
+     ("sp-one-limit" "done" "t-sp-one-limit")
+     ("sp-upgrade-keeps" "done" "t-sp-upgrade-keeps")
+     ("sp-soak" "done" "t-sp-soak")
+     ("sp-window-prax" "done" "t-sp-window-prax")
+     ("sp-window-tracer" "done" "t-sp-window-tracer")
+     ("sp-window-port" "done" "t-sp-window-port")
+     ("sp-window-data" "done" "t-sp-window-data")
+     ("sp-composer" "done" "t-sp-composer")
+     ("sp-sound-bar" "done" "t-sp-sound-bar")
+     ("sp-keys" "done" "t-sp-keys")
+     ("sp-overlay" "done" "t-sp-overlay")
+     ("sp-rescue" "done" "t-sp-rescue")
+     ("sp-tick-render" "done" "t-sp-tick-render")
+     ("sp-pips" "done" "t-v2-grey-pip")
+     ("sp-window-stop" "done" "ws-sp-window-stop")
+     ("sp-window-signin" "done" "t-sp-window-signin")
+     ("sp-words-starlark" "done" "t-sp-words-starlark")
+     ("sp-slash-commands" "done" "t-sp-slash-commands")
+     ("sp-ui-keys" "done" "t-sp-ui-keys")
+     ("sp-quit" "done" "t-sp-quit")
+     ("sp-signing" "done" "t-sp-signing")
+     ("sp-terminals" "done" "t-sp-terminals")
+     ("sp-mobile" "done" "t-sp-mobile")
+     ("sp-desktop-acceptance" "done" "ws-sp-desktop-acceptance")
+     ("sp-importer" "done" "t-sp-importer")
+     ("sp-import-real" "done" "t-sp-import-real")
+     ("sp-import-native" "done" "t-sp-import-native")
+     ("sp-import-decide" "done" "t-sp-import-decide")
+     ("sp-import-clock" "done" "t-sp-import-clock")
+     ("sp-cutover-retire" "done" "t-sp-cutover-retire")
+     ("sp-grants" "done" "t-v2-grants")
+     ("sp-import-accept" "done" "t-sp-import-accept")
+     ("sp-bridge" "done" "t-sp-bridge")
+     ("sp-shadow" "done" "t-sp-shadow")
+     ("sp-rehearsal" "done" "t-sp-rehearsal")
+     ("sp-flip" "done" "t-sp-flip")
+     ("sp-clean-install" "done" "ws-sp-clean-install")
+     ("sp-week" "done" "t-sp-week")
+     ("sp-retire-v1" "done" "t-sp-retire-v1")
+     ("sp-later-users" "done" "t-v2-ai-launch")
+     ("sp-later-held" "done" "t-sp-later-held")
+     ("sp-later-vault" "done" "t-sp-later-vault")
+     ("sp-later-before-login" "done" "t-bl-v2")
+     ("sp-later-sec-prs" "done" "ws-sp-later-sec-prs")
+     ("sp-later-crates" "done" "t-sp-later-crates")
+     ("sp-later-names" "done" "t-sp-later-names")
+     ("sp-lows-security" "done" "t-sp-lows-security")
+     ("sp-lows-drivers" "done" "t-sp-lows-drivers")
+     ("sp-lows-window" "done" "t-sp-lows-window")
+     ("sp-lows-engine" "done" "t-sp-lows-engine")
+     ))
+  (:id "t-sp-ci-runners" :type :task :title "CI: every v2 workflow is green at the head. hetzner-2 and hetzner-3 get the pinned Rust toolchain and a warmed crate cache, the cause of the red Linux jobs at e78f32ba9" :state :doing :progress "2026-12-22: the four workflows that were red at e78f32ba9 are green on a re-run (game-fleet, game-sprint, game-views, v2-unified), and all 20 runner services on hetzner-2 and hetzner-3 pass the Rust check. Still open: the Linux build of v2-unified is cancelled at the 2-minute limit on runners with cold caches; core_all_layers_integration_test fails now and then on macOS at all_layers_integration_test.cpp:588, on pull requests that touch nothing in core; the two linux-window shards; the windows-msvc leg of app-drivers."
+   :note "Audit 07, CI status. v2-unified, game-fleet, game-sprint and game-views fail in under 2 s with: lacks rustup, and hetzner-3's cargo cache is empty. None of the last twelve v2 heads, back to 2026-12-11, was fully green. Also red on every v2 pull request and to be fixed or explained here: linux-window's window_input_shard_3 and _5, and the windows-msvc leg of app-drivers that times out at 2 minutes. Fleet work (the sdk-toolchain play and a cache warm), then a re-run of the head.")
+  (:id "t-sp-ci-models" :type :task :title "CI: v2's model checks run every night. The nexus nightly is dispatched inside its 01:00 to 07:00 window by the fleet's scheduler, not by GitHub's late cron, and v2's app and scripts trace checks (v2-models) run in it, not only by hand" :state :doing :progress "2026-12-22: core-models-v2 dispatched by hand (run 50985692876); the enrolment in the scheduler (docs/nightly-install.md) is planned."
+   :note "Audit 05 section 4; Audit 07; docs/design/audit-2026-12-22/08-nightly.md. Every nightly job has been refused at Set up runner since 2026-12-18: the runners' job-started hook refuses a scheduled nightly outside its window, and GitHub fires the cron 6 to 10 hours late. So #2134 and #2136 merged with no TLC run. v2-models runs only on dispatch because a schedule fires from the default branch only. Done: three nights running, green, with every *_MODELS option on v2.")
+  (:id "t-sp-ci-required" :type :task :title "CI: each workflow's verdict is a required check on v2, a leg that timed out reads as not verified and blocks the merge (#2026, #2031), and a pull request from a fork runs nothing on our runners until a maintainer approves it" :state :todo
+   :note "Audit 07. The only ruleset on v2 blocks force-push and deletion and has no status-check rule; a leg that times out at 2 minutes still shows a green check, which hid an unverified Windows leg at the head. v2-unified runs a -R whitelist, not the whole suite, and app_host_check_bad_major passes on a crash (WILL_FAIL; fable L13): both are settled here. The fork rule is to be verified and recorded, since ci.yml runs on any pull request.")
+  (:id "t-sp-pr-queue" :type :task :title "Beside the gate: the v2 PR queue is cleared. 14 closed as superseded, 13 as duplicates, 372 parked after one sweep for security-critical fixes, and 10 kept" :state :doing :progress "2026-12-22: 308 of the 319 from Emma branches are closed, each with its reason, and 11 kept, each tied to an open finding (#1346, #1356, #1361, #1370, #1457, #1449, #1407, #1420, #1446, #1898, #1683). The 50 from Rowan branches are being swept the same way. The 39 from Stella branches are open."
+   :note "Audit 07 and docs/design/audit-2026-12-22/07-prs.tsv, which gives the action and the reason for each of the 409 open PRs.")
+  (:id "t-sp-core-highs" :type :task :title "Beside the gate: core's open highs land. The Linux shared-memory SIGBUS (#1370, #1457), the Windows handle closed without an ACK check (#1361), signing trust on first use (#1346) and the unexplained serial tests (#1754)" :state :doing :progress "2026-12-22: #1346, #1361 and #1370 with #1457 are being rebased onto v2 (Emma). #1754 is open."
+   :note "Audit 07 findings 2, 3 and 15, and its CI section: core.md H10 and H13, whole.md H8. core/window/linux.cpp:148-153; core/platform/win32.cpp:1483-1484; core/supervisor/cli.cpp:311-315. Also move game_sprint_reload_bench and game_views_reload_bench to the nightly tier, and move core_daemon_test's real-socket cases into a functional test. Each PR is its own card.")
+  (:id "t-sp-docs-true" :type :task :title "Beside the gate: the docs say what is true. The review status re-marked at the head, one pass count per revision, README and AGENTS corrected for v2, and the coverage ledger lists the eight suites expected to fail and marks Health as a formatting test" :state :todo
+   :note "Audit 07 findings 4, 5, 7 to 13 and 16; Audit 04 M6; Audit 03 L4. The change that added this table corrected the cutover rows and added the caveat under the core headline; the three core tasks with an open high are still marked done in the data and are settled by rows 0.5 and the later held-processes row.")
+  (:id "t-sp-offline-build" :type :task :title "A fresh machine builds v2: with the locked crates absent, configure stops with one message that names the one-time cargo fetch command, for every Rust crate in the build (#2141)" :state :doing :progress "#2141 reworked without vendored crates (8,010 files and 179.5 MB, measured): the check covers the target being built, for starlark, game, sprint, views and fleet. In review."
+   :note "Found 2026-12-22 running the parity suites on a fresh bench: the default offline build stopped on the allocative crate, and the scripts' crates stop the same way (tempfile, anyhow). Holding the crate sources ourselves is a later row.")
+  (:id "t-sp-ci-accept" :type :task :title "Acceptance: for three days the v2 head has been green on every required check and the nightly model checks have passed, with rows 0.1 to 0.3 and 0.7 closed" :state :todo
+   :note "The gate is rows 0.1 to 0.3 and 0.7. Rows 0.4 to 0.6 run beside it and hold nothing back.")
+  (:id "t-sp-store-allow" :type :task :title "Before any AI is connected: store.put and store.get take an allow-list of user kinds and refuse every seat but the owner" :state :doing :progress "#2148, in review: the two operations take only user kinds and refuse every caller but the owner, with two reversed witnesses in EngineGrant.tla."
+   :note "Audit 01 H-1. app/engine/engine.cpp:3284-3322 is a deny-list that leaves driver_session, the sprint store, fleet records, bus messages and the UI layer open. A rewritten driver_session record runs a chosen program unwalled as the admin AI at the next start. Wanted with it: a witness in EngineGrant.tla that fails on the old code.")
+  (:id "t-sp-script-caller" :type :task :title "Before any AI is connected: scripts get the caller from the transport, a script call outside an export list is refused, and no verb trusts a caller, actor or seat argument" :state :doing :progress "Branch emma/v2-script-caller."
+   :note "Audit 01 H-2 and L-8; Audit 06 M5. app/engine/engine.cpp:3087-3153 and :2894-2925; scripts/sprint/mcp_verbs.star:131-166; scripts/sprint/card_machine.star:71, :728, :841, :876, :948. Today only the owner seat reaches these; once the tool connection of 1.3 opens, any AI could take, finish, land or judge a card as any other.")
+  (:id "t-sp-seat-endpoint" :type :task :title "Every driver is handed its nexus tools: a per-seat endpoint bound at the transport, carrying the session id and the child flag, for all five harnesses (Claude, Codex, Grok, Antigravity and Muse)" :state :todo
+   :note "Audit 04 C1 and M1; Audit 02 F-C2. Claude's argv has no MCP config (app/drivers/wall_spec.cpp:1306-1327), Codex gets no mcp_servers (:753-793), nothing passes dial_fd or mcp_socket, and issue_driver_credential and handle_driver_rpc (app/engine/engine.cpp:2552-2597) have no caller. Calls arrive as session 0 and never as a child (engine.cpp:3101-3109). Only after 1.1 and 1.2 are merged.")
+  (:id "t-sp-broker-runner" :type :task :title "The broker can act: a process runner and the helper directory are installed, and a plain nexus_bus_send goes to the native bus" :state :doing :progress "Branch emma/v2-broker-runner."
+   :note "Audit 04 C2. app/engine/engine.cpp:1609-1667 sets no process_runner, so app/broker/mcp_server.cpp:510-512 falls back to a runner that answers: no process runner installed in broker. Set peer_bus_host to the duty host and turn the host nova bridge off for the bus.")
+  (:id "t-sp-helper-tools" :type :task :title "The helper tools take v1's calls: typed fields, v1's grants (admin or fleet.run), a 10800 s default with no cap, and a forged --as refused word by word (cairn, roadmap, reserve, sandbox, sprint, fleet, config, registry, go-cache-clean)" :state :doing :progress "nexus_config and nexus_registry: #2142, in review. It keeps v2's refusal of --pg, --actor and --output for every caller, the admin included."
+   :note "Audit 04 H5, M4 and M5; Audit 01 M-4. app/broker/ssh_github.cpp:1272-1278, :1304-1317, :1408-1462; app/broker/policy.cpp:1661-1669. The bridge appends --as, which nova-roadmap, nova-cairn and nexus-reserve reject, and a play is killed at 120 s. One card per tool.")
+  (:id "t-sp-tools-real" :type :task :title "No tool reports a made-up answer: nexus_secrets exec reads the vault and refuses a missing secret, and nexus_health, nexus_version and nexus_tools answer from the running server" :state :doing :progress "Branch johnny/v2-tools-real."
+   :note "Audit 04 H2, H3, H4 and L1 (the 3600 s cap on secrets exec goes). app/broker/ssh_github.cpp:984-1008 and :1324-1331; app/broker/status_tools.cpp:169-182. Today secrets exec runs the command without the secret and reports success when it exits 0. Who may call exec stays v2's decided rule, the admin only (the milestone's secrets-exec row); what becomes of v1's named grants is row 5.7.")
+  (:id "t-sp-tools-missing" :type :task :title "The missing tools are ported: nexus_asked, nexus_rough_edge, nexus_source, nexus_ask_secret and project_shell, and child batches are switched on in production" :state :doing :progress "Branch johnny/v2-tools-missing."
+   :note "Audit 04 H1 and L2. BatchToolHost::install is called only in tests; the asked, rough-edge and source parity suites are marked expected to fail until ported. One card per tool.")
+  (:id "t-sp-own-ledger" :type :task :title "nexus_own keeps its ledger in the store across restarts, releases ended-work ids, and lists conversations, waiting messages and presence as v1 does" :state :doing :progress "Branch johnny/v2-own-ledger."
+   :note "Audit 04 M2. app/broker/ssh_github.h:42-46 and ssh_github.cpp:542. The engine's persisted owned ledger (app/engine/engine.cpp:1443) is not used by the tool.")
+  (:id "t-sp-outbound" :type :task :title "Mail, Bluesky and Discord work: a real post-quantum TLS transport, credentials from the vault, and accounts from the registry" :state :todo
+   :note "Audit 04 C3 and L3. The only TLS transport outside tests is the null one (app/broker/mcp_server.cpp:43-59), and secrets come from a test-only map (app/broker/social_services.cpp:144-146). The v2 schemas also drop v1's length and pattern limits.")
+  (:id "t-sp-ssh-github" :type :task :title "nexus_ssh and nexus_github work: hosts from the registry, the broker's own ssh agent, the GitHub token injected by the broker, and no 3600 s cap" :state :todo
+   :note "Audit 04 C3 and L1. app/broker/ssh_github.cpp:305, :713, :767, :871, :898 and :987-993. Nothing serves broker/agent.sock, GitHub gets only the token's name, and /usr/bin/gh is hard-coded.")
+  (:id "t-sp-claude-turn" :type :task :title "Claude runs as in v1: permission prompts bypassed with the wall as the guard, so file edits and shell work, and partial messages, so replies stream" :state :todo
+   :note "Audit 02 F-H4. app/drivers/wall_spec.cpp:1308-1327. The v1 reference is drivers/claude/src/main.ts:201-204.")
+  (:id "t-sp-driver-env" :type :task :title "Drivers start with PATH, USER, SHELL and TERM" :state :todo
+   :note "Audit 02 F-M7. app/drivers/wall_spec.cpp:359-418; start_driver never sets base_env.")
+  (:id "t-sp-line-cap" :type :task :title "A vendor line over 1 MiB no longer ends the turn: the reader takes 64 MiB as v1 did, and an oversized line is skipped and logged" :state :todo
+   :note "Audit 02 F-H6. app/drivers/process_posix.cpp:54; app/drivers/sessions.cpp:2435-2443. A 1 MB tool result ends the nexus turn while the CLI carries on.")
+  (:id "t-sp-instructions" :type :task :title "Each AI starts with its standing instructions and memory index, the Grok profile and the Antigravity room are written, the git read on that path runs inside the wall, and the roster's per-AI settings apply (model, effort, max sub-agents, memory directory, keep-out and read directories)" :state :todo
+   :note "Audit 02 F-H3 and F-L1; fable H13. load_instructions_and_room (app/drivers/sessions.cpp:957-997) has no production caller and reaches run_git_direct unwalled; app/engine/engine.cpp:740-746 maps only seven fields of the roster.")
+  (:id "t-sp-parity-suites" :type :task :title "The tool parity suites are green on the integrated build and run in CI on every v2 pull request: board, health, timers, duty, registry and child batches, and the eight marked expected to fail (asked, rough-edge, source, sandbox, reserve, roadmap, own, cairn), each driven through the seat endpoint of 1.3" :state :doing :progress "The CI job is #2146, in review. The v1-parity directory holds about fifty suites, most of them marked expected to fail until their feature is ported."
+   :note "Audit 04 M6; docs/v2-v1-coverage.md. Board 288/288 is credible but skips the entry path, Health 147/147 tests formatting only, and Child batches run on a broker the test builds. A recorded v1 case stays v1's record; a deliberate v2 difference goes in an overrides file with its reason. The stop and restart suites close with gate 2 and the UI suite with gate 4.")
+  (:id "t-sp-tracer-turn" :type :task :title "Acceptance, the tracer: with every row of this gate closed, the admin AI, beside v1 on a Mac, completes a real Claude turn that calls nexus_bus_send and one helper tool, then a real Codex turn, and the same runs every night on a signed-in bench" :state :todo
+   :note "Audit 02 summary; fable H19. Every driver test today runs against fake_vendor_cli. This is the first end-to-end run of v2 and it is declared as a tracer: run it once as soon as rows 1.1 to 1.4 and 1.13 allow, name what it showed, and close the row only when the whole gate is closed.")
+  (:id "t-sp-wall-tmp-proc" :type :task :title "Before any walled AI runs: each seat has its own tmp directory, and the Linux wall grants /proc/self and a short list, not all of /proc" :state :doing :progress "2026-12-22: #1898 (per-seat tmp) is being rebased onto v2 and extended to the proc grant (Emma)."
+   :note "Audit 01 M-1 (the shared tmp) and M-2. app/engine/wall_enforcer.cpp:389 and :421; app/wall/policy.cpp:1349 and :1576-1578.")
+  (:id "t-sp-account-home" :type :task :title "A walled AI reaches its own account home (never its ssh or secrets directories), with TMPDIR inside the wall" :state :doing :progress "2026-12-22: #1420 and #1446 are being rebased onto v2, after row 2.1 (Emma)."
+   :note "Audit 02 F-C1. app/engine/wall_enforcer.cpp:411-433 uses the account home only for deny rules, and app/wall/policy.cpp:1562-1605 grants the project, tmp and memory directories only, under deny default. Every AI but the admin fails at its first turn.")
+  (:id "t-sp-boot-gate" :type :task :title "Grok, Antigravity and Muse wait for their session id before the first prompt, and history replayed on a session load is dropped" :state :todo
+   :note "Audit 02 F-H2 and F-M3. app/drivers/sessions.cpp:1118-1129 and :1243-1250; app/drivers/adapters.cpp:2682-2698 and :3218-3230. Generalise the Codex boot gate to every JSON-RPC harness.")
+  (:id "t-sp-agent-requests" :type :task :title "Requests from the agent are answered: permission and approval by policy, anything else refused, so a turn cannot hang on one" :state :todo
+   :note "Audit 02 F-H1. HarnessAdapter::feed_vendor_line (app/drivers/adapters.cpp:2191) has no reply channel. The v1 reference is drivers/rpc/nexus_rpc/driver.py:275-300.")
+  (:id "t-sp-sign-in" :type :task :title "Sign-in works on the server for every provider: a failed login is recognised, every session on that account is held, /signin starts the vendor login, and exactly one waiting prompt runs afterwards" :state :todo
+   :note "Audit 02 F-H7. No adapter emits NoCredential, opts.login and claude_token_fd are never set, /signin is not routed (app/engine/engine.cpp:1816-1847), clear_account_sign_in_hold has no caller, and the hold is per session (app/drivers/sessions.cpp:2241). Queued prompts from other AIs are used up one by one in failing turns. The card in the window is row 4.13.")
+  (:id "t-sp-peer-start" :type :task :title "A message from another AI starts a driver that is merely not running, and the bus's holds are fed from driver state with a next-attempt time" :state :todo
+   :note "Audit 02 F-H5; Audit 06 H2. app/engine/engine.cpp:88-92 and :110-114. set_availability, set_health_unknown and update_friends have no production caller, and a failed delivery is retried every tick at two commits a try.")
+  (:id "t-sp-wakes" :type :task :title "Wakes as in v1: a finished background agent wakes its idle AI, a timer arrives as a wake turn, and a sub-agent's wake never opens a turn on an AI the person stopped" :state :todo
+   :note "Audit 02 F-H9 and F-M2; Audit 06 L4. app/drivers/sessions.cpp:2176-2178 and :2307-2313; app/bus/traits.h:276-285; app/engine/engine.cpp:117.")
+  (:id "t-sp-limits-credits" :type :task :title "Usage limits as in v1: a limit with no reset time holds other AIs and wakes but never the person's own prompt, /restart clears the hold, Codex decides on the whole snapshot, and output alone never lifts an account hold" :state :todo
+   :note "Audit 02 F-H8 and F-M1; fable M17 and M18. app/drivers/credits.cpp:93-107, :148-160 and :183-185; app/drivers/adapters.cpp:3510-3519; app/drivers/sessions.cpp:2072-2082 and :2197-2214.")
+  (:id "t-sp-exactly-once" :type :task :title "Delivery is exactly once: the driver's accept and the bus's delivered are one transaction, a message steered into a turn that is then stopped goes back to held, an unknown-stage message is reported without waiting for new mail, and a turn's end is matched to its turn id" :state :todo
+   :note "Audit 06 M1 and M11; drivers M5; the review of #2144 (S2). app/bus/bus.cpp:1589-1592, :1624 and :1706-1819; app/drivers/adapters.cpp:2657-2671; app/drivers/sessions.cpp:2368-2371 and :2583.")
+  (:id "t-sp-children-usage" :type :task :title "who shows each child's label, model and effort, and usage is kept per account in the store" :state :todo
+   :note "Audit 02 F-L2 and F-L4. app/engine/engine.cpp:2364 projects a count only; app/drivers/sessions.cpp:48-126 does not persist the meter. The pips in the window are row 4.4.")
+  (:id "t-sp-stderr-updater" :type :task :title "Vendor stderr is captured to a redacted log per driver, and the vendor CLI updater checks and applies as v1's does" :state :todo
+   :note "Audit 02 F-L3; drivers M2 and L8. app/drivers/process_posix.cpp:348-351; the updater is loaded and never called.")
+  (:id "t-sp-muse-recovery" :type :task :title "Muse after a crash, in v1 and v2: a spawn that fails at admission is not counted as a running child, the admission conflict is recognised and said plainly, and a session Muse resumed from an older checkpoint is noticed" :state :todo
+   :note "Found 2026-12-22 on the live v1 server: after a crash Muse resumed a session from an older checkpoint (its turn count fell from 74 to 65), its sub-agent id counter went back to 130 with ids to 286 already used, and every spawn given a colliding id failed with: owner attempt predecessor conflicts with the durable admission. v1 showed each failed spawn as a running child until the turn ended (drivers/rpc/nexus_rpc/backends.py:886-903).")
+  (:id "t-sp-models-stop" :type :task :title "Models bound to the code: the engine's turn orchestration, the prompt outbox and queue, and stop and /restart each have a TLA+ model with a trace check in CI, and the engine's jobs trace is checked by TLC" :state :todo
+   :note "Audit 05 section 4. AppStopHold is a model only (app/bus/models/CMakeLists.txt:54-55), the drivers walk never calls stop (app/drivers/tests/drivers_walk.cpp), the jobs walk's trace is never checked (app/CMakeLists.txt:594-607), and turn orchestration and the prompt outbox have no model. A state machine without a trace check in CI does not count.")
+  (:id "t-sp-provider-turns" :type :task :title "Acceptance: with every row of this gate closed and the stop and restart parity suites green, Claude, Codex, Grok, Antigravity and Muse each complete a real turn with a tool call as a walled AI, every night on a signed-in bench" :state :todo
+   :note "Audit 02, the per-provider table: Claude and Codex admin only, Grok and Antigravity not ready, Muse partial. Left unverified by the audit and settled here: Codex's own sandbox nested inside the macOS wall, and how the Linux wall rewrites the driver's environment.")
+  (:id "t-sp-bus-idle" :type :task :title "The bus writes only when something changed, prunes delivered mail, fired timers and archived sessions, and finds a message by id without reading every message" :state :todo
+   :note "Audit 06 C1 and H1. app/bus/bus.cpp:120, :259, :345-366, :799, :1019 and :2089; app/engine/engine.cpp:977-983. Every tick rewrites bus.meta, nothing is ever erased, and every operation decodes and re-encodes every message. The reviewer's estimate for ten AIs on 5-minute timers: a whole-store snapshot on every tick within about a month.")
+  (:id "t-sp-server-guid" :type :task :title "A server id is generated at first start and kept, and the built-in default is refused" :state :todo
+   :note "Audit 06 H3; Audit 01 L-4. app/engine/engine.h:62 is never overridden, so every install mints the same global session and message ids. The id an import carries is row 5.3.")
+  (:id "t-sp-caps-honest" :type :task :title "No script capability reports success it did not get: store_txn, store_get, job_request and trace_emit refuse unless the engine backs them, and bus_send, the reserve claim, bus_who, the dry-run commit and the sprint compare-and-set return the real result" :state :todo
+   :note "Audit 06 H4, M6 and M7. app/starlark/starlark.cpp:613-835; app/engine/engine.cpp:2685-2693, :2746-2750 and :2866-2925.")
+  (:id "t-sp-last-good" :type :task :title "A broken script at boot starts the server on the last good bundle, kept in the store" :state :todo
+   :note "Audit 06 M4. app/engine/engine.cpp:1589-1600 and :3465; app/starlark/starlark.cpp:1053-1063. Live reload already keeps the last good set in memory.")
+  (:id "t-sp-bus-quarantine" :type :task :title "One unreadable bus record, or one written by a newer build, is set aside and the engine still opens" :state :todo
+   :note "Audit 06 M3. app/bus/bus.cpp:218-247; app/bus/codec.cpp:593 and :638. Today a rollback to the previous build after a field was added leaves an engine that will not open.")
+  (:id "t-sp-loop" :type :task :title "Nothing blocks the one event loop: the helper bridge, compaction and script compiles run off it, the per-channel line buffer is bounded, and the snapshot is streamed past 2 GiB" :state :todo
+   :note "Audit 06 M8 and M9. app/engine/engine.cpp:263-337 and :4896-4906; app/store/store.cpp:316-327 and :585; app/store/journal.h:33; app/starlark/starlark.cpp:1233 and :1283.")
+  (:id "t-sp-transcript-append" :type :task :title "A transcript is appended to, not rewritten and sent again whole on every change" :state :todo
+   :note "Audit 03 M5; drivers M3. app/sync/prompt_outbox.cpp:584-640; app/drivers/sessions.cpp:101-126. Past 64 MiB the store refuses the record and the tab stops updating.")
+  (:id "t-sp-after-commit" :type :task :title "In-memory side effects apply only after their commit succeeds" :state :todo
+   :note "Audit 06 M10 (state M8). app/bus/bus.cpp:525-533, :1241, :1648, :1663 and :1716-1724.")
+  (:id "t-sp-one-limit" :type :task :title "Limits: every count or concurrency cap other than the 1,024 children is removed, and a size bound stays only where v1.0.80 has the same bound" :state :todo
+   :note "Audit 06 section 3 lists about fifty with file and line, among them 50 open board notes per author, a 64-entry session-creation queue, a 5 s helper deadline and 32 overdue wakes a turn. kMaxOpenWakesPerAuthor is declared and never enforced. Done when each listed limit is removed, or kept with the v1 line that has it.")
+  (:id "t-sp-upgrade-keeps" :type :task :title "An application upgrade does not wait for ever: it stops idle drivers, which start again on the next prompt, and waits only for open turns" :state :todo
+   :note "Audit 02 F-M4. save_handover refuses while any driver process exists (app/engine/engine.cpp:3335-3343) and idle drivers never exit. This is the stopgap; sessions that survive a swap are the later held-processes row.")
+  (:id "t-sp-soak" :type :task :title "Acceptance: a soak. With every row of this gate closed, ten AIs with timers and mail run for 72 hours on a bench: the store's size and the bytes written in an idle hour stay flat, a restart in the middle loses nothing, and a rollback to the previous build still opens" :state :todo
+   :note "No such test exists. Audit 06 C1 gives the failure it guards against.")
+  (:id "t-sp-window-prax" :type :task :title "Decided: the v2 window is v1's Prax window carried into the application layer, never the Prax-free window of 2026-12-06 (Glenn, 2026-12-22: \"we go with prax. that's the whole point!\")" :state :done :evidence ("Glenn, live, 2026-12-22, recorded in docs/design/audit-2026-12-22/README.md")
+   :note "The design already said so: docs/design/nexus-2.md has the engine as C++ on Prax, and AGENTS.md says all rendering is Prax. The Prax-free window came in with commit 9953c8628 (2026-12-06) through #1124: a link check that forbids Prax was copied from the headless layers onto the window layer, and each layer was built alone with a GCC leg that cannot build Prax.")
+  (:id "t-sp-window-tracer" :type :task :title "Tracer: v1's view code, on Prax, draws one AI tab inside v2's application window process from v2 sync. It ends when a typed prompt and its streamed reply are on screen in core's window, the frame times are measured, and the adapter's shape is written down" :state :todo
+   :note "Audit 03 H4; the study in docs/design/audit-2026-12-22/10-prax-window-tracer.md. v1's frame host reads the server only through LinkPort (src/link_port.h) and can draw with no window (src/offscreen.cpp), so the tracer is one window dylib: a V2LinkPort adapter over v2's window sync, v1's FrameHost, Model and View unchanged, rendered offscreen into the surface core presents. Declared as a tracer: its code is not the product.")
+  (:id "t-sp-window-port" :type :task :title "Nexus.app's window is v1's Prax view code fed by v2 sync. The hand-drawn window and its 8x16 bitmap font are gone from the app, the link check that forbids Prax in the window layer is gone, and a check proves the window links Prax and calls it" :state :todo
+   :note "Audit 03 H4. app/window/cmake/app_window_inputs.cmake:27 forbids Prax; text is draw_text_8x16 (app/engine/engine.cpp:410-447). v1's window is about 52,000 lines at the top of src/, with its models (Window.tla and the rest) bound to that code: they come with it. The real port renders on the GPU into the shared surface; the study names the fallback. Core still links no Prax.")
+  (:id "t-sp-window-data" :type :task :title "v2 sync carries everything v1's window shows: tool rows and work groups, per-tab usage, child pips with labels, held bubbles and drafts, attachments and images, notices, the dashboard and the sprint tab" :state :todo
+   :note "Audit 03 H7; the gap table in docs/design/audit-2026-12-22/10-prax-window-tracer.md section 4. TranscriptItem has three kinds (app/drivers/sessions.h:119-125), so tool calls are dropped, and set_session_meter (app/sync/session_cursor.cpp:1032) has no caller. One card per kind of data.")
+  (:id "t-sp-composer" :type :task :title "The composer is the locked table of docs/ui-configuration.md, row by row: Enter holds, an empty Enter releases what is held, Command-Enter and Command-Shift-Enter send and interrupt as the table says, an empty Enter with nothing held takes the queue of a busy AI with unread messages and otherwise gives the nudge, and Shift-Enter is a newline" :state :todo
+   :note "Audit 03 C1. app/engine/engine.cpp:1876-1900 and :3960-3968: Enter sends at once, and no take-queue, steer or interrupt command exists. docs/ui-configuration.md:232-245; docs/ui-spec/05-prompt-entry.md. v1's code brings the table with it; the server needs the take-queue and interrupt commands.")
+  (:id "t-sp-sound-bar" :type :task :title "Sounds and the knight rider bar as in v1, and a press is never grey" :state :todo
+   :note "Audit 03 H1 and M1. No production code sets the audio sink (app/window/terminal_audio.cpp:451-471), on_nudge and on_optimistic_prompt_send have no caller, and after Enter the pip shows grey for up to a second.")
+  (:id "t-sp-keys" :type :task :title "Every key goes through the bindings table: tab switching, Command-N, Command-T, Command-W and the session menu" :state :todo
+   :note "Audit 03 H6. app/window/widget_renderer.cpp:996-1006; app/engine/engine.cpp:3968. create_session_for_ai has no caller and the archive handlers are never set.")
+  (:id "t-sp-overlay" :type :task :title "The overlay as in v1: the whole screen, hidden on yield and on Escape, the zoom and fade, and Command-Q hides" :state :todo
+   :note "Audit 03 H5 and L1. core/window/apple.mm:196-240 and :516-575; app/engine/macos_client_main.mm:467-469 and :480. Today a fixed 480 by 300 point panel that stays on top and cannot be quit. The window is core's, so either core takes v1's overlay rules or the interface gains window-control messages.")
+  (:id "t-sp-rescue" :type :task :title "Rescue View recovers by itself: the pair restarts with backoff, deadlines are armed again on wake, and sleep is handled" :state :todo
+   :note "Audit 03 H2. app/engine/macos_client_main.mm:70, :142, :228-231, :291-293, :424-429 and :449. One missed 5 s deadline or one 250 ms write ends the window until it is launched again.")
+  (:id "t-sp-tick-render" :type :task :title "The window keeps v1's frame budget: the server moves on its own clock, not the 1 s heartbeat, the window draws on change at the display's rate (120 Hz), and HDR is kept" :state :todo
+   :note "Audit 03 M1 and M4; Audit 06 L8. app/engine/macos_client_main.mm:228-240, :304 and :451; app/engine/engine.cpp:3710 and :4263-4276. Streaming arrives in steps of about a second today, with a 16 ms sleep, one frame in flight and 8-bit surfaces.")
+  (:id "t-sp-window-signin" :type :task :title "Sign-in from the window as in v1: the card, the hold shown per account, and the one waiting prompt sent after it" :state :todo
+   :note "Audit 03 H3. scripts/views/workspace.star:33-61 has no /signin; open_secret_prompt has no caller in app/engine. The server side is row 2.5.")
+  (:id "t-sp-words-starlark" :type :task :title "Every word and choice the person sees is in Starlark, and no refusal line is drawn in the person's window" :state :todo
+   :note "Audit 03 M3 and M9. app/window/window_shell.cpp:684-713 and :2018-2052; app/engine/engine.cpp:1885, :1893 and :1937; app/engine/macos_client_main.mm:361.")
+  (:id "t-sp-slash-commands" :type :task :title "The slash commands work as in v1: /help, /goal, /name, /new, /account, /close, /quit, /secrets, /usage, /merge and the rest, with none answering that it is unavailable" :state :todo
+   :note "Audit 03 M9. scripts/views/workspace.star:38-61 and :78-79: seventeen verbs answer: unavailable in this client. One card per verb or small family.")
+  (:id "t-sp-ui-keys" :type :task :title "Live settings: every v1 setting key applies in v2 or is refused with a reason, and a person's existing settings layer loads whole" :state :doing :progress "#2143, in review: the 39 missing keys can be shown, unset and undone, and set is refused on them until the Prax window applies them."
+   :note "Audit 03 M6. app/engine/engine.cpp:3757-3790 applies only the canvas colour and the selected-tab opacity. v1's table has 60 keys; v2 accepted 21 of them and 3 of its own.")
+  (:id "t-sp-quit" :type :task :title "Quit is clean: an app menu with Quit, and the server acknowledges a shutdown before any child is killed" :state :todo
+   :note "Audit 03 M8. app/engine/macos_client_main.mm:168-180 and :433; core/platform/posix.cpp:948-953. Today there is no app menu and the parent waits 250 ms before it kills each child's process group.")
+  (:id "t-sp-signing" :type :task :title "Signing and install: the bundle is sealed, the code identifier and bundle id match, the app is an accessory, and v2 has its own LaunchAgent, label and state directory" :state :todo
+   :note "Audit 03 M7. app/CMakeLists.txt:270; core/cmake/macos_signing.cmake:9 and :358-374; app/engine/Info.plist.in:12-13; macos/com.robotgamedevelopers.nexus-client.plist. The effect on macOS privacy grants was not verified in the audit.")
+  (:id "t-sp-terminals" :type :task :title "Terminal tabs work as in v1: a shell held by the server, drawn in the window, with undo close" :state :todo
+   :note "The tracer study, section 6: v1 runs shells in the window process (src/terminals.cpp) and v2 holds them in the server's core, so the window needs a channel to them. No audit report covers terminals; the v2 window has none.")
+  (:id "t-sp-mobile" :type :task :title "The iPhone and iPad windows work against the v2 server as they do against v1 today" :state :todo
+   :note "The tracer study, section 6: there are no child processes on a phone, so there the window is v1's own main with the same link-port adapter. Link protocol 2 needs a matched client and server (docs/v2-core-verification.md), so the phones must move with the server or be left behind knowingly.")
+  (:id "t-sp-importer" :type :task :title "A read-only importer: from a v1 server directory into a separate v2 state directory, touching no launch unit and leaving v1's files byte for byte as they were" :state :todo
+   :note "Audit 05 M4. The only import that writes to disk is inside the in-place cutover (app/migration/handover.cpp:1408-1411), which overwrites v1's own unit files (:1689-1691). The v2 desktop already defaults to its own state directory (app/engine/macos_client_main.mm:371-391).")
+  (:id "t-sp-import-real" :type :task :title "The importer accepts a real v1.0.80 directory: the current symlink, the house directory, large files read as streams, and a v1 server that is still running" :state :todo
+   :note "Audit 05 M1, M2 and L3. app/migration/v1_parsers.cpp:1848-1850, :1966-1971, :2007-2008, :2079 and :2261-2263. The test fixture has neither a symlink nor a house directory, so the tests pass.")
+  (:id "t-sp-import-native" :type :task :title "The importer writes what v2 reads: the roster files, sessions and transcripts with their times, bus messages, board notes and attachments, timers, duty, the own-work ledger, the credits book and the settings layer, with v1's server id carried as the predecessor. A test imports, opens the engine, counts each, and shows a reply_to and a timer resolve" :state :todo
+   :note "Audit 05 M3, M9 and M16; Audit 06 H3. The cutover writes session, bus.engine/state, ledger.own and account.credits; v2 reads session_transcript, bus.msg and its siblings, jobs_owned, credits_book and nexus-config/*.json. Every transcript entry loses at_ms (app/migration/v1_types.h:179-197), max_concurrent_turns is dropped, and the migration writes server ids that are not id-shaped (app/migration/handover.cpp:288 and :292), so every reply_to is refused and timers come back held.")
+  (:id "t-sp-import-decide" :type :task :title "Every other kind of v1 data has a decision, import, share or drop: the v1 vault, the provider homes (sign-ins and CLI transcripts), AI memory, cairns, reserve, both policy bundles, tool grants, services and fleet config, kept drafts and composers" :state :todo
+   :note "Audit 05 M10 and its data table. v2 reads v1's tool-grants and AI memory in place today (app/broker/registry_tool.h:49-55; app/drivers/wall_spec.cpp:138 and :437), so two live servers would share them. Done when the table has a decision and a test for each row.")
+  (:id "t-sp-import-clock" :type :task :title "The migration uses the wall clock, test fault switches leave production code, and the trace watches the real import" :state :todo
+   :note "Audit 05 M14 and M15; fable M30. app/migration/v1_parsers.h:74 is a constant of about 2026-12-07; app/migration/handover.h:177 and handover.cpp:1570-1631.")
+  (:id "t-sp-cutover-retire" :type :task :title "The in-place cutover cannot run: rollback_to_v1 goes behind the guard now, and the whole in-place path is retired once the side-by-side flip is proven" :state :todo
+   :note "Audit 05 M5 to M8, M11 to M13 and L2. rollback_to_v1 is outside the compile guard (app/migration/handover.cpp:1760-1776) and reachable as nexus-engine cutover --rollback: on a marker that reads staged, probation or committed under the directory it is given, it runs real launchctl commands. The in-place path also writes made-up build ids (handover.h:171-172), commits before v2 has run, and deletes v2's data on a second run after a rollback. Retiring the path closes the milestone's cutover row and its in-place rehearsal task, which are superseded by this row and row 6.3.")
+  (:id "t-sp-import-accept" :type :task :title "Acceptance: with every row of this gate closed, a copy of the home machine's real v1.0.80 directory imports, with counts and checksums for sessions, messages, notes, timers and cairns, a reply_to and a timer resolving afterwards, and v1's files unchanged byte for byte" :state :todo
+   :note "The plan of 2026-12-15, card M1.")
+  (:id "t-sp-bridge" :type :task :title "An AI in v2 and the AIs still in v1 can talk: v2's bus relays to and from the outside bus, and records a dedupe id only after the relay succeeded" :state :todo
+   :note "Audit 06 M2. set_outside_relay_fn has no production caller, so every send to an outside address is refused with no_bridge_relay, and app/bus/bus.cpp:848 records the id before the relay at :937-938. docs/design/nexus-2-nova-bus-bridge.md.")
+  (:id "t-sp-shadow" :type :task :title "Shadow run: v2 beside v1 with its own state, socket and labels, first on a fleet Mac and then on the home machine, with real AIs working in it for 48 hours and no v1 file changed" :state :todo
+   :note "The plan of 2026-12-15, step 3. v2 has never been lived in. This is where it gets its first daily use.")
+  (:id "t-sp-rehearsal" :type :task :title "The side-by-side switch and the switch back are rehearsed twice each on a disposable login with work in flight: import, swap the login item, work, swap back" :state :todo
+   :note "Replaces the milestone's in-place rehearsal task (t-v2-switch-rehearsal), which needs the cutover that row 5.6 retires. Done when both directions have run twice and what going back loses is written down.")
+  (:id "t-sp-flip" :type :task :title "The flip: import, swap the login item, and keep v1 installed for a week. What going back does to work done in v2, export it to v1 or accept its loss, is decided by the owner before the flip" :state :todo
+   :note "The plan of 2026-12-15, step 4. v1's state is intact because the import only copied, but going back alone would lose everything done in v2 (the defect of Audit 05 M11 in another form).")
+  (:id "t-sp-week" :type :task :title "Acceptance: a week of daily use on v2 with every AI working, nothing lost and no return to v1, after which v1 is uninstalled" :state :todo
+   :note "The plan of 2026-12-15, M4.")
+  (:id "t-sp-retire-v1" :type :task :title "After the week: the in-place migration code and the cutover workflow are deleted, and main takes its last release" :state :todo
+   :note "The plan of 2026-12-15, M5.")
+  (:id "t-sp-later-held" :type :task :title "AI sessions survive an application swap: the engine registers drivers as core-held processes and hands them to the new build (core layer 5, the application side)" :state :todo
+   :note "Audit 07 finding 1; Audit 02 F-M4 and drivers M1. app/engine/engine.cpp:1401-1405 keeps an empty held table, and no process sends core a ProcessRequest. Row 3.10 is the stopgap.")
+  (:id "t-sp-later-vault" :type :task :title "Vault seat keys are wrapped under a key held outside the state directory" :state :todo
+   :note "Audit 01 M-3. app/vault/src/vault_seat.cpp:52-53 and :397-399. A copy of the state directory carries every seat's secrets in a recoverable form.")
+  (:id "t-sp-later-crates" :type :task :title "The locked crate sources are held by us, in an LFS archive or our own mirror, so a fresh machine builds with no network at all" :state :todo
+   :note "Measured 2026-12-22: 8,010 files and 179.5 MB, about 55 MB of it Windows import libraries. Too large for plain git.")
+  (:id "t-sp-later-names" :type :task :title "Decision, needs the owner: AGENTS.md says no personal names anywhere in the repository, and the roadmap records his rulings by name" :state :todo
+   :note "Audit 07 finding 14. Either the rule is relaxed for quoted rulings or the names are replaced by: the owner.")
+  (:id "t-sp-lows-security" :type :task :title "The remaining lower findings on identity and security" :state :todo
+   :note "Audit 01 L-1, L-2, L-5 to L-7 and L-9: the bind check misses spellings of the wildcard address, the standalone broker authenticates itself, a test fault mode sits in the registry script's grant check, api_finish has no authorization check, two clients on one pairing key rely on a 32-bit salt, and the control socket is chmod'd after bind. Also the stand-in authenticator compiled into the production window (app/engine/engine.cpp:3362-3385), which the owner's rule keeps to the fixture. Done when each is closed or dropped with a reason.")
+  (:id "t-sp-lows-drivers" :type :task :title "The remaining lower findings on drivers, and the earlier ids the audit did not check again" :state :todo
+   :note "drivers M9 (a medium): a write to a CLI that has stopped reading has no deadline. Not re-checked and to be re-read: drivers H4, H10, H11, M4, M6, M7, M10 and the lows listed at the end of docs/design/audit-2026-12-22/02-drivers.md. Done when each is closed, dropped with a reason, or raised to a row of its own.")
+  (:id "t-sp-lows-window" :type :task :title "The remaining lower findings on the window" :state :todo
+   :note "Audit 03 L2, L3 and L5: local notices vanish at the next transcript update, the stale-link outline is never drawn, and the mock bridge sits beside the real window and reads like one. Most go away with the hand-drawn window (row 4.3).")
+  (:id "t-sp-lows-engine" :type :task :title "The remaining lower findings on the engine, bus and store, and the earlier ids still open or not re-read" :state :todo
+   :note "Audit 06 L1 to L3, L5 to L7 and L9: the game clock wraps every 11.6 days, the bus turn number counts failed attempts, delivery sorts by wall-clock time before sequence, the store directory's parent is not synced, lists are cut at 20 with no count, the bridge's output cap is reported as a timeout, and the test fault string in the fleet script. Earlier ids still open: state M1, M3, M5, L1 and L3. Not re-read: fable H17 and game M10. Done when each is closed, dropped with a reason, or raised to a row of its own.")
+  (:id "ws-sp-bus-tools" :type :work-set :children ("t-sp-bus-tools" "t-v2-restart"))
+  (:id "t-sp-bus-tools" :type :task :title "nexus_bus_send and nexus_bus_status match v1: reply_to, receipts with their stages, and every v1 action and field" :state :doing :progress "Branch johnny/v2-bus-tools."
+   :note "Audit 04 H6 and H7. app/broker/mcp_server.cpp:78-130 and :205; app/broker/ssh_github.cpp:1345 and :1376-1379. reply_to was renamed re, so v1's field is refused as an unknown key, and to takes an array, which v1 does not. Missing actions: delivery, status, notify, start, restart, name, show sessions, show agents, show codex-agents and show codex-wake. Missing fields: taking, on, off and after. The restart action is the admin's restart of another AI, with v1's checks; v2 has no such verb today (the review of #2144, B1), and the milestone task beside this one tracks it.")
+  (:id "ws-sp-stop-restart" :type :work-set :children ("t-sp-stop-restart-mech" "t-v2-stay-stopped" "t-v2-stopped-is-stopped"))
+  (:id "t-sp-stop-restart-mech" :type :task :title "Stop and restart mechanics on the server: one stop path, the harness's own tasks ended, the whole process tree ended, and no blocking wait" :state :doing :progress "#2144, in review: /restart runs the stop path and never waits for an open turn, and a person's restart ends the stop so the AI is ready."
+   :note "Audit 02 F-M5, F-M6 and F-L5; the review of #2144 (S3 to S6, S11). app/drivers/sessions.cpp:1832 and :1863-1876; app/drivers/restart.cpp:169; app/drivers/process_posix.cpp:56-64 and :163-176; app/drivers/process_win32.cpp:249-255. Still open after #2144: /stop only writes a stop line, so the harness's own crons, loops and background tasks keep running and declarations are kept; the group kill misses grandchildren once the root is reaped and shells in a group of their own, and Windows ends the root only; the restart reaps with a blocking waitpid on the server thread and throws away output the CLI had already written; and no model covers restart (row 2.14). v1_parity_restart on 2026-12-22: 20 rows pass and 18 are listed with no v2 seam, eleven of them from a branch that never reached main.")
+  (:id "ws-sp-window-stop" :type :work-set :children ("t-v2-stop-blank-slate" "t-v2-stop-all-last-tab"))
+  (:id "ws-sp-desktop-acceptance" :type :work-set :children ("t-sp-desktop-acceptance" "t-v2-desktop-trial"))
+  (:id "t-sp-desktop-acceptance" :type :task :title "The live desktop checks pass three times on a Mac beside v1, extended to the composer table, sounds, keys, pips, quit and the idle frame cost" :state :todo
+   :note "docs/v2-desktop-acceptance.md has eight live checks and tests none of: sounds, keys, pips, the words in the window, quit, signing, the idle frame cost, the nudge or Command-Shift-Enter. This task extends the document and then runs it. The milestone's desktop trial beside it covers the first conversation only.")
+  (:id "ws-sp-clean-install" :type :work-set :children ("t-sp-owner-config" "t-patrick-l5" "t-patrick-l6" "t-v2-share-install"))
+  (:id "t-sp-owner-config" :type :task :title "Owner and AI names come from config in the broker, edges, vault and users code" :state :todo
+   :note "Audit 01 L-3. app/broker/policy.h:57 and policy.cpp:1054, :1585 and :1596; app/edges/edges.h:143 and git.cpp:24; app/vault/src/crypto_hash.cpp:106-110; app/users/policy.cpp:187 and :205-209. Another install's owner becomes unknown in the vault and patrick in edges.")
+  (:id "ws-sp-later-sec-prs" :type :work-set :children ("t-v2-sec-no-env-print" "t-v2-sec-id-keys"))
   ; The v2 milestone: what nexus 2.0 ships (Glenn, 2026-12-04): "We do our whole security roadmap, in v2." "nexus becomes
   ; secure. v2." "(plus the whole layer rework: nexus core, application layer, scripting layer)" and "plus the whole
   ; integration of nova-tools/nova-sprint, reimplemented from scratch inside application layer and scripting layer (with
@@ -320,7 +722,7 @@
   (:id "t-v2-desktop-trial" :type :task :title "Send real Claude and Codex turns in the Mac app, switch tabs mid-stream and reopen without duplicate work" :state :todo
    :doc ("docs/v2-v1-coverage.md") :note "Follow docs/v2-desktop-handoff.md in isolated state. Record the build, CLI versions, sign-in, usage, ordered transcripts and exactly one submission per prompt. Include the visible failure and recovery path. Relates to Patrick L2 through L6.")
   (:id "t-v2-switch-rehearsal" :type :task :title "Rehearse a switch and a failed switch on a disposable v1 installation with active work" :state :todo
-   :doc ("docs/v2-v1-coverage.md") :note "Exercise clean install, upgrade, interrupted upgrade, retry and rollback. Verify the service and visible window, real health probe, backup integrity, migrated conversations, notes, timers, jobs and preferences. Account for writes on both sides with no lost or duplicated work. Requires C1–C5, H1–H4 and N1.")
+   :doc ("docs/v2-v1-coverage.md") :note "Exercise clean install, upgrade, interrupted upgrade, retry and rollback. Verify the service and visible window, real health probe, backup integrity, migrated conversations, notes, timers, jobs and preferences. Account for writes on both sides with no lost or duplicated work. Requires C1–C5, H1–H4 and N1. Superseded 2026-12-22: the in-place cutover is retired by row 5.6 of the swap table, and the side-by-side rehearsal is its row 6.3 (t-sp-rehearsal).")
   (:id "t-v2-customization" :type :task :title "Change a shortcut, tab layout and view live through the AI, reject a bad edit and undo across restart" :state :doing :progress "Local window host supports show, set, unset, history and undo. The canvas and selected tab consume the layer in a pixel test. Live key and layout changes, other widgets and restart proof remain open."
    :doc ("docs/v2-v1-coverage.md") :note "Exercise the shipped Starlark and JSON through a linked client and server. Keep the last good UI usable. Report invalid edits privately to the requesting AI. Verify a correction without restarting, then reopen and restore. See Patrick L3(c), P30–P32 and W1872.")
   (:id "t-v2-share-install" :type :task :title "Give a friend a clean install with their own owner, roster and preferences" :state :todo
@@ -384,16 +786,16 @@
   (:id "ws-v2-nova-tools" :type :work-set :children ("t-n2-nova-bus" "t-n2-nova-hooks" "t-n2-nova-cairn" "t-n2-nova-config" "t-n2-nova-fleet" "t-n2-nova-reserve" "t-n2-nova-sandbox" "t-n2-nova-secrets" "t-n2-nova-roadmap" "t-n2-nova-services"))
   (:id "ws-v2-nova-sprint" :type :work-set :children ("t-n2-nova-worker" "t-n2-nova-sprint"))
   (:id "ws-v2-cutover" :type :work-set :children ("t-v2-cutover-c1" "t-v2-cutover-c2" "t-v2-cutover-c3" "t-v2-cutover-c4" "t-v2-cutover-c5" "t-v2-cutover-h1" "t-v2-cutover-h2" "t-v2-cutover-h3" "t-v2-cutover-h4" "t-v2-cutover-n1"))
-  (:id "t-v2-cutover-c1" :type :task :title "Cutover C1: generated service unit boots a deleted core" :state :doing :progress "Candidate #1433 in combined rehearsal on stella/v2-switch-1220. Awaiting integration into v2." :note "Committed cutover installs a service unit that boots a deleted/wrong core binary path; cutover refused on v2, default off.")
+  (:id "t-v2-cutover-c1" :type :task :title "Cutover C1: generated service unit boots a deleted core" :state :doing :progress "Candidate #1433 integrated into v2 by cfde3ea19 (in #2134). The audit of 2026-12-22 found C1 open in a new form at e78f32ba9: the cutover replaces the core's record with made-up build ids, so the swapped unit boots to rescue (docs/design/audit-2026-12-22/05-migration-models.md, M5). The in-place cutover stays refused and is retired by row 5.6 of the swap table." :note "Committed cutover installs a service unit that boots a deleted/wrong core binary path; cutover refused on v2, default off.")
   (:id "t-v2-cutover-c2" :type :task :title "Cutover C2: macOS login item opens no window" :state :todo :note "Migrated macOS client login item launches without opening a desktop window; cutover refused on v2, default off.")
   (:id "t-v2-cutover-c3" :type :task :title "Cutover C3: cutover commits without v2 having run" :state :todo :note "Cutover marks committed before v2 has actually started and served a real turn; cutover refused on v2, default off.")
   (:id "t-v2-cutover-c4" :type :task :title "Cutover C4: v2 never reads the migrated bus state" :state :doing :progress "2026-12-10 reconcile: merged #1238 (engine opens <root>/store, where the migration writes), #1273 (legacy bus blob migrated on open); no cutover-to-engine test yet" :note "Migrated bus state is written to a path/format that the v2 runtime never reads; cutover refused on v2, default off.")
-  (:id "t-v2-cutover-c5" :type :task :title "Cutover C5: re-running cutover destroys the only v1 backup" :state :doing :progress "Candidate #1419 in combined rehearsal on stella/v2-switch-1220. Awaiting integration into v2." :note "A second cutover run overwrites and destroys the sole v1 service-unit backup; cutover refused on v2, default off.")
+  (:id "t-v2-cutover-c5" :type :task :title "Cutover C5: re-running cutover destroys the only v1 backup" :state :doing :progress "Candidate #1419 integrated into v2 by cfde3ea19 (in #2134). The audit of 2026-12-22 read the fix in the code at e78f32ba9 and found this finding closed (docs/design/audit-2026-12-22/05-migration-models.md, the status table). The in-place cutover stays refused and is retired by row 5.6 of the swap table." :note "A second cutover run overwrites and destroys the sole v1 service-unit backup; cutover refused on v2, default off.")
   (:id "t-v2-cutover-h1" :type :task :title "Cutover H1: recover_interrupted has no production caller" :state :todo :note "HandoverEngine::recover_interrupted is wired only in tests and never called at runtime; cutover refused on v2, default off.")
   (:id "t-v2-cutover-h2" :type :task :title "Cutover H2: rollback_to_v1 drops what v2 did" :state :todo :note "Rollback discards state written under v2 and can leave logins broken; cutover refused on v2, default off.")
-  (:id "t-v2-cutover-h3" :type :task :title "Cutover H3: abort reports RolledBackToV1 with v1 still stopped" :state :doing :progress "Candidate #1423 in combined rehearsal on stella/v2-switch-1220. Awaiting integration into v2." :note "Aborting before activation reports RolledBackToV1 while leaving the v1 service stopped; cutover refused on v2, default off.")
-  (:id "t-v2-cutover-h4" :type :task :title "rollback marks rolled_back before the restore; a failed restore can't retry, and staged is refused" :state :doing :progress "Candidate #1417 in combined rehearsal on stella/v2-switch-1220. Awaiting integration into v2." :note "rollback_to_v1 marks rolled_back before restoring v1 units, so a failed restore cannot retry and a staged state is refused; cutover refused on v2, default off.")
-  (:id "t-v2-cutover-n1" :type :task :title "Cutover N1: an empty health_probe commits with no probe at all" :state :doing :progress "Candidate #1412 in combined rehearsal on stella/v2-switch-1220. Awaiting integration into v2." :note "HandoverEngine::execute_cutover skips health probing and commits when health_probe is empty; cutover refused on v2, default off.")
+  (:id "t-v2-cutover-h3" :type :task :title "Cutover H3: abort reports RolledBackToV1 with v1 still stopped" :state :doing :progress "Candidate #1423 integrated into v2 by cfde3ea19 (in #2134). The audit of 2026-12-22 read the fix in the code at e78f32ba9 and found this finding closed (docs/design/audit-2026-12-22/05-migration-models.md, the status table). The in-place cutover stays refused and is retired by row 5.6 of the swap table." :note "Aborting before activation reports RolledBackToV1 while leaving the v1 service stopped; cutover refused on v2, default off.")
+  (:id "t-v2-cutover-h4" :type :task :title "rollback marks rolled_back before the restore; a failed restore can't retry, and staged is refused" :state :doing :progress "Candidate #1417 integrated into v2 by cfde3ea19 (in #2134). The audit of 2026-12-22 read the fix in the code at e78f32ba9 and found this finding closed (docs/design/audit-2026-12-22/05-migration-models.md, the status table). The in-place cutover stays refused and is retired by row 5.6 of the swap table." :note "rollback_to_v1 marks rolled_back before restoring v1 units, so a failed restore cannot retry and a staged state is refused; cutover refused on v2, default off.")
+  (:id "t-v2-cutover-n1" :type :task :title "Cutover N1: an empty health_probe commits with no probe at all" :state :doing :progress "Candidate #1412 integrated into v2 by cfde3ea19 (in #2134). The audit of 2026-12-22 read the fix in the code at e78f32ba9 and found this finding closed (docs/design/audit-2026-12-22/05-migration-models.md, the status table). The in-place cutover stays refused and is retired by row 5.6 of the swap table." :note "HandoverEngine::execute_cutover skips health probing and commits when health_probe is empty; cutover refused on v2, default off.")
   (:id "t-v2-a1" :type :task :title "Application layer A1: runtime" :state :doing :progress "2026-12-10 reconcile: merged #1124 (runtime), #1238 (durable state dir), #1247" :doc ("docs/design/nexus-2-layers.md"))
   (:id "t-v2-a2" :type :task :title "Application layer A2: store, with transactions over several records" :state :doing :progress "2026-12-10 reconcile: merged #1084, #1256, #1258, #1267; open #1274" :doc ("docs/design/nexus-2-layers.md"))
   (:id "t-v2-a3" :type :task :title "Application layer A3: vault" :state :doing :progress "2026-12-10 reconcile: merged #1093, #1245, #1254, #1255, #1261; open #1268" :doc ("docs/design/nexus-2-layers.md"))

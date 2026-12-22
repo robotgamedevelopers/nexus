@@ -2,6 +2,133 @@
 
 <!-- The tables between the nova-work markers are generated from roadmap.sexp by nova-roadmap: edit the data and run `nova-roadmap render`. Everything else on this page is written by hand. -->
 
+## Swap v1 for v2: the fixes required, in order
+
+Glenn, 2026-12-22: "Do the audit, and then I'd like you to update the roadmap with any fixes required, and the priority is getting v2 ready so we can swap it over." / "with parity with our current v1 build." Seven reviewers read `v2` at `e78f32ba9`, one area each, and the headline findings were then read again in the code. The reports are in [docs/design/audit-2026-12-22](design/audit-2026-12-22/README.md). Counted per report they hold 11 critical, 37 high, 42 medium and 35 low findings; about 120 once those that appear in two reports are counted once.
+
+The table is the order of work. Each numbered group is a gate. A gate's last row is its acceptance, and it closes only when every row of its gate has closed.
+
+- **0. CI guards v2.** None of the last twelve v2 heads was fully green, nothing is a required check, and the nightly model check has been refused since 2026-12-18. The gate is rows 0.1 to 0.3 and 0.7. Rows 0.4 to 0.6 run beside it and hold nothing back.
+- **1. One AI can work.** No AI is handed its nexus tools today, and the broker behind them cannot run a program. Rows 1.1 and 1.2 close two security holes that are out of reach only because of that, so they land before the connection opens. The gate ends with the first real turn v2 has ever run.
+- **2. Every AI, every provider.** Every AI but the admin is walled off from its own sign-in files, three providers send an empty session id, and there is no sign-in path. Row 2.1 lands before 2.2, which is the row that first lets a walled AI run.
+- **3. Months of daily use.** The bus commits on every tick and never prunes, every install shares one server id, and some script capabilities report success for work they did not do. The gate ends with a 72-hour soak.
+- **4. The window.** Glenn, 2026-12-22: "we go with prax. that's the whole point!" The v2 window is v1's Prax window carried into the application layer and fed from v2 sync, as the [design](design/nexus-2.md) says. Row 4.2 is a tracer, [studied here](design/audit-2026-12-22/10-prax-window-tracer.md); row 4.3 is the port itself. Row 4.20 assumes the iPhone and iPad windows must move with the server.
+- **5. The data.** No importer can read a current v1 server directory, and nothing imports side by side. The in-place cutover stays refused and is retired. The gate ends with an import of a copy of the real v1 directory.
+- **6. The swap.** v2 runs beside v1, AIs live in it, the switch and the switch back are rehearsed, and then the login item is swapped. v1 stays installed for a week.
+
+Gates 2, 3 and 4 touch different code and can run side by side once gate 1's tracer has run. Gate 5 can start at once.
+
+Rows marked later are real findings that do not block the swap. Running each AI as its own Unix user, part (c) of the milestone below, is one of them: v1 does not do it, so it follows the swap. A task's note in [roadmap.sexp](roadmap.sexp) names the finding it closes and the file and line. Rows that point at a task of the milestone below close when that task does.
+
+<!-- nova-work:swap:start -->
+
+| feature | done |
+|---|:---:|
+| 0.1 CI: every v2 workflow is green at the head. hetzner-2 and hetzner-3 get the pinned Rust toolchain and a warmed crate cache, the cause of the red Linux jobs at e78f32ba9 | ❌ |
+| 0.2 CI: v2's model checks run every night. The nexus nightly is dispatched inside its 01:00 to 07:00 window by the fleet's scheduler, not by GitHub's late cron, and v2's app and scripts trace checks (v2-models) run in it, not only by hand | ❌ |
+| 0.3 CI: each workflow's verdict is a required check on v2, a leg that timed out reads as not verified and blocks the merge (#2026, #2031), and a pull request from a fork runs nothing on our runners until a maintainer approves it | ❌ |
+| 0.4 Beside the gate: the v2 PR queue is cleared. 14 closed as superseded, 13 as duplicates, 372 parked after one sweep for security-critical fixes, and 10 kept | ❌ |
+| 0.5 Beside the gate: core's open highs land. The Linux shared-memory SIGBUS (#1370, #1457), the Windows handle closed without an ACK check (#1361), signing trust on first use (#1346) and the unexplained serial tests (#1754) | ❌ |
+| 0.6 Beside the gate: the docs say what is true. The review status re-marked at the head, one pass count per revision, README and AGENTS corrected for v2, and the coverage ledger lists the eight suites expected to fail and marks Health as a formatting test | ❌ |
+| 0.7 A fresh machine builds v2: with the locked crates absent, configure stops with one message that names the one-time cargo fetch command, for every Rust crate in the build (#2141) | ❌ |
+| 0.8 Acceptance: for three days the v2 head has been green on every required check and the nightly model checks have passed, with rows 0.1 to 0.3 and 0.7 closed | ❌ |
+| 1.1 Before any AI is connected: store.put and store.get take an allow-list of user kinds and refuse every seat but the owner | ❌ |
+| 1.2 Before any AI is connected: scripts get the caller from the transport, a script call outside an export list is refused, and no verb trusts a caller, actor or seat argument | ❌ |
+| 1.3 Every driver is handed its nexus tools: a per-seat endpoint bound at the transport, carrying the session id and the child flag, for all five harnesses (Claude, Codex, Grok, Antigravity and Muse) | ❌ |
+| 1.4 The broker can act: a process runner and the helper directory are installed, and a plain nexus_bus_send goes to the native bus | ❌ |
+| 1.5 The helper tools take v1's calls: typed fields, v1's grants (admin or fleet.run), a 10800 s default with no cap, and a forged --as refused word by word (cairn, roadmap, reserve, sandbox, sprint, fleet, config, registry, go-cache-clean) | ❌ |
+| 1.6 nexus_bus_send and nexus_bus_status match v1: reply_to, receipts with their stages, and who, pending, delivery, status, notify, start, restart, name, show sessions and show agents | ❌ |
+| 1.7 No tool reports a made-up answer: nexus_secrets exec reads the vault and refuses a missing secret, and nexus_health, nexus_version and nexus_tools answer from the running server | ❌ |
+| 1.8 The missing tools are ported: nexus_asked, nexus_rough_edge, nexus_source, nexus_ask_secret and project_shell, and child batches are switched on in production | ❌ |
+| 1.9 nexus_own keeps its ledger in the store across restarts, releases ended-work ids, and lists conversations, waiting messages and presence as v1 does | ❌ |
+| 1.10 nexus_session_open leaves the tool list: only the person creates sessions, as in v1.0.52 (Audit 04 M3: advertised and always refused today) | ❌ |
+| 1.11 Mail, Bluesky and Discord work: a real post-quantum TLS transport, credentials from the vault, and accounts from the registry | ❌ |
+| 1.12 nexus_ssh and nexus_github work: hosts from the registry, the broker's own ssh agent, the GitHub token injected by the broker, and no 3600 s cap | ❌ |
+| 1.13 Claude runs as in v1: permission prompts bypassed with the wall as the guard, so file edits and shell work, and partial messages, so replies stream | ❌ |
+| 1.14 Drivers start with PATH, USER, SHELL and TERM | ❌ |
+| 1.15 A vendor line over 1 MiB no longer ends the turn: the reader takes 64 MiB as v1 did, and an oversized line is skipped and logged | ❌ |
+| 1.16 Each AI starts with its standing instructions and memory index, the Grok profile and the Antigravity room are written, the git read on that path runs inside the wall, and the roster's per-AI settings apply (model, effort, max sub-agents, memory directory, keep-out and read directories) | ❌ |
+| 1.17 The tool parity suites are green on the integrated build and run in CI on every v2 pull request: board, health, timers, duty, registry and child batches, and the eight marked expected to fail (asked, rough-edge, source, sandbox, reserve, roadmap, own, cairn), each driven through the seat endpoint of 1.3 | ❌ |
+| 1.18 Acceptance, the tracer: with every row of this gate closed, the admin AI, beside v1 on a Mac, completes a real Claude turn that calls nexus_bus_send and one helper tool, then a real Codex turn, and the same runs every night on a signed-in bench | ❌ |
+| 2.1 Before any walled AI runs: each seat has its own tmp directory, and the Linux wall grants /proc/self and a short list, not all of /proc | ❌ |
+| 2.2 A walled AI reaches its own account home (never its ssh or secrets directories), with TMPDIR inside the wall | ❌ |
+| 2.3 Grok, Antigravity and Muse wait for their session id before the first prompt, and history replayed on a session load is dropped | ❌ |
+| 2.4 Requests from the agent are answered: permission and approval by policy, anything else refused, so a turn cannot hang on one | ❌ |
+| 2.5 Sign-in works on the server for every provider: a failed login is recognised, every session on that account is held, /signin starts the vendor login, and exactly one waiting prompt runs afterwards | ❌ |
+| 2.6 A message from another AI starts a driver that is merely not running, and the bus's holds are fed from driver state with a next-attempt time | ❌ |
+| 2.7 Wakes as in v1: a finished background agent wakes its idle AI, a timer arrives as a wake turn, and a sub-agent's wake never opens a turn on an AI the person stopped | ❌ |
+| 2.8 Usage limits as in v1: a limit with no reset time holds other AIs and wakes but never the person's own prompt, /restart clears the hold, Codex decides on the whole snapshot, and output alone never lifts an account hold | ❌ |
+| 2.9 Stop and restart on the server as in v1: stopped stays stopped, /restart is the stop path then a fresh driver and leaves the AI ready, /stop also ends the harness's own tasks and drops declarations, the whole process tree is ended with TERM before KILL, and nothing blocks the server while it happens | ❌ |
+| 2.10 Delivery is exactly once: the driver's accept and the bus's delivered are one transaction, a message steered into a turn that is then stopped goes back to held, an unknown-stage message is reported without waiting for new mail, and a turn's end is matched to its turn id | ❌ |
+| 2.11 who shows each child's label, model and effort, and usage is kept per account in the store | ❌ |
+| 2.12 Vendor stderr is captured to a redacted log per driver, and the vendor CLI updater checks and applies as v1's does | ❌ |
+| 2.13 Muse after a crash, in v1 and v2: a spawn that fails at admission is not counted as a running child, the admission conflict is recognised and said plainly, and a session Muse resumed from an older checkpoint is noticed | ❌ |
+| 2.14 Models bound to the code: the engine's turn orchestration, the prompt outbox and queue, and stop and /restart each have a TLA+ model with a trace check in CI, and the engine's jobs trace is checked by TLC | ❌ |
+| 2.15 Acceptance: with every row of this gate closed and the stop and restart parity suites green, Claude, Codex, Grok, Antigravity and Muse each complete a real turn with a tool call as a walled AI, every night on a signed-in bench | ❌ |
+| 3.1 The bus writes only when something changed, prunes delivered mail, fired timers and archived sessions, and finds a message by id without reading every message | ❌ |
+| 3.2 A server id is generated at first start and kept, and the built-in default is refused | ❌ |
+| 3.3 No script capability reports success it did not get: store_txn, store_get, job_request and trace_emit refuse unless the engine backs them, and bus_send, the reserve claim, bus_who, the dry-run commit and the sprint compare-and-set return the real result | ❌ |
+| 3.4 A broken script at boot starts the server on the last good bundle, kept in the store | ❌ |
+| 3.5 One unreadable bus record, or one written by a newer build, is set aside and the engine still opens | ❌ |
+| 3.6 Nothing blocks the one event loop: the helper bridge, compaction and script compiles run off it, the per-channel line buffer is bounded, and the snapshot is streamed past 2 GiB | ❌ |
+| 3.7 A transcript is appended to, not rewritten and sent again whole on every change | ❌ |
+| 3.8 In-memory side effects apply only after their commit succeeds | ❌ |
+| 3.9 Limits: every count or concurrency cap other than the 1,024 children is removed, and a size bound stays only where v1.0.80 has the same bound | ❌ |
+| 3.10 An application upgrade does not wait for ever: it stops idle drivers, which start again on the next prompt, and waits only for open turns | ❌ |
+| 3.11 Acceptance: a soak. With every row of this gate closed, ten AIs with timers and mail run for 72 hours on a bench: the store's size and the bytes written in an idle hour stay flat, a restart in the middle loses nothing, and a rollback to the previous build still opens | ❌ |
+| 4.1 Decided: the v2 window is v1's Prax window carried into the application layer, never the Prax-free window of 2026-12-06 (Glenn, 2026-12-22: "we go with prax. that's the whole point!") | ✅ |
+| 4.2 Tracer: v1's view code, on Prax, draws one AI tab inside v2's application window process from v2 sync. It ends when a typed prompt and its streamed reply are on screen in core's window, the frame times are measured, and the adapter's shape is written down | ❌ |
+| 4.3 Nexus.app's window is v1's Prax view code fed by v2 sync. The hand-drawn window and its 8x16 bitmap font are gone from the app, the link check that forbids Prax in the window layer is gone, and a check proves the window links Prax and calls it | ❌ |
+| 4.4 v2 sync carries everything v1's window shows: tool rows and work groups, per-tab usage, child pips with labels, held bubbles and drafts, attachments and images, notices, the dashboard and the sprint tab | ❌ |
+| 4.5 The composer is the locked table of docs/ui-configuration.md, row by row: Enter holds, an empty Enter releases what is held, Command-Enter and Command-Shift-Enter send and interrupt as the table says, an empty Enter with nothing held takes the queue of a busy AI with unread messages and otherwise gives the nudge, and Shift-Enter is a newline | ❌ |
+| 4.6 Sounds and the knight rider bar as in v1, and a press is never grey | ❌ |
+| 4.7 Every key goes through the bindings table: tab switching, Command-N, Command-T, Command-W and the session menu | ❌ |
+| 4.8 The overlay as in v1: the whole screen, hidden on yield and on Escape, the zoom and fade, and Command-Q hides | ❌ |
+| 4.9 Rescue View recovers by itself: the pair restarts with backoff, deadlines are armed again on wake, and sleep is handled | ❌ |
+| 4.10 The window keeps v1's frame budget: the server moves on its own clock, not the 1 s heartbeat, the window draws on change at the display's rate (120 Hz), and HDR is kept | ❌ |
+| 4.11 Pips as in v1: grey when stopped or when nothing of the AI runs, out of credits included (Audit 03 M2: v2 draws no pip, and red in the session menu) | ❌ |
+| 4.12 The person's stop from the window as in v1: /stop, Command-Escape, /stop all and closing the last tab give the blank slate, and an empty Enter or a prompt starts the AI again | ❌ |
+| 4.13 Sign-in from the window as in v1: the card, the hold shown per account, and the one waiting prompt sent after it | ❌ |
+| 4.14 Every word and choice the person sees is in Starlark, and no refusal line is drawn in the person's window | ❌ |
+| 4.15 The slash commands work as in v1: /help, /goal, /name, /new, /account, /close, /quit, /secrets, /usage, /merge and the rest, with none answering that it is unavailable | ❌ |
+| 4.16 Live settings: every v1 setting key applies in v2 or is refused with a reason, and a person's existing settings layer loads whole | ❌ |
+| 4.17 Quit is clean: an app menu with Quit, and the server acknowledges a shutdown before any child is killed | ❌ |
+| 4.18 Signing and install: the bundle is sealed, the code identifier and bundle id match, the app is an accessory, and v2 has its own LaunchAgent, label and state directory | ❌ |
+| 4.19 Terminal tabs work as in v1: a shell held by the server, drawn in the window, with undo close | ❌ |
+| 4.20 The iPhone and iPad windows work against the v2 server as they do against v1 today | ❌ |
+| 4.21 Acceptance: with every row of this gate closed and the UI parity suite green, the live desktop checks of docs/v2-desktop-acceptance.md pass three times on a Mac beside v1, extended to the composer table row by row, sounds, keys, pips, quit and the idle frame cost | ❌ |
+| 5.1 A read-only importer: from a v1 server directory into a separate v2 state directory, touching no launch unit and leaving v1's files byte for byte as they were | ❌ |
+| 5.2 The importer accepts a real v1.0.80 directory: the current symlink, the house directory, large files read as streams, and a v1 server that is still running | ❌ |
+| 5.3 The importer writes what v2 reads: the roster files, sessions and transcripts with their times, bus messages, board notes and attachments, timers, duty, the own-work ledger, the credits book and the settings layer, with v1's server id carried as the predecessor. A test imports, opens the engine, counts each, and shows a reply_to and a timer resolve | ❌ |
+| 5.4 Every other kind of v1 data has a decision, import, share or drop: the v1 vault, the provider homes (sign-ins and CLI transcripts), AI memory, cairns, reserve, both policy bundles, tool grants, services and fleet config, kept drafts and composers | ❌ |
+| 5.5 The migration uses the wall clock, test fault switches leave production code, and the trace watches the real import | ❌ |
+| 5.6 The in-place cutover cannot run: rollback_to_v1 goes behind the guard now, and the whole in-place path is retired once the side-by-side flip is proven | ❌ |
+| 5.7 v1's named secret grants are resolved against v2's rule (secrets exec for the admin only) before any import | ❌ |
+| 5.8 Acceptance: with every row of this gate closed, a copy of the home machine's real v1.0.80 directory imports, with counts and checksums for sessions, messages, notes, timers and cairns, a reply_to and a timer resolving afterwards, and v1's files unchanged byte for byte | ❌ |
+| 6.1 An AI in v2 and the AIs still in v1 can talk: v2's bus relays to and from the outside bus, and records a dedupe id only after the relay succeeded | ❌ |
+| 6.2 Shadow run: v2 beside v1 with its own state, socket and labels, first on a fleet Mac and then on the home machine, with real AIs working in it for 48 hours and no v1 file changed | ❌ |
+| 6.3 The side-by-side switch and the switch back are rehearsed twice each on a disposable login with work in flight: import, swap the login item, work, swap back | ❌ |
+| 6.4 The flip: import, swap the login item, and keep v1 installed for a week. What going back does to work done in v2, export it to v1 or accept its loss, is decided by the owner before the flip | ❌ |
+| 6.5 A fresh Mac login follows the README and gets a real turn, with its own owner, roster and preferences | ❌ |
+| 6.6 Acceptance: a week of daily use on v2 with every AI working, nothing lost and no return to v1, after which v1 is uninstalled | ❌ |
+| 6.7 After the week: the in-place migration code and the cutover workflow are deleted, and main takes its last release | ❌ |
+| Each AI runs as its own Unix user: the launch-as code exists and nothing calls it (Audit 01 M-1; fable C8). This is part (c) of the milestone, which v1 does not have, so it follows the swap (later) | ❌ |
+| AI sessions survive an application swap: the engine registers drivers as core-held processes and hands them to the new build (core layer 5, the application side) (later) | ❌ |
+| Vault seat keys are wrapped under a key held outside the state directory (later) | ❌ |
+| The v2 server starts before anyone logs in (Audit 05 M17: a LaunchAgent on macOS, a user unit with no linger on Linux, as in v1) (later) | ❌ |
+| The two kept security PRs land: key shapes and environment dumps redacted from tool results (#1356) and per-AI keys in each AI's vault seat (#1449) (later) | ❌ |
+| The locked crate sources are held by us, in an LFS archive or our own mirror, so a fresh machine builds with no network at all (later) | ❌ |
+| Decision, needs the owner: AGENTS.md says no personal names anywhere in the repository, and the roadmap records his rulings by name (later) | ❌ |
+| The remaining lower findings on identity and security (later) | ❌ |
+| The remaining lower findings on drivers, and the earlier ids the audit did not check again (later) | ❌ |
+| The remaining lower findings on the window (later) | ❌ |
+| The remaining lower findings on the engine, bus and store, and the earlier ids still open or not re-read (later) | ❌ |
+| complete | 1% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:swap:end -->
+
 ## Milestone v2: nexus 2.0
 
 What nexus 2.0 ships (Glenn, 2026-12-04: "We do our whole security roadmap, in v2."): (a) the layer rework, nexus core,
@@ -14,7 +141,11 @@ possible in Starlark.
 
 The [core checklist](v2-core-verification.md) has **11 of 12 tasks complete (91.7%)**. The remaining task is a live remote connection trial, including a Tailscale restart while the desktop stays open. The [travel tests](../gateway/README.md) cover direct UDP and single-connection HTTPS interruptions on loopback. Both peers need the new link format. The [v1 comparisons](v2-v1-coverage.md#december-21-integrated-build) and desktop acceptance remain separate.
 
+The [audit of December 22](design/audit-2026-12-22/07-docs-ci-prs.md) found that three of those eleven still carry an open high finding. Layer 5 (held processes) is done on the core side only: the application keeps an empty table, so an AI's session does not yet survive an application swap (the later held-processes row of the swap table; row 3.10 is the stopgap). Layer 8 (window) has the Linux shared-memory SIGBUS, core.md H10, fixed by #1370 and #1457, which are unmerged. Windows rescue has the handle closed without an ACK check, core.md H13, fixed by #1361, also unmerged (row 0.5).
+
 ### Before switching from v1
+
+The ordered list is now the [swap table](#swap-v1-for-v2-the-fixes-required-in-order) at the top of this page. The paragraphs below are the December 21 summary, kept for the record; the in-place migration and rollback they mention are retired by row 5.6.
 
 Start with the [desktop trial](v2-desktop-handoff.md) in separate state. Verify two real providers, a tab switch during streaming and a clean reopen. Then rehearse migration and rollback on disposable data. Keep v1 available until both directions work. The [v1 coverage ledger](v2-v1-coverage.md) connects the release history, [port inventory](../PORTS.md#feature-table) and current acceptance work.
 
