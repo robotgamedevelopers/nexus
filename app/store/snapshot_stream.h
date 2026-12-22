@@ -69,6 +69,9 @@ public:
     std::uint64_t u64();
     Bytes bytes();
     std::string str();
+    // As bytes() and str(), but a length past `max` is refused (latches ok() = false) before anything is read or held.
+    Bytes bytes_at_most(std::size_t max);
+    std::string str_at_most(std::size_t max);
 
     bool ok() const { return ok_; }
     bool done() const { return consumed_ == total_; }

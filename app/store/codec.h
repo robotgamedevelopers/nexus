@@ -77,6 +77,9 @@ public:
     std::uint64_t u64();
     Bytes bytes();
     std::string str();
+    // As bytes() and str(), but a length past `max` is refused (latches ok() = false) before anything is taken.
+    Bytes bytes_at_most(std::size_t max);
+    std::string str_at_most(std::size_t max);
     ByteSpan span_bytes();
 
     bool ok() const { return ok_; }

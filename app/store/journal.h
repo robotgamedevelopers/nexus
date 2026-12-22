@@ -81,6 +81,9 @@ public:
         std::uint32_t payload_crc = 0;
         std::uint32_t header_bytes = 0;  // kSnapshotHeaderBytes or kSnapshot3HeaderBytes
         bool sna3 = false;
+        // "SNA" and a later format letter than this build knows: written by a newer build, never a damaged file.
+        bool newer_format = false;
+        char format_letter = 0;
     };
     static Bytes encode_snapshot_header(std::uint16_t min_reader_major, std::uint64_t seq, std::uint64_t payload_bytes,
                                         std::uint32_t payload_crc, bool sna3);

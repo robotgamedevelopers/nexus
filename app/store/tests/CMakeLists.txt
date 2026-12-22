@@ -74,9 +74,10 @@ target_link_libraries(app_store_snapshot_stream_test PRIVATE nexus_app_store)
 target_compile_options(app_store_snapshot_stream_test PRIVATE ${app_store_warnings})
 add_test(NAME app_store_snapshot_stream_unit COMMAND app_store_snapshot_stream_test --unit)
 set_tests_properties(app_store_snapshot_stream_unit PROPERTIES LABELS unit TIMEOUT 60)
-# More than 4 GiB generated and dropped as it goes; CPU only (no files, no time), labelled functional for its length.
+# More than 4 GiB generated and dropped as it goes; CPU only (no files, no time), labelled functional for its length
+# (3-8 s on CI's Linux legs).
 add_test(NAME app_store_snapshot_stream_past_4gib COMMAND app_store_snapshot_stream_test --past-4gib)
-set_tests_properties(app_store_snapshot_stream_past_4gib PROPERTIES LABELS functional TIMEOUT 300)
+set_tests_properties(app_store_snapshot_stream_past_4gib PROPERTIES LABELS functional TIMEOUT 60)
 add_test(NAME app_store_snapshot_stream_functional COMMAND app_store_snapshot_stream_test --functional
          WORKING_DIRECTORY ${run_dir})
 set_tests_properties(app_store_snapshot_stream_functional PROPERTIES LABELS functional TIMEOUT 60)

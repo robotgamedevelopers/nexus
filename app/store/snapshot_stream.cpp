@@ -168,4 +168,20 @@ std::string StreamReader::str() {
     return p != nullptr ? std::string(reinterpret_cast<const char*>(p), n) : std::string{};
 }
 
+Bytes StreamReader::bytes_at_most(std::size_t max) {
+    const std::uint32_t n = u32();
+    if (!ok_ || n == 0) return {};
+    if (n > max) {
+        ok_ = false;
+        return {};
+    }
+    const std::uint8_t* p = take(n);
+    return p != nullptr ? Bytes(p, p + n) : Bytes{};
+}
+
+std::string StreamReader::str_at_most(std::size_t max) {
+    const Bytes b = bytes_at_most(max);
+    return std::string(b.begin(), b.end());
+}
+
 } // namespace nexus::app::store

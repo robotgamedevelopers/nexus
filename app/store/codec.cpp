@@ -163,4 +163,21 @@ std::string Reader::str() {
     return std::string(reinterpret_cast<const char*>(s.data()), s.size());
 }
 
+Bytes Reader::bytes_at_most(std::size_t max) {
+    const std::size_t at = pos_;
+    const std::uint32_t n = u32();
+    if (ok_ && n > max) {
+        pos_ = at;
+        ok_ = false;
+        return {};
+    }
+    if (!take(n)) return {};
+    return Bytes(in_.data() + pos_ - n, in_.data() + pos_);
+}
+
+std::string Reader::str_at_most(std::size_t max) {
+    const Bytes b = bytes_at_most(max);
+    return std::string(b.begin(), b.end());
+}
+
 } // namespace nexus::app::store

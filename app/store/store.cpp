@@ -796,7 +796,7 @@ Status Store::read_snapshot_payload(R& r, bool wide) {
         return Status::failed("corrupt snapshot body in " + dir_);
     }
     for (std::uint64_t i = 0; i < kind_count && r.ok(); ++i) {
-        const std::string kind = r.str();
+        const std::string kind = r.str_at_most(kMaxKindBytes);
         SchemaVersion sv;
         sv.major = r.u16();
         sv.minor = r.u16();
@@ -810,13 +810,13 @@ Status Store::read_snapshot_payload(R& r, bool wide) {
     }
     for (std::uint64_t i = 0; i < rec_count && r.ok(); ++i) {
         Record rec;
-        rec.kind = r.str();
-        rec.key = r.str();
+        rec.kind = r.str_at_most(kMaxKindBytes);
+        rec.key = r.str_at_most(kMaxKeyBytes);
         rec.version = r.u64();
         rec.schema.major = r.u16();
         rec.schema.minor = r.u16();
         rec.schema.min_reader_major = r.u16();
-        rec.value = r.bytes();
+        rec.value = r.bytes_at_most(kMaxValueBytes);
         include_version(disk_kinds_[rec.kind], rec.schema);
         records_.emplace(RecordKey{rec.kind, rec.key}, std::move(rec));
     }
@@ -838,13 +838,13 @@ Status Store::read_snapshot_payload(R& r, bool wide) {
             return Status::failed("corrupt snapshot body in " + dir_);
         }
         h.op = static_cast<HistoryOp>(raw_op);
-        h.kind = r.str();
-        h.key = r.str();
+        h.kind = r.str_at_most(kMaxKindBytes);
+        h.key = r.str_at_most(kMaxKeyBytes);
         h.record_version = r.u64();
         h.schema.major = r.u16();
         h.schema.minor = r.u16();
         h.schema.min_reader_major = r.u16();
-        h.value = r.bytes();
+        h.value = r.bytes_at_most(kMaxValueBytes);
         if (h.op == HistoryOp::Put) include_version(disk_kinds_[h.kind], h.schema);
         append_history_unlocked(std::move(h));
     }
@@ -860,13 +860,13 @@ Status Store::read_snapshot_payload(R& r, bool wide) {
         }
         for (std::uint64_t i = 0; i < floor_count && r.ok(); ++i) {
             Record frec;
-            frec.kind = r.str();
-            frec.key = r.str();
+            frec.kind = r.str_at_most(kMaxKindBytes);
+            frec.key = r.str_at_most(kMaxKeyBytes);
             frec.version = r.u64();
             frec.schema.major = r.u16();
             frec.schema.minor = r.u16();
             frec.schema.min_reader_major = r.u16();
-            frec.value = r.bytes();
+            frec.value = r.bytes_at_most(kMaxValueBytes);
             include_version(disk_kinds_[frec.kind], frec.schema);
             floor_records_.emplace(RecordKey{frec.kind, frec.key}, std::move(frec));
         }

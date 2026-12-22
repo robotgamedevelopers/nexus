@@ -163,6 +163,11 @@ bool Journal::decode_snapshot_header(ByteSpan head, SnapshotHeader& out, bool& t
         return false;
     }
     const std::uint8_t* p = head.data();
+    if (p[0] == 'S' && p[1] == 'N' && p[2] == 'A' && p[3] > '3' && p[3] < 0x7F) {
+        out.newer_format = true;
+        out.format_letter = static_cast<char>(p[3]);
+        return false;
+    }
     if (get_u32(p) == kSnapshot3Magic) {
         if (head.size() < kSnapshot3HeaderBytes) {
             truncated = true;
@@ -277,6 +282,11 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         SnapshotHeader sh;
         bool truncated = false;
         if (!decode_snapshot_header(ByteSpan(head.data(), head_got), sh, truncated)) {
+            if (sh.newer_format) {
+                return Status::refused("snapshot in " + dir_ + " was written by a newer build (format SNA" +
+                                       std::string(1, sh.format_letter) +
+                                       "); roll forward to a build that reads it, and do not restore an old backup");
+            }
             if (truncated) {
                 return Status::failed("journal " + dir_ + ": corrupt snapshot (header truncated at " +
                                       std::to_string(head_got) + " bytes); restore snapshot from backup");

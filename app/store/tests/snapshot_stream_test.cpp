@@ -186,10 +186,11 @@ void test_crc32c_matches_the_bitwise_definition() {
     CHECK(crc32c(ByteSpan(reinterpret_cast<const std::uint8_t*>(check.data()), check.size())) == 0xE3069283u);
     CHECK(crc32c(ByteSpan()) == 0);
     Rng rng(11);
-    Bytes buf(300);
+    Bytes buf(308);
     for (auto& b : buf) b = static_cast<std::uint8_t>(rng.next());
+    // Every length 0..300 at every offset 0..8 (each alignment of the eight-byte fold and every tail length).
     for (std::size_t off = 0; off < 9; ++off) {
-        for (std::size_t len = 0; off + len <= buf.size(); len += 1 + len / 9) {
+        for (std::size_t len = 0; len <= 300 && off + len <= buf.size(); ++len) {
             const std::uint32_t init = static_cast<std::uint32_t>(rng.next());
             const ByteSpan part(buf.data() + off, len);
             CHECK(crc32c(part, init) == crc32c_bitwise(buf.data() + off, len, init));
@@ -375,6 +376,103 @@ void test_damaged_sna3_is_refused() {
     }
 }
 
+// ---- crafted snapshots with a valid CRC ----
+
+// A snapshot file written by hand: a valid header (and so a valid CRC) over whatever payload is given.
+Status open_crafted(const Bytes& payload, bool sna3, std::uint64_t claimed_bytes, Bytes* header_out = nullptr) {
+    MemFs mem;
+    CHECK(mem.make_dir("crafted").is_ok());
+    Bytes file = Journal::encode_snapshot_header(1, 5, claimed_bytes, crc32c(payload), sna3);
+    if (header_out != nullptr) *header_out = file;
+    file.insert(file.end(), payload.begin(), payload.end());
+    CHECK(mem.write_new("crafted/snapshot", file).is_ok());
+    std::unique_ptr<Store> s;
+    return Store::open(mem, "crafted", OpenOptions{}, s);
+}
+
+// The payload's opening fields, SNA3 (64-bit counts): store majors, history counters, then the kind count.
+Writer payload_head() {
+    Writer w;
+    w.u16(1);
+    w.u16(1);
+    w.u64(1);
+    w.u64(0);
+    return w;
+}
+
+void test_crafted_snapshots_with_a_valid_crc_are_refused() {
+    {
+        // A header claiming 2^63 payload bytes over a small file: refused by its size, nothing allocated.
+        const Status st = open_crafted(Bytes(64, 0), true, std::uint64_t{1} << 63);
+        CHECK(!st.is_ok() && st.message().find("corrupt snapshot size") != std::string::npos);
+    }
+    {
+        // A count of 2^62 kinds: refused against what the payload holds.
+        Writer w = payload_head();
+        w.u64(std::uint64_t{1} << 62);
+        const Status st = open_crafted(w.out(), true, w.out().size());
+        CHECK(!st.is_ok() && st.message().find("corrupt snapshot body") != std::string::npos);
+    }
+    {
+        // A field asking for 4 GiB - 1: refused before anything is read or held.
+        Writer w = payload_head();
+        w.u64(1);
+        w.u32(0xFFFFFFFFu);
+        const Status st = open_crafted(w.out(), true, w.out().size());
+        CHECK(!st.is_ok() && st.message().find("corrupt snapshot body") != std::string::npos);
+    }
+    {
+        // Fields past the store's own limits, with their bytes all there: a kind of kMaxKindBytes + 1, a key of
+        // kMaxKeyBytes + 1. A put could never have made them; the snapshot is refused.
+        for (int which = 0; which < 2; ++which) {
+            Writer w = payload_head();
+            w.u64(0);  // no kinds
+            w.u64(1);  // one record
+            w.str(which == 0 ? std::string(kMaxKindBytes + 1, 'k') : std::string("k"));
+            w.str(which == 1 ? std::string(kMaxKeyBytes + 1, 'y') : std::string("y"));
+            w.u64(1);
+            w.u16(1);
+            w.u16(0);
+            w.u16(1);
+            w.bytes(bytes_of("v"));
+            w.u64(0);  // history
+            w.u64(0);  // floor records
+            const Status st = open_crafted(w.out(), true, w.out().size());
+            CHECK(!st.is_ok() && st.message().find("corrupt snapshot body") != std::string::npos);
+        }
+        // The same record within the limits opens.
+        Writer w = payload_head();
+        w.u64(0);
+        w.u64(1);
+        w.str(std::string(kMaxKindBytes, 'k'));
+        w.str(std::string(kMaxKeyBytes, 'y'));
+        w.u64(1);
+        w.u16(1);
+        w.u16(0);
+        w.u16(1);
+        w.bytes(bytes_of("v"));
+        w.u64(0);
+        w.u64(0);
+        const Status st = open_crafted(w.out(), true, w.out().size());
+        if (!st.is_ok()) std::fprintf(stderr, "within limits: %s\n", st.message().c_str());
+        CHECK(st.is_ok());
+    }
+    {
+        // A format letter later than this build knows: written by a newer build, so roll forward.
+        Bytes header;
+        (void)open_crafted(Bytes(8, 0), true, 8, &header);
+        MemFs mem;
+        CHECK(mem.make_dir("newer").is_ok());
+        header[3] = '4';
+        header.insert(header.end(), 8, 0);
+        CHECK(mem.write_new("newer/snapshot", header).is_ok());
+        std::unique_ptr<Store> s;
+        const Status st = Store::open(mem, "newer", OpenOptions{}, s);
+        CHECK(!st.is_ok() && st.message().find("written by a newer build (format SNA4); roll forward") !=
+                                 std::string::npos);
+    }
+}
+
 // ---- past 4 GiB ----
 
 // Records of kind "k", key "r%08u", version i and a value of kValueBytes, made when the reader asks for bytes and
@@ -486,6 +584,7 @@ int main(int argc, char** argv) {
         test_header_round_trip_at_the_old_boundaries();
         test_store_round_trip_either_side_of_the_sna2_limit();
         test_damaged_sna3_is_refused();
+        test_crafted_snapshots_with_a_valid_crc_are_refused();
     } else if (mode == "--past-4gib") {
         test_stream_past_4_gib();
     } else if (mode == "--functional") {
