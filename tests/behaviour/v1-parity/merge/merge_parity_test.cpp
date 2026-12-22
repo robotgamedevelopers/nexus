@@ -1,5 +1,7 @@
 // v1-parity acceptance test of /merge (card merge): v1's behaviour, kept as data in
 // tests/fixtures/v1-parity/merge/cases.json (from main 01058c7a, each case citing its lines), checked against v2.
+// The nexus_bus_status action list in that fixture is v1.0.80: restart is in the list. A deliberate v2
+// difference belongs in overrides.json beside the case file, applied by the shared loader.
 //
 // The AI's side goes through v2's MCP surface (McpServer::handle_json): tools/list, and nexus_bus_status with action
 // name and show sessions, exactly as an AI's harness sends them. The person's side (/merge, /close all), the words and
@@ -10,6 +12,9 @@
 // Usage: v1_parity_merge_test [cases.json]   Exit 0 only when every case passes.
 
 #include "tests/behaviour/v1-parity/merge/merge_parity_adapter.h"
+#include "tests/behaviour/v1-parity/common/overrides.h"
+
+#include <filesystem>
 
 #include <algorithm>
 #include <cstdio>
@@ -458,6 +463,18 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot read the fixture %s: %s\n", path.c_str(), why.c_str());
         return 2;
     }
+    JsonValue* cases = doc.mutable_find("cases");
+    if (cases == nullptr || !cases->is_array()) {
+        std::fprintf(stderr, "cannot read the fixture %s: cases is not an array\n", path.c_str());
+        return 2;
+    }
+    std::string ov_err;
+    int differ_n = 0;
+    const std::filesystem::path ov = std::filesystem::path(path).parent_path() / "overrides.json";
+    if (!nexus::v1_parity::apply_case_overrides(*cases, ov, "v1_parity_merge", ov_err, differ_n)) {
+        std::fprintf(stderr, "%s\n", ov_err.c_str());
+        return 2;
+    }
     Run r;
 #if defined(NEXUS_V2_MERGE_PARITY_ADAPTER)
     r.adapter = make_merge_parity_adapter();
@@ -485,7 +502,7 @@ int main(int argc, char** argv) {
     }
     for (const auto& [kind, pf] : byKind)
         std::printf("  %s: %d passed, %d failed\n", kind.c_str(), pf.first, pf.second);
-    std::printf("v1-parity merge: %d passed, %d failed, of %d (%s)\n", passed, failed, passed + failed,
+    std::printf("v1_parity_merge: %d cases, %d named differences, %d failed (%s)\n", passed + failed, differ_n, failed,
                 fb.runner.specs.empty() ? "no process asked for" : "the fallback broker asked for a process; none ran");
     parity_line("v1_parity_merge", passed, failed);
     return failed == 0 && passed > 0 ? 0 : 1;

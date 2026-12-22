@@ -108,9 +108,10 @@ ToolSpec bus_status_tool(bool bridge, bool timers, bool board, bool peer = false
     if (peer) {
         tool.description =
             "See what your friends in nexus are doing, or where a message you sent is. "
-            "who lists AIs; delivery takes the id its send receipt gave; pending lists what waits here; "
-            "show agents, show codex-agents and show codex-wake say where peer messages go and whether a turn is open; "
-            "status sets what friends read (text and taking); notify turns friend notes on or off; "
+            "who lists every nexus AI, one line each, with state (working, idle, stopped, down, configured, or "
+            "stalled: quiet, messages unanswered); delivery takes the id its send receipt gave; pending lists what "
+            "waits here; show agents, show codex-agents and show codex-wake say where peer messages go and whether "
+            "a turn is open; status sets what friends read (text and taking); notify turns friend notes on or off; "
             "start and restart, for an AI with fleet admin, start a driver; name names this session; "
             "show sessions lists open sessions. ";
         add_actions({"who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",

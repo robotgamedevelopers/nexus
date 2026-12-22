@@ -203,6 +203,27 @@ BrokerInfraResult handle_send(const CallerContext& caller, const JsonValue& args
     return answer(caller, sent.ok, sent.text, decision.capability.empty() ? cap : decision.capability, to, "send");
 }
 
+std::string session_name_key(std::string_view text) {
+    while (!text.empty()) {
+        const auto nl = text.find('\n');
+        std::string_view line = text.substr(0, nl == std::string_view::npos ? text.size() : nl);
+        const auto from = line.find_first_not_of(" \t\r");
+        if (from != std::string_view::npos) {
+            const auto last = line.find_last_not_of(" \t\r");
+            line = line.substr(from, last - from + 1);
+            std::string key;
+            key.reserve(line.size());
+            for (unsigned char ch : line) {
+                key.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : static_cast<char>(ch));
+            }
+            return key;
+        }
+        if (nl == std::string_view::npos) break;
+        text.remove_prefix(nl + 1);
+    }
+    return {};
+}
+
 BrokerInfraResult handle_status(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                                 PeerBusHost* peer, SessionToolsHost* sessions) {
     const std::string cap = "bus.native.status";
@@ -247,6 +268,8 @@ BrokerInfraResult handle_status(const CallerContext& caller, const JsonValue& ar
         bool blank = true;
         for (const char ch : text) if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') blank = false;
         if (blank) return refuse(kStatusRefusal);
+        // v1 refuses the word clear from the first line, before a session manager is required.
+        if (session_name_key(text) == "clear") return refuse("Give the name as some words.");
     } else if (action == "show sessions") {
         if (!only_keys(args, {"action", "name", "after"})) return refuse(kStatusRefusal);
         if (args.find("name") != nullptr) {
