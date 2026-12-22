@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Stand-in nova-reserve so the broker does not look in ~/.local/bin.
+
+The reserve parity test points nova_bin_dir at this directory. The fake process
+runner does not execute this file; the path is what shows up in argv.
+"""
+import sys
+
+sys.stderr.write("nova-reserve stub: v1-parity does not use ~/.local/bin\n")
+sys.exit(1)

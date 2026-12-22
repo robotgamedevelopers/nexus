@@ -188,6 +188,7 @@ void swap_walk(const std::string& dir) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ROW54_FIXTURE_DIR;
     adoption_decision(dir);
@@ -197,5 +198,7 @@ int main(int argc, char** argv) {
     swap_walk(dir);
     if (!row54::ported())
         std::fprintf(stderr, "row-54: v2 lacks the status line, adoptable schedule and wording (Part B): see README\n");
-    return check::finish("v1_parity_row54");
+    const int parity_rc = check::finish("v1_parity_row54");
+    parity_line("v1_parity_row54", check::passes(), check::failures());
+    return parity_rc;
 }

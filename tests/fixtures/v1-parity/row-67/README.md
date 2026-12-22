@@ -25,3 +25,6 @@ The behaviour is a build input, not an MCP verb, so the fixture is the set of Pr
 
 `cmake/prax.cmake` line 66: `nexus_prax_url_main` = da2c9c6d9657f318bb518b155cf22482a90382c7.
 `git merge-base --is-ancestor <commit> da2c9c6d` exits 1 for all four: the row is open.
+## This CI job
+
+`v1_parity_row67` is labelled `v1-parity-not-run`. The pin check reads a local Prax clone and does not fetch. This job has no Prax clone, so the check is a CMake error and can never pass here. The label is not a silent skip: the gate and the inverse both leave it out.

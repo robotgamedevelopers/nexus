@@ -1,0 +1,15 @@
+{
+  "about": "v2 has no 50-pending cap. cases.txt is v1.0.80 refusing the 51st wake.",
+  "overrides": [
+    {
+      "case": "W1",
+      "reason": "no 50-pending cap, row 3.9",
+      "patch": {
+        "wake_count": 51,
+        "refusal": null,
+        "expect_wakes": 51,
+        "growth_max": 52224
+      }
+    }
+  ]
+}

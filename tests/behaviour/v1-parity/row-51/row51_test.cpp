@@ -17,8 +17,11 @@
 
 #include "row51_binding.h"
 
+#include "../common/parity_line.h"
+
 #if defined(_WIN32)
 #include <cstdio>
+#include "../common/parity_line.h"
 int main() {
     std::printf("SKIP row51: POSIX descriptors only\n");
     return 0;
@@ -267,6 +270,11 @@ int main(int argc, char** argv) {
     appendLines(append);
     sharedStderr(shared, scratch);
     std::printf("row51: %d passed, %d failed or missing\n", gPassed, gFailed);
+#ifdef ROW51_BIND_V1
+    parity_line("v1_parity_row51_v1", gPassed, gFailed);
+#else
+    parity_line("v1_parity_row51_v2", gPassed, gFailed);
+#endif
     return gFailed == 0 ? 0 : 1;
 }
 

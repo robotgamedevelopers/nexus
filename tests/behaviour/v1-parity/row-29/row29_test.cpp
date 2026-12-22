@@ -161,11 +161,13 @@ void notificationClick(const std::string& dir) {
 
 } // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : "tests/fixtures/v1-parity/row-29";
     wakeRouting(dir);
     scheduledMarks(dir);
     notificationClick(dir);
     std::printf("row 29: %d passed, %d failed\n", g_pass, g_fail);
+    parity_line("v1_parity_row_29", g_pass, g_fail);
     return g_fail == 0 && g_pass > 0 ? 0 : 1;
 }

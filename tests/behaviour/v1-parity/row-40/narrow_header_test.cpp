@@ -160,6 +160,7 @@ void layoutCase(const Row& r) {
 
 }  // namespace
 
+#include "../common/parity_line.h"
 int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "usage: %s <fixture-dir>\n", argv[0]);
@@ -187,5 +188,6 @@ int main(int argc, char** argv) {
 
     std::printf("row 40: %d checks, %d failed (%zu layout, %zu clock-budget, %zu reveal cases)\n", checks, failures,
                 layouts.size(), budget.size(), reveal.size());
+    parity_line("v1_parity_row40_narrow_header", checks - failures, failures);
     return failures ? 1 : 0;
 }

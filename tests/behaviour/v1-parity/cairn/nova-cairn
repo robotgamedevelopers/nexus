@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Stand-in nova-cairn for the v1-parity cairn test.
+
+The broker runs <nova-bin-dir>/nova-cairn. This file is that program so the test
+does not spawn one from ~/.local/bin. It is not v1's helper.
+"""
+import sys
+
+sys.stderr.write("nova-cairn stub: v1-parity does not use ~/.local/bin\n")
+sys.exit(1)
